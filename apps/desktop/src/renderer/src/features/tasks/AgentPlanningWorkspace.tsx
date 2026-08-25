@@ -92,14 +92,15 @@ export function AgentPlanningWorkspace({
   const editedSession = useRef<string | undefined>(undefined);
   const goalRef = useRef<HTMLTextAreaElement>(null);
   const startedTask = useRef<string | undefined>(undefined);
-  const goalBytes = new TextEncoder().encode(goal.trim()).byteLength;
-  const goalValid = goalBytes > 0 && goalBytes <= MAX_AGENT_GOAL_BYTES;
+  const goalBytes = new TextEncoder().encode(goal).byteLength;
+  const goalValid = goal.trim().length > 0 && goalBytes <= MAX_AGENT_GOAL_BYTES;
   const goalTooLong = goalBytes > MAX_AGENT_GOAL_BYTES;
   const busy = controller.operation !== undefined;
   const creationActive = controller.active && controller.operation !== "loading";
   const available = utilityReady && controller.availability?.available === true;
   const planningSelectionValid = controller.availability?.available === true &&
     isEffectivePlanningSelectionValid(controller.availability, modelOverrides);
+  const canCreate = !controller.active && available && planningSelectionValid && goalValid;
   const availableManagedTools = (() => {
     const availability = controller.availability;
     if (availability?.available !== true) return [];
@@ -146,8 +147,8 @@ export function AgentPlanningWorkspace({
       current?.status === "awaiting_approval" &&
       editedSession.current !== current.agent_session_id
     ) {
-      const restoredGoal = goal.trim();
-      if (restoredGoal.length > 0) {
+      const restoredGoal = goal;
+      if (restoredGoal.trim().length > 0) {
         setSubmittedGoal((submitted) => submitted ?? restoredGoal);
       }
       setEditing(false);
@@ -163,14 +164,14 @@ export function AgentPlanningWorkspace({
   }, [controller.session, goal, onTaskStarted]);
 
   const plan = useCallback(async () => {
-    if (!available || !planningSelectionValid || !goalValid) return;
+    if (!canCreate) return;
     const request: AgentPlanRequestIpcV1["request"] = agentGoalRequestIpcSchema.parse({
       budget: DEFAULT_BUDGET,
       capability_requirements: [],
       constraints: {},
       context_scopes: referencedContextScopes(controller.documents, projectId),
       desired_artifact_kinds: ["video"],
-      goal: goal.trim(),
+      goal,
       ...(selectedManagedTools.length === 0 ? {} : {
         managed_tools: {
           max_calls: managedToolBudget,
@@ -192,13 +193,11 @@ export function AgentPlanningWorkspace({
       setEditing(false);
     }
   }, [
-    available,
+    canCreate,
     controller,
     goal,
-    goalValid,
     managedToolBudget,
     modelOverrides,
-    planningSelectionValid,
     projectId,
     selectedManagedTools,
     workspace,
@@ -417,7 +416,7 @@ export function AgentPlanningWorkspace({
             ) : null}
             <button
               className="action-button"
-              disabled={!available || !planningSelectionValid || !goalValid || busy}
+              disabled={!canCreate}
               onClick={() => void plan()}
               type="button"
             >

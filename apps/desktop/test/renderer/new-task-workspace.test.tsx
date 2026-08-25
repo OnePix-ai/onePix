@@ -126,6 +126,7 @@ function apiHarness() {
 
 function renderWorkspace(
   selection: TaskWorkspaceSelectionV1 & {
+    readonly draftRevision?: number;
     readonly locked: boolean;
     readonly reconfirmOutput: boolean;
   },
@@ -739,6 +740,56 @@ describe("NewTaskWorkspace", () => {
       }),
     ));
     await waitFor(() => expect(onWorkspaceLocked).toHaveBeenCalledTimes(1));
+  });
+
+  it("resets an explicit Agent planning override for a fresh draft revision", async () => {
+    const harness = apiHarness();
+    vi.mocked(harness.api.agent.current).mockResolvedValue({
+      availability: {
+        available: true,
+        capability_defaults: {},
+        capability_catalog: [
+          ...AGENT_CAPABILITY_CATALOG,
+          {
+            ...AGENT_CAPABILITY_CATALOG[0],
+            model_display_name: "Alternate planning model",
+            model_id: "alternate-planning-model",
+            provider_id: "alternate-planning-provider",
+          },
+        ],
+      },
+      session: null,
+    });
+    const view = renderWorkspace({
+      display_title: "新任务",
+      locked: false,
+      output_policy: "global",
+      reconfirmOutput: false,
+    }, { api: harness.api });
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByText("模型设置", { selector: "summary" }));
+    const planning = screen.getByRole("combobox", { name: /规划/ });
+    await user.selectOptions(
+      planning,
+      within(planning).getByRole("option", { name: "Alternate planning model" })
+        .getAttribute("value")!,
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "描述你想创作的内容" }),
+      "制作一支春季新品短片",
+    );
+    expect(screen.getByRole("button", { name: "创建" })).toHaveProperty("disabled", false);
+
+    view.rerenderSelection({
+      display_title: "新任务",
+      draftRevision: 1,
+      locked: false,
+      output_policy: "global",
+      reconfirmOutput: false,
+    });
+
+    expect(await screen.findByRole("button", { name: "创建" })).toHaveProperty("disabled", true);
   });
 });
 

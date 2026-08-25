@@ -92,6 +92,18 @@ const PLANNING = agentSessionViewSchema.parse({
   status: "planning",
   updated_at: NOW,
 });
+const ASSEMBLING = agentSessionViewSchema.parse({
+  ...PLANNING,
+  status: "assembling",
+});
+const STARTING = agentSessionViewSchema.parse({
+  ...AWAITING,
+  status: "starting",
+});
+const REJECTED = agentSessionViewSchema.parse({
+  ...AWAITING,
+  status: "rejected",
+});
 const STARTED = agentSessionViewSchema.parse({
   ...AWAITING,
   pipeline_task_id: "task_agent_started",
@@ -191,6 +203,8 @@ describe("inline Agent planning workspace", () => {
     expect(await screen.findByText("brief.md")).toBeDefined();
     expect(container.textContent).not.toContain("/tmp/");
 
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
+      .not.toHaveProperty("disabled", true));
     await user.click(screen.getByRole("button", { name: "Create" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     const conversation = screen.getByRole("log", { name: "Agent conversation" });
@@ -222,6 +236,10 @@ describe("inline Agent planning workspace", () => {
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
       .toContain("Create a concise launch video.");
     expect(document.activeElement).toBe(goal);
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+    harness.emit(REJECTED, 2);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
+      .not.toHaveProperty("disabled", true));
     await user.click(screen.getByRole("button", { name: "Create" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
 
@@ -263,6 +281,30 @@ describe("inline Agent planning workspace", () => {
     const goal = screen.getByRole("textbox", { name: "Describe what you want to create" });
     expect(document.activeElement).toBe(goal);
     expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
+  });
+
+  it("disables Create for recovered active sessions after initial loading completes", async () => {
+    for (const [session, status] of [
+      [ASSEMBLING, "Assembling context"],
+      [PLANNING, "Planning"],
+      [STARTING, "Starting task"],
+    ] as const) {
+      const harness = createWorkspaceApi(session);
+      const view = render(
+        <TaskWorkspace
+          agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+          api={harness.api}
+          utilityReady
+          workflowCatalogRevision={0}
+        />,
+      );
+
+      await userEvent.click(screen.getByRole("switch", { name: "Manual parameters" }));
+      await waitFor(() => expect(screen.getByRole("status").textContent).toBe(status));
+      expect(await screen.findByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+      expect(harness.agent.plan).not.toHaveBeenCalled();
+      view.unmount();
+    }
   });
 
   it("shows the frozen exact profile and blocks approval when the catalog drifts", async () => {
@@ -542,6 +584,25 @@ describe("inline Agent planning workspace", () => {
         },
       }),
     }));
+
+    await user.click(screen.getByRole("button", { name: "Revise" }));
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+    harness.emit(REJECTED, 1);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
+      .not.toHaveProperty("disabled", true));
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    expect(harness.agent.plan).toHaveBeenLastCalledWith(expect.objectContaining({
+      request: expect.objectContaining({
+        model_overrides: {
+          planning: {
+            model_id: "explicit-planning-model",
+            profile_id: PROFILE_ID,
+            provider_id: "explicit-planning-provider",
+          },
+          schema_version: 1,
+        },
+      }),
+    }));
   });
 
   it("rejects a reviewed plan through the owned session binding", async () => {
@@ -594,7 +655,7 @@ describe("inline Agent planning workspace", () => {
     });
   });
 
-  it("accepts a 256 KiB goal without a normal-use byte counter", async () => {
+  it("accepts an exact 256 KiB UTF-8 goal without a normal-use byte counter", async () => {
     const harness = createWorkspaceApi();
     render(
       <TaskWorkspace
@@ -609,16 +670,17 @@ describe("inline Agent planning workspace", () => {
     const goal = await screen.findByRole("textbox", {
       name: "Describe what you want to create",
     });
-    fireEvent.change(goal, { target: { value: "a".repeat(MAX_AGENT_GOAL_BYTES) } });
+    const exactGoal = "你".repeat(Math.floor(MAX_AGENT_GOAL_BYTES / 3)) + "a";
+    fireEvent.change(goal, { target: { value: exactGoal } });
 
-    expect((goal as HTMLTextAreaElement).value).toHaveLength(MAX_AGENT_GOAL_BYTES);
+    expect((goal as HTMLTextAreaElement).value).toBe(exactGoal);
     expect(goal.getAttribute("aria-describedby")).toBeNull();
     expect(screen.queryByText(/bytes$/iu)).toBeNull();
     expect(screen.queryByText("Goal is too long")).toBeNull();
     expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", false);
   });
 
-  it("keeps oversized goals intact while disabling Create with one inline error", async () => {
+  it("keeps a UTF-8 plus-one goal intact while disabling Create with one inline error", async () => {
     const harness = createWorkspaceApi();
     render(
       <TaskWorkspace
@@ -633,10 +695,59 @@ describe("inline Agent planning workspace", () => {
     const goal = await screen.findByRole("textbox", {
       name: "Describe what you want to create",
     });
-    fireEvent.change(goal, { target: { value: "a".repeat(MAX_AGENT_GOAL_BYTES + 1) } });
+    const oversizedGoal = "你".repeat(Math.floor(MAX_AGENT_GOAL_BYTES / 3)) + "ab";
+    fireEvent.change(goal, { target: { value: oversizedGoal } });
 
-    expect((goal as HTMLTextAreaElement).value).toHaveLength(MAX_AGENT_GOAL_BYTES + 1);
+    expect((goal as HTMLTextAreaElement).value).toBe(oversizedGoal);
     expect(screen.getByText("Goal is too long").getAttribute("role")).toBe("alert");
     expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+  });
+
+  it("counts whitespace toward the raw goal byte limit", async () => {
+    const harness = createWorkspaceApi();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    const goal = await screen.findByRole("textbox", {
+      name: "Describe what you want to create",
+    });
+    const whitespaceOverflow = `${" ".repeat(MAX_AGENT_GOAL_BYTES)}goal`;
+    fireEvent.change(goal, { target: { value: whitespaceOverflow } });
+
+    expect((goal as HTMLTextAreaElement).value).toBe(whitespaceOverflow);
+    expect(screen.getByText("Goal is too long")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+  });
+
+  it("submits the goal without trimming surrounding whitespace", async () => {
+    const harness = createWorkspaceApi();
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    const goal = await screen.findByRole("textbox", {
+      name: "Describe what you want to create",
+    });
+    const rawGoal = "  Create a concise launch video.  ";
+    fireEvent.change(goal, { target: { value: rawGoal } });
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ goal: rawGoal }),
+    }));
   });
 });
