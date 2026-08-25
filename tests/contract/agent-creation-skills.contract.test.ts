@@ -19,6 +19,7 @@ import {
 const expectedCatalog = [
   "action-transfer",
   "asset-based",
+  "audio-transcription",
   "batch",
   "configuration-management",
   "digital-human",
@@ -42,6 +43,15 @@ const mediaExecution = {
 const expectedExecution = {
   "action-transfer": { ...mediaExecution, worker_role: "action-transfer-worker" },
   "asset-based": { ...mediaExecution, worker_role: "asset-based-worker" },
+  "audio-transcription": {
+    allowed_commands: [
+      { id: "pipeline.execute", version: "1.0.0" },
+    ],
+    completion_artifact_kinds: ["pipeline-task"],
+    max_retries: 1,
+    max_turns: 8,
+    worker_role: "audio-transcription-worker",
+  },
   batch: { ...mediaExecution, worker_role: "batch-worker" },
   "configuration-management": {
     allowed_commands: [
@@ -93,6 +103,7 @@ describe("reviewed built-in Agent Skills", () => {
       .toEqual([
         ["action-transfer", "action-transfer"],
         ["asset-based", "asset-based"],
+        ["audio-transcription", "audio-transcription"],
         ["batch", "standard"],
         ["configuration-management", undefined],
         ["digital-human", "digital-human"],
