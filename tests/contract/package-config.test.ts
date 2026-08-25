@@ -1081,7 +1081,15 @@ describe("desktop package configuration", () => {
     const emitted: Array<{ fileName: string; source: string; type: "asset" }> = [];
     const first = join(repositoryRoot, "apps", "desktop", "src", "main", "index.ts");
     const second = join(repositoryRoot, "apps", "desktop", "src", "utility", "index.ts");
-    const inputs = await Promise.all([first, second].map(async (path) => ({
+    const typeOnlyProviderInput = join(
+      repositoryRoot,
+      "packages",
+      "provider-adapters",
+      "src",
+      "tts",
+      "http.ts",
+    );
+    const inputs = await Promise.all([first, second, typeOnlyProviderInput].map(async (path) => ({
       path: path.slice(repositoryRoot.length + 1).split("\\").join("/"),
       sha256: createHash("sha256").update(await readFile(path)).digest("hex"),
     })));
@@ -1808,6 +1816,7 @@ describe("desktop package configuration", () => {
         "library",
         "project",
         "providers",
+        "renderStyles",
         "resource",
         "settings",
         "storage",
@@ -1878,6 +1887,7 @@ describe("desktop package configuration", () => {
     const profile = join(tmpdir(), "onepix-isolated-home");
 
     expect(verifier.isolatedSmokeEnvironment("darwin", profile, source)).toMatchObject({
+      CFFIXED_USER_HOME: profile,
       ELECTRON_ENABLE_LOGGING: "1",
       HOME: profile,
       SAFE: "kept",

@@ -12,6 +12,9 @@ function desktopPath(relativePath: string): string {
 }
 
 const repositoryRoot = resolve(desktopPath("../../"));
+const typeOnlyMainBuildInputs = Object.freeze([
+  "packages/provider-adapters/src/tts/http.ts",
+]);
 const updateSignaturePolicy = process.env.RELEASE_PROTECTED === "1"
   ? "protected"
   : "unsigned";
@@ -55,6 +58,14 @@ function mainBuildInputs(): Plugin {
       for (const record of records) {
         if (seen.has(record.path)) this.error(`PROVIDER_CORE Main build input is duplicated: ${record.path}`);
         seen.add(record.path);
+      }
+      for (const path of typeOnlyMainBuildInputs) {
+        if (seen.has(path)) continue;
+        records.push({
+          path,
+          source: readFileSync(resolve(repositoryRoot, path)),
+        });
+        seen.add(path);
       }
       const manifest = {
         inputs: records

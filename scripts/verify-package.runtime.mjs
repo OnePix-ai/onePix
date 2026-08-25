@@ -164,6 +164,7 @@ const EXPECTED_API_KEYS = [
   "library",
   "project",
   "providers",
+  "renderStyles",
   "resource",
   "settings",
   "storage",
@@ -5392,6 +5393,7 @@ export function isolatedSmokeEnvironment(platform, profilePath, environment) {
   }
   return Object.freeze({
     ...environment,
+    ...(platform === "darwin" ? { CFFIXED_USER_HOME: profilePath } : {}),
     ELECTRON_ENABLE_LOGGING: "1",
     HOME: profilePath,
     USERPROFILE: profilePath,
