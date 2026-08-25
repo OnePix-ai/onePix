@@ -19,10 +19,14 @@ import type { TaskWorkspaceRecordV1 } from "@onepix/domain";
 import { FsTaskWorkspaceStore } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AtomicJsonDeletePaths } from "../src/atomic-json.js";
+import {
+  ensureTasksRoot,
+  type AtomicJsonDeletePaths,
+} from "../src/atomic-json.js";
 
 const fsAudit = vi.hoisted(() => ({
   afterClose: undefined as ((path: string) => Promise<void> | undefined) | undefined,
+  afterHandleStat: undefined as ((path: string) => Promise<void> | undefined) | undefined,
   afterLstat: undefined as ((path: string) => Promise<void> | undefined) | undefined,
   afterSync: undefined as ((path: string) => Promise<void> | undefined) | undefined,
   failMkdir: undefined as ((path: string) => boolean) | undefined,
@@ -73,6 +77,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const path = String(args[0]);
       const handle = await actual.open(...args);
       const originalClose = handle.close.bind(handle);
+      const originalStat = handle.stat.bind(handle);
       const originalSync = handle.sync.bind(handle);
       Object.defineProperty(handle, "close", {
         configurable: true,
@@ -91,6 +96,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           await originalSync();
           const afterSync = fsAudit.afterSync?.(path);
           if (afterSync !== undefined) await afterSync;
+        },
+      });
+      Object.defineProperty(handle, "stat", {
+        configurable: true,
+        value: async (...statArgs: Parameters<typeof originalStat>) => {
+          const result = await originalStat(...statArgs);
+          const afterHandleStat = fsAudit.afterHandleStat?.(path);
+          if (afterHandleStat !== undefined) {
+            fsAudit.afterHandleStat = undefined;
+            await afterHandleStat;
+          }
+          return result;
         },
       });
       return handle;
@@ -138,6 +155,7 @@ describe("FsTaskWorkspaceStore", () => {
 
   beforeEach(async () => {
     fsAudit.afterClose = undefined;
+    fsAudit.afterHandleStat = undefined;
     fsAudit.afterLstat = undefined;
     fsAudit.afterSync = undefined;
     fsAudit.failMkdir = undefined;
@@ -359,6 +377,16 @@ describe("FsTaskWorkspaceStore", () => {
     expect(results.filter(({ status }) => status === "rejected")).toHaveLength(1);
     const loaded = await first.load(TASK_ID);
     expect(["春季新品短片", "并发替换"]).toContain(loaded?.display_title);
+  });
+
+  it("keeps an existing tasks-root guard stable across legitimate child entry churn", async () => {
+    let tasksRootStats = 0;
+    fsAudit.afterHandleStat = (path) => {
+      if (path !== tasksRoot || ++tasksRootStats !== 2) return undefined;
+      return mkdir(join(tasksRoot, "concurrent-child"), { mode: 0o700 });
+    };
+
+    await expect(ensureTasksRoot(tasksRoot)).resolves.toMatchObject({ path: tasksRoot });
   });
 
   it("returns ownership when the final directory sync rejects after publication", async () => {

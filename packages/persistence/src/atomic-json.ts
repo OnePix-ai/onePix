@@ -1587,10 +1587,10 @@ async function ensureChildDirectory(
     }
     assertDirectoryContainment(parentGuard, childGuard);
     await parentGuard.assertStable(true);
-    await childGuard.assertStable();
+    await childGuard.assertStable(true);
     await parentGuard.sync(true);
     await parentGuard.assertStable(true);
-    await childGuard.assertStable();
+    await childGuard.assertStable(true);
     return childGuard;
   } catch (error) {
     await childGuard?.close().catch(() => undefined);
