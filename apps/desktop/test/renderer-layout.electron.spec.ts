@@ -572,9 +572,9 @@ describe("onePix renderer Electron layout fixture", () => {
         await page.getByRole("combobox", { exact: true, name: "Visual" })
           .selectOption({ index: 1 });
         await expect.poll(() =>
-          page.getByRole("button", { name: "Create" }).isEnabled()
+          page.getByRole("button", { exact: true, name: "Create" }).isEnabled()
         ).toBe(true);
-        await page.getByRole("button", { name: "Create" }).click();
+        await page.getByRole("button", { exact: true, name: "Create" }).click();
         await page.getByRole("list", { name: "Batch items" }).waitFor();
         await expect.poll(() =>
           page.locator(".batch-progress-row").count()
@@ -647,10 +647,10 @@ describe("onePix renderer Electron layout fixture", () => {
         await page.getByRole("button", { exact: true, name: "Script" }).click();
         await page.getByRole("combobox", { exact: true, name: "Rendering style" }).waitFor();
         await expect.poll(() =>
-          page.getByRole("button", { name: "Create" }).isEnabled()
+          page.getByRole("button", { exact: true, name: "Create" }).isEnabled()
         ).toBe(true);
         await page.getByRole("textbox", { exact: true, name: "Script" }).fill("Renderer layout task");
-        await page.getByRole("button", { name: "Create" }).click();
+        await page.getByRole("button", { exact: true, name: "Create" }).click();
         await page.getByRole("heading", { name: "Task started" }).waitFor();
         await application.evaluate(({ BrowserWindow }, { action, channel }) => {
           BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
@@ -677,7 +677,7 @@ describe("onePix renderer Electron layout fixture", () => {
           });
         }, taskEventChannel);
         await expect.poll(() =>
-          page.getByRole("button", { name: "Create" }).isEnabled()
+          page.getByRole("button", { exact: true, name: "Create" }).isEnabled()
         ).toBe(true);
         await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
         await page.getByTestId("render-style-workbench").waitFor();
@@ -1195,7 +1195,10 @@ describe("onePix renderer Electron layout fixture", () => {
       });
 
       await page.getByRole("button", { name: "Open projects" }).click();
-      await page.getByRole("button", { exact: true, name: "Skills" }).click();
+      await page.getByRole("button", { exact: true, name: "Skill library" }).click();
+      await page.getByRole("heading", { exact: true, name: "Skill library" }).waitFor();
+      await page.getByRole("button", { name: "Select library-management" }).click();
+      await page.getByRole("button", { name: "Open Skill library" }).click();
       const skillDetails = page.getByRole("form", { name: "Skill details" });
       await skillDetails.waitFor();
       const executionPolicy = skillDetails.getByRole("textbox", {
