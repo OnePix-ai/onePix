@@ -79,6 +79,11 @@ export function createLongRunSchedule(): Readonly<{
 
 export function createLongRunReport(value: unknown): ReleaseHardeningLongRunReport;
 
+export function selectStableUtilityMetrics(
+  samples: readonly ReleaseHardeningUtilityProcessMetrics[],
+  label: "baseline" | "final",
+): ReleaseHardeningUtilityProcessMetrics;
+
 export function runLongRunProtocol(options: {
   readonly candidateSha: string;
   readonly cleanup: () => Promise<{ readonly orphan_process_count: number }>;

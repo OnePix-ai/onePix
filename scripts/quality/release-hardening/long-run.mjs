@@ -48,6 +48,8 @@ const desktopMain = join(
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron");
 const execFileAsync = promisify(execFile);
+const utilityMetricSampleCount = 5;
+const utilityMetricSampleDelayMs = 100;
 
 export const RELEASE_HARDENING_LONG_RUN_PROTOCOL = Object.freeze({
   cancel_cycles: 10,
@@ -131,6 +133,29 @@ function parseMetrics(value, label) {
     active_handles: nonNegativeInteger(value.active_handles, `${label} handles`),
     pid: positiveInteger(value.pid, `${label} PID`),
     rss_bytes: positiveInteger(value.rss_bytes, `${label} RSS`),
+  });
+}
+
+export function selectStableUtilityMetrics(samples, label) {
+  if (
+    !["baseline", "final"].includes(label) ||
+    !Array.isArray(samples) ||
+    samples.length !== utilityMetricSampleCount
+  ) {
+    fail("Utility metric sample window is invalid");
+  }
+  const parsed = samples.map((sample) => parseMetrics(sample, `${label} sample`));
+  const pid = parsed[0].pid;
+  if (parsed.some((sample) => sample.pid !== pid)) {
+    fail(`${label} samples must observe the same Utility process`);
+  }
+  const median = (field) => [...parsed]
+    .sort((left, right) => left[field] - right[field])
+    [Math.floor(parsed.length / 2)][field];
+  return freeze({
+    active_handles: median("active_handles"),
+    pid,
+    rss_bytes: median("rss_bytes"),
   });
 }
 
@@ -387,12 +412,23 @@ export async function runReleaseHardeningLongRunCli() {
         };
       },
       inspectSafety: async () => inspectFixtureSafety(onePixRoot),
-      measure: async () => {
-        const pid = await discoverOwnedUtilityPid({
-          parentPid: rootPid,
-          platform: platform(),
-        });
-        return readOwnedUtilityProcessMetrics({ pid, platform: platform() });
+      measure: async (label) => {
+        const samples = [];
+        for (let index = 0; index < utilityMetricSampleCount; index += 1) {
+          const pid = await discoverOwnedUtilityPid({
+            parentPid: rootPid,
+            platform: platform(),
+          });
+          samples.push(await readOwnedUtilityProcessMetrics({
+            pid,
+            platform: platform(),
+          }));
+          if (index + 1 < utilityMetricSampleCount) {
+            await new Promise((resolveDelay) =>
+              setTimeout(resolveDelay, utilityMetricSampleDelayMs));
+          }
+        }
+        return selectStableUtilityMetrics(samples, label);
       },
       outputPath: join(
         repositoryRoot,

@@ -5,6 +5,7 @@ import {
   createLongRunSchedule,
   RELEASE_HARDENING_LONG_RUN_PIPELINES,
   RELEASE_HARDENING_LONG_RUN_PROTOCOL,
+  selectStableUtilityMetrics,
 } from "../../scripts/quality/release-hardening/long-run.mjs";
 import {
   discoverOwnedUtilityPid,
@@ -103,6 +104,27 @@ describe("ReleaseHardening long-run policy", () => {
       .toThrow(/paid/iu);
     expect(() => createLongRunReport({ ...reportInput(), orphan_process_count: 1 }))
       .toThrow(/orphan/iu);
+  });
+
+  it("uses a same-process median window instead of a single RSS outlier", () => {
+    expect(selectStableUtilityMetrics([
+      { active_handles: 45, pid: 401, rss_bytes: 300 * 1024 * 1024 },
+      { active_handles: 46, pid: 401, rss_bytes: 302 * 1024 * 1024 },
+      { active_handles: 90, pid: 401, rss_bytes: 700 * 1024 * 1024 },
+      { active_handles: 44, pid: 401, rss_bytes: 301 * 1024 * 1024 },
+      { active_handles: 47, pid: 401, rss_bytes: 303 * 1024 * 1024 },
+    ], "baseline")).toEqual({
+      active_handles: 46,
+      pid: 401,
+      rss_bytes: 302 * 1024 * 1024,
+    });
+    expect(() => selectStableUtilityMetrics([
+      { active_handles: 45, pid: 401, rss_bytes: 300 * 1024 * 1024 },
+      { active_handles: 45, pid: 401, rss_bytes: 301 * 1024 * 1024 },
+      { active_handles: 45, pid: 402, rss_bytes: 302 * 1024 * 1024 },
+      { active_handles: 45, pid: 401, rss_bytes: 303 * 1024 * 1024 },
+      { active_handles: 45, pid: 401, rss_bytes: 304 * 1024 * 1024 },
+    ], "final")).toThrow(/same Utility process/iu);
   });
 
   it("rejects missing, reordered, unexpected, or failed task observations", () => {
