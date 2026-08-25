@@ -370,6 +370,7 @@ const namedOpenAiTemplate = Object.freeze({
       placeholder: "replace-with-provider-model-id",
     },
   ],
+  invocation_scopes: ["agent-interactive", "direct"],
   model_catalog: { max_models: 10_000, mode: "refreshable" },
   profile_defaults: {
     adapter: { id: "llm-text", version: "1.0.0" },
@@ -402,6 +403,7 @@ const chatterboxTemplate = Object.freeze({
     { kind: "origin", name: "origin" },
     { kind: "model-id", name: "model_id" },
   ],
+  invocation_scopes: ["agent-interactive", "direct"],
   profile_defaults: {
     adapter: { id: "direct-tts", version: "1.0.0" },
     credential_kind: "none",
@@ -436,6 +438,7 @@ const providerTemplates = Object.freeze([...providerProfiles.map((profile) => ({
         { default: "http", kind: "enum", name: "progress", options: ["http", "websocket"] },
       ]
     : [],
+  invocation_scopes: ["agent-interactive", "direct"],
   profile_defaults: {
     adapter: profile.adapter,
     credential_kind: profile.credential_kind,

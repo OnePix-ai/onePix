@@ -218,7 +218,8 @@ test("keeps interrupted updates inside one safe localized settings flow", async 
     await expect(update.getByText(
       "Installation will wait until active tasks finish.",
     )).toBeVisible();
-    await page.getByRole("button", { name: "Simplified Chinese" }).click();
+    await page.getByRole("combobox", { name: "Interface language" })
+      .selectOption("zh-CN");
     await expect(update.getByRole("heading", { name: "更新" })).toBeVisible();
     await expect(update.getByText("将在进行中的任务结束后安装。")).toBeVisible();
 
