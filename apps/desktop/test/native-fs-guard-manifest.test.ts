@@ -78,6 +78,7 @@ async function developmentResourceHarness() {
   return {
     helperPath: await realpath(helperPath),
     resourcesRoot: await realpath(resourcesRoot),
+    runtimeRoot: await realpath(runtimeRoot),
   };
 }
 
@@ -133,7 +134,7 @@ describe("native filesystem guard resolver", () => {
     const resolver = new NativeFsGuardResolver({
       executionMode: "development",
       platform: "darwin",
-      resourcesRoot: harness.resourcesRoot,
+      resourcesRoot: harness.runtimeRoot,
       target,
     });
 

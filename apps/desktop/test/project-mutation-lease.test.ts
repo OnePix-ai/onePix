@@ -177,11 +177,13 @@ describe("native filesystem guard startup derivation", () => {
       join("/", "repo", "apps", "desktop"),
       false,
       join("/", "fixture", "resources"),
-    )).toBe(join("/", "repo", "resources"));
+      "darwin-x64",
+    )).toBe(join("/", "repo", ".cache", "native-fs-guard", "darwin-x64"));
     expect(resolveNativeFsGuardResourcesRoot(
       join("/", "Applications", "onePix.app", "Contents", "Resources", "app.asar"),
       true,
       join("/", "Applications", "onePix.app", "Contents", "Resources"),
+      "darwin-x64",
     )).toBe(join("/", "Applications", "onePix.app", "Contents", "Resources"));
   });
 

@@ -359,11 +359,16 @@ async function bootstrap(): Promise<void> {
   const e2eResourcesRoot = e2eMode
     ? process.env.ONEPIX_E2E_RESOURCES_ROOT
     : undefined;
+  const nativeFsGuardRuntimeTarget = nativeFsGuardTarget(
+    process.platform,
+    process.arch,
+  );
   const nativeFsGuardResourcesRoot = await canonicalizeProtocolRoot(
     resolveNativeFsGuardResourcesRoot(
       appRoot,
       app.isPackaged,
       normalize(process.resourcesPath),
+      nativeFsGuardRuntimeTarget,
     ),
   );
   const resourcesRoot = await canonicalizeProtocolRoot(
@@ -425,7 +430,7 @@ async function bootstrap(): Promise<void> {
       executionMode: app.isPackaged ? "packaged" : "development",
       leaseRoot: projectLeaseRoot,
       resourcesRoot: nativeFsGuardResourcesRoot,
-      target: nativeFsGuardTarget(process.platform, process.arch),
+      target: nativeFsGuardRuntimeTarget,
     }),
   );
   const projectService = new ProjectService({

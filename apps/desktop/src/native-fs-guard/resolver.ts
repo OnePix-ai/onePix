@@ -6,7 +6,7 @@ import {
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
@@ -173,21 +173,21 @@ async function resolveRuntimeLayout(
       root: resourcesRoot,
     });
   }
-  if (executionMode !== "development" || basename(resourcesRoot) !== "resources") {
+  if (executionMode !== "development") {
     throw failure();
   }
-  const repositoryRoot = await realpath(resolve(resourcesRoot, ".."));
-  if (join(repositoryRoot, "resources") !== resourcesRoot) throw failure();
-  const configuredRuntimeRoot = resolveContained(
-    repositoryRoot,
-    join(".cache", "native-fs-guard", options.target),
-  );
-  const runtimeRoot = await realpath(configuredRuntimeRoot);
-  if (runtimeRoot !== configuredRuntimeRoot) throw failure();
+  const nativeGuardRoot = dirname(resourcesRoot);
+  const cacheRoot = dirname(nativeGuardRoot);
+  if (
+    basename(resourcesRoot) !== options.target ||
+    basename(nativeGuardRoot) !== "native-fs-guard" ||
+    basename(cacheRoot) !== ".cache" ||
+    join(cacheRoot, "native-fs-guard", options.target) !== resourcesRoot
+  ) throw failure();
   return Object.freeze({
     executionMode,
     manifestRelativePath: "manifest.json",
-    root: runtimeRoot,
+    root: resourcesRoot,
   });
 }
 

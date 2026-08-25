@@ -21,17 +21,33 @@ export function resolveNativeFsGuardResourcesRoot(
   appRoot: string,
   isPackaged: boolean,
   packagedResourcesRoot: string,
+  target: NativeFsGuardRuntimeTarget,
 ): string {
   if (
     typeof appRoot !== "string" ||
     !isAbsolute(appRoot) ||
     normalize(appRoot) !== appRoot ||
     appRoot.includes("\u0000") ||
-    typeof isPackaged !== "boolean"
+    typeof isPackaged !== "boolean" ||
+    ![
+      "darwin-x64",
+      "darwin-arm64",
+      "win32-x64",
+      "linux-x64",
+    ].includes(target)
   ) {
     throw unavailable();
   }
-  if (!isPackaged) return normalize(join(appRoot, "..", "..", "resources"));
+  if (!isPackaged) {
+    return normalize(join(
+      appRoot,
+      "..",
+      "..",
+      ".cache",
+      "native-fs-guard",
+      target,
+    ));
+  }
   if (
     typeof packagedResourcesRoot !== "string" ||
     !isAbsolute(packagedResourcesRoot) ||
