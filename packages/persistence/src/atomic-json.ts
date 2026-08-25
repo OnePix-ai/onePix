@@ -39,9 +39,19 @@ import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 export const MAX_JSON_BYTES = 1_048_576;
 export const STORAGE_FAILURE_MESSAGE = "Storage operation failed";
 
+const MAX_CREATE_ONLY_JSON_BYTES = 8 * MAX_JSON_BYTES;
 const SAFE_FILE_NAME = /^[a-z][a-z0-9.-]{0,63}$/u;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 const CREATE_ONLY_TEMP_SLOTS = 32;
+
+function validateCreateOnlyJsonByteLimit(value: number): number {
+  if (
+    !Number.isSafeInteger(value) ||
+    value < 1 ||
+    value > MAX_CREATE_ONLY_JSON_BYTES
+  ) throw new StorageFailure();
+  return value;
+}
 
 export interface DirectoryIdentityToken {
   readonly dev: number;
@@ -677,13 +687,23 @@ export async function readCreateOnlyAtomicJson<T>(
   fileName: string,
   parse: (value: unknown) => T,
   expectedDirectory?: DirectoryIdentityToken,
+  maximumBytes = MAX_JSON_BYTES,
 ): Promise<T | undefined> {
   assertFileName(fileName);
   try {
+    const byteLimit = validateCreateOnlyJsonByteLimit(maximumBytes);
     await withDirectoryGuard(directory, async (guard) => {
       await recoverCreateOnlyLink(directory, fileName, guard);
     }, expectedDirectory);
-    return await readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false, false);
+    return await readAtomicJsonFile(
+      directory,
+      fileName,
+      parse,
+      expectedDirectory,
+      false,
+      false,
+      byteLimit,
+    );
   } catch (error) {
     throw asStorageFailure(error);
   }
@@ -704,6 +724,7 @@ async function readAtomicJsonFile<T>(
   expectedDirectory: DirectoryIdentityToken | undefined,
   allowRootIndex: boolean,
   requirePrivateMode: boolean,
+  maximumBytes = MAX_JSON_BYTES,
 ): Promise<T | undefined> {
   assertFileName(fileName, allowRootIndex);
   const target = join(directory, fileName);
@@ -727,11 +748,11 @@ async function readAtomicJsonFile<T>(
       await assertOpenRegularFile(target, handle, before);
       const opened = await handle.stat();
       if (requirePrivateMode && (opened.mode & 0o777) !== 0o600) throw new StorageFailure();
-      if (opened.size > MAX_JSON_BYTES) {
+      if (opened.size > maximumBytes) {
         throw new StorageFailure();
       }
       await guard.assertStable();
-      const bytes = await readFileHandleBounded(handle, MAX_JSON_BYTES);
+      const bytes = await readFileHandleBounded(handle, maximumBytes);
       await guard.assertStable();
       await assertOpenRegularFile(target, handle, before);
       if (requirePrivateMode && ((await handle.stat()).mode & 0o777) !== 0o600) throw new StorageFailure();
@@ -785,8 +806,10 @@ export async function writeAtomicCanonicalJsonIfAbsent(
   value: unknown,
   expectedDirectory?: DirectoryIdentityToken,
   hooks: AtomicJsonCreateOnlyHooks = {},
+  maximumBytes = MAX_JSON_BYTES,
 ): Promise<AtomicJsonCreateOnlyOutcome> {
   assertFileName(fileName);
+  const byteLimit = validateCreateOnlyJsonByteLimit(maximumBytes);
   const target = join(directory, fileName);
   let temporary: string | undefined;
   let handle: FileHandle | undefined;
@@ -799,7 +822,7 @@ export async function writeAtomicCanonicalJsonIfAbsent(
       }
       const serialized = canonicalJson(value);
       const encoded = Buffer.from(`${serialized}\n`, "utf8");
-      if (encoded.byteLength > MAX_JSON_BYTES) throw new StorageFailure();
+      if (encoded.byteLength > byteLimit) throw new StorageFailure();
 
       await guard.assertStable();
       for (let slot = 0; slot < CREATE_ONLY_TEMP_SLOTS; slot += 1) {

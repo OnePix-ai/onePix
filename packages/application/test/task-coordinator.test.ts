@@ -218,6 +218,41 @@ function createHarness(options: {
 }
 
 describe("DefaultTaskCoordinator", () => {
+  test("separates durable Task admission from background Pipeline completion", async () => {
+    const harness = createHarness();
+    const outcome = deferred<PipelineExecutionOutcome>();
+    harness.execution.startImplementation = () => outcome.promise;
+
+    const operation = harness.coordinator.startWithAcceptance(TASK_ID, REQUEST, {
+      provider_invocation_scope: "agent-interactive",
+    });
+
+    await expect(operation.accepted).resolves.toBeUndefined();
+    expect(harness.taskStore.saved[0]).toMatchObject({
+      provider_invocation_scope: "agent-interactive",
+      status: "running",
+    });
+    let completed = false;
+    void operation.completion.then(() => { completed = true; });
+    await Promise.resolve();
+    expect(completed).toBe(false);
+
+    outcome.resolve({ status: "completed", output: null });
+    await expect(operation.completion).resolves.toBeUndefined();
+  });
+
+  test("rejects Task admission when the running record is not durable", async () => {
+    const harness = createHarness();
+    const failure = new Error("running record unavailable");
+    harness.taskStore.saveRun = async () => { throw failure; };
+
+    const operation = harness.coordinator.startWithAcceptance(TASK_ID, REQUEST);
+
+    await expect(operation.accepted).rejects.toBe(failure);
+    await expect(operation.completion).rejects.toBe(failure);
+    expect(harness.execution.starts).toEqual([]);
+  });
+
   test("persists Direct admission by default and exact Agent admission when trusted", async () => {
     const direct = createHarness();
     await direct.coordinator.start(TASK_ID, REQUEST);

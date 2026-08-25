@@ -56,6 +56,11 @@ export interface TaskCoordinator {
   interruptAll(): Promise<readonly TaskId[]>;
 }
 
+export interface TaskStartOperation {
+  readonly accepted: Promise<void>;
+  readonly completion: Promise<void>;
+}
+
 export interface TaskCoordinatorDependencies {
   readonly clock: Clock;
   readonly completion?: TaskCompletionPort;
@@ -107,6 +112,26 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
     request: PipelineRequestV1,
     options?: { readonly provider_invocation_scope: ProviderInvocationScope },
   ): Promise<void> {
+    await this.#start(taskId, request, options);
+  }
+
+  startWithAcceptance(
+    taskId: TaskId,
+    request: PipelineRequestV1,
+    options?: { readonly provider_invocation_scope: ProviderInvocationScope },
+  ): TaskStartOperation {
+    const accepted = Promise.withResolvers<void>();
+    const completion = this.#start(taskId, request, options, accepted.resolve);
+    void completion.catch(accepted.reject);
+    return Object.freeze({ accepted: accepted.promise, completion });
+  }
+
+  async #start(
+    taskId: TaskId,
+    request: PipelineRequestV1,
+    options?: { readonly provider_invocation_scope: ProviderInvocationScope },
+    onAccepted?: () => void,
+  ): Promise<void> {
     const parsedTaskId = parseTaskId(taskId);
     const parsedRequest = parsePipelineRequest(request);
     const providerInvocationScope = parseProviderInvocationScope(
@@ -130,6 +155,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
 
     try {
       await this.#taskStore.saveRun(running);
+      onAccepted?.();
       await this.#executeAndPersist(
         running,
         (observer) => this.#execution.start(

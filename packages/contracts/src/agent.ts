@@ -208,6 +208,35 @@ const agentPlanCapabilitySelectionSchema = z.object({
   workflow_id: z.string().regex(/^[a-z][a-z0-9-]{0,127}$/u).optional(),
 }).strict();
 
+const agentBatchTopicsSchema = z.array(z.string().superRefine((value, context) => {
+  if (value.trim().length === 0) {
+    context.addIssue({ code: "custom", message: "Expected non-whitespace text" });
+  }
+  if ([...value].length > 10_000) {
+    context.addIssue({
+      code: "custom",
+      message: "Expected at most 10000 Unicode code points",
+    });
+  }
+})).min(1).max(100);
+
+const agentPlanExecutionViewSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.enum([
+      "action-transfer",
+      "asset-based",
+      "audio-transcription",
+      "digital-human",
+      "image-to-video",
+      "standard",
+    ]),
+  }).strict(),
+  z.object({
+    kind: z.literal("batch"),
+    topics: agentBatchTopicsSchema,
+  }).strict(),
+]);
+
 export const agentPlanSummarySchema = z.object({
   approval_points: z.array(approvalPointSchema).max(32),
   budget: budgetPolicySchema,
@@ -242,6 +271,7 @@ export const agentPlanSummarySchema = z.object({
     time_ms: z.number().int().min(0),
     tool_calls: z.number().int().min(0).max(256),
   }).strict(),
+  execution: agentPlanExecutionViewSchema.optional(),
   output_kinds: z.array(dottedIdentifierSchema).min(1).max(128),
   pipeline: pipelineReferenceSchema,
   plan_id: agentPlanIdSchema,

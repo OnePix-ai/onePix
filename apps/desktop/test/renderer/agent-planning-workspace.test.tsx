@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { OnePixApi } from "../../src/preload/api.js";
+import type { BatchEvent, OnePixApi } from "../../src/preload/api.js";
 import { scopedOnePixApi } from "../../src/renderer/src/features/tasks/NewTaskWorkspace.js";
 import { TaskWorkspace } from "../../src/renderer/src/features/tasks/TaskWorkspace.js";
 
@@ -110,6 +110,20 @@ const STARTED = agentSessionViewSchema.parse({
   revision: 3,
   status: "started",
 });
+const BATCH_AWAITING = agentSessionViewSchema.parse({
+  ...AWAITING,
+  plan: {
+    ...AWAITING.plan!,
+    execution: { kind: "batch", topics: ["first", "second"] },
+    pipeline: { id: "batch", version: "1.0.0" },
+  },
+});
+const BATCH_STARTED = agentSessionViewSchema.parse({
+  ...BATCH_AWAITING,
+  pipeline_task_id: "task_agent_batch_started",
+  revision: 3,
+  status: "started",
+});
 const FAILED_SPEECH_MODEL = agentSessionViewSchema.parse({
   ...PLANNING,
   error: {
@@ -129,6 +143,11 @@ const DOCUMENT = agentDocumentViewSchema.parse({
 
 function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
   const disposeAgent = vi.fn();
+  let batchListener: ((event: BatchEvent) => void) | undefined;
+  const batchSubscribe = vi.fn((_batchId: string, listener: (event: BatchEvent) => void) => {
+    batchListener = listener;
+    return vi.fn();
+  });
   const taskSubscribe = vi.fn(() => vi.fn());
   let agentListener: Parameters<OnePixApi["agent"]["subscribe"]>[0] | undefined;
   const agent = {
@@ -158,6 +177,11 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
   } satisfies OnePixApi["agent"];
   const api = {
     agent,
+    batch: {
+      cancel: vi.fn(async (batchId: string) => ({ batch_id: batchId })),
+      start: vi.fn(),
+      subscribe: batchSubscribe,
+    },
     providers: {
       capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
       workflowCatalog: async () => [],
@@ -178,7 +202,11 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
       display_title: "新任务",
       output_policy: "global",
     }),
+    batchSubscribe,
     disposeAgent,
+    emitBatch(event: BatchEvent) {
+      act(() => batchListener?.(event));
+    },
     emit(session: AgentSessionViewV1, sequence: number) {
       act(() => agentListener?.({ schema_version: 1, sequence, session, timestamp: NOW }));
     },
@@ -318,6 +346,55 @@ describe("inline Agent planning workspace", () => {
 
     unmount();
     expect(harness.disposeAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes an Agent Batch into Batch progress and cancellation ownership", async () => {
+    const harness = createWorkspaceApi();
+    harness.agent.plan.mockResolvedValue(BATCH_AWAITING);
+    harness.agent.approveAndStart.mockResolvedValue(BATCH_STARTED);
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create two batch videos.",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(await screen.findByRole("button", { name: "Approve and run" }));
+
+    await waitFor(() => expect(harness.batchSubscribe).toHaveBeenCalledWith(
+      "task_agent_batch_started",
+      expect.any(Function),
+    ));
+    expect(harness.taskSubscribe).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Batch activity")).toBeDefined();
+    expect(screen.getByText("first")).toBeDefined();
+    expect(screen.getByText("second")).toBeDefined();
+
+    harness.emitBatch({
+      active_index: null,
+      batch_id: "task_agent_batch_started",
+      completed: 2,
+      items: [
+        { index: 0, status: "succeeded", task_id: "task_batch_child_first" },
+        { index: 1, status: "succeeded", task_id: "task_batch_child_second" },
+      ],
+      phase: "completed",
+      schema_version: 1,
+      total: 2,
+    });
+
+    expect(document.querySelector(".batch-activity--completed")).not.toBeNull();
+    expect(screen.getByText("first")).toBeDefined();
+    expect(screen.getByText("second")).toBeDefined();
   });
 
   it("recovers an awaiting plan and returns keyboard focus to the goal on revise", async () => {

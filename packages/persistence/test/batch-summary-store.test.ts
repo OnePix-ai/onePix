@@ -12,10 +12,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  batchAdmissionSchema,
   batchCreateOutputSchema,
   type BatchCreateOutputV1,
 } from "@onepix/application/batch";
-import { FsBatchSummaryStore } from "@onepix/persistence";
+import {
+  FsAgentBatchAdmissionStore,
+  FsBatchSummaryStore,
+} from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 function summary(
@@ -96,6 +100,7 @@ describe("FsBatchSummaryStore", () => {
     await store.save("task_batch", replacement);
     expect(JSON.parse(await readFile(path, "utf8"))).toEqual(replacement);
     expect(await readdir(join(batchesRoot, "task_batch"))).toEqual(["batch.json"]);
+    await expect(store.load("task_batch")).resolves.toEqual(replacement);
   });
 
   it("rejects invalid and mismatched Batch IDs without leaking them", async () => {
@@ -179,5 +184,128 @@ describe("FsBatchSummaryStore", () => {
       await rm(link, { force: true });
       await rm(outside, { force: true, recursive: true });
     }
+  });
+});
+
+describe("FsAgentBatchAdmissionStore", () => {
+  let batchesRoot = "";
+
+  beforeEach(async () => {
+    batchesRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-batch-admissions-")));
+  });
+
+  afterEach(async () => {
+    await rm(batchesRoot, { force: true, recursive: true });
+  });
+
+  it("persists accepted work and hides it from recovery only after completion", async () => {
+    const store = new FsAgentBatchAdmissionStore(batchesRoot);
+    const admission = batchAdmissionSchema.parse({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0"],
+      input: {
+        configuration: {
+          n_scenes: 3,
+          speech: {
+            mode: "direct",
+            selection: {
+              model_id: "speech-model",
+              profile_id: "provider_profile_01k00000000000000000000003",
+              provider_id: "provider",
+            },
+          },
+          text_selection: {
+            model_id: "text-model",
+            profile_id: "provider_profile_01k00000000000000000000001",
+            provider_id: "provider",
+          },
+          visual: {
+            max_prompt_words: 60,
+            min_prompt_words: 30,
+            model_id: "visual-model",
+            profile_id: "provider_profile_01k00000000000000000000002",
+            provider_id: "provider",
+          },
+        },
+        schema_version: 2,
+        topics: ["topic"],
+      },
+      provider_snapshot: {
+        snapshot_id: `provider_snapshot_${"e".repeat(64)}`,
+      },
+      provider_snapshot_id: `provider_snapshot_${"e".repeat(64)}`,
+      schema_version: 1,
+      source: {
+        agent_session_id: `agt_${"a".repeat(32)}`,
+        approval_id: "approval-persisted",
+        bundle_digest: "b".repeat(64),
+        context_digest: "c".repeat(64),
+        plan_id: `pln_${"d".repeat(32)}`,
+      },
+    });
+
+    await store.save(admission);
+    const restartedStore = new FsAgentBatchAdmissionStore(batchesRoot);
+    await expect(restartedStore.list()).resolves.toEqual([admission]);
+    expect((await stat(join(batchesRoot, "task_batch", "agent-batch-admission.json"))).mode & 0o777)
+      .toBe(0o600);
+
+    await restartedStore.complete("task_batch");
+    await expect(new FsAgentBatchAdmissionStore(batchesRoot).list()).resolves.toEqual([]);
+    expect((await stat(join(batchesRoot, "task_batch", "agent-batch-completed.json"))).mode & 0o777)
+      .toBe(0o600);
+  });
+
+  it("persists a valid admission larger than the generic one MiB JSON limit", async () => {
+    const store = new FsAgentBatchAdmissionStore(batchesRoot);
+    const snapshotId = `provider_snapshot_${"e".repeat(64)}`;
+    const admission = batchAdmissionSchema.parse({
+      batch_id: "task_large_batch",
+      child_task_ids: ["task_large_child_0"],
+      input: {
+        configuration: {
+          n_scenes: 3,
+          speech: {
+            mode: "direct",
+            selection: {
+              model_id: "speech-model",
+              profile_id: "provider_profile_01k00000000000000000000003",
+              provider_id: "provider",
+            },
+          },
+          text_selection: {
+            model_id: "text-model",
+            profile_id: "provider_profile_01k00000000000000000000001",
+            provider_id: "provider",
+          },
+          visual: {
+            max_prompt_words: 60,
+            min_prompt_words: 30,
+            model_id: "visual-model",
+            profile_id: "provider_profile_01k00000000000000000000002",
+            provider_id: "provider",
+          },
+        },
+        schema_version: 2,
+        topics: ["topic"],
+      },
+      provider_snapshot: {
+        padding: "x".repeat(1_100_000),
+        snapshot_id: snapshotId,
+      },
+      provider_snapshot_id: snapshotId,
+      schema_version: 1,
+      source: {
+        agent_session_id: `agt_${"a".repeat(32)}`,
+        approval_id: "approval-large-admission",
+        bundle_digest: "b".repeat(64),
+        context_digest: "c".repeat(64),
+        plan_id: `pln_${"d".repeat(32)}`,
+      },
+    });
+
+    await store.save(admission);
+    await expect(new FsAgentBatchAdmissionStore(batchesRoot).list())
+      .resolves.toEqual([admission]);
   });
 });

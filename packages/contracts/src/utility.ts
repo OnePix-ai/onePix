@@ -388,7 +388,22 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
       });
     }
   }),
-  z.object({ ...utilityEnvelope, type: z.literal("health.ready") }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    recovered_batch_ids: z.array(taskIdSchema).max(100).optional(),
+    type: z.literal("health.ready"),
+  }).strict().superRefine((event, context) => {
+    if (
+      event.recovered_batch_ids !== undefined &&
+      new Set(event.recovered_batch_ids).size !== event.recovered_batch_ids.length
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Recovered Batch IDs must be unique",
+        path: ["recovered_batch_ids"],
+      });
+    }
+  }),
   z.object({ ...utilityEnvelope, type: z.literal("health.pong") }).strict(),
   z
     .object({

@@ -257,7 +257,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
     );
 
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
     await page.getByRole("button", { name: "Assets" }).click();
     await waitForAssetForm(page);
     await selectAssetPair(page);
@@ -265,7 +265,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await page.getByRole("textbox", { exact: true, name: "Title" })
       .fill("Asset collection");
     await page.getByRole("spinbutton", { name: "Duration (seconds)" }).fill("15");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
     expect(exactFirstStart.providerSnapshotId)
@@ -286,7 +286,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await selectAssetPair(page);
     await replaceDirection(page, "[onepix-fixture-delay-once] Cancel assets.");
     const textCallsBeforeCancel = await capabilityOperationCount(profilePath, "text.generate");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect.poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCancel);
@@ -297,7 +297,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await selectAssetPair(page);
     await replaceDirection(page, "[onepix-fixture-delay-once] Resume assets.");
     const textCallsBeforeCrash = await capabilityOperationCount(profilePath, "text.generate");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCrash);
     await crashUtility(app);

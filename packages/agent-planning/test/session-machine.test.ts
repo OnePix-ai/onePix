@@ -82,7 +82,11 @@ describe("Agent planning session state machine", () => {
     const assembling = reduceAgentSession(idleSession(), { timestamp, type: "assembly.started" });
     const planning = reduceAgentSession(assembling, { timestamp, type: "planning.started" });
     const awaiting = reduceAgentSession(planning, { bundle, timestamp, type: "planning.completed" });
-    const starting = reduceAgentSession(awaiting, { timestamp, type: "execution.starting" });
+    const starting = reduceAgentSession(awaiting, {
+      approval_id: "approval-session-machine",
+      timestamp,
+      type: "execution.starting",
+    });
     const started = reduceAgentSession(starting, {
       pipeline_task_id: "task_started",
       timestamp,
@@ -95,6 +99,31 @@ describe("Agent planning session state machine", () => {
     expect(started.revision).toBe(5);
     expect(started.pipeline_task_id).toBe("task_started");
     expect(started.bundle).toEqual(bundle);
+    expect(started.approval_id).toBe("approval-session-machine");
+
+    expect(reduceAgentSession(starting, {
+      timestamp,
+      type: "session.cancelled",
+    })).toMatchObject({
+      approval_id: "approval-session-machine",
+      status: "cancelled",
+    });
+    expect(reduceAgentSession(starting, {
+      error: { code: "provider_error", retryable: false },
+      timestamp,
+      type: "session.failed",
+    })).toMatchObject({
+      approval_id: "approval-session-machine",
+      status: "failed",
+    });
+    expect(reduceAgentSession(starting, {
+      interrupted_from: "starting",
+      timestamp,
+      type: "session.interrupted",
+    })).toMatchObject({
+      approval_id: "approval-session-machine",
+      status: "interrupted",
+    });
   });
 
   test("supports reject, stale, failure, interruption, and cancellation without terminal regression", () => {
@@ -117,10 +146,18 @@ describe("Agent planning session state machine", () => {
     })).toMatchObject({ interrupted_from: "planning", status: "interrupted" });
 
     const started = reduceAgentSession(
-      reduceAgentSession(awaiting, { timestamp, type: "execution.starting" }),
+      reduceAgentSession(awaiting, {
+        approval_id: "approval-session-machine",
+        timestamp,
+        type: "execution.starting",
+      }),
       { pipeline_task_id: "task_started", timestamp, type: "execution.started" },
     );
     expect(() => reduceAgentSession(started, { timestamp, type: "planning.started" })).toThrow(/terminal/i);
-    expect(() => reduceAgentSession(idleSession(), { timestamp, type: "execution.starting" })).toThrow(/transition/i);
+    expect(() => reduceAgentSession(idleSession(), {
+      approval_id: "approval-session-machine",
+      timestamp,
+      type: "execution.starting",
+    })).toThrow(/transition/i);
   });
 });

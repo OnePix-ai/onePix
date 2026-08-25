@@ -329,7 +329,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     const initialWindow = await app.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
     );
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
     await page.getByRole("button", { name: "Avatar" }).click();
 
     await waitForAvatar(page);
@@ -338,7 +338,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await selectRole(page, "product");
     await replaceText(page, "Product name", "OnePix Camera");
     await replaceText(page, "Narration", "A supplied product narration.");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
     expect(exactFirstStart.providerSnapshotId)
@@ -360,7 +360,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await useMode(page, "Custom");
     await selectRole(page, "character");
     await replaceText(page, "Narration", "A custom avatar narration.");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     expect(await terminalStatus(page)).toBe("Completed");
 
     await waitForAvatar(page);
@@ -370,7 +370,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Product name", "OnePix Lens");
     await replaceText(page, "Narration", "");
     const textCallsBeforeGeneration = await operationCount(profilePath, "text.generate");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await operationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeGeneration);
@@ -412,7 +412,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await page.getByRole("button", { name: "Enable Digital narration" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Enabled");
     await page.locator(".new-task-button").click();
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
     await page.getByRole("button", { name: "Avatar" }).click();
     await waitForAvatar(page);
     await useMode(page, "Custom");
@@ -425,7 +425,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await expect(directVoice).toBeVisible();
     await directVoice.fill("digital-human-voice");
     const startsBeforeDirectVoice = (await diagnostics(app)).taskStarts.length;
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
       .toBe(startsBeforeDirectVoice + 1);
     const directVoiceStart = (await diagnostics(app)).taskStarts.at(-1)!;
@@ -441,7 +441,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await selectRole(page, "character");
     await replaceText(page, "Narration", "[onepix-fixture-delay-once] Cancel avatar.");
     const startsBeforeCancel = (await diagnostics(app)).taskStarts.length;
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
       .toBe(startsBeforeCancel + 1);
@@ -455,7 +455,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await selectRole(page, "character");
     await replaceText(page, "Narration", "[onepix-fixture-delay-once] Resume avatar.");
     const startsBeforeCrash = (await diagnostics(app)).taskStarts.length;
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
       .toBe(startsBeforeCrash + 1);

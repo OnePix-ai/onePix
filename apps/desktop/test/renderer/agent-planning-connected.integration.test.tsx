@@ -211,7 +211,7 @@ async function planFromRenderedWorkspace(harness: ConnectedAgentHarness) {
   const rendered = render(
     <AgentPlanningWorkspace
       api={harness.api}
-      onTaskStarted={() => undefined}
+      onExecutionStarted={() => undefined}
       utilityReady
       workspace={{ display_title: "Connected task", output_policy: "global" }}
     />,
@@ -269,7 +269,7 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
   const runtimePlans: RuntimePlanCapture[] = [];
   const pipelineStarts: unknown[] = [];
   const tools = new ToolRegistry([renderTool()]);
-  const skills = new SkillRegistry(tools, [scriptToVideoSkill]);
+  const skills = new SkillRegistry(tools, [scriptToVideoSkill, batchSkill]);
   const documents = new InMemoryDocumentStore();
   const sessions = new Map<string, AgentSessionV1>();
   const sessionRepository = {
@@ -634,6 +634,16 @@ const scriptToVideoSkill = {
   retrieval_scopes: ["user"],
   schema_version: 1,
   version: SKILL.version,
+} as const;
+
+const batchSkill = {
+  ...scriptToVideoSkill,
+  execution: {
+    ...scriptToVideoSkill.execution,
+    worker_role: "connected-batch-worker",
+  },
+  id: "batch",
+  instructions: "Plan one reviewed ordered Batch and require approval before local rendering.",
 } as const;
 
 function renderTool(): ToolDefinition<{ value: string }, { value: string }> {

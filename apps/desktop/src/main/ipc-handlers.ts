@@ -29,6 +29,7 @@ import {
   type IpcRequest,
   type AgentIpcChannel,
   type AgentDocumentViewV1,
+  type AgentSessionViewV1,
   type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
@@ -742,6 +743,7 @@ class HandlerRegistration implements Registration {
     "cancelled" | "completed" | "failed"
   >();
   readonly #terminalBatches = new Set<string>();
+  readonly #unownedBatchActivities = new Map<string, BatchActivityV1>();
   readonly #routes = new Map<IpcChannel, IpcHandler>();
   #templateCatalogPromise: Promise<readonly TemplateSummary[]> | undefined;
   #active = false;
@@ -763,6 +765,8 @@ class HandlerRegistration implements Registration {
       ...dependencies.agent,
       appOrigin: dependencies.appOrigin,
       frameResolver: dependencies.frameResolver,
+      onExecutionStarted: (sender, frame, session) =>
+        this.#claimAgentExecution(sender, frame, session),
       senderLifecycle: dependencies.senderLifecycle,
     });
     try {
@@ -898,6 +902,46 @@ class HandlerRegistration implements Registration {
     }
     entry.batches.add(batchId);
     this.#batchOwners.set(batchId, entry);
+    const pending = this.#unownedBatchActivities.get(batchId);
+    if (pending !== undefined) {
+      this.#unownedBatchActivities.delete(batchId);
+      this.#enqueueBatchEvent(batchId, () =>
+        this.#publishBatchActivity(batchId, pending));
+    }
+  }
+
+  #claimAgentExecution(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    session: AgentSessionViewV1,
+  ): void {
+    const taskId = session.pipeline_task_id;
+    if (session.status !== "started" || taskId === undefined) return;
+    const entry = this.#getOrCreateEntry(
+      sender,
+      frame,
+      (channel, value) => sender.send(channel, value),
+    );
+    const execution = session.plan?.execution;
+    if (execution?.kind !== "batch") {
+      if (!entry.tasks.has(taskId)) {
+        this.#addSubscription(sender, frame, entry.send, taskId, false);
+      }
+      return;
+    }
+    if (this.#batchOwners.get(taskId) === entry && entry.batches.has(taskId)) return;
+    this.#claimBatch(entry, taskId);
+    if (!this.#batchActivities.has(taskId)) {
+      this.#batchActivities.set(taskId, batchActivitySchema.parse({
+        active_index: null,
+        batch_id: taskId,
+        completed: 0,
+        items: execution.topics.map((_topic, index) => ({ index, status: "pending" })),
+        phase: "running",
+        schema_version: 1,
+        total: execution.topics.length,
+      }));
+    }
   }
 
   #getOrCreateEntry(
@@ -1034,6 +1078,7 @@ class HandlerRegistration implements Registration {
     this.#batchOwners.clear();
     this.#batchQueues.clear();
     this.#terminalBatches.clear();
+    this.#unownedBatchActivities.clear();
     this.#taskQueues.clear();
     this.#terminalTasks.clear();
     const unsubscribe = this.#utilityUnsubscribe;
@@ -2818,7 +2863,7 @@ class HandlerRegistration implements Registration {
     }
     if (parsed.data.type === "health.ready") {
       if (this.#utilityReadySeen) {
-        this.#interruptOwnedBatches();
+        this.#interruptOwnedBatches(new Set(parsed.data.recovered_batch_ids ?? []));
       } else {
         this.#utilityReadySeen = true;
       }
@@ -2829,10 +2874,11 @@ class HandlerRegistration implements Registration {
       parsed.data.type === "batch.failed"
     ) {
       const batchEvent = parsed.data;
-      if (
-        this.#terminalBatches.has(batchEvent.batch_id) ||
-        !this.#batchOwners.has(batchEvent.batch_id)
-      ) {
+      if (this.#terminalBatches.has(batchEvent.batch_id)) {
+        return;
+      }
+      if (!this.#batchOwners.has(batchEvent.batch_id)) {
+        this.#rememberUnownedBatchActivity(batchEvent.batch_id, batchEvent.activity);
         return;
       }
       this.#enqueueBatchEvent(batchEvent.batch_id, () =>
@@ -2913,9 +2959,10 @@ class HandlerRegistration implements Registration {
       this.#publishTaskEvent(taskEvent));
   }
 
-  #interruptOwnedBatches(): void {
+  #interruptOwnedBatches(recoveredBatchIds: ReadonlySet<string>): void {
     for (const [batchId, entry] of [...this.#batchOwners]) {
       if (
+        recoveredBatchIds.has(batchId) ||
         !entry.active ||
         this.#terminalBatches.has(batchId) ||
         !entry.batches.has(batchId)
@@ -2955,6 +3002,17 @@ class HandlerRegistration implements Registration {
       this.#enqueueBatchEvent(batchId, () =>
         this.#publishBatchActivity(batchId, activity));
     }
+  }
+
+  #rememberUnownedBatchActivity(batchId: string, activity: BatchActivityV1): void {
+    if (
+      !this.#unownedBatchActivities.has(batchId) &&
+      this.#unownedBatchActivities.size >= MAX_PENDING_BATCH_EVENTS
+    ) {
+      const oldest = this.#unownedBatchActivities.keys().next().value;
+      if (typeof oldest === "string") this.#unownedBatchActivities.delete(oldest);
+    }
+    this.#unownedBatchActivities.set(batchId, activity);
   }
 
   #enqueueBatchEvent(batchId: string, publish: () => Promise<void>): void {

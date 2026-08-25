@@ -85,9 +85,12 @@ export interface AgentExecutionStartPort {
 }
 
 export interface AgentExecutionApprovalGrantV1 {
+  readonly agent_session_id?: string | undefined;
   readonly approval_id: string;
   readonly budget: BudgetPolicy;
   readonly bundle_digest: string;
+  readonly context_digest?: string | undefined;
+  readonly plan_id?: string | undefined;
 }
 
 export interface AgentTraceStore {

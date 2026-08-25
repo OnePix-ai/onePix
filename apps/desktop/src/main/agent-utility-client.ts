@@ -18,6 +18,7 @@ import {
 
 const MAX_ISSUED_REQUEST_IDS = 4_096;
 const BUDGETED_REQUEST_TIMEOUT_GRACE_MS = 30_000;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 type AgentCommand = Extract<UtilityCommand, { type: `agent.${string}` }>;
 type AgentSuccessEvent = Extract<UtilityEvent, {
@@ -49,7 +50,8 @@ interface PendingRequest {
   readonly reject: (error: AgentUtilityClientError) => void;
   readonly resolve: (event: AgentSuccessEvent) => void;
   readonly signal: AbortSignal | undefined;
-  readonly timeout: unknown;
+  remainingTimeoutMs: number;
+  timeout: unknown | undefined;
 }
 
 export class AgentUtilityClientError extends Error {
@@ -252,28 +254,18 @@ export class AgentUtilityClient {
           requestId,
           () => reject(clientError("cancelled", true)),
         );
-      let timeout: unknown;
-      try {
-        timeout = this.#dependencies.timer.setTimeout(
-          () => this.#finishRequest(
-            requestId,
-            () => reject(clientError("interrupted", true)),
-          ),
-          timeoutMs,
-        );
-      } catch {
-        reject(clientError("interrupted", true));
-        return;
-      }
       this.#pending.set(requestId, {
         abortListener,
         command,
         expectedType,
         reject,
         resolve,
+        remainingTimeoutMs: timeoutMs,
         signal,
-        timeout,
+        timeout: undefined,
       });
+      this.#armRequestTimeout(requestId);
+      if (!this.#pending.has(requestId)) return;
       signal?.addEventListener("abort", abortListener!, { once: true });
       try {
         this.#dependencies.supervisor.request(command);
@@ -316,6 +308,32 @@ export class AgentUtilityClient {
     this.#finishRequest(event.request_id, () => pending.resolve(event));
   }
 
+  #armRequestTimeout(requestId: string): void {
+    const pending = this.#pending.get(requestId);
+    if (pending === undefined) return;
+    const delayMs = Math.min(pending.remainingTimeoutMs, MAX_TIMER_DELAY_MS);
+    pending.remainingTimeoutMs -= delayMs;
+    try {
+      pending.timeout = this.#dependencies.timer.setTimeout(() => {
+        const current = this.#pending.get(requestId);
+        if (current === undefined) return;
+        if (current.remainingTimeoutMs > 0) {
+          this.#armRequestTimeout(requestId);
+          return;
+        }
+        this.#finishRequest(
+          requestId,
+          () => current.reject(clientError("interrupted", true)),
+        );
+      }, delayMs);
+    } catch {
+      this.#finishRequest(
+        requestId,
+        () => pending.reject(clientError("interrupted", true)),
+      );
+    }
+  }
+
   #handleGenerationDisposed(): void {
     if (this.#disposed) return;
     this.#ready = false;
@@ -328,7 +346,9 @@ export class AgentUtilityClient {
     const pending = this.#pending.get(requestId);
     if (pending === undefined) return;
     this.#pending.delete(requestId);
-    this.#dependencies.timer.clearTimeout(pending.timeout);
+    if (pending.timeout !== undefined) {
+      this.#dependencies.timer.clearTimeout(pending.timeout);
+    }
     if (pending.abortListener !== undefined) {
       pending.signal?.removeEventListener("abort", pending.abortListener);
     }

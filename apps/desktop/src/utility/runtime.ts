@@ -83,9 +83,10 @@ import {
   type RenderStyleRemoveInputV2,
   type RenderStyleUpdateInputV2,
 } from "@onepix/domain";
-import type {
-  ProviderConfigSnapshot,
-  ProviderRegistryLease,
+import {
+  providerConfigSnapshotSchema,
+  type ProviderConfigSnapshot,
+  type ProviderRegistryLease,
 } from "@onepix/model-ports";
 import { mediaLimits } from "@onepix/media";
 
@@ -137,6 +138,11 @@ export interface UtilityRuntime {
 }
 
 export interface UtilityRuntimeOptions {
+  agentBatches?: {
+    cancel(batchId: TaskId): boolean;
+    dispose?(): void;
+    initialize?(): Promise<readonly TaskId[] | void>;
+  };
   agentService?: {
     dispose(): void;
     handle(command: UtilityCommand): Promise<void>;
@@ -377,16 +383,31 @@ interface ExecutionObserverState {
   terminalSeen: boolean;
 }
 
+interface PinnedProviderLease {
+  readonly lease: ProviderRegistryLease;
+  readonly scope: ProviderInvocationScope;
+}
+
 export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
   readonly #active = new Map<TaskId, AbortController>();
   readonly #dependencies: UtilityPipelineExecutionDependencies;
-  readonly #pinnedProviderLeases = new Map<TaskId, ProviderRegistryLease>();
+  readonly #pinnedProviderLeases = new Map<TaskId, PinnedProviderLease>();
+  readonly #retainedProviderSnapshots = new Set<TaskId>();
 
   constructor(dependencies: UtilityPipelineExecutionDependencies) {
     this.#dependencies = dependencies;
   }
 
-  retainForTasks(taskIds: readonly TaskId[]): { release(): void } {
+  async retainForTasks(
+    taskIds: readonly TaskId[],
+    scopeValue: ProviderInvocationScope = "direct",
+    options?: { readonly recoverySnapshot?: unknown },
+  ): Promise<{
+    activate(): Promise<void>;
+    readonly snapshot?: ProviderConfigSnapshot;
+    release(options?: { readonly preserveSnapshots?: boolean }): Promise<void>;
+  }> {
+    const scope = providerInvocationScopeSchema.parse(scopeValue);
     const providerTasks = this.#dependencies.providerTasks;
     const uniqueTaskIds = new Set(taskIds);
     if (
@@ -398,25 +419,84 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
       throw pipelineFailure;
     }
     if (providerTasks === undefined) {
-      return Object.freeze({ release() {} });
+      if (options?.recoverySnapshot !== undefined) throw pipelineFailure;
+      return Object.freeze({ async activate() {}, async release() {} });
     }
-    const lease = providerTasks.providers.retainCurrent();
+    let lease: ProviderRegistryLease | undefined;
+    if (options !== undefined) {
+      const snapshot = providerConfigSnapshotSchema.parse(options.recoverySnapshot);
+      lease = await providerTasks.providers.restore(snapshot, taskIds[0]!, scope);
+      if (lease.snapshot_id !== snapshot.snapshot_id) {
+        lease.release();
+        throw pipelineFailure;
+      }
+    } else {
+      lease = scope === "agent-interactive"
+        ? providerTasks.providers.retainAgentCurrent?.()
+        : providerTasks.providers.retainCurrent();
+    }
+    if (lease === undefined) throw pipelineFailure;
     for (const taskId of taskIds) {
-      this.#pinnedProviderLeases.set(taskId, lease);
+      this.#pinnedProviderLeases.set(taskId, { lease, scope });
+      this.#retainedProviderSnapshots.add(taskId);
     }
+    let activated = false;
     let released = false;
     return Object.freeze({
-      release: () => {
+      activate: async () => {
+        if (activated) return;
+        for (const taskId of taskIds) {
+          await providerTasks.snapshots.saveForTask(taskId, lease.snapshot);
+        }
+        activated = true;
+      },
+      snapshot: lease.snapshot,
+      release: async (releaseOptions?: { readonly preserveSnapshots?: boolean }) => {
         if (released) return;
         released = true;
         for (const taskId of taskIds) {
-          if (this.#pinnedProviderLeases.get(taskId) === lease) {
+          if (this.#pinnedProviderLeases.get(taskId)?.lease === lease) {
             this.#pinnedProviderLeases.delete(taskId);
           }
+          this.#retainedProviderSnapshots.delete(taskId);
         }
-        lease.release();
+        try {
+          if (releaseOptions?.preserveSnapshots !== true) {
+            await Promise.all(taskIds.map((taskId) =>
+              providerTasks.snapshots.removeForTask(taskId)
+            ));
+          }
+        } finally {
+          lease.release();
+        }
       },
     });
+  }
+
+  async removeForTasks(
+    taskIds: readonly TaskId[],
+    expectedSnapshotId: string | undefined,
+  ): Promise<void> {
+    const providerTasks = this.#dependencies.providerTasks;
+    if (
+      new Set(taskIds).size !== taskIds.length ||
+      taskIds.some((taskId) =>
+        this.#active.has(taskId) ||
+        this.#pinnedProviderLeases.has(taskId) ||
+        this.#retainedProviderSnapshots.has(taskId)
+      )
+    ) throw pipelineFailure;
+    if (providerTasks === undefined) return;
+    if (expectedSnapshotId === undefined) throw pipelineFailure;
+    const snapshots = await Promise.all(taskIds.map((taskId) =>
+      providerTasks.snapshots.loadForTask(taskId)
+    ));
+    if (snapshots.some((snapshot) =>
+      snapshot !== undefined && snapshot.snapshot_id !== expectedSnapshotId
+    )) throw pipelineFailure;
+    await Promise.all(taskIds.map((taskId) =>
+      providerTasks.snapshots.removeForTask(taskId)
+    ));
   }
 
   start(
@@ -601,13 +681,15 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
               lease = providerTasks.providers.retainCurrent();
             }
           } else {
-            if (providerInvocationScope !== "direct") throw pipelineFailure;
+            if (pinned.scope !== providerInvocationScope) throw pipelineFailure;
             this.#pinnedProviderLeases.delete(taskId);
-            lease = pinned.retain();
+            lease = pinned.lease.retain();
           }
           leasedSnapshot = lease.snapshot;
           throwIfExecutionCancelled(controller.signal);
-          await providerTasks.snapshots.saveForTask(taskId, lease.snapshot);
+          if (!this.#retainedProviderSnapshots.has(taskId)) {
+            await providerTasks.snapshots.saveForTask(taskId, lease.snapshot);
+          }
         }
         throwIfExecutionCancelled(controller.signal);
         const factory = providerTaskFactory(
@@ -673,7 +755,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
                   taskId,
                   leasedSnapshot,
                 );
-            if (!preserveSnapshot) {
+            if (!preserveSnapshot && !this.#retainedProviderSnapshots.has(taskId)) {
               await providerTasks.snapshots.removeForTask(taskId);
             }
           }
@@ -939,7 +1021,8 @@ export function createUtilityRuntime(
   const providerRequests = new Map<string, ProviderRequestState>();
   const startupController = new AbortController();
   let disposed = false;
-  let initialized = options.agentService === undefined &&
+  let initialized = options.agentBatches?.initialize === undefined &&
+    options.agentService === undefined &&
     options.coordinator === undefined &&
     options.batchService === undefined &&
     options.configurationService === undefined &&
@@ -992,6 +1075,7 @@ export function createUtilityRuntime(
         preview.controller.abort();
       }
       activePreviews.clear();
+      options.agentBatches?.dispose?.();
       options.credentialBridge?.dispose();
       options.agentService?.dispose();
       options.providerRemovals?.dispose();
@@ -2293,6 +2377,7 @@ export function createUtilityRuntime(
           batch.terminal ||
           batch.controller.signal.aborted
         ) {
+          options.agentBatches?.cancel(result.data.batch_id);
           return;
         }
         batch.phase = "cancelling";
@@ -2352,6 +2437,7 @@ export function createUtilityRuntime(
   if (disposed) {
     dispose();
   } else if (
+    options.agentBatches?.initialize !== undefined ||
     options.agentService !== undefined ||
     options.batchService !== undefined ||
     options.configurationService !== undefined ||
@@ -2384,7 +2470,13 @@ export function createUtilityRuntime(
             type: "task.interrupted",
           });
         }
+        startupController.signal.throwIfAborted();
+        const recoveredBatchIds = await options.agentBatches?.initialize?.() ?? [];
+        startupController.signal.throwIfAborted();
         post({
+          ...(recoveredBatchIds.length === 0
+            ? {}
+            : { recovered_batch_ids: [...recoveredBatchIds] }),
           request_id: utilityStartupRequestId,
           schema_version: 1,
           timestamp: clock.now().toISOString(),

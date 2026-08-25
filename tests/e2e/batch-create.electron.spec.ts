@@ -110,7 +110,7 @@ async function openBatch(page: Page): Promise<void> {
     .toBe("en-US");
   await expect(english).toBeEnabled();
   await page.locator(".new-task-button").click();
-  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+  await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
   await expect.poll(() => page.evaluate(async () => {
     try {
       await window.onePix.health.get();

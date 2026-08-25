@@ -55,6 +55,11 @@ export interface AgentIpcHandlerDependencies {
     ): Promise<IngestedAgentDocumentV1 | undefined>;
   };
   readonly frameResolver: CurrentFrameResolver;
+  readonly onExecutionStarted?: (
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    session: AgentSessionViewV1,
+  ) => void;
   readonly senderLifecycle: SenderLifecycleAdapter;
 }
 
@@ -199,6 +204,7 @@ export class AgentIpcHandlers {
         ) {
           throw new AgentIpcFailure("denied", false);
         }
+        this.#notifyExecutionStarted(sender, frame, current.session);
         this.#activateSubscription(sender, frame, ownership);
         return current.session;
       }
@@ -247,6 +253,7 @@ export class AgentIpcHandlers {
           ) {
             return;
           }
+          this.#notifyExecutionStarted(sender, frame, event.session);
           try {
             sender.send(agentIpcChannels.subscribe, event);
           } catch {
@@ -275,6 +282,19 @@ export class AgentIpcHandlers {
     this.#subscription = undefined;
     if (current === undefined) return;
     for (const dispose of current.disposers.reverse()) safeDispose(dispose);
+  }
+
+  #notifyExecutionStarted(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    session: AgentSessionViewV1,
+  ): void {
+    if (session.status !== "started" || session.pipeline_task_id === undefined) return;
+    try {
+      this.#dependencies.onExecutionStarted?.(sender, frame, session);
+    } catch {
+      // Projection ownership can be retried when Renderer subscribes again.
+    }
   }
 
   #isCurrentFrame(snapshot: TrustedSenderSnapshot): boolean {

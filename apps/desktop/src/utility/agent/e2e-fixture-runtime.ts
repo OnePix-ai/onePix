@@ -9,9 +9,11 @@ import {
   type AgentRuntimePortV2,
 } from "@onepix/agent-contracts";
 import { createStandardInput } from "@onepix/application";
+import { batchCreateInputSchema } from "@onepix/application/batch";
 import type { TemplateBundleRef } from "@onepix/domain";
 
 const delayMarker = "[onepix-agent-fixture-delay]";
+const batchMarker = "[onepix-agent-fixture-batch]";
 
 export function createE2eAgentRuntime(
   defaultTemplate: TemplateBundleRef,
@@ -26,7 +28,10 @@ export function createE2eAgentRuntime(
       if (request.goal.includes(delayMarker)) {
         await delay(60_000, undefined, { signal: options.signal });
       }
-      const skill = context.available_skills.find(({ id }) => id === "script-to-video");
+      const batch = request.goal.includes(batchMarker);
+      const skill = context.available_skills.find(({ id }) =>
+        id === (batch ? "batch" : "script-to-video")
+      );
       const manifest = context.skill_manifests.find((candidate) =>
         candidate.id === skill?.id && candidate.version === skill.version
       );
@@ -48,20 +53,42 @@ export function createE2eAgentRuntime(
       ) {
         return { reason: "agent_disabled", status: "disabled" };
       }
-      const executionRequest = {
-        input: createStandardInput({
-          mode: "fixed",
-          schema_version: 2,
-          speech: {
-            mode: "direct",
-            selection: speechSelection,
-          },
-          text: request.goal.replace(delayMarker, "").trim(),
-          text_selection: textSelection,
-          visual: visualSelection,
-        }, { defaultTemplate }),
-        kind: "standard" as const,
-      };
+      const cleanGoal = request.goal
+        .replace(delayMarker, "")
+        .replace(batchMarker, "")
+        .trim();
+      const executionRequest = batch
+        ? {
+            input: batchCreateInputSchema.parse({
+              configuration: {
+                n_scenes: 3,
+                speech: { mode: "direct", selection: speechSelection },
+                text_selection: textSelection,
+                visual: {
+                  ...visualSelection,
+                  max_prompt_words: 60,
+                  min_prompt_words: 30,
+                },
+              },
+              schema_version: 2,
+              topics: [`${cleanGoal} — 1`, `${cleanGoal} — 2`],
+            }),
+            kind: "batch" as const,
+          }
+        : {
+            input: createStandardInput({
+              mode: "fixed",
+              schema_version: 2,
+              speech: {
+                mode: "direct",
+                selection: speechSelection,
+              },
+              text: cleanGoal,
+              text_selection: textSelection,
+              visual: visualSelection,
+            }, { defaultTemplate }),
+            kind: "standard" as const,
+          };
       return Object.freeze({
         candidate: agentPlanCandidateV2Schema.parse({
           citations: context.context_items.flatMap((item) =>

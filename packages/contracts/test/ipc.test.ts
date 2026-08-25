@@ -2154,6 +2154,7 @@ describe("utility schemas", () => {
 
   it.each([
     { ...envelope, type: "health.ready" },
+    { ...envelope, recovered_batch_ids: ["task_recovered"], type: "health.ready" },
     { ...envelope, type: "health.pong" },
     {
       ...envelope,

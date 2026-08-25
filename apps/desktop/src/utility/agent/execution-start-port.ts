@@ -9,6 +9,10 @@ import {
   type AgentExecutionStartPort,
 } from "@onepix/agent-planning";
 import type { ManagedAgentExecutionDelegatePort } from "@onepix/agent-execution";
+import {
+  batchAdmissionAgentSourceSchema,
+  type BatchAdmissionAgentSourceV1,
+} from "@onepix/application/batch";
 import type { DesktopBatchCreateInputV2 } from "@onepix/contracts/batch";
 import {
   pipelineRequestSchema,
@@ -21,11 +25,22 @@ export interface DesktopAgentBatchStartRequest {
   readonly batch_id: TaskId;
   readonly child_task_ids: readonly TaskId[];
   readonly input: DesktopBatchCreateInputV2;
+  readonly source: BatchAdmissionAgentSourceV1;
 }
+
+export interface DesktopAgentAcceptedExecution {
+  readonly accepted: Promise<void>;
+  readonly completion: Promise<void>;
+}
+
+type DesktopAgentExecutionOperation = DesktopAgentAcceptedExecution | Promise<void>;
 
 export interface DesktopAgentExecutionStartDependencies {
   readonly batches: {
-    start(request: DesktopAgentBatchStartRequest, signal: AbortSignal): Promise<void>;
+    start(
+      request: DesktopAgentBatchStartRequest,
+      signal: AbortSignal,
+    ): DesktopAgentExecutionOperation;
   };
   readonly tasks: {
     cancel(taskId: TaskId): Promise<void>;
@@ -33,7 +48,7 @@ export interface DesktopAgentExecutionStartDependencies {
       taskId: TaskId,
       request: PipelineRequestV1,
       options: { readonly provider_invocation_scope: "agent-interactive" },
-    ): Promise<void>;
+    ): DesktopAgentExecutionOperation;
   };
   readonly resourceUsage?: {
     bindBeforeStart(idempotencyKey: string, taskId: TaskId): Promise<void>;
@@ -105,13 +120,13 @@ implements AgentExecutionStartPort, ManagedAgentExecutionDelegatePort {
     }
     const request = parseAgentExecutionRequest(rawRequest);
     const key = parseIdempotencyKey(options.idempotency_key);
-    parseApprovalGrant(options.approval, key);
+    const source = parseApprovalGrant(options.approval, key);
     if (options.provider_invocation_scope !== "agent-interactive") {
       return Promise.reject(new Error("agent_start_provider_scope_invalid"));
     }
     const current = this.#starts.get(key);
     if (current !== undefined) return current;
-    const started = this.#start(request, key).catch((error) => {
+    const started = this.#start(request, key, source).catch((error) => {
       this.#starts.delete(key);
       if (this.#dependencies.workspace.ownsRollback(error)) {
         this.#rollbacks.set(key, error);
@@ -138,6 +153,7 @@ implements AgentExecutionStartPort, ManagedAgentExecutionDelegatePort {
   async #start(
     request: AgentExecutionRequestV1,
     idempotencyKey: string,
+    source: BatchAdmissionAgentSourceV1 | undefined,
   ): Promise<{ readonly pipeline_task_id: string }> {
     const taskId = stableTaskId(idempotencyKey, "root");
     if (this.#rollbacks.has(idempotencyKey)) {
@@ -151,27 +167,38 @@ implements AgentExecutionStartPort, ManagedAgentExecutionDelegatePort {
       if (this.#disposed) throw new Error("agent_start_disposed");
     }
     if (request.kind === "batch") {
+      if (source === undefined) throw new Error("agent_start_approval_binding_invalid");
       const childTaskIds = Object.freeze(request.input.topics.map((_, index) =>
         stableTaskId(idempotencyKey, `child-${index}`)
       ));
       const controller = new AbortController();
       this.#activeBatches.set(taskId, controller);
-      let completion: Promise<void>;
+      let operation: DesktopAgentExecutionOperation;
       try {
-        completion = this.#dependencies.batches.start(Object.freeze({
+        operation = this.#dependencies.batches.start(Object.freeze({
           batch_id: taskId,
           child_task_ids: childTaskIds,
           input: request.input,
+          source,
         }), controller.signal);
       } catch (error) {
         this.#activeBatches.delete(taskId);
         throw error;
       }
+      const { accepted, completion } = executionPromises(operation);
       void completion.catch(() => undefined).finally(() => {
         if (this.#activeBatches.get(taskId) === controller) {
           this.#activeBatches.delete(taskId);
         }
       });
+      try {
+        await accepted;
+      } catch (error) {
+        if (this.#activeBatches.get(taskId) === controller) {
+          this.#activeBatches.delete(taskId);
+        }
+        throw error;
+      }
     } else {
       const pipelineRequest = pipelineRequestSchema.parse({
         input: request.input,
@@ -180,18 +207,25 @@ implements AgentExecutionStartPort, ManagedAgentExecutionDelegatePort {
         schema_version: 1,
       });
       this.#activeTasks.add(taskId);
-      let completion: Promise<void>;
+      let operation: DesktopAgentExecutionOperation;
       try {
-        completion = this.#dependencies.tasks.start(taskId, pipelineRequest, {
+        operation = this.#dependencies.tasks.start(taskId, pipelineRequest, {
           provider_invocation_scope: "agent-interactive",
         });
       } catch (error) {
         this.#activeTasks.delete(taskId);
         throw error;
       }
+      const { accepted, completion } = executionPromises(operation);
       void completion.catch(() => undefined).finally(() => {
         this.#activeTasks.delete(taskId);
       });
+      try {
+        await accepted;
+      } catch (error) {
+        this.#activeTasks.delete(taskId);
+        throw error;
+      }
     }
     return Object.freeze({ pipeline_task_id: taskId });
   }
@@ -220,13 +254,30 @@ implements AgentExecutionStartPort, ManagedAgentExecutionDelegatePort {
   }
 }
 
+function executionPromises(
+  operation: DesktopAgentExecutionOperation,
+): DesktopAgentAcceptedExecution {
+  if (
+    operation !== null &&
+    typeof operation === "object" &&
+    "accepted" in operation &&
+    "completion" in operation
+  ) {
+    return operation;
+  }
+  return Object.freeze({ accepted: operation, completion: operation });
+}
+
 function createExecutionRollbackFailure(): Error {
   const error = new Error("agent_execution_start_rollback_failed");
   error.stack = "Error: agent_execution_start_rollback_failed";
   return Object.freeze(error);
 }
 
-function parseApprovalGrant(value: AgentExecutionApprovalGrantV1, key: string): void {
+function parseApprovalGrant(
+  value: AgentExecutionApprovalGrantV1,
+  key: string,
+): BatchAdmissionAgentSourceV1 | undefined {
   if (
     value === null ||
     typeof value !== "object" ||
@@ -238,6 +289,14 @@ function parseApprovalGrant(value: AgentExecutionApprovalGrantV1, key: string): 
     throw new Error("agent_start_approval_invalid");
   }
   budgetPolicySchema.parse(value.budget);
+  const source = batchAdmissionAgentSourceSchema.safeParse({
+    agent_session_id: value.agent_session_id,
+    approval_id: value.approval_id,
+    bundle_digest: value.bundle_digest,
+    context_digest: value.context_digest,
+    plan_id: value.plan_id,
+  });
+  return source.success ? source.data : undefined;
 }
 
 function parseIdempotencyKey(value: unknown): string {

@@ -457,7 +457,7 @@ previewTest("renders a production template through Main, Utility, and the previe
   previewTest.setTimeout(120_000);
   await expectSecureLaunch(electronApp, page);
   await page.locator(".new-task-button").click();
-  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+  await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
   const template = page.locator("#tasks").getByRole("combobox", {
     exact: true,
     name: "Rendering style",
@@ -700,12 +700,12 @@ failureTest("survives a Utility crash after a task failure", async ({
   failureTest.setTimeout(120_000);
   await expectSecureLaunch(electronApp, page);
   await page.locator(".new-task-button").click();
-  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+  await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
 
   await page.getByRole("textbox", { name: "Script" }).fill(
     "[onepix-fixture-fail-until-resume] Utility crash recovery",
   );
-  await page.getByRole("button", { name: "Create video" }).click();
+  await page.getByRole("button", { exact: true, name: "Create" }).click();
   await expect(page.locator(".task-status")).toHaveText("Failed");
   await expect(page.getByRole("heading", { name: "Pipeline failed" })).toBeVisible();
 

@@ -8,6 +8,9 @@ import {
 } from "@onepix/application";
 import {
   batchActivitySchema,
+  agentCurrentSessionValueSchema,
+  agentIpcChannels,
+  agentSessionViewSchema,
   desktopBatchCreateInputSchema,
   historyDetailSchema,
   historyDeleteResultSchema,
@@ -303,6 +306,48 @@ const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
   },
   schema_version: 2,
   topics: ["first", "second"],
+});
+const AGENT_BATCH_SESSION = agentSessionViewSchema.parse({
+  agent_session_id: `agt_${"a".repeat(32)}`,
+  created_at: "2026-07-12T00:00:00.000Z",
+  owner_token: `agt_owner_${"b".repeat(64)}`,
+  pipeline_task_id: "task_agent_batch",
+  plan: {
+    approval_points: [],
+    budget: {
+      max_approval_points: 0,
+      max_cost_microunits: 0,
+      max_time_ms: 60_000,
+      max_tool_calls: 1,
+    },
+    bundle_digest: "c".repeat(64),
+    capability_requirements: [],
+    capability_selections: [],
+    citations: [],
+    context_digest: "d".repeat(64),
+    estimates: {
+      approval_points: 0,
+      cost_microunits: 0,
+      time_ms: 1,
+      tool_calls: 1,
+    },
+    execution: { kind: "batch", topics: BATCH_INPUT.topics },
+    output_kinds: ["video"],
+    pipeline: { id: "batch", version: "1.0.0" },
+    plan_id: `pln_${"e".repeat(32)}`,
+    skill: { id: "batch", version: "1.0.0" },
+    steps: [{
+      description: "Create the requested batch.",
+      id: "create-batch",
+      stage: "generate_content",
+      tools: [{ id: "content.generate", version: "1.0.0" }],
+    }],
+    warnings: [],
+  },
+  revision: 3,
+  schema_version: 1,
+  status: "started",
+  updated_at: "2026-07-12T00:00:00.000Z",
 });
 const DEFAULT_WORKSPACE = {
   display_title: "新任务",
@@ -4538,6 +4583,50 @@ describe("registerIpcHandlers", () => {
     });
   });
 
+  it("claims buffered Agent Batch progress for the owning Renderer and routes cancellation", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.agent.client.current = async () =>
+      agentCurrentSessionValueSchema.parse({
+        availability: { available: false, reason: "provider_unavailable" },
+        session: AGENT_BATCH_SESSION,
+      });
+    registerIpcHandlers(harness.dependencies);
+
+    harness.utility.emit(utilityBatchEvent(
+      batchActivity("running", AGENT_BATCH_SESSION.pipeline_task_id),
+    ));
+    await settleIpc();
+    await expect(handlerFor(harness, agentIpcChannels.subscribe)(harness.event, {
+      agent_session_id: AGENT_BATCH_SESSION.agent_session_id,
+      owner_token: AGENT_BATCH_SESSION.owner_token,
+    })).resolves.toEqual({ ok: true, value: AGENT_BATCH_SESSION });
+    await expect(handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
+      batch_id: AGENT_BATCH_SESSION.pipeline_task_id,
+    })).resolves.toEqual({
+      ok: true,
+      value: { batch_id: AGENT_BATCH_SESSION.pipeline_task_id },
+    });
+    await settleIpc();
+
+    expect(harness.sender.sent).toContainEqual({
+      channel: ipcChannels.batchSubscribe,
+      value: {
+        activity: batchActivity("running", AGENT_BATCH_SESSION.pipeline_task_id),
+        batch_id: AGENT_BATCH_SESSION.pipeline_task_id,
+      },
+    });
+    await expect(handlerFor(harness, ipcChannels.batchCancel)(harness.event, {
+      batch_id: AGENT_BATCH_SESSION.pipeline_task_id,
+    })).resolves.toEqual({
+      ok: true,
+      value: { batch_id: AGENT_BATCH_SESSION.pipeline_task_id },
+    });
+    expect(harness.utility.commands.at(-1)).toMatchObject({
+      batch_id: AGENT_BATCH_SESSION.pipeline_task_id,
+      type: "batch.cancel",
+    });
+  });
+
   it("allocates one plus N Batch IDs and queues activity until subscribe acknowledgement", async () => {
     const harness = createHarness({ ready: true });
     const taskIds = ["task_batch", "task_child_0", "task_child_1"];
@@ -4681,6 +4770,40 @@ describe("registerIpcHandlers", () => {
       },
     });
     expect(JSON.stringify(harness.sender.sent.at(-1))).not.toMatch(/output|topic|path/iu);
+  });
+
+  it("keeps a Utility-recovered Agent Batch active across readiness", async () => {
+    const harness = createHarness({ ready: true });
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, {
+      input: BATCH_INPUT,
+      workspace: DEFAULT_WORKSPACE,
+    });
+    await handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
+      batch_id: "task_batch",
+    });
+    harness.utility.emit(utilityBatchEvent());
+    await settleIpc();
+
+    harness.utility.emit({
+      recovered_batch_ids: ["task_batch"],
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "health.ready",
+    });
+    harness.utility.emit(utilityBatchEvent(batchActivity("completed")));
+    await settleIpc();
+
+    expect(harness.sender.sent.at(-1)).toMatchObject({
+      channel: ipcChannels.batchSubscribe,
+      value: { activity: { phase: "completed" }, batch_id: "task_batch" },
+    });
+    expect(harness.sender.sent.some(({ value }) =>
+      JSON.stringify(value).includes("TASK_INTERRUPTED")
+    )).toBe(false);
   });
 
   it("rolls back failed Batch dispatch and rejects untrusted Batch starts", async () => {

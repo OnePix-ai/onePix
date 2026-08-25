@@ -52,6 +52,7 @@ import {
 } from "@onepix/pipelines";
 import {
   FsArtifactStore,
+  FsAgentBatchAdmissionStore,
   FsBatchSummaryStore,
   FsCheckpointStore,
   FsDirectMediaTaskBindingPersistence,
@@ -218,6 +219,8 @@ import {
 import { NodeAgentWorkspace } from "./agent/workspace.js";
 import { DesktopAgentExecutionStartPort } from
   "./agent/execution-start-port.js";
+import { AgentBatchExecutionRuntime, classifyAgentBatchAdmissionRecovery } from
+  "./agent/batch-execution-runtime.js";
 import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
 import { createE2eConfigurationPlanningFixture } from "./agent/e2e-fixture-configuration-planning.js";
@@ -940,6 +943,7 @@ const defaultBatchTemplateCandidate = (await templateCatalog.list()).find(
 if (defaultBatchTemplateCandidate === undefined) {
   throw new Error("Utility Batch template is unavailable");
 }
+const batchSummaryStore = new FsBatchSummaryStore(batchesRoot);
 const batchService = createUtilityBatchService({
   coordinator,
   defaultTemplate: templateBundleRefSchema.parse({
@@ -952,8 +956,25 @@ const batchService = createUtilityBatchService({
   runIndex: {
     put: (run) => historyRepository.putDerivedRun(run),
   },
-  summaries: new FsBatchSummaryStore(batchesRoot),
+  summaries: batchSummaryStore,
   taskStore,
+});
+let agentSessionsForBatchRecovery: FileAgentSessionStore | undefined;
+const agentBatchExecution = new AgentBatchExecutionRuntime({
+  admissions: new FsAgentBatchAdmissionStore(batchesRoot),
+  async authorizeRecovery(admission) {
+    const source = admission.source;
+    const sessions = agentSessionsForBatchRecovery;
+    if (sessions === undefined) {
+      throw new Error("Agent session recovery store is unavailable");
+    }
+    const session = await sessions.get(source.agent_session_id);
+    return classifyAgentBatchAdmissionRecovery(session, admission);
+  },
+  clock,
+  publish: (event) => utilityPort.postMessage(event),
+  service: batchService,
+  summaries: batchSummaryStore,
 });
 let recoveryRuntime: ReturnType<FfmpegRuntimeResolver["resolve"]> | undefined;
 const recoveryProbe = new FfmpegMediaRecoveryProbe({
@@ -988,6 +1009,7 @@ const agentWorkspacesRoot = join(agentRoot, "workspaces");
 await mkdir(agentWorkspacesRoot, { mode: 0o700, recursive: true });
 const agentRuns = new FileAgentRunStore(agentRoot);
 const agentSessions = new FileAgentSessionStore(agentRoot);
+agentSessionsForBatchRecovery = agentSessions;
 const agentTraces = new FileAgentTraceStore(agentRoot);
 const agentDocuments = new FileDocumentStore(agentRoot);
 const agentMemory = new FileMemoryStore(agentRoot);
@@ -1193,16 +1215,8 @@ const agentWorkspaceBindings = new AgentWorkspaceBindingStore({
 });
 const agentStart = new DesktopAgentExecutionStartPort({
   batches: {
-    async start(request, signal) {
-      await batchService.execute({
-        batchId: request.batch_id,
-        childTaskIds: request.child_task_ids,
-        input: request.input,
-      }, signal, {
-        itemSettled() {},
-        itemStarted() {},
-        summaryReady() {},
-      });
+    start(request, signal) {
+      return agentBatchExecution.start(request, signal);
     },
   },
   resourceUsage: agentTaskResourceUsageRecorder,
@@ -1210,8 +1224,8 @@ const agentStart = new DesktopAgentExecutionStartPort({
     async cancel(taskId) {
       await coordinator.cancel(taskId);
     },
-    async start(taskId, request, options) {
-      await coordinator.start(taskId, request, options);
+    start(taskId, request, options) {
+      return coordinator.startWithAcceptance(taskId, request, options);
     },
   },
   workspace: agentWorkspaceBindings,
@@ -1265,6 +1279,7 @@ const agentService = new AgentUtilityService({
 agentServiceRef = agentService;
 
 createUtilityRuntime(utilityPort, clock, {
+  agentBatches: agentBatchExecution,
   agentService,
   batchService,
   configurationService: {

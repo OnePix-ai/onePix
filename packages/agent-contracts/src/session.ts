@@ -774,6 +774,7 @@ const interruptedFromSchema = z.enum(["assembling", "planning", "starting"]);
 const agentSessionParsedSchema = z
   .object({
     agent_session_id: agentSessionIdSchema,
+    approval_id: agentApprovalIdentifierSchema.optional(),
     bundle: agentPlanBundleParsedSchema.optional(),
     created_at: isoDateTimeSchema,
     error: agentPublicErrorSchema.optional(),
@@ -810,6 +811,17 @@ const agentSessionParsedSchema = z
     }
     if (session.status !== "interrupted" && session.interrupted_from !== undefined) {
       context.addIssue({ code: "custom", message: "Only an interrupted session may contain interrupted_from", path: ["interrupted_from"] });
+    }
+    if (
+      session.approval_id !== undefined &&
+      !["starting", "started", "cancelled", "failed", "interrupted"]
+        .includes(session.status)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Only a session that reached execution may contain an approval ID",
+        path: ["approval_id"],
+      });
     }
   });
 

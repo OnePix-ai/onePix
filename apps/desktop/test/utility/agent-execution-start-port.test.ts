@@ -37,9 +37,12 @@ const BUDGET = {
 function startOptions(key: string) {
   return {
     approval: {
+      agent_session_id: SESSION_ID,
       approval_id: "approval-desktop-rollback-test",
       budget: BUDGET,
       bundle_digest: key,
+      context_digest: "c".repeat(64),
+      plan_id: `pln_${"d".repeat(32)}`,
     },
     idempotency_key: key,
     provider_invocation_scope: "agent-interactive" as const,
@@ -226,9 +229,7 @@ describe("DesktopAgentExecutionStartPort workspace rollback", () => {
     validation.stale = false;
 
     const firstRetry = coordinator.approveAndStart(approvalFor(sessionState.current));
-    const concurrentRetry = coordinator.approveAndStart(
-      approvalFor(sessionState.current, "approval-2"),
-    );
+    const concurrentRetry = coordinator.approveAndStart(approvalFor(sessionState.current));
     const completed = await Promise.all([firstRetry, concurrentRetry]);
 
     expect(completed).toEqual([

@@ -316,13 +316,30 @@ describe("AgentPlanningCoordinator", () => {
       fixture.coordinator.approveAndStart(approval({ approval_id: "approval-2" })),
     ]);
 
-    expect(decisions.every((result) => result.status === "fulfilled")).toBe(true);
+    expect(decisions.map((result) => result.status).sort()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
     expect(fixture.starts).toHaveLength(1);
+    expect(fixture.starts[0]).toMatchObject({
+      options: {
+        approval: {
+          agent_session_id: sessionId,
+          approval_id: "approval-1",
+          bundle_digest: bundle.bundle_digest,
+          context_digest: bundle.context_digest,
+          plan_id: bundle.plan_id,
+        },
+      },
+    });
     expect(fixture.links).toHaveLength(1);
     expect(await fixture.sessions.get(sessionId)).toMatchObject({
       pipeline_task_id: "task_started",
       status: "started",
     });
+    await expect(fixture.coordinator.approveAndStart(approval({
+      approval_id: "approval-2",
+    }))).rejects.toThrow(/approval ID/i);
   });
 
   test("does not append a trace when another transition wins completion persistence", async () => {
@@ -330,8 +347,9 @@ describe("AgentPlanningCoordinator", () => {
     fixture = coordinatorFixture(new FixtureRuntime(), async () => {
       const starting = await fixture.sessions.get(sessionId);
       if (starting === undefined) throw new Error("missing starting session");
+      const { approval_id: _approvalId, ...cancelled } = starting;
       fixture.sessions.records.set(sessionId, agentSessionSchema.parse({
-        ...starting,
+        ...cancelled,
         revision: starting.revision + 1,
         status: "cancelled",
         updated_at: now,
@@ -384,6 +402,12 @@ describe("AgentPlanningCoordinator", () => {
     expect(starting).toMatchObject({ status: "starting" });
     expect(starting).not.toHaveProperty("error");
 
+    await expect(fixture.coordinator.approveAndStart(approval({
+      approval_id: "approval-2",
+    }))).rejects.toThrow(/approval ID/i);
+    expect(attempts).toBe(1);
+    expect(cleanupAttempts).toBe(0);
+
     fixture.validator.stale = true;
     await expect(fixture.coordinator.approveAndStart(approval()))
       .rejects.toThrow(/stale/i);
@@ -406,11 +430,11 @@ describe("AgentPlanningCoordinator", () => {
     expect(fixture.starts).toHaveLength(2);
     retryRelease.resolve();
 
-    const retried = await Promise.all([firstRetry, concurrentRetry]);
-    expect(retried).toEqual([
+    await expect(concurrentRetry).rejects.toThrow(/binding/i);
+    const retried = await firstRetry;
+    expect(retried).toEqual(
       expect.objectContaining({ pipeline_task_id: "task_retried", status: "started" }),
-      expect.objectContaining({ pipeline_task_id: "task_retried", status: "started" }),
-    ]);
+    );
     expect(fixture.links).toHaveLength(1);
     expect(await fixture.sessions.get(sessionId)).toMatchObject({
       pipeline_task_id: "task_retried",

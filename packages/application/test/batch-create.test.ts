@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  batchAdmissionSchema,
   batchCreateInputSchema,
   batchCreateOutputSchema,
   createBatchUseCase,
@@ -140,10 +141,14 @@ describe("serial Batch creation", () => {
     expect(requests[0]?.visual).not.toBe(requests[1]?.visual);
   });
 
-  it("rejects zero and 101 topics, whitespace topics, and unknown input keys", () => {
+  it("rejects zero and 101 topics, oversized aggregate text, whitespace topics, and unknown input keys", () => {
     expect(() => batchCreateInputSchema.parse(batchInput([]))).toThrow();
     expect(() => batchCreateInputSchema.parse(batchInput(Array.from({ length: 101 }, () => "topic")))).toThrow();
     expect(() => batchCreateInputSchema.parse(batchInput([" \n "]))).toThrow();
+    expect(() => batchCreateInputSchema.parse(batchInput([
+      "a".repeat(100_000),
+      "b",
+    ]))).toThrow();
     expect(() => batchCreateInputSchema.parse({ ...batchInput(["topic"]), unknown: true })).toThrow();
     expect(() => batchCreateInputSchema.parse({
       ...batchInput(["topic"]),
@@ -153,6 +158,28 @@ describe("serial Batch creation", () => {
           ...exactConfiguration.text_selection,
           workflow_id: "workflow.text.invalid",
         },
+      },
+    })).toThrow();
+  });
+
+  it("bounds the durable Agent admission independently of generic JSON storage", () => {
+    const snapshotId = `provider_snapshot_${"e".repeat(64)}`;
+    expect(() => batchAdmissionSchema.parse({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0"],
+      input: batchInput(["topic"]),
+      provider_snapshot: {
+        padding: "x".repeat(3 * 1_024 * 1_024),
+        snapshot_id: snapshotId,
+      },
+      provider_snapshot_id: snapshotId,
+      schema_version: 1,
+      source: {
+        agent_session_id: `agt_${"a".repeat(32)}`,
+        approval_id: "approval-size-bound",
+        bundle_digest: "b".repeat(64),
+        context_digest: "c".repeat(64),
+        plan_id: `pln_${"d".repeat(32)}`,
       },
     })).toThrow();
   });

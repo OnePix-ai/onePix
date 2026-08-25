@@ -1,4 +1,6 @@
 export {
+  batchAdmissionAgentSourceSchema,
+  batchAdmissionSchema,
   batchCancelledItemSchema,
   batchCountsSchema,
   batchCreateInputSchema,
@@ -8,9 +10,14 @@ export {
   batchNotStartedItemSchema,
   batchSucceededItemSchema,
   createBatchChildRequest,
+  MAX_BATCH_ADMISSION_BYTES,
+  MAX_BATCH_INPUT_CODE_POINTS,
   nonBlankTitleSchema,
   nonBlankTopicSchema,
   type BatchChildExecutionPort,
+  type BatchAdmissionAgentSourceV1,
+  type BatchAdmissionStore,
+  type BatchAdmissionV1,
   type BatchChildOutcome,
   type BatchChildRequest,
   type BatchCreateInputV2,
@@ -18,6 +25,7 @@ export {
   type BatchExecutionObserver,
   type BatchItemV1,
   type BatchSummaryStore,
+  type BatchSummaryReader,
   type BatchTaskIdSource,
 } from "./contracts.js";
 export { createBatchUseCase, type BatchUseCase, type CreateBatchUseCaseDependencies } from "./create-batch.js";

@@ -25,6 +25,7 @@ export {
 } from "./file-document-store.js";
 export { FsCheckpointStore } from "./checkpoint-store.js";
 export { FsBatchSummaryStore } from "./batch-summary-store.js";
+export { FsAgentBatchAdmissionStore } from "./agent-batch-admission-store.js";
 export {
   FsProviderSnapshotStore,
   type ProviderSnapshotVerifier,

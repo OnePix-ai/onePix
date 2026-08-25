@@ -186,7 +186,7 @@ async function launchNamedLlmApp(profilePath: string): Promise<{
   const page = await app.firstWindow({ timeout: 20_000 });
   await page.waitForLoadState("domcontentloaded");
   await useEnglish(page);
-  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+  await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
   await waitForReady(page);
   return { app, page };
 }
@@ -203,7 +203,7 @@ async function waitForReady(page: Page): Promise<void> {
   await expect
     .poll(() => page.getByRole("combobox", { name: "Rendering style" }).locator("option").count())
     .toBeGreaterThan(0);
-  await expect(page.getByRole("button", { name: "Create video" })).toBeEnabled();
+  await expect(page.getByRole("button", { exact: true, name: "Create" })).toBeEnabled();
 }
 
 async function useEnglish(page: Page): Promise<void> {
@@ -419,7 +419,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
     await waitForReady(page);
     await page.setViewportSize({ height: 800, width: 1280 });
     const browserWindow = await app.browserWindow(page);
@@ -435,6 +435,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "library",
       "project",
       "providers",
+      "renderStyles",
       "resource",
       "settings",
       "storage",
@@ -448,7 +449,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     );
     await page.getByRole("button", { name: "Select BGM" }).click();
     await expect(page.getByText("bgm.wav")).toBeVisible();
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
       selections: [
@@ -482,7 +483,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     await page.getByRole("textbox", { name: "Script" }).fill(
       "[onepix-fixture-fail-until-resume] Fixed failure.",
     );
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(page.locator(".task-status")).toHaveText("Failed", {
       timeout: 20_000,
     });
@@ -509,7 +510,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       profilePath,
       "text.generate",
     );
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect
       .poll(() => capabilityOperationCount(profilePath, "text.generate"))
@@ -528,7 +529,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       profilePath,
       "text.generate",
     );
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect
       .poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCrash);
@@ -715,7 +716,7 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
     await waitForReady(page);
 
     const textProvider = page.getByRole("combobox", { name: "Script provider" });
@@ -728,7 +729,7 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
 
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill("Exact Production selection.");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const firstAtStart = structuredClone((await diagnostics(app)).taskStarts[0]!);
     expect(firstAtStart.selections).toMatchObject([
@@ -749,7 +750,7 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
     await speechProvider.selectOption(STAGING_SELECTION_KEY);
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill("Exact Staging selection.");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(2);
 
     const afterDrift = await diagnostics(app);
@@ -864,7 +865,7 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
       await page.getByRole("textbox", { name: "Script" }).fill(
         `Named LLM exact selection ${String(expectedStarts)}.`,
       );
-      await page.getByRole("button", { name: "Create video" }).click();
+      await page.getByRole("button", { exact: true, name: "Create" }).click();
       await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
         .toBe(expectedStarts);
       const start = (await diagnostics(app)).taskStarts.at(-1)!;
@@ -996,7 +997,7 @@ test("persists two same-template TTS profiles across restart and starts tasks wi
       await page.getByRole("textbox", { name: "Script" }).fill(
         `[onepix-fixture-delay-once] Exact TTS voice ${String(index + 1)}.`,
       );
-      await page.getByRole("button", { name: "Create video" }).click();
+      await page.getByRole("button", { exact: true, name: "Create" }).click();
       await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
         .toBe(index + 1);
       const start = structuredClone((await diagnostics(app)).taskStarts.at(-1)!);
@@ -1016,6 +1017,10 @@ test("persists two same-template TTS profiles across restart and starts tasks wi
           });
         }, selections[1]!.profile_id);
         await page.locator(".new-task-button").click();
+        await page.getByRole("switch", {
+          exact: true,
+          name: "Manual parameters",
+        }).click();
         await waitForReady(page);
       }
     }

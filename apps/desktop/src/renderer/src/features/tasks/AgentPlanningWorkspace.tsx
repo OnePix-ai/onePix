@@ -1,6 +1,7 @@
 import {
   agentGoalRequestIpcSchema,
   MAX_AGENT_GOAL_BYTES,
+  type AgentPlanSummaryV1,
   type AgentPlanRequestIpcV1,
   type AgentDocumentViewV1,
   type AgentSessionViewV1,
@@ -59,7 +60,10 @@ interface AgentPlanningWorkspaceProps {
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "agent" }>;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onInitializationChange?: (initializing: boolean) => void;
-  readonly onTaskStarted: (taskId: string) => void;
+  readonly onExecutionStarted: (
+    taskId: string,
+    execution: AgentPlanSummaryV1["execution"],
+  ) => void;
   readonly projectId?: string;
   readonly referencedDocument?: AgentDocumentViewV1;
   readonly utilityReady: boolean;
@@ -70,8 +74,8 @@ export function AgentPlanningWorkspace({
   api,
   initialDraft,
   onActiveChange,
+  onExecutionStarted,
   onInitializationChange,
-  onTaskStarted,
   projectId,
   referencedDocument,
   utilityReady,
@@ -159,9 +163,9 @@ export function AgentPlanningWorkspace({
       startedTask.current !== current.pipeline_task_id
     ) {
       startedTask.current = current.pipeline_task_id;
-      onTaskStarted(current.pipeline_task_id);
+      onExecutionStarted(current.pipeline_task_id, current.plan?.execution);
     }
-  }, [controller.session, goal, onTaskStarted]);
+  }, [controller.session, goal, onExecutionStarted]);
 
   useLayoutEffect(() => {
     if (editing && editedSession.current !== undefined) goalRef.current?.focus();

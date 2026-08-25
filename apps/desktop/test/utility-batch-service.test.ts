@@ -68,6 +68,7 @@ function input(topics: readonly string[]): BatchCreateInputV2 {
 function run(
   taskId: TaskId,
   status: TaskRunV1["status"],
+  providerInvocationScope: TaskRunV1["provider_invocation_scope"] = "direct",
 ): TaskRunV1 {
   return taskRunSchema.parse({
     created_at: "2026-08-04T00:00:00.000Z",
@@ -82,7 +83,7 @@ function run(
       : {}),
     pipeline_id: "standard",
     pipeline_version: "1.0.0",
-    provider_invocation_scope: "direct",
+    provider_invocation_scope: providerInvocationScope,
     schema_version: 1,
     status,
     task_id: taskId,
@@ -120,8 +121,8 @@ describe("Utility Batch service", () => {
       },
       defaultTemplate,
       providerSnapshots: {
-        retainForTasks(taskIds) {
-          timeline.push(`retain:${taskIds.join(",")}`);
+        retainForTasks(taskIds, scope) {
+          timeline.push(`retain:${scope}:${taskIds.join(",")}`);
           return {
             release() {
               timeline.push("release");
@@ -141,7 +142,7 @@ describe("Utility Batch service", () => {
     }, new AbortController().signal, progressObserver([]));
 
     expect(timeline).toEqual([
-      "retain:task_first,task_second",
+      "retain:direct:task_first,task_second",
       "start:task_first",
       "start:task_second",
       "release",
@@ -215,6 +216,152 @@ describe("Utility Batch service", () => {
     expect(requests[0]?.input.text_selection).not.toBe(
       requests[1]?.input.text_selection,
     );
+  });
+
+  it("preserves Agent-interactive admission for every Agent Batch child", async () => {
+    const scopes: unknown[] = [];
+    const retainedScopes: unknown[] = [];
+    const runs = new Map<TaskId, TaskRunV1>();
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async (taskId, _request, options) => {
+          scopes.push(options?.provider_invocation_scope);
+          runs.set(taskId, run(taskId, "completed"));
+        },
+      },
+      defaultTemplate,
+      providerSnapshots: {
+        retainForTasks(_taskIds, scope) {
+          retainedScopes.push(scope);
+          return Object.freeze({ release() {} });
+        },
+      },
+      runIndex: { put: async () => undefined },
+      summaries: new RecordingSummaries(),
+      taskStore: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+
+    await service.execute({
+      batchId: "task_batch",
+      childTaskIds: ["task_first", "task_second"],
+      input: input(["first", "second"]),
+      providerInvocationScope: "agent-interactive",
+    }, new AbortController().signal, progressObserver([]));
+
+    expect(scopes).toEqual(["agent-interactive", "agent-interactive"]);
+    expect(retainedScopes).toEqual(["agent-interactive"]);
+  });
+
+  it("reuses durable terminal Agent children when recovering a partially completed Batch", async () => {
+    const started: TaskId[] = [];
+    const runs = new Map<TaskId, TaskRunV1>([
+      ["task_first", run("task_first", "completed", "agent-interactive")],
+    ]);
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async (taskId, _request, options) => {
+          started.push(taskId);
+          runs.set(taskId, run(
+            taskId,
+            "completed",
+            options?.provider_invocation_scope ?? "direct",
+          ));
+        },
+      },
+      defaultTemplate,
+      providerSnapshots: noOpProviderSnapshots,
+      runIndex: { put: async () => undefined },
+      summaries: new RecordingSummaries(),
+      taskStore: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+
+    const result = await service.execute({
+      batchId: "task_batch",
+      childTaskIds: ["task_first", "task_second"],
+      input: input(["first", "second"]),
+      providerInvocationScope: "agent-interactive",
+    }, new AbortController().signal, progressObserver([]));
+
+    expect(started).toEqual(["task_second"]);
+    expect(result.items.map((item) => item.status)).toEqual(["succeeded", "succeeded"]);
+  });
+
+  it("preserves Agent child snapshots when durable summary storage fails", async () => {
+    const runs = new Map<TaskId, TaskRunV1>();
+    const releases: unknown[] = [];
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async (taskId, _request, options) => {
+          runs.set(taskId, run(
+            taskId,
+            "completed",
+            options?.provider_invocation_scope ?? "direct",
+          ));
+        },
+      },
+      defaultTemplate,
+      providerSnapshots: {
+        async removeForTasks() {},
+        retainForTasks() {
+          return {
+            async activate() {},
+            release(options) { releases.push(options); },
+          };
+        },
+      },
+      runIndex: { put: async () => undefined },
+      summaries: {
+        async save() { throw new Error("summary unavailable"); },
+      },
+      taskStore: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+
+    await expect(service.execute({
+      batchId: "task_batch",
+      childTaskIds: ["task_first"],
+      input: input(["first"]),
+      providerInvocationScope: "agent-interactive",
+    }, new AbortController().signal, progressObserver([]))).rejects.toBeDefined();
+
+    expect(releases).toEqual([{ preserveSnapshots: true }]);
+  });
+
+  it("forwards the admitted snapshot identity when discarding recovery state", async () => {
+    const removals: unknown[] = [];
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async () => undefined,
+      },
+      defaultTemplate,
+      providerSnapshots: {
+        async removeForTasks(taskIds, expectedSnapshotId) {
+          removals.push({ expectedSnapshotId, taskIds });
+        },
+        retainForTasks() {
+          return { async release() {} };
+        },
+      },
+      runIndex: { put: async () => undefined },
+      summaries: new RecordingSummaries(),
+      taskStore: { loadRun: async () => undefined },
+    });
+    const snapshotId = `provider_snapshot_${"e".repeat(64)}`;
+
+    await service.discardRecovery?.({
+      batchId: "task_batch",
+      childTaskIds: ["task_first", "task_second"],
+      input: input(["first", "second"]),
+      providerInvocationScope: "agent-interactive",
+    }, snapshotId);
+
+    expect(removals).toEqual([{
+      expectedSnapshotId: snapshotId,
+      taskIds: ["task_first", "task_second"],
+    }]);
   });
 
   it("normalizes Standard children, indexes terminal runs, and continues serially", async () => {

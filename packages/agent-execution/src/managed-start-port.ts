@@ -77,9 +77,12 @@ const managedSkillPolicySchema = z.object({
   worker_role: executionNameSchema,
 }).strict();
 const rootApprovalGrantSchema = z.object({
+  agent_session_id: z.string().regex(/^agt_[a-f0-9]{32}$/u).optional(),
   approval_id: z.string().min(1).max(128),
   budget: budgetPolicySchema,
   bundle_digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  context_digest: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  plan_id: z.string().regex(/^pln_[a-f0-9]{32}$/u).optional(),
 }).strict();
 
 export class ManagedAgentExecutionStartPort implements AgentExecutionStartPort {

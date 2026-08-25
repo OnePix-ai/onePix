@@ -2007,8 +2007,18 @@ describe("createUtilityRuntime", () => {
   it("recovers interrupted runs before readiness and dispatches exact typed task commands", async () => {
     const port = new FakeUtilityPort();
     const coordinator = new FakeCoordinator();
+    let batchRecoveryCalls = 0;
     coordinator.interrupted = ["task_orphan"];
-    createUtilityRuntime(port, clock, { coordinator });
+    createUtilityRuntime(port, clock, {
+      agentBatches: {
+        cancel: () => false,
+        async initialize() {
+          batchRecoveryCalls += 1;
+          return ["task_recovered_agent_batch"];
+        },
+      },
+      coordinator,
+    });
 
     port.emit({
       request_id: "health_before_recovery",
@@ -2019,7 +2029,12 @@ describe("createUtilityRuntime", () => {
     expect(port.posted).toEqual([]);
     await settleBackground();
     expect(coordinator.calls).toEqual(["interruptAll"]);
+    expect(batchRecoveryCalls).toBe(1);
     expect(port.posted.map(({ type }) => type)).toEqual(["task.interrupted", "health.ready"]);
+    expect(port.posted.at(-1)).toMatchObject({
+      recovered_batch_ids: ["task_recovered_agent_batch"],
+      type: "health.ready",
+    });
 
     port.emit({
       input: PIPELINE_REQUEST,
@@ -2407,6 +2422,31 @@ describe("createUtilityRuntime", () => {
     expect(disposedSignal?.aborted).toBe(true);
     expect(secondSignal?.aborted).toBe(true);
     runtime.dispose();
+  });
+
+  it("forwards cancellation for an Agent-owned Batch outside the direct Batch slot", async () => {
+    const port = new FakeUtilityPort();
+    const cancelled: string[] = [];
+    createUtilityRuntime(port, clock, {
+      agentBatches: {
+        cancel(batchId) {
+          cancelled.push(batchId);
+          return true;
+        },
+      },
+    });
+    await settleBackground();
+
+    port.emit({
+      batch_id: "task_agent_batch",
+      request_id: "request_agent_batch_cancel",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.cancel",
+    });
+    await settleBackground();
+
+    expect(cancelled).toEqual(["task_agent_batch"]);
   });
 
   it("emits one sanitized failed terminal snapshot after summary storage failure", async () => {
@@ -3054,10 +3094,11 @@ describe("UtilityPipelineExecutionAdapter", () => {
       services: {},
       taskRuns: { loadRun: async () => undefined },
     });
-    const retained = adapter.retainForTasks([
+    const retained = await adapter.retainForTasks([
       "task_batch_first",
       "task_batch_second",
     ]);
+    await retained.activate();
     activeSnapshot = secondSnapshot;
 
     try {
@@ -3072,7 +3113,7 @@ describe("UtilityPipelineExecutionAdapter", () => {
         { onEvent: async () => undefined },
       );
     } finally {
-      retained.release();
+      await retained.release();
     }
 
     expect(retainSnapshots).toEqual([firstSnapshot.snapshot_id]);
@@ -3089,16 +3130,16 @@ describe("UtilityPipelineExecutionAdapter", () => {
   it("uses an idempotent no-op Batch retention in deterministic local fixture execution", async () => {
     const harness = createExecutionHarness();
 
-    expect(() => harness.adapter.retainForTasks([
+    await expect(harness.adapter.retainForTasks([
       "task_fixture_duplicate",
       "task_fixture_duplicate",
-    ])).toThrow();
-    const retained = harness.adapter.retainForTasks([
+    ])).rejects.toBeDefined();
+    const retained = await harness.adapter.retainForTasks([
       "task_fixture_first",
       "task_fixture_second",
     ]);
-    retained.release();
-    retained.release();
+    await retained.release();
+    await retained.release();
 
     await expect(harness.adapter.start(
       "task_fixture_first",
@@ -3110,6 +3151,236 @@ describe("UtilityPipelineExecutionAdapter", () => {
       STANDARD_REQUEST,
       harness.observer,
     )).resolves.toMatchObject({ status: "completed" });
+  });
+
+  it("pins Agent Batch children with the Agent provider snapshot scope", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(33);
+    const leaseFor = (): ProviderRegistryLease => {
+      let released = false;
+      const unsupported = () => { throw new TypeError("Unexpected resolution"); };
+      return {
+        catalog: [],
+        defaults: {},
+        release() {
+          if (released) throw new Error("Lease released more than once");
+          released = true;
+          lifecycle.push("release");
+        },
+        resolveImage: unsupported,
+        resolveSpeech: unsupported,
+        resolveTranscription: unsupported,
+        resolveText: unsupported,
+        resolveVideo: unsupported,
+        resolveVision: unsupported,
+        resolveWorkflow: unsupported,
+        retain: leaseFor,
+        snapshot,
+        snapshot_id: snapshot.snapshot_id,
+        videoInputRoles: unsupported,
+        workflow_catalog: [],
+      } as ProviderRegistryLease;
+    };
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-08-25T00:00:00.000Z") },
+      createRunner: () => ({
+        run: async () => ({ output: { artifact: "agent-provider-bound" } }),
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        bindings: new WorkflowTaskBindingStore(),
+        providers: {
+          restore: async () => { throw new TypeError("Unexpected restore"); },
+          retainAgentCurrent: () => {
+            lifecycle.push("retain-agent");
+            return leaseFor();
+          },
+          retainCurrent: () => { throw new TypeError("Direct lease used"); },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => { lifecycle.push("remove"); },
+          saveForTask: async () => { lifecycle.push("save"); },
+        },
+        standardTaskServices: {
+          create(lease) {
+            lifecycle.push(`factory:${lease.snapshot_id}`);
+            return { definition: {}, lease, services: {}, snapshot: lease.snapshot } as never;
+          },
+        },
+      },
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+    const retained = await adapter.retainForTasks(
+      ["task_agent_batch_child"],
+      "agent-interactive",
+    );
+    await retained.activate();
+
+    try {
+      await expect(adapter.start(
+        "task_agent_batch_child",
+        STANDARD_REQUEST,
+        "agent-interactive",
+        { onEvent: async () => undefined },
+      )).resolves.toEqual({ output: { artifact: "agent-provider-bound" }, status: "completed" });
+    } finally {
+      await retained.release();
+    }
+
+    expect(lifecycle).toEqual([
+      "retain-agent",
+      "save",
+      `factory:${snapshot.snapshot_id}`,
+      "release",
+      "remove",
+      "release",
+    ]);
+  });
+
+  it("restores a crashed Agent Batch from its exact persisted snapshot", async () => {
+    const oldSnapshot = providerTaskSnapshot(34);
+    const currentSnapshot = providerTaskSnapshot(35);
+    const stored = new Map<TaskId, ProviderConfigSnapshot>();
+    const lifecycle: string[] = [];
+    const leaseFor = (snapshot: ProviderConfigSnapshot): ProviderRegistryLease => {
+      const unsupported = () => { throw new TypeError("Unexpected resolution"); };
+      let released = false;
+      return {
+        catalog: [],
+        defaults: {},
+        release() {
+          if (released) throw new Error("Lease released more than once");
+          released = true;
+          lifecycle.push(`release:${snapshot.snapshot_id}`);
+        },
+        resolveImage: unsupported,
+        resolveSpeech: unsupported,
+        resolveTranscription: unsupported,
+        resolveText: unsupported,
+        resolveVideo: unsupported,
+        resolveVision: unsupported,
+        resolveWorkflow: unsupported,
+        retain: () => leaseFor(snapshot),
+        snapshot,
+        snapshot_id: snapshot.snapshot_id,
+        videoInputRoles: unsupported,
+        workflow_catalog: [],
+      } as ProviderRegistryLease;
+    };
+    const dependencies = {
+      bindings: new WorkflowTaskBindingStore(),
+      providers: {
+        restore: async (snapshot: ProviderConfigSnapshot) => {
+          lifecycle.push(`restore:${snapshot.snapshot_id}`);
+          return leaseFor(snapshot);
+        },
+        retainAgentCurrent: () => {
+          lifecycle.push(`current:${currentSnapshot.snapshot_id}`);
+          return leaseFor(currentSnapshot);
+        },
+        retainCurrent: () => { throw new TypeError("Direct lease used"); },
+      },
+      snapshots: {
+        loadForTask: async (taskId: TaskId) => stored.get(taskId),
+        removeForTask: async (taskId: TaskId) => { stored.delete(taskId); },
+        saveForTask: async (taskId: TaskId, snapshot: ProviderConfigSnapshot) => {
+          stored.set(taskId, snapshot);
+        },
+      },
+      standardTaskServices: {
+        create(lease: ProviderRegistryLease) {
+          lifecycle.push(`factory:${lease.snapshot_id}`);
+          return { definition: {}, lease, services: {}, snapshot: lease.snapshot } as never;
+        },
+      },
+    };
+    stored.set("task_recovered_child", oldSnapshot);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-08-25T00:00:00.000Z") },
+      createRunner: () => ({
+        run: async () => ({ output: { artifact: "recovered" } }),
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: dependencies,
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+    const retained = await adapter.retainForTasks(
+      ["task_recovered_child"],
+      "agent-interactive",
+      { recoverySnapshot: oldSnapshot },
+    );
+
+    try {
+      await expect(adapter.start(
+        "task_recovered_child",
+        STANDARD_REQUEST,
+        "agent-interactive",
+        { onEvent: async () => undefined },
+      )).resolves.toEqual({ output: { artifact: "recovered" }, status: "completed" });
+    } finally {
+      await retained.release();
+    }
+
+    expect(lifecycle).toContain(`restore:${oldSnapshot.snapshot_id}`);
+    expect(lifecycle).toContain(`factory:${oldSnapshot.snapshot_id}`);
+    expect(lifecycle).not.toContain(`current:${currentSnapshot.snapshot_id}`);
+    expect(stored.size).toBe(0);
+  });
+
+  it("removes recovered Batch snapshots only after every stored identity matches", async () => {
+    const expected = providerTaskSnapshot(36);
+    const foreign = providerTaskSnapshot(37);
+    const stored = new Map<TaskId, ProviderConfigSnapshot>([
+      ["task_cleanup_first", expected],
+      ["task_cleanup_second", foreign],
+    ]);
+    const unsupported = () => { throw new TypeError("Unexpected provider call"); };
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-08-25T00:00:00.000Z") },
+      createRunner: () => ({
+        run: async () => ({ output: null }),
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        bindings: new WorkflowTaskBindingStore(),
+        providers: {
+          restore: async () => { throw new TypeError("Unexpected restore"); },
+          retainCurrent: unsupported,
+        },
+        snapshots: {
+          loadForTask: async (taskId) => stored.get(taskId),
+          removeForTask: async (taskId) => { stored.delete(taskId); },
+          saveForTask: async () => { throw new TypeError("Unexpected save"); },
+        },
+        standardTaskServices: {
+          create: unsupported,
+        },
+      },
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.removeForTasks(
+      ["task_cleanup_first", "task_cleanup_second"],
+      expected.snapshot_id,
+    )).rejects.toBeDefined();
+    expect([...stored.keys()]).toEqual([
+      "task_cleanup_first",
+      "task_cleanup_second",
+    ]);
+
+    stored.set("task_cleanup_second", expected);
+    await expect(adapter.removeForTasks(
+      ["task_cleanup_first", "task_cleanup_second"],
+      expected.snapshot_id,
+    )).resolves.toBeUndefined();
+    expect(stored.size).toBe(0);
   });
 
   it("routes asset-based tasks through their snapshot-bound service factory", async () => {

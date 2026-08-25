@@ -201,6 +201,39 @@ class FakeAgentClient implements AgentIpcClient {
 }
 
 describe("AgentUtilityClient", () => {
+  it("chunks the maximum supported Agent budget into Node-safe timer delays", async () => {
+    const supervisor = new FakeSupervisor();
+    const timers: Array<{ callback: () => void; delayMs: number }> = [];
+    const client = new AgentUtilityClient({
+      clock: { now: () => new Date(NOW) },
+      nextRequestId: () => "agent_request_maximum_budget_0001",
+      requestTimeoutMs: 1_000,
+      supervisor,
+      timer: {
+        clearTimeout() {},
+        setTimeout(callback, delayMs) {
+          timers.push({ callback, delayMs });
+          return timers.length;
+        },
+      },
+    });
+    supervisor.generationReady();
+
+    const pending = client.plan(agentPlanRequestIpcSchema.parse({
+      ...GOAL,
+      request: {
+        ...GOAL.request,
+        budget: { ...GOAL.request.budget, max_time_ms: 31_536_000_000 },
+      },
+    }));
+
+    expect(timers[0]?.delayMs).toBe(2_147_483_647);
+    timers[0]?.callback();
+    expect(timers[1]?.delayMs).toBe(2_147_483_647);
+    client.dispose();
+    await expect(pending).rejects.toMatchObject({ code: "interrupted" });
+  });
+
   it("allows budgeted planning and approval work to outlive the short request timeout", async () => {
     const supervisor = new FakeSupervisor();
     const delays: number[] = [];

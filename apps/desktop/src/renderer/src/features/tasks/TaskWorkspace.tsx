@@ -7,6 +7,7 @@ import type {
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
 import type { AgentDocumentViewV1 } from "@onepix/contracts";
+import type { AgentPlanSummaryV1 } from "@onepix/contracts";
 import type { TaskId } from "@onepix/domain";
 import {
   Blend,
@@ -352,9 +353,9 @@ export function TaskWorkspace({
     });
   }, [releaseOwner, replaceBatchActivity]);
 
-  const onBatchStarted = useCallback((
+  const subscribeBatch = useCallback((
     batchId: string,
-    input: DesktopBatchCreateInputV2,
+    topics: readonly string[],
   ) => {
     if (!mounted.current) {
       void api.batch.cancel(batchId).catch(() => undefined);
@@ -372,7 +373,7 @@ export function TaskWorkspace({
     };
     ownerRef.current = owner;
     replaceActivity(undefined);
-    replaceBatchActivity({ phase: "running", topics: input.topics });
+    replaceBatchActivity({ phase: "running", topics });
     try {
       owner.dispose = api.batch.subscribe(
         batchId,
@@ -385,7 +386,7 @@ export function TaskWorkspace({
       replaceBatchActivity({
         error: "Batch could not be started",
         phase: "failed",
-        topics: input.topics,
+        topics,
       });
     }
   }, [
@@ -396,6 +397,22 @@ export function TaskWorkspace({
     replaceBatchActivity,
     tryDispose,
   ]);
+
+  const onBatchStarted = useCallback((
+    batchId: string,
+    input: DesktopBatchCreateInputV2,
+  ) => subscribeBatch(batchId, input.topics), [subscribeBatch]);
+
+  const onAgentExecutionStarted = useCallback((
+    taskId: string,
+    execution: AgentPlanSummaryV1["execution"],
+  ) => {
+    if (execution?.kind === "batch") {
+      subscribeBatch(taskId, execution.topics);
+      return;
+    }
+    onStarted(taskId);
+  }, [onStarted, subscribeBatch]);
 
   const cancelTask = useCallback(async () => {
     const owner = ownerRef.current;
@@ -728,7 +745,7 @@ export function TaskWorkspace({
                 : {})}
               onActiveChange={setAgentActive}
               onInitializationChange={setAgentInitializing}
-              onTaskStarted={onStarted}
+              onExecutionStarted={onAgentExecutionStarted}
               {...(projectId === undefined ? {} : { projectId })}
               {...(agentDocument === undefined ? {} : { referencedDocument: agentDocument })}
               utilityReady={utilityReady}
@@ -859,6 +876,8 @@ export function TaskWorkspace({
           />
         )}
         {(ownerRef.current?.kind === "batch" || (
+          creationSurface === "agent" && batchActivity !== undefined
+        ) || (
           creationSurface === "direct" && creationKind === "batch"
         )) ? (
           <BatchActivity

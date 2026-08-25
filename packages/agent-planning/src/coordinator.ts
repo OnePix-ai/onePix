@@ -264,6 +264,12 @@ export class AgentPlanningCoordinator {
       throw new Error("Agent session has no plan bundle to approve");
     }
     this.#assertApprovalBinding(decision, current.bundle);
+    if (
+      (current.status === "starting" || current.status === "started") &&
+      current.approval_id !== decision.approval_id
+    ) {
+      throw new Error("Approval ID does not match the pending execution start");
+    }
     if (current.status === "started") return current;
     if (current.status !== "awaiting_approval" && current.status !== "starting") {
       throw new Error(`Agent session cannot start from ${current.status}`);
@@ -301,10 +307,19 @@ export class AgentPlanningCoordinator {
       starting = current;
     } else {
       const claim = await this.#tryTransition(current, {
+        approval_id: decision.approval_id,
         timestamp: this.#dependencies.clock.now(),
         type: "execution.starting",
       });
-      if (!claim.committed) return claim.session;
+      if (!claim.committed) {
+        if (
+          (claim.session.status === "starting" || claim.session.status === "started") &&
+          claim.session.approval_id !== decision.approval_id
+        ) {
+          throw new Error("Approval ID does not match the pending execution start");
+        }
+        return claim.session;
+      }
       starting = claim.session;
     }
 
@@ -320,9 +335,12 @@ export class AgentPlanningCoordinator {
     try {
       const started = await this.#dependencies.start.start(bundle.execution_request, {
         approval: {
+          agent_session_id: decision.agent_session_id,
           approval_id: decision.approval_id,
           budget: decision.budget,
           bundle_digest: decision.bundle_digest,
+          context_digest: decision.context_digest,
+          plan_id: decision.plan_id,
         },
         idempotency_key: current.bundle.bundle_digest,
       });
@@ -430,6 +448,7 @@ function approvalStartBinding(
 ): string {
   return canonicalJson({
     agent_session_id: decision.agent_session_id,
+    approval_id: decision.approval_id,
     budget: decision.budget,
     bundle_digest: decision.bundle_digest,
     context_digest: decision.context_digest,

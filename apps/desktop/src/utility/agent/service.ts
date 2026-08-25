@@ -350,10 +350,10 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     ) {
       throw new Error("agent_pipeline_unavailable");
     }
-    const selectedSkill = {
-      id: skillForGoal(goal, pipeline.id),
+    const selectedSkills = skillsForGoal(goal, pipeline.id).map((id) => ({
+      id,
       version: goal.skill_set_version,
-    } as const;
+    } as const));
     const unresolvedRequest = agentPlanRequestV2Schema.parse({
       agent_session_id: agentSessionId,
       budget: goal.budget,
@@ -411,7 +411,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
         max_context_bytes: MAX_AGENT_CONTEXT_BYTES,
         prompt_digest: this.#dependencies.promptDigest,
         request,
-        selected_skills: [selectedSkill],
+        selected_skills: selectedSkills,
         tool_metadata: [...this.#dependencies.toolMetadata],
       });
       return Object.freeze({
@@ -735,6 +735,9 @@ export function projectAgentSessionView(
 ): AgentSessionViewV1 {
   const session = agentSessionSchema.parse(rawSession);
   const bundle = session.bundle;
+  const execution = bundle === undefined
+    ? undefined
+    : parseAgentExecutionRequest(bundle.execution_request);
   return agentSessionViewSchema.parse({
     agent_session_id: session.agent_session_id,
     created_at: session.created_at,
@@ -754,12 +757,15 @@ export function projectAgentSessionView(
             budget: bundle.plan.budget,
             bundle_digest: bundle.bundle_digest,
             capability_selections: projectAgentExecutionCapabilities(
-              parseAgentExecutionRequest(bundle.execution_request),
+              execution!,
             ).map(({ purpose, selection }) => ({ ...selection, purpose })),
             capability_requirements: bundle.plan.capability_requirements,
             citations: bundle.citations,
             context_digest: bundle.context_digest,
             estimates: bundle.plan.estimates,
+            execution: execution!.kind === "batch"
+              ? { kind: execution!.kind, topics: execution!.input.topics }
+              : { kind: execution!.kind },
             output_kinds: bundle.plan.target_artifacts.map(({ kind }) => kind),
             pipeline: bundle.plan.pipeline,
             plan_id: bundle.plan_id,
@@ -807,15 +813,15 @@ function compareSessions(left: AgentSessionV1, right: AgentSessionV1): number {
     left.agent_session_id.localeCompare(right.agent_session_id);
 }
 
-function skillForGoal(goal: InternalAgentGoalRequestV1, pipelineId: string): string {
-  if (goal.capability_requirements.includes("batch")) return "batch";
+function skillsForGoal(goal: InternalAgentGoalRequestV1, pipelineId: string): readonly string[] {
+  if (goal.capability_requirements.includes("batch")) return ["batch"];
   switch (pipelineId) {
-    case "standard": return "script-to-video";
-    case "asset-based": return "asset-based";
-    case "digital-human": return "digital-human";
-    case "image-to-video": return "image-to-video";
-    case "action-transfer": return "action-transfer";
-    case "audio-transcription": return "audio-transcription";
+    case "standard": return ["script-to-video", "batch"];
+    case "asset-based": return ["asset-based"];
+    case "digital-human": return ["digital-human"];
+    case "image-to-video": return ["image-to-video"];
+    case "action-transfer": return ["action-transfer"];
+    case "audio-transcription": return ["audio-transcription"];
     default: throw new Error("agent_pipeline_unavailable");
   }
 }

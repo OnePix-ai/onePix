@@ -82,9 +82,12 @@ const BUDGET = {
 function startOptions(key: string) {
   return {
     approval: {
+      agent_session_id: `agt_${"a".repeat(32)}`,
       approval_id: "approval-desktop-test",
       budget: BUDGET,
       bundle_digest: key,
+      context_digest: "c".repeat(64),
+      plan_id: `pln_${"d".repeat(32)}`,
     },
     idempotency_key: key,
     provider_invocation_scope: "agent-interactive" as const,
@@ -339,6 +342,51 @@ describe("Agent runtime factory", () => {
           },
           kind: "standard",
         },
+      },
+      status: "candidate",
+    });
+  });
+
+  it("builds a bounded Batch fixture for the end-to-end Agent route", async () => {
+    const runtime = createE2eAgentRuntime(templateBundleRefSchema.parse({
+      digest: "c".repeat(64),
+      id: "onepix.1080x1920.agent",
+      version: "1.0.0",
+    }));
+    const result = await runtime.plan({
+      ...GOAL,
+      agent_session_id: SESSION_ID,
+      budget: { ...BUDGET, max_approval_points: 1 },
+      goal: "[onepix-agent-fixture-batch] Create a launch series.",
+      pipeline: { id: "standard", version: "1.0.0" },
+      schema_version: 2,
+      target_artifacts: [{ kind: "video", path: `agent/${SESSION_ID}/output.mp4` }],
+    } as never, {
+      available_skills: [{ id: "batch", version: "1.0.0" }],
+      available_tools: [{ id: "media.render", version: "1.0.0" }],
+      capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+      context_items: [],
+      skill_manifests: [{
+        allowed_tools: [{ id: "media.render", version: "1.0.0" }],
+        id: "batch",
+        version: "1.0.0",
+      }],
+    } as never, { signal: new AbortController().signal });
+
+    expect(result).toMatchObject({
+      candidate: {
+        execution_request: {
+          input: {
+            configuration: {
+              speech: { selection: FIXTURE_SELECTION },
+              text_selection: FIXTURE_SELECTION,
+              visual: expect.objectContaining(FIXTURE_SELECTION),
+            },
+            topics: ["Create a launch series. — 1", "Create a launch series. — 2"],
+          },
+          kind: "batch",
+        },
+        skill: { id: "batch" },
       },
       status: "candidate",
     });
@@ -2108,10 +2156,16 @@ describe("DesktopAgentExecutionStartPort", () => {
     const taskCompletion = Promise.withResolvers<void>();
     const batchCompletion = Promise.withResolvers<void>();
     const start = new DesktopAgentExecutionStartPort({
-      batches: { start() { return batchCompletion.promise; } },
+      batches: {
+        start() {
+          return { accepted: Promise.resolve(), completion: batchCompletion.promise };
+        },
+      },
       tasks: {
         async cancel() {},
-        start() { return taskCompletion.promise; },
+        start() {
+          return { accepted: Promise.resolve(), completion: taskCompletion.promise };
+        },
       },
       workspace: executionWorkspace(),
     });
@@ -2156,13 +2210,19 @@ describe("DesktopAgentExecutionStartPort", () => {
     await Promise.all([taskStart, batchStart]);
   });
 
-  it("keeps asynchronous Task and Batch failures behind the accepted task boundary", async () => {
+  it("propagates pre-accept Task and Batch failures instead of reporting false starts", async () => {
     const failure = new Error("pipeline failed");
     const start = new DesktopAgentExecutionStartPort({
-      batches: { async start() { throw failure; } },
+      batches: {
+        start() {
+          return { accepted: Promise.reject(failure), completion: Promise.reject(failure) };
+        },
+      },
       tasks: {
         async cancel() {},
-        async start() { throw failure; },
+        start() {
+          return { accepted: Promise.reject(failure), completion: Promise.reject(failure) };
+        },
       },
       workspace: executionWorkspace(),
     });
@@ -2184,12 +2244,53 @@ describe("DesktopAgentExecutionStartPort", () => {
     await expect(start.start({ input: standard, kind: "standard" }, {
       ...startOptions("7".repeat(64)),
       idempotency_key: "7".repeat(64),
-    })).resolves.toMatchObject({ pipeline_task_id: expect.stringMatching(/^task_/u) });
+    })).rejects.toBe(failure);
     await expect(start.start({
       input: batchInput(["first"]),
       kind: "batch",
     }, startOptions("8".repeat(64))))
-      .resolves.toMatchObject({ pipeline_task_id: expect.stringMatching(/^task_/u) });
+      .rejects.toBe(failure);
+  });
+
+  it("keeps post-accept Task and Batch completion failures behind the accepted boundary", async () => {
+    const failure = new Error("pipeline failed after acceptance");
+    const start = new DesktopAgentExecutionStartPort({
+      batches: {
+        start() {
+          return { accepted: Promise.resolve(), completion: Promise.reject(failure) };
+        },
+      },
+      tasks: {
+        async cancel() {},
+        start() {
+          return { accepted: Promise.resolve(), completion: Promise.reject(failure) };
+        },
+      },
+      workspace: executionWorkspace(),
+    });
+    const standard = createStandardInput({
+      mode: "fixed",
+      schema_version: 2,
+      speech: { mode: "direct", selection: FIXTURE_SELECTION },
+      text: "Create one concise scene.",
+      text_selection: FIXTURE_SELECTION,
+      visual: FIXTURE_SELECTION,
+    }, {
+      defaultTemplate: templateBundleRefSchema.parse({
+        digest: "c".repeat(64),
+        id: "onepix.1080x1920.agent",
+        version: "1.0.0",
+      }),
+    });
+
+    await expect(start.start(
+      { input: standard, kind: "standard" },
+      startOptions("9".repeat(64)),
+    )).resolves.toMatchObject({ pipeline_task_id: expect.stringMatching(/^task_/u) });
+    await expect(start.start(
+      { input: batchInput(["first"]), kind: "batch" },
+      startOptions("a".repeat(64)),
+    )).resolves.toMatchObject({ pipeline_task_id: expect.stringMatching(/^task_/u) });
   });
 
   it("aborts owned Batch work and cancels owned Tasks when disposed", async () => {
@@ -2722,6 +2823,20 @@ describe("AgentUtilityService", () => {
     expect(serialized).not.toContain("goal_request");
     expect(serialized).not.toContain("execution_request");
     expect(serialized).not.toContain("raw_model_output");
+  });
+
+  it("projects the execution kind and only the Batch topics needed by Renderer routing", () => {
+    const projected = projectAgentSessionView(
+      batchPlannedSession("b".repeat(64), ["first", "second"]),
+      OWNER_TOKEN,
+    );
+
+    expect(projected.plan?.execution).toEqual({
+      kind: "batch",
+      topics: ["first", "second"],
+    });
+    expect(JSON.stringify(projected)).not.toContain("execution_request");
+    expect(JSON.stringify(projected)).not.toContain("text_selection");
   });
 
   it("projects a reviewed slash-delimited model identity without exposing the request", () => {
@@ -3381,6 +3496,53 @@ describe("DesktopAgentPlanningPreparer", () => {
       selected_skills: [{ id: "image-to-video", version: "1.0.0" }],
     })]);
     expect(JSON.stringify(prepared)).not.toContain("/tmp/");
+  });
+
+  it("offers both single-video and Batch Skills to a standard Agent request", async () => {
+    const selectedSkills: unknown[] = [];
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble(input) {
+          selectedSkills.push(input.selected_skills);
+          return {
+            context: { agent_session_id: SESSION_ID } as never,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: {
+        async selection() {
+          return {
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+            model_digest: "d".repeat(64),
+            model_id: "agent-model",
+            planning_model_digest: "d".repeat(64),
+            profile_id: "provider_profile_01j00000000000000000000000",
+            provider_id: "openai-compatible",
+            resolved_model_policy: {
+              execution: {},
+              planning: {
+                model_id: "agent-model",
+                profile_id: "provider_profile_01j00000000000000000000000",
+                provider_id: "openai-compatible",
+              },
+              schema_version: 1,
+            },
+            snapshot_id: "provider_snapshot_fixture",
+          };
+        },
+      },
+      toolMetadata: [],
+    });
+
+    await preparer.prepare(agentGoalRequestSchema.parse(GOAL), SESSION_ID);
+
+    expect(selectedSkills).toEqual([[
+      { id: "script-to-video", version: "1.0.0" },
+      { id: "batch", version: "1.0.0" },
+    ]]);
   });
 });
 

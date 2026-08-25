@@ -139,7 +139,7 @@ async function startBatchTask(
   projectName?: string,
 ): Promise<void> {
   await page.getByRole("button", { exact: true, name: "New task" }).click();
-  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+  await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
   await page.getByRole("textbox", { exact: true, name: "Task title" }).fill(title);
   if (projectName !== undefined) {
     await page.getByLabel("Project (optional)").selectOption({ label: projectName });
@@ -408,7 +408,7 @@ test("starts one project task and one global task then groups them under the pro
     const page = await application.firstWindow({ timeout: 20_000 });
     await createNamedProject(page, "Spring launch");
     await page.getByRole("button", { exact: true, name: "New task" }).click();
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
     await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Project batch");
     await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Batch" }).click();
@@ -449,7 +449,7 @@ test("explicitly references a project image into the prepared Motion task", asyn
     const page = await application.firstWindow({ timeout: 20_000 });
     await createNamedProject(page, "Spring launch");
     await page.getByRole("button", { exact: true, name: "New task" }).click();
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
     await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Motion" }).click({ timeout: 3_000 });
     await expect.poll(async () => (await workspaceFixtureCalls(application!)).some((call) =>
@@ -526,7 +526,7 @@ test("renames and deletes a completed task through icon-only task actions", asyn
     const page = await application.firstWindow({ timeout: 20_000 });
     await createNamedProject(page, "Spring launch");
     await page.getByRole("button", { exact: true, name: "New task" }).click();
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
     await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Completed task");
     await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Batch" }).click();

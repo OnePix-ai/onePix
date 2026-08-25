@@ -16,14 +16,17 @@ import {
 import {
   onePixErrorRecordSchema,
   pipelineRequestSchema,
+  providerInvocationScopeSchema,
   taskIdSchema,
   taskRunSchema,
   templateBundleRefSchema,
   type OnePixErrorRecord,
+  type ProviderInvocationScope,
   type TaskId,
   type TaskRunV1,
   type TemplateBundleRef,
 } from "@onepix/domain";
+import type { ProviderConfigSnapshot } from "@onepix/model-ports";
 
 const inputError = errorRecord("INPUT_INVALID", "Invalid batch request");
 const workflowError = errorRecord("WORKFLOW_FAILED", "Batch item failed");
@@ -34,6 +37,7 @@ export interface UtilityBatchExecutionRequest {
   readonly batchId: TaskId;
   readonly childTaskIds: readonly TaskId[];
   readonly input: BatchCreateInputV2;
+  readonly providerInvocationScope?: ProviderInvocationScope;
 }
 
 export interface UtilityBatchProgressObserver {
@@ -47,7 +51,23 @@ export interface UtilityBatchRunIndex {
 }
 
 export interface UtilityBatchProviderSnapshotPinning {
-  retainForTasks(taskIds: readonly TaskId[]): { release(): void };
+  removeForTasks?(
+    taskIds: readonly TaskId[],
+    expectedSnapshotId: string | undefined,
+  ): Promise<void>;
+  retainForTasks(
+    taskIds: readonly TaskId[],
+    scope: ProviderInvocationScope,
+    options?: { readonly recoverySnapshot?: unknown },
+  ):
+    | UtilityBatchProviderSnapshotRetention
+    | Promise<UtilityBatchProviderSnapshotRetention>;
+}
+
+export interface UtilityBatchProviderSnapshotRetention {
+  activate?(): Promise<void>;
+  readonly snapshot?: ProviderConfigSnapshot;
+  release(options?: { readonly preserveSnapshots?: boolean }): Promise<void> | void;
 }
 
 export interface UtilityBatchFixturePolicy {
@@ -67,11 +87,30 @@ export interface UtilityBatchFixtureConfiguration {
 }
 
 export interface UtilityBatchService {
+  discardRecovery?(
+    request: UtilityBatchExecutionRequest,
+    expectedSnapshotId: string | undefined,
+  ): Promise<void>;
+  prepare?(
+    request: UtilityBatchExecutionRequest,
+    options?: { readonly recoverySnapshot?: unknown },
+  ): Promise<UtilityBatchPreparedExecution>;
   execute(
     request: UtilityBatchExecutionRequest,
     signal: AbortSignal,
     observer: UtilityBatchProgressObserver,
   ): Promise<BatchCreateOutputV1>;
+}
+
+export interface UtilityBatchPreparedExecution {
+  activate(): Promise<void>;
+  readonly snapshot?: ProviderConfigSnapshot;
+  readonly snapshot_id?: string;
+  execute(
+    signal: AbortSignal,
+    observer: UtilityBatchProgressObserver,
+  ): Promise<BatchCreateOutputV1>;
+  release(options?: { readonly preserveSnapshots?: boolean }): Promise<void>;
 }
 
 export interface UtilityBatchServiceDependencies {
@@ -90,14 +129,43 @@ export function createUtilityBatchService(
   const defaultTemplate = templateBundleRefSchema.parse(
     dependencies.defaultTemplate,
   );
-  return Object.freeze({
-    async execute(
-      requestValue: UtilityBatchExecutionRequest,
-      signal: AbortSignal,
-      observer: UtilityBatchProgressObserver,
-    ): Promise<BatchCreateOutputV1> {
-      const request = parseRequest(requestValue);
-      const ids = new SeededBatchIds([
+  const prepare = async (
+    requestValue: UtilityBatchExecutionRequest,
+    options?: { readonly recoverySnapshot?: unknown },
+  ): Promise<UtilityBatchPreparedExecution> => {
+    const request = parseRequest(requestValue);
+    const retained = await dependencies.providerSnapshots.retainForTasks(
+      request.childTaskIds,
+      request.providerInvocationScope ?? "direct",
+      options === undefined
+        ? undefined
+        : { recoverySnapshot: options.recoverySnapshot },
+    );
+    let consumed = false;
+    let released = false;
+    const release = async (
+      releaseOptions?: { readonly preserveSnapshots?: boolean },
+    ): Promise<void> => {
+      if (released) return;
+      released = true;
+      await retained.release(releaseOptions);
+    };
+    return Object.freeze({
+      activate: async () => { await retained.activate?.(); },
+      ...(retained.snapshot === undefined
+        ? {}
+        : {
+            snapshot: retained.snapshot,
+            snapshot_id: retained.snapshot.snapshot_id,
+          }),
+      async execute(
+        signal: AbortSignal,
+        observer: UtilityBatchProgressObserver,
+      ): Promise<BatchCreateOutputV1> {
+        if (consumed) throw inputError;
+        consumed = true;
+        let completed = false;
+        const ids = new SeededBatchIds([
         request.batchId,
         ...request.childTaskIds,
       ]);
@@ -110,6 +178,7 @@ export function createUtilityBatchService(
           const index = childIndexes.get(taskId);
           if (index === undefined) throw inputError;
           const operation = async (): Promise<BatchChildOutcome> => {
+            const providerInvocationScope = request.providerInvocationScope ?? "direct";
             const standard = createStandardInput(draft, { defaultTemplate });
             const pipelineRequest = pipelineRequestSchema.parse({
               input: standard,
@@ -117,19 +186,33 @@ export function createUtilityBatchService(
               pipeline_version: "1.0.0",
               schema_version: 1,
             });
-            try {
-              await dependencies.coordinator.start(taskId, pipelineRequest);
-            } catch {
-              // A terminal run may already have been persisted before the call failed.
-            }
             let run: TaskRunV1 | undefined;
-            try {
-              const candidate = await dependencies.taskStore.loadRun(taskId);
-              run = candidate === undefined
-                ? undefined
-                : taskRunSchema.parse(candidate);
-            } catch {
-              return { error: workflowError, status: "failed" };
+            if (providerInvocationScope === "agent-interactive") {
+              try {
+                const candidate = await dependencies.taskStore.loadRun(taskId);
+                run = candidate === undefined
+                  ? undefined
+                  : taskRunSchema.parse(candidate);
+              } catch {
+                return { error: workflowError, status: "failed" };
+              }
+            }
+            if (!isReusableTerminalRun(run, taskId, providerInvocationScope)) {
+              try {
+                await dependencies.coordinator.start(taskId, pipelineRequest, {
+                  provider_invocation_scope: providerInvocationScope,
+                });
+              } catch {
+                // A terminal run may already have been persisted before the call failed.
+              }
+              try {
+                const candidate = await dependencies.taskStore.loadRun(taskId);
+                run = candidate === undefined
+                  ? undefined
+                  : taskRunSchema.parse(candidate);
+              } catch {
+                return { error: workflowError, status: "failed" };
+              }
             }
             if (
               run === undefined ||
@@ -171,11 +254,9 @@ export function createUtilityBatchService(
             : dependencies.fixturePolicy.runChild({ index, signal, taskId }, operation);
         },
       };
-      const retained = dependencies.providerSnapshots.retainForTasks(
-        request.childTaskIds,
-      );
       try {
-        return await createBatchUseCase({
+        await retained.activate?.();
+        const result = await createBatchUseCase({
           child,
           ids,
           observer: {
@@ -186,11 +267,57 @@ export function createUtilityBatchService(
           },
           summaries: dependencies.summaries,
         }).execute(request.input, signal);
+        completed = true;
+        return result;
       } finally {
-        retained.release();
+        await release({
+          preserveSnapshots:
+            !completed && request.providerInvocationScope === "agent-interactive",
+        });
       }
+      },
+      release,
+    });
+  };
+  return Object.freeze({
+    async discardRecovery(
+      request: UtilityBatchExecutionRequest,
+      expectedSnapshotId: string | undefined,
+    ): Promise<void> {
+      const remove = dependencies.providerSnapshots.removeForTasks;
+      if (remove === undefined) {
+        if (expectedSnapshotId !== undefined) throw storageError;
+        return;
+      }
+      await remove.call(
+        dependencies.providerSnapshots,
+        request.childTaskIds,
+        expectedSnapshotId,
+      );
+    },
+    prepare,
+    async execute(
+      request: UtilityBatchExecutionRequest,
+      signal: AbortSignal,
+      observer: UtilityBatchProgressObserver,
+    ): Promise<BatchCreateOutputV1> {
+      const prepared = await prepare(request);
+      return prepared.execute(signal, observer);
     },
   });
+}
+
+function isReusableTerminalRun(
+  run: TaskRunV1 | undefined,
+  taskId: TaskId,
+  providerInvocationScope: ProviderInvocationScope,
+): boolean {
+  return run !== undefined &&
+    run.task_id === taskId &&
+    run.pipeline_id === "standard" &&
+    run.pipeline_version === "1.0.0" &&
+    run.provider_invocation_scope === providerInvocationScope &&
+    (run.status === "cancelled" || run.status === "completed" || run.status === "failed");
 }
 
 export function createUtilityBatchFixturePolicy(
@@ -261,11 +388,15 @@ function parseRequest(value: UtilityBatchExecutionRequest): UtilityBatchExecutio
   const childTaskIds = value.childTaskIds.map((taskId) =>
     taskIdSchema.safeParse(taskId)
   );
+  const providerInvocationScope = providerInvocationScopeSchema.safeParse(
+    value.providerInvocationScope ?? "direct",
+  );
   if (
     !batchId.success ||
     !input.success ||
     childTaskIds.some((result) => !result.success) ||
-    childTaskIds.length !== input.data.topics.length
+    childTaskIds.length !== input.data.topics.length ||
+    !providerInvocationScope.success
   ) {
     throw inputError;
   }
@@ -282,6 +413,7 @@ function parseRequest(value: UtilityBatchExecutionRequest): UtilityBatchExecutio
     batchId: batchId.data,
     childTaskIds: Object.freeze(parsedChildIds),
     input: input.data,
+    providerInvocationScope: providerInvocationScope.data,
   });
 }
 

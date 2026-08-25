@@ -24,6 +24,7 @@ const AGENT_SELECTION = {
 
 interface MainDiagnostics {
   readonly activeAgentSubscriptions: number;
+  readonly activeBatchSubscriptions: number;
   readonly activeTaskSubscriptions: number;
   readonly taskStarts: readonly {
     readonly providerSnapshotId: string;
@@ -43,6 +44,56 @@ interface AgentLayoutSnapshot {
   readonly overflow: boolean;
   readonly primaryActions: number;
 }
+
+test("routes an Agent-created Batch through Batch progress to completion", async ({}, testInfo) => {
+  test.setTimeout(180_000);
+  let electronApp: ElectronApplication | undefined;
+  const profilePath = testInfo.outputPath("agent-batch-profile");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(profilePath, { recursive: true });
+  try {
+    const app = await _electron.launch({
+      args: onePixElectronArgs(profilePath, [
+        "--force-color-profile=srgb",
+        "--lang=en-US",
+      ]),
+      chromiumSandbox: true,
+      cwd: repositoryRoot,
+      executablePath: electronExecutable,
+      env: {
+        ...process.env,
+        ONEPIX_E2E_TEST_MODE: "1",
+        ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_AGENT_CREATION_FIXTURE: "1",
+      },
+      timeout: 20_000,
+    });
+    electronApp = app;
+    const page = await app.firstWindow({ timeout: 20_000 });
+    await page.waitForLoadState("domcontentloaded");
+    await useEnglish(page);
+    await waitForReady(page);
+    await enterAgent(page);
+
+    await plan(page, "[onepix-agent-fixture-batch] Create a deterministic launch series.");
+    await waitForReview(page);
+    await page.getByRole("button", { name: "Approve and run" }).click();
+
+    await expect(page.getByLabel("Batch activity")).toBeVisible({ timeout: 20_000 });
+    await expect.poll(async () => (await diagnostics(app)).activeBatchSubscriptions, {
+      timeout: 20_000,
+    }).toBe(1);
+    await expect(page.locator(".batch-activity--completed")).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByText("Create a deterministic launch series. — 1"))
+      .toBeVisible();
+    await expect(page.getByText("Create a deterministic launch series. — 2"))
+      .toBeVisible();
+    const visibleSurface = await page.evaluate(() => document.body.textContent ?? "");
+    expect(visibleSurface).not.toMatch(/\/(?:Users|private|tmp)\/|provider-secret/u);
+  } finally {
+    await electronApp?.close();
+  }
+});
 
 async function diagnostics(app: ElectronApplication): Promise<MainDiagnostics> {
   return app.evaluate(({ app: electronApp }) => {

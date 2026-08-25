@@ -343,13 +343,13 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     const initialWindow = await app.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
     );
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
     await page.getByRole("button", { name: "Motion" }).click();
 
     await waitForMotion(page);
     await selectTwoImages(page);
     await replacePrompt(page, "A slow camera push-in.");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
     expect(exactFirstStart.providerSnapshotId)
@@ -370,7 +370,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await waitForMotion(page);
     await selectTwoImages(page);
     await replacePrompt(page, "[onepix-fixture-delay-once] Cancel this motion.");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(2);
     const cancelledTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     const cancelledManifest = await resourceManifest(profilePath, cancelledTaskId);
@@ -383,7 +383,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await waitForMotion(page);
     await selectTwoImages(page);
     await replacePrompt(page, "[onepix-fixture-delay-once] Recover this motion.");
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(3);
     const resumedTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     const resumedManifest = await resourceManifest(profilePath, resumedTaskId);

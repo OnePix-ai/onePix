@@ -22,7 +22,7 @@ export type AgentSessionEvent =
       readonly interrupted_from: "assembling" | "planning" | "starting";
       readonly type: "session.interrupted";
     })
-  | (TimedEvent & { readonly type: "execution.starting" })
+  | (TimedEvent & { readonly approval_id: string; readonly type: "execution.starting" })
   | (TimedEvent & { readonly pipeline_task_id: string; readonly type: "execution.started" });
 
 const terminalStatuses = new Set<AgentSessionStatus>([
@@ -53,6 +53,7 @@ function nextSession(
 ): AgentSessionV1 {
   const raw = {
     agent_session_id: session.agent_session_id,
+    ...(session.approval_id === undefined ? {} : { approval_id: session.approval_id }),
     ...(session.bundle === undefined ? {} : { bundle: session.bundle }),
     created_at: session.created_at,
     goal_request: session.goal_request,
@@ -105,10 +106,11 @@ export function reduceAgentSession(
       });
     case "execution.starting":
       assertStatus(current, ["awaiting_approval"], event);
-      return nextSession(current, event, "starting");
+      return nextSession(current, event, "starting", { approval_id: event.approval_id });
     case "execution.started":
       assertStatus(current, ["starting"], event);
       return nextSession(current, event, "started", {
+        approval_id: current.approval_id,
         pipeline_task_id: event.pipeline_task_id,
       });
   }

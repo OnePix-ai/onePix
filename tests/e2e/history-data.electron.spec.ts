@@ -341,12 +341,12 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     )).toEqual({ schema_version: 1, status: "cancelled" });
 
     await page.locator(".new-task-button").click();
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill(
       "[onepix-fixture-delay-once] Keep this history task active.",
     );
-    await page.getByRole("button", { name: "Create video" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect.poll(async () => {
       const snapshot = await electronApp!.evaluate(({ app }) => {
