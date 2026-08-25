@@ -327,7 +327,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
       id: skillForGoal(goal, pipeline.id),
       version: goal.skill_set_version,
     } as const;
-    const request = agentPlanRequestV2Schema.parse({
+    const unresolvedRequest = agentPlanRequestV2Schema.parse({
       agent_session_id: agentSessionId,
       budget: goal.budget,
       capability_requirements: goal.capability_requirements,
@@ -337,6 +337,9 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
       ...(goal.managed_tools === undefined
         ? {}
         : { managed_tools: goal.managed_tools }),
+      ...(goal.model_overrides === undefined
+        ? {}
+        : { model_overrides: goal.model_overrides }),
       pipeline,
       prompt_version: goal.prompt_version,
       schema_version: 2,
@@ -348,8 +351,22 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
     });
     this.#dependencies.resourceUsage?.beginPlanning(agentSessionId);
     try {
-      const selection = await this.#dependencies.runtime.selection();
+      const selection = await this.#dependencies.runtime.selection(
+        goal.model_overrides?.planning,
+      );
       if (selection === undefined) throw new Error("agent_provider_unavailable");
+      const request = agentPlanRequestV2Schema.parse({
+        ...unresolvedRequest,
+        resolved_model_policy: {
+          execution: {},
+          planning: {
+            model_id: selection.model_id,
+            profile_id: selection.profile_id,
+            provider_id: selection.provider_id,
+          },
+          schema_version: 1,
+        },
+      });
       const assembled = await this.#dependencies.context.assemble({
         available_pipelines: pipelines,
         capability_catalog: selection.capability_catalog,

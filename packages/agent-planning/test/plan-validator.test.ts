@@ -88,6 +88,11 @@ const request = agentPlanRequestV2Schema.parse({
   goal: "Create a concise launch video from the approved brief.",
   pipeline,
   prompt_version: "1.0.0",
+  resolved_model_policy: {
+    execution: {},
+    planning: exactSelection,
+    schema_version: 1,
+  },
   schema_version: 2,
   skill_set_version: "1.0.0",
   target_artifacts: [targetArtifact],
@@ -522,7 +527,7 @@ describe("Agent PlanValidator", () => {
     await expect(validator.validate(disallowed, validation)).rejects.toThrow(/allowed/i);
   });
 
-  test("rejects invented citations, stale context, and model drift", async () => {
+  test("rejects invented citations, stale context, and changed snapshot model digests", async () => {
     const { candidate, validation } = await fixture();
     const validator = new PlanValidator();
     await expect(validator.validate({

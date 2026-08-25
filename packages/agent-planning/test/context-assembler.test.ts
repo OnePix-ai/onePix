@@ -244,6 +244,31 @@ describe("Agent ContextAssembler", () => {
     expect(second.context.context_digest).not.toBe(first.context.context_digest);
   });
 
+  test("binds the trusted resolved model policy into the assembled context digest", async () => {
+    const { assembler, input } = await fixture();
+    const withoutPolicy = await assembler.assemble(input);
+    const resolvedModelPolicy = {
+      execution: {},
+      planning: {
+        model_id: "text-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "reviewed-provider",
+      },
+      schema_version: 1,
+    } as const;
+    const withPolicy = await assembler.assemble({
+      ...input,
+      request: agentPlanRequestV2Schema.parse({
+        ...input.request,
+        resolved_model_policy: resolvedModelPolicy,
+      }),
+    });
+
+    expect(withPolicy.context.resolved_model_policy).toEqual(resolvedModelPolicy);
+    expect(withPolicy.context.context_digest).not.toBe(withoutPolicy.context.context_digest);
+    expect(withPolicy.serialized_context).toContain('"resolved_model_policy"');
+  });
+
   test("evicts the lowest-ranked retrieval item as a complete UTF-8 value", async () => {
     const { assembler, input } = await fixture();
     const full = await assembler.assemble(input);

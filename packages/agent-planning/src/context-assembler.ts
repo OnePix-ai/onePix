@@ -229,6 +229,9 @@ export class ContextAssembler {
           .sort((left, right) => compareText(left.stable_id, right.stable_id)),
         prompt_digest: input.prompt_digest,
         registry_digest: registryDigest,
+        ...(input.request.resolved_model_policy === undefined
+          ? {}
+          : { resolved_model_policy: input.request.resolved_model_policy }),
         schema_version: 2 as const,
         skill_manifests: skillManifests,
         skill_set_digest: skillSetDigest,

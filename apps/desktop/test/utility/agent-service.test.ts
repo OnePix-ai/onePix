@@ -9,7 +9,10 @@ import {
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
-import type { AgentExecutionRequestV1 } from "@onepix/agent-planning";
+import {
+  AgentPlanningCoordinator,
+  type AgentExecutionRequestV1,
+} from "@onepix/agent-planning";
 import { createStandardInput } from "@onepix/application";
 import {
   agentStatusEventSchema,
@@ -499,6 +502,58 @@ describe("Agent runtime factory", () => {
       text_generation: rawText,
     })]);
     expect(releases).toBe(1);
+  });
+
+  it("uses the trusted prepared planning model when the retained default changes", async () => {
+    const preparedPlanning = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "reviewed-provider",
+    } as const;
+    const changedDefault = {
+      ...preparedPlanning,
+      profile_id: "provider_profile_01j00000000000000000000001",
+    } as const;
+    const resolvedSelections: unknown[] = [];
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
+          return {
+            ...lease,
+            resolveText(selection: unknown) {
+              resolvedSelections.push(selection);
+              return { async generate() { throw new Error("not used"); } };
+            },
+            snapshot: {
+              ...lease.snapshot,
+              agent_defaults: { planning: changedDefault },
+            },
+          } as never;
+        },
+      },
+      runtimeBuilder() {
+        return {
+          async plan() {
+            return { reason: "agent_disabled", status: "disabled" };
+          },
+        };
+      },
+    });
+
+    await expect(factory.runtime.plan({
+      agent_session_id: SESSION_ID,
+      prompt_version: "1.0.0",
+      resolved_model_policy: {
+        execution: {},
+        planning: preparedPlanning,
+        schema_version: 1,
+      },
+    } as never, {} as never, {
+      signal: new AbortController().signal,
+    } as never)).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
+    expect(resolvedSelections).toEqual([preparedPlanning]);
   });
 
   it("exposes explicit planning resolution through the preparer selection boundary", async () => {
@@ -2423,9 +2478,170 @@ describe("AgentUtilityService", () => {
 });
 
 describe("DesktopAgentPlanningPreparer", () => {
+  it("carries an explicit planning model with no default through the coordinator to runtime", async () => {
+    const explicitPlanning = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "reviewed-provider",
+    } as const;
+    const runtimeRequests: unknown[] = [];
+    const runtimeContexts: unknown[] = [];
+    const resolvedSelections: unknown[] = [];
+    const sessions = new Map<string, AgentSessionV1>();
+    let releases = 0;
+    let runtimeCalls = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => { releases += 1; }) as unknown as ProviderRegistryLease;
+          return {
+            ...lease,
+            resolveText(selection: unknown) {
+              resolvedSelections.push(selection);
+              return { async generate() { throw new Error("not used"); } };
+            },
+            snapshot: { ...lease.snapshot, agent_defaults: {} },
+          } as never;
+        },
+      },
+      runtimeBuilder() {
+        runtimeCalls += 1;
+        return {
+          async plan() {
+            return { reason: "agent_disabled", status: "disabled" };
+          },
+        };
+      },
+    });
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble(input) {
+          return {
+            context: {
+              agent_session_id: SESSION_ID,
+              resolved_model_policy: input.request.resolved_model_policy,
+            } as never,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: factory,
+      toolMetadata: [],
+    });
+    const coordinator = new AgentPlanningCoordinator({
+      clock: { now: () => NOW },
+      ids: { nextSessionId: () => SESSION_ID },
+      preparer,
+      runtime: {
+        async plan(request, context, options) {
+          runtimeRequests.push(request);
+          runtimeContexts.push(context);
+          return factory.runtime.plan(request, context, options);
+        },
+      },
+      sessions: {
+        async get(agentSessionId) {
+          return sessions.get(agentSessionId);
+        },
+        async save(session, expectedRevision) {
+          const current = sessions.get(session.agent_session_id);
+          if (
+            (expectedRevision === null && current !== undefined) ||
+            (expectedRevision !== null && current?.revision !== expectedRevision)
+          ) return false;
+          sessions.set(session.agent_session_id, agentSessionSchema.parse(session));
+          return true;
+        },
+      },
+      start: {
+        async retryPending() { throw new Error("must not retry execution"); },
+        async start() { throw new Error("must not start execution"); },
+      },
+      trace: { async append() { throw new Error("must not append a trace"); } },
+      validation: { async current() { throw new Error("must not revalidate"); } },
+      validator: {
+        async revalidateBundle() { throw new Error("must not revalidate a bundle"); },
+        async validate() { throw new Error("disabled planning must not validate"); },
+      },
+    });
+    const goal = agentGoalRequestSchema.parse({
+      ...GOAL,
+      model_overrides: { planning: explicitPlanning, schema_version: 1 },
+    });
+
+    await expect(coordinator.plan(goal)).resolves.toMatchObject({ status: "failed" });
+    expect(runtimeRequests).toEqual([expect.objectContaining({
+      model_overrides: { planning: explicitPlanning, schema_version: 1 },
+      resolved_model_policy: {
+        execution: {},
+        planning: explicitPlanning,
+        schema_version: 1,
+      },
+    })]);
+    expect(runtimeContexts).toEqual([expect.objectContaining({
+      resolved_model_policy: {
+        execution: {},
+        planning: explicitPlanning,
+        schema_version: 1,
+      },
+    })]);
+    expect(resolvedSelections).toEqual([explicitPlanning]);
+    expect(runtimeCalls).toBe(1);
+    expect(releases).toBe(2);
+  });
+
+  it("does not replace an invalid explicit planning model with the retained default", async () => {
+    let assemblyCalls = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          return providerLeaseFixture(() => undefined);
+        },
+      },
+    });
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble() {
+          assemblyCalls += 1;
+          throw new Error("invalid explicit planning must not assemble context");
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: factory,
+      toolMetadata: [],
+    });
+    const goal = agentGoalRequestSchema.parse({
+      ...GOAL,
+      model_overrides: {
+        planning: {
+          model_id: "stale-agent-model",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_id: "reviewed-provider",
+        },
+        schema_version: 1,
+      },
+    });
+
+    await expect(preparer.prepare(goal, SESSION_ID)).rejects.toThrow(
+      "agent_provider_unavailable",
+    );
+    expect(assemblyCalls).toBe(0);
+  });
+
   it("allocates confined targets and binds the selected Pipeline, Skill, and model digest", async () => {
     const assemblyInputs: unknown[] = [];
     const planningSessions: string[] = [];
+    const planningSelections: unknown[] = [];
+    const explicitPlanning = {
+      model_id: "agent-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "openai-compatible",
+    } as const;
     const preparer = new DesktopAgentPlanningPreparer({
       context: {
         async assemble(input) {
@@ -2446,7 +2662,8 @@ describe("DesktopAgentPlanningPreparer", () => {
         finishPlanning() {},
       },
       runtime: {
-        async selection() {
+        async selection(planning) {
+          planningSelections.push(planning);
           return {
             capability_catalog: FIXTURE_CAPABILITY_CATALOG,
             model_digest: "d".repeat(64),
@@ -2461,6 +2678,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     });
     const preferred = agentGoalRequestSchema.parse({
       ...GOAL,
+      model_overrides: { planning: explicitPlanning, schema_version: 1 },
       preferred_pipeline: { id: "image-to-video", version: "1.0.0" },
     });
 
@@ -2468,7 +2686,13 @@ describe("DesktopAgentPlanningPreparer", () => {
 
     expect(prepared.request).toMatchObject({
       agent_session_id: SESSION_ID,
+      model_overrides: { planning: explicitPlanning, schema_version: 1 },
       pipeline: { id: "image-to-video", version: "1.0.0" },
+      resolved_model_policy: {
+        execution: {},
+        planning: explicitPlanning,
+        schema_version: 1,
+      },
       target_artifacts: [{
         kind: "video",
         path: `agent/${SESSION_ID}/output-01.mp4`,
@@ -2476,6 +2700,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     });
     expect(prepared.expected_model_digest).toBe("d".repeat(64));
     expect(planningSessions).toEqual([SESSION_ID]);
+    expect(planningSelections).toEqual([explicitPlanning]);
     expect(assemblyInputs).toEqual([expect.objectContaining({
       capability_catalog: FIXTURE_CAPABILITY_CATALOG,
       max_context_bytes: MAX_AGENT_CONTEXT_BYTES,

@@ -177,9 +177,10 @@ export function createAgentRuntimeFactory(
     ): Promise<AgentPlanCandidateV2Result> {
       if (fixtureEnabled) {
         const selected = fixtureSelection();
+        const requestedPlanning = effectivePlanningSelection(request);
         if (
-          request.model_overrides?.planning !== undefined &&
-          !samePlanningSelection(selected, request.model_overrides.planning)
+          requestedPlanning !== undefined &&
+          !samePlanningSelection(selected, requestedPlanning)
         ) {
           return { reason: "agent_disabled", status: "disabled" };
         }
@@ -198,7 +199,7 @@ export function createAgentRuntimeFactory(
         lease = options.providerHost.retainAgentCurrent();
         const selected = resolvePlanningSelectionFromLease(
           lease,
-          request.model_overrides?.planning,
+          effectivePlanningSelection(request),
         );
         if (selected === undefined) {
           return { reason: "agent_disabled", status: "disabled" };
@@ -436,6 +437,12 @@ function samePlanningSelection(
     explicit.profile_id === selected.profile_id &&
     explicit.provider_id === selected.provider_id &&
     explicit.model_id === selected.model_id;
+}
+
+function effectivePlanningSelection(
+  request: AgentPlanRequestV2,
+): AgentExactModelSelectionV1 | undefined {
+  return request.resolved_model_policy?.planning ?? request.model_overrides?.planning;
 }
 
 function capabilityDefaultsFromLease(
