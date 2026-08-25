@@ -1,4 +1,5 @@
 import {
+  agentApprovalDecisionV1Schema,
   createAgentConfigurationPlan,
   agentGoalRequestSchema,
   agentPlanBundleSchema,
@@ -2578,6 +2579,177 @@ describe("AgentUtilityService", () => {
 });
 
 describe("DesktopAgentPlanningPreparer", () => {
+  it("reconstructs policy-less current validation for a legacy persisted bundle", async () => {
+    const assemblyRequests: unknown[] = [];
+    const selectionOverrides: unknown[] = [];
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble(input) {
+          assemblyRequests.push(input.request);
+          return {
+            context: {
+              agent_session_id: SESSION_ID,
+              ...(input.request.resolved_model_policy === undefined
+                ? {}
+                : { resolved_model_policy: input.request.resolved_model_policy }),
+            } as never,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: {
+        async selection(overrides) {
+          selectionOverrides.push(overrides);
+          return {
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+            model_digest: "d".repeat(64),
+            model_id: FIXTURE_SELECTION.model_id,
+            planning_model_digest: "e".repeat(64),
+            profile_id: FIXTURE_SELECTION.profile_id,
+            provider_id: FIXTURE_SELECTION.provider_id,
+            resolved_model_policy: {
+              execution: {},
+              planning: FIXTURE_SELECTION,
+              schema_version: 1,
+            },
+            snapshot_id: "provider_snapshot_fixture",
+          };
+        },
+      },
+      toolMetadata: [],
+    });
+
+    const legacySession = reviewedSession("fixture");
+    const validation = await preparer.current(agentSessionSchema.parse({
+      ...legacySession,
+      goal_request: {
+        ...legacySession.goal_request,
+        model_overrides: {
+          execution: {
+            text: {
+              ...FIXTURE_SELECTION,
+              model_id: "stale-execution-model",
+            },
+          },
+          planning: FIXTURE_SELECTION,
+          schema_version: 1,
+        },
+      },
+    }));
+
+    expect(validation.expected_model_digest).toBe("e".repeat(64));
+    expect(validation.request).not.toHaveProperty("resolved_model_policy");
+    expect(validation.context).not.toHaveProperty("resolved_model_policy");
+    expect(assemblyRequests).toEqual([expect.not.objectContaining({
+      resolved_model_policy: expect.anything(),
+    })]);
+    expect(selectionOverrides).toEqual([{
+      planning: FIXTURE_SELECTION,
+      schema_version: 1,
+    }]);
+  });
+
+  it("replays and approves a legacy bundle through current validation but rejects planning drift", async () => {
+    let planningDigest = "e".repeat(64);
+    const sessions = new Map<string, AgentSessionV1>();
+    const legacySession = reviewedSession("fixture");
+    sessions.set(SESSION_ID, legacySession);
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble(input) {
+          return {
+            context: {
+              agent_session_id: SESSION_ID,
+              ...(input.request.resolved_model_policy === undefined
+                ? {}
+                : { resolved_model_policy: input.request.resolved_model_policy }),
+            } as never,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: {
+        async selection() {
+          return {
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+            model_digest: "d".repeat(64),
+            model_id: FIXTURE_SELECTION.model_id,
+            planning_model_digest: planningDigest,
+            profile_id: FIXTURE_SELECTION.profile_id,
+            provider_id: FIXTURE_SELECTION.provider_id,
+            resolved_model_policy: {
+              execution: {},
+              planning: FIXTURE_SELECTION,
+              schema_version: 1,
+            },
+            snapshot_id: "provider_snapshot_fixture",
+          };
+        },
+      },
+      toolMetadata: [],
+    });
+    const coordinator = new AgentPlanningCoordinator({
+      clock: { now: () => NOW },
+      ids: { nextSessionId: () => SESSION_ID },
+      preparer,
+      runtime: { async plan() { throw new Error("must not plan"); } },
+      sessions: {
+        async get(agentSessionId) { return sessions.get(agentSessionId); },
+        async save(session, expectedRevision) {
+          const current = sessions.get(session.agent_session_id);
+          if (current?.revision !== expectedRevision) return false;
+          sessions.set(session.agent_session_id, agentSessionSchema.parse(session));
+          return true;
+        },
+      },
+      start: {
+        async retryPending() { throw new Error("must not retry"); },
+        async start() { return { pipeline_task_id: "task_legacy_started" }; },
+      },
+      trace: { async append() {} },
+      validation: { current: (session) => preparer.current(session) },
+      validator: {
+        async revalidateBundle(rawBundle, validation) {
+          const persisted = agentPlanBundleSchema.parse(rawBundle);
+          if (
+            validation.request.resolved_model_policy !== undefined ||
+            validation.context.resolved_model_policy !== undefined ||
+            validation.expected_model_digest !== persisted.model_digest
+          ) {
+            throw new Error("stale legacy bundle");
+          }
+          return persisted as never;
+        },
+        async validate() { throw new Error("must not validate a candidate"); },
+      },
+    });
+
+    await expect(coordinator.replay(SESSION_ID)).resolves.toEqual(legacySession.bundle);
+    await expect(coordinator.approveAndStart(agentApprovalDecisionV1Schema.parse({
+      agent_session_id: SESSION_ID,
+      approval_id: "approval-legacy",
+      budget: BUDGET,
+      bundle_digest: legacySession.bundle!.bundle_digest,
+      context_digest: legacySession.bundle!.context_digest,
+      decision: "approved",
+      plan_id: legacySession.bundle!.plan_id,
+      schema_version: 1,
+    }))).resolves.toMatchObject({
+      pipeline_task_id: "task_legacy_started",
+      status: "started",
+    });
+
+    const drifted = reviewedSession("fixture");
+    sessions.set(SESSION_ID, drifted);
+    planningDigest = "0".repeat(64);
+    await expect(coordinator.replay(SESSION_ID)).rejects.toThrow(/stale/i);
+    expect(sessions.get(SESSION_ID)).toMatchObject({ status: "stale" });
+  });
+
   it("binds every explicit execution override over retained defaults from one snapshot", async () => {
     const production = {
       model_id: "shared-model",
@@ -2918,6 +3090,7 @@ describe("DesktopAgentPlanningPreparer", () => {
             capability_catalog: FIXTURE_CAPABILITY_CATALOG,
             model_digest: "d".repeat(64),
             model_id: "agent-model",
+            planning_model_digest: "d".repeat(64),
             profile_id: "provider_profile_01j00000000000000000000000",
             provider_id: "openai-compatible",
             resolved_model_policy: {

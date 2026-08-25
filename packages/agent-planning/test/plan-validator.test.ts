@@ -396,6 +396,7 @@ describe("Agent PlanValidator", () => {
     expect(first.plan_id).toMatch(/^pln_[a-f0-9]{32}$/u);
     expect(first.bundle_digest).toMatch(/^[a-f0-9]{64}$/u);
     expect(first.execution_request).toEqual({ input: standardInput, kind: "standard" });
+    expect(first.resolved_model_policy).toEqual(validation.request.resolved_model_policy);
     expect(Object.isFrozen(first.execution_request)).toBe(true);
     expect(Object.isFrozen(first.execution_request.input)).toBe(true);
     expect(first.skill).toEqual(primarySkill);
@@ -585,11 +586,37 @@ describe("Agent PlanValidator", () => {
     const legacyRequest = agentPlanRequestV2Schema.parse(legacyRequestInput);
     const legacyContext = await contextWithPolicy(validation.context, legacyRequest);
 
-    await expect(new PlanValidator().validate(candidate, {
+    const validator = new PlanValidator();
+    const legacyValidation = {
       ...validation,
       context: legacyContext,
       request: legacyRequest,
-    })).resolves.toMatchObject({ status: "awaiting_approval" });
+    };
+    const legacyBundle = await validator.validate(candidate, legacyValidation);
+
+    expect(legacyBundle).not.toHaveProperty("resolved_model_policy");
+    await expect(validator.revalidateBundle(legacyBundle, legacyValidation))
+      .resolves.toEqual(legacyBundle);
+    await expect(validator.revalidateBundle(legacyBundle, {
+      ...legacyValidation,
+      expected_model_digest: "0".repeat(64),
+    })).rejects.toThrow(/model/i);
+  });
+
+  test("never downgrades a policy-provenanced bundle to legacy validation", async () => {
+    const { candidate, validation } = await fixture();
+    const validator = new PlanValidator();
+    const bundle = await validator.validate(candidate, validation);
+    const { resolved_model_policy: ignored, ...legacyRequestInput } = validation.request;
+    void ignored;
+    const legacyRequest = agentPlanRequestV2Schema.parse(legacyRequestInput);
+    const legacyContext = await contextWithPolicy(validation.context, legacyRequest);
+
+    await expect(validator.revalidateBundle(bundle, {
+      ...validation,
+      context: legacyContext,
+      request: legacyRequest,
+    })).rejects.toThrow(/stale/i);
   });
 
   test("checks transcription before accepting an audio-transcription request", async () => {

@@ -675,6 +675,7 @@ const agentPlanBundleParsedSchema = z
     plan_id: agentPlanIdSchema,
     prompt_digest: sha256Schema,
     registry_digest: sha256Schema,
+    resolved_model_policy: agentResolvedModelPolicyV1ParsedSchema.optional(),
     schema_version: z.literal(1),
     skill: agentSkillReferenceSchema,
     skill_set_digest: sha256Schema,

@@ -5,6 +5,11 @@ export {
   type AgentExecutionRequestV1,
 } from "./execution-request.js";
 export {
+  projectAgentExecutionCapabilities,
+  type AgentExecutionCapabilityProjection,
+  type AgentExecutionCapabilityPurpose,
+} from "./execution-capability-projection.js";
+export {
   canonicalJson,
   canonicalSha256,
 } from "./canonical.js";

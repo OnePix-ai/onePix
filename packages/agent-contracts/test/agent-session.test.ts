@@ -540,6 +540,10 @@ describe("Agent session-oriented V2 contracts", () => {
 
   test("accepts only immutable awaiting-approval bundles", () => {
     expect(agentPlanBundleSchema.parse(validBundle)).toEqual(validBundle);
+    expect(agentPlanBundleSchema.parse({
+      ...validBundle,
+      resolved_model_policy: resolvedModelPolicy,
+    })).toMatchObject({ resolved_model_policy: resolvedModelPolicy });
     expect(() => agentPlanBundleSchema.parse({ ...validBundle, status: "started" })).toThrow();
     expect(() => agentPlanBundleSchema.parse({ ...validBundle, bundle_digest: "invalid" })).toThrow();
     expect(() => agentPlanBundleSchema.parse({ ...validBundle, citations: [citation, citation] })).toThrow(/unique/i);

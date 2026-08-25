@@ -1245,12 +1245,7 @@ const agentCoordinator = new AgentPlanningCoordinator({
   start: managedAgentStart,
   trace: agentTraces,
   validation: {
-    async current(session) {
-      return (await agentPreparer.prepare(
-        session.goal_request,
-        session.agent_session_id,
-      )).validation;
-    },
+    current: (session) => agentPreparer.current(session),
   },
   validator: agentValidator,
 });

@@ -16,6 +16,10 @@ import { z } from "zod";
 
 import { canonicalJson, canonicalSha256 } from "./canonical.js";
 import {
+  projectAgentExecutionCapabilities,
+  type AgentExecutionCapabilityProjection,
+} from "./execution-capability-projection.js";
+import {
   parseAgentExecutionRequest,
   type AgentExecutionRequestV1,
 } from "./execution-request.js";
@@ -100,114 +104,37 @@ function sameExactSelection(
     left.workflow_id === right.workflow_id;
 }
 
-interface FixedCapabilityUse {
-  readonly capability: AgentExecutionModelCapability;
-  readonly selection: ExactCapabilitySelectionValue;
-  readonly type: "fixed";
+function capabilityLabel(use: AgentExecutionCapabilityProjection): string {
+  return use.candidate_capabilities.length === 1
+    ? `${use.candidate_capabilities[0]} capability`
+    : "visual image or video capability";
 }
 
-interface VisualCapabilityUse {
-  readonly selection: ExactCapabilitySelectionValue;
-  readonly type: "visual";
-}
-
-type ExactCapabilityUse = FixedCapabilityUse | VisualCapabilityUse;
-
-function fixedCapabilityUse(
-  capability: AgentExecutionModelCapability,
-  selection: ExactCapabilitySelectionValue,
-): FixedCapabilityUse {
-  return { capability, selection, type: "fixed" };
-}
-
-function projectExactCapabilityUses(
-  execution: AgentExecutionRequestV1,
-): readonly ExactCapabilityUse[] {
-  switch (execution.kind) {
-    case "standard":
-      return [
-        fixedCapabilityUse("text", execution.input.text_selection),
-        fixedCapabilityUse("speech", execution.input.speech.selection),
-        ...("mode" in execution.input.visual
-          ? []
-          : [{ selection: execution.input.visual, type: "visual" as const }]),
-      ];
-    case "batch":
-      return [
-        fixedCapabilityUse("text", execution.input.configuration.text_selection),
-        fixedCapabilityUse("speech", execution.input.configuration.speech.selection),
-        { selection: execution.input.configuration.visual, type: "visual" },
-      ];
-    case "asset-based":
-      return [
-        fixedCapabilityUse("vision", execution.input.analysis_selection),
-        fixedCapabilityUse("text", execution.input.text_selection),
-        fixedCapabilityUse("speech", execution.input.speech.selection),
-        ...(execution.input.animation.mode === "provider"
-          ? [fixedCapabilityUse("video", execution.input.animation.selection)]
-          : []),
-      ];
-    case "digital-human":
-      return [
-        fixedCapabilityUse("text", execution.input.text_selection),
-        fixedCapabilityUse("speech", execution.input.speech.selection),
-        fixedCapabilityUse("video", execution.input.video.selection),
-        ...(execution.input.mode === "product"
-          ? [fixedCapabilityUse("image", execution.input.presenter.selection)]
-          : []),
-      ];
-    case "image-to-video":
-    case "action-transfer":
-      return [fixedCapabilityUse("video", execution.input.selection)];
-    case "audio-transcription":
-      return [fixedCapabilityUse("transcription", execution.input.selection)];
-  }
-}
-
-function assertFixedCapabilityPolicy(
-  use: FixedCapabilityUse,
+function assertCapabilityPolicy(
+  use: AgentExecutionCapabilityProjection,
   context: AgentContextV2,
 ): void {
-  const policySelection = context.resolved_model_policy?.execution[use.capability];
-  if (policySelection === undefined) {
-    throw new Error(`Execution model policy is missing for ${use.capability} capability`);
-  }
-  if (
-    !sameExactSelection(use.selection, policySelection) ||
-    !context.capability_catalog.some((entry) =>
-      selectionMatchesCatalogEntry(use.selection, entry) &&
-      entry.capabilities.includes(use.capability)
-    )
-  ) {
-    throw new Error(`Execution model policy mismatch for ${use.capability} capability`);
-  }
-}
-
-function assertVisualCapabilityPolicy(
-  selection: ExactCapabilitySelectionValue,
-  context: AgentContextV2,
-): void {
-  const catalogCapabilities = new Set<"image" | "video">();
+  const catalogCapabilities = new Set<AgentExecutionModelCapability>();
   for (const entry of context.capability_catalog) {
-    if (!selectionMatchesCatalogEntry(selection, entry)) continue;
-    for (const capability of ["image", "video"] as const) {
+    if (!selectionMatchesCatalogEntry(use.selection, entry)) continue;
+    for (const capability of use.candidate_capabilities) {
       if (entry.capabilities.includes(capability)) catalogCapabilities.add(capability);
     }
   }
   if (catalogCapabilities.size === 0) {
-    throw new Error("Execution model policy mismatch for visual image or video capability");
+    throw new Error(`Execution model policy mismatch for ${capabilityLabel(use)}`);
   }
   const policy = context.resolved_model_policy?.execution;
   const configured = [...catalogCapabilities].filter((capability) =>
     policy?.[capability] !== undefined
   );
   if (configured.length === 0) {
-    throw new Error("Execution model policy is missing for visual image or video capability");
+    throw new Error(`Execution model policy is missing for ${capabilityLabel(use)}`);
   }
   if (!configured.some((capability) =>
-    sameExactSelection(selection, policy![capability]!)
+    sameExactSelection(use.selection, policy![capability]!)
   )) {
-    throw new Error("Execution model policy mismatch for visual image or video capability");
+    throw new Error(`Execution model policy mismatch for ${capabilityLabel(use)}`);
   }
 }
 
@@ -215,15 +142,14 @@ function assertExecutionSelectionsMatchPolicy(
   execution: AgentExecutionRequestV1,
   context: AgentContextV2,
 ): void {
-  const uses = projectExactCapabilityUses(execution);
+  const uses = projectAgentExecutionCapabilities(execution);
   if (context.resolved_model_policy === undefined) {
     for (const use of uses) {
-      const capabilities = use.type === "visual"
-        ? (["image", "video"] as const)
-        : [use.capability];
       if (!context.capability_catalog.some((entry) =>
         selectionMatchesCatalogEntry(use.selection, entry) &&
-        capabilities.some((capability) => entry.capabilities.includes(capability))
+        use.candidate_capabilities.some((capability) =>
+          entry.capabilities.includes(capability)
+        )
       )) {
         throw new Error("Execution request selection does not match the reviewed capability catalog");
       }
@@ -231,11 +157,7 @@ function assertExecutionSelectionsMatchPolicy(
     return;
   }
   for (const use of uses) {
-    if (use.type === "visual") {
-      assertVisualCapabilityPolicy(use.selection, context);
-    } else {
-      assertFixedCapabilityPolicy(use, context);
-    }
+    assertCapabilityPolicy(use, context);
   }
 }
 
@@ -282,6 +204,20 @@ export class PlanValidator {
     validation: PlanValidationContext,
   ): Promise<ValidatedAgentPlanBundleV1> {
     const bundle = agentPlanBundleSchema.parse(rawBundle);
+    const parsedValidation = parseValidationContext(validation);
+    const persistedPolicy = bundle.resolved_model_policy;
+    const requestPolicy = parsedValidation.request.resolved_model_policy;
+    const contextPolicy = parsedValidation.context.resolved_model_policy;
+    if (
+      (persistedPolicy === undefined) !== (requestPolicy === undefined) ||
+      (persistedPolicy === undefined) !== (contextPolicy === undefined) ||
+      (persistedPolicy !== undefined && (
+        canonicalJson(persistedPolicy) !== canonicalJson(requestPolicy) ||
+        canonicalJson(persistedPolicy) !== canonicalJson(contextPolicy)
+      ))
+    ) {
+      throw new Error("Persisted Agent plan bundle is stale");
+    }
     const revalidated = await this.validate({
       citations: bundle.citations,
       execution_request: bundle.execution_request,
@@ -289,7 +225,7 @@ export class PlanValidator {
       plan: bundle.plan,
       schema_version: 2,
       skill: bundle.skill,
-    }, validation);
+    }, parsedValidation);
     if (canonicalJson(revalidated) !== canonicalJson(bundle)) {
       throw new Error("Persisted Agent plan bundle is stale");
     }
@@ -406,6 +342,9 @@ export class PlanValidator {
       plan_id: planId,
       prompt_digest: validation.context.prompt_digest,
       registry_digest: validation.context.registry_digest,
+      ...(validation.context.resolved_model_policy === undefined
+        ? {}
+        : { resolved_model_policy: validation.context.resolved_model_policy }),
       schema_version: 1 as const,
       skill: candidate.skill,
       skill_set_digest: validation.context.skill_set_digest,

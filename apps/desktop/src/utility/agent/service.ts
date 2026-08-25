@@ -14,9 +14,10 @@ import {
 } from "@onepix/agent-contracts";
 import {
   parseAgentExecutionRequest,
-  type AgentExecutionRequestV1,
+  projectAgentExecutionCapabilities,
 } from "@onepix/agent-planning";
 import type {
+  AgentCurrentValidationPort,
   AgentPlanningCoordinator,
   AgentPlanningPreparerPort,
   ContextAssembler,
@@ -31,7 +32,6 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
   type AgentAvailabilityV1,
-  type AgentPlanSummaryV1,
   type AgentSessionViewV1,
   type TaskWorkspaceSelectionV1,
   type UtilityCommand,
@@ -299,7 +299,7 @@ export interface DesktopAgentPlanningPreparerDependencies {
   readonly toolMetadata: readonly AgentToolMetadataV1[];
 }
 
-export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
+export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, AgentCurrentValidationPort {
   readonly #dependencies: DesktopAgentPlanningPreparerDependencies;
 
   constructor(dependencies: DesktopAgentPlanningPreparerDependencies) {
@@ -309,6 +309,26 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
   async prepare(
     rawGoal: InternalAgentGoalRequestV1,
     agentSessionId: string,
+  ): Promise<PreparedAgentPlanningContext> {
+    return this.#prepare(rawGoal, agentSessionId, false);
+  }
+
+  async current(rawSession: AgentSessionV1) {
+    const session = agentSessionSchema.parse(rawSession);
+    if (session.bundle === undefined) {
+      throw new Error("Agent session has no persisted plan bundle to validate");
+    }
+    return (await this.#prepare(
+      session.goal_request,
+      session.agent_session_id,
+      session.bundle.resolved_model_policy === undefined,
+    )).validation;
+  }
+
+  async #prepare(
+    rawGoal: InternalAgentGoalRequestV1,
+    agentSessionId: string,
+    legacy: boolean,
   ): Promise<PreparedAgentPlanningContext> {
     const goal = agentGoalRequestSchema.parse(rawGoal);
     const pipelines = this.#dependencies.pipelines.map((pipeline) =>
@@ -351,12 +371,22 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
     });
     this.#dependencies.resourceUsage?.beginPlanning(agentSessionId);
     try {
-      const selection = await this.#dependencies.runtime.selection(goal.model_overrides);
+      const selectionOverrides = legacy
+        ? (goal.model_overrides?.planning === undefined
+            ? undefined
+            : {
+                planning: goal.model_overrides.planning,
+                schema_version: 1 as const,
+              })
+        : goal.model_overrides;
+      const selection = await this.#dependencies.runtime.selection(selectionOverrides);
       if (selection === undefined) throw new Error("agent_provider_unavailable");
-      const request = agentPlanRequestV2Schema.parse({
-        ...unresolvedRequest,
-        resolved_model_policy: selection.resolved_model_policy,
-      });
+      const request = legacy
+        ? unresolvedRequest
+        : agentPlanRequestV2Schema.parse({
+            ...unresolvedRequest,
+            resolved_model_policy: selection.resolved_model_policy,
+          });
       const assembled = await this.#dependencies.context.assemble({
         available_pipelines: pipelines,
         capability_catalog: selection.capability_catalog,
@@ -368,11 +398,15 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
       });
       return Object.freeze({
         context: assembled.context,
-        expected_model_digest: selection.model_digest,
+        expected_model_digest: legacy
+          ? selection.planning_model_digest
+          : selection.model_digest,
         request,
         validation: Object.freeze({
           context: assembled.context,
-          expected_model_digest: selection.model_digest,
+          expected_model_digest: legacy
+            ? selection.planning_model_digest
+            : selection.model_digest,
           request,
         }),
       });
@@ -686,9 +720,9 @@ export function projectAgentSessionView(
             approval_points: bundle.plan.approval_points,
             budget: bundle.plan.budget,
             bundle_digest: bundle.bundle_digest,
-            capability_selections: projectCapabilitySelections(
+            capability_selections: projectAgentExecutionCapabilities(
               parseAgentExecutionRequest(bundle.execution_request),
-            ),
+            ).map(({ purpose, selection }) => ({ ...selection, purpose })),
             capability_requirements: bundle.plan.capability_requirements,
             citations: bundle.citations,
             context_digest: bundle.context_digest,
@@ -713,101 +747,26 @@ export function projectAgentSessionView(
   });
 }
 
-type PlannedCapabilityPurpose =
-  AgentPlanSummaryV1["capability_selections"][number]["purpose"];
-
-function projectCapabilitySelections(execution: AgentExecutionRequestV1) {
-  const selection = (
-    purpose: PlannedCapabilityPurpose,
-    value: {
-      readonly model_id: string;
-      readonly profile_id: string;
-      readonly provider_id: string;
-      readonly workflow_id?: string | undefined;
-    },
-  ) => ({
-    model_id: value.model_id,
-    profile_id: value.profile_id,
-    provider_id: value.provider_id,
-    purpose,
-    ...(value.workflow_id === undefined ? {} : { workflow_id: value.workflow_id }),
-  });
-  switch (execution.kind) {
-    case "standard":
-      return [
-        selection("text", execution.input.text_selection),
-        selection("speech", execution.input.speech.selection),
-        ...("mode" in execution.input.visual
-          ? []
-          : [selection("visual", execution.input.visual)]),
-      ];
-    case "batch":
-      return [
-        selection("text", execution.input.configuration.text_selection),
-        selection("speech", execution.input.configuration.speech.selection),
-        selection("visual", execution.input.configuration.visual),
-      ];
-    case "asset-based":
-      return [
-        selection("analysis", execution.input.analysis_selection),
-        selection("text", execution.input.text_selection),
-        selection("speech", execution.input.speech.selection),
-        ...(execution.input.animation.mode === "provider"
-          ? [selection("animation", execution.input.animation.selection)]
-          : []),
-      ];
-    case "digital-human":
-      return [
-        selection("text", execution.input.text_selection),
-        selection("speech", execution.input.speech.selection),
-        selection("video", execution.input.video.selection),
-        ...(execution.input.mode === "product"
-          ? [selection("presenter", execution.input.presenter.selection)]
-          : []),
-      ];
-    case "image-to-video":
-    case "action-transfer":
-      return [selection("video", execution.input.selection)];
-    case "audio-transcription":
-      return [selection("transcription", execution.input.selection)];
-  }
-}
-
 function reviewedSelectionsAreAvailable(
   rawSession: AgentSessionV1,
   availability: AgentAvailabilityV1,
 ): boolean {
   const session = agentSessionSchema.parse(rawSession);
   if (!availability.available || session.bundle === undefined) return false;
-  const reviewed = projectCapabilitySelections(
+  const reviewed = projectAgentExecutionCapabilities(
     parseAgentExecutionRequest(session.bundle.execution_request),
   );
-  return reviewed.every((selection) =>
+  return reviewed.every(({ candidate_capabilities: candidateCapabilities, selection }) =>
     availability.capability_catalog.some((entry) =>
       entry.profile_id === selection.profile_id &&
       entry.provider_id === selection.provider_id &&
       entry.model_id === selection.model_id &&
       entry.workflow?.workflow_id === selection.workflow_id &&
-      capabilitiesForPurpose(selection.purpose).some((capability) =>
+      candidateCapabilities.some((capability) =>
         entry.capabilities.includes(capability)
       )
     )
   );
-}
-
-function capabilitiesForPurpose(
-  purpose: PlannedCapabilityPurpose,
-): readonly ("image" | "speech" | "text" | "transcription" | "video" | "vision")[] {
-  switch (purpose) {
-    case "analysis": return ["vision"];
-    case "presenter": return ["image"];
-    case "visual": return ["image", "video"];
-    case "animation":
-    case "video": return ["video"];
-    case "speech": return ["speech"];
-    case "text": return ["text"];
-    case "transcription": return ["transcription"];
-  }
 }
 
 function compareSessions(left: AgentSessionV1, right: AgentSessionV1): number {

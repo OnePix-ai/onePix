@@ -71,6 +71,7 @@ export interface AgentRuntimeSelectionV1 {
   readonly capability_catalog: AgentCapabilityCatalogV1;
   readonly model_digest: string;
   readonly model_id: string;
+  readonly planning_model_digest: string;
   readonly managed_tools?: readonly AgentManagedToolName[] | undefined;
   readonly profile_id: string;
   readonly provider_id: string;
@@ -80,7 +81,7 @@ export interface AgentRuntimeSelectionV1 {
 
 export interface AgentRuntimeBuilderInput extends Omit<
   AgentRuntimeSelectionV1,
-  "resolved_model_policy"
+  "planning_model_digest" | "resolved_model_policy"
 > {
   readonly managed_text_generation?: ManagedTextGenerationPort | undefined;
   readonly prompt_version: string;
@@ -173,6 +174,12 @@ export function createAgentRuntimeFactory(
         execution,
       ),
       model_id: "fixture",
+      planning_model_digest: digestSelection(
+        fixtureProfileId,
+        "deterministic",
+        "fixture",
+        "fixture",
+      ),
       profile_id: fixtureProfileId,
       provider_id: "deterministic",
       resolved_model_policy: resolvedModelPolicy,
@@ -461,6 +468,12 @@ function resolvePlanningSelectionFromLease(
       lease.snapshot_id,
     ),
     model_id: selected.model_id,
+    planning_model_digest: digestSelection(
+      selected.profile_id,
+      selected.provider_id,
+      selected.model_id,
+      lease.snapshot_id,
+    ),
     ...(model.managed_tools === undefined
       ? {}
       : { managed_tools: [...model.managed_tools] }),
