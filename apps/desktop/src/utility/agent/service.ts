@@ -310,7 +310,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     rawGoal: InternalAgentGoalRequestV1,
     agentSessionId: string,
   ): Promise<PreparedAgentPlanningContext> {
-    return this.#prepare(rawGoal, agentSessionId, false);
+    return this.#prepare(rawGoal, agentSessionId, false, true);
   }
 
   async current(rawSession: AgentSessionV1) {
@@ -322,6 +322,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
       session.goal_request,
       session.agent_session_id,
       session.bundle.resolved_model_policy === undefined,
+      false,
     )).validation;
   }
 
@@ -329,6 +330,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     rawGoal: InternalAgentGoalRequestV1,
     agentSessionId: string,
     legacy: boolean,
+    trackResourceUsage: boolean,
   ): Promise<PreparedAgentPlanningContext> {
     const goal = agentGoalRequestSchema.parse(rawGoal);
     const pipelines = this.#dependencies.pipelines.map((pipeline) =>
@@ -369,7 +371,9 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
         path: `agent/${agentSessionId}/output-${String(index + 1).padStart(2, "0")}.${artifactExtension(kind)}`,
       })),
     });
-    this.#dependencies.resourceUsage?.beginPlanning(agentSessionId);
+    if (trackResourceUsage) {
+      this.#dependencies.resourceUsage?.beginPlanning(agentSessionId);
+    }
     try {
       const selectionOverrides = legacy
         ? (goal.model_overrides?.planning === undefined
@@ -411,7 +415,9 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
         }),
       });
     } catch (error) {
-      this.#dependencies.resourceUsage?.finishPlanning(agentSessionId);
+      if (trackResourceUsage) {
+        this.#dependencies.resourceUsage?.finishPlanning(agentSessionId);
+      }
       throw error;
     }
   }

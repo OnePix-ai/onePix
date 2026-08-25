@@ -2623,6 +2623,7 @@ describe("AgentUtilityService", () => {
 describe("DesktopAgentPlanningPreparer", () => {
   it("reconstructs policy-less current validation for a legacy persisted bundle", async () => {
     const assemblyRequests: unknown[] = [];
+    const planningUsage: string[] = [];
     const selectionOverrides: unknown[] = [];
     const preparer = new DesktopAgentPlanningPreparer({
       context: {
@@ -2641,6 +2642,10 @@ describe("DesktopAgentPlanningPreparer", () => {
       },
       pipelines: [{ id: "standard", version: "1.0.0" }],
       promptDigest: "c".repeat(64),
+      resourceUsage: {
+        beginPlanning(sessionId) { planningUsage.push(`begin:${sessionId}`); },
+        finishPlanning(sessionId) { planningUsage.push(`finish:${sessionId}`); },
+      },
       runtime: {
         async selection(overrides) {
           selectionOverrides.push(overrides);
@@ -2691,6 +2696,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       planning: FIXTURE_SELECTION,
       schema_version: 1,
     }]);
+    expect(planningUsage).toEqual([]);
   });
 
   it("replays and approves a legacy bundle through current validation but rejects planning drift", async () => {
