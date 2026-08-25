@@ -189,6 +189,30 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
 afterEach(() => cleanup());
 
 describe("inline Agent planning workspace", () => {
+  it("places Model settings after the goal and context controls", async () => {
+    const harness = createWorkspaceApi();
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    const goal = await screen.findByRole("textbox", {
+      name: "Describe what you want to create",
+    });
+    const addContext = screen.getByRole("button", { name: "Add context" });
+    const modelSettings = screen.getByText("Model settings", { selector: "summary" });
+    expect(goal.compareDocumentPosition(modelSettings) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .not.toBe(0);
+    expect(addContext.compareDocumentPosition(modelSettings) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .not.toBe(0);
+  });
+
   it("shows a localized missing capability without provider or model details", async () => {
     const harness = createWorkspaceApi(FAILED_SPEECH_MODEL);
     const user = userEvent.setup();
@@ -631,6 +655,60 @@ describe("inline Agent planning workspace", () => {
         },
       }),
     }));
+  });
+
+  it("disables Create when an explicit execution model becomes stale", async () => {
+    const speechEntry = {
+      ...CAPABILITY_CATALOG[0],
+      capabilities: ["speech"],
+      model_display_name: "Speech model",
+      model_id: "speech-model",
+    } as const;
+    const initialAvailability = {
+      available: true,
+      capability_defaults: {},
+      capability_catalog: [...CAPABILITY_CATALOG, speechEntry],
+      planning_default: {
+        model_id: "text-model",
+        profile_id: PROFILE_ID,
+        provider_id: "reviewed-provider",
+      },
+    } as const;
+    const staleAvailability = {
+      ...initialAvailability,
+      capability_catalog: CAPABILITY_CATALOG,
+    } as const;
+    const harness = createWorkspaceApi();
+    harness.agent.current
+      .mockResolvedValueOnce({ availability: initialAvailability, session: null })
+      .mockResolvedValue({ availability: staleAvailability, session: AWAITING });
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await user.click(await screen.findByText("Model settings", { selector: "summary" }));
+    const speech = screen.getByRole("combobox", { name: "Speech" });
+    const speechOption = within(speech).getByRole("option", { name: "Speech model" });
+    await user.selectOptions(speech, speechOption.getAttribute("value")!);
+    await user.type(
+      screen.getByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a concise launch video.",
+    );
+    expect(screen.getByRole("button", { name: "Create" })).not.toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(harness.agent.current.mock.calls.length).toBeGreaterThan(1));
+    await user.click(await screen.findByRole("button", { name: "Revise" }));
+    harness.emit(REJECTED, 2);
+
+    expect(await screen.findByText("Selected model is unavailable")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
   });
 
   it("rejects a reviewed plan through the owned session binding", async () => {

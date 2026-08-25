@@ -56,6 +56,22 @@ export function isEffectivePlanningSelectionValid(
   );
 }
 
+export function areAgentModelSelectionsValid(
+  availability: AvailableAgent,
+  modelOverrides: AgentModelOverridesV1 | undefined,
+): boolean {
+  if (!isEffectivePlanningSelectionValid(availability, modelOverrides)) return false;
+  return executionCapabilities.every((capability) => {
+    const explicit = modelOverrides?.execution?.[capability];
+    return explicit === undefined || isAgentModelSelectionAvailable(
+      availability.capability_catalog,
+      explicit,
+      capability,
+      false,
+    );
+  });
+}
+
 export function AgentModelSettings({
   availability,
   disabled = false,

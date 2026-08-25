@@ -23,8 +23,8 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentPlanReview } from "./AgentPlanReview.js";
 import {
   AgentModelSettings,
+  areAgentModelSelectionsValid,
   effectivePlanningSelection,
-  isEffectivePlanningSelectionValid,
 } from "./AgentModelSettings.js";
 
 const DEFAULT_BUDGET = Object.freeze({
@@ -98,9 +98,9 @@ export function AgentPlanningWorkspace({
   const busy = controller.operation !== undefined;
   const creationActive = controller.active && controller.operation !== "loading";
   const available = utilityReady && controller.availability?.available === true;
-  const planningSelectionValid = controller.availability?.available === true &&
-    isEffectivePlanningSelectionValid(controller.availability, modelOverrides);
-  const canCreate = !controller.active && available && planningSelectionValid && goalValid;
+  const modelSelectionsValid = controller.availability?.available === true &&
+    areAgentModelSelectionsValid(controller.availability, modelOverrides);
+  const canCreate = !controller.active && available && modelSelectionsValid && goalValid;
   const availableManagedTools = (() => {
     const availability = controller.availability;
     if (availability?.available !== true) return [];
@@ -300,14 +300,6 @@ export function AgentPlanningWorkspace({
         className="agent-composer"
         role="group"
       >
-        {controller.availability?.available === true ? (
-          <AgentModelSettings
-            availability={controller.availability}
-            disabled={busy || showReview}
-            onChange={setModelOverrides}
-            {...(modelOverrides === undefined ? {} : { modelOverrides })}
-          />
-        ) : null}
         {showReview && controller.errorCode !== undefined ? (
           <p className="agent-inline-status" role="alert">
             {actionStatusText}
@@ -395,6 +387,14 @@ export function AgentPlanningWorkspace({
               </li>
             ))}
           </ul>
+        ) : null}
+        {controller.availability?.available === true ? (
+          <AgentModelSettings
+            availability={controller.availability}
+            disabled={busy || showReview}
+            onChange={setModelOverrides}
+            {...(modelOverrides === undefined ? {} : { modelOverrides })}
+          />
         ) : null}
 
         {!showReview ? (
