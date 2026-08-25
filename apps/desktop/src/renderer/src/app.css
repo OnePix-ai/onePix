@@ -1546,7 +1546,6 @@ h3 {
 .agent-conversation {
   display: grid;
   gap: 16px;
-  min-height: 210px;
   min-width: 0;
   padding: 8px 4px 2px;
 }
@@ -1642,8 +1641,11 @@ h3 {
   box-shadow: 0 10px 30px color-mix(in srgb, var(--color-text) 7%, transparent);
   display: grid;
   gap: 10px;
+  justify-self: center;
+  max-width: 720px;
   min-width: 0;
   padding: 10px 12px 12px;
+  width: 100%;
 }
 
 .agent-composer .field-label {
@@ -1697,19 +1699,6 @@ h3 {
   color: var(--color-accent);
 }
 
-.agent-composer-meta {
-  align-items: center;
-  color: var(--color-text-muted);
-  display: flex;
-  font-size: 12px;
-  justify-content: space-between;
-  min-height: 18px;
-}
-
-.agent-composer-meta .error-text {
-  margin: 0;
-}
-
 .agent-plan-heading,
 .agent-plan-actions,
 .agent-planning-actions {
@@ -1717,6 +1706,14 @@ h3 {
   display: flex;
   gap: 10px;
   justify-content: space-between;
+  min-width: 0;
+}
+
+.agent-inline-status {
+  align-items: center;
+  display: inline-flex;
+  gap: 7px;
+  margin: 0 auto 0 0;
   min-width: 0;
 }
 
@@ -1762,14 +1759,11 @@ h3 {
   overflow-wrap: anywhere;
 }
 
-.agent-unavailable {
-  border-left: 3px solid var(--color-warning-border);
-  color: var(--color-warning);
-  margin: 0;
-  padding: 8px 10px;
+.agent-inline-status {
+  color: var(--color-notice);
+  margin: 0 auto 0 0;
 }
 
-.agent-inline-status,
 .agent-plan-status {
   align-items: center;
   color: var(--color-notice);
@@ -3901,7 +3895,6 @@ h3 {
   }
 
   .agent-conversation {
-    min-height: 180px;
     padding-inline: 0;
   }
 

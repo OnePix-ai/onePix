@@ -62,7 +62,6 @@ interface AgentPlanningWorkspaceProps {
   readonly onTaskStarted: (taskId: string) => void;
   readonly projectId?: string;
   readonly referencedDocument?: AgentDocumentViewV1;
-  readonly settings?: React.ReactNode;
   readonly utilityReady: boolean;
   readonly workspace: TaskWorkspaceSelectionV1;
 }
@@ -75,7 +74,6 @@ export function AgentPlanningWorkspace({
   onTaskStarted,
   projectId,
   referencedDocument,
-  settings,
   utilityReady,
   workspace,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
@@ -96,6 +94,7 @@ export function AgentPlanningWorkspace({
   const startedTask = useRef<string | undefined>(undefined);
   const goalBytes = new TextEncoder().encode(goal.trim()).byteLength;
   const goalValid = goalBytes > 0 && goalBytes <= MAX_AGENT_GOAL_BYTES;
+  const goalTooLong = goalBytes > MAX_AGENT_GOAL_BYTES;
   const busy = controller.operation !== undefined;
   const creationActive = controller.active && controller.operation !== "loading";
   const available = utilityReady && controller.availability?.available === true;
@@ -234,6 +233,11 @@ export function AgentPlanningWorkspace({
   }, [controller, t]);
 
   const statusText = statusLabel(controller.session, controller.operation, t);
+  const actionStatusText = controller.errorCode !== undefined
+    ? t("agent.status.failed")
+    : controller.availability !== undefined && !controller.availability.available
+    ? t("agent.status.unavailable")
+    : statusText;
   const showReview = !editing
     && controller.session?.plan !== undefined
     && controller.session?.status === "awaiting_approval";
@@ -248,13 +252,12 @@ export function AgentPlanningWorkspace({
     queueMicrotask(() => goalRef.current?.focus());
   }, []);
 
-  return (
-    <div className="agent-planning-workspace">
-      <div
-        aria-label={t("agent.conversation.label")}
-        className="agent-conversation"
-        role="log"
-      >
+  const conversation = (
+    <div
+      aria-label={t("agent.conversation.label")}
+      className="agent-conversation"
+      role="log"
+    >
         <div className="agent-message agent-message--assistant agent-welcome-message">
           <span aria-hidden="true" className="agent-message-avatar">
             <Bot size={18} />
@@ -288,28 +291,16 @@ export function AgentPlanningWorkspace({
             </div>
           </article>
         ) : null}
-      </div>
+    </div>
+  );
 
-      {editing && !busy && !showReview && goal.trim().length === 0 ? (
-        <div aria-label={t("agent.suggestions.label")} className="agent-suggestions">
-          {suggestions.map((suggestion) => (
-            <button
-              key={suggestion}
-              onClick={() => chooseSuggestion(suggestion)}
-              type="button"
-            >
-              {suggestion}
-            </button>
-          ))}
-        </div>
-      ) : null}
-
+  return (
+    <div className="agent-planning-workspace">
       <div
         aria-label={t("agent.composer.label")}
         className="agent-composer"
         role="group"
       >
-        {settings}
         {controller.availability?.available === true ? (
           <AgentModelSettings
             availability={controller.availability}
@@ -355,7 +346,7 @@ export function AgentPlanningWorkspace({
         <label className="field-label" htmlFor="agent-goal">
           <span>{t("agent.goal.label")}</span>
           <textarea
-            aria-describedby="agent-goal-limit"
+            {...(goalTooLong ? { "aria-describedby": "agent-goal-error" } : {})}
             disabled={busy || showReview}
             id="agent-goal"
             onChange={(event) => setGoal(event.currentTarget.value)}
@@ -364,6 +355,11 @@ export function AgentPlanningWorkspace({
             rows={4}
             value={goal}
           />
+          {goalTooLong ? (
+            <span className="error-text" id="agent-goal-error" role="alert">
+              {t("agent.goal.tooLong")}
+            </span>
+          ) : null}
         </label>
         <div className="agent-composer-toolbar">
           <button
@@ -376,14 +372,6 @@ export function AgentPlanningWorkspace({
             <Paperclip aria-hidden="true" size={16} />
             {t("agent.action.addContext")}
           </button>
-          <div className="agent-composer-meta">
-            <span id="agent-goal-limit">
-              {t("agent.goal.bytes", { count: goalBytes, limit: MAX_AGENT_GOAL_BYTES })}
-            </span>
-            {!goalValid && goalBytes > MAX_AGENT_GOAL_BYTES ? (
-              <span className="error-text">{t("agent.goal.tooLong")}</span>
-            ) : null}
-          </div>
         </div>
         {controller.documents.length > 0 ? (
           <ul aria-label={t("agent.context.list")} className="agent-context-list">
@@ -405,19 +393,15 @@ export function AgentPlanningWorkspace({
           </ul>
         ) : null}
 
-        {controller.availability !== undefined && !controller.availability.available ? (
-          <p className="agent-unavailable" role="status">{t("agent.status.unavailable")}</p>
-        ) : null}
-        {controller.errorCode !== undefined ? (
-          <p className="error-text" role="alert">{t("agent.status.failed")}</p>
-        ) : null}
-
         {!showReview ? (
           <div className="agent-planning-actions">
-            {statusText !== undefined ? (
-              <p aria-live="polite" className="agent-inline-status">
+            {actionStatusText !== undefined ? (
+              <p
+                className="agent-inline-status"
+                role={controller.errorCode === undefined ? "status" : "alert"}
+              >
                 {busy ? <LoaderCircle aria-hidden="true" className="spin" size={16} /> : null}
-                {statusText}
+                {actionStatusText}
               </p>
             ) : <span />}
             {isCancellable(controller.session) ? (
@@ -443,6 +427,20 @@ export function AgentPlanningWorkspace({
           </div>
         ) : null}
       </div>
+      {editing && !busy && !showReview && goal.trim().length === 0 ? (
+        <div aria-label={t("agent.suggestions.label")} className="agent-suggestions">
+          {suggestions.map((suggestion) => (
+            <button
+              key={suggestion}
+              onClick={() => chooseSuggestion(suggestion)}
+              type="button"
+            >
+              {suggestion}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {conversation}
     </div>
   );
 }

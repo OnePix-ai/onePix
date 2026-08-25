@@ -42,6 +42,11 @@ const AGENT_CAPABILITY_CATALOG = [{
   provider_display_name: "Planning provider",
   provider_id: "planning-provider",
 }] as const;
+const AGENT_PLANNING_DEFAULT = {
+  model_id: "planning-model",
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_id: "planning-provider",
+} as const;
 
 const PROJECTS = [
   {
@@ -290,6 +295,7 @@ describe("NewTaskWorkspace", () => {
         available: true,
         capability_defaults: {},
         capability_catalog: AGENT_CAPABILITY_CATALOG,
+        planning_default: AGENT_PLANNING_DEFAULT,
       },
       session: null,
     });
@@ -311,7 +317,7 @@ describe("NewTaskWorkspace", () => {
       await screen.findByRole("textbox", { name: "描述你想创作的内容" }),
       "制作一支春季新品短片",
     );
-    await user.click(screen.getByRole("button", { name: "生成计划" }));
+    await user.click(screen.getByRole("button", { name: "创建" }));
     await waitFor(() => expect(target).toBeUndefined());
 
     await act(async () => planned.resolve({
@@ -331,6 +337,7 @@ describe("NewTaskWorkspace", () => {
         available: true,
         capability_defaults: {},
         capability_catalog: AGENT_CAPABILITY_CATALOG,
+        planning_default: AGENT_PLANNING_DEFAULT,
       },
       session: null,
     });
@@ -368,7 +375,7 @@ describe("NewTaskWorkspace", () => {
       screen.getByRole("textbox", { name: "描述你想创作的内容" }),
       "按项目简报制作短片",
     );
-    await user.click(screen.getByRole("button", { name: "生成计划" }));
+    await user.click(screen.getByRole("button", { name: "创建" }));
     await waitFor(() => expect(harness.agentPlan).toHaveBeenCalledWith(
       expect.objectContaining({
         request: expect.objectContaining({
@@ -419,7 +426,7 @@ describe("NewTaskWorkspace", () => {
     expect(within(product as HTMLElement).getByText("无")).toBeDefined();
   });
 
-  it("starts as an Agent conversation with task settings collapsed into its composer", async () => {
+  it("orders task settings, the centered composer, suggestions, then conversation", async () => {
     renderWorkspace({
       display_title: "新任务",
       locked: false,
@@ -430,7 +437,16 @@ describe("NewTaskWorkspace", () => {
     const manual = screen.getByRole("switch", { name: "手动参数" });
     expect(manual.getAttribute("aria-checked")).toBe("false");
     const composer = screen.getByRole("group", { name: "Agent 创作区" });
-    const settings = within(composer).getByRole("button", { name: "任务设置" });
+    const settings = screen.getByRole("button", { name: "任务设置" });
+    const suggestions = await screen.findByLabelText("创作建议");
+    const conversation = screen.getByRole("log", { name: "Agent 对话" });
+    expect(settings.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .not.toBe(0);
+    expect(composer.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .not.toBe(0);
+    expect(suggestions.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .not.toBe(0);
+    expect(within(composer).queryByRole("button", { name: "任务设置" })).toBeNull();
     expect(settings.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("textbox", { name: "任务名称" })).toBeNull();
     expect(within(composer).getByRole("textbox", {
@@ -445,6 +461,25 @@ describe("NewTaskWorkspace", () => {
       .toBe("新任务");
     expect((screen.getByRole("combobox", { name: "项目（可选）" }) as HTMLSelectElement).value)
       .toBe("");
+  });
+
+  it("does not reserve empty conversation height above the Agent composer", () => {
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    try {
+      renderWorkspace({
+        display_title: "新任务",
+        locked: false,
+        output_policy: "global",
+        reconfirmOutput: false,
+      });
+
+      const conversation = screen.getByRole("log", { name: "Agent 对话" });
+      expect(getComputedStyle(conversation).minHeight).toBe("");
+    } finally {
+      style.remove();
+    }
   });
 
   it("visually hides task settings whenever the disclosure is collapsed", async () => {
@@ -561,6 +596,7 @@ describe("NewTaskWorkspace", () => {
         available: true,
         capability_defaults: {},
         capability_catalog: AGENT_CAPABILITY_CATALOG,
+        planning_default: AGENT_PLANNING_DEFAULT,
       },
       session: null,
     });
@@ -575,7 +611,7 @@ describe("NewTaskWorkspace", () => {
       await screen.findByRole("textbox", { name: "描述你想创作的内容" }),
       "继续创作已移除项目中的任务",
     );
-    const plan = screen.getByRole("button", { name: "生成计划" });
+    const plan = screen.getByRole("button", { name: "创建" });
     await waitFor(() => expect((plan as HTMLButtonElement).disabled).toBe(true));
 
     await openTaskSettings();
@@ -671,6 +707,7 @@ describe("NewTaskWorkspace", () => {
         available: true,
         capability_defaults: {},
         capability_catalog: AGENT_CAPABILITY_CATALOG,
+        planning_default: AGENT_PLANNING_DEFAULT,
       },
       session: null,
     });
@@ -688,9 +725,9 @@ describe("NewTaskWorkspace", () => {
     const user = userEvent.setup();
     const goal = await screen.findByRole("textbox", { name: "描述你想创作的内容" });
     await user.type(goal, "制作一支春季新品短片");
-    await waitFor(() => expect(screen.getByRole("button", { name: "生成计划" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "创建" }))
       .not.toHaveProperty("disabled", true));
-    await user.click(screen.getByRole("button", { name: "生成计划" }));
+    await user.click(screen.getByRole("button", { name: "创建" }));
 
     await waitFor(() => expect(harness.agentPlan).toHaveBeenCalledWith(
       expect.objectContaining({

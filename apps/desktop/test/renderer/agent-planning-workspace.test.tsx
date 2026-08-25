@@ -3,9 +3,10 @@
 import {
   agentDocumentViewSchema,
   agentSessionViewSchema,
+  MAX_AGENT_GOAL_BYTES,
   type AgentSessionViewV1,
 } from "@onepix/contracts";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -190,7 +191,7 @@ describe("inline Agent planning workspace", () => {
     expect(await screen.findByText("brief.md")).toBeDefined();
     expect(container.textContent).not.toContain("/tmp/");
 
-    await user.click(screen.getByRole("button", { name: "Plan" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     const conversation = screen.getByRole("log", { name: "Agent conversation" });
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
@@ -221,7 +222,7 @@ describe("inline Agent planning workspace", () => {
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
       .toContain("Create a concise launch video.");
     expect(document.activeElement).toBe(goal);
-    await user.click(screen.getByRole("button", { name: "Plan" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
 
     await user.click(screen.getByRole("button", { name: "Approve and run" }));
@@ -409,8 +410,9 @@ describe("inline Agent planning workspace", () => {
 
     const manualParameters = screen.getByRole("switch", { name: "Manual parameters" });
     await user.click(manualParameters);
-    expect(await screen.findByText("Agent planning unavailable")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Plan" })).toHaveProperty("disabled", true);
+    const unavailable = await screen.findByText("Agent planning unavailable");
+    expect(unavailable.closest(".agent-planning-actions")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
     await user.click(manualParameters);
     expect(screen.getByRole("group", { name: "Source type" })).toBeDefined();
   });
@@ -470,7 +472,7 @@ describe("inline Agent planning workspace", () => {
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Research and plan a concise launch video.",
     );
-    await user.click(screen.getByRole("button", { name: "Plan" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
 
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
@@ -521,13 +523,13 @@ describe("inline Agent planning workspace", () => {
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
-    expect(screen.getByRole("button", { name: "Plan" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
     const explicit = within(planning).getByRole("option", { name: "Explicit planning model" });
     await user.selectOptions(planning, explicit.getAttribute("value")!);
-    expect(screen.getByRole("button", { name: "Plan" })).toHaveProperty("disabled", false);
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", false);
     expect(await screen.findByRole("checkbox", { name: "Code interpreter" })).toBeDefined();
 
-    await user.click(screen.getByRole("button", { name: "Plan" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
         model_overrides: {
@@ -582,7 +584,7 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a short product video.",
     );
-    await user.click(screen.getByRole("button", { name: "Plan" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
     harness.emit(PLANNING, 1);
     await user.click(await screen.findByRole("button", { name: "Cancel" }));
 
@@ -590,5 +592,51 @@ describe("inline Agent planning workspace", () => {
       agent_session_id: SESSION_ID,
       owner_token: OWNER_TOKEN,
     });
+  });
+
+  it("accepts a 256 KiB goal without a normal-use byte counter", async () => {
+    const harness = createWorkspaceApi();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    const goal = await screen.findByRole("textbox", {
+      name: "Describe what you want to create",
+    });
+    fireEvent.change(goal, { target: { value: "a".repeat(MAX_AGENT_GOAL_BYTES) } });
+
+    expect((goal as HTMLTextAreaElement).value).toHaveLength(MAX_AGENT_GOAL_BYTES);
+    expect(goal.getAttribute("aria-describedby")).toBeNull();
+    expect(screen.queryByText(/bytes$/iu)).toBeNull();
+    expect(screen.queryByText("Goal is too long")).toBeNull();
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", false);
+  });
+
+  it("keeps oversized goals intact while disabling Create with one inline error", async () => {
+    const harness = createWorkspaceApi();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    const goal = await screen.findByRole("textbox", {
+      name: "Describe what you want to create",
+    });
+    fireEvent.change(goal, { target: { value: "a".repeat(MAX_AGENT_GOAL_BYTES + 1) } });
+
+    expect((goal as HTMLTextAreaElement).value).toHaveLength(MAX_AGENT_GOAL_BYTES + 1);
+    expect(screen.getByText("Goal is too long").getAttribute("role")).toBe("alert");
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
   });
 });

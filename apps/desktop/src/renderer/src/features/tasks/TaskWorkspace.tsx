@@ -719,20 +719,22 @@ export function TaskWorkspace({
           </>
         ) : null}
         {creationSurface === "agent" ? (
-          <AgentPlanningWorkspace
-            api={api.agent}
-            {...(initialTaskDraft?.kind === "agent"
-              ? { initialDraft: initialTaskDraft }
-              : {})}
-            onActiveChange={setAgentActive}
-            onInitializationChange={setAgentInitializing}
-            onTaskStarted={onStarted}
-            {...(projectId === undefined ? {} : { projectId })}
-            {...(agentDocument === undefined ? {} : { referencedDocument: agentDocument })}
-            settings={contextControls}
-            utilityReady={utilityReady}
-            workspace={agentWorkspace}
-          />
+          <>
+            {contextControls}
+            <AgentPlanningWorkspace
+              api={api.agent}
+              {...(initialTaskDraft?.kind === "agent"
+                ? { initialDraft: initialTaskDraft }
+                : {})}
+              onActiveChange={setAgentActive}
+              onInitializationChange={setAgentInitializing}
+              onTaskStarted={onStarted}
+              {...(projectId === undefined ? {} : { projectId })}
+              {...(agentDocument === undefined ? {} : { referencedDocument: agentDocument })}
+              utilityReady={utilityReady}
+              workspace={agentWorkspace}
+            />
+          </>
         ) : creationKind === "script" ? (
           <QuickCreateForm
             active={active}
