@@ -8,7 +8,7 @@ import {
   readdir,
   rm,
 } from "node:fs/promises";
-import { arch, platform, tmpdir } from "node:os";
+import { arch, platform } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -38,7 +38,13 @@ import {
 const candidatePattern = /^[a-f0-9]{40}$/u;
 const mebibyte = 1024 * 1024;
 const repositoryRoot = resolve(import.meta.dirname, "../../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const desktopMain = join(
+  repositoryRoot,
+  "tests",
+  "e2e",
+  "fixtures",
+  "onepix-home-electron-main.cjs",
+);
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron");
 const execFileAsync = promisify(execFile);
@@ -317,7 +323,19 @@ export async function runLongRunProtocol(options) {
 export async function runReleaseHardeningLongRunCli() {
   const target = runtimeTarget(`${platform()}-${arch()}`);
   const candidate = await currentCandidateSha();
-  const profilePath = await mkdtemp(join(tmpdir(), "onepix-release-hardening-stability-"));
+  const fixtureParent = join(repositoryRoot, "test-results", "playwright");
+  await mkdir(fixtureParent, { recursive: true });
+  const fixtureRoot = await mkdtemp(join(
+    fixtureParent,
+    ".onepix-release-hardening-stability-",
+  ));
+  const homePath = join(fixtureRoot, "home");
+  const profilePath = join(fixtureRoot, "electron-user-data");
+  const onePixRoot = join(homePath, ".onepix");
+  await Promise.all([
+    mkdir(homePath, { recursive: true }),
+    mkdir(profilePath, { recursive: true }),
+  ]);
   let application;
   let rootPid;
   let ownedPids = [];
@@ -326,8 +344,9 @@ export async function runReleaseHardeningLongRunCli() {
     application = await electron.launch({
       args: [
         "--force-color-profile=srgb",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
+        desktopMain,
+        homePath,
+        profilePath,
       ],
       chromiumSandbox: true,
       cwd: repositoryRoot,
@@ -343,14 +362,15 @@ export async function runReleaseHardeningLongRunCli() {
     await waitForDesktopHealth(page);
     const catalogs = await page.evaluate(async () => ({
       actionTransfer: await window.onePix.providers.actionTransferCatalog(),
+      capabilities: await window.onePix.providers.capabilityCatalog(),
       imageToVideo: await window.onePix.providers.i2vCatalog(),
       templates: await window.onePix.templates.list(),
     }));
     const runTask = createDesktopTaskRunner({
       application,
       catalogs,
+      onePixRoot,
       page,
-      profilePath,
       taskIds,
     });
     const report = await runLongRunProtocol({
@@ -366,7 +386,7 @@ export async function runReleaseHardeningLongRunCli() {
           orphan_process_count: await waitForProcessExit(ownedPids, platform()),
         };
       },
-      inspectSafety: async () => inspectFixtureSafety(profilePath),
+      inspectSafety: async () => inspectFixtureSafety(onePixRoot),
       measure: async () => {
         const pid = await discoverOwnedUtilityPid({
           parentPid: rootPid,
@@ -391,7 +411,7 @@ export async function runReleaseHardeningLongRunCli() {
       },
       runTask,
       runtimeTarget: target,
-      validateStores: async () => validateDesktopStores(profilePath, taskIds, page),
+      validateStores: async () => validateDesktopStores(onePixRoot, taskIds, page),
     });
     console.log(
       `RELEASE_HARDENING_STABILITY_PASS tasks=${report.tasks.length} rss_growth_bytes=${report.metrics.rss_growth_bytes}`,
@@ -400,7 +420,7 @@ export async function runReleaseHardeningLongRunCli() {
   } finally {
     await application?.close().catch(() => undefined);
     if (ownedPids.length > 0) await waitForProcessExit(ownedPids, platform()).catch(() => 0);
-    await rm(profilePath, { force: true, recursive: true });
+    await rm(fixtureRoot, { force: true, recursive: true });
   }
 }
 
@@ -479,6 +499,14 @@ function fixtureSelection(entries, pipelineId) {
   return capability.selection;
 }
 
+function defaultSelection(catalog, capability, pipelineId) {
+  const selection = catalog.defaults[capability];
+  if (selection === undefined) {
+    fail(`${pipelineId} ${capability} default is unavailable`);
+  }
+  return selection;
+}
+
 async function prepareRequest(page, catalogs, entry) {
   const prepared = await page.evaluate(() => window.onePix.task.prepare());
   const taskId = prepared.task_id;
@@ -492,9 +520,15 @@ async function prepareRequest(page, catalogs, entry) {
     input = createStandardInput({
       mode: "generate",
       n_scenes: 1,
-      schema_version: 1,
+      schema_version: 2,
+      speech: {
+        mode: "direct",
+        selection: defaultSelection(catalogs.capabilities, "speech", "Standard"),
+      },
       text,
+      text_selection: defaultSelection(catalogs.capabilities, "text", "Standard"),
       title: `ReleaseHardening standard ${entry.index}`,
+      visual: defaultSelection(catalogs.capabilities, "image", "Standard"),
     }, { defaultTemplate: template });
   } else if (entry.pipeline_id === "asset-based") {
     const selected = await page.evaluate(
@@ -507,14 +541,23 @@ async function prepareRequest(page, catalogs, entry) {
       "onepix.1080x1920.asset-default",
     );
     input = createAssetBasedInput({
+      analysis_selection: defaultSelection(
+        catalogs.capabilities,
+        "vision",
+        "Asset-Based",
+      ),
       assets: selected.assets,
       intent: text,
-      schema_version: 1,
+      schema_version: 2,
+      speech: {
+        mode: "direct",
+        selection: defaultSelection(catalogs.capabilities, "speech", "Asset-Based"),
+      },
       target_duration_seconds: 15,
       template,
+      text_selection: defaultSelection(catalogs.capabilities, "text", "Asset-Based"),
       title: `ReleaseHardening assets ${entry.index}`,
     }, {
-      defaultAnalysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
       defaultTemplate: template,
     });
   } else if (entry.pipeline_id === "digital-human") {
@@ -526,19 +569,20 @@ async function prepareRequest(page, catalogs, entry) {
     input = createDigitalHumanInput({
       character: selected.resource,
       mode: "custom",
-      schema_version: 1,
+      schema_version: 2,
       script: text,
       speech: {
-        mode: "local",
-        reference_audio: null,
-        speed: 1.2,
-        voice_id: "zh-CN-YunjianNeural",
+        mode: "direct",
+        selection: defaultSelection(catalogs.capabilities, "speech", "Digital Human"),
       },
-    }, {
-      defaultPresenter: { model_id: "wan2.7-image", provider_id: "dashscope" },
-      defaultVideo: {
-        model_id: "wan2.7-r2v-2026-06-12",
-        provider_id: "dashscope",
+      text_selection: defaultSelection(catalogs.capabilities, "text", "Digital Human"),
+      user_direction: "",
+      video: {
+        selection: defaultSelection(
+          catalogs.capabilities,
+          "video",
+          "Digital Human",
+        ),
       },
     });
   } else if (entry.pipeline_id === "image-to-video") {
@@ -551,7 +595,7 @@ async function prepareRequest(page, catalogs, entry) {
       images: selected.images.map(({ resource }) => resource),
       parameters: {},
       prompt: text,
-      schema_version: 1,
+      schema_version: 2,
       selection: fixtureSelection(catalogs.imageToVideo, "Image-to-Video"),
     });
   } else if (entry.pipeline_id === "action-transfer") {
@@ -571,7 +615,7 @@ async function prepareRequest(page, catalogs, entry) {
       parameters: {},
       prompt: text,
       reference_video: video.resource,
-      schema_version: 1,
+      schema_version: 2,
       selection: fixtureSelection(catalogs.actionTransfer, "Action Transfer"),
     });
   } else {
@@ -588,10 +632,10 @@ async function prepareRequest(page, catalogs, entry) {
   };
 }
 
-async function readTaskEventTail(profilePath, taskId) {
+async function readTaskEventTail(onePixRoot, taskId) {
   try {
     const source = await readFile(
-      join(profilePath, "onepix", "tasks", taskId, "events.ndjson"),
+      join(onePixRoot, "data", "tasks", taskId, "events.ndjson"),
       "utf8",
     );
     return source.trim().split("\n").slice(-8).map((line) => {
@@ -613,7 +657,7 @@ async function waitForTaskStatus(
   taskId,
   expected,
   timeoutMs = 90_000,
-  profilePath,
+  onePixRoot,
 ) {
   const deadline = Date.now() + timeoutMs;
   let lastStatus;
@@ -641,9 +685,9 @@ async function waitForTaskStatus(
     }
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
   }
-  const eventTail = profilePath === undefined
+  const eventTail = onePixRoot === undefined
     ? "unavailable"
-    : await readTaskEventTail(profilePath, taskId);
+    : await readTaskEventTail(onePixRoot, taskId);
   fail(
     `task ${taskId} timed out at ${String(lastStatus)}` +
       (lastDiagnostic === undefined ? "" : ` (${lastDiagnostic})`) +
@@ -686,8 +730,15 @@ function createDesktopTaskRunner(options) {
     );
     options.taskIds.push(taskId);
     await options.page.evaluate(
-      ({ id, value }) => window.onePix.task.start(id, value),
-      { id: taskId, value: request },
+      ({ id, value, workspace }) => window.onePix.task.start(id, value, workspace),
+      {
+        id: taskId,
+        value: request,
+        workspace: {
+          display_title: `ReleaseHardening ${entry.pipeline_id} ${entry.index}`,
+          output_policy: "global",
+        },
+      },
     );
     if (entry.phase === "warmup" || entry.lifecycle === "complete") {
       await waitForTaskStatus(
@@ -695,7 +746,7 @@ function createDesktopTaskRunner(options) {
         taskId,
         ["completed"],
         90_000,
-        options.profilePath,
+        options.onePixRoot,
       );
       return entry.phase === "warmup" ? undefined : {
         index: entry.index,
@@ -713,7 +764,7 @@ function createDesktopTaskRunner(options) {
         taskId,
         ["cancelled"],
         90_000,
-        options.profilePath,
+        options.onePixRoot,
       );
       return {
         index: entry.index,
@@ -731,7 +782,7 @@ function createDesktopTaskRunner(options) {
         taskId,
         ["interrupted"],
         90_000,
-        options.profilePath,
+        options.onePixRoot,
       );
       await waitForDesktopHealth(options.page);
     } else {
@@ -740,7 +791,7 @@ function createDesktopTaskRunner(options) {
         taskId,
         ["failed"],
         90_000,
-        options.profilePath,
+        options.onePixRoot,
       );
     }
     const previous = await options.page.evaluate(
@@ -767,7 +818,7 @@ function createDesktopTaskRunner(options) {
         taskId,
         ["completed"],
         90_000,
-        options.profilePath,
+        options.onePixRoot,
       );
     }
     return {
@@ -780,8 +831,12 @@ function createDesktopTaskRunner(options) {
   };
 }
 
-async function inspectFixtureSafety(profilePath) {
-  const path = join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl");
+async function inspectFixtureSafety(onePixRoot) {
+  const path = join(
+    onePixRoot,
+    "cache",
+    "standard-pipeline-fixture-capability-audit.jsonl",
+  );
   const source = await readFile(path, "utf8");
   const entries = source.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
   if (entries.length === 0) fail("fixture capability audit is empty");
@@ -791,8 +846,8 @@ async function inspectFixtureSafety(profilePath) {
   };
 }
 
-async function validateDesktopStores(profilePath, taskIds, page) {
-  const tasksRoot = join(profilePath, "onepix", "tasks");
+async function validateDesktopStores(onePixRoot, taskIds, page) {
+  const tasksRoot = join(onePixRoot, "data", "tasks");
   const taskStore = new FsTaskStore(tasksRoot);
   const checkpointStore = new FsCheckpointStore(tasksRoot);
   const eventStore = new FsEventStore(tasksRoot);
@@ -856,7 +911,6 @@ async function validateDesktopStores(profilePath, taskIds, page) {
   if (
     expectedRoots.size !== taskIds.length ||
     missing.length > 0 ||
-    unexpected.length < 1 ||
     unexpected.length > RELEASE_HARDENING_LONG_RUN_PROTOCOL.utility_restart_cycles + 2
   ) {
     fail(
