@@ -429,6 +429,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     await browserWindow.dispose();
     expect(await page.evaluate(() => Object.keys(window.onePix).sort())).toEqual([
       "agent",
+      "app",
       "batch",
       "health",
       "history",

@@ -158,6 +158,7 @@ const MAC_FRAMEWORK_LINKS = new Map([
 ]);
 const EXPECTED_API_KEYS = [
   "agent",
+  "app",
   "batch",
   "health",
   "history",

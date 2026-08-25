@@ -895,6 +895,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(realpathSync(runtimeIdentity.executablePath)).toBe(electronExecutable);
         expect(geometry.apiKeys).toEqual([
           "agent",
+          "app",
           "batch",
           "health",
           "history",

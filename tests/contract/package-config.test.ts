@@ -1810,6 +1810,7 @@ describe("desktop package configuration", () => {
     const healthyProbe: RendererProbe = {
       apiKeys: [
         "agent",
+        "app",
         "batch",
         "health",
         "history",
