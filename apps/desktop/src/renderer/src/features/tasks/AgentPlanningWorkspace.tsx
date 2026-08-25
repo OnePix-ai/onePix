@@ -10,7 +10,10 @@ import {
   defaultTaskCreationDraft,
   type TaskCreationDraftV1,
 } from "@onepix/domain";
-import type { AgentManagedToolName } from "@onepix/agent-contracts";
+import type {
+  AgentManagedToolName,
+  AgentModelOverridesV1,
+} from "@onepix/agent-contracts";
 import { Bot, LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -18,6 +21,11 @@ import type { AgentApi } from "../../../../preload/agent-api.js";
 import { useAgentSession } from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentPlanReview } from "./AgentPlanReview.js";
+import {
+  AgentModelSettings,
+  effectivePlanningSelection,
+  isEffectivePlanningSelectionValid,
+} from "./AgentModelSettings.js";
 
 const DEFAULT_BUDGET = Object.freeze({
   max_approval_points: 4,
@@ -82,6 +90,7 @@ export function AgentPlanningWorkspace({
   const [selectedManagedTools, setSelectedManagedTools] = useState<
     readonly AgentManagedToolName[]
   >([]);
+  const [modelOverrides, setModelOverrides] = useState<AgentModelOverridesV1>();
   const editedSession = useRef<string | undefined>(undefined);
   const goalRef = useRef<HTMLTextAreaElement>(null);
   const startedTask = useRef<string | undefined>(undefined);
@@ -90,10 +99,12 @@ export function AgentPlanningWorkspace({
   const busy = controller.operation !== undefined;
   const creationActive = controller.active && controller.operation !== "loading";
   const available = utilityReady && controller.availability?.available === true;
+  const planningSelectionValid = controller.availability?.available === true &&
+    isEffectivePlanningSelectionValid(controller.availability, modelOverrides);
   const availableManagedTools = (() => {
     const availability = controller.availability;
     if (availability?.available !== true) return [];
-    const selection = availability.planning_default;
+    const selection = effectivePlanningSelection(availability, modelOverrides);
     if (selection === undefined) return [];
     const entry = availability.capability_catalog.find((entry) =>
       entry.profile_id === selection.profile_id &&
@@ -153,7 +164,7 @@ export function AgentPlanningWorkspace({
   }, [controller.session, goal, onTaskStarted]);
 
   const plan = useCallback(async () => {
-    if (!available || !goalValid) return;
+    if (!available || !planningSelectionValid || !goalValid) return;
     const request: AgentPlanRequestIpcV1["request"] = agentGoalRequestIpcSchema.parse({
       budget: DEFAULT_BUDGET,
       capability_requirements: [],
@@ -167,6 +178,7 @@ export function AgentPlanningWorkspace({
           tools: selectedManagedTools,
         },
       }),
+      ...(modelOverrides === undefined ? {} : { model_overrides: modelOverrides }),
       prompt_version: "1.0.0",
       schema_version: 1,
       skill_set_version: "1.0.0",
@@ -186,6 +198,8 @@ export function AgentPlanningWorkspace({
     goal,
     goalValid,
     managedToolBudget,
+    modelOverrides,
+    planningSelectionValid,
     projectId,
     selectedManagedTools,
     workspace,
@@ -296,6 +310,14 @@ export function AgentPlanningWorkspace({
         role="group"
       >
         {settings}
+        {controller.availability?.available === true ? (
+          <AgentModelSettings
+            availability={controller.availability}
+            disabled={busy || showReview}
+            onChange={setModelOverrides}
+            {...(modelOverrides === undefined ? {} : { modelOverrides })}
+          />
+        ) : null}
         {availableManagedTools.length > 0 ? (
           <fieldset
             aria-label={t("agent.managedTools.group")}
@@ -411,7 +433,7 @@ export function AgentPlanningWorkspace({
             ) : null}
             <button
               className="action-button"
-              disabled={!available || !goalValid || busy}
+              disabled={!available || !planningSelectionValid || !goalValid || busy}
               onClick={() => void plan()}
               type="button"
             >
