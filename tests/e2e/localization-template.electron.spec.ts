@@ -116,7 +116,7 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await expectPersisted(runtime.page, "en-US", "en-US");
     await selectPreference(runtime.page, 2, "zh-CN", "zh-CN");
     await runtime.page.locator(".new-task-button").click();
-    await runtime.page.getByRole("radio", { exact: true, name: "手动" }).click();
+    await runtime.page.getByRole("switch", { exact: true, name: "手动参数" }).click();
     await runtime.page.getByRole("button", { exact: true, name: "渲染样式" }).click();
     await expect(runtime.page.getByRole("heading", { exact: true, name: "渲染样式" }))
       .toBeVisible();
@@ -127,7 +127,7 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     const { application, page } = runtime;
     await expectPersisted(page, "zh-CN", "zh-CN");
     await page.locator(".new-task-button").click();
-    await page.getByRole("radio", { exact: true, name: "手动" }).click();
+    await page.getByRole("switch", { exact: true, name: "手动参数" }).click();
     await page.getByRole("button", { exact: true, name: "渲染样式" }).click();
     const template = await page.evaluate(async () => {
       const selected = (await window.onePix.renderStyles.list()).builtins
@@ -144,7 +144,10 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await expect(page.getByRole("button", { name: `选择${template.displayName}` }))
       .toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(".preview-stage img")).toBeVisible();
-    await page.getByRole("button", { name: "用于任务" }).click();
+    await page.getByRole("button", {
+      exact: true,
+      name: `使用${template.displayName}`,
+    }).click();
     await expect.poll(() => page.evaluate(() => window.location.hash))
       .toBe("#tasks");
     await expect(page.getByRole("button", { exact: true, name: "文案" }))

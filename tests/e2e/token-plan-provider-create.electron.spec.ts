@@ -103,18 +103,17 @@ test("creates and reloads the Token Plan Personal provider through the productio
       enabled: false,
     });
     expect((await page.evaluate(() => window.onePix.providers.list()))
-      .find(({ profile_id }) => profile_id === created.profile_id)?.models).toHaveLength(17);
+      .find(({ profile_id }) => profile_id === created.profile_id)?.models).toEqual([
+        expect.objectContaining({
+          model_id: "token-plan-catalog-pending",
+          verified: false,
+        }),
+      ]);
     await page.evaluate((profileId) =>
       window.onePix.providers.setCredential(profileId, {
         kind: "bearer",
         secret: "token-plan-e2e-secret",
       }), created.profile_id);
-    await page.evaluate((profileId) =>
-      window.onePix.providers.update({
-        enabled: true,
-        profile_id: profileId,
-      }), created.profile_id);
-
     await app.close();
     app = await launch(profilePath);
     page = await waitForApi(app);
@@ -125,10 +124,11 @@ test("creates and reloads the Token Plan Personal provider through the productio
     }).toMatchObject({
       alias: "Token Plan E2E",
       credential_configured: true,
-      enabled: true,
-      models: expect.arrayContaining([
-        expect.objectContaining({ model_id: "qwen-audio-3.0-realtime-plus" }),
-      ]),
+      enabled: false,
+      models: [expect.objectContaining({
+        model_id: "token-plan-catalog-pending",
+        verified: false,
+      })],
       template_id: "aliyun-token-plan-personal",
     });
   } finally {

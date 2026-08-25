@@ -73,13 +73,12 @@ async function relativeFiles(root: string): Promise<string[]> {
 test("persists authoritative settings only below home across Electron profile replacement", async ({}, testInfo) => {
   test.setTimeout(90_000);
   const homeRoot = testInfo.outputPath("home");
-  const firstUserData = testInfo.outputPath("electron-profile-first");
-  const secondUserData = testInfo.outputPath("electron-profile-second");
+  const userDataRoot = testInfo.outputPath("electron-user-data");
   const onePixRoot = join(homeRoot, ".onepix");
   const alias = "Persistent home profile";
   let profileId: string;
 
-  const first = await launch(homeRoot, firstUserData);
+  const first = await launch(homeRoot, userDataRoot);
   try {
     await first.page.getByRole("button", { name: /^(?:Settings|设置)$/u }).click();
     await first.page.getByRole("combobox", {
@@ -107,13 +106,13 @@ test("persists authoritative settings only below home across Electron profile re
     "providers.json",
     "settings.json",
   ];
-  const firstProfileFiles = await relativeFiles(firstUserData);
+  const firstProfileFiles = await relativeFiles(userDataRoot);
   for (const forbidden of forbiddenUserDataEntries) {
     expect(firstProfileFiles).not.toContain(forbidden);
   }
-  await rm(firstUserData, { force: true, recursive: true });
+  await rm(userDataRoot, { force: true, recursive: true });
 
-  const second = await launch(homeRoot, secondUserData);
+  const second = await launch(homeRoot, userDataRoot);
   try {
     await expect.poll(() =>
       second.page.evaluate(() => document.documentElement.lang)
@@ -130,7 +129,7 @@ test("persists authoritative settings only below home across Electron profile re
 
   const afterRestart = await snapshotProtectedUserData(onePixRoot);
   expect(assertProtectedUserDataUnchanged(beforeRestart, afterRestart)).toBe(true);
-  const secondProfileFiles = await relativeFiles(secondUserData);
+  const secondProfileFiles = await relativeFiles(userDataRoot);
   for (const forbidden of forbiddenUserDataEntries) {
     expect(secondProfileFiles).not.toContain(forbidden);
   }

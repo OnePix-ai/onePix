@@ -133,13 +133,27 @@ async function createNamedProject(page: import("@playwright/test").Page, name: s
   await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
 }
 
+async function ensureManualCreation(page: import("@playwright/test").Page): Promise<void> {
+  const toggle = page.getByRole("switch", {
+    exact: true,
+    name: "Manual parameters",
+  });
+  if (await toggle.getAttribute("aria-checked") !== "true") await toggle.click();
+}
+
+async function openTaskSettings(page: import("@playwright/test").Page): Promise<void> {
+  const toggle = page.getByRole("button", { exact: true, name: "Task settings" });
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+}
+
 async function startBatchTask(
   page: import("@playwright/test").Page,
   title: string,
   projectName?: string,
 ): Promise<void> {
   await page.getByRole("button", { exact: true, name: "New task" }).click();
-  await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
+  await ensureManualCreation(page);
+  await openTaskSettings(page);
   await page.getByRole("textbox", { exact: true, name: "Task title" }).fill(title);
   if (projectName !== undefined) {
     await page.getByLabel("Project (optional)").selectOption({ label: projectName });
@@ -147,7 +161,7 @@ async function startBatchTask(
   await page.getByRole("button", { exact: true, name: "Batch" }).click();
   await page.getByRole("textbox", { name: "Topics" }).fill(`${title} topic`);
   await selectBatchCapabilities(page);
-  await page.getByRole("button", { name: "Create batch" }).click();
+  await page.getByRole("button", { exact: true, name: "Create" }).click();
   await page.getByRole("button", { name: "Cancel batch" }).click();
 }
 
@@ -408,20 +422,23 @@ test("starts one project task and one global task then groups them under the pro
     const page = await application.firstWindow({ timeout: 20_000 });
     await createNamedProject(page, "Spring launch");
     await page.getByRole("button", { exact: true, name: "New task" }).click();
-    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
+    await ensureManualCreation(page);
+    await openTaskSettings(page);
     await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Project batch");
     await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Batch" }).click();
     await page.getByRole("textbox", { name: "Topics" }).fill("Project topic");
     await selectBatchCapabilities(page);
-    await page.getByRole("button", { name: "Create batch" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await page.getByRole("button", { name: "Cancel batch" }).click();
     await page.getByRole("button", { exact: true, name: "New task" }).click();
+    await ensureManualCreation(page);
+    await openTaskSettings(page);
     await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Global batch");
     await page.getByRole("button", { exact: true, name: "Batch" }).click();
     await page.getByRole("textbox", { name: "Topics" }).fill("Global topic");
     await selectBatchCapabilities(page);
-    await page.getByRole("button", { name: "Create batch" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await page.getByRole("button", { name: "Cancel batch" }).click();
     await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();
     await expect(page.getByRole("button", { exact: true, name: "Project batch" })).toBeVisible();
@@ -449,7 +466,8 @@ test("explicitly references a project image into the prepared Motion task", asyn
     const page = await application.firstWindow({ timeout: 20_000 });
     await createNamedProject(page, "Spring launch");
     await page.getByRole("button", { exact: true, name: "New task" }).click();
-    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
+    await ensureManualCreation(page);
+    await openTaskSettings(page);
     await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Motion" }).click({ timeout: 3_000 });
     await expect.poll(async () => (await workspaceFixtureCalls(application!)).some((call) =>
@@ -479,6 +497,7 @@ test("explicitly references a project document into Agent context", async () => 
     const page = await application.firstWindow({ timeout: 20_000 });
     await createNamedProject(page, "Spring launch");
     await page.getByRole("button", { exact: true, name: "New task" }).click();
+    await openTaskSettings(page);
     await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "brief.txt" }).click();
     await page.getByRole("button", { exact: true, name: "Reference in Agent context" }).click();
@@ -526,13 +545,14 @@ test("renames and deletes a completed task through icon-only task actions", asyn
     const page = await application.firstWindow({ timeout: 20_000 });
     await createNamedProject(page, "Spring launch");
     await page.getByRole("button", { exact: true, name: "New task" }).click();
-    await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
+    await ensureManualCreation(page);
+    await openTaskSettings(page);
     await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Completed task");
     await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Batch" }).click();
     await page.getByRole("textbox", { name: "Topics" }).fill("topic");
     await selectBatchCapabilities(page);
-    await page.getByRole("button", { name: "Create batch" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await page.getByRole("button", { name: "Cancel batch" }).click();
     await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();
     await page.getByRole("button", { name: "More actions for Completed task" }).click();

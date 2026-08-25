@@ -267,6 +267,7 @@ async function expectSecureLaunch(
       "library",
       "project",
       "providers",
+      "renderStyles",
       "resource",
       "settings",
       "storage",
@@ -468,10 +469,10 @@ previewTest("renders a production template through Main, Utility, and the previe
   ).toBeAttached();
 
   await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
-  await expect(page.getByRole("combobox", {
+  await expect(page.getByRole("button", {
     exact: true,
-    name: "Preview rendering style",
-  })).toHaveValue(/onepix\.320x180\.static-e2e/u);
+    name: `Select ${previewBundle.displayName}`,
+  })).toHaveAttribute("aria-pressed", "true");
 
   const previewRegion = page.getByRole("region", {
     exact: true,

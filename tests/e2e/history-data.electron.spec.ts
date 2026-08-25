@@ -157,6 +157,7 @@ async function prepareActiveTask(profilePath: string): Promise<void> {
     created_at: "2026-08-04T01:00:00.000Z",
     pipeline_id: "standard",
     pipeline_version: "1.0.0",
+    provider_invocation_scope: "direct",
     schema_version: 1,
     status: "running",
     task_id: RECOVERED_TASK_ID,

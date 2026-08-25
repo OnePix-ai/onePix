@@ -128,14 +128,14 @@ async function openBatch(page: Page): Promise<void> {
     await capability.selectOption(DETERMINISTIC_SELECTION_KEY);
     await expect(capability).toHaveValue(DETERMINISTIC_SELECTION_KEY);
   }
-  await expect(page.getByRole("button", { name: "Create batch" })).toBeEnabled();
+  await expect(page.getByRole("button", { exact: true, name: "Create" })).toBeEnabled();
 }
 
 async function submitTopics(page: Page, topics: readonly string[]): Promise<void> {
   const field = page.getByRole("textbox", { name: "Topics" });
   await field.fill(topics.join("\n"));
   await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
-  await page.getByRole("button", { name: "Create batch" }).click();
+  await page.getByRole("button", { exact: true, name: "Create" }).click();
 }
 
 async function terminalPhase(page: Page): Promise<string> {
