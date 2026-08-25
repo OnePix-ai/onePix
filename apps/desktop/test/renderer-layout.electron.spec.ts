@@ -572,9 +572,9 @@ describe("onePix renderer Electron layout fixture", () => {
         await page.getByRole("combobox", { exact: true, name: "Visual" })
           .selectOption({ index: 1 });
         await expect.poll(() =>
-          page.getByRole("button", { name: "Create batch" }).isEnabled()
+          page.getByRole("button", { name: "Create" }).isEnabled()
         ).toBe(true);
-        await page.getByRole("button", { name: "Create batch" }).click();
+        await page.getByRole("button", { name: "Create" }).click();
         await page.getByRole("list", { name: "Batch items" }).waitFor();
         await expect.poll(() =>
           page.locator(".batch-progress-row").count()

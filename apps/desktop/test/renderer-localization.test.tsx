@@ -304,10 +304,11 @@ describe("Renderer task localization", () => {
 
     await userEvent.click(tasks.getByRole("button", { name: "批量" }));
     expect(await tasks.findByText("主题列表")).toBeDefined();
-    expect(tasks.getByRole("button", { name: "创建批量任务" })).toBeDefined();
+    expect(tasks.getByRole("button", { name: "创建" })).toBeDefined();
     expect(tasks.getByText("没有进行中的批量任务")).toBeDefined();
     const primaryActionLabels = [...taskBand.querySelectorAll("button.action-button")]
       .map((button) => button.textContent);
+    expect(primaryActionLabels).toEqual(["创建"]);
     expect(taskBand.textContent).not.toContain("No active task");
     expect(primaryActionLabels).not.toContain("Create video");
     expect(primaryActionLabels).not.toContain("创建视频");

@@ -1169,7 +1169,7 @@ describe("Batch Quick Create", () => {
     );
     const titlePrefix = screen.getByRole("textbox", { name: "Title prefix" });
     fireEvent.change(titlePrefix, { target: { value: "x".repeat(201) } });
-    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await screen.findByText("Check the batch values");
     expect(topics).toHaveProperty("value", "First topic");
     expect(titlePrefix).toHaveProperty("value", "x".repeat(201));
@@ -1193,7 +1193,7 @@ describe("Batch Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Batch" }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Visual" }))
       .toHaveProperty("value", ""));
-    expect(screen.getByRole("button", { name: "Create batch" }))
+    expect(screen.getByRole("button", { name: "Create" }))
       .toHaveProperty("disabled", true);
     expect(harness.batchStart).not.toHaveBeenCalled();
     workbench.unmount();
@@ -1211,7 +1211,7 @@ describe("Batch Quick Create", () => {
       screen.getByRole("combobox", { name: "Visual" }),
       exactSelectionKey(IMAGE_SELECTION),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(workbench.harness.batchStart).toHaveBeenCalledTimes(1));
     const submitted = workbench.harness.batchStart.mock.calls[0]?.[0];
@@ -1272,7 +1272,7 @@ describe("Batch Quick Create", () => {
       true,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(workbench.harness.batchSubscriptions).toHaveLength(2));
     const staleListener = workbench.harness.batchSubscriptions[0]!.listener;
     act(() => staleListener(batchActivitySchema.parse({
