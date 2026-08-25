@@ -156,7 +156,7 @@ async function assertProviderLayout(
     JSON.stringify(geometry.controlHeights),
   ).toBeGreaterThanOrEqual(minimumControlHeight);
   if (expectation.modelControl) {
-    expect(geometry.modelControl?.tagName).toBe("INPUT");
+    expect(geometry.modelControl?.tagName).toBe("TEXTAREA");
     expect(geometry.modelControl?.value).toBe(longProviderModelId);
   } else {
     expect(geometry.modelControl).toBeUndefined();
@@ -262,7 +262,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       ]);
     }
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
-    await assertProviderLayout(page, 38, { actionCount: 5, modelControl: true });
+    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: true });
 
     await page.getByLabel("Model ID").fill(longProviderModelId);
     await page.getByLabel("API key").fill(secret);
@@ -392,16 +392,22 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     })).toBeEnabled();
 
     await page.getByRole("button", { name: "DashScope Direct Media" }).click();
-    await assertProviderLayout(page, 38, { actionCount: 13, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 7, modelControl: false });
     await expect(page.locator("[data-provider-models] li")).toHaveCount(9);
-    await expect(page.getByText("wan2.7-t2v-2026-06-12")).toBeVisible();
+    await expect(page.locator("[data-provider-models] li").filter({
+      hasText: "wan2.7-t2v-2026-06-12",
+    })).toBeVisible();
 
     await page.getByRole("button", { name: "Volcengine Ark" }).click();
     await expect(page.locator("[data-provider-models] li")).toHaveCount(2);
-    await expect(page.getByText("doubao-seedance-2-0-260128")).toBeVisible();
+    await expect(page.locator("[data-provider-models] li").filter({
+      hasText: "doubao-seedance-2-0-260128",
+    })).toBeVisible();
 
     await page.getByRole("button", { name: "OpenAI Image" }).click();
-    await expect(page.getByText("gpt-image-2")).toBeVisible();
+    await expect(page.locator("[data-provider-models] li").filter({
+      hasText: "gpt-image-2",
+    })).toBeVisible();
     await page.getByLabel("API key").fill(secret);
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.getByLabel("API key")).toHaveValue("");
@@ -413,7 +419,9 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-status]")).toHaveText("Enabled");
 
     await page.getByRole("button", { name: "Kling Video" }).click();
-    await expect(page.getByText("kling-v3")).toBeVisible();
+    await expect(page.locator("[data-provider-models] li").filter({
+      hasText: "kling-v3",
+    })).toBeVisible();
     await page.getByLabel("Access Key").fill(klingAccessKey);
     await page.getByLabel("Secret Key").fill(klingSecretKey);
     await page.getByRole("button", { name: "Save Provider" }).click();
