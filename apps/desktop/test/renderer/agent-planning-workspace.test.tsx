@@ -116,6 +116,11 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
         available: true,
         capability_defaults: {},
         capability_catalog: CAPABILITY_CATALOG,
+        planning_default: {
+          model_id: "text-model",
+          profile_id: PROFILE_ID,
+          provider_id: "reviewed-provider",
+        },
       } as const,
       session: currentSession,
     })),
@@ -477,7 +482,7 @@ describe("inline Agent planning workspace", () => {
     }));
   });
 
-  it("submits only an explicit planning override and derives managed tools from it", async () => {
+  it("requires an explicit planning override when no planning default exists", async () => {
     const harness = createWorkspaceApi();
     harness.agent.current.mockResolvedValue({
       availability: {
@@ -496,11 +501,6 @@ describe("inline Agent planning workspace", () => {
           model_id: "explicit-planning-model",
           provider_id: "explicit-planning-provider",
         }],
-        planning_default: {
-          model_id: "default-planning-model",
-          profile_id: PROFILE_ID,
-          provider_id: "default-planning-provider",
-        },
       },
       session: null,
     });
@@ -516,16 +516,17 @@ describe("inline Agent planning workspace", () => {
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
     await user.click(await screen.findByText("Model settings", { selector: "summary" }));
-    const planning = screen.getByRole("combobox", { name: "Planning" });
-    const explicit = within(planning).getByRole("option", { name: "Explicit planning model" });
-    await user.selectOptions(planning, explicit.getAttribute("value")!);
-    expect(await screen.findByRole("checkbox", { name: "Code interpreter" })).toBeDefined();
-    expect(screen.queryByRole("checkbox", { name: "Web search" })).toBeNull();
-
+    const planning = screen.getByRole("combobox", { name: /Planning/ });
     await user.type(
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
+    expect(screen.getByRole("button", { name: "Plan" })).toHaveProperty("disabled", true);
+    const explicit = within(planning).getByRole("option", { name: "Explicit planning model" });
+    await user.selectOptions(planning, explicit.getAttribute("value")!);
+    expect(screen.getByRole("button", { name: "Plan" })).toHaveProperty("disabled", false);
+    expect(await screen.findByRole("checkbox", { name: "Code interpreter" })).toBeDefined();
+
     await user.click(screen.getByRole("button", { name: "Plan" }));
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({

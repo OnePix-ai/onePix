@@ -2,8 +2,9 @@
 
 import { agentAvailabilitySchema } from "@onepix/contracts";
 import type { AgentCapabilityCatalogV1 } from "@onepix/agent-contracts";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AgentModelSettings } from "../../src/renderer/src/features/tasks/AgentModelSettings.js";
 import {
@@ -153,5 +154,46 @@ describe("AgentModelSettings", () => {
     }));
     expect(planning.getAttribute("aria-invalid")).toBe("true");
     expect(screen.getByRole("alert").textContent).toContain("Selected model is unavailable");
+  });
+
+  it("marks planning invalid until an explicit model is chosen when no default exists", async () => {
+    const availability = agentAvailabilitySchema.parse({
+      available: true,
+      capability_catalog: catalog,
+      capability_defaults: {},
+    });
+    if (!availability.available) throw new Error("Expected available Agent");
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    const view = render(
+      <AgentModelSettings availability={availability} onChange={onChange} />,
+    );
+
+    const planning = screen.getByRole("combobox", { name: /Planning/ });
+    expect(planning.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByRole("alert").textContent).toContain("Choose a planning model");
+
+    await user.selectOptions(
+      planning,
+      within(planning).getByRole("option", { name: "Planning model" }).getAttribute("value")!,
+    );
+    expect(onChange).toHaveBeenCalledWith({
+      planning: {
+        model_id: "planning-model",
+        profile_id: PROFILE_ID,
+        provider_id: "studio-provider",
+      },
+      schema_version: 1,
+    });
+
+    view.rerender(
+      <AgentModelSettings
+        availability={availability}
+        modelOverrides={onChange.mock.calls[0]![0]}
+        onChange={onChange}
+      />,
+    );
+    expect(screen.getByRole("combobox", { name: "Planning" }).getAttribute("aria-invalid"))
+      .toBeNull();
   });
 });

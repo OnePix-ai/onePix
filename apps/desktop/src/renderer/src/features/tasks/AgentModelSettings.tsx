@@ -47,7 +47,7 @@ export function isEffectivePlanningSelectionValid(
   modelOverrides: AgentModelOverridesV1 | undefined,
 ): boolean {
   const selection = effectivePlanningSelection(availability, modelOverrides);
-  if (selection === undefined) return true;
+  if (selection === undefined) return false;
   return isAgentModelSelectionAvailable(
     availability.capability_catalog,
     selection,
@@ -125,6 +125,9 @@ function AgentModelSelect({
     capability,
     planning,
   );
+  const selectionValid = planning
+    ? isEffectivePlanningSelectionValid(availability, modelOverrides)
+    : explicitAvailable;
   const fallbackEntry = findAgentModelCatalogEntry(availability.capability_catalog, fallback);
   const emptyLabel = fallbackEntry !== undefined && isAgentModelSelectionAvailable(
     availability.capability_catalog,
@@ -142,8 +145,8 @@ function AgentModelSelect({
     <label className="field-label">
       <span>{label}</span>
       <select
-        aria-describedby={explicitAvailable ? undefined : errorId}
-        aria-invalid={!explicitAvailable || undefined}
+        aria-describedby={selectionValid ? undefined : errorId}
+        aria-invalid={!selectionValid || undefined}
         disabled={disabled}
         onChange={(event) => {
           const next = event.currentTarget.value.length === 0
@@ -166,9 +169,11 @@ function AgentModelSelect({
           </optgroup>
         ))}
       </select>
-      {!explicitAvailable ? (
+      {!selectionValid ? (
         <span className="error-text" id={errorId} role="alert">
-          {t("agent.modelSettings.invalid")}
+          {planning && explicit === undefined && fallback === undefined
+            ? t("agent.modelSettings.planningRequired")
+            : t("agent.modelSettings.invalid")}
         </span>
       ) : null}
     </label>
