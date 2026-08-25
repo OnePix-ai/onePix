@@ -41,7 +41,7 @@ import { auditProviderCore, validateProviderCoreEvidence } from "../../scripts/q
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { writeProviderCoreTrustedRecord } from "../../scripts/write-provider-core-trusted-record.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { createProviderCoreGitEnvironment } from "../../scripts/quality/provider-core/execution-context.mjs";
+import { createProviderCoreGitEnvironment, snapshotEnvironment } from "../../scripts/quality/provider-core/execution-context.mjs";
 import {
   PROVIDER_CORE_ADAPTER_THRESHOLDS,
   PROVIDER_CORE_COVERAGE_EXCLUDE,
@@ -3085,6 +3085,35 @@ snapshots:
       record.kind === "external" &&
       record.boundary.startsWith("child_process."))).toHaveLength(14);
   }, 30_000);
+
+  it.skipIf(process.platform === "win32")(
+    "allows only the local pnpm workspace-root probe used by offline packaging",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-provider-core-pnpm-probe-"));
+      temporaryRoots.push(root);
+      const auditPath = join(root, "audit.jsonl");
+      const session = "session-package-pnpm-probe";
+      const result = await execFileAsync(
+        "pnpm",
+        ["--workspace-root", "exec", "pwd"],
+        {
+          cwd: join(repositoryRoot, "apps", "desktop"),
+          env: createProviderCoreNetworkEnvironment({
+            auditPath,
+            baseEnv: snapshotEnvironment(process.env),
+            phase: "package-build",
+            session,
+          }),
+          shell: false,
+        },
+      );
+      expect(result.stdout.trim()).toBe(repositoryRoot);
+      const records = await readProviderCoreNetworkAudit(auditPath);
+      expect(records.filter((record: any) => record.kind === "external"))
+        .toEqual([]);
+    },
+    30_000,
+  );
 
   it.skipIf(process.platform !== "darwin")(
     "preserves promisified xattr output while allowing only exact read-only queries",

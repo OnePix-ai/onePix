@@ -1478,7 +1478,29 @@ const packagePwdArrayOptionKeys = new Set([
 ]);
 
 function exactPackagePwdEnvironment(context, environment) {
-  if (typeof context.environment.PATH !== "string") return false;
+  if (
+    typeof context.environment.PATH !== "string" ||
+    environment === null ||
+    typeof environment !== "object" ||
+    Array.isArray(environment)
+  ) return false;
+  const match =
+    /^pnpm\/([^ ]+) npm\/\? node\/([^ ]+) ([^ ]+) ([^ ]+)$/u.exec(
+      environment.npm_config_user_agent ?? "",
+    );
+  const { npm_config_user_agent: userAgent, ...baseEnvironment } = environment;
+  const {
+    npm_config_user_agent: _capturedUserAgent,
+    ...capturedEnvironment
+  } = context.environment;
+  if (
+    match === null ||
+    !/^[0-9]+\.[0-9]+\.[0-9]+$/u.test(match[1]) ||
+    match[2] !== `v${process.versions.node}` ||
+    match[3] !== context.platform ||
+    match[4] !== context.architecture ||
+    userAgent !== match[0]
+  ) return false;
   const prefix = [
     `.${sep}node_modules${sep}.bin`,
     join(context.repositoryRoot, "node_modules", ".bin"),
@@ -1486,8 +1508,8 @@ function exactPackagePwdEnvironment(context, environment) {
   const path = context.environment.PATH.startsWith(prefix)
     ? context.environment.PATH
     : `${prefix}${context.environment.PATH}`;
-  return sameEnvironment(environment, {
-    ...context.environment,
+  return sameEnvironment(baseEnvironment, {
+    ...capturedEnvironment,
     PATH: path,
     PNPM_PACKAGE_NAME: "onepix",
     npm_command: "exec",

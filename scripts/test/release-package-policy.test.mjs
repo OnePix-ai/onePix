@@ -74,6 +74,11 @@ test("desktop configs place one target helper and manifest outside ASAR", async 
     assert.deepEqual(resources.find((entry) => entry.to === "native/onepix-fs-guard"), expected[platform]);
   }
   assert.equal(development.asar, true);
+  assert.equal(development.beforeBuild, "build/before-build.mjs");
+  assert.equal(
+    await readFile(join(root, "apps/desktop/build/before-build.mjs"), "utf8"),
+    "export default async function beforeBuild() {\n  return false;\n}\n",
+  );
   assert.equal(development.afterPack, "build/after-pack.mjs");
   assert.equal(
     await readFile(join(root, "apps/desktop/build/after-pack.mjs"), "utf8"),
@@ -198,6 +203,7 @@ test("scripts expose native build/verify/smoke and Linux release packaging", asy
   assert.equal(rootManifest.scripts["native-fs-guard:build"], "node scripts/native-fs-guard/build.mjs");
   assert.equal(rootManifest.scripts["native-fs-guard:verify"], "node scripts/native-fs-guard/verify.mjs");
   assert.equal(rootManifest.scripts["native-fs-guard:smoke"], "node scripts/native-fs-guard/smoke.mjs");
+  assert.equal(desktopManifest.packageManager, rootManifest.packageManager);
   assert.equal(
     rootManifest.scripts["package:release:linux:x64"],
     "pnpm --filter @onepix/desktop package:release:linux:x64",

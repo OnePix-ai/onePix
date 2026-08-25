@@ -1,6 +1,7 @@
 appId: ai.onepix.desktop
 productName: onePix
 asar: true
+beforeBuild: build/before-build.mjs
 afterPack: build/after-pack.mjs
 asarUnpack:
   - out/renderer/**
