@@ -6,7 +6,12 @@ export {
   type StandardGenerateInputV2,
   type StandardInputV2,
 } from "./contracts.js";
-export { createStandardInput, type CreateStandardInputOptions } from "./defaults.js";
+export {
+  createStandardInput,
+  selectStandardDefaultTemplate,
+  STANDARD_DEFAULT_TEMPLATE_ID,
+  type CreateStandardInputOptions,
+} from "./defaults.js";
 export {
   recoverStandardInputV1,
   type StandardV1RetainedSnapshot,

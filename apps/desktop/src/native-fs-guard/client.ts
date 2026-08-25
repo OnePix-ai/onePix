@@ -19,6 +19,7 @@ import {
 } from "./protocol.js";
 import {
   NativeFsGuardResolver,
+  type NativeFsGuardExecutionMode,
   type NativeFsGuardLaunchRequest,
   type ResolvedNativeFsGuardChild,
 } from "./resolver.js";
@@ -94,6 +95,7 @@ export interface ProjectMutationLease {
 }
 
 interface ProductionOptions {
+  readonly executionMode: NativeFsGuardExecutionMode;
   readonly leaseRoot: string;
   readonly resourcesRoot: string;
   readonly target: NativeFsGuardRuntimeTarget;
@@ -139,7 +141,10 @@ export class NativeFsGuardClient {
   readonly #settings: ClientSettings;
 
   constructor(options: ProductionOptions) {
-    if (!hasExactKeys(options, ["leaseRoot", "resourcesRoot", "target"])) throw unavailable();
+    if (
+      !hasExactKeys(options, ["executionMode", "leaseRoot", "resourcesRoot", "target"]) ||
+      (options.executionMode !== "development" && options.executionMode !== "packaged")
+    ) throw unavailable();
     if (!isAbsolute(options.leaseRoot) || !isAbsolute(options.resourcesRoot)) throw unavailable();
     this.#settings = productionSettings(options);
   }
@@ -881,6 +886,7 @@ function productionSettings(options: ProductionOptions): ClientSettings {
     maxStderrBytes: DEFAULT_MAX_STDERR_BYTES,
     permitLimit: DEFAULT_PERMIT_LIMIT,
     resolver: new NativeFsGuardResolver({
+      executionMode: options.executionMode,
       platform: process.platform,
       resourcesRoot: options.resourcesRoot,
       target: options.target,

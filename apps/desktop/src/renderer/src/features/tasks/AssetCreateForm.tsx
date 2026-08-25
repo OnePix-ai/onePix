@@ -4,20 +4,24 @@ import type {
 } from "@onepix/application";
 import type {
   RendererCapabilityCatalog,
+  TaskCreationDefaultsV1,
   TaskCreationConfigurationV1,
   TemplateSummary,
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
+  templateBundleRefSchema,
   type TaskId,
   type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { FileImage, Film, Images, Play } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
 import { matchesTemplateBundle } from "../templates/template-entry.js";
+import { defaultTemplateParameterValues } from
+  "../templates/template-entry.js";
 import { CapabilityProfileSelect } from
   "../providers/CapabilityProfileSelect.js";
 import { isProfileScopedVoiceSelection } from "../providers/provider-option.js";
@@ -30,6 +34,7 @@ import {
   createAssetPipelineRequest,
 } from "./asset-create-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import { safeTaskCreationDefaults } from "./task-creation-defaults.js";
 import {
   resolveTaskCreationSelection,
   type TaskCreationSelectionSlot,
@@ -47,6 +52,7 @@ export interface AssetCreateFormProps {
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "assets" }>;
   readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "assets" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly onPlanningDefaultsChange?: (defaults: TaskCreationDefaultsV1 | undefined) => void;
   readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -63,6 +69,7 @@ export function AssetCreateForm({
   fileReference,
   initialConfiguration,
   initialDraft,
+  onPlanningDefaultsChange,
   onPreparedTaskIdChange,
   omittedSelections = [],
   onStartFailed,
@@ -103,6 +110,70 @@ export function AssetCreateForm({
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
     initialConfiguration?.speech.voice_id,
   );
+
+  const planningDefaults = useMemo<TaskCreationDefaultsV1 | undefined>(() => {
+    const matchingConfiguration = template !== undefined &&
+        initialConfiguration !== undefined &&
+        matchesTemplateBundle(template, initialConfiguration.template)
+      ? initialConfiguration
+      : undefined;
+    const templateParameters = template === undefined
+      ? undefined
+      : matchingConfiguration?.template_params ??
+        defaultTemplateParameterValues(template);
+    return safeTaskCreationDefaults({
+      capability_defaults: {
+        ...(analysisSelection === undefined ? {} : {
+          analysis: { selection: analysisSelection },
+        }),
+        ...(matchingConfiguration?.animation.mode !== "provider" ? {} : {
+          animation: {
+            parameters: matchingConfiguration.animation.parameters,
+            selection: matchingConfiguration.animation.selection,
+          },
+        }),
+        ...(speechSelection === undefined ? {} : {
+          speech: { selection: speechSelection },
+        }),
+        ...(textSelection === undefined ? {} : {
+          text: { selection: textSelection },
+        }),
+      },
+      draft: {
+        concurrency,
+        intent,
+        kind: "assets",
+        target_duration_seconds: targetDurationSeconds,
+        title,
+      },
+      ...(template === undefined || templateParameters === undefined ? {} : {
+        render_style: {
+          parameters: templateParameters,
+          template: templateBundleRefSchema.parse({
+            digest: template.digest,
+            id: template.id,
+            version: template.version,
+          }),
+        },
+      }),
+      schema_version: 1,
+      ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
+    });
+  }, [
+    analysisSelection,
+    concurrency,
+    initialConfiguration,
+    intent,
+    speechSelection,
+    targetDurationSeconds,
+    template,
+    textSelection,
+    title,
+    voice.voiceId,
+  ]);
+  useEffect(() => {
+    onPlanningDefaultsChange?.(planningDefaults);
+  }, [onPlanningDefaultsChange, planningDefaults]);
 
   useEffect(() => {
     mounted.current = true;

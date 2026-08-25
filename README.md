@@ -43,6 +43,7 @@ Electron 43 installs its native binary explicitly rather than from a dependency
 ```bash
 pnpm install --frozen-lockfile
 pnpm electron:install
+pnpm native-fs-guard:build -- --host
 pnpm ffmpeg:provision -- --target darwin-x64
 pnpm check
 pnpm test:deterministic-core

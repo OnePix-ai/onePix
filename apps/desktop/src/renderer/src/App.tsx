@@ -19,6 +19,8 @@ import { RenderStyleWorkbench } from
 import { KnowledgeWorkbench } from "./features/libraries/KnowledgeWorkbench.js";
 import { MemoryWorkbench } from "./features/libraries/MemoryWorkbench.js";
 import { SkillWorkbench } from "./features/libraries/SkillWorkbench.js";
+import { ProjectInformation } from
+  "./features/settings/ProjectInformation.js";
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
 import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
 import { NewTaskWorkspace } from "./features/tasks/NewTaskWorkspace.js";
@@ -456,7 +458,12 @@ function Workbench(): React.JSX.Element {
     )
     : workspace.destination.kind === "configuration" &&
         workspace.destination.section === "settings"
-    ? <SystemStatus onRetry={() => void refreshHealth()} state={health} />
+    ? (
+      <div className="settings-context">
+        <SystemStatus onRetry={() => void refreshHealth()} state={health} />
+        <ProjectInformation />
+      </div>
+    )
     : workspace.destination.kind === "configuration"
     ? (
       <WorkspaceContextPanel

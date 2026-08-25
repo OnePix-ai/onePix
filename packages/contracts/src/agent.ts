@@ -21,6 +21,7 @@ import { providerProfileIdSchema } from "@onepix/model-ports/provider-profile-id
 import { z } from "zod";
 
 import { taskWorkspaceSelectionSchema } from "./project.js";
+import { taskCreationDefaultsSchema } from "./task-creation.js";
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 export const MAX_DESKTOP_AGENT_GOAL_BYTES = 4_096;
@@ -106,6 +107,18 @@ export const agentGoalRequestIpcSchema = agentGoalRequestSchema.superRefine(
         code: "custom",
         message: "Desktop Agent goal exceeds its UTF-8 byte limit",
         path: ["goal"],
+      });
+    }
+    if (
+      Object.hasOwn(request.constraints, "task_creation_defaults") &&
+      !taskCreationDefaultsSchema.safeParse(
+        request.constraints.task_creation_defaults,
+      ).success
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Desktop Agent task creation defaults are invalid",
+        path: ["constraints", "task_creation_defaults"],
       });
     }
   },

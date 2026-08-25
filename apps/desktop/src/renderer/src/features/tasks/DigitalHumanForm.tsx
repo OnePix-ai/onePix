@@ -2,6 +2,7 @@ import type { CapabilitySelection } from "@onepix/application";
 import type {
   RendererCapabilityCatalog,
   TaskCreationConfigurationV1,
+  TaskCreationDefaultsV1,
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
@@ -10,7 +11,7 @@ import {
   type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { AudioLines, Image, Play } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
@@ -24,6 +25,7 @@ import {
 import { createDigitalHumanPipelineRequest } from
   "./digital-human-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import { safeTaskCreationDefaults } from "./task-creation-defaults.js";
 import {
   resolveTaskCreationParameters,
   resolveTaskCreationSelection,
@@ -43,6 +45,7 @@ export interface DigitalHumanFormProps {
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "avatar" }>;
   readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "avatar" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly onPlanningDefaultsChange?: (defaults: TaskCreationDefaultsV1 | undefined) => void;
   readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -59,6 +62,7 @@ export function DigitalHumanForm({
   fileReference,
   initialConfiguration,
   initialDraft,
+  onPlanningDefaultsChange,
   onPreparedTaskIdChange,
   omittedSelections = [],
   onStartFailed,
@@ -100,6 +104,75 @@ export function DigitalHumanForm({
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
     initialDraft?.voice_id,
   );
+
+  const planningDefaults = useMemo<TaskCreationDefaultsV1 | undefined>(() => {
+    const presenterParameters = presenterSelection === undefined ||
+        initialConfiguration?.presenter === undefined
+      ? undefined
+      : resolveTaskCreationParameters({
+        configured: initialConfiguration.presenter.selection,
+        current: presenterSelection,
+        parameters: initialConfiguration.presenter.parameters,
+      });
+    const videoParameters = videoSelection === undefined ||
+        initialConfiguration === undefined
+      ? undefined
+      : resolveTaskCreationParameters({
+        configured: initialConfiguration.video.selection,
+        current: videoSelection,
+        parameters: initialConfiguration.video.parameters,
+      });
+    return safeTaskCreationDefaults({
+      capability_defaults: {
+        ...(mode !== "product" || presenterSelection === undefined ? {} : {
+          presenter: {
+            ...(presenterParameters === undefined
+              ? {}
+              : { parameters: presenterParameters }),
+            selection: presenterSelection,
+          },
+        }),
+        ...(speechSelection === undefined ? {} : {
+          speech: { selection: speechSelection },
+        }),
+        ...(textSelection === undefined ? {} : {
+          text: { selection: textSelection },
+        }),
+        ...(videoSelection === undefined ? {} : {
+          video: {
+            ...(videoParameters === undefined ? {} : { parameters: videoParameters }),
+            selection: videoSelection,
+          },
+        }),
+      },
+      draft: {
+        kind: "avatar",
+        mode,
+        product_name: productName,
+        script,
+        speech_speed: speechSpeed,
+        user_direction: userDirection,
+        voice_id: voice.voiceId ?? "",
+      },
+      schema_version: 1,
+      ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
+    });
+  }, [
+    initialConfiguration,
+    mode,
+    presenterSelection,
+    productName,
+    script,
+    speechSelection,
+    speechSpeed,
+    textSelection,
+    userDirection,
+    videoSelection,
+    voice.voiceId,
+  ]);
+  useEffect(() => {
+    onPlanningDefaultsChange?.(planningDefaults);
+  }, [onPlanningDefaultsChange, planningDefaults]);
 
   useEffect(() => {
     mounted.current = true;

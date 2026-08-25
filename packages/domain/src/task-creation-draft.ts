@@ -93,6 +93,15 @@ const batchDraftSchema = z.object({
   }
 });
 
+export const manualTaskCreationDraftSchema = z.discriminatedUnion("kind", [
+  scriptDraftSchema,
+  assetsDraftSchema,
+  avatarDraftSchema,
+  motionDraftSchema,
+  transferDraftSchema,
+  batchDraftSchema,
+]);
+
 export const taskCreationDraftSchema = z.discriminatedUnion("kind", [
   agentDraftSchema,
   scriptDraftSchema,
@@ -103,6 +112,7 @@ export const taskCreationDraftSchema = z.discriminatedUnion("kind", [
   batchDraftSchema,
 ]);
 
+export type ManualTaskCreationDraftV1 = z.infer<typeof manualTaskCreationDraftSchema>;
 export type TaskCreationDraftV1 = z.infer<typeof taskCreationDraftSchema>;
 export type TaskCreationKind = TaskCreationDraftV1["kind"];
 

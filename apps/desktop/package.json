@@ -14,6 +14,7 @@
     "package:release:mac:x64": "node ../../scripts/release/package-policy.mjs --package darwin-x64",
     "package:release:linux:x64": "node ../../scripts/release/package-policy.mjs --package linux-x64",
     "package:release:win:x64": "node ../../scripts/release/package-policy.mjs --package win32-x64",
+    "predev": "node ../../scripts/native-fs-guard/build.mjs --host",
     "prepackage": "node ../../scripts/release/package-policy.mjs --mode local",
     "preview": "electron-vite preview -- --force-color-profile=srgb"
   },

@@ -17,6 +17,32 @@ export function deriveProjectLeaseRoot(onePixRoot: string): string {
   return join(normalizedRoot, "data", "project-leases");
 }
 
+export function resolveNativeFsGuardResourcesRoot(
+  appRoot: string,
+  isPackaged: boolean,
+  packagedResourcesRoot: string,
+): string {
+  if (
+    typeof appRoot !== "string" ||
+    !isAbsolute(appRoot) ||
+    normalize(appRoot) !== appRoot ||
+    appRoot.includes("\u0000") ||
+    typeof isPackaged !== "boolean"
+  ) {
+    throw unavailable();
+  }
+  if (!isPackaged) return normalize(join(appRoot, "..", "..", "resources"));
+  if (
+    typeof packagedResourcesRoot !== "string" ||
+    !isAbsolute(packagedResourcesRoot) ||
+    normalize(packagedResourcesRoot) !== packagedResourcesRoot ||
+    packagedResourcesRoot.includes("\u0000")
+  ) {
+    throw unavailable();
+  }
+  return packagedResourcesRoot;
+}
+
 export function nativeFsGuardTarget(
   platform: NodeJS.Platform,
   architecture: string,

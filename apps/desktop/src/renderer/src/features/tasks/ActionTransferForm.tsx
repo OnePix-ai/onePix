@@ -3,6 +3,7 @@ import type {
   ActionTransferCapabilityEntry,
   RendererCapabilityCatalog,
   TaskCreationConfigurationV1,
+  TaskCreationDefaultsV1,
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
@@ -21,6 +22,7 @@ import { providerOptionKey } from "../providers/provider-option.js";
 import { createActionTransferPipelineRequest } from
   "./action-transfer-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import { safeTaskCreationDefaults } from "./task-creation-defaults.js";
 import {
   resolveTaskCreationParameters,
   resolveTaskCreationSelection,
@@ -39,6 +41,7 @@ export interface ActionTransferFormProps {
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "transfer" }>;
   readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "transfer" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly onPlanningDefaultsChange?: (defaults: TaskCreationDefaultsV1 | undefined) => void;
   readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -56,6 +59,7 @@ export function ActionTransferForm({
   fileReference,
   initialConfiguration,
   initialDraft,
+  onPlanningDefaultsChange,
   onPreparedTaskIdChange,
   omittedSelections = [],
   onStartFailed,
@@ -87,6 +91,34 @@ export function ActionTransferForm({
   const referenceImportGeneration = useRef(0);
   const startGeneration = useRef(0);
   const startInFlight = useRef(false);
+
+  const planningDefaults = useMemo<TaskCreationDefaultsV1 | undefined>(() => {
+    const reusableParameters = selection === undefined ||
+        initialConfiguration === undefined
+      ? undefined
+      : resolveTaskCreationParameters({
+        configured: initialConfiguration.selection,
+        current: selection,
+        parameters: initialConfiguration.parameters,
+      });
+    return safeTaskCreationDefaults({
+      capability_defaults: {
+        ...(selection === undefined ? {} : {
+          video: {
+            ...(reusableParameters === undefined
+              ? {}
+              : { parameters: reusableParameters }),
+            selection,
+          },
+        }),
+      },
+      draft: { kind: "transfer", prompt },
+      schema_version: 1,
+    });
+  }, [initialConfiguration, prompt, selection]);
+  useEffect(() => {
+    onPlanningDefaultsChange?.(planningDefaults);
+  }, [onPlanningDefaultsChange, planningDefaults]);
 
   useEffect(() => {
     mounted.current = true;

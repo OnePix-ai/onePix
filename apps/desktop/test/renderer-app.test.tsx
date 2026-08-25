@@ -203,6 +203,12 @@ const SECOND_TEMPLATE = templateSummarySchema.parse({
   displayName: "Landscape",
   id: "onepix.1920x1080.image-landscape",
 });
+const DEFAULT_TEMPLATE = templateSummarySchema.parse({
+  ...TEMPLATE,
+  digest: "0".repeat(64),
+  displayName: "System default",
+  id: "onepix.1080x1920.image-default",
+});
 const PARAMETERIZED_STYLE_TEMPLATE = templateSummarySchema.parse({
   ...SECOND_TEMPLATE,
   digest: "d".repeat(64),
@@ -252,6 +258,11 @@ const SECOND_TEMPLATE_REF = templateBundleRefSchema.parse({
   digest: SECOND_TEMPLATE.digest,
   id: SECOND_TEMPLATE.id,
   version: SECOND_TEMPLATE.version,
+});
+const DEFAULT_TEMPLATE_REF = templateBundleRefSchema.parse({
+  digest: DEFAULT_TEMPLATE.digest,
+  id: DEFAULT_TEMPLATE.id,
+  version: DEFAULT_TEMPLATE.version,
 });
 const BGM = resourceRefSchema.parse({
   digest: "c".repeat(64),
@@ -732,6 +743,7 @@ function createApiHarness(
     .mockResolvedValue([
       TEMPLATE,
       SECOND_TEMPLATE,
+      DEFAULT_TEMPLATE,
       ASSET_TEMPLATE,
       PARAMETERIZED_STYLE_TEMPLATE,
     ]);
@@ -1399,6 +1411,18 @@ describe("Standard Quick Create", () => {
       .toBeDefined();
     expect(within(main).queryByRole("heading", { name: "Cache" })).toBeNull();
     expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
+    const utility = within(context).getByRole("heading", { name: "Utility" });
+    const projectInformation = within(context).getByRole("region", {
+      name: "About onePix",
+    });
+    expect(utility.compareDocumentPosition(projectInformation) &
+      Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(projectInformation).getByRole("img", {
+      name: "onePix / 一素 project icon",
+    })).toBeDefined();
+    expect(within(projectInformation).getByText(
+      "https://github.com/OnePix-ai/onePix",
+    )).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "Memory" }));
     expect(await within(main).findByRole("heading", { name: "Memory" })).toBeDefined();
@@ -1572,20 +1596,12 @@ describe("Standard Quick Create", () => {
       "source rendering style revision is unavailable",
     ));
     expect(screen.getByRole("button", { name: "Create video" }))
-      .toHaveProperty("disabled", true);
-
-    await userEvent.selectOptions(style, JSON.stringify([
-      TEMPLATE.id,
-      TEMPLATE.version,
-      TEMPLATE.digest,
-    ]));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Create video" }))
-      .not.toHaveProperty("disabled", true));
+      .not.toHaveProperty("disabled", true);
     await userEvent.click(screen.getByRole("button", { name: "Create video" }));
     await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
     expect(JSON.stringify(harness.start.mock.calls[0]?.[1])).not.toContain("#BADBAD");
     expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
-      input: { template: TEMPLATE_REF },
+      input: { template: DEFAULT_TEMPLATE_REF },
     });
     workbench.unmount();
   });
@@ -1972,6 +1988,39 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("clears the optional rendering style while retaining a background default for Manual creation", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    const style = screen.getByRole("combobox", { name: "Rendering style" });
+    const explicitStyle = JSON.stringify([
+      TEMPLATE.id,
+      TEMPLATE.version,
+      TEMPLATE.digest,
+    ]);
+
+    expect(within(style).getByRole("option", { name: "—" })).toBeDefined();
+    await userEvent.selectOptions(style, explicitStyle);
+    await userEvent.selectOptions(style, "");
+    expect(style).toHaveProperty("value", "");
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Script" }),
+      "Use the system rendering default.",
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create video" }))
+      .not.toHaveProperty("disabled", true));
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledTimes(1));
+    expect(workbench.harness.start.mock.calls[0]?.[1]).toMatchObject({
+      input: { template: {
+        digest: DEFAULT_TEMPLATE.digest,
+        id: DEFAULT_TEMPLATE.id,
+        version: DEFAULT_TEMPLATE.version,
+      } },
+    });
+    workbench.unmount();
+  });
+
   it("applies the exact visual default when the catalog loads before image templates", async () => {
     const templates = deferred<Awaited<ReturnType<OnePixApi["templates"]["list"]>>>();
     const harness = createApiHarness();
@@ -1982,7 +2031,12 @@ describe("Standard Quick Create", () => {
     await waitFor(() => expect(
       screen.getByRole("combobox", { name: "Script provider" }),
     ).toHaveProperty("value", exactSelectionKey(TEXT_SELECTION)));
-    await act(async () => templates.resolve([TEMPLATE, SECOND_TEMPLATE, ASSET_TEMPLATE]));
+    await act(async () => templates.resolve([
+      TEMPLATE,
+      SECOND_TEMPLATE,
+      DEFAULT_TEMPLATE,
+      ASSET_TEMPLATE,
+    ]));
 
     await waitFor(() => expect(
       screen.getByRole("combobox", { name: "Visual workflow" }),
@@ -2703,7 +2757,7 @@ describe("Standard Quick Create", () => {
         speed: 1.5,
       },
       split_mode: "sentence",
-      template: TEMPLATE_REF,
+      template: DEFAULT_TEMPLATE_REF,
       text: "First line. Second line.",
       text_selection: TEXT_SELECTION,
       video_fps: 24,
@@ -2715,7 +2769,7 @@ describe("Standard Quick Create", () => {
         provider_id: "comfyui.local",
         workflow_id: "image-flux",
       },
-    }, { defaultTemplate: TEMPLATE_REF });
+    }, { defaultTemplate: DEFAULT_TEMPLATE_REF });
     await waitFor(() =>
       expect(workbench.harness.start).toHaveBeenCalledWith("task_quick_a", {
         input: expected,
@@ -2805,6 +2859,7 @@ describe("Standard Quick Create", () => {
     ]);
     harness.listTemplates.mockResolvedValue([
       TEMPLATE,
+      DEFAULT_TEMPLATE,
       VIDEO_TEMPLATE,
       STATIC_TEMPLATE,
     ]);

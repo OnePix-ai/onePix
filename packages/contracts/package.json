@@ -11,7 +11,8 @@
     "./batch": "./src/batch.ts",
     "./history": "./src/history.ts",
     "./provider-voice-catalog": "./src/provider-voice-catalog.ts",
-    "./settings": "./src/settings.ts"
+    "./settings": "./src/settings.ts",
+    "./task-creation": "./src/task-creation.ts"
   },
   "dependencies": {
     "@onepix/agent-contracts": "workspace:*",

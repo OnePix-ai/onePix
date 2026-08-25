@@ -52,6 +52,8 @@ export {
 } from "./speech.js";
 export {
   createStandardInput,
+  selectStandardDefaultTemplate,
+  STANDARD_DEFAULT_TEMPLATE_ID,
   recoverStandardInputV1,
   isStandardSafeJsonValue,
   standardDraftInputSchema,

@@ -134,6 +134,56 @@ describe("closed Agent desktop contracts", () => {
     })).toThrow();
   });
 
+  it("validates task creation defaults at the desktop Agent IPC boundary", () => {
+    const defaults = {
+      capability_defaults: {},
+      draft: { kind: "motion", prompt: "Move in slowly." },
+      schema_version: 1,
+    } as const;
+    expect(agentPlanRequestIpcSchema.safeParse({
+      ...planIpcRequest,
+      request: {
+        ...planRequest,
+        constraints: { task_creation_defaults: defaults },
+      },
+    }).success).toBe(true);
+    expect(agentPlanRequestIpcSchema.safeParse({
+      ...planIpcRequest,
+      request: {
+        ...planRequest,
+        constraints: {
+          task_creation_defaults: {
+            ...defaults,
+            capability_defaults: {
+              visual: {
+                parameters: {
+                  source: {
+                    digest: "d".repeat(64),
+                    id: `res_${"r".repeat(26)}`,
+                    schema_version: 1,
+                    task_id: "task_private",
+                  },
+                },
+                selection: {
+                  model_id: "image-model",
+                  profile_id: PROFILE_ID,
+                  provider_id: "reviewed-provider",
+                },
+              },
+            },
+          },
+        },
+      },
+    }).success).toBe(false);
+    expect(agentPlanRequestIpcSchema.safeParse({
+      ...planIpcRequest,
+      request: {
+        ...planRequest,
+        constraints: { task_creation_defaults: { schema_version: 99 } },
+      },
+    }).success).toBe(false);
+  });
+
   it("publishes only redacted session and document views", () => {
     expect(agentSessionViewSchema.parse(sessionView)).toEqual(sessionView);
     expect(agentSessionViewSchema.parse({

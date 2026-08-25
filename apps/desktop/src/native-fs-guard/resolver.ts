@@ -6,7 +6,7 @@ import {
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
@@ -21,6 +21,8 @@ import {
 
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 
+export type NativeFsGuardExecutionMode = "development" | "packaged";
+
 export interface WindowsNativeFsGuardFileInspection {
   readonly aclSafe: boolean;
   readonly executableType: boolean;
@@ -29,6 +31,7 @@ export interface WindowsNativeFsGuardFileInspection {
 
 export interface NativeFsGuardResolverOptions {
   readonly arch?: NodeJS.Architecture;
+  readonly executionMode?: NativeFsGuardExecutionMode;
   readonly inspectWindowsBinary?: (
     handle: FileHandle,
   ) => Promise<WindowsNativeFsGuardFileInspection>;
@@ -77,8 +80,9 @@ export class NativeFsGuardResolver {
   async resolveForClient(clientIdentity: object): Promise<NativeFsGuardLaunchAuthority> {
     try {
       if (!isAbsolute(this.#options.resourcesRoot)) throw failure();
-      const root = await realpath(resolve(this.#options.resourcesRoot));
-      const manifestPath = resolveContained(root, NATIVE_FS_GUARD_MANIFEST_RELATIVE_PATH);
+      const layout = await resolveRuntimeLayout(this.#options);
+      const { root } = layout;
+      const manifestPath = resolveContained(root, layout.manifestRelativePath);
       await assertUnlinkedPath(root, manifestPath);
       const source = await readBoundedRegularFile(manifestPath, MAX_MANIFEST_BYTES);
       const manifest = parseNativeFsGuardManifest(parseWithoutDuplicateKeys(source.toString("utf8"), false));
@@ -90,7 +94,17 @@ export class NativeFsGuardResolver {
       const records = manifest.targets.filter((record) => record.target === this.#options.target);
       if (records.length !== 1) throw failure();
       const manifestRecord = records[0]!;
-      const executablePath = resolveContained(root, manifestRecord.path);
+      const packagedExecutablePath = expectedPackagedExecutablePath(this.#options.target);
+      if (
+        layout.executionMode === "development" &&
+        manifestRecord.path !== packagedExecutablePath
+      ) throw failure();
+      const executablePath = resolveContained(
+        root,
+        layout.executionMode === "packaged"
+          ? manifestRecord.path
+          : basename(packagedExecutablePath),
+      );
       await verifyExecutable(root, executablePath, manifestRecord, this.#options);
       const authority = Object.freeze(Object.create(null)) as NativeFsGuardLaunchAuthority;
       authorities.set(authority, {
@@ -139,6 +153,48 @@ export class NativeFsGuardResolver {
       throw failure();
     }
   }
+}
+
+interface NativeFsGuardRuntimeLayout {
+  readonly executionMode: NativeFsGuardExecutionMode;
+  readonly manifestRelativePath: string;
+  readonly root: string;
+}
+
+async function resolveRuntimeLayout(
+  options: NativeFsGuardResolverOptions,
+): Promise<NativeFsGuardRuntimeLayout> {
+  const resourcesRoot = await realpath(resolve(options.resourcesRoot));
+  const executionMode = options.executionMode ?? "packaged";
+  if (executionMode === "packaged") {
+    return Object.freeze({
+      executionMode,
+      manifestRelativePath: NATIVE_FS_GUARD_MANIFEST_RELATIVE_PATH,
+      root: resourcesRoot,
+    });
+  }
+  if (executionMode !== "development" || basename(resourcesRoot) !== "resources") {
+    throw failure();
+  }
+  const repositoryRoot = await realpath(resolve(resourcesRoot, ".."));
+  if (join(repositoryRoot, "resources") !== resourcesRoot) throw failure();
+  const configuredRuntimeRoot = resolveContained(
+    repositoryRoot,
+    join(".cache", "native-fs-guard", options.target),
+  );
+  const runtimeRoot = await realpath(configuredRuntimeRoot);
+  if (runtimeRoot !== configuredRuntimeRoot) throw failure();
+  return Object.freeze({
+    executionMode,
+    manifestRelativePath: "manifest.json",
+    root: runtimeRoot,
+  });
+}
+
+function expectedPackagedExecutablePath(target: NativeFsGuardRuntimeTarget): string {
+  return `native/onepix-fs-guard/onepix-fs-guard${
+    target === "win32-x64" ? ".exe" : ""
+  }`;
 }
 
 function windowsControlArguments(argv: readonly string[]): readonly string[] {

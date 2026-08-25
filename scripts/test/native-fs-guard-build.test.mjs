@@ -15,6 +15,7 @@ import {
   nativeFsGuardSourceSha256,
 } from "../native-fs-guard/manifest.mjs";
 import { buildNativeFsGuard, nativeFsGuardBuildInvocation } from "../native-fs-guard/build.mjs";
+import * as nativeFsGuardBuild from "../native-fs-guard/build.mjs";
 import {
   runOwnedNativeFsGuardProcess,
   verifyNativeFsGuardBundle,
@@ -100,6 +101,45 @@ test("build invocation is pinned, locked, target-explicit, shell-free, and bound
   assert.equal(invocation.options.env.RUSTC, "/toolchain/bin/rustc");
   assert.equal(Object.hasOwn(invocation.options.env, "NODE_OPTIONS"), false);
   assert.equal(Object.hasOwn(invocation.options.env, "CARGO_TARGET_DIR"), false);
+});
+
+test("development build selects only an explicitly supported host target", () => {
+  const parseNativeFsGuardBuildCli = nativeFsGuardBuild.parseNativeFsGuardBuildCli;
+  assert.equal(typeof parseNativeFsGuardBuildCli, "function");
+  assert.equal(
+    parseNativeFsGuardBuildCli(["--host"], { arch: "arm64", platform: "darwin" }),
+    "darwin-arm64",
+  );
+  assert.equal(
+    parseNativeFsGuardBuildCli(["--host"], { arch: "x64", platform: "darwin" }),
+    "darwin-x64",
+  );
+  assert.equal(
+    parseNativeFsGuardBuildCli(["--host"], { arch: "x64", platform: "linux" }),
+    "linux-x64",
+  );
+  assert.equal(
+    parseNativeFsGuardBuildCli(["--host"], { arch: "x64", platform: "win32" }),
+    "win32-x64",
+  );
+  assert.equal(
+    parseNativeFsGuardBuildCli(["--target", "darwin-x64"], {
+      arch: "arm64",
+      platform: "darwin",
+    }),
+    "darwin-x64",
+  );
+  assert.throws(
+    () => parseNativeFsGuardBuildCli(["--host"], { arch: "arm64", platform: "linux" }),
+    /unsupported|target/iu,
+  );
+  assert.throws(
+    () => parseNativeFsGuardBuildCli(["--target", "freebsd-x64"], {
+      arch: "x64",
+      platform: "freebsd",
+    }),
+    /unsupported|target/iu,
+  );
 });
 
 test("Windows build preserves only reviewed linker environment with a target delimiter", async () => {
