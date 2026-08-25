@@ -308,6 +308,11 @@ export function AgentPlanningWorkspace({
             {...(modelOverrides === undefined ? {} : { modelOverrides })}
           />
         ) : null}
+        {showReview && controller.errorCode !== undefined ? (
+          <p className="agent-inline-status" role="alert">
+            {actionStatusText}
+          </p>
+        ) : null}
         {availableManagedTools.length > 0 ? (
           <fieldset
             aria-label={t("agent.managedTools.group")}
