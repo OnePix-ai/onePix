@@ -201,6 +201,58 @@ class FakeAgentClient implements AgentIpcClient {
 }
 
 describe("AgentUtilityClient", () => {
+  it("allows budgeted planning and approval work to outlive the short request timeout", async () => {
+    const supervisor = new FakeSupervisor();
+    const delays: number[] = [];
+    let requestSequence = 0;
+    const client = new AgentUtilityClient({
+      clock: { now: () => new Date(NOW) },
+      nextRequestId: () => `agent_request_budget_${String(++requestSequence).padStart(4, "0")}`,
+      requestTimeoutMs: 1_000,
+      supervisor,
+      timer: {
+        clearTimeout() {},
+        setTimeout(_callback, delayMs) { delays.push(delayMs); return delays.length; },
+      },
+    });
+    supervisor.generationReady();
+
+    const planned = client.plan(GOAL);
+    const planCommand = supervisor.commands.at(-1)!;
+    expect(delays).toEqual([31_000]);
+    supervisor.emit(utilityEventSchema.parse({
+      event: STATUS,
+      request_id: planCommand.request_id,
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.status",
+    }));
+    await expect(planned).resolves.toEqual(SESSION);
+
+    const approved = client.approveAndStart({
+      agent_session_id: SESSION_ID,
+      approval_id: "approval-budgeted",
+      budget: { ...GOAL.request.budget, max_time_ms: 2_000 },
+      bundle_digest: "a".repeat(64),
+      context_digest: "b".repeat(64),
+      decision: "approved",
+      owner_token: OWNER_TOKEN,
+      plan_id: `pln_${"c".repeat(32)}`,
+      schema_version: 1,
+    });
+    const approvalCommand = supervisor.commands.at(-1)!;
+    expect(delays).toEqual([31_000, 32_000]);
+    supervisor.emit(utilityEventSchema.parse({
+      event: STATUS,
+      request_id: approvalCommand.request_id,
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.status",
+    }));
+    await expect(approved).resolves.toEqual(SESSION);
+    client.dispose();
+  });
+
   it("correlates redacted status responses and interrupts pending work on Utility restart", async () => {
     const supervisor = new FakeSupervisor();
     let requestSequence = 0;

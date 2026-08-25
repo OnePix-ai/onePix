@@ -11,7 +11,7 @@ export const AGENT_CREATION_GATE_COMMANDS = Object.freeze([
   "pnpm agent-skills:check",
   "pnpm agent-creation:evaluate",
   "pnpm agent-creation:scan",
-  "pnpm test:e2e -- agent-planning.electron.spec.ts",
+  "pnpm exec playwright test tests/e2e/agent-planning.electron.spec.ts",
   "pnpm package:current && node scripts/quality/agent-creation/package-evidence.mjs",
   "pnpm supply-chain:check && node scripts/quality/agent-creation/supply-chain-evidence.mjs",
   "node scripts/quality/agent-creation/audit.mjs",

@@ -95,7 +95,11 @@ async function useEnglish(page: Page): Promise<void> {
 }
 
 async function enterAgent(page: Page): Promise<void> {
-  await page.getByRole("radio", { exact: true, name: "Smart" }).click();
+  const manualParameters = page.getByRole("switch", { name: "Manual parameters" });
+  if (await manualParameters.getAttribute("aria-checked") === "true") {
+    await manualParameters.click();
+  }
+  await expect(manualParameters).toHaveAttribute("aria-checked", "false");
   await expect(page.getByRole("textbox", {
     name: "Describe what you want to create",
   })).toBeVisible();
@@ -104,7 +108,7 @@ async function enterAgent(page: Page): Promise<void> {
 async function plan(page: Page, goal: string): Promise<void> {
   const input = page.getByRole("textbox", { name: "Describe what you want to create" });
   await input.fill(goal);
-  await page.getByRole("button", { name: "Plan" }).click();
+  await page.getByRole("button", { exact: true, name: "Create" }).click();
 }
 
 async function waitForReview(page: Page): Promise<void> {
@@ -219,7 +223,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await page.getByRole("button", { name: "Revise" }).click();
     const goal = page.getByRole("textbox", { name: "Describe what you want to create" });
     await expect(goal).toBeFocused();
-    await page.getByRole("button", { name: "Plan" }).click();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await waitForReview(page);
     await page.getByRole("button", { name: "Reject" }).click();
     await expect(page.getByText("Plan rejected")).toBeVisible();
@@ -288,8 +292,8 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       timeout: 20_000,
     }).toBe(true);
     await waitForReady(page);
-    await expect(page.getByRole("button", { name: "Plan" })).toBeEnabled();
-    await page.getByRole("button", { name: "Plan" }).click();
+    await expect(page.getByRole("button", { exact: true, name: "Create" })).toBeEnabled();
+    await page.getByRole("button", { exact: true, name: "Create" }).click();
     await waitForReview(page);
     await expect(page.getByText(/^Production —/u)).toHaveCount(3);
     await expect(page.getByText(AGENT_SELECTION.profile_id, { exact: true }))
@@ -309,7 +313,9 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await expectNonblankScreenshot(compactScreenshot, 390, 844);
 
     await page.getByRole("button", { name: "Approve and run" }).click();
-    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length, {
+      timeout: 30_000,
+    }).toBe(1);
     const exactStart = (await diagnostics(app)).taskStarts.at(-1)!;
     expect(exactStart.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
     expect(exactStart.providerSnapshotId.slice("provider_snapshot_".length))
@@ -363,8 +369,8 @@ test("keeps Direct creation available when Agent planning has no provider", asyn
     await waitForReady(page);
     await enterAgent(page);
     await expect(page.getByText("Agent planning unavailable")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Plan" })).toBeDisabled();
-    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await expect(page.getByRole("button", { exact: true, name: "Create" })).toBeDisabled();
+    await page.getByRole("switch", { name: "Manual parameters" }).click();
     await expect(page.getByRole("group", { name: "Source type" })).toBeVisible();
   } finally {
     await electronApp?.close();

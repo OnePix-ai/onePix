@@ -67,6 +67,8 @@ const fixtureDriftCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.pa
   provider_display_name: "Deterministic",
   provider_id: "deterministic",
 }]));
+const fixtureCapabilityDefaults = fixtureExecutionDefaults(fixtureProfileId);
+const fixtureDriftCapabilityDefaults = fixtureExecutionDefaults(fixtureDriftProfileId);
 export interface AgentRuntimeSelectionV1 {
   readonly capability_catalog: AgentCapabilityCatalogV1;
   readonly model_digest: string;
@@ -163,7 +165,7 @@ export function createAgentRuntimeFactory(
     ) return undefined;
     const execution = resolveExecutionSelections(
       fixtureCapabilityCatalog,
-      {},
+      fixtureCapabilityDefaults,
       overrides?.execution,
     );
     if (execution === undefined) return undefined;
@@ -378,7 +380,9 @@ export function createAgentRuntimeFactory(
         const drifted = options.fixtureCatalogDrifted?.() === true;
         return {
           available: true,
-          capability_defaults: {},
+          capability_defaults: drifted
+            ? fixtureDriftCapabilityDefaults
+            : fixtureCapabilityDefaults,
           capability_catalog: drifted
             ? fixtureDriftCapabilityCatalog
             : fixtureCapabilityCatalog,
@@ -509,6 +513,23 @@ export function createAgentRuntimeFactory(
     beginPlanning,
     runtime,
     selection,
+  });
+}
+
+function fixtureExecutionDefaults(
+  profileId: string,
+): AgentExecutionModelSelectionsV1 {
+  const selection = Object.freeze({
+    model_id: "fixture",
+    profile_id: profileId,
+    provider_id: "deterministic",
+  });
+  return deepFreeze({
+    image: selection,
+    speech: selection,
+    text: selection,
+    video: selection,
+    vision: selection,
   });
 }
 

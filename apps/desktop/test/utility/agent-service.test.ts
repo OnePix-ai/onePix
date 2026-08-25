@@ -946,7 +946,13 @@ describe("Agent runtime factory", () => {
 
     expect(await development.availability()).toEqual({
       available: true,
-      capability_defaults: {},
+      capability_defaults: {
+        image: FIXTURE_SELECTION,
+        speech: FIXTURE_SELECTION,
+        text: FIXTURE_SELECTION,
+        video: FIXTURE_SELECTION,
+        vision: FIXTURE_SELECTION,
+      },
       capability_catalog: FIXTURE_CAPABILITY_CATALOG,
       planning_default: {
         model_id: "fixture",
@@ -1054,7 +1060,13 @@ describe("Agent runtime factory", () => {
 
     await expect(factory.availability()).resolves.toEqual({
       available: true,
-      capability_defaults: {},
+      capability_defaults: {
+        image: FIXTURE_SELECTION,
+        speech: FIXTURE_SELECTION,
+        text: FIXTURE_SELECTION,
+        video: FIXTURE_SELECTION,
+        vision: FIXTURE_SELECTION,
+      },
       capability_catalog: FIXTURE_CAPABILITY_CATALOG,
       planning_default: {
         model_id: "fixture",
@@ -1067,7 +1079,28 @@ describe("Agent runtime factory", () => {
     drifted = true;
     await expect(factory.availability()).resolves.toEqual({
       available: true,
-      capability_defaults: {},
+      capability_defaults: {
+        image: {
+          ...FIXTURE_SELECTION,
+          profile_id: "provider_profile_00000000000000000000000005",
+        },
+        speech: {
+          ...FIXTURE_SELECTION,
+          profile_id: "provider_profile_00000000000000000000000005",
+        },
+        text: {
+          ...FIXTURE_SELECTION,
+          profile_id: "provider_profile_00000000000000000000000005",
+        },
+        video: {
+          ...FIXTURE_SELECTION,
+          profile_id: "provider_profile_00000000000000000000000005",
+        },
+        vision: {
+          ...FIXTURE_SELECTION,
+          profile_id: "provider_profile_00000000000000000000000005",
+        },
+      },
       capability_catalog: [{
         alias: "Staging",
         capabilities: ["image", "speech", "text", "video", "vision"],
@@ -2071,7 +2104,59 @@ describe("DesktopAgentExecutionStartPort", () => {
     });
   });
 
-  it("does not acknowledge Agent execution until Task or Batch completion succeeds", async () => {
+  it("acknowledges safely bound Task and Batch work before long execution completes", async () => {
+    const taskCompletion = Promise.withResolvers<void>();
+    const batchCompletion = Promise.withResolvers<void>();
+    const start = new DesktopAgentExecutionStartPort({
+      batches: { start() { return batchCompletion.promise; } },
+      tasks: {
+        async cancel() {},
+        start() { return taskCompletion.promise; },
+      },
+      workspace: executionWorkspace(),
+    });
+    const standard = createStandardInput({
+      mode: "fixed",
+      schema_version: 2,
+      speech: { mode: "direct", selection: FIXTURE_SELECTION },
+      text: "Create one concise scene.",
+      text_selection: FIXTURE_SELECTION,
+      visual: FIXTURE_SELECTION,
+    }, {
+      defaultTemplate: templateBundleRefSchema.parse({
+        digest: "c".repeat(64),
+        id: "onepix.1080x1920.agent",
+        version: "1.0.0",
+      }),
+    });
+    const taskStart = start.start(
+      { input: standard, kind: "standard" },
+      startOptions("1".repeat(64)),
+    );
+    const batchStart = start.start(
+      { input: batchInput(["first"]), kind: "batch" },
+      startOptions("2".repeat(64)),
+    );
+    let taskCompleted = false;
+    let batchCompleted = false;
+    void taskCompletion.promise.then(() => { taskCompleted = true; });
+    void batchCompletion.promise.then(() => { batchCompleted = true; });
+
+    try {
+      const accepted = await Promise.all([taskStart, batchStart]);
+      expect(accepted).toHaveLength(2);
+      expect({ batchCompleted, taskCompleted }).toEqual({
+        batchCompleted: false,
+        taskCompleted: false,
+      });
+    } finally {
+      taskCompletion.resolve();
+      batchCompletion.resolve();
+    }
+    await Promise.all([taskStart, batchStart]);
+  });
+
+  it("keeps asynchronous Task and Batch failures behind the accepted task boundary", async () => {
     const failure = new Error("pipeline failed");
     const start = new DesktopAgentExecutionStartPort({
       batches: { async start() { throw failure; } },
@@ -2099,11 +2184,12 @@ describe("DesktopAgentExecutionStartPort", () => {
     await expect(start.start({ input: standard, kind: "standard" }, {
       ...startOptions("7".repeat(64)),
       idempotency_key: "7".repeat(64),
-    })).rejects.toThrow("pipeline failed");
+    })).resolves.toMatchObject({ pipeline_task_id: expect.stringMatching(/^task_/u) });
     await expect(start.start({
       input: batchInput(["first"]),
       kind: "batch",
-    }, startOptions("8".repeat(64)))).rejects.toThrow("pipeline failed");
+    }, startOptions("8".repeat(64))))
+      .resolves.toMatchObject({ pipeline_task_id: expect.stringMatching(/^task_/u) });
   });
 
   it("aborts owned Batch work and cancels owned Tasks when disposed", async () => {

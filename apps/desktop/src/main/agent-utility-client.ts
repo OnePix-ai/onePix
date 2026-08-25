@@ -17,6 +17,7 @@ import {
 } from "@onepix/contracts";
 
 const MAX_ISSUED_REQUEST_IDS = 4_096;
+const BUDGETED_REQUEST_TIMEOUT_GRACE_MS = 30_000;
 
 type AgentCommand = Extract<UtilityCommand, { type: `agent.${string}` }>;
 type AgentSuccessEvent = Extract<UtilityEvent, {
@@ -99,6 +100,7 @@ export class AgentUtilityClient {
       "agent.status",
       (metadata) => ({ ...metadata, request, type: "agent.plan" }),
       signal,
+      budgetedRequestTimeout(this.#dependencies.requestTimeoutMs, request.request.budget.max_time_ms),
     ));
   }
 
@@ -152,6 +154,7 @@ export class AgentUtilityClient {
       "agent.status",
       (metadata) => ({ ...metadata, decision, type: "agent.approve-and-start" }),
       signal,
+      budgetedRequestTimeout(this.#dependencies.requestTimeoutMs, decision.budget.max_time_ms),
     ), decision.agent_session_id);
   }
 
@@ -216,6 +219,7 @@ export class AgentUtilityClient {
       readonly timestamp: string;
     }) => unknown,
     signal: AbortSignal | undefined,
+    timeoutMs = this.#dependencies.requestTimeoutMs,
   ): Promise<AgentSuccessEvent> {
     if (this.#disposed || !this.#ready) {
       return Promise.reject(clientError("unavailable", true));
@@ -255,7 +259,7 @@ export class AgentUtilityClient {
             requestId,
             () => reject(clientError("interrupted", true)),
           ),
-          this.#dependencies.requestTimeoutMs,
+          timeoutMs,
         );
       } catch {
         reject(clientError("interrupted", true));
@@ -336,6 +340,10 @@ export class AgentUtilityClient {
       this.#finishRequest(requestId, () => pending.reject(error));
     }
   }
+}
+
+function budgetedRequestTimeout(baseTimeoutMs: number, budgetTimeMs: number): number {
+  return Math.max(baseTimeoutMs, budgetTimeMs + BUDGETED_REQUEST_TIMEOUT_GRACE_MS);
 }
 
 function statusSession(

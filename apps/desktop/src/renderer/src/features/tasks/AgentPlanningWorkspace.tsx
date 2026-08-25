@@ -15,7 +15,7 @@ import type {
   AgentModelOverridesV1,
 } from "@onepix/agent-contracts";
 import { Bot, LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentApi } from "../../../../preload/agent-api.js";
 import { useAgentSession } from "../../hooks/useAgentSession.js";
@@ -163,6 +163,10 @@ export function AgentPlanningWorkspace({
     }
   }, [controller.session, goal, onTaskStarted]);
 
+  useLayoutEffect(() => {
+    if (editing && editedSession.current !== undefined) goalRef.current?.focus();
+  }, [controller.operation, controller.session?.status, editing]);
+
   const plan = useCallback(async () => {
     if (!canCreate) return;
     const request: AgentPlanRequestIpcV1["request"] = agentGoalRequestIpcSchema.parse({
@@ -224,8 +228,8 @@ export function AgentPlanningWorkspace({
     const sessionId = controller.session?.agent_session_id;
     if (sessionId !== undefined) editedSession.current = sessionId;
     setEditing(true);
-    queueMicrotask(() => goalRef.current?.focus());
-  }, [controller.session]);
+    void controller.reject(t("agent.rejectReason"));
+  }, [controller, t]);
 
   const reject = useCallback(async () => {
     await controller.reject(t("agent.rejectReason"));

@@ -294,9 +294,7 @@ describe("inline Agent planning workspace", () => {
     await user.click(screen.getByRole("button", { name: "Revise" }));
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
       .toContain("Create a concise launch video.");
-    expect(document.activeElement).toBe(goal);
-    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
-    harness.emit(REJECTED, 2);
+    await waitFor(() => expect(document.activeElement).toBe(goal));
     await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
       .not.toHaveProperty("disabled", true));
     await user.click(screen.getByRole("button", { name: "Create" }));
@@ -338,7 +336,7 @@ describe("inline Agent planning workspace", () => {
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Revise" }));
     const goal = screen.getByRole("textbox", { name: "Describe what you want to create" });
-    expect(document.activeElement).toBe(goal);
+    await waitFor(() => expect(document.activeElement).toBe(goal));
     expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
   });
 
@@ -645,8 +643,6 @@ describe("inline Agent planning workspace", () => {
     }));
 
     await user.click(screen.getByRole("button", { name: "Revise" }));
-    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
-    harness.emit(REJECTED, 1);
     await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
       .not.toHaveProperty("disabled", true));
     await user.click(screen.getByRole("button", { name: "Create" }));

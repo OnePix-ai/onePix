@@ -156,17 +156,22 @@ implements AgentExecutionStartPort, ManagedAgentExecutionDelegatePort {
       ));
       const controller = new AbortController();
       this.#activeBatches.set(taskId, controller);
+      let completion: Promise<void>;
       try {
-        await this.#dependencies.batches.start(Object.freeze({
+        completion = this.#dependencies.batches.start(Object.freeze({
           batch_id: taskId,
           child_task_ids: childTaskIds,
           input: request.input,
         }), controller.signal);
-      } finally {
+      } catch (error) {
+        this.#activeBatches.delete(taskId);
+        throw error;
+      }
+      void completion.catch(() => undefined).finally(() => {
         if (this.#activeBatches.get(taskId) === controller) {
           this.#activeBatches.delete(taskId);
         }
-      }
+      });
     } else {
       const pipelineRequest = pipelineRequestSchema.parse({
         input: request.input,
@@ -175,13 +180,18 @@ implements AgentExecutionStartPort, ManagedAgentExecutionDelegatePort {
         schema_version: 1,
       });
       this.#activeTasks.add(taskId);
+      let completion: Promise<void>;
       try {
-        await this.#dependencies.tasks.start(taskId, pipelineRequest, {
+        completion = this.#dependencies.tasks.start(taskId, pipelineRequest, {
           provider_invocation_scope: "agent-interactive",
         });
-      } finally {
+      } catch (error) {
         this.#activeTasks.delete(taskId);
+        throw error;
       }
+      void completion.catch(() => undefined).finally(() => {
+        this.#activeTasks.delete(taskId);
+      });
     }
     return Object.freeze({ pipeline_task_id: taskId });
   }
