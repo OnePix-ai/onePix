@@ -1,7 +1,7 @@
 appId: ai.onepix.desktop
 productName: onePix
 asar: true
-afterPack: ../../scripts/native-fs-guard/after-pack.mjs
+afterPack: build/after-pack.mjs
 asarUnpack:
   - out/renderer/**
 electronDist: ../../node_modules/electron/dist

@@ -74,7 +74,11 @@ test("desktop configs place one target helper and manifest outside ASAR", async 
     assert.deepEqual(resources.find((entry) => entry.to === "native/onepix-fs-guard"), expected[platform]);
   }
   assert.equal(development.asar, true);
-  assert.equal(development.afterPack, "../../scripts/native-fs-guard/after-pack.mjs");
+  assert.equal(development.afterPack, "build/after-pack.mjs");
+  assert.equal(
+    await readFile(join(root, "apps/desktop/build/after-pack.mjs"), "utf8"),
+    'export { default } from "../../../scripts/native-fs-guard/after-pack.mjs";\n',
+  );
   assert.ok(!development.asarUnpack?.some((path) => path.includes("onepix-fs-guard")));
   assert.equal(release.mac.notarize, true);
   assert.equal(release.mac.hardenedRuntime, true);
