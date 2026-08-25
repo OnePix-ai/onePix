@@ -311,12 +311,12 @@ export function AgentPlanningWorkspace({
 
   return (
     <div className="agent-planning-workspace">
+      {settings}
       <div
         aria-label={t("agent.composer.label")}
         className="agent-composer"
         role="group"
       >
-        {settings}
         {showReview && controller.errorCode !== undefined ? (
           <p className="agent-inline-status" role="alert">
             {actionStatusText}
