@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   createStandardInput,
+  selectStandardDefaultTemplate,
   standardDraftInputSchema,
   standardGenerateConfigurationSchema,
   standardInputSchema,
@@ -64,6 +65,31 @@ function v2Configuration(overrides: Record<string, unknown>) {
 }
 
 describe("Standard Application contracts", () => {
+  it("selects the latest canonical default template independently of catalog order", () => {
+    expect(selectStandardDefaultTemplate([
+      {
+        digest: "c".repeat(64),
+        id: "onepix.1080x1920.image-editorial",
+        version: "9.0.0",
+      },
+      {
+        digest: "b".repeat(64),
+        id: "onepix.1080x1920.image-default",
+        version: "1.1.0-beta.1",
+      },
+      {
+        digest: "d".repeat(64),
+        id: "onepix.1080x1920.image-default",
+        version: "1.1.0",
+      },
+      reviewedImageDefaultRef,
+    ])).toEqual({
+      digest: "d".repeat(64),
+      id: "onepix.1080x1920.image-default",
+      version: "1.1.0",
+    });
+  });
+
   it("recovers a frozen in-memory V2 view from only one retained V1 snapshot match", async () => {
     const { recoverStandardInputV1 } = await import(
       "../src/standard/compatibility.js"

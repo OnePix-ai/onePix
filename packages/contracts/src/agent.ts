@@ -25,6 +25,7 @@ import { providerProfileIdSchema } from "@onepix/model-ports/provider-profile-id
 import { z } from "zod";
 
 import { taskWorkspaceSelectionSchema } from "./project.js";
+import { taskCreationDefaultsSchema } from "./task-creation.js";
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 export { MAX_AGENT_GOAL_BYTES };
@@ -126,7 +127,22 @@ export const agentAvailabilitySchema = z.discriminatedUnion("available", [
   }).strict(),
 ]);
 
-export const agentGoalRequestIpcSchema = agentGoalRequestSchema;
+export const agentGoalRequestIpcSchema = agentGoalRequestSchema.superRefine(
+  (request, context) => {
+    if (
+      Object.hasOwn(request.constraints, "task_creation_defaults") &&
+      !taskCreationDefaultsSchema.safeParse(
+        request.constraints.task_creation_defaults,
+      ).success
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Desktop Agent task creation defaults are invalid",
+        path: ["constraints", "task_creation_defaults"],
+      });
+    }
+  },
+);
 
 export const agentPlanRequestIpcSchema = z.object({
   request: agentGoalRequestIpcSchema,

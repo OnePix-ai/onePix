@@ -27,6 +27,24 @@ const CAPABILITY_CATALOG = [{
   provider_display_name: "Reviewed provider",
   provider_id: "reviewed-provider",
 }] as const;
+const STYLE_TEMPLATE = {
+  agentMetadata: {
+    compatibleInputs: [] as ("image" | "video")[],
+    summary: "Caption-led product video",
+    tags: ["caption"],
+    visualTraits: ["composition:caption"],
+  },
+  canvas: { dpr: 1 as const, height: 1920, width: 1080 },
+  category: "static" as const,
+  digest: "a".repeat(64),
+  displayName: "Video captions",
+  hidden: false,
+  id: "onepix.1080x1920.video-captions",
+  parameters: {
+    accent: { default: "#20A090", type: "string" as const },
+  },
+  version: "1.0.0",
+};
 const BUDGET = {
   max_approval_points: 1,
   max_cost_microunits: 50_000,
@@ -183,10 +201,17 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
       subscribe: batchSubscribe,
     },
     providers: {
+      actionTransferCatalog: vi.fn(async () => []),
       capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
+      i2vCatalog: vi.fn(async () => []),
+      voices: vi.fn(),
       workflowCatalog: async () => [],
     },
-    resource: { select: async () => ({}) },
+    resource: {
+      select: async () => ({}),
+      selectAssets: vi.fn(async () => ({})),
+      selectImages: vi.fn(async () => ({})),
+    },
     task: {
       cancel: async (taskId: string) => ({ task_id: taskId }),
       prepare: async () => ({ task_id: "task_agent_prepare" }),
@@ -194,7 +219,7 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
       start: async (taskId: string) => ({ task_id: taskId }),
       subscribe: taskSubscribe,
     },
-    templates: { list: async () => [] },
+    templates: { list: vi.fn(async () => []) },
   } as unknown as OnePixApi;
   return {
     agent,
@@ -264,6 +289,157 @@ describe("inline Agent planning workspace", () => {
     expect(status.textContent).toBe("Required Speech model unavailable");
     expect(harness.agent.plan).toHaveBeenCalledOnce();
   });
+
+  it("keeps an applied render style as overridable Agent defaults when Manual is turned off", async () => {
+    const harness = createWorkspaceApi();
+    vi.mocked(harness.api.templates.list).mockResolvedValue([STYLE_TEMPLATE]);
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        defaultCreationSurface="direct"
+        templateEntry={{
+          digest: STYLE_TEMPLATE.digest,
+          id: STYLE_TEMPLATE.id,
+          parameters: { accent: "#20A090" },
+          requestId: 1,
+          version: STYLE_TEMPLATE.version,
+        }}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    const style = await screen.findByRole("combobox", { name: "Rendering style" });
+    await waitFor(() => expect(style).toHaveProperty(
+      "value",
+      JSON.stringify([
+        STYLE_TEMPLATE.id,
+        STYLE_TEMPLATE.version,
+        STYLE_TEMPLATE.digest,
+      ]),
+    ));
+    await user.type(screen.getByRole("textbox", { name: "Script" }), "Launch in one beat.");
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Autumn launch");
+    const scenes = screen.getByRole("spinbutton", { name: "Scenes" });
+    await user.clear(scenes);
+    await user.type(scenes, "7");
+
+    const manual = screen.getByRole("switch", { name: "Manual parameters" });
+    await user.click(manual);
+    const goal = await screen.findByRole("textbox", {
+      name: "Describe what you want to create",
+    });
+    await waitFor(() => expect(manual.getAttribute("aria-checked")).toBe("false"));
+    await user.type(goal, "Plan a concise launch video.");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: expect.objectContaining({
+          constraints: {
+            task_creation_defaults: expect.objectContaining({
+              draft: expect.objectContaining({
+                kind: "script",
+                n_scenes: 7,
+                text: "Launch in one beat.",
+                title: "Autumn launch",
+              }),
+              render_style: {
+                parameters: { accent: "#20A090" },
+                template: {
+                  digest: STYLE_TEMPLATE.digest,
+                  id: STYLE_TEMPLATE.id,
+                  version: STYLE_TEMPLATE.version,
+                },
+              },
+              schema_version: 1,
+            }),
+          },
+        }),
+      }),
+    ));
+  });
+
+  it("clears stale Agent defaults when the Manual form becomes invalid", async () => {
+    const harness = createWorkspaceApi();
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        defaultCreationSurface="direct"
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    const maximum = await screen.findByRole("spinbutton", {
+      name: "Maximum prompt words",
+    });
+    await user.clear(maximum);
+    await user.type(maximum, "20");
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    const goal = await screen.findByRole("textbox", {
+      name: "Describe what you want to create",
+    });
+    await user.type(goal, "Plan without stale form preferences.");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: expect.objectContaining({ constraints: {} }),
+      }),
+    ));
+  });
+
+  it.each([
+    ["Assets", "Direction", "Highlight the material details.", "assets", "intent"],
+    ["Avatar", "Narration", "Introduce the new collection.", "avatar", "script"],
+    ["Motion", "Motion prompt", "Push in slowly.", "motion", "prompt"],
+    ["Transfer", "Action prompt", "Follow the reference movement.", "transfer", "prompt"],
+    ["Batch", "Topics", "Topic one\nTopic two", "batch", "topics"],
+  ] as const)(
+    "passes the current %s Manual form values to Agent planning",
+    async (source, field, value, kind, property) => {
+      const harness = createWorkspaceApi();
+      const user = userEvent.setup();
+      render(
+        <TaskWorkspace
+          agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+          api={harness.api}
+          defaultCreationSurface="direct"
+          utilityReady
+          workflowCatalogRevision={0}
+        />,
+      );
+
+      await user.click(screen.getByRole("button", { name: source }));
+      await user.type(await screen.findByRole("textbox", { name: field }), value);
+      await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+      const goal = await screen.findByRole("textbox", {
+        name: "Describe what you want to create",
+      });
+      await user.type(goal, `Plan from ${source} defaults.`);
+      await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
+        .not.toHaveProperty("disabled", true));
+      await user.click(screen.getByRole("button", { name: "Create" }));
+
+      await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: expect.objectContaining({
+            constraints: {
+              task_creation_defaults: expect.objectContaining({
+                draft: expect.objectContaining({ kind, [property]: value }),
+                schema_version: 1,
+              }),
+            },
+          }),
+        }),
+      ));
+    },
+  );
 
   it("plans with local context and approves into the existing task activity", async () => {
     const harness = createWorkspaceApi();

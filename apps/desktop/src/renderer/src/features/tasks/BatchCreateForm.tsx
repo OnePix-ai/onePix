@@ -2,13 +2,14 @@ import type { CapabilitySelection } from "@onepix/application";
 import type {
   DesktopBatchCreateInputV2,
   RendererCapabilityCatalog,
+  TaskCreationDefaultsV1,
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
   type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { Play } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
@@ -24,6 +25,7 @@ import {
   type BatchCreateDraft,
 } from "./batch-create-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import { safeTaskCreationDefaults } from "./task-creation-defaults.js";
 
 type Api = WorkspaceScopedOnePixApi;
 const VISUAL_CAPABILITIES = ["image", "video"] as const;
@@ -35,6 +37,7 @@ export interface BatchCreateFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly onStartFailed: (input: DesktopBatchCreateInputV2) => void;
+  readonly onPlanningDefaultsChange?: (defaults: TaskCreationDefaultsV1 | undefined) => void;
   readonly onStarted: (
     batchId: string,
     input: DesktopBatchCreateInputV2,
@@ -49,6 +52,7 @@ export function BatchCreateForm({
   initialDraft,
   capabilityCatalog,
   capabilityCatalogLoading,
+  onPlanningDefaultsChange,
   onStartFailed,
   onStarted,
   onStarting,
@@ -82,6 +86,48 @@ export function BatchCreateForm({
     speechSelection,
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
   );
+
+  const planningDefaults = useMemo<TaskCreationDefaultsV1 | undefined>(() =>
+    safeTaskCreationDefaults({
+      capability_defaults: {
+        ...(speechSelection === undefined ? {} : {
+          speech: { selection: speechSelection },
+        }),
+        ...(textSelection === undefined ? {} : {
+          text: { selection: textSelection },
+        }),
+        ...(visualSelection === undefined ? {} : {
+          visual: { selection: visualSelection },
+        }),
+      },
+      draft: {
+        kind: "batch",
+        max_prompt_words: maxPromptWords,
+        min_prompt_words: minPromptWords,
+        n_scenes: nScenes,
+        narration_max_words: narrationMaxWords,
+        narration_min_words: narrationMinWords,
+        title_prefix: titlePrefix,
+        topics: text,
+      },
+      schema_version: 1,
+      ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
+    }), [
+      maxPromptWords,
+      minPromptWords,
+      narrationMaxWords,
+      narrationMinWords,
+      nScenes,
+      speechSelection,
+      text,
+      textSelection,
+      titlePrefix,
+      visualSelection,
+      voice.voiceId,
+    ]);
+  useEffect(() => {
+    onPlanningDefaultsChange?.(planningDefaults);
+  }, [onPlanningDefaultsChange, planningDefaults]);
 
   useEffect(() => {
     mounted.current = true;

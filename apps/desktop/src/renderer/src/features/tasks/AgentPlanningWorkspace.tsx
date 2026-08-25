@@ -7,6 +7,7 @@ import {
   type AgentSessionViewV1,
 } from "@onepix/contracts/agent";
 import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
+import type { TaskCreationDefaultsV1 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
   type TaskCreationDraftV1,
@@ -66,6 +67,8 @@ interface AgentPlanningWorkspaceProps {
   ) => void;
   readonly projectId?: string;
   readonly referencedDocument?: AgentDocumentViewV1;
+  readonly settings?: React.ReactNode;
+  readonly taskCreationDefaults?: TaskCreationDefaultsV1;
   readonly utilityReady: boolean;
   readonly workspace: TaskWorkspaceSelectionV1;
 }
@@ -78,6 +81,8 @@ export function AgentPlanningWorkspace({
   onInitializationChange,
   projectId,
   referencedDocument,
+  settings,
+  taskCreationDefaults,
   utilityReady,
   workspace,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
@@ -176,7 +181,9 @@ export function AgentPlanningWorkspace({
     const request: AgentPlanRequestIpcV1["request"] = agentGoalRequestIpcSchema.parse({
       budget: DEFAULT_BUDGET,
       capability_requirements: [],
-      constraints: {},
+      constraints: taskCreationDefaults === undefined
+        ? {}
+        : { task_creation_defaults: taskCreationDefaults },
       context_scopes: referencedContextScopes(controller.documents, projectId),
       desired_artifact_kinds: ["video"],
       goal,
@@ -208,6 +215,7 @@ export function AgentPlanningWorkspace({
     modelOverrides,
     projectId,
     selectedManagedTools,
+    taskCreationDefaults,
     workspace,
   ]);
 
@@ -308,6 +316,7 @@ export function AgentPlanningWorkspace({
         className="agent-composer"
         role="group"
       >
+        {settings}
         {showReview && controller.errorCode !== undefined ? (
           <p className="agent-inline-status" role="alert">
             {actionStatusText}

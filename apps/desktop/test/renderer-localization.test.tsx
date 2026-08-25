@@ -242,6 +242,20 @@ describe("Renderer task localization", () => {
     expect(await screen.findByRole("heading", { name: "更新" })).toBeDefined();
     expect(screen.getByRole("button", { name: "检查更新" })).toBeDefined();
     expect(await screen.findByText("尚未配置服务商。")).toBeDefined();
+    const openSettingsContext = screen.queryByRole("button", {
+      name: "打开执行服务",
+    });
+    if (openSettingsContext !== null) await userEvent.click(openSettingsContext);
+    const projectInformation = await screen.findByRole("region", {
+      name: "关于 onePix",
+    });
+    expect(within(projectInformation).getByRole("img", {
+      name: "onePix / 一素 项目图标",
+    })).toBeDefined();
+    expect(within(projectInformation).getByText("GitHub")).toBeDefined();
+    expect(within(projectInformation).getByText(
+      "https://github.com/OnePix-ai/onePix",
+    )).toBeDefined();
   });
 
   it("uses a system-first language select and persists the chosen option", async () => {

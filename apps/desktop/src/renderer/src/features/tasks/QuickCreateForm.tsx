@@ -1,11 +1,13 @@
-import type {
-  CapabilitySelection,
-  DraftSpeechInput,
-  StandardDraftInputV2,
+import {
+  selectStandardDefaultTemplate,
+  type CapabilitySelection,
+  type DraftSpeechInput,
+  type StandardDraftInputV2,
 } from "@onepix/application";
 import type {
   RendererCapabilityCatalog,
   TaskCreationConfigurationV1,
+  TaskCreationDefaultsV1,
   TemplateSummary,
 } from "@onepix/contracts";
 import {
@@ -23,6 +25,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
 import {
+  defaultTemplateParameterValues,
   matchesTemplateBundle,
   matchesTemplateEntry,
   type TemplateEntryRequest,
@@ -36,6 +39,7 @@ import {
 } from "../providers/VoiceSelect.js";
 import { createQuickCreatePipelineRequest } from "./quick-create-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import { safeTaskCreationDefaults } from "./task-creation-defaults.js";
 import {
   resolveTaskCreationSelection,
   type TaskCreationSelectionSlot,
@@ -58,6 +62,7 @@ export interface QuickCreateFormProps {
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "script" }>;
   readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "script" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly onPlanningDefaultsChange?: (defaults: TaskCreationDefaultsV1 | undefined) => void;
   readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -76,6 +81,7 @@ export function QuickCreateForm({
   initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
+  onPlanningDefaultsChange,
   omittedSelections = [],
   onStartFailed,
   onStarted,
@@ -181,11 +187,11 @@ export function QuickCreateForm({
         }
         const current = selectionKeyRef.current;
         updateTemplateSelection(
-          requested === undefined && visible.some((template) => templateKey(template) === current)
-            ? current
-            : requested === undefined && visible[0] === undefined
-              ? ""
-              : templateKey(requested ?? visible[0]!),
+          requested === undefined
+            ? visible.some((template) => templateKey(template) === current)
+              ? current
+              : ""
+            : templateKey(requested),
           visible,
         );
       },
@@ -244,6 +250,7 @@ export function QuickCreateForm({
     () => templates.find((template) => templateKey(template) === selectionKey),
     [selectionKey, templates],
   );
+  const effectiveTemplate = selectedTemplate ?? selectStandardDefaultTemplate(templates);
   useEffect(() => {
     if (templateEntry === undefined) return;
     const requested = templates.find((template) =>
@@ -253,9 +260,9 @@ export function QuickCreateForm({
       updateTemplateSelection(templateKey(requested), templates);
     }
   }, [templateEntry, templates, updateTemplateSelection]);
-  const visualCapability = selectedTemplate?.category === "image" ||
-      selectedTemplate?.category === "video"
-    ? selectedTemplate.category
+  const visualCapability = effectiveTemplate?.category === "image" ||
+      effectiveTemplate?.category === "video"
+    ? effectiveTemplate.category
     : undefined;
   const visualMode = visualCapability === undefined
     ? "deterministic" as const
@@ -266,6 +273,79 @@ export function QuickCreateForm({
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
     initialConfiguration?.speech.voice_id,
   );
+  const selectedTemplateParameters = useMemo(() => selectedTemplate === undefined
+    ? undefined
+    : templateEntry !== undefined && matchesTemplateEntry(selectedTemplate, templateEntry)
+    ? templateEntry.parameters
+    : initialConfiguration !== undefined &&
+        matchesTemplateBundle(selectedTemplate, initialConfiguration.template)
+    ? initialConfiguration.template_params
+    : defaultTemplateParameterValues(selectedTemplate), [
+      initialConfiguration,
+      selectedTemplate,
+      templateEntry,
+    ]);
+  const planningDefaults = useMemo<TaskCreationDefaultsV1 | undefined>(() =>
+    safeTaskCreationDefaults({
+      capability_defaults: {
+        ...(speechSelection === undefined ? {} : {
+          speech: { selection: speechSelection },
+        }),
+        ...(textSelection === undefined ? {} : {
+          text: { selection: textSelection },
+        }),
+        ...(visualSelection === undefined ? {} : {
+          visual: { selection: visualSelection },
+        }),
+      },
+      draft: {
+        bgm_mode: bgmMode,
+        bgm_volume: bgmVolume,
+        concurrency,
+        fps,
+        kind: "script",
+        max_prompt_words: maxPromptWords,
+        min_prompt_words: minPromptWords,
+        mode,
+        n_scenes: nScenes,
+        speech_speed: speechSpeed,
+        split_mode: splitMode,
+        text,
+        title,
+      },
+      ...(selectedTemplate === undefined || selectedTemplateParameters === undefined
+        ? {}
+        : {
+          render_style: {
+            parameters: selectedTemplateParameters,
+            template: templateRef(selectedTemplate),
+          },
+        }),
+      schema_version: 1,
+      ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
+    }), [
+      bgmMode,
+      bgmVolume,
+      concurrency,
+      fps,
+      maxPromptWords,
+      minPromptWords,
+      mode,
+      nScenes,
+      selectedTemplate,
+      selectedTemplateParameters,
+      speechSelection,
+      speechSpeed,
+      splitMode,
+      text,
+      textSelection,
+      title,
+      visualSelection,
+      voice.voiceId,
+    ]);
+  useEffect(() => {
+    onPlanningDefaultsChange?.(planningDefaults);
+  }, [onPlanningDefaultsChange, planningDefaults]);
 
   const selectAudio = useCallback(async (slot: "bgm" | "reference") => {
     const taskId = preparedTaskId;
@@ -306,7 +386,7 @@ export function QuickCreateForm({
       active ||
       startInFlight.current ||
       preparedTaskId === undefined ||
-      selectedTemplate === undefined ||
+      effectiveTemplate === undefined ||
       !utilityReady
     ) {
       return;
@@ -339,11 +419,11 @@ export function QuickCreateForm({
           referenceAudio?.resource,
           voice.voiceId,
         ),
-        template: templateRef(selectedTemplate),
-        template_params: templateEntry !== undefined &&
+        template: templateRef(effectiveTemplate),
+        template_params: selectedTemplate !== undefined && templateEntry !== undefined &&
             matchesTemplateEntry(selectedTemplate, templateEntry)
           ? templateEntry.parameters
-          : initialConfiguration !== undefined &&
+          : selectedTemplate !== undefined && initialConfiguration !== undefined &&
               matchesTemplateBundle(selectedTemplate, initialConfiguration.template)
           ? initialConfiguration.template_params
           : undefined,
@@ -368,7 +448,7 @@ export function QuickCreateForm({
         : { ...common, mode, split_mode: splitMode };
       request = createQuickCreatePipelineRequest(draft, {
         catalog: capabilityCatalog.entries,
-        defaultTemplate: templateRef(selectedTemplate),
+        defaultTemplate: templateRef(effectiveTemplate),
         voiceAuthority: voice.authority,
       });
     } catch {
@@ -468,7 +548,7 @@ export function QuickCreateForm({
             updateTemplateSelection(event.currentTarget.value, templates);
             if (error === "tasks.error.sourceStyleUnavailable") setError(undefined);
           }} value={selectionKey}>
-            {selectionKey === "" ? <option value="">—</option> : null}
+            <option value="">—</option>
             {templates.map((template) => (
               <option key={templateKey(template)} value={templateKey(template)}>{template.displayName}</option>
             ))}
@@ -592,7 +672,7 @@ export function QuickCreateForm({
 
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
-        <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || loading || preparedTaskId === undefined || selectedTemplate === undefined || textSelection === undefined || speechSelection === undefined || voice.blocking || (visualMode === "registered" && visualSelection === undefined) || controlsDisabled} type="submit">
+        <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || loading || preparedTaskId === undefined || effectiveTemplate === undefined || textSelection === undefined || speechSelection === undefined || voice.blocking || (visualMode === "registered" && visualSelection === undefined) || controlsDisabled} type="submit">
           <Play aria-hidden="true" size={17} />
           <span>{t("common.createVideo")}</span>
         </button>

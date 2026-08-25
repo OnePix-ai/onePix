@@ -51,9 +51,11 @@ export {
 } from "./batch.js";
 export {
   taskCreationConfigurationSchema,
+  taskCreationDefaultsSchema,
   taskCreationPresetSchema,
   taskCreationWarningSchema,
   type TaskCreationConfigurationV1,
+  type TaskCreationDefaultsV1,
   type TaskCreationPresetV1,
   type TaskCreationWarning,
 } from "./task-creation.js";

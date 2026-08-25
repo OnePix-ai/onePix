@@ -17,6 +17,12 @@ import {
 } from "./manifest.mjs";
 
 const maximumOutputBytes = 1024 * 1024;
+const supportedRuntimeTargets = new Set([
+  "darwin-arm64",
+  "darwin-x64",
+  "linux-x64",
+  "win32-x64",
+]);
 
 function fail(message) {
   throw new TypeError(`Native filesystem guard build ${message}`);
@@ -322,16 +328,24 @@ export async function buildNativeFsGuard(input) {
   return Object.freeze({ binaryPath, manifest, manifestPath, target: input.target });
 }
 
-function parseCli(args) {
+export function parseNativeFsGuardBuildCli(
+  args,
+  runtime = { arch: process.arch, platform: process.platform },
+) {
   const values = args.filter((value) => value !== "--");
-  if (values.length !== 2 || values[0] !== "--target") {
-    fail("usage: build.mjs --target <runtime-target>");
+  const target = values.length === 1 && values[0] === "--host"
+    ? `${runtime.platform}-${runtime.arch}`
+    : values.length === 2 && values[0] === "--target"
+    ? values[1]
+    : undefined;
+  if (typeof target !== "string" || !supportedRuntimeTargets.has(target)) {
+    fail("target is unsupported; use --host or --target <runtime-target>");
   }
-  return values[1];
+  return target;
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  buildNativeFsGuard({ target: parseCli(process.argv.slice(2)) }).then((result) => {
+  buildNativeFsGuard({ target: parseNativeFsGuardBuildCli(process.argv.slice(2)) }).then((result) => {
     process.stdout.write(`NATIVE_FS_GUARD_BUILD_PASS target=${result.target}\n`);
   }).catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

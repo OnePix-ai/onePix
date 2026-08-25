@@ -3,6 +3,7 @@ import type {
   ImageToVideoCapabilityEntry,
   RendererCapabilityCatalog,
   TaskCreationConfigurationV1,
+  TaskCreationDefaultsV1,
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
@@ -21,6 +22,7 @@ import { providerOptionKey } from "../providers/provider-option.js";
 import { createImageToVideoPipelineRequest } from
   "./image-to-video-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import { safeTaskCreationDefaults } from "./task-creation-defaults.js";
 import {
   resolveTaskCreationParameters,
   resolveTaskCreationSelection,
@@ -39,6 +41,7 @@ export interface ImageToVideoFormProps {
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "motion" }>;
   readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "motion" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly onPlanningDefaultsChange?: (defaults: TaskCreationDefaultsV1 | undefined) => void;
   readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -56,6 +59,7 @@ export function ImageToVideoForm({
   fileReference,
   initialConfiguration,
   initialDraft,
+  onPlanningDefaultsChange,
   onPreparedTaskIdChange,
   omittedSelections = [],
   onStartFailed,
@@ -85,6 +89,34 @@ export function ImageToVideoForm({
   const prepareGeneration = useRef(0);
   const startGeneration = useRef(0);
   const startInFlight = useRef(false);
+
+  const planningDefaults = useMemo<TaskCreationDefaultsV1 | undefined>(() => {
+    const reusableParameters = selection === undefined ||
+        initialConfiguration === undefined
+      ? undefined
+      : resolveTaskCreationParameters({
+        configured: initialConfiguration.selection,
+        current: selection,
+        parameters: initialConfiguration.parameters,
+      });
+    return safeTaskCreationDefaults({
+      capability_defaults: {
+        ...(selection === undefined ? {} : {
+          video: {
+            ...(reusableParameters === undefined
+              ? {}
+              : { parameters: reusableParameters }),
+            selection,
+          },
+        }),
+      },
+      draft: { kind: "motion", prompt },
+      schema_version: 1,
+    });
+  }, [initialConfiguration, prompt, selection]);
+  useEffect(() => {
+    onPlanningDefaultsChange?.(planningDefaults);
+  }, [onPlanningDefaultsChange, planningDefaults]);
 
   useEffect(() => {
     mounted.current = true;

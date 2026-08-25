@@ -46,6 +46,7 @@ export function forkElectronUtilityChild(
   appRoot: string,
   onePixRoot: string,
   resourcesRoot: string,
+  nativeFsGuardResourcesRoot: string,
   isPackaged: boolean,
   utilityProcess: UtilityProcessForkAdapter,
 ): UtilityChild {
@@ -67,6 +68,13 @@ export function forkElectronUtilityChild(
   ) {
     throw new Error("Invalid resources root");
   }
+  if (
+    !isAbsolute(nativeFsGuardResourcesRoot) ||
+    normalize(nativeFsGuardResourcesRoot) !== nativeFsGuardResourcesRoot ||
+    nativeFsGuardResourcesRoot.includes("\u0000")
+  ) {
+    throw new Error("Invalid native filesystem guard resources root");
+  }
   if (typeof isPackaged !== "boolean") {
     throw new Error("Invalid Utility execution identity");
   }
@@ -75,7 +83,7 @@ export function forkElectronUtilityChild(
     : "development";
   const process = utilityProcess.fork(
     join(appRoot, "out", "main", "utility.js"),
-    [onePixRoot, resourcesRoot, executionMode],
+    [onePixRoot, resourcesRoot, nativeFsGuardResourcesRoot, executionMode],
     {
       serviceName: "onepix-utility",
       stdio: "pipe",

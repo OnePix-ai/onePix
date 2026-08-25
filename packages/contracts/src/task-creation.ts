@@ -1,6 +1,8 @@
 import {
   projectIdSchema,
   providerProfileIdSchema,
+  resourceRefSchema,
+  manualTaskCreationDraftSchema,
   taskCreationDraftSchema,
   taskDisplayTitleSchema,
   taskIdSchema,
@@ -46,7 +48,27 @@ const safeParameterRecordSchema = z.record(
   if (Object.keys(value).length > 128) {
     context.addIssue({ code: "custom", message: "Too many reusable parameters" });
   }
+  if (containsResourceReference(value)) {
+    context.addIssue({
+      code: "custom",
+      message: "Reusable parameters cannot contain task resource references",
+    });
+  }
 });
+
+function containsResourceReference(value: unknown): boolean {
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (resourceRefSchema.safeParse(current).success) return true;
+    if (Array.isArray(current)) {
+      pending.push(...current);
+    } else if (current !== null && typeof current === "object") {
+      pending.push(...Object.values(current));
+    }
+  }
+  return false;
+}
 
 const speechConfigurationSchema = z.discriminatedUnion("mode", [
   z.object({
@@ -91,6 +113,34 @@ const visualConfigurationSchema = z.discriminatedUnion("mode", [
 const capabilityUseSchema = z.object({
   parameters: safeParameterRecordSchema,
   selection: capabilitySelectionSchema,
+}).strict();
+
+const taskCreationCapabilityDefaultSchema = z.object({
+  parameters: safeParameterRecordSchema.optional(),
+  selection: capabilitySelectionSchema,
+}).strict();
+
+const taskCreationCapabilityDefaultsSchema = z.object({
+  analysis: taskCreationCapabilityDefaultSchema.optional(),
+  animation: taskCreationCapabilityDefaultSchema.optional(),
+  presenter: taskCreationCapabilityDefaultSchema.optional(),
+  speech: taskCreationCapabilityDefaultSchema.optional(),
+  text: taskCreationCapabilityDefaultSchema.optional(),
+  video: taskCreationCapabilityDefaultSchema.optional(),
+  visual: taskCreationCapabilityDefaultSchema.optional(),
+}).strict();
+
+const taskCreationRenderStyleDefaultSchema = z.object({
+  parameters: safeParameterRecordSchema,
+  template: templateBundleRefSchema,
+}).strict();
+
+export const taskCreationDefaultsSchema = z.object({
+  capability_defaults: taskCreationCapabilityDefaultsSchema,
+  draft: manualTaskCreationDraftSchema,
+  render_style: taskCreationRenderStyleDefaultSchema.optional(),
+  schema_version: z.literal(1),
+  voice_id: z.string().min(1).max(256).optional(),
 }).strict();
 
 const scriptConfigurationSchema = z.object({
@@ -187,5 +237,6 @@ export const taskCreationPresetSchema = z.object({
 export type TaskCreationConfigurationV1 = z.infer<
   typeof taskCreationConfigurationSchema
 >;
+export type TaskCreationDefaultsV1 = z.infer<typeof taskCreationDefaultsSchema>;
 export type TaskCreationPresetV1 = z.infer<typeof taskCreationPresetSchema>;
 export type TaskCreationWarning = z.infer<typeof taskCreationWarningSchema>;

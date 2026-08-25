@@ -292,7 +292,11 @@ const resourcesRoot = process.argv[3];
 if (!isTrustedAbsoluteRoot(resourcesRoot)) {
   throw new Error("Utility process started without a valid resources root");
 }
-const executionMode = parseUtilityExecutionMode(process.argv[4]);
+const nativeFsGuardResourcesRoot = process.argv[4];
+if (!isTrustedAbsoluteRoot(nativeFsGuardResourcesRoot)) {
+  throw new Error("Utility process started without a valid native filesystem guard resources root");
+}
+const executionMode = parseUtilityExecutionMode(process.argv[5]);
 const isPackaged = executionMode === "packaged";
 const repositoryRoot = normalize(join(resourcesRoot, ".."));
 const ffmpegRuntimeResolver = new FfmpegRuntimeResolver();
@@ -370,8 +374,9 @@ const historyService = createDesktopHistoryService(
 );
 const projectOutputIntentStore = new FsProjectOutputIntentStore(tasksRoot, clock);
 const nativeFsGuardClient = new NativeFsGuardClient({
+  executionMode,
   leaseRoot: projectLeaseRoot,
-  resourcesRoot,
+  resourcesRoot: nativeFsGuardResourcesRoot,
   target: nativeFsGuardTarget(process.platform, process.arch),
 });
 const projectOutputPublisher = new ProjectOutputPublisher({

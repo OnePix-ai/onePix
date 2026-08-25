@@ -54,6 +54,7 @@ class FakeUtilityProcess implements ElectronUtilityProcess {
 
 describe("forkElectronUtilityChild", () => {
   const appRoot = resolve("fixtures", "onepix-app");
+  const nativeFsGuardResourcesRoot = resolve("fixtures", "onepix-native-resources");
   const resourcesRoot = resolve("fixtures", "onepix-resources");
   const userDataRoot = resolve("fixtures", "onepix-user-data", ".onepix");
 
@@ -71,6 +72,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       resourcesRoot,
+      nativeFsGuardResourcesRoot,
       false,
       utilityProcess,
     );
@@ -78,7 +80,7 @@ describe("forkElectronUtilityChild", () => {
     expect(calls).toEqual([
       [
         join(appRoot, "out", "main", "utility.js"),
-        [userDataRoot, resourcesRoot, "development"],
+        [userDataRoot, resourcesRoot, nativeFsGuardResourcesRoot, "development"],
         { serviceName: "onepix-utility", stdio: "pipe" },
       ],
     ]);
@@ -102,6 +104,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       resourcesRoot,
+      nativeFsGuardResourcesRoot,
       false,
       { fork: () => process },
     );
@@ -126,6 +129,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       resourcesRoot,
+      nativeFsGuardResourcesRoot,
       false,
       { fork: () => process },
     );
@@ -155,6 +159,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       resourcesRoot,
+      nativeFsGuardResourcesRoot,
       false,
       { fork: () => process },
     );
@@ -172,6 +177,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       resourcesRoot,
+      nativeFsGuardResourcesRoot,
       false,
       utilityProcess,
     );
@@ -202,6 +208,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       invalidRoot,
       resourcesRoot,
+      nativeFsGuardResourcesRoot,
       false,
       {
         fork: () => {
@@ -223,6 +230,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       invalidRoot,
+      nativeFsGuardResourcesRoot,
       false,
       {
         fork: () => {
@@ -241,6 +249,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       resourcesRoot,
+      nativeFsGuardResourcesRoot,
       true,
       {
         fork(...args) {
@@ -253,7 +262,33 @@ describe("forkElectronUtilityChild", () => {
     expect(calls[0]?.[1]).toEqual([
       userDataRoot,
       resourcesRoot,
+      nativeFsGuardResourcesRoot,
       "packaged",
+    ]);
+  });
+
+  it("passes native helper authority independently from fixture resources", () => {
+    const process = new FakeUtilityProcess();
+    const calls: Parameters<UtilityProcessForkAdapter["fork"]>[] = [];
+    forkElectronUtilityChild(
+      appRoot,
+      userDataRoot,
+      resourcesRoot,
+      nativeFsGuardResourcesRoot,
+      false,
+      {
+        fork(...args: Parameters<UtilityProcessForkAdapter["fork"]>) {
+          calls.push(args);
+          return process;
+        },
+      },
+    );
+
+    expect(calls[0]?.[1]).toEqual([
+      userDataRoot,
+      resourcesRoot,
+      nativeFsGuardResourcesRoot,
+      "development",
     ]);
   });
 });

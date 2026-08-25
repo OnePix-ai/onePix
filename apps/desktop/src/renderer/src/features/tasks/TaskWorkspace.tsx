@@ -3,6 +3,7 @@ import type {
   DesktopBatchCreateInputV2,
   RendererCapabilityCatalog,
   TaskCreationPresetV1,
+  TaskCreationDefaultsV1,
   TaskCreationWarning,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
@@ -134,6 +135,8 @@ export function TaskWorkspace({
   >(initialTaskDraft === undefined || initialTaskDraft.kind === "agent"
     ? "script"
     : initialTaskDraft.kind);
+  const [taskCreationDefaults, setTaskCreationDefaults] =
+    useState<TaskCreationDefaultsV1>();
   const [prepareCycle, setPrepareCycle] = useState(0);
   const [preparedTaskId, setPreparedTaskId] = useState<TaskId>();
   const [directFileReference, setDirectFileReference] =
@@ -148,11 +151,17 @@ export function TaskWorkspace({
   const ownerRef = useRef<SubscriptionOwner | undefined>(undefined);
   const taskGeneration = useRef(0);
   const fileTargetGeneration = useRef(0);
+  const appliedTemplateEntryRequest = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     setPreparedTaskId(undefined);
     setDirectFileReference(undefined);
   }, [creationKind, creationSurface]);
+
+  const selectCreationKind = useCallback((kind: typeof creationKind): void => {
+    setTaskCreationDefaults(undefined);
+    setCreationKind(kind);
+  }, []);
 
   const replaceActivity = useCallback((next: TaskActivityState | undefined) => {
     activityRef.current = next;
@@ -604,10 +613,19 @@ export function TaskWorkspace({
   }, [active, onActiveChange]);
 
   useEffect(() => {
-    if (templateEntry !== undefined && !active && !agentInitializing) {
-      setCreationSurface("direct");
-      setCreationKind("script");
+    if (templateEntry === undefined) {
+      appliedTemplateEntryRequest.current = undefined;
+      return;
     }
+    if (
+      active ||
+      agentInitializing ||
+      appliedTemplateEntryRequest.current === templateEntry.requestId
+    ) return;
+    appliedTemplateEntryRequest.current = templateEntry.requestId;
+    setTaskCreationDefaults(undefined);
+    setCreationSurface("direct");
+    setCreationKind("script");
   }, [active, agentInitializing, templateEntry]);
 
   return (
@@ -670,7 +688,7 @@ export function TaskWorkspace({
                 aria-label={t("tasks.source.script")}
                 aria-pressed={creationKind === "script"}
                 disabled={active}
-                onClick={() => setCreationKind("script")}
+                onClick={() => selectCreationKind("script")}
                 title={t("tasks.source.script")}
                 type="button"
               >
@@ -681,7 +699,7 @@ export function TaskWorkspace({
                 aria-label={t("tasks.source.assets")}
                 aria-pressed={creationKind === "assets"}
                 disabled={active}
-                onClick={() => setCreationKind("assets")}
+                onClick={() => selectCreationKind("assets")}
                 title={t("tasks.source.assets")}
                 type="button"
               >
@@ -692,7 +710,7 @@ export function TaskWorkspace({
                 aria-label={t("tasks.source.avatar")}
                 aria-pressed={creationKind === "avatar"}
                 disabled={active}
-                onClick={() => setCreationKind("avatar")}
+                onClick={() => selectCreationKind("avatar")}
                 title={t("tasks.source.avatar")}
                 type="button"
               >
@@ -703,7 +721,7 @@ export function TaskWorkspace({
                 aria-label={t("tasks.source.motion")}
                 aria-pressed={creationKind === "motion"}
                 disabled={active}
-                onClick={() => setCreationKind("motion")}
+                onClick={() => selectCreationKind("motion")}
                 title={t("tasks.source.motion")}
                 type="button"
               >
@@ -714,7 +732,7 @@ export function TaskWorkspace({
                 aria-label={t("tasks.source.transfer")}
                 aria-pressed={creationKind === "transfer"}
                 disabled={active}
-                onClick={() => setCreationKind("transfer")}
+                onClick={() => selectCreationKind("transfer")}
                 title={t("tasks.source.transfer")}
                 type="button"
               >
@@ -725,7 +743,7 @@ export function TaskWorkspace({
                 aria-label={t("tasks.source.batch")}
                 aria-pressed={creationKind === "batch"}
                 disabled={active}
-                onClick={() => setCreationKind("batch")}
+                onClick={() => selectCreationKind("batch")}
                 title={t("tasks.source.batch")}
                 type="button"
               >
@@ -736,22 +754,21 @@ export function TaskWorkspace({
           </>
         ) : null}
         {creationSurface === "agent" ? (
-          <>
-            {contextControls}
-            <AgentPlanningWorkspace
-              api={api.agent}
-              {...(initialTaskDraft?.kind === "agent"
-                ? { initialDraft: initialTaskDraft }
-                : {})}
-              onActiveChange={setAgentActive}
-              onInitializationChange={setAgentInitializing}
-              onExecutionStarted={onAgentExecutionStarted}
-              {...(projectId === undefined ? {} : { projectId })}
-              {...(agentDocument === undefined ? {} : { referencedDocument: agentDocument })}
-              utilityReady={utilityReady}
-              workspace={agentWorkspace}
-            />
-          </>
+          <AgentPlanningWorkspace
+            api={api.agent}
+            {...(initialTaskDraft?.kind === "agent"
+              ? { initialDraft: initialTaskDraft }
+              : {})}
+            onActiveChange={setAgentActive}
+            onInitializationChange={setAgentInitializing}
+            onExecutionStarted={onAgentExecutionStarted}
+            {...(projectId === undefined ? {} : { projectId })}
+            {...(agentDocument === undefined ? {} : { referencedDocument: agentDocument })}
+            settings={contextControls}
+            {...(taskCreationDefaults === undefined ? {} : { taskCreationDefaults })}
+            utilityReady={utilityReady}
+            workspace={agentWorkspace}
+          />
         ) : creationKind === "script" ? (
           <QuickCreateForm
             active={active}
@@ -765,6 +782,7 @@ export function TaskWorkspace({
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             omittedSelections={omittedSelections}
+            onPlanningDefaultsChange={setTaskCreationDefaults}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -787,6 +805,7 @@ export function TaskWorkspace({
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             omittedSelections={omittedSelections}
+            onPlanningDefaultsChange={setTaskCreationDefaults}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -808,6 +827,7 @@ export function TaskWorkspace({
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             omittedSelections={omittedSelections}
+            onPlanningDefaultsChange={setTaskCreationDefaults}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -829,6 +849,7 @@ export function TaskWorkspace({
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             omittedSelections={omittedSelections}
+            onPlanningDefaultsChange={setTaskCreationDefaults}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -851,6 +872,7 @@ export function TaskWorkspace({
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             omittedSelections={omittedSelections}
+            onPlanningDefaultsChange={setTaskCreationDefaults}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -869,6 +891,7 @@ export function TaskWorkspace({
               : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
+            onPlanningDefaultsChange={setTaskCreationDefaults}
             onStartFailed={onBatchStartFailed}
             onStarted={onBatchStarted}
             onStarting={onBatchStarting}

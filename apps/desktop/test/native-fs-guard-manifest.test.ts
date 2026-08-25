@@ -57,6 +57,30 @@ async function resourceHarness(options: {
   };
 }
 
+async function developmentResourceHarness() {
+  const repositoryRoot = await mkdtemp(join(tmpdir(), "onepix-native-development-"));
+  roots.push(repositoryRoot);
+  const resourcesRoot = join(repositoryRoot, "resources");
+  const runtimeRoot = join(
+    repositoryRoot,
+    ".cache",
+    "native-fs-guard",
+    target,
+  );
+  const helperPath = join(runtimeRoot, "onepix-fs-guard");
+  const manifestPath = join(runtimeRoot, "manifest.json");
+  await Promise.all([
+    mkdir(resourcesRoot, { recursive: true }),
+    mkdir(runtimeRoot, { recursive: true }),
+  ]);
+  await writeFile(manifestPath, JSON.stringify(manifest()));
+  await writeFile(helperPath, helperBytes, { mode: 0o500 });
+  return {
+    helperPath: await realpath(helperPath),
+    resourcesRoot: await realpath(resourcesRoot),
+  };
+}
+
 afterEach(async () => {
   await Promise.all(roots.splice(0).map(async (root) => rm(root, { force: true, recursive: true })));
 });
@@ -102,6 +126,21 @@ describe("native filesystem guard resolver", () => {
     expect(Object.keys(authority)).toEqual([]);
     expect(JSON.stringify(authority)).toBe("{}");
     expect(Object.isFrozen(authority)).toBe(true);
+  });
+
+  it("resolves the reviewed host helper from the repository development cache", async () => {
+    const harness = await developmentResourceHarness();
+    const resolver = new NativeFsGuardResolver({
+      executionMode: "development",
+      platform: "darwin",
+      resourcesRoot: harness.resourcesRoot,
+      target,
+    });
+
+    const authority = await resolver.resolveForClient({});
+
+    expect(Object.keys(authority)).toEqual([]);
+    expect(JSON.stringify(authority)).not.toContain(harness.helperPath);
   });
 
   it.each([

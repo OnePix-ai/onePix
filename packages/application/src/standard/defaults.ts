@@ -7,8 +7,34 @@ import {
 } from "./contracts.js";
 import { normalizeSpeechInput } from "../speech.js";
 
+export const STANDARD_DEFAULT_TEMPLATE_ID = "onepix.1080x1920.image-default";
+
 export interface CreateStandardInputOptions {
   readonly defaultTemplate: TemplateBundleRef;
+}
+
+interface StandardTemplateCandidate {
+  readonly digest: string;
+  readonly id: string;
+  readonly version: string;
+}
+
+export function selectStandardDefaultTemplate<
+  Candidate extends StandardTemplateCandidate,
+>(candidates: readonly Candidate[]): Candidate | undefined {
+  return candidates
+    .filter((candidate) =>
+      candidate.id === STANDARD_DEFAULT_TEMPLATE_ID &&
+      templateBundleRefSchema.safeParse({
+        digest: candidate.digest,
+        id: candidate.id,
+        version: candidate.version,
+      }).success
+    )
+    .sort((left, right) =>
+      compareVersions(right.version, left.version) ||
+      compareText(right.digest, left.digest)
+    )[0];
 }
 
 function deepFreeze<T>(value: T): T {
@@ -66,4 +92,78 @@ export function createStandardInput(
       split_mode: draft.split_mode ?? "paragraph",
     };
   return deepFreeze(standardInputSchema.parse(normalized));
+}
+
+function compareVersions(left: string, right: string): number {
+  const leftVersion = parseVersion(left);
+  const rightVersion = parseVersion(right);
+  for (let index = 0; index < 3; index += 1) {
+    const compared = compareBigInt(
+      leftVersion.core[index]!,
+      rightVersion.core[index]!,
+    );
+    if (compared !== 0) return compared;
+  }
+  if (leftVersion.prerelease === undefined) {
+    return rightVersion.prerelease === undefined ? 0 : 1;
+  }
+  if (rightVersion.prerelease === undefined) return -1;
+  for (
+    let index = 0;
+    index < Math.max(
+      leftVersion.prerelease.length,
+      rightVersion.prerelease.length,
+    );
+    index += 1
+  ) {
+    const leftPart = leftVersion.prerelease[index];
+    const rightPart = rightVersion.prerelease[index];
+    if (leftPart === undefined) return -1;
+    if (rightPart === undefined) return 1;
+    const leftNumeric = /^[0-9]+$/u.test(leftPart);
+    const rightNumeric = /^[0-9]+$/u.test(rightPart);
+    if (leftNumeric && rightNumeric) {
+      const compared = compareBigInt(BigInt(leftPart), BigInt(rightPart));
+      if (compared !== 0) return compared;
+      continue;
+    }
+    if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+    const compared = compareText(leftPart, rightPart);
+    if (compared !== 0) return compared;
+  }
+  return 0;
+}
+
+function parseVersion(value: string): {
+  readonly core: readonly [bigint, bigint, bigint];
+  readonly prerelease?: readonly string[];
+} {
+  const prereleaseIndex = value.indexOf("-");
+  const coreValue = prereleaseIndex === -1
+    ? value
+    : value.slice(0, prereleaseIndex);
+  const prereleaseValue = prereleaseIndex === -1
+    ? undefined
+    : value.slice(prereleaseIndex + 1);
+  const core = coreValue.split(".");
+  if (
+    core.length !== 3 ||
+    core.some((part) => !/^[0-9]+$/u.test(part))
+  ) {
+    throw new TypeError("Template version is invalid");
+  }
+  return {
+    core: [BigInt(core[0]!), BigInt(core[1]!), BigInt(core[2]!)],
+    ...(prereleaseValue === undefined
+      ? {}
+      : { prerelease: prereleaseValue.split(".") }),
+  };
+}
+
+function compareBigInt(left: bigint, right: bigint): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
 }

@@ -11,6 +11,7 @@ import type { ProjectMutationLease } from "../src/native-fs-guard/client.js";
 import {
   deriveProjectLeaseRoot,
   nativeFsGuardTarget,
+  resolveNativeFsGuardResourcesRoot,
 } from "../src/native-fs-guard/startup.js";
 
 const PROJECT_ID = `project_${"a".repeat(26)}` as ProjectId;
@@ -169,6 +170,19 @@ describe("native filesystem guard startup derivation", () => {
     ["linux", "x64", "linux-x64"],
   ] as const)("maps %s/%s to the exact packaged target", (platform, arch, expected) => {
     expect(nativeFsGuardTarget(platform, arch)).toBe(expected);
+  });
+
+  it("derives the native resources root independently from fixture resources", () => {
+    expect(resolveNativeFsGuardResourcesRoot(
+      join("/", "repo", "apps", "desktop"),
+      false,
+      join("/", "fixture", "resources"),
+    )).toBe(join("/", "repo", "resources"));
+    expect(resolveNativeFsGuardResourcesRoot(
+      join("/", "Applications", "onePix.app", "Contents", "Resources", "app.asar"),
+      true,
+      join("/", "Applications", "onePix.app", "Contents", "Resources"),
+    )).toBe(join("/", "Applications", "onePix.app", "Contents", "Resources"));
   });
 
   it("rejects untrusted roots and unsupported targets without a fallback", () => {

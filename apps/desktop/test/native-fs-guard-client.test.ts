@@ -123,6 +123,7 @@ async function client(options: {
   testSpawn.modeArgv = [...(options.modeArgv ?? [])];
   testSpawn.onSpawn = options.invocation;
   return new NativeFsGuardClient({
+    executionMode: "packaged",
     leaseRoot,
     resourcesRoot,
     target,

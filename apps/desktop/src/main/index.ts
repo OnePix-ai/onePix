@@ -172,7 +172,10 @@ import {
 } from "../shared/provider-credential-bridge.js";
 import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
 import { NativeFsGuardClient } from "../native-fs-guard/client.js";
-import { nativeFsGuardTarget } from "../native-fs-guard/startup.js";
+import {
+  nativeFsGuardTarget,
+  resolveNativeFsGuardResourcesRoot,
+} from "../native-fs-guard/startup.js";
 
 declare const __ONEPIX_UPDATE_SIGNATURE_POLICY__: UpdateSignaturePolicy;
 
@@ -356,6 +359,13 @@ async function bootstrap(): Promise<void> {
   const e2eResourcesRoot = e2eMode
     ? process.env.ONEPIX_E2E_RESOURCES_ROOT
     : undefined;
+  const nativeFsGuardResourcesRoot = await canonicalizeProtocolRoot(
+    resolveNativeFsGuardResourcesRoot(
+      appRoot,
+      app.isPackaged,
+      normalize(process.resourcesPath),
+    ),
+  );
   const resourcesRoot = await canonicalizeProtocolRoot(
     e2eResourcesRoot ??
       normalize(
@@ -412,8 +422,9 @@ async function bootstrap(): Promise<void> {
   });
   const projectMutationLease = new NativeProjectMutationLease(
     new NativeFsGuardClient({
+      executionMode: app.isPackaged ? "packaged" : "development",
       leaseRoot: projectLeaseRoot,
-      resourcesRoot,
+      resourcesRoot: nativeFsGuardResourcesRoot,
       target: nativeFsGuardTarget(process.platform, process.arch),
     }),
   );
@@ -657,6 +668,7 @@ async function bootstrap(): Promise<void> {
         appRoot,
         layout.root,
         resourcesRoot,
+        nativeFsGuardResourcesRoot,
         app.isPackaged,
         utilityProcess as unknown as UtilityProcessForkAdapter,
       ),

@@ -8,6 +8,7 @@ import type {
 import {
   createStandardInput,
   recoverStandardInputV1,
+  selectStandardDefaultTemplate,
   standardDraftInputSchema,
   type CapabilitySelection,
   type StandardInputV2,
@@ -86,8 +87,6 @@ import {
   UtilityStandardCapabilityRegistry,
   type UtilityStandardCapabilityRegistration,
 } from "./visual-service.js";
-
-const defaultTemplateId = "onepix.1080x1920.image-default";
 
 export interface UtilityStandardIds {
   nextArtifactId(): string;
@@ -844,20 +843,14 @@ function createRequestFactory(
           defaultTemplate: templateBundleRefSchema.parse(draft.template),
         });
       }
-      const entries = (await catalog.list()).filter(
-        ({ id }) => id === defaultTemplateId,
-      );
-      if (entries.length === 0) {
+      const current = selectStandardDefaultTemplate(await catalog.list());
+      if (current === undefined) {
         throw Object.freeze({
           code: "CONFIG_MISSING",
           message: "Default Standard template is not configured",
           retryable: false,
         });
       }
-      const current = [...entries].sort((left, right) =>
-        compareVersions(right.version, left.version) ||
-        compareText(right.digest, left.digest)
-      )[0]!;
       const defaultTemplate = templateBundleRefSchema.parse({
         digest: current.digest,
         id: current.id,
@@ -919,80 +912,6 @@ function unavailableSpeech(): SpeechSynthesisPort {
       throw speechProviderMissing;
     },
   });
-}
-
-function compareVersions(left: string, right: string): number {
-  const leftVersion = parseVersion(left);
-  const rightVersion = parseVersion(right);
-  for (let index = 0; index < 3; index += 1) {
-    const compared = compareBigInt(
-      leftVersion.core[index]!,
-      rightVersion.core[index]!,
-    );
-    if (compared !== 0) return compared;
-  }
-  if (leftVersion.prerelease === undefined) {
-    return rightVersion.prerelease === undefined ? 0 : 1;
-  }
-  if (rightVersion.prerelease === undefined) return -1;
-  for (
-    let index = 0;
-    index < Math.max(
-      leftVersion.prerelease.length,
-      rightVersion.prerelease.length,
-    );
-    index += 1
-  ) {
-    const leftPart = leftVersion.prerelease[index];
-    const rightPart = rightVersion.prerelease[index];
-    if (leftPart === undefined) return -1;
-    if (rightPart === undefined) return 1;
-    const leftNumeric = /^[0-9]+$/u.test(leftPart);
-    const rightNumeric = /^[0-9]+$/u.test(rightPart);
-    if (leftNumeric && rightNumeric) {
-      const compared = compareBigInt(BigInt(leftPart), BigInt(rightPart));
-      if (compared !== 0) return compared;
-      continue;
-    }
-    if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
-    const compared = compareText(leftPart, rightPart);
-    if (compared !== 0) return compared;
-  }
-  return 0;
-}
-
-function parseVersion(value: string): {
-  readonly core: readonly [bigint, bigint, bigint];
-  readonly prerelease?: readonly string[];
-} {
-  const prereleaseIndex = value.indexOf("-");
-  const coreValue = prereleaseIndex === -1
-    ? value
-    : value.slice(0, prereleaseIndex);
-  const prereleaseValue = prereleaseIndex === -1
-    ? undefined
-    : value.slice(prereleaseIndex + 1);
-  const core = coreValue.split(".");
-  if (
-    core.length !== 3 ||
-    core.some((part) => !/^[0-9]+$/u.test(part))
-  ) {
-    throw new TypeError("Template version is invalid");
-  }
-  return {
-    core: [BigInt(core[0]!), BigInt(core[1]!), BigInt(core[2]!)],
-    ...(prereleaseValue === undefined
-      ? {}
-      : { prerelease: prereleaseValue.split(".") }),
-  };
-}
-
-function compareBigInt(left: bigint, right: bigint): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function compareText(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function throwIfAborted(signal: AbortSignal): void {
