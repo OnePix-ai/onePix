@@ -3,11 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error Executable CLI module intentionally has no declaration file.
-import {
-  parseDevelopmentVerificationArgs,
-  renderDevelopmentVerificationPlan,
-  runDevelopmentVerificationCli,
-} from "../../scripts/run-development-verification.mjs";
+import { parseDevelopmentVerificationArgs, renderDevelopmentVerificationPlan, runDevelopmentVerificationCli } from "../../scripts/run-development-verification.mjs";
 
 const changeSet = Object.freeze({
   base: "feature-base",

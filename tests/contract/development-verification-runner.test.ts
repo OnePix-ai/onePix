@@ -165,7 +165,7 @@ describe("development verification runner", () => {
 
     await expect(runDevelopmentVerification(successfulPlan(), options)).rejects.toThrow(/frozen/u);
     const nonCatalogPlan = successfulPlan();
-    nonCatalogPlan.commands[0].args = ["status"];
+    nonCatalogPlan.commands[0]!.args = ["status"];
     await expect(runDevelopmentVerification(frozenPlan(nonCatalogPlan), options)).rejects.toThrow(/catalog/u);
     expect(calls).toEqual([]);
   });
