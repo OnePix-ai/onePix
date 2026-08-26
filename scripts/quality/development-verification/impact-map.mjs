@@ -104,7 +104,8 @@ function impact(rule, path, options = {}) {
 const RULES = Object.freeze([
   Object.freeze({
     id: "development-verifier",
-    matches: (path) => path.startsWith("scripts/quality/development-verification/") || path === "tests/contract/development-verification-planner.test.ts",
+    matches: (path) => path.startsWith("scripts/quality/development-verification/") ||
+      /^tests\/contract\/development-verification-.*\.test\.ts$/u.test(path),
     options: { escalation: "INTEGRATION" },
   }),
   Object.freeze({
@@ -124,7 +125,10 @@ const RULES = Object.freeze([
   }),
   Object.freeze({
     id: "global-electron",
-    matches: (path) => path === "playwright.config.ts" || path === "package.json" || path === "pnpm-workspace.yaml" || path.startsWith("tsconfig") || path.includes("electron-builder"),
+    matches: (path) => path === "playwright.config.ts" || path === "package.json" ||
+      path.endsWith("/package.json") || path === "pnpm-workspace.yaml" ||
+      path.startsWith("tsconfig") || path.includes("electron-builder") ||
+      path.startsWith("tests/e2e/fixtures/"),
     options: { escalation: "INTEGRATION", runtimeChange: true },
   }),
   Object.freeze({

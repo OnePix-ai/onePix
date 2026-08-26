@@ -108,6 +108,28 @@ describe("development verification planner", () => {
     }
   });
 
+  it.each([
+    "packages/agent-planning/package.json",
+    "tests/e2e/fixtures/render-window-electron-main.ts",
+    "tests/contract/development-verification-runner.test.ts",
+  ])("escalates %s as a verification-wide change", (path) => {
+    const plan = planDevelopmentVerification({ changeSet: changeSet([path]), mode: "task" });
+    expect(plan.escalation).toBe("INTEGRATION");
+    expect(plan.commands.map(({ id }: { id: string }) => id)).toEqual([
+      "git-diff-check",
+      "agent-skills-check",
+      "media-fixtures-check",
+      "templates-check",
+      "workflow-compile-check",
+      "typecheck",
+      "full-vitest",
+      "self-contained-check",
+      "desktop-build",
+      "renderer-layout",
+      "full-e2e",
+    ]);
+  });
+
   it("reports Candidate requirements without launching Candidate commands", () => {
     const plan = planDevelopmentVerification({
       changeSet: changeSet(["scripts/quality/release-hardening/check.mjs"]),
