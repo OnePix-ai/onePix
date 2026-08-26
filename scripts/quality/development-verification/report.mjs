@@ -2,6 +2,7 @@ import { chmod, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { writeCanonicalJsonAtomic } from "../../release/canonical-json.mjs";
+import { compareUnicodeCodePoints } from "./order.mjs";
 
 const REPORT_KEYS = Object.freeze([
   "base", "candidate_requirements", "changed_paths", "commands", "dirty", "escalation", "head",
@@ -42,7 +43,7 @@ function sortedUniqueStrings(value, label) {
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || entry.length === 0)) {
     fail(`${label} must be an array of non-empty strings`);
   }
-  if (value.some((entry, index) => index > 0 && value[index - 1] >= entry)) {
+  if (value.some((entry, index) => index > 0 && compareUnicodeCodePoints(value[index - 1], entry) >= 0)) {
     fail(`${label} must be sorted and unique`);
   }
   return Object.freeze([...value]);

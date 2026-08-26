@@ -17,8 +17,12 @@ const plan = Object.freeze({
   candidate_requirements: Object.freeze(["pnpm release-hardening:gate"]),
   commands: Object.freeze([
     Object.freeze({
-      args: Object.freeze(["diff", "--check"]),
-      executable: "git",
+      args: Object.freeze([
+        "scripts/quality/development-verification/check-diff.mjs",
+        "--base",
+        "feature-base",
+      ]),
+      executable: "node",
       id: "git-diff-check",
       reasons: Object.freeze(["documentation:docs/development/verification.md"]),
     }),
@@ -48,15 +52,6 @@ describe("development verification CLI", () => {
     expect(verificationGuide.replace(/\s+/g, " ")).toContain(
       "not accepted as release, trusted, package, or supply-chain evidence",
     );
-    expect(verificationGuide.replace(/\s+/g, " ")).toContain(
-      "All listed high-risk changes escalate to Integration. Only `pnpm-lock.yaml`, " +
-        "`scripts/quality/release-hardening/**`, and `scripts/quality/agent-creation/**` " +
-        "currently add explicit Candidate requirements.",
-    );
-    expect(verificationGuide).not.toContain(
-      "also escalate to Integration and record the named Candidate requirement.",
-    );
-    expect(verificationGuide).not.toContain("unsupported platforms fail closed before command execution.");
     expect(readme).toContain("pnpm verify:task");
   });
 
@@ -108,7 +103,7 @@ describe("development verification CLI", () => {
       "paths=1 scopes=documentation",
       "path[1]=docs/development/verification.md",
       "candidate_requirements=pnpm release-hardening:gate",
-      "command[1]=git diff --check",
+      "command[1]=node scripts/quality/development-verification/check-diff.mjs --base feature-base",
       "reason[1]=documentation:docs/development/verification.md",
     ].join("\n") + "\n");
   });

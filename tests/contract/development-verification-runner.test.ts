@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 // @ts-expect-error Executable quality module intentionally has no declaration file.
 import { writeDevelopmentVerificationReport } from "../../scripts/quality/development-verification/report.mjs";
 // @ts-expect-error Executable quality module intentionally has no declaration file.
-import { runDevelopmentVerification } from "../../scripts/quality/development-verification/runner.mjs";
+import { createProductionCommandRunner, runDevelopmentVerification } from "../../scripts/quality/development-verification/runner.mjs";
 
 const temporaryDirectories: string[] = [];
 
@@ -25,7 +25,16 @@ const successfulPlan = () => ({
   base: "origin/main",
   candidate_requirements: [],
   commands: [
-    { args: ["diff", "--check"], executable: "git", id: "git-diff-check", reasons: ["always"] },
+    {
+      args: [
+        "scripts/quality/development-verification/check-diff.mjs",
+        "--base",
+        "origin/main",
+      ],
+      executable: "node",
+      id: "git-diff-check",
+      reasons: ["always"],
+    },
     { args: ["typecheck"], executable: "pnpm", id: "typecheck", reasons: ["agent-packages"] },
   ],
   dirty: true,
@@ -52,10 +61,10 @@ const reportRecord = () => ({
   candidate_requirements: [],
   changed_paths: ["packages/agent-planning/src/coordinator.ts"],
   commands: [{
-    args: ["diff", "--check"],
+    args: ["scripts/quality/development-verification/check-diff.mjs", "--base", "origin/main"],
     completed_at: "2027-01-15T08:00:01.000Z",
     duration_ms: 1000,
-    executable: "git",
+    executable: "node",
     exit_code: 0,
     id: "git-diff-check",
     reasons: ["always"],
@@ -73,6 +82,92 @@ const reportRecord = () => ({
 });
 
 describe("development verification runner", () => {
+  it.each([
+    ["darwin", "pnpm"],
+    ["win32", "pnpm.cmd"],
+  ])("spawns the reviewed command without a shell on %s", async (platform, expectedExecutable) => {
+    const child = new EventEmitter() as EventEmitter & {
+      exitCode: number | null;
+      kill: ReturnType<typeof vi.fn>;
+      killed: boolean;
+    };
+    child.exitCode = null;
+    child.kill = vi.fn();
+    child.killed = false;
+    const spawnImpl = vi.fn(() => child);
+    const signalSource = new EventEmitter();
+    const runCommand = createProductionCommandRunner({ platform, spawn: spawnImpl });
+
+    const completion = runCommand("pnpm", ["typecheck"], "/repository", signalSource);
+    expect(spawnImpl).toHaveBeenCalledWith(expectedExecutable, ["typecheck"], {
+      cwd: "/repository",
+      shell: false,
+      stdio: "inherit",
+      windowsHide: true,
+    });
+    child.exitCode = 0;
+    child.emit("close", 0, null);
+    await expect(completion).resolves.toBe(0);
+    expect(signalSource.listenerCount("SIGINT")).toBe(0);
+    expect(signalSource.listenerCount("SIGTERM")).toBe(0);
+    expect(child.listenerCount("error")).toBe(0);
+    expect(child.listenerCount("close")).toBe(0);
+  });
+
+  it.each([
+    [7, null, 7],
+    [null, "SIGKILL", 1],
+    [999, null, 1],
+  ])("maps child close code=%s signal=%s to %s", async (code, signal, expected) => {
+    const child = Object.assign(new EventEmitter(), {
+      exitCode: null as number | null,
+      kill: vi.fn(),
+      killed: false,
+    });
+    const signalSource = new EventEmitter();
+    const runCommand = createProductionCommandRunner({ spawn: () => child });
+    const completion = runCommand("node", ["script.mjs"], "/repository", signalSource);
+    child.emit("close", code, signal);
+    await expect(completion).resolves.toBe(expected);
+    expect(signalSource.listenerCount("SIGINT")).toBe(0);
+    expect(signalSource.listenerCount("SIGTERM")).toBe(0);
+  });
+
+  it("maps spawn errors to failure and cleans up every listener", async () => {
+    const child = Object.assign(new EventEmitter(), {
+      exitCode: null,
+      kill: vi.fn(),
+      killed: false,
+    });
+    const signalSource = new EventEmitter();
+    const runCommand = createProductionCommandRunner({ spawn: () => child });
+    const completion = runCommand("node", ["script.mjs"], "/repository", signalSource);
+    child.emit("error", new Error("spawn failed"));
+    await expect(completion).resolves.toBe(1);
+    expect(signalSource.listenerCount("SIGINT")).toBe(0);
+    expect(signalSource.listenerCount("SIGTERM")).toBe(0);
+    expect(child.listenerCount("error")).toBe(0);
+    expect(child.listenerCount("close")).toBe(0);
+  });
+
+  it.each(["SIGINT", "SIGTERM"])("forwards %s and records interruption as failure", async (signal) => {
+    const child = Object.assign(new EventEmitter(), {
+      exitCode: null as number | null,
+      kill: vi.fn(),
+      killed: false,
+    });
+    const signalSource = new EventEmitter();
+    const runCommand = createProductionCommandRunner({ spawn: () => child });
+    const completion = runCommand("node", ["script.mjs"], "/repository", signalSource);
+    signalSource.emit(signal);
+    expect(child.kill).toHaveBeenCalledWith(signal);
+    child.exitCode = 0;
+    child.emit("close", 0, null);
+    await expect(completion).resolves.toBe(1);
+    expect(signalSource.listenerCount("SIGINT")).toBe(0);
+    expect(signalSource.listenerCount("SIGTERM")).toBe(0);
+  });
+
   it("runs every successful command serially and writes development-only timing evidence", async () => {
     const repositoryRoot = await temporaryDirectory();
     const reportPath = join(repositoryRoot, "test-results/development-verification/latest.json");
@@ -89,7 +184,12 @@ describe("development verification runner", () => {
       },
     });
 
-    expect(calls).toEqual([["git", "diff", "--check"], ["pnpm", "typecheck"]]);
+    expect(calls).toEqual([[
+      "node",
+      "scripts/quality/development-verification/check-diff.mjs",
+      "--base",
+      "origin/main",
+    ], ["pnpm", "typecheck"]]);
     expect(report).toMatchObject({
       local_status: "LOCAL_PASS",
       schema_version: 1,
@@ -117,7 +217,12 @@ describe("development verification runner", () => {
       },
     });
 
-    expect(calls).toEqual([["git", "diff", "--check"], ["pnpm", "typecheck"]]);
+    expect(calls).toEqual([[
+      "node",
+      "scripts/quality/development-verification/check-diff.mjs",
+      "--base",
+      "origin/main",
+    ], ["pnpm", "typecheck"]]);
     expect(report.local_status).toBe("LOCAL_FAIL");
     expect(report.commands).toHaveLength(2);
     expect(report.commands[1]).toMatchObject({ exit_code: 7, status: "FAIL" });
@@ -148,6 +253,45 @@ describe("development verification runner", () => {
     });
 
     expect(report).toMatchObject({ commands: [], local_status: "NO_RUNTIME_CHANGE" });
+  });
+
+  it("reports LOCAL_PASS for a successful clean full-mode run", async () => {
+    const repositoryRoot = await temporaryDirectory();
+    const plan = frozenPlan({
+      ...successfulPlan(),
+      dirty: false,
+      mode: "full",
+      paths: [],
+      runtime_change: false,
+      scopes: [],
+    });
+    const report = await runDevelopmentVerification(plan, {
+      now: () => new Date("2027-01-15T08:00:00.000Z"),
+      reportPath: join(repositoryRoot, "latest.json"),
+      repositoryRoot,
+      runCommand: async () => 0,
+    });
+    expect(report.local_status).toBe("LOCAL_PASS");
+  });
+
+  it("accepts report paths sorted by Unicode code point", async () => {
+    const repositoryRoot = await temporaryDirectory();
+    const privateUse = "docs/\uE000.md";
+    const emoji = "docs/\u{1F600}.md";
+    const plan = frozenPlan({
+      ...successfulPlan(),
+      commands: [],
+      paths: [privateUse, emoji],
+      runtime_change: false,
+      scopes: ["documentation"],
+    });
+    const report = await runDevelopmentVerification(plan, {
+      now: () => new Date("2027-01-15T08:00:00.000Z"),
+      reportPath: join(repositoryRoot, "latest.json"),
+      repositoryRoot,
+      runCommand: async () => { throw new Error("must not run"); },
+    });
+    expect(report.changed_paths).toEqual([privateUse, emoji]);
   });
 
   it("rejects mutable or non-catalog command plans before starting a child process", async () => {
@@ -200,7 +344,7 @@ describe("development verification runner", () => {
     const written = await writeDevelopmentVerificationReport(reportPath, report);
     const serialized = await readFile(reportPath, "utf8");
 
-    expect(serialized).toBe('{"base":"origin/main","candidate_requirements":[],"changed_paths":["packages/agent-planning/src/coordinator.ts"],"commands":[{"args":["diff","--check"],"completed_at":"2027-01-15T08:00:01.000Z","duration_ms":1000,"executable":"git","exit_code":0,"id":"git-diff-check","reasons":["always"],"started_at":"2027-01-15T08:00:00.000Z","status":"PASS"}],"dirty":true,"escalation":"NONE","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","local_status":"LOCAL_PASS","mode":"task","schema_version":1,"scopes":["agent-packages"],"trust_scope":"development-feedback-v1"}\n');
+    expect(serialized).toBe('{"base":"origin/main","candidate_requirements":[],"changed_paths":["packages/agent-planning/src/coordinator.ts"],"commands":[{"args":["scripts/quality/development-verification/check-diff.mjs","--base","origin/main"],"completed_at":"2027-01-15T08:00:01.000Z","duration_ms":1000,"executable":"node","exit_code":0,"id":"git-diff-check","reasons":["always"],"started_at":"2027-01-15T08:00:00.000Z","status":"PASS"}],"dirty":true,"escalation":"NONE","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","local_status":"LOCAL_PASS","mode":"task","schema_version":1,"scopes":["agent-packages"],"trust_scope":"development-feedback-v1"}\n');
     expect(written).toEqual(JSON.parse(serialized));
     expect(Object.keys(written).sort()).toEqual([
       "base", "candidate_requirements", "changed_paths", "commands", "dirty", "escalation", "head",

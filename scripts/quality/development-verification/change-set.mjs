@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
+import { compareUnicodeCodePoints } from "./order.mjs";
+
 const execFileAsync = promisify(execFile);
 const MAXIMUM_PATHS = 4_096;
 const MAXIMUM_GIT_OUTPUT_BYTES = 1_024 * 1_024;
@@ -8,6 +10,7 @@ const MAXIMUM_PATH_BYTES = 4_096;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const STATUS_TOKEN = /^(?:A|C[0-9]+|D|M|R[0-9]+|T|U)$/u;
 const COMMIT_ID = /^[a-f0-9]{40}$/u;
+const MAXIMUM_BASE_BYTES = 1_024;
 
 function fail(message) {
   throw new TypeError(`Development verification change set ${message}`);
@@ -107,24 +110,35 @@ function commitId(bytes, description) {
   return value;
 }
 
-async function resolveCandidate(git, base) {
-  commitId(await git(["rev-parse", "--verify", `${base}^{commit}`]), "base");
-  const mergeBase = commitId(await git(["merge-base", "HEAD", base]), "merge base");
+function validBase(base) {
+  if (
+    typeof base !== "string" || base.length === 0 || base.startsWith("-") ||
+    Buffer.byteLength(base, "utf8") > MAXIMUM_BASE_BYTES || /[\0-\x1f\x7f-\x9f]/u.test(base)
+  ) fail("base is invalid");
+  return base;
+}
+
+async function resolveCandidate(git, base, { missingIsUndefined = false } = {}) {
+  let resolvedOutput;
+  try {
+    resolvedOutput = await git(["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`]);
+  } catch (error) {
+    if (missingIsUndefined && error?.code === 128) return undefined;
+    throw error;
+  }
+  const resolved = commitId(resolvedOutput, "base");
+  const mergeBase = commitId(await git(["merge-base", "HEAD", resolved]), "merge base");
   return Object.freeze({ base, mergeBase });
 }
 
 export async function resolveDevelopmentBase({ base, git, repositoryRoot } = {}) {
-  if (base !== undefined && (typeof base !== "string" || base.length === 0)) fail("base is invalid");
   const adapter = git ?? defaultGit(repositoryRoot);
   if (typeof adapter !== "function") fail("Git adapter is invalid");
-  if (base !== undefined) return resolveCandidate(adapter, base);
+  if (base !== undefined) return resolveCandidate(adapter, validBase(base));
 
   for (const candidate of ["origin/main", "main", "HEAD"]) {
-    try {
-      return await resolveCandidate(adapter, candidate);
-    } catch {
-      // Fallback references are intentionally tried only when local resolution fails.
-    }
+    const resolved = await resolveCandidate(adapter, candidate, { missingIsUndefined: true });
+    if (resolved !== undefined) return resolved;
   }
   fail("cannot resolve a local base");
 }
@@ -139,21 +153,10 @@ function boundedGit(git) {
   };
 }
 
-function compareCodePoints(left, right) {
-  const leftCodePoints = [...left];
-  const rightCodePoints = [...right];
-  const length = Math.min(leftCodePoints.length, rightCodePoints.length);
-  for (let index = 0; index < length; index += 1) {
-    const difference = leftCodePoints[index].codePointAt(0) - rightCodePoints[index].codePointAt(0);
-    if (difference !== 0) return difference;
-  }
-  return leftCodePoints.length - rightCodePoints.length;
-}
-
 export async function collectDevelopmentChangeSet({ base, git, repositoryRoot } = {}) {
   const adapter = boundedGit(git ?? defaultGit(repositoryRoot));
   const { base: resolvedBase, mergeBase } = await resolveDevelopmentBase({ base, git: adapter, repositoryRoot });
-  const head = commitId(await adapter(["rev-parse", "--verify", "HEAD^{commit}"]), "HEAD");
+  const head = commitId(await adapter(["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"]), "HEAD");
   const committed = await adapter(["diff", "--name-status", "-z", "--find-renames", `${mergeBase}..HEAD`]);
   const staged = await adapter(["diff", "--name-status", "-z", "--find-renames", "--cached"]);
   const unstaged = await adapter(["diff", "--name-status", "-z", "--find-renames"]);
@@ -166,7 +169,7 @@ export async function collectDevelopmentChangeSet({ base, git, repositoryRoot } 
     ...stagedPaths,
     ...unstagedPaths,
     ...untrackedPaths,
-  ])].sort(compareCodePoints);
+  ])].sort(compareUnicodeCodePoints);
   if (paths.length > MAXIMUM_PATHS) fail("path count exceeds limit");
   return Object.freeze({
     base: resolvedBase,

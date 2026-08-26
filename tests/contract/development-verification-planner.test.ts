@@ -109,6 +109,41 @@ describe("development verification planner", () => {
   });
 
   it.each([
+    "apps/desktop/test/renderer-layout.electron.spec.ts",
+    "tests/e2e/history-workbench.electron.spec.ts",
+    ".github/workflows/desktop-build.yml",
+    "vitest.config.ts",
+    "docs/quality/capability-inventory.json",
+    "scripts/new-quality-tool.sh",
+  ])("fails closed to Integration for unscoped executable, config, or test path %s", (path) => {
+    const plan = planDevelopmentVerification({ changeSet: changeSet([path]), mode: "task" });
+    expect(plan.escalation).toBe("INTEGRATION");
+    expect(plan.commands.map(({ id }: { id: string }) => id)).toEqual([
+      "git-diff-check",
+      "agent-skills-check",
+      "media-fixtures-check",
+      "templates-check",
+      "workflow-compile-check",
+      "typecheck",
+      "full-vitest",
+      "self-contained-check",
+      "desktop-build",
+      "renderer-layout",
+      "full-e2e",
+    ]);
+  });
+
+  it.each([
+    "README.md",
+    "docs/development/verification.md",
+    "docs/images/verification-flow.svg",
+  ])("keeps ordinary documentation cheap for %s", (path) => {
+    const plan = planDevelopmentVerification({ changeSet: changeSet([path]), mode: "task" });
+    expect(plan.escalation).toBe("NONE");
+    expect(plan.commands.map(({ id }: { id: string }) => id)).toEqual(["git-diff-check"]);
+  });
+
+  it.each([
     "packages/agent-planning/package.json",
     "tests/e2e/fixtures/render-window-electron-main.ts",
     "tests/contract/development-verification-runner.test.ts",
@@ -141,12 +176,52 @@ describe("development verification planner", () => {
 
   it.each([
     ["scripts/quality/agent-creation/check.mjs", "pnpm agent-creation:gate"],
+    ["scripts/run-agent-creation-gate.mjs", "pnpm agent-creation:gate"],
     ["scripts/quality/release-hardening/check.mjs", "pnpm release-hardening:gate"],
+    ["scripts/run-release-hardening-gate.mjs", "pnpm release-hardening:gate"],
     ["pnpm-lock.yaml", "pnpm supply-chain:check"],
+    ["scripts/release/supply-chain.mjs", "pnpm supply-chain:check"],
+    ["scripts/release/supply-chain-policy.mjs", "pnpm supply-chain:check"],
+    ["scripts/verify-package.mjs", "pnpm package:current"],
+    ["scripts/verify-package.runtime.mjs", "pnpm package:current"],
+    ["scripts/release/package-policy.mjs", "pnpm package:current"],
+    ["apps/desktop/build/after-pack.mjs", "pnpm package:current"],
+    ["electron-builder.release.yml", "pnpm package:current"],
+    ["scripts/release/candidate.mjs", "pnpm release-hardening:gate"],
+    ["scripts/release/version.mjs", "pnpm release-hardening:gate"],
   ])("maps %s to the exact explicit Candidate requirement", (path, requirement) => {
     const plan = planDevelopmentVerification({ changeSet: changeSet([path]), mode: "task" });
     expect(plan.candidate_requirements).toContain(requirement);
     expect(plan.commands.map(({ id }: { id: string }) => id)).not.toContain(requirement);
+  });
+
+  it("rejects visual verification on unsupported platforms before returning a plan", () => {
+    expect(() => planDevelopmentVerification({
+      changeSet: changeSet(["resources/templates/video/basic.json"]),
+      mode: "task",
+      platform: "linux",
+    })).toThrow(/visual-e2e.*linux|linux.*visual-e2e/iu);
+  });
+
+  it.each(["darwin", "win32"])("plans visual verification on supported platform %s", (platform) => {
+    const plan = planDevelopmentVerification({
+      changeSet: changeSet(["resources/templates/video/basic.json"]),
+      mode: "task",
+      platform,
+    });
+    expect(plan.commands.map(({ id }: { id: string }) => id)).toContain("visual-e2e");
+    expect(DEVELOPMENT_COMMAND_CATALOG["visual-e2e"].supportedPlatforms).toEqual(["darwin", "win32"]);
+    expect(Object.isFrozen(DEVELOPMENT_COMMAND_CATALOG["visual-e2e"].supportedPlatforms)).toBe(true);
+  });
+
+  it("sorts non-BMP paths by Unicode code point", () => {
+    const privateUse = "docs/\uE000.md";
+    const emoji = "docs/\u{1F600}.md";
+    const plan = planDevelopmentVerification({
+      changeSet: changeSet([emoji, privateUse]),
+      mode: "task",
+    });
+    expect(plan.paths).toEqual([privateUse, emoji]);
   });
 
   it("uses the exact Integration catalog for full mode", () => {
@@ -164,6 +239,24 @@ describe("development verification planner", () => {
       "renderer-layout",
       "full-e2e",
     ]);
+    expect(plan.commands[0]).toMatchObject({
+      args: [
+        "scripts/quality/development-verification/check-diff.mjs",
+        "--base",
+        "origin/main",
+      ],
+      executable: "node",
+      id: "git-diff-check",
+    });
+    expect(Object.isFrozen(plan.commands[0].args)).toBe(true);
     expect(Object.isFrozen(DEVELOPMENT_COMMAND_CATALOG)).toBe(true);
   });
+
+  it.each(["-option", "base\nref", "x".repeat(1025)])(
+    "rejects unsafe planned base %s",
+    (base) => expect(() => planDevelopmentVerification({
+      changeSet: { ...changeSet([]), base },
+      mode: "task",
+    })).toThrow(/base/u),
+  );
 });

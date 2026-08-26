@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { DEVELOPMENT_COMMAND_CATALOG } from "./impact-map.mjs";
+import { compareUnicodeCodePoints } from "./order.mjs";
 import { writeDevelopmentVerificationReport } from "./report.mjs";
 
 const defaultRepositoryRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -24,7 +25,8 @@ function validPlan(plan) {
   ];
   if (required.some((key) => !(key in plan))) fail("plan is missing required fields");
   if (
-    typeof plan.base !== "string" || plan.base.length === 0 ||
+    typeof plan.base !== "string" || plan.base.length === 0 || plan.base.startsWith("-") ||
+    Buffer.byteLength(plan.base, "utf8") > 1_024 || /[\0-\x1f\x7f-\x9f]/u.test(plan.base) ||
     typeof plan.dirty !== "boolean" ||
     !/^[a-f0-9]{40}$/u.test(plan.head) ||
     !["changed", "task", "full"].includes(plan.mode) ||
@@ -39,12 +41,15 @@ function validPlan(plan) {
     if (
       !Array.isArray(values) || !Object.isFrozen(values) ||
       values.some((value) => typeof value !== "string" || value.length === 0) ||
-      values.some((value, index) => index > 0 && values[index - 1] >= value)
+      values.some((value, index) => index > 0 && compareUnicodeCodePoints(values[index - 1], value) >= 0)
     ) fail(`plan ${label} must be sorted unique strings`);
   }
   if (!Array.isArray(plan.commands) || !Object.isFrozen(plan.commands)) fail("plan commands must be a frozen array");
   for (const command of plan.commands) {
     const catalogCommand = DEVELOPMENT_COMMAND_CATALOG[command?.id];
+    const catalogArgs = command?.id === "git-diff-check" && catalogCommand
+      ? [...catalogCommand.args, "--base", plan.base]
+      : catalogCommand?.args;
     if (
       command === null || typeof command !== "object" || Array.isArray(command) || !Object.isFrozen(command) ||
       typeof command.id !== "string" || command.id.length === 0 ||
@@ -56,8 +61,8 @@ function validPlan(plan) {
     if (
       !catalogCommand ||
       catalogCommand.executable !== command.executable ||
-      catalogCommand.args.length !== command.args.length ||
-      catalogCommand.args.some((arg, index) => arg !== command.args[index])
+      catalogArgs.length !== command.args.length ||
+      catalogArgs.some((arg, index) => arg !== command.args[index])
     ) fail("plan command does not match the reviewed command catalog");
   }
   return plan;
@@ -67,44 +72,57 @@ function normalizeExitCode(value) {
   return Number.isInteger(value) && value >= 0 && value <= 255 ? value : 1;
 }
 
-function defaultRunCommand(executable, args, repositoryRoot, signalSource) {
-  const command = process.platform === "win32" && executable === "pnpm" ? "pnpm.cmd" : executable;
-  return new Promise((resolveExit) => {
-    let child;
-    let settled = false;
-    let interrupted = false;
-    const settle = (exitCode) => {
-      if (settled) return;
-      settled = true;
-      signalSource.removeListener("SIGINT", forwardSignal);
-      signalSource.removeListener("SIGTERM", forwardSignal);
-      resolveExit(interrupted ? 1 : normalizeExitCode(exitCode));
-    };
-    const forwardSignal = (signal) => {
-      interrupted = true;
-      if (!child || child.killed || child.exitCode !== null) return;
+export function createProductionCommandRunner({ platform = process.platform, spawn: spawnImpl = spawn } = {}) {
+  if (typeof platform !== "string" || platform.length === 0 || typeof spawnImpl !== "function") {
+    fail("production command adapter configuration is invalid");
+  }
+  return function runProductionCommand(executable, args, repositoryRoot, signalSource) {
+    const command = platform === "win32" && executable === "pnpm" ? "pnpm.cmd" : executable;
+    return new Promise((resolveExit) => {
+      let child;
+      let settled = false;
+      let interrupted = false;
+      const onError = () => settle(1);
+      const onClose = (code) => settle(code);
+      const onSigint = () => forwardSignal("SIGINT");
+      const onSigterm = () => forwardSignal("SIGTERM");
+      const settle = (exitCode) => {
+        if (settled) return;
+        settled = true;
+        signalSource.removeListener("SIGINT", onSigint);
+        signalSource.removeListener("SIGTERM", onSigterm);
+        child?.removeListener("error", onError);
+        child?.removeListener("close", onClose);
+        resolveExit(interrupted ? 1 : normalizeExitCode(exitCode));
+      };
+      const forwardSignal = (signal) => {
+        interrupted = true;
+        if (!child || child.killed || child.exitCode !== null) return;
+        try {
+          child.kill(signal);
+        } catch {
+          settle(1);
+        }
+      };
       try {
-        child.kill(signal);
+        child = spawnImpl(command, args, {
+          cwd: repositoryRoot,
+          shell: false,
+          stdio: "inherit",
+          windowsHide: true,
+        });
+        signalSource.once("SIGINT", onSigint);
+        signalSource.once("SIGTERM", onSigterm);
+        child.once("error", onError);
+        child.once("close", onClose);
       } catch {
         settle(1);
       }
-    };
-    try {
-      child = spawn(command, args, {
-        cwd: repositoryRoot,
-        shell: false,
-        stdio: "inherit",
-        windowsHide: true,
-      });
-      signalSource.once("SIGINT", forwardSignal);
-      signalSource.once("SIGTERM", forwardSignal);
-      child.once("error", () => settle(1));
-      child.once("close", (code) => settle(code));
-    } catch {
-      settle(1);
-    }
-  });
+    });
+  };
 }
+
+const defaultRunCommand = createProductionCommandRunner();
 
 export async function runDevelopmentVerification(plan, options = {}) {
   const selectedPlan = validPlan(plan);
@@ -170,7 +188,7 @@ export async function runDevelopmentVerification(plan, options = {}) {
     head: selectedPlan.head,
     local_status: commands.some(({ status }) => status === "FAIL")
       ? "LOCAL_FAIL"
-      : selectedPlan.paths.length === 0 && !selectedPlan.runtime_change
+      : selectedPlan.mode !== "full" && selectedPlan.paths.length === 0 && !selectedPlan.runtime_change
         ? "NO_RUNTIME_CHANGE"
         : "LOCAL_PASS",
     mode: selectedPlan.mode,

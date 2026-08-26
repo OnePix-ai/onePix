@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable quality module intentionally has no declaration file.
-import { collectDevelopmentChangeSet, parseNameStatusZ } from "../../scripts/quality/development-verification/change-set.mjs";
+import { collectDevelopmentChangeSet, parseNameStatusZ, resolveDevelopmentBase } from "../../scripts/quality/development-verification/change-set.mjs";
 
 describe("development verification change collection", () => {
   it("keeps both sides of renames and deleted paths", () => {
@@ -19,9 +19,9 @@ describe("development verification change collection", () => {
 
   it("unites committed, staged, unstaged, and untracked paths", async () => {
     const outputs = new Map<string, Buffer>([
-      ["rev-parse\0--verify\0origin/main^{commit}", Buffer.from("b".repeat(40) + "\n")],
-      ["merge-base\0HEAD\0origin/main", Buffer.from("c".repeat(40) + "\n")],
-      ["rev-parse\0--verify\0HEAD^{commit}", Buffer.from("a".repeat(40) + "\n")],
+      ["rev-parse\0--verify\0--end-of-options\0origin/main^{commit}", Buffer.from("b".repeat(40) + "\n")],
+      ["merge-base\0HEAD\0" + "b".repeat(40), Buffer.from("c".repeat(40) + "\n")],
+      ["rev-parse\0--verify\0--end-of-options\0HEAD^{commit}", Buffer.from("a".repeat(40) + "\n")],
       ["diff\0--name-status\0-z\0--find-renames\0" + "c".repeat(40) + "..HEAD", Buffer.from("M\0packages/domain/src/a.ts\0")],
       ["diff\0--name-status\0-z\0--find-renames\0--cached", Buffer.from("A\0packages/domain/test/a.test.ts\0")],
       ["diff\0--name-status\0-z\0--find-renames", Buffer.from("M\0README.md\0")],
@@ -66,12 +66,126 @@ describe("development verification change collection", () => {
     const sha = "a".repeat(40);
     await expect(collectDevelopmentChangeSet({
       git: async (args: string[]) => {
-        if (args.join("\0") === "rev-parse\0--verify\0HEAD^{commit}") return Buffer.from(` ${sha}\n`);
+        if (args.join("\0") === "rev-parse\0--verify\0--end-of-options\0HEAD^{commit}") return Buffer.from(` ${sha}\n`);
         if (args[0] === "merge-base") return Buffer.from(`${sha}\n`);
         if (args[0] === "rev-parse") return Buffer.from(`${sha}\n`);
         return Buffer.alloc(0);
       },
       repositoryRoot: "/repo",
     })).rejects.toThrow();
+  });
+
+  it("canonicalizes an explicit ref before passing it to merge-base", async () => {
+    const baseSha = "b".repeat(40);
+    const mergeBase = "c".repeat(40);
+    const calls: string[][] = [];
+    const result = await resolveDevelopmentBase({
+      base: "feature/ref",
+      git: async (args: string[]) => {
+        calls.push(args);
+        if (args[0] === "rev-parse") return Buffer.from(`${baseSha}\n`);
+        if (args[0] === "merge-base") return Buffer.from(`${mergeBase}\n`);
+        throw new Error("unexpected Git command");
+      },
+      repositoryRoot: "/repo",
+    });
+
+    expect(calls).toEqual([
+      ["rev-parse", "--verify", "--end-of-options", "feature/ref^{commit}"],
+      ["merge-base", "HEAD", baseSha],
+    ]);
+    expect(result).toEqual({ base: "feature/ref", mergeBase });
+  });
+
+  it.each(["-option", "base\nref", "base\0ref", "x".repeat(1025)])(
+    "rejects unsafe explicit base %s before invoking Git",
+    async (base) => {
+      const git = async () => { throw new Error("must not run"); };
+      await expect(resolveDevelopmentBase({ base, git, repositoryRoot: "/repo" })).rejects.toThrow(/base/u);
+    },
+  );
+
+  it("falls back only when a fallback ref is missing", async () => {
+    const mainSha = "b".repeat(40);
+    const mergeBase = "c".repeat(40);
+    const calls: string[][] = [];
+    const result = await resolveDevelopmentBase({
+      git: async (args: string[]) => {
+        calls.push(args);
+        if (args.at(-1) === "origin/main^{commit}") {
+          throw Object.assign(new Error("unknown revision"), { code: 128 });
+        }
+        if (args.at(-1) === "main^{commit}") return Buffer.from(`${mainSha}\n`);
+        if (args[0] === "merge-base") return Buffer.from(`${mergeBase}\n`);
+        throw new Error("unexpected Git command");
+      },
+      repositoryRoot: "/repo",
+    });
+    expect(result).toEqual({ base: "main", mergeBase });
+    expect(calls).toEqual([
+      ["rev-parse", "--verify", "--end-of-options", "origin/main^{commit}"],
+      ["rev-parse", "--verify", "--end-of-options", "main^{commit}"],
+      ["merge-base", "HEAD", mainSha],
+    ]);
+  });
+
+  it("does not hide an operational ref-resolution failure behind a fallback", async () => {
+    const calls: string[][] = [];
+    await expect(resolveDevelopmentBase({
+      git: async (args: string[]) => {
+        calls.push(args);
+        if (args.at(-1) === "origin/main^{commit}") throw new Error("Git adapter unavailable");
+        return Buffer.from(`${"b".repeat(40)}\n`);
+      },
+      repositoryRoot: "/repo",
+    })).rejects.toThrow("Git adapter unavailable");
+    expect(calls.some((args) => args.at(-1) === "main^{commit}")).toBe(false);
+  });
+
+  it.each([
+    ["malformed ref output", Buffer.from("not-a-commit\n")],
+    ["bounded ref output", Buffer.alloc(1024 * 1024 + 1, 0x61)],
+  ])("does not treat %s as a missing fallback ref", async (_label, output) => {
+    const calls: string[][] = [];
+    await expect(collectDevelopmentChangeSet({
+      git: async (args: string[]) => {
+        calls.push(args);
+        if (args.at(-1) === "origin/main^{commit}") return output;
+        if (args.at(-1) === "main^{commit}") return Buffer.from(`${"b".repeat(40)}\n`);
+        return Buffer.from(`${"c".repeat(40)}\n`);
+      },
+      repositoryRoot: "/repo",
+    })).rejects.toThrow();
+    expect(calls.some((args) => args.at(-1) === "main^{commit}")).toBe(false);
+  });
+
+  it("does not hide malformed merge-base output behind a fallback", async () => {
+    const calls: string[][] = [];
+    await expect(resolveDevelopmentBase({
+      git: async (args: string[]) => {
+        calls.push(args);
+        if (args.at(-1) === "origin/main^{commit}") return Buffer.from(`${"b".repeat(40)}\n`);
+        if (args[0] === "merge-base") return Buffer.from("malformed\n");
+        return Buffer.from(`${"c".repeat(40)}\n`);
+      },
+      repositoryRoot: "/repo",
+    })).rejects.toThrow(/merge base/u);
+    expect(calls.some((args) => args.at(-1) === "main^{commit}")).toBe(false);
+  });
+
+  it("sorts collected non-BMP paths by Unicode code point", async () => {
+    const privateUse = "docs/\uE000.md";
+    const emoji = "docs/\u{1F600}.md";
+    const sha = "a".repeat(40);
+    const result = await collectDevelopmentChangeSet({
+      git: async (args: string[]) => {
+        if (args[0] === "rev-parse") return Buffer.from(`${sha}\n`);
+        if (args[0] === "merge-base") return Buffer.from(`${sha}\n`);
+        if (args[0] === "ls-files") return Buffer.from(`${emoji}\0${privateUse}\0`);
+        return Buffer.alloc(0);
+      },
+      repositoryRoot: "/repo",
+    });
+    expect(result.paths).toEqual([privateUse, emoji]);
   });
 });

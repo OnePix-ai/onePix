@@ -3,6 +3,7 @@ import {
   FULL_VERIFICATION_COMMAND_IDS,
   classifyDevelopmentPath,
 } from "./impact-map.mjs";
+import { sortedUniqueUnicodeStrings } from "./order.mjs";
 
 function fail(message) {
   throw new TypeError(`Development verification plan ${message}`);
@@ -25,20 +26,25 @@ function validMode(mode) {
 function validChangeSet(changeSet) {
   if (
     changeSet === null || typeof changeSet !== "object" || Array.isArray(changeSet) ||
-    typeof changeSet.base !== "string" || changeSet.base.length === 0 ||
     typeof changeSet.dirty !== "boolean" || !/^[a-f0-9]{40}$/u.test(changeSet.head) ||
-    !Array.isArray(changeSet.paths)
+    !Array.isArray(changeSet.paths) ||
+    changeSet.paths.some((path) => typeof path !== "string" || path.length === 0)
   ) fail("change set is invalid");
+  if (
+    typeof changeSet.base !== "string" || changeSet.base.length === 0 ||
+    changeSet.base.startsWith("-") || Buffer.byteLength(changeSet.base, "utf8") > 1_024 ||
+    /[\0-\x1f\x7f-\x9f]/u.test(changeSet.base)
+  ) fail("base is invalid");
   return Object.freeze({
     base: changeSet.base,
     dirty: changeSet.dirty,
     head: changeSet.head,
-    paths: Object.freeze([...changeSet.paths]),
+    paths: sortedUniqueUnicodeStrings(changeSet.paths),
   });
 }
 
 function uniqueSorted(values) {
-  return Object.freeze([...new Set(values)].sort());
+  return sortedUniqueUnicodeStrings(values);
 }
 
 function uniqueInCatalogOrder(ids) {
@@ -52,18 +58,33 @@ function reasonsFor(id, impacts, mode) {
   return reasons.length > 0 ? [...new Set(reasons)] : [`${mode}: Integration verification`];
 }
 
-export function planDevelopmentVerification({ changeSet, mode }) {
+export function planDevelopmentVerification({ changeSet, mode, platform = process.platform }) {
   const validatedMode = validMode(mode);
   const validatedChangeSet = validChangeSet(changeSet);
+  if (typeof platform !== "string" || platform.length === 0) fail("platform is invalid");
   const impacts = validatedChangeSet.paths.map(classifyDevelopmentPath);
   const integration = validatedMode === "full" || impacts.some(({ escalation }) => escalation === "INTEGRATION");
   const selectedIds = integration
     ? FULL_VERIFICATION_COMMAND_IDS
     : uniqueInCatalogOrder(["git-diff-check", ...impacts.flatMap(({ commandIds }) => commandIds)]);
+  for (const id of selectedIds) {
+    const selected = DEVELOPMENT_COMMAND_CATALOG[id];
+    if (!selected) fail(`command ${id} is unknown`);
+    if (!selected.supportedPlatforms.includes(platform)) {
+      fail(`command ${id} does not support platform ${platform}`);
+    }
+  }
   const commands = selectedIds.map((id) => {
     const selected = DEVELOPMENT_COMMAND_CATALOG[id];
     if (!selected) fail(`command ${id} is unknown`);
-    return Object.freeze({ ...selected, reasons: Object.freeze(reasonsFor(id, impacts, validatedMode)) });
+    const args = id === "git-diff-check"
+      ? [...selected.args, "--base", validatedChangeSet.base]
+      : [...selected.args];
+    return Object.freeze({
+      ...selected,
+      args: Object.freeze(args),
+      reasons: Object.freeze(reasonsFor(id, impacts, validatedMode)),
+    });
   });
   return deepFreeze({
     ...validatedChangeSet,
