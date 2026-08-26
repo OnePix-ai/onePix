@@ -1,0 +1,209 @@
+import {
+  MAX_AGENT_SKILLS,
+  type AgentSkillReferenceV1,
+} from "@onepix/agent-contracts";
+import type { RendererLibrarySummaryV1 } from "@onepix/contracts";
+import { Puzzle, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import type { OnePixApi } from "../../../../preload/api.js";
+import { useI18n } from "../../localization/LocaleProvider.js";
+
+type AgentSkillLibraryApi = Pick<OnePixApi["library"], "list">;
+
+export interface AgentSkillPickerProps {
+  readonly disabled?: boolean;
+  readonly libraryApi: AgentSkillLibraryApi;
+  readonly onChange: (selected: readonly AgentSkillReferenceV1[]) => void;
+  readonly onValidityChange?: (valid: boolean) => void;
+  readonly selected: readonly AgentSkillReferenceV1[];
+}
+
+type LoadState = "error" | "idle" | "loading" | "ready";
+
+export function AgentSkillPicker({
+  disabled = false,
+  libraryApi,
+  onChange,
+  onValidityChange,
+  selected,
+}: AgentSkillPickerProps): React.JSX.Element {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [records, setRecords] = useState<readonly RendererLibrarySummaryV1[]>([]);
+  const [state, setState] = useState<LoadState>("idle");
+
+  const load = useCallback(async (): Promise<void> => {
+    setState("loading");
+    try {
+      const page = await libraryApi.list({
+        kind: "skill",
+        limit: 100,
+        offset: 0,
+        status: "active",
+      });
+      setRecords(selectableSkillSummaries(page.items));
+      setState("ready");
+    } catch {
+      setRecords([]);
+      setState("error");
+    }
+  }, [libraryApi]);
+
+  useEffect(() => {
+    if (state === "idle" && (open || selected.length > 0)) void load();
+  }, [load, open, selected.length, state]);
+
+  const available = useMemo(
+    () => new Map(records.map((record) => [skillIdentity(record), record])),
+    [records],
+  );
+  const selectionValid = selected.length === 0 || (
+    state === "ready" && selected.every((reference) =>
+      available.has(skillIdentity(reference))
+    )
+  );
+
+  useEffect(() => {
+    onValidityChange?.(selectionValid);
+  }, [onValidityChange, selectionValid]);
+
+  const toggle = useCallback((record: RendererLibrarySummaryV1): void => {
+    if (record.version === undefined) return;
+    const reference = { id: record.id, version: record.version };
+    const identity = skillIdentity(reference);
+    if (selected.some((candidate) => skillIdentity(candidate) === identity)) {
+      onChange(selected.filter((candidate) => skillIdentity(candidate) !== identity));
+      return;
+    }
+    if (selected.length < MAX_AGENT_SKILLS) onChange([...selected, reference]);
+  }, [onChange, selected]);
+
+  const remove = useCallback((reference: AgentSkillReferenceV1): void => {
+    const identity = skillIdentity(reference);
+    onChange(selected.filter((candidate) => skillIdentity(candidate) !== identity));
+  }, [onChange, selected]);
+
+  return (
+    <div className="agent-skill-picker">
+      <button
+        aria-expanded={open}
+        className="agent-attachment-button"
+        disabled={disabled}
+        onClick={() => setOpen((current) => !current)}
+        title={t("agent.skillPicker.add")}
+        type="button"
+      >
+        <Puzzle aria-hidden="true" size={16} />
+        {t("agent.skillPicker.add")}
+      </button>
+
+      {selected.length > 0 ? (
+        <div aria-label={t("agent.skillPicker.selected")} className="agent-skill-tags">
+          {selected.map((reference) => {
+            const record = available.get(skillIdentity(reference));
+            const unavailable = state === "ready" && record === undefined;
+            const label = record?.display_name ?? reference.id;
+            return (
+              <span className="agent-skill-tag" key={skillIdentity(reference)}>
+                <span>
+                  {label} · {reference.version}
+                  {unavailable ? ` · ${t("agent.skillPicker.unavailable")}` : ""}
+                </span>
+                <button
+                  aria-label={t("agent.skillPicker.remove", { name: label })}
+                  className="icon-button"
+                  disabled={disabled}
+                  onClick={() => remove(reference)}
+                  type="button"
+                >
+                  <X aria-hidden="true" size={14} />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {open ? (
+        <fieldset
+          aria-label={t("agent.skillPicker.label")}
+          className="agent-skill-picker__panel"
+          disabled={disabled}
+        >
+          <legend>{t("agent.skillPicker.label")}</legend>
+          {state === "loading" || state === "idle" ? (
+            <p className="quiet-text" role="status">{t("agent.skillPicker.loading")}</p>
+          ) : state === "error" ? (
+            <div className="agent-skill-picker__state">
+              <p className="error-text" role="alert">{t("agent.skillPicker.error")}</p>
+              <button className="secondary-button" onClick={() => void load()} type="button">
+                {t("common.retry")}
+              </button>
+            </div>
+          ) : records.length === 0 ? (
+            <p className="quiet-text">{t("agent.skillPicker.empty")}</p>
+          ) : (
+            <div className="agent-skill-picker__choices">
+              {records.map((record) => {
+                const identity = skillIdentity(record);
+                const checked = selected.some((candidate) =>
+                  skillIdentity(candidate) === identity
+                );
+                return (
+                  <label key={identity}>
+                    <input
+                      checked={checked}
+                      disabled={!checked && selected.length >= MAX_AGENT_SKILLS}
+                      onChange={() => toggle(record)}
+                      type="checkbox"
+                    />
+                    <span>{record.display_name}</span>
+                    <small>{record.version}</small>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </fieldset>
+      ) : null}
+    </div>
+  );
+}
+
+function skillIdentity(reference: {
+  readonly id: string;
+  readonly version?: string | undefined;
+}): string {
+  return `${reference.id}@${reference.version ?? ""}`;
+}
+
+function selectableSkillSummaries(
+  records: readonly unknown[],
+): readonly RendererLibrarySummaryV1[] {
+  const selected = new Map<string, RendererLibrarySummaryV1>();
+  for (const record of records) {
+    if (!isSelectableSkillSummary(record)) continue;
+    const identity = skillIdentity(record);
+    if (!selected.has(identity)) selected.set(identity, record);
+  }
+  return [...selected.values()].sort((left, right) =>
+    left.display_name.localeCompare(right.display_name) ||
+    skillIdentity(left).localeCompare(skillIdentity(right))
+  );
+}
+
+function isSelectableSkillSummary(
+  value: unknown,
+): value is RendererLibrarySummaryV1 & { readonly version: string } {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Partial<RendererLibrarySummaryV1>;
+  return record.kind === "skill" &&
+    record.status === "active" &&
+    typeof record.id === "string" &&
+    record.id.length > 0 &&
+    typeof record.display_name === "string" &&
+    record.display_name.length > 0 &&
+    typeof record.version === "string" &&
+    record.version.length > 0;
+}

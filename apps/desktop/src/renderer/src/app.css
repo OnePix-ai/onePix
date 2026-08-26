@@ -1783,6 +1783,94 @@ h3 {
   color: var(--color-accent);
 }
 
+.agent-skill-picker {
+  display: contents;
+}
+
+.agent-skill-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.agent-skill-tag {
+  align-items: center;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  display: inline-flex;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 2px 3px 2px 9px;
+}
+
+.agent-skill-tag > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-skill-picker__panel {
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+  grid-column: 1 / -1;
+  margin: 0;
+  min-width: 0;
+  padding: 10px;
+}
+
+.agent-skill-picker__panel legend {
+  font-size: 12px;
+  font-weight: 750;
+  padding: 0 4px;
+}
+
+.agent-skill-picker__choices {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+}
+
+.agent-skill-picker__choices label {
+  align-items: center;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  display: grid;
+  gap: 7px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  min-width: 0;
+  padding: 8px;
+}
+
+.agent-skill-picker__choices label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-skill-picker__choices small {
+  color: var(--color-text-muted);
+}
+
+.agent-skill-picker__state {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.agent-skill-picker__state p {
+  margin: 0;
+}
+
 .agent-plan-heading,
 .agent-plan-actions,
 .agent-planning-actions {
