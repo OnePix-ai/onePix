@@ -77,7 +77,7 @@
 
   Run: `pnpm exec vitest run apps/desktop/test/capability-profile-select.test.tsx`
 
-  Run: `pnpm --filter @onepix/desktop typecheck`
+  Run: `pnpm typecheck`
 
   Expected: PASS.
 
@@ -132,9 +132,7 @@
 
   Run: `pnpm exec vitest run packages/agent-contracts/test/agent-session.test.ts packages/contracts/test/agent.test.ts`
 
-  Run: `pnpm --filter @onepix/agent-contracts typecheck`
-
-  Run: `pnpm --filter @onepix/contracts typecheck`
+  Run: `pnpm typecheck`
 
   Expected: PASS.
 
@@ -305,7 +303,7 @@
 
   Run: `pnpm exec vitest run apps/desktop/test/renderer/agent-skill-picker.test.tsx`
 
-  Run: `pnpm --filter @onepix/desktop typecheck`
+  Run: `pnpm typecheck`
 
   Expected: PASS.
 
@@ -368,7 +366,7 @@
 
   Run: `pnpm exec vitest run apps/desktop/test/renderer/agent-skill-picker.test.tsx apps/desktop/test/renderer/agent-model-settings.test.tsx apps/desktop/test/renderer/agent-planning-workspace.test.tsx apps/desktop/test/renderer/agent-planning-connected.integration.test.tsx apps/desktop/test/renderer/new-task-workspace.test.tsx apps/desktop/test/capability-profile-select.test.tsx`
 
-  Run: `pnpm --filter @onepix/desktop typecheck`
+  Run: `pnpm typecheck`
 
   Expected: PASS.
 
