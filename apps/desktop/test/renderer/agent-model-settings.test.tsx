@@ -95,7 +95,7 @@ describe("Agent model settings options", () => {
 });
 
 describe("AgentModelSettings", () => {
-  it("is collapsed initially and renders grouped native selects with defaults", () => {
+  it("uses a task-style collapsed summary and selects defaults on real grouped options", async () => {
     const availability = agentAvailabilitySchema.parse({
       available: true,
       capability_catalog: catalog,
@@ -114,18 +114,33 @@ describe("AgentModelSettings", () => {
       <AgentModelSettings availability={availability} onChange={() => undefined} />,
     );
 
-    expect(container.querySelector("details")?.open).toBe(false);
-    expect(screen.getByText("Model settings", { selector: "summary" })).toBeDefined();
+    expect(container.querySelector("details")).toBeNull();
+    const summary = screen.getByRole("button", { name: "Model settings" });
+    expect(summary.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".agent-model-settings__fields")?.hasAttribute("hidden"))
+      .toBe(true);
+    const chips = container.querySelectorAll(".agent-model-settings__chips span");
+    expect([...chips].map((chip) => chip.textContent)).toEqual([
+      "Planning · Studio · Planning model",
+      "Image · Media · Image model · Portrait workflow",
+    ]);
+
+    await userEvent.click(summary);
     const planning = screen.getByRole("combobox", { name: /Planning/ });
     expect(planning.querySelector("optgroup")?.label).toBe("Studio");
-    expect(screen.getByRole("option", { name: "Settings default: Planning model" }))
-      .toBeDefined();
+    expect(within(planning).queryByRole("option", { name: /Settings default/ }))
+      .toBeNull();
+    expect(planning).toHaveProperty("value", encodeAgentModelSelection({
+      model_id: "planning-model",
+      profile_id: PROFILE_ID,
+      provider_id: "studio-provider",
+    }));
     expect(screen.getByRole("option", { name: "Image model · Portrait workflow" }))
       .toBeDefined();
     expect(screen.getAllByRole("combobox")).toHaveLength(7);
   });
 
-  it("keeps a stale explicit value visible and reports it invalid", () => {
+  it("keeps a stale explicit value visible and reports it invalid", async () => {
     const availability = agentAvailabilitySchema.parse({
       available: true,
       capability_catalog: catalog,
@@ -148,6 +163,7 @@ describe("AgentModelSettings", () => {
       />,
     );
 
+    await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
     const planning = screen.getByRole("combobox", { name: /Planning/ });
     expect(planning).toHaveProperty("value", encodeAgentModelSelection({
       model_id: "removed-model", profile_id: PROFILE_ID, provider_id: "studio-provider",
@@ -169,6 +185,7 @@ describe("AgentModelSettings", () => {
       <AgentModelSettings availability={availability} onChange={onChange} />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Model settings" }));
     const planning = screen.getByRole("combobox", { name: /Planning/ });
     expect(planning.getAttribute("aria-invalid")).toBe("true");
     expect(screen.getByRole("alert").textContent).toContain("Choose a planning model");
@@ -195,5 +212,53 @@ describe("AgentModelSettings", () => {
     );
     expect(screen.getByRole("combobox", { name: "Planning" }).getAttribute("aria-invalid"))
       .toBeNull();
+  });
+
+  it("clears a redundant planning override when the configured default is chosen", async () => {
+    const alternate = {
+      ...catalog[0]!,
+      alias: "Alternate",
+      model_display_name: "Alternate model",
+      model_id: "alternate-model",
+      provider_display_name: "Alternate provider",
+      provider_id: "alternate-provider",
+    };
+    const availability = agentAvailabilitySchema.parse({
+      available: true,
+      capability_catalog: [...catalog, alternate],
+      capability_defaults: {},
+      planning_default: {
+        model_id: "planning-model", profile_id: PROFILE_ID, provider_id: "studio-provider",
+      },
+    });
+    if (!availability.available) throw new Error("Expected available Agent");
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <AgentModelSettings
+        availability={availability}
+        modelOverrides={{
+          planning: {
+            model_id: "alternate-model",
+            profile_id: PROFILE_ID,
+            provider_id: "alternate-provider",
+          },
+          schema_version: 1,
+        }}
+        onChange={onChange}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Model settings" }));
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Planning" }),
+      encodeAgentModelSelection({
+        model_id: "planning-model",
+        profile_id: PROFILE_ID,
+        provider_id: "studio-provider",
+      }),
+    );
+
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
   });
 });

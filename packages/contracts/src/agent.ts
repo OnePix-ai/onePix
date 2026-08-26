@@ -12,6 +12,7 @@ import {
   approvalPointSchema,
   budgetPolicySchema,
   MAX_AGENT_GOAL_BYTES,
+  MAX_AGENT_SKILLS,
   type AgentExactModelSelectionV1,
 } from "@onepix/agent-contracts";
 import {
@@ -320,9 +321,22 @@ export const agentSessionViewSchema = z.object({
   plan: agentPlanSummarySchema.optional(),
   revision: z.number().int().min(0),
   schema_version: z.literal(1),
+  selected_skills: z.array(agentSkillReferenceViewSchema).max(MAX_AGENT_SKILLS).optional(),
   status: agentSessionStatusViewSchema,
   updated_at: isoDateTimeSchema,
 }).strict().superRefine((session, context) => {
+  const selectedSkillIdentities = new Set<string>();
+  for (const [index, skill] of (session.selected_skills ?? []).entries()) {
+    const identity = `${skill.id}@${skill.version}`;
+    if (selectedSkillIdentities.has(identity)) {
+      context.addIssue({
+        code: "custom",
+        message: "Selected Skill references must be unique",
+        path: ["selected_skills", index],
+      });
+    }
+    selectedSkillIdentities.add(identity);
+  }
   const planRequired = ["awaiting_approval", "rejected", "stale", "starting", "started"]
     .includes(session.status);
   const planForbidden = ["idle", "assembling", "planning"].includes(session.status);

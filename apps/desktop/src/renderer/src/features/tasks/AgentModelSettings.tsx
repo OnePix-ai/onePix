@@ -7,6 +7,8 @@ import {
   type AgentExactModelSelectionV1,
   type AgentModelOverridesV1,
 } from "@onepix/agent-contracts";
+import { ChevronDown, SlidersHorizontal } from "lucide-react";
+import { useId, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import {
@@ -79,11 +81,38 @@ export function AgentModelSettings({
   onChange,
 }: AgentModelSettingsProps): React.JSX.Element {
   const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const chips = modelSelectionChips(availability, modelOverrides, t);
 
   return (
-    <details className="agent-model-settings">
-      <summary>{t("agent.modelSettings.label")}</summary>
-      <div className="agent-model-settings__fields">
+    <div className="agent-model-settings collapsible-settings">
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        aria-label={t("agent.modelSettings.label")}
+        className="agent-model-settings__summary collapsible-settings__summary"
+        onClick={() => setOpen((current) => !current)}
+        type="button"
+      >
+        <span className="agent-model-settings__heading collapsible-settings__heading">
+          <SlidersHorizontal aria-hidden="true" size={15} />
+          {t("agent.modelSettings.label")}
+        </span>
+        <span className="agent-model-settings__chips collapsible-settings__chips">
+          {chips.map((chip) => <span key={chip}>{chip}</span>)}
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          className="agent-model-settings__chevron collapsible-settings__chevron"
+          size={16}
+        />
+      </button>
+      <div
+        className="agent-model-settings__fields collapsible-settings__panel"
+        hidden={!open}
+        id={panelId}
+      >
         <AgentModelSelect
           availability={availability}
           capability="text"
@@ -105,8 +134,32 @@ export function AgentModelSettings({
           />
         ))}
       </div>
-    </details>
+    </div>
   );
+}
+
+function modelSelectionChips(
+  availability: AvailableAgent,
+  modelOverrides: AgentModelOverridesV1 | undefined,
+  t: ReturnType<typeof useI18n>["t"],
+): readonly string[] {
+  const selections: ReadonlyArray<
+    readonly [string, AgentExactModelSelectionV1 | undefined]
+  > = [
+    [t("agent.modelSettings.planning"), effectivePlanningSelection(availability, modelOverrides)],
+    ...executionCapabilities.map((capability) => [
+      t(`agent.modelSettings.${capability}`),
+      modelOverrides?.execution?.[capability] ?? availability.capability_defaults[capability],
+    ] as const),
+  ];
+  return selections.flatMap(([label, selection]) => {
+    if (selection === undefined) return [];
+    const entry = findAgentModelCatalogEntry(availability.capability_catalog, selection);
+    if (entry === undefined) return [`${label} · ${t("agent.modelSettings.unavailable")}`];
+    return [
+      `${label} · ${entry.alias.trim() || entry.provider_display_name} · ${optionLabel(entry)}`,
+    ];
+  });
 }
 
 interface AgentModelSelectProps {
@@ -135,6 +188,12 @@ function AgentModelSelect({
   const fallback = planning
     ? availability.planning_default
     : availability.capability_defaults[capability];
+  const fallbackAvailable = isAgentModelSelectionAvailable(
+    availability.capability_catalog,
+    fallback,
+    capability,
+    planning,
+  );
   const explicitAvailable = explicit === undefined || isAgentModelSelectionAvailable(
     availability.capability_catalog,
     explicit,
@@ -144,16 +203,8 @@ function AgentModelSelect({
   const selectionValid = planning
     ? isEffectivePlanningSelectionValid(availability, modelOverrides)
     : explicitAvailable;
-  const fallbackEntry = findAgentModelCatalogEntry(availability.capability_catalog, fallback);
-  const emptyLabel = fallbackEntry !== undefined && isAgentModelSelectionAvailable(
-    availability.capability_catalog,
-    fallback,
-    capability,
-    planning,
-  )
-    ? t("agent.modelSettings.settingsDefault", { model: optionLabel(fallbackEntry) })
-    : t("agent.modelSettings.noDefault");
-  const value = explicit === undefined ? "" : encodeAgentModelSelection(explicit);
+  const effective = explicit ?? (fallbackAvailable ? fallback : undefined);
+  const value = effective === undefined ? "" : encodeAgentModelSelection(effective);
   const groups = buildAgentModelOptionGroups(availability.capability_catalog, capability, planning);
   const errorId = `agent-model-${planning ? "planning" : capability}-error`;
 
@@ -165,15 +216,21 @@ function AgentModelSelect({
         aria-invalid={!selectionValid || undefined}
         disabled={disabled}
         onChange={(event) => {
-          const next = event.currentTarget.value.length === 0
+          const selected = event.currentTarget.value.length === 0
             ? undefined
             : decodeAgentModelSelection(event.currentTarget.value);
-          if (event.currentTarget.value.length > 0 && next === undefined) return;
+          if (event.currentTarget.value.length > 0 && selected === undefined) return;
+          const next = selected !== undefined && fallbackAvailable && fallback !== undefined &&
+              encodeAgentModelSelection(selected) === encodeAgentModelSelection(fallback)
+            ? undefined
+            : selected;
           onChange(updateModelOverrides(modelOverrides, capability, next, planning));
         }}
         value={value}
       >
-        <option value="">{emptyLabel}</option>
+        {!fallbackAvailable ? (
+          <option value="">{t("agent.modelSettings.noDefault")}</option>
+        ) : null}
         {!explicitAvailable && explicit !== undefined ? (
           <option disabled value={value}>{t("agent.modelSettings.unavailable")}</option>
         ) : null}

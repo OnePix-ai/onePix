@@ -30,15 +30,18 @@ export function providerOptionSelection(
   });
 }
 
-export function providerOptionLabel(
+export function providerOptionGroupLabel(
   entry: RendererCapabilityCatalogEntry,
 ): string {
-  return [
-    entry.alias,
-    entry.provider_display_name,
-    entry.model_display_name,
-    entry.workflow_display_name,
-  ].filter((value): value is string => value !== undefined).join(" — ");
+  return entry.alias.trim() || entry.provider_display_name;
+}
+
+export function providerOptionModelLabel(
+  entry: RendererCapabilityCatalogEntry,
+): string {
+  return [entry.model_display_name, entry.workflow_display_name]
+    .filter((value): value is string => value !== undefined)
+    .join(" · ");
 }
 
 export function eligibleProviderOptions(
@@ -55,6 +58,38 @@ export function eligibleProviderOptions(
     if (!unique.has(key)) unique.set(key, entry);
   }
   return [...unique.values()];
+}
+
+export interface ProviderOptionGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly options: readonly RendererCapabilityCatalogEntry[];
+}
+
+export function groupEligibleProviderOptions(
+  entries: readonly RendererCapabilityCatalogEntry[],
+  capability: ProviderCapability | readonly ProviderCapability[],
+): readonly ProviderOptionGroup[] {
+  const groups = new Map<string, {
+    label: string;
+    options: RendererCapabilityCatalogEntry[];
+  }>();
+  for (const entry of eligibleProviderOptions(entries, capability)) {
+    const current = groups.get(entry.profile_id);
+    if (current === undefined) {
+      groups.set(entry.profile_id, {
+        label: providerOptionGroupLabel(entry),
+        options: [entry],
+      });
+    } else {
+      current.options.push(entry);
+    }
+  }
+  return [...groups.entries()].map(([key, group]) => ({
+    key,
+    label: group.label,
+    options: group.options,
+  }));
 }
 
 export function assertProviderSelectionAvailable(

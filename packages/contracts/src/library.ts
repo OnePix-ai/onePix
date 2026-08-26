@@ -15,7 +15,7 @@ import {
   type ManagedLibraryRecordV1,
   type PendingLibraryApprovalSummaryV1,
 } from "@onepix/library-management";
-import { contractVersionSchema } from "@onepix/domain";
+import { contractVersionSchema, skillReferenceSchema } from "@onepix/domain";
 import { z } from "zod";
 
 export const libraryRecordIdSchema = managedMemoryRecordSchema.shape.id;
@@ -60,6 +60,9 @@ const rendererPackagedReferenceSchema = z.object({
   id: libraryRecordIdSchema,
   version: rendererLibraryVersionSchema,
 }).strict();
+const rendererSkillReferenceSchema = skillReferenceSchema.safeExtend({
+  version: rendererLibraryVersionSchema,
+});
 
 const rendererMemoryDraftSchema = z.object({
   content: managedMemoryRecordSchema.shape.content,
@@ -148,9 +151,44 @@ export const rendererLibrarySummarySchema = z.object({
   schema_version: z.literal(1),
   scope: libraryScopeSchema,
   status: rendererLibraryStatusSchema,
+  skill_reference: rendererSkillReferenceSchema.optional(),
   updated_at: managedMemoryRecordSchema.shape.updated_at,
   version: rendererLibraryVersionSchema.optional(),
-}).strict();
+}).strict().superRefine((summary, context) => {
+  if (summary.kind === "skill") {
+    if (summary.version === undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "Skill summaries require a version",
+        path: ["version"],
+      });
+    }
+    if (summary.skill_reference === undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "Skill summaries require an executable Skill reference",
+        path: ["skill_reference"],
+      });
+    }
+    if (
+      summary.version !== undefined &&
+      summary.skill_reference !== undefined &&
+      summary.version !== summary.skill_reference.version
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Skill summary version must match its executable Skill reference",
+        path: ["skill_reference", "version"],
+      });
+    }
+  } else if (summary.skill_reference !== undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Only Skill summaries may expose an executable Skill reference",
+      path: ["skill_reference"],
+    });
+  }
+});
 
 export const rendererLibraryAuditSchema = z.object({
   action: libraryAuditActionSchema,

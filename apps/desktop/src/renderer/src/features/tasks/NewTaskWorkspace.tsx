@@ -76,30 +76,34 @@ export function NewTaskWorkspace({
     !selection.reconfirmOutput && selection.display_title.trim().length > 0;
 
   const contextControls = (
-    <div className="new-task-settings">
+    <div className="new-task-settings collapsible-settings">
       <button
         aria-controls="new-task-settings-panel"
         aria-expanded={settingsOpen}
         aria-label={t("workspace.newTask.settings")}
-        className="new-task-settings-summary"
+        className="new-task-settings-summary collapsible-settings__summary"
         onClick={() => setSettingsOpen((open) => !open)}
         type="button"
       >
-        <span className="new-task-settings-heading">
+        <span className="new-task-settings-heading collapsible-settings__heading">
           <Settings2 aria-hidden="true" size={15} />
           {t("workspace.newTask.settings")}
         </span>
-        <span className="new-task-settings-chips">
+        <span className="new-task-settings-chips collapsible-settings__chips">
           <span>{selection.display_title.trim() || t("workspace.newTask.untitled")}</span>
           <span>{selectedProject?.display_name ?? t("workspace.newTask.summaryNoProject")}</span>
           <span>{selection.output_policy === "project"
             ? t("workspace.newTask.outputProject")
             : t("workspace.newTask.outputGlobal")}</span>
         </span>
-        <ChevronDown aria-hidden="true" className="new-task-settings-chevron" size={16} />
+        <ChevronDown
+          aria-hidden="true"
+          className="new-task-settings-chevron collapsible-settings__chevron"
+          size={16}
+        />
       </button>
       <div
-        className="new-task-context-controls"
+        className="new-task-context-controls collapsible-settings__panel"
         hidden={!settingsOpen}
         id="new-task-settings-panel"
       >

@@ -9,7 +9,6 @@ import { CapabilityProfileSelect } from
   "../src/renderer/src/features/providers/CapabilityProfileSelect.js";
 import {
   providerOptionKey,
-  providerOptionLabel,
 } from "../src/renderer/src/features/providers/provider-option.js";
 
 const PROFILE_A = "provider_profile_01j00000000000000000000000";
@@ -43,13 +42,39 @@ function selection(profileId: string): CapabilitySelection {
 afterEach(cleanup);
 
 describe("CapabilityProfileSelect", () => {
-  it("keeps same-provider and same-model instances distinct with alias-first labels", () => {
+  it("groups same-model choices by alias or provider name with concise option labels", () => {
     expect(providerOptionKey(selection(PROFILE_A))).not.toBe(
       providerOptionKey(selection(PROFILE_B)),
     );
-    expect(providerOptionLabel(production)).toBe(
-      "Production — OpenAI-compatible Text — model-a",
+
+    const changed = vi.fn<(value: CapabilitySelection | undefined) => void>();
+    const { container } = render(
+      <CapabilityProfileSelect
+        capability="text"
+        entries={[
+          production,
+          {
+            ...staging,
+            alias: "   ",
+            provider_display_name: "Fallback Provider",
+            workflow_display_name: "Cinematic",
+            workflow_id: "cinematic",
+          },
+        ]}
+        label="Text provider"
+        onChange={changed}
+        value={selection(PROFILE_A)}
+      />,
     );
+
+    const groups = [...container.querySelectorAll("optgroup")];
+    expect(groups.map((group) => group.label)).toEqual([
+      "Production",
+      "Fallback Provider",
+    ]);
+    expect(groups[0]?.querySelector("option")?.textContent).toBe("model-a");
+    expect(groups[1]?.querySelector("option")?.textContent)
+      .toBe("model-a · Cinematic");
   });
 
   it("renders one exact option when the same model supports either requested capability", () => {

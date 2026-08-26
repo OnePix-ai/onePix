@@ -8,7 +8,9 @@ import {
   agentSessionIdSchema,
   agentSessionSchema,
   MAX_AGENT_CONTEXT_BYTES,
+  MAX_AGENT_SKILLS,
   type AgentGoalRequestV1 as InternalAgentGoalRequestV1,
+  type AgentSkillReferenceV1,
   type AgentToolMetadataV1,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
@@ -350,10 +352,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     ) {
       throw new Error("agent_pipeline_unavailable");
     }
-    const selectedSkills = skillsForGoal(goal, pipeline.id).map((id) => ({
-      id,
-      version: goal.skill_set_version,
-    } as const));
+    const selectedSkills = selectedSkillsForGoal(goal, pipeline.id);
     const unresolvedRequest = agentPlanRequestV2Schema.parse({
       agent_session_id: agentSessionId,
       budget: goal.budget,
@@ -749,6 +748,9 @@ export function projectAgentSessionView(
     ...(session.pipeline_task_id === undefined
       ? {}
       : { pipeline_task_id: session.pipeline_task_id }),
+    ...(session.goal_request.selected_skills === undefined
+      ? {}
+      : { selected_skills: session.goal_request.selected_skills }),
     ...(bundle === undefined
       ? {}
       : {
@@ -824,6 +826,30 @@ function skillsForGoal(goal: InternalAgentGoalRequestV1, pipelineId: string): re
     case "audio-transcription": return ["audio-transcription"];
     default: throw new Error("agent_pipeline_unavailable");
   }
+}
+
+function selectedSkillsForGoal(
+  goal: InternalAgentGoalRequestV1,
+  pipelineId: string,
+): AgentSkillReferenceV1[] {
+  const selected: AgentSkillReferenceV1[] = skillsForGoal(goal, pipelineId).map((id) => ({
+    id,
+    version: goal.skill_set_version,
+  }));
+  const identities = new Set(selected.map(({ id, version }) => `${id}@${version}`));
+  const additional = [...(goal.selected_skills ?? [])].sort((left, right) =>
+    `${left.id}@${left.version}`.localeCompare(`${right.id}@${right.version}`)
+  );
+  for (const skill of additional) {
+    const identity = `${skill.id}@${skill.version}`;
+    if (identities.has(identity)) continue;
+    identities.add(identity);
+    selected.push(skill);
+  }
+  if (selected.length > MAX_AGENT_SKILLS) {
+    throw new Error("agent_skill_limit_exceeded");
+  }
+  return selected;
 }
 
 function artifactExtension(kind: string): string {

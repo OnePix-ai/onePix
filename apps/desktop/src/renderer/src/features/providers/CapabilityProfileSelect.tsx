@@ -3,9 +3,9 @@ import type { ProviderCapability } from "@onepix/model-ports";
 import { useLayoutEffect, useMemo, useRef } from "react";
 
 import {
-  eligibleProviderOptions,
+  groupEligibleProviderOptions,
   providerOptionKey,
-  providerOptionLabel,
+  providerOptionModelLabel,
   providerOptionSelection,
   type RendererCapabilityCatalogEntry,
 } from "./provider-option.js";
@@ -30,9 +30,13 @@ export function CapabilityProfileSelect({
   value,
 }: CapabilityProfileSelectProps): React.JSX.Element {
   const pristine = useRef(true);
-  const options = useMemo(
-    () => eligibleProviderOptions(entries, capability),
+  const groups = useMemo(
+    () => groupEligibleProviderOptions(entries, capability),
     [capability, entries],
+  );
+  const options = useMemo(
+    () => groups.flatMap((group) => group.options),
+    [groups],
   );
   const keyed = useMemo(
     () => new Map(options.map((entry) => [
@@ -69,11 +73,19 @@ export function CapabilityProfileSelect({
         value={keyed.has(selectedKey) ? selectedKey : ""}
       >
         <option value="">—</option>
-        {options.map((entry) => {
-          const selection = providerOptionSelection(entry);
-          const key = providerOptionKey(selection);
-          return <option key={key} value={key}>{providerOptionLabel(entry)}</option>;
-        })}
+        {groups.map((group) => (
+          <optgroup key={group.key} label={group.label}>
+            {group.options.map((entry) => {
+              const selection = providerOptionSelection(entry);
+              const key = providerOptionKey(selection);
+              return (
+                <option key={key} value={key}>
+                  {providerOptionModelLabel(entry)}
+                </option>
+              );
+            })}
+          </optgroup>
+        ))}
       </select>
     </label>
   );

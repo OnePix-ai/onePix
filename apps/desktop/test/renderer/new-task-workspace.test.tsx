@@ -98,6 +98,9 @@ function apiHarness() {
       start: batchStart,
       subscribe: vi.fn(() => () => undefined),
     },
+    library: {
+      list: vi.fn(async () => ({ items: [], schema_version: 1, total: 0 })),
+    },
     providers: {
       actionTransferCatalog: vi.fn(async () => []),
       capabilityCatalog: vi.fn(async () => ({
@@ -427,7 +430,7 @@ describe("NewTaskWorkspace", () => {
     expect(within(product as HTMLElement).getByText("无")).toBeDefined();
   });
 
-  it("orders task settings, the centered composer, suggestions, then conversation", async () => {
+  it("puts task settings first inside the Agent composer without synthetic chat", async () => {
     renderWorkspace({
       display_title: "新任务",
       locked: false,
@@ -439,15 +442,10 @@ describe("NewTaskWorkspace", () => {
     expect(manual.getAttribute("aria-checked")).toBe("false");
     const composer = screen.getByRole("group", { name: "Agent 创作区" });
     const settings = screen.getByRole("button", { name: "任务设置" });
-    const suggestions = await screen.findByLabelText("创作建议");
-    const conversation = screen.getByRole("log", { name: "Agent 对话" });
-    expect(settings.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING)
-      .not.toBe(0);
-    expect(composer.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING)
-      .not.toBe(0);
-    expect(suggestions.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING)
-      .not.toBe(0);
-    expect(within(composer).queryByRole("button", { name: "任务设置" })).toBeNull();
+    expect(within(composer).getByRole("button", { name: "任务设置" })).toBe(settings);
+    expect(composer.firstElementChild).toBe(settings.closest(".new-task-settings"));
+    expect(screen.queryByLabelText("创作建议")).toBeNull();
+    expect(screen.queryByRole("log", { name: "Agent 对话" })).toBeNull();
     expect(settings.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("textbox", { name: "任务名称" })).toBeNull();
     expect(within(composer).getByRole("textbox", {
@@ -462,25 +460,6 @@ describe("NewTaskWorkspace", () => {
       .toBe("新任务");
     expect((screen.getByRole("combobox", { name: "项目（可选）" }) as HTMLSelectElement).value)
       .toBe("");
-  });
-
-  it("does not reserve empty conversation height above the Agent composer", () => {
-    const style = document.createElement("style");
-    style.textContent = appCss;
-    document.head.append(style);
-    try {
-      renderWorkspace({
-        display_title: "新任务",
-        locked: false,
-        output_policy: "global",
-        reconfirmOutput: false,
-      });
-
-      const conversation = screen.getByRole("log", { name: "Agent 对话" });
-      expect(getComputedStyle(conversation).minHeight).toBe("");
-    } finally {
-      style.remove();
-    }
   });
 
   it("visually hides task settings whenever the disclosure is collapsed", async () => {
@@ -510,7 +489,7 @@ describe("NewTaskWorkspace", () => {
     }
   });
 
-  it("turns an Agent suggestion into an editable conversation goal", async () => {
+  it("keeps the empty Agent goal focused on direct free-form creation", async () => {
     renderWorkspace({
       display_title: "新任务",
       locked: false,
@@ -519,11 +498,8 @@ describe("NewTaskWorkspace", () => {
     });
 
     const goal = await screen.findByRole("textbox", { name: "描述你想创作的内容" });
-    await userEvent.setup().click(screen.getByRole("button", {
-      name: "制作一支新品发布短片",
-    }));
-    expect((goal as HTMLTextAreaElement).value).toBe("制作一支新品发布短片");
-    expect(document.activeElement).toBe(goal);
+    expect((goal as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByRole("button", { name: "制作一支新品发布短片" })).toBeNull();
   });
 
   it("keeps the workspace editable while Agent restores its current session", async () => {
@@ -768,7 +744,7 @@ describe("NewTaskWorkspace", () => {
     }, { api: harness.api });
     const user = userEvent.setup();
 
-    await user.click(await screen.findByText("模型设置", { selector: "summary" }));
+    await user.click(await screen.findByRole("button", { name: "模型设置" }));
     const planning = screen.getByRole("combobox", { name: /规划/ });
     await user.selectOptions(
       planning,
@@ -789,6 +765,7 @@ describe("NewTaskWorkspace", () => {
       reconfirmOutput: false,
     });
 
+    await user.click(await screen.findByRole("button", { name: "模型设置" }));
     const freshPlanning = await screen.findByRole("combobox", { name: /规划/ });
     expect(freshPlanning).toHaveProperty("value", "");
     await user.type(

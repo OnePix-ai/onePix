@@ -2825,6 +2825,22 @@ describe("AgentUtilityService", () => {
     expect(serialized).not.toContain("raw_model_output");
   });
 
+  it("projects only requested exact Skill references for renderer recovery", () => {
+    const selectedSkills = [
+      { id: "brand-tone", version: "1.2.0" },
+      { id: "shot-rhythm", version: "2.0.0" },
+    ] as const;
+    const session = agentSessionSchema.parse({
+      ...internalSession(),
+      goal_request: { ...GOAL, selected_skills: selectedSkills },
+    });
+
+    const projected = projectAgentSessionView(session, OWNER_TOKEN);
+
+    expect(projected.selected_skills).toEqual(selectedSkills);
+    expect(JSON.stringify(projected)).not.toContain("goal_request");
+  });
+
   it("projects the execution kind and only the Batch topics needed by Renderer routing", () => {
     const projected = projectAgentSessionView(
       batchPlannedSession("b".repeat(64), ["first", "second"]),
@@ -3543,6 +3559,111 @@ describe("DesktopAgentPlanningPreparer", () => {
       { id: "script-to-video", version: "1.0.0" },
       { id: "batch", version: "1.0.0" },
     ]]);
+  });
+
+  it("appends additional exact Skills in stable order without duplicating required Skills", async () => {
+    const selectedSkills: unknown[] = [];
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble(input) {
+          selectedSkills.push(input.selected_skills);
+          return {
+            context: { agent_session_id: SESSION_ID } as never,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: {
+        async selection() {
+          return {
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+            model_digest: "d".repeat(64),
+            model_id: "agent-model",
+            planning_model_digest: "d".repeat(64),
+            profile_id: "provider_profile_01j00000000000000000000000",
+            provider_id: "openai-compatible",
+            resolved_model_policy: {
+              execution: {},
+              planning: {
+                model_id: "agent-model",
+                profile_id: "provider_profile_01j00000000000000000000000",
+                provider_id: "openai-compatible",
+              },
+              schema_version: 1,
+            },
+            snapshot_id: "provider_snapshot_fixture",
+          };
+        },
+      },
+      toolMetadata: [],
+    });
+
+    await preparer.prepare(agentGoalRequestSchema.parse({
+      ...GOAL,
+      selected_skills: [
+        { id: "shot-rhythm", version: "2.0.0" },
+        { id: "script-to-video", version: "1.0.0" },
+        { id: "brand-tone", version: "1.2.0" },
+      ],
+    }), SESSION_ID);
+
+    expect(selectedSkills).toEqual([[
+      { id: "script-to-video", version: "1.0.0" },
+      { id: "batch", version: "1.0.0" },
+      { id: "brand-tone", version: "1.2.0" },
+      { id: "shot-rhythm", version: "2.0.0" },
+    ]]);
+  });
+
+  it("rejects a required plus additional Skill union above the context limit", async () => {
+    let assemblyCalls = 0;
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble() {
+          assemblyCalls += 1;
+          throw new Error("over-limit Skills must not assemble context");
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: {
+        async selection() {
+          return {
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+            model_digest: "d".repeat(64),
+            model_id: "agent-model",
+            planning_model_digest: "d".repeat(64),
+            profile_id: "provider_profile_01j00000000000000000000000",
+            provider_id: "openai-compatible",
+            resolved_model_policy: {
+              execution: {},
+              planning: {
+                model_id: "agent-model",
+                profile_id: "provider_profile_01j00000000000000000000000",
+                provider_id: "openai-compatible",
+              },
+              schema_version: 1,
+            },
+            snapshot_id: "provider_snapshot_fixture",
+          };
+        },
+      },
+      toolMetadata: [],
+    });
+    const goal = agentGoalRequestSchema.parse({
+      ...GOAL,
+      selected_skills: Array.from({ length: 64 }, (_, index) => ({
+        id: `additional-skill-${index}`,
+        version: "1.0.0",
+      })),
+    });
+
+    await expect(preparer.prepare(goal, SESSION_ID)).rejects.toThrow(
+      "agent_skill_limit_exceeded",
+    );
+    expect(assemblyCalls).toBe(0);
   });
 });
 

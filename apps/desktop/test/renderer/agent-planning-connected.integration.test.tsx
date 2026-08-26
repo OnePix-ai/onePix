@@ -211,13 +211,16 @@ async function planFromRenderedWorkspace(harness: ConnectedAgentHarness) {
   const rendered = render(
     <AgentPlanningWorkspace
       api={harness.api}
+      libraryApi={{
+        list: async () => ({ items: [], schema_version: 1, total: 0 }),
+      }}
       onExecutionStarted={() => undefined}
       utilityReady
       workspace={{ display_title: "Connected task", output_policy: "global" }}
     />,
   );
 
-  await user.click(await screen.findByText("Model settings", { selector: "summary" }));
+  await user.click(await screen.findByRole("button", { name: "Model settings" }));
   await selectProfile(user, "Planning", STAGING_PROFILE_ID);
   await selectProfile(user, "Video", STAGING_PROFILE_ID);
   await user.type(

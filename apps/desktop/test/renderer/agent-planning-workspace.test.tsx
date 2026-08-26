@@ -152,12 +152,33 @@ const FAILED_SPEECH_MODEL = agentSessionViewSchema.parse({
   revision: 2,
   status: "failed",
 });
+const FAILED_WITH_RETIRED_SKILL = agentSessionViewSchema.parse({
+  ...FAILED_SPEECH_MODEL,
+  selected_skills: [{ id: "retired-skill", version: "3.0.0" }],
+});
 const DOCUMENT = agentDocumentViewSchema.parse({
   display_label: "brief.md",
   document_id: "doc-one",
   scope: { id: "local", kind: "user" },
   source_sha256: "1".repeat(64),
 });
+const SKILL_PAGE = {
+  items: [{
+    display_name: "Brand tone",
+    id: "skill.brand-tone",
+    kind: "skill" as const,
+    origin: "human-created" as const,
+    revision: 1,
+    schema_version: 1 as const,
+    scope: { kind: "global" as const },
+    status: "active" as const,
+    skill_reference: { id: "brand-tone", version: "1.2.0" },
+    updated_at: NOW,
+    version: "1.2.0",
+  }],
+  schema_version: 1 as const,
+  total: 1,
+};
 
 function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
   const disposeAgent = vi.fn();
@@ -167,6 +188,7 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
     return vi.fn();
   });
   const taskSubscribe = vi.fn(() => vi.fn());
+  const libraryList = vi.fn<OnePixApi["library"]["list"]>(async () => SKILL_PAGE);
   let agentListener: Parameters<OnePixApi["agent"]["subscribe"]>[0] | undefined;
   const agent = {
     approveAndStart: vi.fn(async () => STARTED),
@@ -200,6 +222,7 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
       start: vi.fn(),
       subscribe: batchSubscribe,
     },
+    library: { list: libraryList },
     providers: {
       actionTransferCatalog: vi.fn(async () => []),
       capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
@@ -235,6 +258,7 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
     emit(session: AgentSessionViewV1, sequence: number) {
       act(() => agentListener?.({ schema_version: 1, sequence, session, timestamp: NOW }));
     },
+    libraryList,
     taskSubscribe,
   };
 }
@@ -242,7 +266,7 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
 afterEach(() => cleanup());
 
 describe("inline Agent planning workspace", () => {
-  it("places Model settings after the goal and context controls", async () => {
+  it("places Add Skill after context and Model settings after the goal controls", async () => {
     const harness = createWorkspaceApi();
     const user = userEvent.setup();
     render(
@@ -259,11 +283,18 @@ describe("inline Agent planning workspace", () => {
       name: "Describe what you want to create",
     });
     const addContext = screen.getByRole("button", { name: "Add context" });
-    const modelSettings = screen.getByText("Model settings", { selector: "summary" });
+    const addSkill = screen.getByRole("button", { name: "Add Skill" });
+    const modelSettings = screen.getByRole("button", { name: "Model settings" });
     expect(goal.compareDocumentPosition(modelSettings) & Node.DOCUMENT_POSITION_FOLLOWING)
       .not.toBe(0);
     expect(addContext.compareDocumentPosition(modelSettings) & Node.DOCUMENT_POSITION_FOLLOWING)
       .not.toBe(0);
+    expect(addContext.compareDocumentPosition(addSkill) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .not.toBe(0);
+    expect(addContext.closest(".agent-composer-toolbar"))
+      .toBe(addSkill.closest(".agent-composer-toolbar"));
+    expect(screen.queryByLabelText("Prompt suggestions")).toBeNull();
+    expect(screen.queryByRole("log", { name: "Agent conversation" })).toBeNull();
   });
 
   it("shows a localized missing capability without provider or model details", async () => {
@@ -288,6 +319,39 @@ describe("inline Agent planning workspace", () => {
     const status = await screen.findByText("Required Speech model unavailable");
     expect(status.textContent).toBe("Required Speech model unavailable");
     expect(harness.agent.plan).toHaveBeenCalledOnce();
+  });
+
+  it("restores unavailable Skills once and blocks Create until the user removes them", async () => {
+    const harness = createWorkspaceApi(FAILED_WITH_RETIRED_SKILL);
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    expect(await screen.findByText("retired-skill · 3.0.0 · Unavailable"))
+      .toBeDefined();
+    await user.type(
+      screen.getByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a concise launch video.",
+    );
+    const create = screen.getByRole("button", { name: "Create" });
+    expect(create).toHaveProperty("disabled", true);
+
+    await user.click(screen.getByRole("button", { name: "Remove retired-skill" }));
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+    harness.emit(agentSessionViewSchema.parse({
+      ...FAILED_WITH_RETIRED_SKILL,
+      revision: 3,
+      updated_at: "2026-08-05T09:01:00.000Z",
+    }), 1);
+    expect(screen.queryByText("retired-skill · 3.0.0 · Unavailable")).toBeNull();
+    expect(create).toHaveProperty("disabled", false);
   });
 
   it("keeps an applied render style as overridable Agent defaults when Manual is turned off", async () => {
@@ -463,6 +527,8 @@ describe("inline Agent planning workspace", () => {
     await user.type(goal, "Create a concise launch video.");
     await user.click(screen.getByRole("button", { name: "Add context" }));
     expect(await screen.findByText("brief.md")).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Add Skill" }));
+    await user.click(await screen.findByRole("checkbox", { name: /Brand tone/ }));
     expect(container.textContent).not.toContain("/tmp/");
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
@@ -491,6 +557,7 @@ describe("inline Agent planning workspace", () => {
           { id: "local", kind: "user" },
         ],
         goal: "Create a concise launch video.",
+        selected_skills: [{ id: "brand-tone", version: "1.2.0" }],
       }),
       workspace: { display_title: "新任务", output_policy: "global" },
     }));
@@ -869,7 +936,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.click(await screen.findByText("Model settings", { selector: "summary" }));
+    await user.click(await screen.findByRole("button", { name: "Model settings" }));
     const planning = screen.getByRole("combobox", { name: /Planning/ });
     await user.type(
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
@@ -949,7 +1016,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.click(await screen.findByText("Model settings", { selector: "summary" }));
+    await user.click(await screen.findByRole("button", { name: "Model settings" }));
     const speech = screen.getByRole("combobox", { name: "Speech" });
     const speechOption = within(speech).getByRole("option", { name: "Speech model" });
     await user.selectOptions(speech, speechOption.getAttribute("value")!);

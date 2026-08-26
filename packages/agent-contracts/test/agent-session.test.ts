@@ -343,6 +343,38 @@ describe("Agent session-oriented V2 contracts", () => {
     })).toThrow(/unique/i);
   });
 
+  test("accepts only bounded unique exact Skill references on a desktop goal", () => {
+    const selectedSkills = [
+      { id: "brand-tone", version: "1.2.0" },
+      { id: "shot-rhythm", version: "2.0.0" },
+    ] as const;
+    expect(agentGoalRequestSchema.parse({
+      ...validGoal,
+      selected_skills: selectedSkills,
+    })).toMatchObject({ selected_skills: selectedSkills });
+    expect(() => agentGoalRequestSchema.parse({
+      ...validGoal,
+      selected_skills: [selectedSkills[0], selectedSkills[0]],
+    })).toThrow(/unique|duplicate/i);
+    expect(() => agentGoalRequestSchema.parse({
+      ...validGoal,
+      selected_skills: Array.from({ length: 65 }, (_, index) => ({
+        id: `skill-${index}`,
+        version: "1.0.0",
+      })),
+    })).toThrow();
+    for (const selectedSkill of [
+      { id: "/private/skill", version: "1.0.0" },
+      { id: "brand-tone", instructions: "hidden", version: "1.0.0" },
+      { id: "brand-tone", version: "Authorization: Bearer secret-value" },
+    ]) {
+      expect(() => agentGoalRequestSchema.parse({
+        ...validGoal,
+        selected_skills: [selectedSkill],
+      })).toThrow();
+    }
+  });
+
   test("accepts strict versioned exact request model overrides", () => {
     expect(agentExactModelSelectionSchema.parse(exactVideoWorkflowSelection))
       .toEqual(exactVideoWorkflowSelection);

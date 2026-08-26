@@ -266,6 +266,29 @@ describe("closed Agent desktop contracts", () => {
     })).toThrow();
   });
 
+  it("publishes only exact selected Skill references in the session view", () => {
+    const selectedSkills = [
+      { id: "brand-tone", version: "1.2.0" },
+      { id: "shot-rhythm", version: "2.0.0" },
+    ] as const;
+    expect(agentSessionViewSchema.parse({
+      ...sessionView,
+      selected_skills: selectedSkills,
+    })).toMatchObject({ selected_skills: selectedSkills });
+    expect(() => agentSessionViewSchema.parse({
+      ...sessionView,
+      selected_skills: [selectedSkills[0], selectedSkills[0]],
+    })).toThrow(/unique|duplicate/i);
+    expect(() => agentSessionViewSchema.parse({
+      ...sessionView,
+      selected_skills: [{
+        id: "brand-tone",
+        instructions: "hidden",
+        version: "1.2.0",
+      }],
+    })).toThrow();
+  });
+
   it.each([
     { error: { code: "internal_error", retryable: true }, status: "failed" },
     { interrupted_from: "starting", status: "interrupted" },
