@@ -756,6 +756,7 @@ export function TaskWorkspace({
         {creationSurface === "agent" ? (
           <AgentPlanningWorkspace
             api={api.agent}
+            libraryApi={api.library}
             {...(initialTaskDraft?.kind === "agent"
               ? { initialDraft: initialTaskDraft }
               : {})}

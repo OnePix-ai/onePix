@@ -1621,8 +1621,6 @@ h3 {
 .agent-planning-workspace {
   display: grid;
   gap: 14px;
-  margin: 0 auto;
-  max-width: 920px;
   min-width: 0;
   width: 100%;
 }
@@ -1725,8 +1723,6 @@ h3 {
   box-shadow: 0 10px 30px color-mix(in srgb, var(--color-text) 7%, transparent);
   display: grid;
   gap: 10px;
-  justify-self: center;
-  max-width: 720px;
   min-width: 0;
   padding: 10px 12px 12px;
   width: 100%;
@@ -1763,6 +1759,7 @@ h3 {
 .agent-composer-toolbar {
   align-items: center;
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   justify-content: space-between;
 }
@@ -1791,7 +1788,7 @@ h3 {
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
-  grid-column: 1 / -1;
+  flex-basis: 100%;
   min-width: 0;
 }
 
@@ -1820,10 +1817,11 @@ h3 {
   border-radius: 8px;
   display: grid;
   gap: 8px;
-  grid-column: 1 / -1;
+  flex-basis: 100%;
   margin: 0;
   min-width: 0;
   padding: 10px;
+  width: 100%;
 }
 
 .agent-skill-picker__panel legend {

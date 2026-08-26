@@ -211,6 +211,9 @@ async function planFromRenderedWorkspace(harness: ConnectedAgentHarness) {
   const rendered = render(
     <AgentPlanningWorkspace
       api={harness.api}
+      libraryApi={{
+        list: async () => ({ items: [], schema_version: 1, total: 0 }),
+      }}
       onExecutionStarted={() => undefined}
       utilityReady
       workspace={{ display_title: "Connected task", output_policy: "global" }}

@@ -15,11 +15,13 @@ import {
 import type {
   AgentManagedToolName,
   AgentModelOverridesV1,
+  AgentSkillReferenceV1,
 } from "@onepix/agent-contracts";
 import { Bot, LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentApi } from "../../../../preload/agent-api.js";
+import type { OnePixApi } from "../../../../preload/api.js";
 import { useAgentSession } from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentPlanReview } from "./AgentPlanReview.js";
@@ -28,6 +30,7 @@ import {
   areAgentModelSelectionsValid,
   effectivePlanningSelection,
 } from "./AgentModelSettings.js";
+import { AgentSkillPicker } from "./AgentSkillPicker.js";
 
 const DEFAULT_BUDGET = Object.freeze({
   max_approval_points: 4,
@@ -59,6 +62,7 @@ function referencedContextScopes(
 interface AgentPlanningWorkspaceProps {
   readonly api: AgentApi;
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "agent" }>;
+  readonly libraryApi: Pick<OnePixApi["library"], "list">;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onInitializationChange?: (initializing: boolean) => void;
   readonly onExecutionStarted: (
@@ -76,6 +80,7 @@ interface AgentPlanningWorkspaceProps {
 export function AgentPlanningWorkspace({
   api,
   initialDraft,
+  libraryApi,
   onActiveChange,
   onExecutionStarted,
   onInitializationChange,
@@ -98,7 +103,10 @@ export function AgentPlanningWorkspace({
     readonly AgentManagedToolName[]
   >([]);
   const [modelOverrides, setModelOverrides] = useState<AgentModelOverridesV1>();
+  const [selectedSkills, setSelectedSkills] = useState<readonly AgentSkillReferenceV1[]>([]);
+  const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
   const editedSession = useRef<string | undefined>(undefined);
+  const restoredSkillSession = useRef<string | undefined>(undefined);
   const goalRef = useRef<HTMLTextAreaElement>(null);
   const startedTask = useRef<string | undefined>(undefined);
   const goalBytes = new TextEncoder().encode(goal).byteLength;
@@ -109,7 +117,8 @@ export function AgentPlanningWorkspace({
   const available = utilityReady && controller.availability?.available === true;
   const modelSelectionsValid = controller.availability?.available === true &&
     areAgentModelSelectionsValid(controller.availability, modelOverrides);
-  const canCreate = !controller.active && available && modelSelectionsValid && goalValid;
+  const canCreate = !controller.active && available && modelSelectionsValid &&
+    selectedSkillsValid && goalValid;
   const availableManagedTools = (() => {
     const availability = controller.availability;
     if (availability?.available !== true) return [];
@@ -153,6 +162,14 @@ export function AgentPlanningWorkspace({
   useEffect(() => {
     const current = controller.session;
     if (
+      current !== undefined &&
+      submittedGoal === undefined &&
+      restoredSkillSession.current !== current.agent_session_id
+    ) {
+      restoredSkillSession.current = current.agent_session_id;
+      setSelectedSkills(current.selected_skills ?? []);
+    }
+    if (
       current?.status === "awaiting_approval" &&
       editedSession.current !== current.agent_session_id
     ) {
@@ -170,7 +187,7 @@ export function AgentPlanningWorkspace({
       startedTask.current = current.pipeline_task_id;
       onExecutionStarted(current.pipeline_task_id, current.plan?.execution);
     }
-  }, [controller.session, goal, onExecutionStarted]);
+  }, [controller.session, goal, onExecutionStarted, submittedGoal]);
 
   useLayoutEffect(() => {
     if (editing && editedSession.current !== undefined) goalRef.current?.focus();
@@ -196,6 +213,7 @@ export function AgentPlanningWorkspace({
       ...(modelOverrides === undefined ? {} : { model_overrides: modelOverrides }),
       prompt_version: "1.0.0",
       schema_version: 1,
+      ...(selectedSkills.length === 0 ? {} : { selected_skills: selectedSkills }),
       skill_set_version: "1.0.0",
     });
     setSubmittedGoal(request.goal);
@@ -215,6 +233,7 @@ export function AgentPlanningWorkspace({
     modelOverrides,
     projectId,
     selectedManagedTools,
+    selectedSkills,
     taskCreationDefaults,
     workspace,
   ]);
@@ -256,32 +275,12 @@ export function AgentPlanningWorkspace({
   const showReview = !editing
     && controller.session?.plan !== undefined
     && controller.session?.status === "awaiting_approval";
-  const suggestions = [
-    t("agent.suggestion.launch"),
-    t("agent.suggestion.story"),
-    t("agent.suggestion.assets"),
-  ];
-
-  const chooseSuggestion = useCallback((suggestion: string) => {
-    setGoal(suggestion);
-    queueMicrotask(() => goalRef.current?.focus());
-  }, []);
-
-  const conversation = (
+  const conversation = submittedGoal !== undefined || showReview ? (
     <div
       aria-label={t("agent.conversation.label")}
       className="agent-conversation"
       role="log"
     >
-        <div className="agent-message agent-message--assistant agent-welcome-message">
-          <span aria-hidden="true" className="agent-message-avatar">
-            <Bot size={18} />
-          </span>
-          <div className="agent-message-bubble">
-            <strong>{t("agent.welcome.heading")}</strong>
-            <p>{t("agent.welcome.copy")}</p>
-          </div>
-        </div>
         {submittedGoal !== undefined ? (
           <article aria-label={t("agent.message.you")} className="agent-message agent-message--user">
             <div className="agent-message-bubble"><p>{submittedGoal}</p></div>
@@ -307,16 +306,16 @@ export function AgentPlanningWorkspace({
           </article>
         ) : null}
     </div>
-  );
+  ) : null;
 
   return (
     <div className="agent-planning-workspace">
-      {settings}
       <div
         aria-label={t("agent.composer.label")}
         className="agent-composer"
         role="group"
       >
+        {settings}
         {showReview && controller.errorCode !== undefined ? (
           <p className="agent-inline-status" role="alert">
             {actionStatusText}
@@ -385,6 +384,13 @@ export function AgentPlanningWorkspace({
             <Paperclip aria-hidden="true" size={16} />
             {t("agent.action.addContext")}
           </button>
+          <AgentSkillPicker
+            disabled={busy || showReview}
+            libraryApi={libraryApi}
+            onChange={setSelectedSkills}
+            onValidityChange={setSelectedSkillsValid}
+            selected={selectedSkills}
+          />
         </div>
         {controller.documents.length > 0 ? (
           <ul aria-label={t("agent.context.list")} className="agent-context-list">
@@ -448,19 +454,6 @@ export function AgentPlanningWorkspace({
           </div>
         ) : null}
       </div>
-      {editing && !busy && !showReview && goal.trim().length === 0 ? (
-        <div aria-label={t("agent.suggestions.label")} className="agent-suggestions">
-          {suggestions.map((suggestion) => (
-            <button
-              key={suggestion}
-              onClick={() => chooseSuggestion(suggestion)}
-              type="button"
-            >
-              {suggestion}
-            </button>
-          ))}
-        </div>
-      ) : null}
       {conversation}
     </div>
   );
