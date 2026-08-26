@@ -20,6 +20,10 @@ export interface AgentSkillPickerProps {
 }
 
 type LoadState = "error" | "idle" | "loading" | "ready";
+type SelectableSkillSummary = RendererLibrarySummaryV1 & {
+  readonly skill_reference: AgentSkillReferenceV1;
+  readonly version: string;
+};
 
 export function AgentSkillPicker({
   disabled = false,
@@ -30,7 +34,7 @@ export function AgentSkillPicker({
 }: AgentSkillPickerProps): React.JSX.Element {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const [records, setRecords] = useState<readonly RendererLibrarySummaryV1[]>([]);
+  const [records, setRecords] = useState<readonly SelectableSkillSummary[]>([]);
   const [state, setState] = useState<LoadState>("idle");
 
   const load = useCallback(async (): Promise<void> => {
@@ -55,7 +59,7 @@ export function AgentSkillPicker({
   }, [load, open, selected.length, state]);
 
   const available = useMemo(
-    () => new Map(records.map((record) => [skillIdentity(record), record])),
+    () => new Map(records.map((record) => [skillIdentity(record.skill_reference), record])),
     [records],
   );
   const selectionValid = selected.length === 0 || (
@@ -68,9 +72,8 @@ export function AgentSkillPicker({
     onValidityChange?.(selectionValid);
   }, [onValidityChange, selectionValid]);
 
-  const toggle = useCallback((record: RendererLibrarySummaryV1): void => {
-    if (record.version === undefined) return;
-    const reference = { id: record.id, version: record.version };
+  const toggle = useCallback((record: SelectableSkillSummary): void => {
+    const reference = record.skill_reference;
     const identity = skillIdentity(reference);
     if (selected.some((candidate) => skillIdentity(candidate) === identity)) {
       onChange(selected.filter((candidate) => skillIdentity(candidate) !== identity));
@@ -146,7 +149,7 @@ export function AgentSkillPicker({
           ) : (
             <div className="agent-skill-picker__choices">
               {records.map((record) => {
-                const identity = skillIdentity(record);
+                const identity = skillIdentity(record.skill_reference);
                 const checked = selected.some((candidate) =>
                   skillIdentity(candidate) === identity
                 );
@@ -180,11 +183,11 @@ function skillIdentity(reference: {
 
 function selectableSkillSummaries(
   records: readonly unknown[],
-): readonly RendererLibrarySummaryV1[] {
-  const selected = new Map<string, RendererLibrarySummaryV1>();
+): readonly SelectableSkillSummary[] {
+  const selected = new Map<string, SelectableSkillSummary>();
   for (const record of records) {
     if (!isSelectableSkillSummary(record)) continue;
-    const identity = skillIdentity(record);
+    const identity = skillIdentity(record.skill_reference);
     if (!selected.has(identity)) selected.set(identity, record);
   }
   return [...selected.values()].sort((left, right) =>
@@ -195,7 +198,7 @@ function selectableSkillSummaries(
 
 function isSelectableSkillSummary(
   value: unknown,
-): value is RendererLibrarySummaryV1 & { readonly version: string } {
+): value is SelectableSkillSummary {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Partial<RendererLibrarySummaryV1>;
   return record.kind === "skill" &&
@@ -205,5 +208,10 @@ function isSelectableSkillSummary(
     typeof record.display_name === "string" &&
     record.display_name.length > 0 &&
     typeof record.version === "string" &&
-    record.version.length > 0;
+    record.version.length > 0 &&
+    record.skill_reference !== undefined &&
+    typeof record.skill_reference.id === "string" &&
+    record.skill_reference.id.length > 0 &&
+    typeof record.skill_reference.version === "string" &&
+    record.skill_reference.version === record.version;
 }

@@ -2710,6 +2710,14 @@ function projectLibraryPage(
       schema_version: 1,
       scope: record.scope,
       status: record.status,
+      ...(record.kind === "skill"
+        ? {
+            skill_reference: {
+              id: record.manifest.id,
+              version: record.manifest.version,
+            },
+          }
+        : {}),
       updated_at: record.updated_at,
       ...(version === undefined ? {} : { version }),
     });

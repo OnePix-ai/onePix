@@ -309,6 +309,27 @@ describe("Renderer library contracts", () => {
       ...summary(),
       version: `1.0.0-${"a".repeat(256)}`,
     }).success).toBe(false);
+    expect(rendererLibrarySummarySchema.parse({
+      ...summary(),
+      display_name: "Story review",
+      id: "skill.story-review",
+      kind: "skill",
+      skill_reference: { id: "story-review", version: "1.0.0" },
+      version: "1.0.0",
+    })).toMatchObject({
+      id: "skill.story-review",
+      skill_reference: { id: "story-review", version: "1.0.0" },
+    });
+    expect(rendererLibrarySummarySchema.safeParse({
+      ...summary(),
+      id: "skill.story-review",
+      kind: "skill",
+      version: "1.0.0",
+    }).success).toBe(false);
+    expect(rendererLibrarySummarySchema.safeParse({
+      ...summary(),
+      skill_reference: { id: "memory-invalid", version: "1.0.0" },
+    }).success).toBe(false);
 
     const invalidSkill = {
       created_at: TIMESTAMP,

@@ -165,13 +165,14 @@ const DOCUMENT = agentDocumentViewSchema.parse({
 const SKILL_PAGE = {
   items: [{
     display_name: "Brand tone",
-    id: "brand-tone",
+    id: "skill.brand-tone",
     kind: "skill" as const,
     origin: "human-created" as const,
     revision: 1,
     schema_version: 1 as const,
     scope: { kind: "global" as const },
     status: "active" as const,
+    skill_reference: { id: "brand-tone", version: "1.2.0" },
     updated_at: NOW,
     version: "1.2.0",
   }],

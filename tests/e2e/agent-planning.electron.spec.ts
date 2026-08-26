@@ -39,10 +39,14 @@ interface MainDiagnostics {
 
 interface AgentLayoutSnapshot {
   readonly clippedControls: string[];
+  readonly composerFillsWorkspace: boolean;
   readonly controlsOverlap: boolean;
   readonly nestedCards: number;
   readonly overflow: boolean;
   readonly primaryActions: number;
+  readonly settingsFirst: boolean;
+  readonly summaryChipsContained: boolean;
+  readonly toolbarOrder: boolean;
 }
 
 test("routes an Agent-created Batch through Batch progress to completion", async ({}, testInfo) => {
@@ -163,9 +167,16 @@ async function plan(page: Page, goal: string): Promise<void> {
 }
 
 async function waitForReview(page: Page): Promise<void> {
-  await expect(page.getByRole("heading", { name: "Plan review" })).toBeVisible({
-    timeout: 20_000,
+  await expect.poll(() => page.evaluate(async () =>
+    (await window.onePix.agent.current()).session
+  ), { timeout: 20_000 }).toMatchObject({
+    status: expect.stringMatching(/^(?:awaiting_approval|failed)$/u),
   });
+  const current = await page.evaluate(async () => (await window.onePix.agent.current()).session);
+  if (current?.status === "failed") {
+    throw new Error(`Agent planning failed: ${current.error?.code ?? "unknown"}`);
+  }
+  await expect(page.getByRole("heading", { name: "Plan review" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Approve and run" })).toBeEnabled();
 }
 
@@ -196,12 +207,30 @@ async function agentLayoutSnapshot(page: Page): Promise<AgentLayoutSnapshot> {
     });
     return {
       clippedControls,
+      composerFillsWorkspace: (() => {
+        const workspace = document.querySelector(".agent-planning-workspace")
+          ?.getBoundingClientRect();
+        const composer = document.querySelector(".agent-composer")?.getBoundingClientRect();
+        return workspace !== undefined && composer !== undefined &&
+          Math.abs(workspace.width - composer.width) <= 1;
+      })(),
       controlsOverlap,
       nestedCards: document.querySelectorAll(".agent-plan-review .task-card, .task-card .task-card")
         .length,
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
       primaryActions: [...document.querySelectorAll(".agent-planning-workspace .action-button")]
         .filter(visible).length,
+      settingsFirst: document.querySelector(".agent-composer")?.firstElementChild
+        ?.classList.contains("new-task-settings") === true,
+      summaryChipsContained: [...document.querySelectorAll<HTMLElement>(
+        ".collapsible-settings__chips",
+      )].every((chips) => chips.scrollWidth <= chips.clientWidth + 1),
+      toolbarOrder: (() => {
+        const toolbar = document.querySelector(".agent-composer-toolbar");
+        const labels = [...(toolbar?.querySelectorAll("button") ?? [])]
+          .map((button) => button.textContent?.trim());
+        return labels[0] === "Add context" && labels[1] === "Add Skill";
+      })(),
     };
   });
 }
@@ -259,15 +288,32 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
 
     await enterAgent(page);
     await expect(page.getByText("Agent planning unavailable")).toHaveCount(0);
+    await expect(page.getByText("What would you like to create?")).toHaveCount(0);
+    await expect(page.getByLabel("Prompt suggestions")).toHaveCount(0);
+    await expect(page.getByRole("log", { name: "Agent conversation" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Add Skill" }).click();
+    const skillPicker = page.getByRole("group", { name: "Skill picker" });
+    await expect(skillPicker).toBeVisible();
+    await skillPicker.getByRole("checkbox", { name: /script-to-video/iu }).click();
+    await page.getByRole("button", { name: "Add Skill" }).click();
+    await expect(skillPicker).toHaveCount(0);
+    await expect(page.getByText(/script-to-video · 1\.0\.0/iu)).toBeVisible();
     await plan(page, "Create a concise deterministic launch video.");
     await waitForReview(page);
     expect(await agentLayoutSnapshot(page)).toEqual({
       clippedControls: [],
+      composerFillsWorkspace: true,
       controlsOverlap: false,
       nestedCards: 0,
       overflow: false,
       primaryActions: 1,
+      settingsFirst: true,
+      summaryChipsContained: true,
+      toolbarOrder: true,
     });
+    await expect.poll(() => page.evaluate(async () =>
+      (await window.onePix.agent.current()).session?.selected_skills ?? []
+    )).toContainEqual({ id: "script-to-video", version: "1.0.0" });
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByText(/chat history/iu)).toHaveCount(0);
 
@@ -354,10 +400,14 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await page.setViewportSize({ height: 844, width: 390 });
     expect(await agentLayoutSnapshot(page)).toEqual({
       clippedControls: [],
+      composerFillsWorkspace: true,
       controlsOverlap: false,
       nestedCards: 0,
       overflow: false,
       primaryActions: 1,
+      settingsFirst: true,
+      summaryChipsContained: true,
+      toolbarOrder: true,
     });
     const compactScreenshot = testInfo.outputPath("agent-planning-390x844.png");
     await page.screenshot({ path: compactScreenshot, scale: "css" });
