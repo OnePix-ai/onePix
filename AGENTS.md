@@ -26,3 +26,14 @@ The legacy source implementation is maintained outside this repository and remai
 - Follow test-first development for runtime behavior.
 - Keep package exports narrow and version runtime schemas with Zod.
 - Preserve frozen legacy behavior until a reviewed compatibility test explicitly permits divergence.
+
+## Verification Rules
+
+- During TDD, run the smallest focused failing test and its direct regression set.
+- After the final code change, run `pnpm verify:task` once.
+- Do not run full E2E, packaging, Release Hardening, Agent Creation, performance,
+  stability, or supply-chain evidence gates for an ordinary task unless the
+  verifier escalates, the task changes those systems, or the user requests them.
+- A code change after a passing task verification invalidates that result.
+- Report executed and omitted checks with reasons. Development verification is
+  not Candidate or trusted release evidence.

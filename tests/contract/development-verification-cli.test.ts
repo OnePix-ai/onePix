@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error Executable CLI module intentionally has no declaration file.
@@ -31,7 +33,28 @@ const plan = Object.freeze({
   scopes: Object.freeze(["documentation"]),
 });
 
+const repositoryRoot = resolve(import.meta.dirname, "../..");
+const agentGuide = readFileSync(resolve(repositoryRoot, "AGENTS.md"), "utf8");
+const verificationGuide = readFileSync(
+  resolve(repositoryRoot, "docs/development/verification.md"),
+  "utf8",
+);
+const readme = readFileSync(resolve(repositoryRoot, "README.md"), "utf8");
+
 describe("development verification CLI", () => {
+  it("publishes the development-only verification policy", () => {
+    expect(agentGuide).toContain("pnpm verify:task");
+    expect(agentGuide).toContain("smallest focused failing test");
+    expect(agentGuide).toContain("Candidate");
+    expect(agentGuide).toContain("Do not run full E2E");
+    expect(verificationGuide).toContain("development-feedback-v1");
+    expect(verificationGuide).toContain("pnpm verify:full");
+    expect(verificationGuide.replace(/\s+/g, " ")).toContain(
+      "not accepted as release, trusted, package, or supply-chain evidence",
+    );
+    expect(readme).toContain("pnpm verify:task");
+  });
+
   it("parses an optional base and explain flag for changed modes", () => {
     expect(parseDevelopmentVerificationArgs(["task", "--base", "feature-base", "--explain"]))
       .toEqual({ base: "feature-base", explain: true, mode: "task" });

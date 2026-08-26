@@ -244,6 +244,20 @@ node scripts/verify-package.mjs release
 node scripts/verify-package.mjs --smoke release
 ```
 
+## Developer Verification
+
+For ordinary onePix development work, run the task verifier once after the
+final code change:
+
+```bash
+pnpm verify:task
+```
+
+It selects proportionate checks from the changed paths and writes
+development-only feedback. See [Development verification](docs/development/verification.md)
+for the Focused, Task, Integration, and Candidate levels, options, escalation,
+and reporting rules.
+
 ## Release Hardening Release Operations
 
 Run the complete Release Hardening gate only from a clean committed candidate:
