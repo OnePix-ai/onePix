@@ -19,7 +19,7 @@ describe("development verification change collection", () => {
 
   it("unites committed, staged, unstaged, and untracked paths", async () => {
     const outputs = new Map<string, Buffer>([
-      ["rev-parse\0--verify\0--end-of-options\0origin/main^{commit}", Buffer.from("b".repeat(40) + "\n")],
+      ["rev-parse\0--verify\0--quiet\0--end-of-options\0origin/main^{commit}", Buffer.from("b".repeat(40) + "\n")],
       ["merge-base\0HEAD\0" + "b".repeat(40), Buffer.from("c".repeat(40) + "\n")],
       ["rev-parse\0--verify\0--end-of-options\0HEAD^{commit}", Buffer.from("a".repeat(40) + "\n")],
       ["diff\0--name-status\0-z\0--find-renames\0" + "c".repeat(40) + "..HEAD", Buffer.from("M\0packages/domain/src/a.ts\0")],
@@ -91,7 +91,7 @@ describe("development verification change collection", () => {
     });
 
     expect(calls).toEqual([
-      ["rev-parse", "--verify", "--end-of-options", "feature/ref^{commit}"],
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", "feature/ref^{commit}"],
       ["merge-base", "HEAD", baseSha],
     ]);
     expect(result).toEqual({ base: "feature/ref", mergeBase });
@@ -113,7 +113,7 @@ describe("development verification change collection", () => {
       git: async (args: string[]) => {
         calls.push(args);
         if (args.at(-1) === "origin/main^{commit}") {
-          throw Object.assign(new Error("unknown revision"), { code: 128 });
+          throw Object.assign(new Error("unknown revision"), { code: 1 });
         }
         if (args.at(-1) === "main^{commit}") return Buffer.from(`${mainSha}\n`);
         if (args[0] === "merge-base") return Buffer.from(`${mergeBase}\n`);
@@ -123,23 +123,40 @@ describe("development verification change collection", () => {
     });
     expect(result).toEqual({ base: "main", mergeBase });
     expect(calls).toEqual([
-      ["rev-parse", "--verify", "--end-of-options", "origin/main^{commit}"],
-      ["rev-parse", "--verify", "--end-of-options", "main^{commit}"],
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", "origin/main^{commit}"],
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", "main^{commit}"],
       ["merge-base", "HEAD", mainSha],
     ]);
   });
 
-  it("does not hide an operational ref-resolution failure behind a fallback", async () => {
+  it("does not interpret an operational Git exit 128 as a missing fallback ref", async () => {
     const calls: string[][] = [];
     await expect(resolveDevelopmentBase({
       git: async (args: string[]) => {
         calls.push(args);
-        if (args.at(-1) === "origin/main^{commit}") throw new Error("Git adapter unavailable");
+        if (args.at(-1) === "origin/main^{commit}") {
+          throw Object.assign(new Error("Git repository is unavailable"), { code: 128 });
+        }
         return Buffer.from(`${"b".repeat(40)}\n`);
       },
       repositoryRoot: "/repo",
-    })).rejects.toThrow("Git adapter unavailable");
+    })).rejects.toThrow("Git repository is unavailable");
     expect(calls.some((args) => args.at(-1) === "main^{commit}")).toBe(false);
+  });
+
+  it("keeps a missing explicit base fatal under the quiet lookup protocol", async () => {
+    const calls: string[][] = [];
+    await expect(resolveDevelopmentBase({
+      base: "missing/ref",
+      git: async (args: string[]) => {
+        calls.push(args);
+        throw Object.assign(new Error("unknown revision"), { code: 1 });
+      },
+      repositoryRoot: "/repo",
+    })).rejects.toThrow("unknown revision");
+    expect(calls).toEqual([
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", "missing/ref^{commit}"],
+    ]);
   });
 
   it.each([

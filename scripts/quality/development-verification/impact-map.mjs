@@ -119,6 +119,7 @@ const RULES = Object.freeze([
   Object.freeze({
     id: "release-hardening",
     matches: (path) => path === "scripts/run-release-hardening-gate.mjs" ||
+      /^scripts\/run-release-hardening-production-scan(?:\.d\.mts|\.mjs)$/u.test(path) ||
       path.startsWith("scripts/quality/release-hardening/"),
     options: { candidateRequirement: CANDIDATE_REQUIREMENTS["release-hardening"], escalation: "INTEGRATION" },
   }),
@@ -138,6 +139,7 @@ const RULES = Object.freeze([
     id: "package-implementation",
     matches: (path) => /^scripts\/verify-package(?:\.runtime)?\.mjs$/u.test(path) ||
       /^scripts\/release\/package-policy(?:\.d\.mts|\.mjs)$/u.test(path) ||
+      path === "scripts/native-fs-guard/after-pack.mjs" ||
       path.startsWith("apps/desktop/build/") || path === "apps/desktop/package.json" ||
       /^electron-builder(?:\.release)?\.yml$/u.test(path),
     options: { candidateRequirement: CANDIDATE_REQUIREMENTS["package-implementation"], escalation: "INTEGRATION" },
@@ -148,6 +150,11 @@ const RULES = Object.freeze([
       !/^scripts\/release\/(?:supply-chain(?:-policy)?|package-policy)(?:\.d\.mts|\.mjs)$/u.test(path)) ||
       path.startsWith("packages/release/"),
     options: { candidateRequirement: CANDIDATE_REQUIREMENTS["release-implementation"], escalation: "INTEGRATION" },
+  }),
+  Object.freeze({
+    id: "repository-instructions",
+    matches: (path) => /(?:^|\/)AGENTS\.md$/u.test(path),
+    options: { escalation: "INTEGRATION" },
   }),
   Object.freeze({
     id: "global-electron",
@@ -211,7 +218,8 @@ export function classifyDevelopmentPath(path) {
   const validatedPath = validPath(path);
   const matches = RULES.filter((rule) => rule.matches(validatedPath));
   const specificMatch = matches.some((rule) => !["tests", "documentation"].includes(rule.id));
-  const ordinaryDocumentation = matches.some((rule) => rule.id === "documentation");
+  const ordinaryDocumentation = matches.some((rule) => rule.id === "documentation") &&
+    !matches.some((rule) => rule.id === "tests");
   if (!specificMatch && !ordinaryDocumentation) {
     matches.push(Object.freeze({
       id: "unknown-production",

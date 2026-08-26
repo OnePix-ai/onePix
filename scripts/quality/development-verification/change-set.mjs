@@ -121,9 +121,11 @@ function validBase(base) {
 async function resolveCandidate(git, base, { missingIsUndefined = false } = {}) {
   let resolvedOutput;
   try {
-    resolvedOutput = await git(["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`]);
+    resolvedOutput = await git([
+      "rev-parse", "--verify", "--quiet", "--end-of-options", `${base}^{commit}`,
+    ]);
   } catch (error) {
-    if (missingIsUndefined && error?.code === 128) return undefined;
+    if (missingIsUndefined && error?.code === 1) return undefined;
     throw error;
   }
   const resolved = commitId(resolvedOutput, "base");

@@ -28,7 +28,10 @@ For changed/task modes, the base resolves as explicit `--base <ref>`, then a
 locally resolvable `origin/main`, then `main`, and finally `HEAD`. The verifier
 does not fetch from the network. Explicit refs are bounded, reject leading
 dashes and control characters, and are canonicalized to a commit before Git
-computes the merge base. `verify:full` does not accept `--base`.
+computes the merge base. Automatic fallback probes refs with Git's quiet
+verification protocol and advances only for its missing-ref status; repository
+or other operational Git failures remain fatal. `verify:full` does not accept
+`--base`.
 
 The first planned command keeps the stable `git-diff-check` identifier, but its
 implementation is a repository-owned shell-free checker. It checks the complete
@@ -46,16 +49,19 @@ closed before command execution.
 ## Scope, escalation, and Candidate boundaries
 
 Documentation-only work normally runs `git diff --check` and any mapped
-documentation contracts. Ordinary Markdown and static documentation assets
-remain in this cheap path. Executable documentation artifacts such as
+documentation contracts. Ordinary Markdown under `docs/` and static
+documentation assets remain in this cheap path. Repository instruction files
+named `AGENTS.md` are operational and escalate to Integration wherever they
+occur. A path classified as a test also remains a test even when its filename
+ends in `.md`. Executable documentation artifacts such as
 `docs/quality/capability-inventory.json`, generic test files, workflow files,
 and unrecognized source or configuration files fail closed to Integration
-instead of receiving diff-only approval. Agent package changes select package tests,
-Agent-related contracts, and typecheck. Agent Utility, Main, Preload, or IPC
-work selects focused Desktop tests, typecheck, a desktop build, and Agent
-Planning E2E. Provider registry or settings work selects focused Provider tests,
-typecheck, and the relevant Provider Settings E2E. Templates, fonts, visual
-fixtures, and visual baselines select template checks and visual E2E.
+instead of receiving diff-only approval. Agent package changes select package
+tests, Agent-related contracts, and typecheck. Agent Utility, Main, Preload, or
+IPC work selects focused Desktop tests, typecheck, a desktop build, and Agent
+Planning E2E. Provider registry or settings work selects focused Provider
+tests, typecheck, and the relevant Provider Settings E2E. Templates, fonts,
+visual fixtures, and visual baselines select template checks and visual E2E.
 
 Shared contracts, persistence schemas, and deterministic Pipeline boundaries
 select deterministic-core and affected-consumer tests plus typecheck. Electron
@@ -72,12 +78,15 @@ entrypoints and implementations also record the exact existing command:
 
 - Agent Creation quality code and `scripts/run-agent-creation-gate.mjs` record
   `pnpm agent-creation:gate`.
-- Release Hardening quality code, its entrypoint, and release implementation
+- Release Hardening quality code, the gate and production-scan entrypoints
+  (including the production-scan declaration), and release implementation
   modules record `pnpm release-hardening:gate`.
 - `pnpm-lock.yaml` and the supply-chain implementation under `scripts/release`
   record `pnpm supply-chain:check`.
-- package verification, package-policy, desktop package hooks/manifests, and
-  Electron builder configuration record `pnpm package:current`.
+- package verification, package-policy, the repository-owned native filesystem
+  after-pack implementation and its desktop re-export, desktop package
+  hooks/manifests, and Electron builder configuration record
+  `pnpm package:current`.
 
 Task planning never starts a Candidate gate. Candidate gates still require their
 current clean committed candidate. When a Candidate-sensitive path changes, the

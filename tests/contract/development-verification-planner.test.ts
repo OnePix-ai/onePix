@@ -111,6 +111,7 @@ describe("development verification planner", () => {
   it.each([
     "apps/desktop/test/renderer-layout.electron.spec.ts",
     "tests/e2e/history-workbench.electron.spec.ts",
+    "tests/fixtures/prompt.md",
     ".github/workflows/desktop-build.yml",
     "vitest.config.ts",
     "docs/quality/capability-inventory.json",
@@ -118,6 +119,28 @@ describe("development verification planner", () => {
   ])("fails closed to Integration for unscoped executable, config, or test path %s", (path) => {
     const plan = planDevelopmentVerification({ changeSet: changeSet([path]), mode: "task" });
     expect(plan.escalation).toBe("INTEGRATION");
+    expect(plan.commands.map(({ id }: { id: string }) => id)).toEqual([
+      "git-diff-check",
+      "agent-skills-check",
+      "media-fixtures-check",
+      "templates-check",
+      "workflow-compile-check",
+      "typecheck",
+      "full-vitest",
+      "self-contained-check",
+      "desktop-build",
+      "renderer-layout",
+      "full-e2e",
+    ]);
+  });
+
+  it.each([
+    "AGENTS.md",
+    "packages/domain/AGENTS.md",
+  ])("treats repository instruction file %s as operational", (path) => {
+    const plan = planDevelopmentVerification({ changeSet: changeSet([path]), mode: "task" });
+    expect(plan.escalation).toBe("INTEGRATION");
+    expect(plan.scopes).toContain("repository-instructions");
     expect(plan.commands.map(({ id }: { id: string }) => id)).toEqual([
       "git-diff-check",
       "agent-skills-check",
@@ -179,6 +202,8 @@ describe("development verification planner", () => {
     ["scripts/run-agent-creation-gate.mjs", "pnpm agent-creation:gate"],
     ["scripts/quality/release-hardening/check.mjs", "pnpm release-hardening:gate"],
     ["scripts/run-release-hardening-gate.mjs", "pnpm release-hardening:gate"],
+    ["scripts/run-release-hardening-production-scan.mjs", "pnpm release-hardening:gate"],
+    ["scripts/run-release-hardening-production-scan.d.mts", "pnpm release-hardening:gate"],
     ["pnpm-lock.yaml", "pnpm supply-chain:check"],
     ["scripts/release/supply-chain.mjs", "pnpm supply-chain:check"],
     ["scripts/release/supply-chain-policy.mjs", "pnpm supply-chain:check"],
@@ -186,6 +211,7 @@ describe("development verification planner", () => {
     ["scripts/verify-package.runtime.mjs", "pnpm package:current"],
     ["scripts/release/package-policy.mjs", "pnpm package:current"],
     ["apps/desktop/build/after-pack.mjs", "pnpm package:current"],
+    ["scripts/native-fs-guard/after-pack.mjs", "pnpm package:current"],
     ["electron-builder.release.yml", "pnpm package:current"],
     ["scripts/release/candidate.mjs", "pnpm release-hardening:gate"],
     ["scripts/release/version.mjs", "pnpm release-hardening:gate"],
@@ -193,6 +219,15 @@ describe("development verification planner", () => {
     const plan = planDevelopmentVerification({ changeSet: changeSet([path]), mode: "task" });
     expect(plan.candidate_requirements).toContain(requirement);
     expect(plan.commands.map(({ id }: { id: string }) => id)).not.toContain(requirement);
+  });
+
+  it("does not broaden the native after-pack Candidate rule to adjacent utilities", () => {
+    const plan = planDevelopmentVerification({
+      changeSet: changeSet(["scripts/native-fs-guard/verify.mjs"]),
+      mode: "task",
+    });
+    expect(plan.escalation).toBe("INTEGRATION");
+    expect(plan.candidate_requirements).toEqual([]);
   });
 
   it("rejects visual verification on unsupported platforms before returning a plan", () => {
