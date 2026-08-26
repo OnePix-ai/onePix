@@ -34,6 +34,11 @@ const VIDEO_SELECTION = {
   profile_id: "provider_profile_00000000000000000000000002",
   provider_id: "dashscope",
 } as const;
+const UNAVAILABLE_DIRECT_SPEECH_SELECTION = {
+  model_id: "chatterbox",
+  profile_id: "provider_profile_00000000000000000000000003",
+  provider_id: "chatterbox-local",
+} as const;
 
 function digest(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -308,6 +313,27 @@ describe("Utility Digital Human fixture services", () => {
       },
       task_id: TASK_ID,
     }, SIGNAL, runtime())).rejects.toBeDefined();
+    expect(harness.synthesizeSpeech).not.toHaveBeenCalled();
+  });
+
+  it("delays marker-tagged unavailable direct speech until cancellation", async () => {
+    const harness = createHarness();
+    const controller = new AbortController();
+    const cancelled = harness.services.assets.synthesizeSpeech({
+      output: intended.narration,
+      script: "[onepix-fixture-delay-once] Direct voice.",
+      speech: {
+        mode: "direct",
+        reference_audio: null,
+        selection: UNAVAILABLE_DIRECT_SPEECH_SELECTION,
+        speed: 1.2,
+        voice_id: "digital-human-voice",
+      },
+      task_id: TASK_ID,
+    }, controller.signal, runtime());
+    controller.abort();
+
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
     expect(harness.synthesizeSpeech).not.toHaveBeenCalled();
   });
 
