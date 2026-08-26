@@ -19,6 +19,11 @@ function boundedBuffer(bytes, maximumBytes) {
   return bytes;
 }
 
+function mandatoryLimit(value, maximum, name) {
+  if (!Number.isSafeInteger(value) || value < 0) fail(`${name} is invalid`);
+  return Math.min(value, maximum);
+}
+
 function decodeToken(bytes, kind) {
   try {
     return decoder.decode(bytes);
@@ -43,7 +48,10 @@ function nulDelimitedTokens(bytes, { maximumBytes = MAXIMUM_GIT_OUTPUT_BYTES, ki
 }
 
 function validPath(path) {
-  if (typeof path !== "string" || path.length === 0 || path.includes("\0") || path.includes("\\") || path.startsWith("/")) {
+  if (
+    typeof path !== "string" || path.length === 0 || path.includes("\0") ||
+    path.includes("\\") || path.startsWith("/") || /^[A-Za-z]:\//u.test(path)
+  ) {
     fail("path is unsafe");
   }
   if (Buffer.byteLength(path, "utf8") > MAXIMUM_PATH_BYTES) fail("path exceeds byte limit");
@@ -59,7 +67,9 @@ function boundedPaths(paths, maximumPaths) {
 }
 
 export function parseNameStatusZ(bytes, { maximumBytes = MAXIMUM_GIT_OUTPUT_BYTES, maximumPaths = MAXIMUM_PATHS } = {}) {
-  const tokens = nulDelimitedTokens(bytes, { maximumBytes, kind: "name-status" });
+  const boundedMaximumBytes = mandatoryLimit(maximumBytes, MAXIMUM_GIT_OUTPUT_BYTES, "maximum bytes");
+  const boundedMaximumPaths = mandatoryLimit(maximumPaths, MAXIMUM_PATHS, "maximum paths");
+  const tokens = nulDelimitedTokens(bytes, { maximumBytes: boundedMaximumBytes, kind: "name-status" });
   const paths = [];
   for (let index = 0; index < tokens.length;) {
     const status = tokens[index];
@@ -69,11 +79,13 @@ export function parseNameStatusZ(bytes, { maximumBytes = MAXIMUM_GIT_OUTPUT_BYTE
     for (let pathIndex = 1; pathIndex <= pathCount; pathIndex += 1) paths.push(tokens[index + pathIndex]);
     index += pathCount + 1;
   }
-  return boundedPaths(paths, maximumPaths);
+  return boundedPaths(paths, boundedMaximumPaths);
 }
 
 export function parsePathListZ(bytes, { maximumBytes = MAXIMUM_GIT_OUTPUT_BYTES, maximumPaths = MAXIMUM_PATHS } = {}) {
-  return boundedPaths(nulDelimitedTokens(bytes, { maximumBytes, kind: "path-list" }), maximumPaths);
+  const boundedMaximumBytes = mandatoryLimit(maximumBytes, MAXIMUM_GIT_OUTPUT_BYTES, "maximum bytes");
+  const boundedMaximumPaths = mandatoryLimit(maximumPaths, MAXIMUM_PATHS, "maximum paths");
+  return boundedPaths(nulDelimitedTokens(bytes, { maximumBytes: boundedMaximumBytes, kind: "path-list" }), boundedMaximumPaths);
 }
 
 function defaultGit(repositoryRoot) {
@@ -89,7 +101,8 @@ function defaultGit(repositoryRoot) {
 }
 
 function commitId(bytes, description) {
-  const value = decodeToken(boundedBuffer(bytes, MAXIMUM_GIT_OUTPUT_BYTES), description).trim();
+  const decoded = decodeToken(boundedBuffer(bytes, MAXIMUM_GIT_OUTPUT_BYTES), description);
+  const value = decoded.endsWith("\n") ? decoded.slice(0, -1) : decoded;
   if (!COMMIT_ID.test(value)) fail(`${description} is not a commit id`);
   return value;
 }

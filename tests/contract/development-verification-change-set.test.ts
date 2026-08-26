@@ -39,7 +39,7 @@ describe("development verification change collection", () => {
     });
   });
 
-  it.each(["/absolute.ts", "../escape.ts", "a/../../escape.ts", "", "a\\b.ts"])(
+  it.each(["/absolute.ts", "C:/escape.ts", "../escape.ts", "a/../../escape.ts", "", "a\\b.ts"])(
     "rejects unsafe path %s",
     (path) => expect(() => parseNameStatusZ(Buffer.from(`M\0${path}\0`))).toThrow(),
   );
@@ -49,5 +49,29 @@ describe("development verification change collection", () => {
       maximumBytes: 1024,
       maximumPaths: 2,
     })).toThrow();
+  });
+
+  it("does not let caller options weaken the mandatory parser limits", () => {
+    expect(() => parseNameStatusZ(Buffer.from("M\0a\0".repeat(4097)), {
+      maximumBytes: 2 * 1024 * 1024,
+      maximumPaths: 5_000,
+    })).toThrow();
+    expect(() => parseNameStatusZ(Buffer.from("M\0a\0".repeat(262_145)), {
+      maximumBytes: 2 * 1024 * 1024,
+      maximumPaths: 300_000,
+    })).toThrow();
+  });
+
+  it("rejects noncanonical whitespace around HEAD commit output", async () => {
+    const sha = "a".repeat(40);
+    await expect(collectDevelopmentChangeSet({
+      git: async (args: string[]) => {
+        if (args.join("\0") === "rev-parse\0--verify\0HEAD^{commit}") return Buffer.from(` ${sha}\n`);
+        if (args[0] === "merge-base") return Buffer.from(`${sha}\n`);
+        if (args[0] === "rev-parse") return Buffer.from(`${sha}\n`);
+        return Buffer.alloc(0);
+      },
+      repositoryRoot: "/repo",
+    })).rejects.toThrow();
   });
 });
