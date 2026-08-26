@@ -1355,6 +1355,9 @@ describe("desktop package configuration", () => {
     );
     expect(rootPackage.scripts).toMatchObject({
       "electron:install": "install-electron --no",
+      "verify:changed": "node scripts/run-development-verification.mjs changed",
+      "verify:task": "node scripts/run-development-verification.mjs task",
+      "verify:full": "node scripts/run-development-verification.mjs full",
       "media-resources:gate": "node scripts/run-media-resources-gate.mjs",
       "package:current": "pnpm --filter @onepix/desktop package --dir && node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release",
       "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
