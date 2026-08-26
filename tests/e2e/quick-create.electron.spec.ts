@@ -726,7 +726,11 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
     await speechProvider.selectOption(DETERMINISTIC_SELECTION_KEY);
     await expect(textProvider).toHaveValue(DETERMINISTIC_SELECTION_KEY);
     await expect(speechProvider).toHaveValue(DETERMINISTIC_SELECTION_KEY);
-    await expect(textProvider.locator("option")).toContainText(["Production", "Staging"]);
+    for (const provider of [textProvider, speechProvider]) {
+      await expect.poll(() => provider.locator("optgroup").evaluateAll((groups) =>
+        groups.map((group) => group.getAttribute("label"))
+      )).toEqual(["Production", "Staging"]);
+    }
 
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill("Exact Production selection.");
