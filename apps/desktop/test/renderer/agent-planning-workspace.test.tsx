@@ -259,7 +259,7 @@ describe("inline Agent planning workspace", () => {
       name: "Describe what you want to create",
     });
     const addContext = screen.getByRole("button", { name: "Add context" });
-    const modelSettings = screen.getByText("Model settings", { selector: "summary" });
+    const modelSettings = screen.getByRole("button", { name: "Model settings" });
     expect(goal.compareDocumentPosition(modelSettings) & Node.DOCUMENT_POSITION_FOLLOWING)
       .not.toBe(0);
     expect(addContext.compareDocumentPosition(modelSettings) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -869,7 +869,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.click(await screen.findByText("Model settings", { selector: "summary" }));
+    await user.click(await screen.findByRole("button", { name: "Model settings" }));
     const planning = screen.getByRole("combobox", { name: /Planning/ });
     await user.type(
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
@@ -949,7 +949,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.click(await screen.findByText("Model settings", { selector: "summary" }));
+    await user.click(await screen.findByRole("button", { name: "Model settings" }));
     const speech = screen.getByRole("combobox", { name: "Speech" });
     const speechOption = within(speech).getByRole("option", { name: "Speech model" });
     await user.selectOptions(speech, speechOption.getAttribute("value")!);

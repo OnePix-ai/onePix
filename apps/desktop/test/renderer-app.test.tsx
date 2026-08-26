@@ -2815,11 +2815,16 @@ describe("Standard Quick Create", () => {
     await readyForm();
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Exact catalog selection.");
     const selector = await screen.findByRole("combobox", { name: "Speech" });
+    expect([...selector.querySelectorAll("optgroup")].map(({ label }) => label)).toEqual([
+      "Edge Speech",
+      "Local ComfyUI",
+      "RunningHub Workflows",
+    ]);
     expect([...selector.querySelectorAll("option")].map(({ textContent }) => textContent)).toEqual([
       "—",
-      "Edge Speech — Edge Speech — edge-tts",
-      "Local ComfyUI — Local ComfyUI — workflow-runtime — Edge speech",
-      "RunningHub Workflows — RunningHub — runninghub-workflows — Studio speech",
+      "edge-tts",
+      "workflow-runtime · Edge speech",
+      "runninghub-workflows · Studio speech",
     ]);
     await userEvent.selectOptions(selector, workflowKey(SECOND_SPEECH_WORKFLOW));
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Visual" }), "registered");
@@ -2871,12 +2876,16 @@ describe("Standard Quick Create", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Template capability.");
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Visual" }), "registered");
     const imageSelector = await screen.findByRole("combobox", { name: "Visual workflow" });
+    expect([...imageSelector.querySelectorAll("optgroup")].map(({ label }) => label)).toEqual([
+      "Image Production",
+      "Local ComfyUI",
+    ]);
     expect([...imageSelector.querySelectorAll("option")].map(({ textContent }) => textContent))
       .toEqual([
         "—",
-        "Image Production — DashScope — wan2.7-image",
-        "Local ComfyUI — Local ComfyUI — workflow-runtime — Flux image",
-        "Local ComfyUI — Local ComfyUI — workflow-runtime — Editorial image",
+        "wan2.7-image",
+        "workflow-runtime · Flux image",
+        "workflow-runtime · Editorial image",
       ]);
     await userEvent.selectOptions(imageSelector, workflowKey(SECOND_VISUAL_WORKFLOW));
 

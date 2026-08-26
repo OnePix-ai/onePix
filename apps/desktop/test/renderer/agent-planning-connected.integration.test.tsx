@@ -217,7 +217,7 @@ async function planFromRenderedWorkspace(harness: ConnectedAgentHarness) {
     />,
   );
 
-  await user.click(await screen.findByText("Model settings", { selector: "summary" }));
+  await user.click(await screen.findByRole("button", { name: "Model settings" }));
   await selectProfile(user, "Planning", STAGING_PROFILE_ID);
   await selectProfile(user, "Video", STAGING_PROFILE_ID);
   await user.type(

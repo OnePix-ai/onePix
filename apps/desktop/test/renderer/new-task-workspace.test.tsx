@@ -768,7 +768,7 @@ describe("NewTaskWorkspace", () => {
     }, { api: harness.api });
     const user = userEvent.setup();
 
-    await user.click(await screen.findByText("模型设置", { selector: "summary" }));
+    await user.click(await screen.findByRole("button", { name: "模型设置" }));
     const planning = screen.getByRole("combobox", { name: /规划/ });
     await user.selectOptions(
       planning,
@@ -789,6 +789,7 @@ describe("NewTaskWorkspace", () => {
       reconfirmOutput: false,
     });
 
+    await user.click(await screen.findByRole("button", { name: "模型设置" }));
     const freshPlanning = await screen.findByRole("combobox", { name: /规划/ });
     expect(freshPlanning).toHaveProperty("value", "");
     await user.type(
