@@ -141,4 +141,3 @@ The public session view exposes the safe requested Skill references so `AgentPla
 - Loading more than the existing renderer library page limit of 100 entries.
 - Adding a new chat-history system or changing plan approval semantics.
 - Changing provider credentials, model discovery, or default-setting persistence.
-
