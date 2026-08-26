@@ -1,7 +1,7 @@
 # onePix Change-Aware Development Verification Design
 
 **Date:** 2026-08-27
-**Status:** Approved direction, pending written-spec review
+**Status:** Approved
 **Scope:** Local Agent development verification, affected-test selection, verification telemetry, and CI preflight routing
 
 ## 1. Problem
