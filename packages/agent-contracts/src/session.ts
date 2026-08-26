@@ -361,6 +361,7 @@ const agentGoalRequestParsedSchema = z
     preferred_pipeline: agentPipelineReferenceSchema.optional(),
     prompt_version: contractVersionSchema,
     schema_version: z.literal(1),
+    selected_skills: z.array(agentSkillReferenceSchema).max(MAX_AGENT_SKILLS).optional(),
     skill_set_version: contractVersionSchema,
   })
   .strict()
@@ -382,6 +383,12 @@ const agentGoalRequestParsedSchema = z
       (kind) => kind,
       context,
       "desired_artifact_kinds",
+    );
+    addDuplicateIssue(
+      request.selected_skills ?? [],
+      (skill) => `${skill.id}@${skill.version}`,
+      context,
+      "selected_skills",
     );
   });
 
@@ -854,6 +861,7 @@ export type AgentPlanRequestV2 = z.infer<typeof agentPlanRequestV2Schema>;
 export type AgentCitationV1 = z.infer<typeof agentCitationSchema>;
 export type AgentToolMetadataV1 = z.infer<typeof agentToolMetadataSchema>;
 export type AgentSkillMetadataV1 = z.infer<typeof agentSkillMetadataSchema>;
+export type AgentSkillReferenceV1 = z.infer<typeof agentSkillReferenceSchema>;
 export type AgentContextItemV1 = z.infer<typeof agentContextItemSchema>;
 export type AgentContextV2 = z.infer<typeof agentContextV2Schema>;
 export type AgentExecutionRequestJson = z.infer<typeof agentExecutionRequestJsonSchema>;

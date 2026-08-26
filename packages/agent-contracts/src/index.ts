@@ -154,6 +154,7 @@ export {
   type AgentSessionStatus,
   type AgentSessionV1,
   type AgentSkillMetadataV1,
+  type AgentSkillReferenceV1,
   type AgentToolMetadataV1,
   type AgentTraceLinkV1,
 } from "./session.js";
