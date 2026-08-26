@@ -151,7 +151,7 @@
 
 **Interfaces:**
 - Consumes: `InternalAgentGoalRequestV1.selected_skills`, `MAX_AGENT_SKILLS`, existing `skillsForGoal()`, and `ContextAssembler.assemble({ selected_skills })`.
-- Produces: `selectedSkillsForGoal(goal, pipelineId): readonly AgentSkillReferenceV1[]`; `projectAgentSessionView()` projects `session.goal.selected_skills` into the safe renderer view.
+- Produces: `selectedSkillsForGoal(goal, pipelineId): AgentSkillReferenceV1[]`; `projectAgentSessionView()` projects `session.goal_request.selected_skills` into the safe renderer view.
 
 - [ ] **Step 1: Write failing Utility tests for union, order, dedupe, limits, and recovery**
 
