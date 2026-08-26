@@ -30,8 +30,8 @@ does not fetch from the network. `verify:full` does not accept `--base`.
 
 `--explain` prints the deterministic plan and executes nothing. A normal run
 prints that plan before the first command, then writes its report. Unknown flags,
-missing base refs, malformed Git output or plans, unknown command IDs, and
-unsupported platforms fail closed before command execution.
+missing base refs, malformed Git output or plans, and unknown command IDs fail
+closed before command execution.
 
 ## Scope, escalation, and Candidate boundaries
 
@@ -49,8 +49,10 @@ startup, navigation, session isolation, global E2E fixtures, Playwright config,
 or an unclassified production path escalate to broader Integration checks;
 global E2E changes select complete E2E. Changes to lockfiles, workspace or
 builder configuration, release, packaging, supply-chain, or verification and
-quality-gate implementation also escalate to Integration and record the named
-Candidate requirement.
+quality-gate implementation escalate to Integration. All listed high-risk
+changes escalate to Integration. Only `pnpm-lock.yaml`,
+`scripts/quality/release-hardening/**`, and `scripts/quality/agent-creation/**`
+currently add explicit Candidate requirements.
 
 Task planning never starts a Candidate gate. Candidate gates still require their
 current clean committed candidate. When a Candidate-sensitive path changes, the

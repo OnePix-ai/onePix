@@ -52,6 +52,15 @@ describe("development verification CLI", () => {
     expect(verificationGuide.replace(/\s+/g, " ")).toContain(
       "not accepted as release, trusted, package, or supply-chain evidence",
     );
+    expect(verificationGuide.replace(/\s+/g, " ")).toContain(
+      "All listed high-risk changes escalate to Integration. Only `pnpm-lock.yaml`, " +
+        "`scripts/quality/release-hardening/**`, and `scripts/quality/agent-creation/**` " +
+        "currently add explicit Candidate requirements.",
+    );
+    expect(verificationGuide).not.toContain(
+      "also escalate to Integration and record the named Candidate requirement.",
+    );
+    expect(verificationGuide).not.toContain("unsupported platforms fail closed before command execution.");
     expect(readme).toContain("pnpm verify:task");
   });
 
