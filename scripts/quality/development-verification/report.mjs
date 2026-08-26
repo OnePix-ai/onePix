@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { chmod, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { writeCanonicalJsonAtomic } from "../../release/canonical-json.mjs";
@@ -139,7 +139,9 @@ export function validateDevelopmentVerificationReport(value) {
 
 export async function writeDevelopmentVerificationReport(path, report) {
   const validated = validateDevelopmentVerificationReport(report);
-  await mkdir(dirname(path), { mode: 0o700, recursive: true });
+  const reportDirectory = dirname(path);
+  await mkdir(reportDirectory, { mode: 0o700, recursive: true });
+  if (process.platform !== "win32") await chmod(reportDirectory, 0o700);
   await writeCanonicalJsonAtomic(path, validated, { prefix: ".onepix-development-verification-" });
   return validated;
 }

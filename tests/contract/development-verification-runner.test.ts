@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -36,6 +37,16 @@ const successfulPlan = () => ({
   scopes: ["agent-packages"],
 });
 
+function deepFreeze<T>(value: T): T {
+  if (Array.isArray(value)) value.forEach(deepFreeze);
+  else if (value !== null && typeof value === "object") Object.values(value).forEach(deepFreeze);
+  return Object.freeze(value);
+}
+
+function frozenPlan(plan = successfulPlan()) {
+  return deepFreeze(plan);
+}
+
 const reportRecord = () => ({
   base: "origin/main",
   candidate_requirements: [],
@@ -68,7 +79,7 @@ describe("development verification runner", () => {
     const calls: string[][] = [];
     let tick = 0;
 
-    const report = await runDevelopmentVerification(successfulPlan(), {
+    const report = await runDevelopmentVerification(frozenPlan(), {
       now: () => new Date(1_800_000_000_000 + tick++ * 1_000),
       reportPath,
       repositoryRoot,
@@ -94,9 +105,9 @@ describe("development verification runner", () => {
     const reportPath = join(repositoryRoot, "latest.json");
     const calls: string[][] = [];
     const plan = successfulPlan();
-    plan.commands.push({ args: ["build"], executable: "pnpm", id: "build", reasons: ["later"] });
+    plan.commands.push({ args: ["build"], executable: "pnpm", id: "desktop-build", reasons: ["later"] });
 
-    const report = await runDevelopmentVerification(plan, {
+    const report = await runDevelopmentVerification(frozenPlan(plan), {
       now: () => new Date("2027-01-15T08:00:00.000Z"),
       reportPath,
       repositoryRoot,
@@ -115,7 +126,7 @@ describe("development verification runner", () => {
 
   it("records an injected command-runner error as a failed command", async () => {
     const repositoryRoot = await temporaryDirectory();
-    const report = await runDevelopmentVerification(successfulPlan(), {
+    const report = await runDevelopmentVerification(frozenPlan(), {
       now: () => new Date("2027-01-15T08:00:00.000Z"),
       reportPath: join(repositoryRoot, "latest.json"),
       repositoryRoot,
@@ -128,7 +139,7 @@ describe("development verification runner", () => {
 
   it("records no runtime change only for an empty non-runtime plan", async () => {
     const repositoryRoot = await temporaryDirectory();
-    const plan = { ...successfulPlan(), commands: [], paths: [], runtime_change: false, scopes: [] };
+    const plan = frozenPlan({ ...successfulPlan(), commands: [], paths: [], runtime_change: false, scopes: [] });
     const report = await runDevelopmentVerification(plan, {
       now: () => new Date("2027-01-15T08:00:00.000Z"),
       reportPath: join(repositoryRoot, "latest.json"),
@@ -139,10 +150,52 @@ describe("development verification runner", () => {
     expect(report).toMatchObject({ commands: [], local_status: "NO_RUNTIME_CHANGE" });
   });
 
+  it("rejects mutable or non-catalog command plans before starting a child process", async () => {
+    const repositoryRoot = await temporaryDirectory();
+    const calls: string[][] = [];
+    const options = {
+      now: () => new Date("2027-01-15T08:00:00.000Z"),
+      reportPath: join(repositoryRoot, "latest.json"),
+      repositoryRoot,
+      runCommand: async (executable: string, args: string[]) => {
+        calls.push([executable, ...args]);
+        return 0;
+      },
+    };
+
+    await expect(runDevelopmentVerification(successfulPlan(), options)).rejects.toThrow(/frozen/u);
+    const nonCatalogPlan = successfulPlan();
+    nonCatalogPlan.commands[0].args = ["status"];
+    await expect(runDevelopmentVerification(frozenPlan(nonCatalogPlan), options)).rejects.toThrow(/catalog/u);
+    expect(calls).toEqual([]);
+  });
+
+  it("records an interruption as a failure even when the active child returns zero", async () => {
+    const repositoryRoot = await temporaryDirectory();
+    const signalSource = new EventEmitter();
+    const report = await runDevelopmentVerification(frozenPlan(), {
+      now: () => new Date("2027-01-15T08:00:00.000Z"),
+      reportPath: join(repositoryRoot, "latest.json"),
+      repositoryRoot,
+      runCommand: async () => {
+        signalSource.emit("SIGINT");
+        return 0;
+      },
+      signalSource,
+    });
+
+    expect(report).toMatchObject({ local_status: "LOCAL_FAIL" });
+    expect(report.commands).toEqual([expect.objectContaining({ exit_code: 1, status: "FAIL" })]);
+    expect(signalSource.listenerCount("SIGINT")).toBe(0);
+    expect(signalSource.listenerCount("SIGTERM")).toBe(0);
+  });
+
   it("writes an exact canonical report without command output or environment fields", async () => {
     const repositoryRoot = await temporaryDirectory();
     const reportPath = join(repositoryRoot, "nested/latest.json");
     const report = reportRecord();
+    await mkdir(join(repositoryRoot, "nested"), { mode: 0o755, recursive: true });
+    if (process.platform !== "win32") await chmod(join(repositoryRoot, "nested"), 0o755);
 
     const written = await writeDevelopmentVerificationReport(reportPath, report);
     const serialized = await readFile(reportPath, "utf8");
@@ -160,6 +213,7 @@ describe("development verification runner", () => {
     expect(Object.isFrozen(written)).toBe(true);
     if (process.platform !== "win32") {
       expect((await stat(reportPath)).mode & 0o777).toBe(0o600);
+      expect((await stat(join(repositoryRoot, "nested"))).mode & 0o777).toBe(0o700);
     }
   });
 

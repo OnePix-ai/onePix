@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { DEVELOPMENT_COMMAND_CATALOG } from "./impact-map.mjs";
 import { writeDevelopmentVerificationReport } from "./report.mjs";
 
 const defaultRepositoryRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -17,6 +18,7 @@ function validDate(value) {
 
 function validPlan(plan) {
   if (plan === null || typeof plan !== "object" || Array.isArray(plan)) fail("plan is invalid");
+  if (!Object.isFrozen(plan)) fail("plan must be frozen");
   const required = [
     "base", "candidate_requirements", "commands", "dirty", "escalation", "head", "mode", "paths", "runtime_change", "scopes",
   ];
@@ -35,21 +37,28 @@ function validPlan(plan) {
     ["scopes", plan.scopes],
   ]) {
     if (
-      !Array.isArray(values) ||
+      !Array.isArray(values) || !Object.isFrozen(values) ||
       values.some((value) => typeof value !== "string" || value.length === 0) ||
       values.some((value, index) => index > 0 && values[index - 1] >= value)
     ) fail(`plan ${label} must be sorted unique strings`);
   }
-  if (!Array.isArray(plan.commands)) fail("plan commands must be an array");
+  if (!Array.isArray(plan.commands) || !Object.isFrozen(plan.commands)) fail("plan commands must be a frozen array");
   for (const command of plan.commands) {
+    const catalogCommand = DEVELOPMENT_COMMAND_CATALOG[command?.id];
     if (
-      command === null || typeof command !== "object" || Array.isArray(command) ||
+      command === null || typeof command !== "object" || Array.isArray(command) || !Object.isFrozen(command) ||
       typeof command.id !== "string" || command.id.length === 0 ||
       typeof command.executable !== "string" || command.executable.length === 0 ||
-      !Array.isArray(command.args) || command.args.some((arg) => typeof arg !== "string" || arg.length === 0) ||
-      !Array.isArray(command.reasons) || command.reasons.length === 0 ||
-      command.reasons.some((reason) => typeof reason !== "string" || reason.length === 0)
+      !Array.isArray(command.args) || !Object.isFrozen(command.args) || command.args.some((arg) => typeof arg !== "string" || arg.length === 0) ||
+      !Array.isArray(command.reasons) || !Object.isFrozen(command.reasons) || command.reasons.length === 0 ||
+      command.reasons.some((reason) => typeof reason !== "string" || reason.length === 0 || reason.length > 1024 || /[\0\r\n]/u.test(reason))
     ) fail("plan command is invalid");
+    if (
+      !catalogCommand ||
+      catalogCommand.executable !== command.executable ||
+      catalogCommand.args.length !== command.args.length ||
+      catalogCommand.args.some((arg, index) => arg !== command.args[index])
+    ) fail("plan command does not match the reviewed command catalog");
   }
   return plan;
 }
@@ -58,19 +67,21 @@ function normalizeExitCode(value) {
   return Number.isInteger(value) && value >= 0 && value <= 255 ? value : 1;
 }
 
-function defaultRunCommand(executable, args, repositoryRoot) {
+function defaultRunCommand(executable, args, repositoryRoot, signalSource) {
   const command = process.platform === "win32" && executable === "pnpm" ? "pnpm.cmd" : executable;
   return new Promise((resolveExit) => {
     let child;
     let settled = false;
+    let interrupted = false;
     const settle = (exitCode) => {
       if (settled) return;
       settled = true;
-      process.removeListener("SIGINT", forwardSignal);
-      process.removeListener("SIGTERM", forwardSignal);
-      resolveExit(normalizeExitCode(exitCode));
+      signalSource.removeListener("SIGINT", forwardSignal);
+      signalSource.removeListener("SIGTERM", forwardSignal);
+      resolveExit(interrupted ? 1 : normalizeExitCode(exitCode));
     };
     const forwardSignal = (signal) => {
+      interrupted = true;
       if (!child || child.killed || child.exitCode !== null) return;
       try {
         child.kill(signal);
@@ -85,8 +96,8 @@ function defaultRunCommand(executable, args, repositoryRoot) {
         stdio: "inherit",
         windowsHide: true,
       });
-      process.once("SIGINT", forwardSignal);
-      process.once("SIGTERM", forwardSignal);
+      signalSource.once("SIGINT", forwardSignal);
+      signalSource.once("SIGTERM", forwardSignal);
       child.once("error", () => settle(1));
       child.once("close", (code) => settle(code));
     } catch {
@@ -103,18 +114,37 @@ export async function runDevelopmentVerification(plan, options = {}) {
     "test-results/development-verification/latest.json",
   ));
   const now = options.now ?? (() => new Date());
+  const signalSource = options.signalSource ?? process;
+  if (!signalSource || typeof signalSource.once !== "function" || typeof signalSource.removeListener !== "function") {
+    fail("signalSource must support event listeners");
+  }
   const runCommand = options.runCommand ?? defaultRunCommand;
   if (typeof runCommand !== "function") fail("runCommand must be a function");
 
   const commands = [];
   for (const definition of selectedPlan.commands) {
     const started = validDate(now());
+    let interrupted = false;
+    const recordInterruption = () => {
+      interrupted = true;
+    };
+    signalSource.once("SIGINT", recordInterruption);
+    signalSource.once("SIGTERM", recordInterruption);
     let exitCode;
     try {
-      exitCode = normalizeExitCode(await runCommand(definition.executable, definition.args, repositoryRoot));
+      exitCode = normalizeExitCode(await runCommand(
+        definition.executable,
+        definition.args,
+        repositoryRoot,
+        signalSource,
+      ));
     } catch {
       exitCode = 1;
+    } finally {
+      signalSource.removeListener("SIGINT", recordInterruption);
+      signalSource.removeListener("SIGTERM", recordInterruption);
     }
+    if (interrupted) exitCode = 1;
     const completed = validDate(now());
     commands.push({
       args: [...definition.args],
