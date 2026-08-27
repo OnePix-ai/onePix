@@ -8,16 +8,12 @@ import {
   type AgentRunOptionsV2,
   type AgentRuntimePortV2,
 } from "@onepix/agent-contracts";
-import { createStandardInput } from "@onepix/application";
 import { batchCreateInputSchema } from "@onepix/application/batch";
-import type { TemplateBundleRef } from "@onepix/domain";
 
 const delayMarker = "[onepix-agent-fixture-delay]";
 const batchMarker = "[onepix-agent-fixture-batch]";
 
-export function createE2eAgentRuntime(
-  defaultTemplate: TemplateBundleRef,
-): AgentRuntimePortV2 {
+export function createE2eAgentRuntime(): AgentRuntimePortV2 {
   return Object.freeze({
     async plan(
       request: AgentPlanRequestV2,
@@ -28,7 +24,7 @@ export function createE2eAgentRuntime(
       if (request.goal.includes(delayMarker)) {
         await delay(60_000, undefined, { signal: options.signal });
       }
-      const batch = request.goal.includes(batchMarker);
+      const batch = request.capability_requirements.includes("batch");
       const skill = context.available_skills.find(({ id }) =>
         id === (batch ? "batch" : "script-to-video")
       );
@@ -76,7 +72,7 @@ export function createE2eAgentRuntime(
             kind: "batch" as const,
           }
         : {
-            input: createStandardInput({
+            input: {
               mode: "fixed",
               schema_version: 2,
               speech: {
@@ -86,7 +82,7 @@ export function createE2eAgentRuntime(
               text: cleanGoal,
               text_selection: textSelection,
               visual: visualSelection,
-            }, { defaultTemplate }),
+            },
             kind: "standard" as const,
           };
       return Object.freeze({

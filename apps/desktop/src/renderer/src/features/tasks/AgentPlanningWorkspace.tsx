@@ -219,7 +219,7 @@ export function AgentPlanningWorkspace({
     const turnKey = `turn:${String(++turnSequence.current)}`;
     const parsed = agentGoalRequestIpcSchema.safeParse({
       budget: DEFAULT_BUDGET,
-      capability_requirements: [],
+      capability_requirements: selectedSkills.some(({ id }) => id === "batch") ? ["batch"] : [],
       constraints: taskCreationDefaults === undefined
         ? {}
         : { task_creation_defaults: taskCreationDefaults },

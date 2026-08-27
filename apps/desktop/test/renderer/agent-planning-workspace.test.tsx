@@ -219,6 +219,16 @@ const SKILL_PAGE = {
   schema_version: 1 as const,
   total: 1,
 };
+const BATCH_SKILL_PAGE = {
+  ...SKILL_PAGE,
+  items: [{
+    ...SKILL_PAGE.items[0],
+    display_name: "Batch",
+    id: "skill.batch",
+    skill_reference: { id: "batch", version: "1.0.0" },
+    version: "1.0.0",
+  }],
+};
 
 function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
   const disposeAgent = vi.fn();
@@ -830,6 +840,7 @@ describe("inline Agent planning workspace", () => {
           { id: "global", kind: "user" },
           { id: "local", kind: "user" },
         ],
+        capability_requirements: [],
         goal: "Create a concise launch video.",
         selected_skills: [{ id: "brand-tone", version: "1.2.0" }],
       }),
@@ -870,6 +881,36 @@ describe("inline Agent planning workspace", () => {
 
     unmount();
     expect(harness.disposeAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests the batch capability when Batch is selected from the Skill picker", async () => {
+    const harness = createWorkspaceApi();
+    harness.libraryList.mockResolvedValue(BATCH_SKILL_PAGE);
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a deterministic launch series.",
+    );
+    await user.click(screen.getByRole("button", { name: "Add skill" }));
+    await user.click(await screen.findByRole("checkbox", { name: /Batch/ }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({
+        capability_requirements: ["batch"],
+        selected_skills: [{ id: "batch", version: "1.0.0" }],
+      }),
+    })));
   });
 
   it("routes an Agent Batch into Batch progress and cancellation ownership", async () => {

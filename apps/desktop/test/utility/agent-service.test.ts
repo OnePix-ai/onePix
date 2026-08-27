@@ -334,12 +334,8 @@ describe("Agent runtime factory", () => {
     });
   });
 
-  it("freezes exact fixture selections into its Standard V2 execution request", async () => {
-    const runtime = createE2eAgentRuntime(templateBundleRefSchema.parse({
-      digest: "c".repeat(64),
-      id: "onepix.1080x1920.agent",
-      version: "1.0.0",
-    }));
+  it("returns a sparse Standard V2 draft with exact fixture selections", async () => {
+    const runtime = createE2eAgentRuntime();
     const result = await runtime.plan({
       ...GOAL,
       agent_session_id: SESSION_ID,
@@ -373,19 +369,18 @@ describe("Agent runtime factory", () => {
       },
       status: "candidate",
     });
+    if (result.status !== "candidate") throw new Error("fixture candidate expected");
+    expect(result.candidate.execution_request.input).not.toHaveProperty("template_params");
   });
 
-  it("builds a bounded Batch fixture for the end-to-end Agent route", async () => {
-    const runtime = createE2eAgentRuntime(templateBundleRefSchema.parse({
-      digest: "c".repeat(64),
-      id: "onepix.1080x1920.agent",
-      version: "1.0.0",
-    }));
+  it("selects the bounded Batch fixture from the batch capability", async () => {
+    const runtime = createE2eAgentRuntime();
     const result = await runtime.plan({
       ...GOAL,
       agent_session_id: SESSION_ID,
       budget: { ...BUDGET, max_approval_points: 1 },
-      goal: "[onepix-agent-fixture-batch] Create a launch series.",
+      capability_requirements: ["batch"],
+      goal: "Create a launch series.",
       pipeline: { id: "standard", version: "1.0.0" },
       schema_version: 2,
       target_artifacts: [{ kind: "video", path: `agent/${SESSION_ID}/output.mp4` }],
@@ -414,6 +409,7 @@ describe("Agent runtime factory", () => {
           },
           kind: "batch",
         },
+        plan: { capability_requirements: ["batch"] },
         skill: { id: "batch" },
       },
       status: "candidate",
@@ -421,11 +417,7 @@ describe("Agent runtime factory", () => {
   });
 
   it("fails the fixture planner closed when a direct capability selection is ambiguous", async () => {
-    const runtime = createE2eAgentRuntime(templateBundleRefSchema.parse({
-      digest: "c".repeat(64),
-      id: "onepix.1080x1920.agent",
-      version: "1.0.0",
-    }));
+    const runtime = createE2eAgentRuntime();
     const result = await runtime.plan({
       ...GOAL,
       agent_session_id: SESSION_ID,

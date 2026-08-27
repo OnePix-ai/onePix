@@ -94,6 +94,10 @@ test("routes an Agent-created Batch through Batch progress to completion", async
     await waitForReady(page);
     await enterAgent(page);
 
+    await page.getByRole("button", { name: "Add skill" }).click();
+    await page.getByRole("checkbox", { name: /batch/i }).click();
+    await page.getByRole("button", { name: "Add skill" }).click();
+    await expect(page.getByRole("dialog", { name: "Skill picker" })).toHaveCount(0);
     await plan(page, "[onepix-agent-fixture-batch] Create a deterministic launch series.");
     await waitForReview(page);
     await page.getByRole("button", { name: "Approve and run" }).click();
