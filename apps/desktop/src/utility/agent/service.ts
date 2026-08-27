@@ -7,6 +7,7 @@ import {
   agentPlanRequestV2Schema,
   agentSessionIdSchema,
   agentSessionSchema,
+  AgentPlanningFailure,
   MAX_AGENT_CONTEXT_BYTES,
   MAX_AGENT_SKILLS,
   type AgentGoalRequestV1 as InternalAgentGoalRequestV1,
@@ -396,7 +397,17 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
           this.#dependencies.runtime.beginPlanning !== undefined
         ? planningAttempt
         : await this.#dependencies.runtime.selection(selectionOverrides);
-      if (selection === undefined) throw new Error("agent_provider_unavailable");
+      if (selection === undefined) {
+        throw new AgentPlanningFailure({
+          code: "unavailable",
+          diagnostic: {
+            reason: "agent_unavailable",
+            schema_version: 1,
+            stage: "model_planning",
+          },
+          retryable: true,
+        });
+      }
       releasePlanningAttempt = planningAttempt?.release;
       const request = legacy
         ? unresolvedRequest

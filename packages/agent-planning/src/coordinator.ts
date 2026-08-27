@@ -4,10 +4,11 @@ import {
   agentPlanBundleSchema,
   agentSessionSchema,
   agentTraceLinkSchema,
+  AgentPlanningFailure,
   type AgentApprovalDecisionV1,
-  type AgentExecutionModelCapability,
   type AgentGoalRequestV1,
   type AgentPlanBundleV1,
+  type AgentPublicErrorV1,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
 
@@ -21,6 +22,15 @@ import {
   type AgentPlanningCoordinatorDependencies,
 } from "./ports.js";
 import { reduceAgentSession, type AgentSessionEvent } from "./session-machine.js";
+
+function publicPlanningFailure(
+  error: unknown,
+  fallback: AgentPublicErrorV1,
+): AgentPublicErrorV1 {
+  return error instanceof AgentPlanningFailure
+    ? { code: error.code, diagnostic: error.diagnostic, retryable: error.retryable }
+    : fallback;
+}
 
 interface InFlightApprovalStart {
   readonly binding: string;
@@ -69,8 +79,16 @@ export class AgentPlanningCoordinator {
       try {
         prepared = await this.#dependencies.preparer.prepare(goal, agentSessionId);
         releasePrepared = prepared.release;
-      } catch {
-        return this.#fail(session, "internal_error", true);
+      } catch (error) {
+        return this.#fail(session, publicPlanningFailure(error, {
+          code: "internal_error",
+          diagnostic: {
+            reason: "unexpected_internal_failure",
+            schema_version: 1,
+            stage: "context_assembly",
+          },
+          retryable: true,
+        }));
       }
       if (controller.signal.aborted) return this.#current(agentSessionId);
 
@@ -87,15 +105,31 @@ export class AgentPlanningCoordinator {
           prepared.context,
           { signal: controller.signal },
         );
-      } catch {
+      } catch (error) {
         const current = await this.#current(agentSessionId);
         if (controller.signal.aborted || current.status === "cancelled") return current;
-        return this.#fail(current, "provider_error", true);
+        return this.#fail(current, publicPlanningFailure(error, {
+          code: "provider_error",
+          diagnostic: {
+            reason: "provider_request_failed",
+            schema_version: 1,
+            stage: "model_planning",
+          },
+          retryable: true,
+        }));
       }
       const current = await this.#current(agentSessionId);
       if (controller.signal.aborted || current.status !== "planning") return current;
       if (result.status === "disabled") {
-        return this.#fail(current, "agent_disabled", false);
+        return this.#fail(current, {
+          code: "agent_disabled",
+          diagnostic: {
+            reason: "agent_unavailable",
+            schema_version: 1,
+            stage: "model_planning",
+          },
+          retryable: false,
+        });
       }
 
       let bundle;
@@ -105,11 +139,26 @@ export class AgentPlanningCoordinator {
         return error instanceof AgentExecutionModelUnavailableError
           ? this.#fail(
               current,
-              "execution_model_unavailable",
-              false,
-              error.capability,
+              {
+                capability: error.capability,
+                code: "execution_model_unavailable",
+                diagnostic: {
+                  reason: "execution_model_unavailable",
+                  schema_version: 1,
+                  stage: "plan_validation",
+                },
+                retryable: false,
+              },
             )
-          : this.#fail(current, "invalid_model_output", false);
+          : this.#fail(current, publicPlanningFailure(error, {
+              code: "invalid_model_output",
+              diagnostic: {
+                reason: "model_output_schema_mismatch",
+                schema_version: 1,
+                stage: "plan_validation",
+              },
+              retryable: true,
+            }));
       }
       const afterValidation = await this.#current(agentSessionId);
       if (controller.signal.aborted || afterValidation.status !== "planning") return afterValidation;
@@ -373,7 +422,15 @@ export class AgentPlanningCoordinator {
     if (error instanceof AgentExecutionStartRetryableError) throw error;
     const latest = await this.#current(agentSessionId);
     if (latest.status === "starting") {
-      await this.#fail(latest, "internal_error", true);
+      await this.#fail(latest, publicPlanningFailure(error, {
+        code: "internal_error",
+        diagnostic: {
+          reason: "unexpected_internal_failure",
+          schema_version: 1,
+          stage: "task_start",
+        },
+        retryable: true,
+      }));
     }
     throw error;
   }
@@ -388,15 +445,10 @@ export class AgentPlanningCoordinator {
 
   async #fail(
     session: AgentSessionV1,
-    code: "agent_disabled" | "execution_model_unavailable" | "internal_error" |
-      "invalid_model_output" | "provider_error",
-    retryable: boolean,
-    capability?: AgentExecutionModelCapability,
+    error: AgentPublicErrorV1,
   ): Promise<AgentSessionV1> {
     return this.#transition(session, {
-      error: capability === undefined
-        ? { code, retryable }
-        : { capability, code, retryable },
+      error,
       timestamp: this.#dependencies.clock.now(),
       type: "session.failed",
     });

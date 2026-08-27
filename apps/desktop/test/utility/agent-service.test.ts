@@ -3257,9 +3257,15 @@ describe("DesktopAgentPlanningPreparer", () => {
       },
     });
 
-    await expect(preparer.prepare(goal, SESSION_ID)).rejects.toThrow(
-      "agent_provider_unavailable",
-    );
+    await expect(preparer.prepare(goal, SESSION_ID)).rejects.toMatchObject({
+      code: "unavailable",
+      diagnostic: {
+        reason: "agent_unavailable",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: true,
+    });
     expect(assemblyCalls).toBe(0);
   });
 
@@ -3428,9 +3434,15 @@ describe("DesktopAgentPlanningPreparer", () => {
       },
     });
 
-    await expect(preparer.prepare(goal, SESSION_ID)).rejects.toThrow(
-      "agent_provider_unavailable",
-    );
+    await expect(preparer.prepare(goal, SESSION_ID)).rejects.toMatchObject({
+      code: "unavailable",
+      diagnostic: {
+        reason: "agent_unavailable",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: true,
+    });
     expect(assemblyCalls).toBe(0);
   });
 

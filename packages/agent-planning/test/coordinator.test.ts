@@ -1,4 +1,5 @@
 import {
+  AgentPlanningFailure,
   agentApprovalDecisionV1Schema,
   agentGoalRequestSchema,
   agentPlanBundleSchema,
@@ -167,13 +168,20 @@ function coordinatorFixture(
   preparedContext: PreparedAgentPlanningContext = prepared,
 ) {
   const sessions = new MemorySessionStore();
+  const preparer = {
+    failure: undefined as unknown,
+    async prepare() {
+      if (preparer.failure !== undefined) throw preparer.failure;
+      return preparedContext;
+    },
+  };
   const validator = new FixtureValidator();
   const starts: unknown[] = [];
   const links: unknown[] = [];
   const dependencies: AgentPlanningCoordinatorDependencies = {
     clock: { now: () => now },
     ids: { nextSessionId: () => sessionId },
-    preparer: { async prepare() { return preparedContext; } },
+    preparer,
     runtime,
     sessions,
     start: {
@@ -195,6 +203,7 @@ function coordinatorFixture(
   return {
     coordinator: new AgentPlanningCoordinator(dependencies),
     links,
+    preparer,
     runtime,
     sessions,
     starts,
@@ -233,9 +242,87 @@ describe("AgentPlanningCoordinator", () => {
       error: {
         capability: "speech",
         code: "execution_model_unavailable",
+        diagnostic: {
+          reason: "execution_model_unavailable",
+          schema_version: 1,
+          stage: "plan_validation",
+        },
         retryable: false,
       },
       status: "failed",
+    });
+  });
+
+  test("preserves a typed assembly failure diagnostic", async () => {
+    const fixture = coordinatorFixture();
+    fixture.preparer.failure = new AgentPlanningFailure({
+      code: "unavailable",
+      diagnostic: {
+        reason: "agent_unavailable",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: true,
+    });
+
+    expect((await fixture.coordinator.plan(goal)).error).toEqual({
+      code: "unavailable",
+      diagnostic: {
+        reason: "agent_unavailable",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: true,
+    });
+  });
+
+  test("uses a closed assembly fallback without persisting thrown secrets", async () => {
+    const fixture = coordinatorFixture();
+    fixture.preparer.failure = new Error("assembly leaked sk-secret-value");
+
+    const session = await fixture.coordinator.plan(goal);
+    expect(session.error).toEqual({
+      code: "internal_error",
+      diagnostic: {
+        reason: "unexpected_internal_failure",
+        schema_version: 1,
+        stage: "context_assembly",
+      },
+      retryable: true,
+    });
+    expect(JSON.stringify(session)).not.toContain("sk-secret-value");
+  });
+
+  test("uses the closed Provider fallback for an untyped runtime error", async () => {
+    const fixture = coordinatorFixture({
+      async plan() { throw new Error("provider leaked sk-secret-value"); },
+    });
+
+    const session = await fixture.coordinator.plan(goal);
+    expect(session.error).toEqual({
+      code: "provider_error",
+      diagnostic: {
+        reason: "provider_request_failed",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: true,
+    });
+    expect(JSON.stringify(session)).not.toContain("sk-secret-value");
+  });
+
+  test("uses the closed validation fallback for an invalid candidate", async () => {
+    const fixture = coordinatorFixture();
+    fixture.validator.failure = new Error("candidate leaked sk-secret-value");
+
+    expect((await fixture.coordinator.plan(goal)).error).toEqual({
+      code: "invalid_model_output",
+      diagnostic: {
+        reason: "model_output_schema_mismatch",
+        schema_version: 1,
+        stage: "plan_validation",
+      },
+      retryable: true,
     });
   });
 
@@ -578,7 +665,15 @@ describe("AgentPlanningCoordinator", () => {
     await expect(fixture.coordinator.approveAndStart(approval())).rejects.toBe(primary);
 
     expect(await fixture.sessions.get(sessionId)).toMatchObject({
-      error: { code: "internal_error", retryable: true },
+      error: {
+        code: "internal_error",
+        diagnostic: {
+          reason: "unexpected_internal_failure",
+          schema_version: 1,
+          stage: "task_start",
+        },
+        retryable: true,
+      },
       status: "failed",
     });
   });

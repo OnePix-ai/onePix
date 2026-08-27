@@ -39,8 +39,8 @@ vi.mock("@openai/agents", async (importOriginal) => {
   return { ...actual, Agent, Runner };
 });
 
-import type { TextGenerationPort } from "@onepix/model-ports";
 import { agentPlanRequestV2Schema } from "@onepix/agent-contracts";
+import { ProviderOperationError, type TextGenerationPort } from "@onepix/model-ports";
 import {
   OpenAiAgentsPlanningAdapter,
   createOnePixAgentsModelProvider,
@@ -227,19 +227,57 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     sdk.finalOutput = { schema_version: 2 };
     await expect(adapter.plan(reviewed.request, reviewed.context, {
       signal: new AbortController().signal,
-    })).rejects.toMatchObject({ code: "invalid_model_output" });
+    })).rejects.toMatchObject({
+      code: "invalid_model_output",
+      diagnostic: {
+        reason: "model_output_invalid_json",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: true,
+    });
     expect(traces.at(-1)).toMatchObject({ status: "invalid_model_output" });
 
     sdk.error = new Error("provider leaked sk-secret-value");
     await expect(adapter.plan(reviewed.request, reviewed.context, {
       signal: new AbortController().signal,
     })).rejects.toMatchObject({
-      code: "planning_failed",
-      message: "Agent planning failed",
+      code: "provider_error",
+      diagnostic: {
+        reason: "provider_request_failed",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: true,
     });
     await expect(adapter.plan(reviewed.request, reviewed.context, {
       signal: new AbortController().signal,
     })).rejects.not.toThrow(/sk-secret-value/u);
+  });
+
+  test("maps only closed invalid Provider output without retaining its detail", async () => {
+    const { adapter, reviewed } = await fixture();
+    sdk.error = new ProviderOperationError({
+      adapter: { id: "fixture", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: `correlation_${"a".repeat(26)}`,
+      detail: "provider returned sk-secret-value",
+      phase: "decode",
+      provider_id: "fixture-provider",
+      retryable: false,
+    });
+
+    await expect(adapter.plan(reviewed.request, reviewed.context, {
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({
+      code: "invalid_model_output",
+      diagnostic: {
+        reason: "model_output_invalid_json",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: false,
+    });
   });
 
   test("honours pre-cancellation before constructing SDK run state", async () => {

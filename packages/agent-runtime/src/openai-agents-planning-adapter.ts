@@ -7,13 +7,17 @@ import {
   agentContextV2Schema,
   agentPlanCandidateV2Schema,
   agentPlanRequestV2Schema,
+  AgentPlanningFailure,
   type AgentContextV2,
   type AgentPlanCandidateV2Result,
   type AgentPlanRequestV2,
   type AgentRunOptionsV2,
   type AgentRuntimePortV2,
 } from "@onepix/agent-contracts";
-import type { ManagedToolTraceEntry } from "@onepix/model-ports";
+import {
+  ProviderOperationError,
+  type ManagedToolTraceEntry,
+} from "@onepix/model-ports";
 
 import { OnePixAgentsModelProvider } from "./model-bridge.js";
 
@@ -52,14 +56,38 @@ interface ParsedAdapterConfig extends OpenAiAgentsPlanningAdapterConfig {
   readonly trace?: AgentPlanningRuntimeTracePort;
 }
 
-class AgentPlanningRuntimeError extends Error {
-  constructor(
-    readonly code: Exclude<AgentPlanningTraceStatus, "cancelled" | "success">,
-    message: string,
-  ) {
-    super(message);
-    this.name = "AgentPlanningRuntimeError";
+function traceStatus(error: AgentPlanningFailure): AgentPlanningTraceStatus {
+  switch (error.code) {
+    case "invalid_model_output":
+      return "invalid_model_output";
+    case "invalid_request":
+      return "invalid_request";
+    default:
+      return "planning_failed";
   }
+}
+
+function providerPlanningFailure(error: unknown): AgentPlanningFailure {
+  if (error instanceof ProviderOperationError && error.failure.code === "OUTPUT_INVALID") {
+    return new AgentPlanningFailure({
+      code: "invalid_model_output",
+      diagnostic: {
+        reason: "model_output_invalid_json",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: error.failure.retryable,
+    });
+  }
+  return new AgentPlanningFailure({
+    code: "provider_error",
+    diagnostic: {
+      reason: "provider_request_failed",
+      schema_version: 1,
+      stage: "model_planning",
+    },
+    retryable: true,
+  });
 }
 
 const candidateOutputSchema: JsonSchemaDefinition = {
@@ -229,7 +257,15 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
       const requestResult = agentPlanRequestV2Schema.safeParse(rawRequest);
       const contextResult = agentContextV2Schema.safeParse(rawContext);
       if (!requestResult.success || !contextResult.success) {
-        throw new AgentPlanningRuntimeError("invalid_request", "Invalid Agent planning input");
+        throw new AgentPlanningFailure({
+          code: "invalid_request",
+          diagnostic: {
+            reason: "invalid_planning_input",
+            schema_version: 1,
+            stage: "model_planning",
+          },
+          retryable: false,
+        });
       }
       const request = requestResult.data;
       const context = contextResult.data;
@@ -238,7 +274,15 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
         request.agent_session_id !== context.agent_session_id ||
         request.prompt_version !== this.#config.prompt_version
       ) {
-        throw new AgentPlanningRuntimeError("invalid_request", "Invalid Agent planning input");
+        throw new AgentPlanningFailure({
+          code: "invalid_request",
+          diagnostic: {
+            reason: "invalid_planning_input",
+            schema_version: 1,
+            stage: "model_planning",
+          },
+          retryable: false,
+        });
       }
       const model = request.managed_tools === undefined
         ? this.#config.model_provider.getModel(this.#config.model_id)
@@ -273,10 +317,15 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
       if (options.signal.aborted) throw abortError();
       const candidate = agentPlanCandidateV2Schema.safeParse(result.finalOutput);
       if (!candidate.success) {
-        throw new AgentPlanningRuntimeError(
-          "invalid_model_output",
-          "Agent model output is invalid",
-        );
+        throw new AgentPlanningFailure({
+          code: "invalid_model_output",
+          diagnostic: {
+            reason: "model_output_invalid_json",
+            schema_version: 1,
+            stage: "model_planning",
+          },
+          retryable: true,
+        });
       }
       await this.#recordTrace(
         "success",
@@ -299,9 +348,9 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
         );
         throw error;
       }
-      if (error instanceof AgentPlanningRuntimeError) {
+      if (error instanceof AgentPlanningFailure) {
         await this.#recordTrace(
-          error.code,
+          traceStatus(error),
           startedAt,
           usage,
           managedRequested
@@ -310,15 +359,16 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
         );
         throw error;
       }
+      const failure = providerPlanningFailure(error);
       await this.#recordTrace(
-        "planning_failed",
+        traceStatus(failure),
         startedAt,
         usage,
         managedRequested
           ? this.#config.model_provider.consumeManagedToolTrace()
           : undefined,
       );
-      throw new AgentPlanningRuntimeError("planning_failed", "Agent planning failed");
+      throw failure;
     }
   }
 
