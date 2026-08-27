@@ -3728,6 +3728,7 @@ h3 {
 }
 
 .library-workbench-heading,
+.library-workbench-title-row,
 .library-workbench-actions,
 .library-workbench-controls,
 .library-filters,
@@ -3743,6 +3744,38 @@ h3 {
   flex-wrap: wrap;
   gap: 8px;
   justify-content: space-between;
+}
+
+.library-workbench-title {
+  display: grid;
+  flex: 1 1 320px;
+  gap: 4px;
+  min-width: 0;
+}
+
+.library-workbench-title-row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.library-workbench-description {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 0;
+  max-width: 680px;
+}
+
+.library-workbench-usage {
+  background: color-mix(in srgb, var(--color-surface) 82%, var(--color-accent) 18%);
+  border: 1px solid color-mix(in srgb, var(--color-border) 72%, var(--color-accent) 28%);
+  border-radius: 8px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 20px;
+  padding: 0 8px;
+  white-space: nowrap;
 }
 
 .library-workbench-heading h2,

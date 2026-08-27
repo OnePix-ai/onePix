@@ -127,6 +127,16 @@ function renderWorkbench(
 afterEach(() => cleanup());
 
 describe("MemoryWorkbench", () => {
+  it("explains that matching memories automatically enter Agent context", async () => {
+    renderWorkbench(harness());
+
+    const surface = screen.getByTestId("library-workbench");
+    expect(await within(surface).findByText("自动进入上下文")).toBeDefined();
+    expect(within(surface).getByText(
+      "保存你的偏好、项目约束和反复验证的经验；相关任务会自动参考。",
+    )).toBeDefined();
+  });
+
   it("filters dense rows and labels human, Agent-added, and Agent-updated origins from audit", async () => {
     const api = harness();
     renderWorkbench(api);

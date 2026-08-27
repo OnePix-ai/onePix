@@ -12,6 +12,7 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 
 export interface LibraryWorkbenchProps {
   readonly actions: React.ReactNode;
+  readonly description?: string;
   readonly detail: React.ReactNode;
   readonly detailIdentity?: string;
   readonly error?: string;
@@ -22,6 +23,7 @@ export interface LibraryWorkbenchProps {
   readonly onDetailChange?: (detail: React.ReactNode | undefined) => void;
   readonly onSearchChange: (value: string) => void;
   readonly search: string;
+  readonly usageLabel?: string;
 }
 
 export interface LibrarySurfaceProps {
@@ -43,6 +45,7 @@ export interface LibraryDataState {
 
 export function LibraryWorkbench({
   actions,
+  description,
   detail,
   detailIdentity,
   error,
@@ -53,8 +56,10 @@ export function LibraryWorkbench({
   onDetailChange,
   onSearchChange,
   search,
+  usageLabel,
 }: LibraryWorkbenchProps): React.JSX.Element {
   const { locale, t } = useI18n();
+  const hasHeadingDetails = description !== undefined || usageLabel !== undefined;
   const publishedDetail = useRef(detail);
   publishedDetail.current = detail;
 
@@ -70,7 +75,19 @@ export function LibraryWorkbench({
       data-testid="library-workbench"
     >
       <header className="library-workbench-heading">
-        <h2 id={`library-heading-${heading}`}>{heading}</h2>
+        {hasHeadingDetails ? (
+          <div className="library-workbench-title">
+            <div className="library-workbench-title-row">
+              <h2 id={`library-heading-${heading}`}>{heading}</h2>
+              {usageLabel === undefined
+                ? null
+                : <span className="library-workbench-usage">{usageLabel}</span>}
+            </div>
+            {description === undefined
+              ? null
+              : <p className="library-workbench-description">{description}</p>}
+          </div>
+        ) : <h2 id={`library-heading-${heading}`}>{heading}</h2>}
         <div className="library-workbench-actions">{actions}</div>
       </header>
       <div className="library-workbench-controls">

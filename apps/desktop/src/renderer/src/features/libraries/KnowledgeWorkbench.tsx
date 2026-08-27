@@ -165,6 +165,7 @@ export function KnowledgeWorkbench({ api, onDetailChange, projects, utilityReady
             ><Plus aria-hidden="true" size={15} />{t("knowledge.newDocument")}</button>
           </>
         )}
+        description={t("knowledge.workbenchDescription")}
         detail={detail}
         detailIdentity={creating
           ? "knowledge:new"
@@ -245,6 +246,7 @@ export function KnowledgeWorkbench({ api, onDetailChange, projects, utilityReady
         onDetailChange={onDetailChange}
         onSearchChange={setSearch}
         search={search}
+        usageLabel={t("knowledge.contextBehavior")}
       />
       {mutationTarget === undefined ? null : (
         <KnowledgeMutationDialog

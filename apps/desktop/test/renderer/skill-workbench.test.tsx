@@ -164,6 +164,13 @@ function renderWorkbench(api: OnePixApi["library"]) {
 afterEach(() => cleanup());
 
 describe("SkillWorkbench", () => {
+  it("keeps the legacy direct header layout when no explanation is configured", async () => {
+    renderWorkbench(harness());
+
+    const heading = await screen.findByRole("heading", { name: "技能库" });
+    expect(heading.parentElement?.className).toBe("library-workbench-heading");
+  });
+
   it("lists declarative source, status, version, Pipeline, Tools, scopes, and validation", async () => {
     renderWorkbench(harness());
     const list = await screen.findByRole("list", { name: "技能列表" });

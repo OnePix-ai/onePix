@@ -123,6 +123,7 @@ export function MemoryWorkbench({
             {t("memory.new")}
           </button>
         )}
+        description={t("memory.description")}
         detail={<div data-detail-revision={detailRevision}>{detail}</div>}
         detailIdentity={creating
           ? `memory:new:${detailRevision}`
@@ -172,6 +173,7 @@ export function MemoryWorkbench({
         onDetailChange={onDetailChange}
         onSearchChange={setSearch}
         search={search}
+        usageLabel={t("memory.contextBehavior")}
       />
       {deleteTarget === undefined ? null : (
         <div aria-label={t("library.action.delete", { name: deleteTarget.display_name })} aria-modal="true" className="library-dialog" role="dialog">

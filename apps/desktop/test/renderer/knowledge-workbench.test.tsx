@@ -133,6 +133,24 @@ function renderWorkbench(api: OnePixApi["library"]) {
 afterEach(() => cleanup());
 
 describe("KnowledgeWorkbench", () => {
+  it("explains that knowledge is retrieved and cited on demand", async () => {
+    renderWorkbench(harness());
+
+    const surface = screen.getByTestId("library-workbench");
+    expect(await within(surface).findByText("按需检索")).toBeDefined();
+    expect(within(surface).getByText(
+      "保存规范和参考资料；onePix 会在相关任务中检索并引用。",
+    )).toBeDefined();
+  });
+
+  it("uses Knowledge consistently for the page heading", async () => {
+    renderWorkbench(harness());
+
+    const surface = screen.getByTestId("library-workbench");
+    expect(await within(surface).findByRole("heading", { name: "知识" })).toBeDefined();
+    expect(within(surface).queryByRole("heading", { name: "知识库" })).toBeNull();
+  });
+
   it("lists collections before selected documents with packaged, scope, version, and citation status", async () => {
     const api = harness();
     renderWorkbench(api);
