@@ -4146,8 +4146,11 @@ h3 {
   }
 
   .agent-skill-picker__popup {
+    inset-block-end: calc(100% + 8px);
+    inset-block-start: auto;
     inset-inline-end: auto;
     inset-inline-start: 0;
+    width: min(360px, calc(100vw - 64px));
   }
 
   .new-task-settings-summary {

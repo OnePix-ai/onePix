@@ -301,7 +301,10 @@ export function AgentPlanningWorkspace({
 
   const statusText = agentStatusLabel(controller.session, controller.operation, t);
   const actionStatusText = controller.errorCode !== undefined
-    ? agentErrorStatusLabel(controller.errorCode, t)
+    ? controller.session?.status === "awaiting_approval" &&
+        controller.session.plan !== undefined
+      ? t("agent.status.failed")
+      : agentErrorStatusLabel(controller.errorCode, t)
     : controller.availability !== undefined && !controller.availability.available
     ? t("agent.status.unavailable")
     : statusText;

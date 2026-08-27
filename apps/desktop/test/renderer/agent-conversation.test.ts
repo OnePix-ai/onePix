@@ -84,6 +84,17 @@ describe("Agent conversation turns", () => {
     expect(restoreAgentSessionTurn([], { ...session, goal: undefined })).toEqual([]);
   });
 
+  it("merges a persisted status event into the newest local pending turn", () => {
+    const session = planningSession("f", "Create a launch video.");
+    const pending = appendAgentTurn([], "turn-1", "Create a launch video.");
+
+    expect(restoreAgentSessionTurn(pending, session)).toEqual([{
+      goal: "Create a launch video.",
+      key: "turn-1",
+      session,
+    }]);
+  });
+
   it("fails only the newest pending turn with a bounded safe code", () => {
     const completed = attachAgentSession(
       appendAgentTurn([], "turn-1", "First"),

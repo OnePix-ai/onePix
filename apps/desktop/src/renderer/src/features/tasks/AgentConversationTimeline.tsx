@@ -45,6 +45,10 @@ export function AgentConversationTimeline({
     turn.session?.agent_session_id === currentSession.agent_session_id
   );
   const orphanedPlan = currentSessionRepresented ? undefined : currentSession?.plan;
+  const interactiveTurnKey = [...turns].reverse().find((turn) =>
+    turn.session?.status === "awaiting_approval" &&
+    turn.session.agent_session_id === interactiveSessionId
+  )?.key;
   const visible = turns.length > 0 || orphanedPlan !== undefined || workActivity !== undefined;
 
   useLayoutEffect(() => {
@@ -66,9 +70,7 @@ export function AgentConversationTimeline({
       {turns.map((turn, index) => {
         const session = turn.session;
         const isLatest = index === turns.length - 1;
-        const isInteractive = session !== undefined &&
-          session.status === "awaiting_approval" &&
-          session.agent_session_id === interactiveSessionId;
+        const isInteractive = turn.key === interactiveTurnKey;
         const status = conversationTurnStatus(
           turn,
           isLatest ? operation : undefined,

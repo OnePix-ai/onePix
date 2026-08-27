@@ -12,6 +12,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BatchEvent, OnePixApi } from "../../src/preload/api.js";
 import { scopedOnePixApi } from "../../src/renderer/src/features/tasks/NewTaskWorkspace.js";
+import { AgentConversationTimeline } from
+  "../../src/renderer/src/features/tasks/AgentConversationTimeline.js";
 import { AgentPlanningWorkspace } from
   "../../src/renderer/src/features/tasks/AgentPlanningWorkspace.js";
 import { TaskWorkspace } from "../../src/renderer/src/features/tasks/TaskWorkspace.js";
@@ -268,6 +270,30 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
 afterEach(() => cleanup());
 
 describe("inline Agent planning workspace", () => {
+  it("keeps only the newest matching reviewed plan interactive", () => {
+    render(
+      <AgentConversationTimeline
+        busy={false}
+        capabilityCatalog={CAPABILITY_CATALOG}
+        currentSession={AWAITING}
+        interactiveSessionId={SESSION_ID}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onRevise={vi.fn()}
+        turns={[
+          { goal: "Original goal", key: "turn:1", session: AWAITING },
+          { goal: "Revised goal", key: "turn:2", session: AWAITING },
+        ]}
+      />,
+    );
+
+    const conversation = screen.getByRole("log", { name: "Agent conversation" });
+    expect(within(conversation).getAllByRole("heading", { name: "Plan review" }))
+      .toHaveLength(2);
+    expect(within(conversation).getAllByRole("button", { name: "Approve and run" }))
+      .toHaveLength(1);
+  });
+
   it("shows the submitted user turn and live Agent status before planning resolves", async () => {
     const harness = createWorkspaceApi();
     let resolvePlan!: (session: AgentSessionViewV1) => void;
@@ -715,6 +741,10 @@ describe("inline Agent planning workspace", () => {
       .not.toHaveProperty("disabled", true));
     await user.click(screen.getByRole("button", { name: "Create" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
+    expect(within(conversation).getAllByRole("heading", { name: "Plan review" }))
+      .toHaveLength(2);
+    expect(within(conversation).getAllByRole("button", { name: "Approve and run" }))
+      .toHaveLength(1);
 
     await user.click(screen.getByRole("button", { name: "Approve and run" }));
     await waitFor(() => expect(harness.taskSubscribe).toHaveBeenCalledWith(

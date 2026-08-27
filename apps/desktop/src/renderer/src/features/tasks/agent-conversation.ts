@@ -25,7 +25,7 @@ export function attachAgentSession(
   session: AgentSessionViewV1,
 ): readonly AgentConversationTurn[] {
   const pendingIndex = findLastIndex(turns, (turn) =>
-    turn.session === undefined && turn.errorCode === undefined
+    isPendingTurn(turn) && (session.goal === undefined || turn.goal === session.goal)
   );
   const matchingIndex = findLastIndex(turns, (turn) =>
     turn.session?.agent_session_id === session.agent_session_id
@@ -67,10 +67,13 @@ export function restoreAgentSessionTurn(
   session: AgentSessionViewV1,
 ): readonly AgentConversationTurn[] {
   if (session.goal === undefined) return turns;
+  const pendingIndex = findLastIndex(turns, (turn) =>
+    isPendingTurn(turn) && turn.goal === session.goal
+  );
   const matchingIndex = findLastIndex(turns, (turn) =>
     turn.session?.agent_session_id === session.agent_session_id
   );
-  if (matchingIndex >= 0) return attachAgentSession(turns, session);
+  if (pendingIndex >= 0 || matchingIndex >= 0) return attachAgentSession(turns, session);
   return Object.freeze([
     ...turns,
     Object.freeze({
@@ -79,6 +82,10 @@ export function restoreAgentSessionTurn(
       session,
     }),
   ].slice(-MAX_AGENT_CONVERSATION_TURNS));
+}
+
+function isPendingTurn(turn: AgentConversationTurn): boolean {
+  return turn.session === undefined && turn.errorCode === undefined;
 }
 
 function findLastIndex(
