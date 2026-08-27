@@ -134,7 +134,14 @@ export class AgentPlanningCoordinator {
 
       let bundle;
       try {
-        bundle = await this.#dependencies.validator.validate(result.candidate, prepared.validation);
+        const normalized = await this.#dependencies.normalizer.normalize(
+          result.candidate,
+          prepared.validation,
+        );
+        bundle = await this.#dependencies.validator.validate(
+          normalized,
+          prepared.validation,
+        );
       } catch (error) {
         return error instanceof AgentExecutionModelUnavailableError
           ? this.#fail(

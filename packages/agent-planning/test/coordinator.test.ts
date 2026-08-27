@@ -6,6 +6,7 @@ import {
   agentPlanCandidateV2Schema,
   agentSessionSchema,
   type AgentContextV2,
+  type AgentPlanCandidateV2,
   type AgentPlanRequestV2,
   type AgentRuntimePortV2,
   type AgentSessionV1,
@@ -15,6 +16,7 @@ import {
   AgentExecutionModelUnavailableError,
   AgentPlanningCoordinator,
   type AgentExecutionStartPort,
+  type AgentExecutionRequestNormalizerPort,
   type AgentPlanValidatorPort,
   type AgentPlanningCoordinatorDependencies,
   type PreparedAgentPlanningContext,
@@ -124,20 +126,37 @@ class MemorySessionStore implements AgentSessionStore {
 
 class FixtureValidator implements AgentPlanValidatorPort {
   failure: Error | undefined;
+  receivedCandidate: AgentPlanCandidateV2 | undefined;
   revalidateCalls = 0;
   stale = false;
   validateCalls = 0;
 
-  async validate(): Promise<ValidatedAgentPlanBundleV1> {
+  async validate(candidateValue: AgentPlanCandidateV2): Promise<ValidatedAgentPlanBundleV1> {
     this.validateCalls += 1;
+    this.receivedCandidate = candidateValue;
     if (this.failure !== undefined) throw this.failure;
-    return bundle;
+    return {
+      ...bundle,
+      execution_request: candidateValue.execution_request,
+    } as ValidatedAgentPlanBundleV1;
   }
 
   async revalidateBundle(): Promise<ValidatedAgentPlanBundleV1> {
     this.revalidateCalls += 1;
     if (this.stale) throw new Error("stale bundle");
     return bundle;
+  }
+}
+
+class FixtureNormalizer implements AgentExecutionRequestNormalizerPort {
+  calls = 0;
+  failure: Error | undefined;
+  result: AgentPlanCandidateV2 | undefined;
+
+  async normalize(candidateValue: AgentPlanCandidateV2): Promise<AgentPlanCandidateV2> {
+    this.calls += 1;
+    if (this.failure !== undefined) throw this.failure;
+    return this.result ?? candidateValue;
   }
 }
 
@@ -176,11 +195,13 @@ function coordinatorFixture(
     },
   };
   const validator = new FixtureValidator();
+  const normalizer = new FixtureNormalizer();
   const starts: unknown[] = [];
   const links: unknown[] = [];
   const dependencies: AgentPlanningCoordinatorDependencies = {
     clock: { now: () => now },
     ids: { nextSessionId: () => sessionId },
+    normalizer,
     preparer,
     runtime,
     sessions,
@@ -203,6 +224,7 @@ function coordinatorFixture(
   return {
     coordinator: new AgentPlanningCoordinator(dependencies),
     links,
+    normalizer,
     preparer,
     runtime,
     sessions,
@@ -231,7 +253,31 @@ describe("AgentPlanningCoordinator", () => {
     const session = await fixture.coordinator.plan(goal);
     expect(session).toMatchObject({ bundle, revision: 3, status: "awaiting_approval" });
     expect(fixture.validator.validateCalls).toBe(1);
+    expect(fixture.normalizer.calls).toBe(1);
     expect((fixture.runtime as FixtureRuntime).calls).toBe(1);
+  });
+
+  test("normalizes exactly once before validating and persisting the candidate", async () => {
+    const fixture = coordinatorFixture();
+    const normalizedCandidate = agentPlanCandidateV2Schema.parse({
+      ...candidate,
+      execution_request: {
+        input: { normalized: true },
+        kind: "standard",
+      },
+    });
+    fixture.normalizer.result = normalizedCandidate;
+
+    const session = await fixture.coordinator.plan(goal);
+
+    expect(fixture.normalizer.calls).toBe(1);
+    expect(fixture.validator.receivedCandidate).toEqual(normalizedCandidate);
+    expect(session.bundle?.execution_request).toEqual(
+      normalizedCandidate.execution_request,
+    );
+    expect(session.bundle?.execution_request).not.toEqual(
+      candidate.execution_request,
+    );
   });
 
   test("persists only the closed missing capability when execution validation fails", async () => {

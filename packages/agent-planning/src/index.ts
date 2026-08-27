@@ -38,6 +38,10 @@ export {
   AgentPlanningCoordinator,
 } from "./coordinator.js";
 export {
+  DeterministicAgentExecutionRequestNormalizer,
+  type AgentExecutionRequestNormalizerDependencies,
+} from "./execution-request-normalizer.js";
+export {
   FixtureAgentRuntime,
   type AgentFixtureEntryV1,
 } from "./fixture-runtime.js";
@@ -46,6 +50,7 @@ export type {
   AgentClock,
   AgentCurrentValidationPort,
   AgentExecutionApprovalGrantV1,
+  AgentExecutionRequestNormalizerPort,
   AgentExecutionStartPort,
   AgentIdGenerator,
   AgentPlanningCoordinatorDependencies,

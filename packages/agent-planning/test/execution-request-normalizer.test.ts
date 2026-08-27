@@ -1,0 +1,340 @@
+import {
+  AgentPlanningFailure,
+  agentPlanCandidateV2Schema,
+  agentPlanRequestV2Schema,
+} from "@onepix/agent-contracts";
+import { templateBundleRefSchema } from "@onepix/domain";
+import {
+  DeterministicAgentExecutionRequestNormalizer,
+  parseAgentExecutionRequest,
+  type PlanValidationContext,
+} from "@onepix/agent-planning";
+import { describe, expect, test } from "vitest";
+
+const selection = {
+  model_id: "fixture-model",
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_id: "fixture-provider",
+} as const;
+const defaultTemplate = templateBundleRefSchema.parse({
+  digest: "f".repeat(64),
+  id: "onepix.1080x1920.agent-normalizer",
+  version: "1.0.0",
+});
+const assetDefaultTemplate = templateBundleRefSchema.parse({
+  digest: "e".repeat(64),
+  id: "onepix.1080x1920.asset-normalizer",
+  version: "1.0.0",
+});
+const budget = {
+  max_approval_points: 0,
+  max_cost_microunits: 0,
+  max_time_ms: 1_000,
+  max_tool_calls: 1,
+} as const;
+const targetArtifact = {
+  kind: "video",
+  path: "agent/agt_66666666666666666666666666666666/output.mp4",
+} as const;
+
+function validationFor(
+  pipelineId: string,
+  capabilityRequirements: readonly string[] = [],
+): PlanValidationContext {
+  return {
+    request: agentPlanRequestV2Schema.parse({
+      agent_session_id: `agt_${"6".repeat(32)}`,
+      budget,
+      capability_requirements: capabilityRequirements,
+      constraints: {},
+      context_scopes: [],
+      goal: "Normalize a model-authored execution draft.",
+      pipeline: { id: pipelineId, version: "1.0.0" },
+      prompt_version: "1.0.0",
+      schema_version: 2,
+      skill_set_version: "1.0.0",
+      target_artifacts: [targetArtifact],
+    }),
+  } as PlanValidationContext;
+}
+
+function candidateWith(executionRequest: unknown) {
+  return agentPlanCandidateV2Schema.parse({
+    citations: [],
+    execution_request: executionRequest,
+    model_digest: "d".repeat(64),
+    plan: {
+      approval_points: [],
+      budget,
+      capability_requirements: [],
+      constraints: {},
+      estimates: {
+        approval_points: 0,
+        cost_microunits: 0,
+        time_ms: 100,
+        tool_calls: 1,
+      },
+      max_steps: 1,
+      pipeline: { id: "standard", version: "1.0.0" },
+      schema_version: 1,
+      steps: [{
+        description: "Prepare the deterministic request.",
+        id: "prepare-request",
+        stage: "generate_content",
+        tools: [{ id: "content.generate", version: "1.0.0" }],
+        version: "1.0.0",
+      }],
+      target_artifacts: [targetArtifact],
+    },
+    schema_version: 2,
+    skill: { id: "script-to-video", version: "1.0.0" },
+  });
+}
+
+function normalizer() {
+  return new DeterministicAgentExecutionRequestNormalizer({
+    async resolveDefaultTemplate(kind) {
+      return kind === "standard" ? defaultTemplate : assetDefaultTemplate;
+    },
+  });
+}
+
+function resource(index: number) {
+  return {
+    digest: index.toString(16).padStart(64, "0"),
+    id: `res_${index.toString(36).padStart(26, "0")}`,
+    schema_version: 1 as const,
+    task_id: "task_agent_normalizer",
+  };
+}
+
+const otherExecutionDrafts = [
+  {
+    capabilities: [],
+    draft: {
+      analysis_selection: selection,
+      assets: [{
+        display_name: "product.png",
+        kind: "image",
+        resource: resource(1),
+      }],
+      schema_version: 2,
+      speech: { mode: "direct", selection },
+      text_selection: selection,
+    },
+    kind: "asset-based",
+    pipeline: "asset-based",
+  },
+  {
+    capabilities: [],
+    draft: {
+      character: resource(2),
+      mode: "custom",
+      schema_version: 2,
+      script: " Introduce the approved product. ",
+      speech: { mode: "direct", selection },
+      text_selection: selection,
+      video: { selection },
+    },
+    kind: "digital-human",
+    pipeline: "digital-human",
+  },
+  {
+    capabilities: [],
+    draft: {
+      images: [resource(3)],
+      prompt: " Use a slow camera push-in. ",
+      schema_version: 2,
+      selection,
+    },
+    kind: "image-to-video",
+    pipeline: "image-to-video",
+  },
+  {
+    capabilities: [],
+    draft: {
+      character_image: resource(4),
+      prompt: " Match the reference movement. ",
+      reference_video: resource(5),
+      schema_version: 2,
+      selection,
+    },
+    kind: "action-transfer",
+    pipeline: "action-transfer",
+  },
+  {
+    capabilities: [],
+    draft: {
+      audio: resource(6),
+      language_hints: ["zh", "en"],
+      prompt: "onePix，一素",
+      schema_version: 1,
+      selection,
+    },
+    kind: "audio-transcription",
+    pipeline: "audio-transcription",
+  },
+  {
+    capabilities: ["batch"],
+    draft: {
+      configuration: {
+        n_scenes: 3,
+        speech: {
+          mode: "direct",
+          selection,
+          speed: 1,
+          voice_id: "fixture-voice",
+        },
+        text_selection: selection,
+        visual: selection,
+      },
+      schema_version: 2,
+      title_prefix: "Launch",
+      topics: ["First feature", "Second feature"],
+    },
+    kind: "batch",
+    pipeline: "standard",
+  },
+] as const;
+
+async function captureFailure(promise: Promise<unknown>): Promise<AgentPlanningFailure> {
+  const error = await promise.catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(AgentPlanningFailure);
+  return error as AgentPlanningFailure;
+}
+
+describe("DeterministicAgentExecutionRequestNormalizer", () => {
+  test("fills the hand-derived Standard defaults before validation", async () => {
+    const draft = candidateWith({
+      input: {
+        mode: "generate",
+        schema_version: 2,
+        speech: { mode: "direct", selection },
+        text: "Create five concise scenes.",
+        text_selection: selection,
+        visual: selection,
+      },
+      kind: "standard",
+    });
+
+    const normalized = await normalizer().normalize(
+      draft,
+      validationFor("standard"),
+    );
+
+    expect(normalized.execution_request).toMatchObject({
+      kind: "standard",
+      input: {
+        bgm: { mode: "none", music: null, volume: 0 },
+        execution: { runninghub_concurrency: 1 },
+        n_scenes: 5,
+        narration_max_words: 20,
+        narration_min_words: 5,
+        schema_version: 2,
+        speech: {
+          reference_audio: null,
+          speed: 1.2,
+          voice_id: "zh-CN-YunjianNeural",
+        },
+        template: defaultTemplate,
+        template_params: null,
+        video_fps: 30,
+        visual: { max_prompt_words: 60, min_prompt_words: 30 },
+      },
+    });
+  });
+
+  test("rejects a draft kind that does not match the requested Pipeline", async () => {
+    const failure = await captureFailure(normalizer().normalize(
+      candidateWith({ input: {}, kind: "asset-based" }),
+      validationFor("standard"),
+    ));
+
+    expect(failure).toMatchObject({
+      code: "invalid_model_output",
+      diagnostic: {
+        reason: "model_output_schema_mismatch",
+        schema_version: 1,
+        stage: "plan_validation",
+      },
+      retryable: true,
+    });
+    expect(failure.message).toBe("agent_planning_failure:model_output_schema_mismatch");
+  });
+
+  test("rejects a malformed matching draft without exposing schema issues", async () => {
+    const failure = await captureFailure(normalizer().normalize(
+      candidateWith({
+        input: { unexpected_field: "invalid-draft-value" },
+        kind: "standard",
+      }),
+      validationFor("standard"),
+    ));
+
+    expect(failure).toMatchObject({
+      code: "invalid_model_output",
+      diagnostic: {
+        reason: "model_output_schema_mismatch",
+        schema_version: 1,
+        stage: "plan_validation",
+      },
+      retryable: true,
+    });
+    expect(failure.message).toBe("agent_planning_failure:model_output_schema_mismatch");
+    expect(failure.message).not.toContain("unexpected_field");
+    expect(failure.message).not.toContain("invalid-draft-value");
+  });
+
+  test.each(otherExecutionDrafts)(
+    "normalizes and parses the $kind execution draft",
+    async ({ capabilities, draft, kind, pipeline }) => {
+      const normalized = await normalizer().normalize(
+        candidateWith({ input: draft, kind }),
+        validationFor(pipeline, capabilities),
+      );
+
+      expect(parseAgentExecutionRequest(normalized.execution_request)).toEqual(
+        normalized.execution_request,
+      );
+      expect(normalized.execution_request).toMatchObject({ kind });
+      if (kind === "asset-based") {
+        expect(normalized.execution_request).toMatchObject({
+          input: { template: assetDefaultTemplate },
+        });
+      }
+    },
+  );
+
+  test("preserves an authoritative missing-default planning failure", async () => {
+    const missingDefault = new AgentPlanningFailure({
+      code: "invalid_request",
+      diagnostic: {
+        reason: "invalid_planning_input",
+        schema_version: 1,
+        stage: "plan_validation",
+      },
+      retryable: false,
+    });
+    const draft = candidateWith({
+      input: {
+        mode: "generate",
+        schema_version: 2,
+        speech: { mode: "direct", selection },
+        text: "Create five concise scenes.",
+        text_selection: selection,
+        visual: selection,
+      },
+      kind: "standard",
+    });
+    const failingNormalizer = new DeterministicAgentExecutionRequestNormalizer({
+      async resolveDefaultTemplate() {
+        throw missingDefault;
+      },
+    });
+
+    await expect(failingNormalizer.normalize(
+      draft,
+      validationFor("standard"),
+    )).rejects.toBe(missingDefault);
+  });
+});

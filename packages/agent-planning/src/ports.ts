@@ -61,6 +61,13 @@ export interface AgentPlanValidatorPort {
   ): Promise<ValidatedAgentPlanBundleV1>;
 }
 
+export interface AgentExecutionRequestNormalizerPort {
+  normalize(
+    candidate: AgentPlanCandidateV2,
+    validation: PlanValidationContext,
+  ): Promise<AgentPlanCandidateV2>;
+}
+
 export class AgentExecutionStartRetryableError extends Error {
   constructor() {
     super("agent_execution_start_retryable");
@@ -100,6 +107,7 @@ export interface AgentTraceStore {
 export interface AgentPlanningCoordinatorDependencies {
   readonly clock: AgentClock;
   readonly ids: AgentIdGenerator;
+  readonly normalizer: AgentExecutionRequestNormalizerPort;
   readonly onTransition?: (session: AgentSessionV1) => void;
   readonly preparer: AgentPlanningPreparerPort;
   readonly runtime: AgentRuntimePortV2;
