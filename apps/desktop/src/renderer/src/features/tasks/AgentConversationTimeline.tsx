@@ -2,11 +2,17 @@ import type {
   AgentAvailabilityV1,
   AgentSessionViewV1,
 } from "@onepix/contracts";
+import type {
+  AgentPlanningFailureReason,
+  AgentPlanningFailureStage,
+  AgentPublicErrorV1,
+} from "@onepix/agent-contracts";
 import { Bot, LoaderCircle } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 
 import type { AgentOperation } from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey } from "../../localization/catalogs.js";
 import type { Translate } from "../../localization/core.js";
 import { AgentPlanReview } from "./AgentPlanReview.js";
 import type { AgentConversationTurn } from "./agent-conversation.js";
@@ -185,13 +191,82 @@ export function agentErrorStatusLabel(
   errorCode: string,
   t: Translate,
 ): string {
-  switch (errorCode) {
-    case "invalid_request":
-      return t("agent.status.invalidRequest");
-    case "invalid_model_output":
-      return t("agent.status.invalidModelOutput");
-    default:
-      return t("agent.status.providerFailure");
+  return agentFailureStatusLabel(
+    errorCode === "invalid_request"
+      ? { code: "invalid_request", retryable: false }
+      : errorCode === "invalid_model_output"
+      ? { code: "invalid_model_output", retryable: false }
+      : { code: "provider_error", retryable: true },
+    t,
+  );
+}
+
+export function agentFailureStatusLabel(
+  error: AgentPublicErrorV1,
+  t: Translate,
+): string {
+  if (error.diagnostic === undefined) return legacyAgentErrorStatusLabel(error, t);
+  return t("agent.failure.message", {
+    action: t(actionKey(error.diagnostic.reason, error.retryable)),
+    code: error.diagnostic.reason,
+    reason: t(reasonKey(error.diagnostic.reason)),
+    stage: t(stageKey(error.diagnostic.stage)),
+  });
+}
+
+function legacyAgentErrorStatusLabel(error: AgentPublicErrorV1, t: Translate): string {
+  if (error.code === "execution_model_unavailable" && error.capability !== undefined) {
+    return t("agent.status.executionModelUnavailable", {
+      capability: t(`agent.modelSettings.${error.capability}`),
+    });
+  }
+  switch (error.code) {
+    case "invalid_request": return t("agent.status.invalidRequest");
+    case "invalid_model_output": return t("agent.status.invalidModelOutput");
+    case "provider_error": return t("agent.status.providerFailure");
+    default: return t("agent.status.failed");
+  }
+}
+
+function stageKey(stage: AgentPlanningFailureStage): MessageKey {
+  switch (stage) {
+    case "context_assembly": return "agent.failure.stage.contextAssembly";
+    case "model_planning": return "agent.failure.stage.modelPlanning";
+    case "plan_validation": return "agent.failure.stage.planValidation";
+    case "task_start": return "agent.failure.stage.taskStart";
+    case "session_recovery": return "agent.failure.stage.sessionRecovery";
+  }
+}
+
+function reasonKey(reason: AgentPlanningFailureReason): MessageKey {
+  switch (reason) {
+    case "agent_unavailable": return "agent.failure.reason.agentUnavailable";
+    case "execution_model_unavailable": return "agent.failure.reason.executionModelUnavailable";
+    case "invalid_planning_input": return "agent.failure.reason.invalidPlanningInput";
+    case "model_output_invalid_json": return "agent.failure.reason.modelOutputInvalidJson";
+    case "model_output_schema_mismatch": return "agent.failure.reason.modelOutputSchemaMismatch";
+    case "prompt_too_large": return "agent.failure.reason.promptTooLarge";
+    case "provider_request_failed": return "agent.failure.reason.providerRequestFailed";
+    case "stale_context": return "agent.failure.reason.staleContext";
+    case "unexpected_internal_failure": return "agent.failure.reason.unexpectedInternalFailure";
+  }
+}
+
+function actionKey(
+  reason: AgentPlanningFailureReason,
+  retryable: boolean,
+): MessageKey {
+  switch (reason) {
+    case "execution_model_unavailable": return "agent.failure.action.changeModel";
+    case "invalid_planning_input": return "agent.failure.action.checkSettings";
+    case "prompt_too_large": return "agent.failure.action.reduceContext";
+    case "provider_request_failed": return "agent.failure.action.checkProvider";
+    case "agent_unavailable":
+    case "model_output_invalid_json":
+    case "model_output_schema_mismatch":
+    case "stale_context":
+    case "unexpected_internal_failure":
+      return retryable ? "agent.failure.action.retry" : "agent.failure.action.checkSettings";
   }
 }
 
@@ -218,12 +293,9 @@ export function agentStatusLabel(
     case "starting": return t("agent.status.starting");
     case "started": return t("agent.status.started");
     case "cancelled": return t("agent.status.cancelled");
-    case "failed": return session.error?.code === "execution_model_unavailable" &&
-        session.error.capability !== undefined
-      ? t("agent.status.executionModelUnavailable", {
-          capability: t(`agent.modelSettings.${session.error.capability}`),
-        })
-      : t("agent.status.failed");
+    case "failed": return session.error === undefined
+      ? t("agent.status.failed")
+      : agentFailureStatusLabel(session.error, t);
     case "interrupted": return t("agent.status.interrupted");
   }
 }

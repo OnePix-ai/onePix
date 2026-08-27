@@ -17,6 +17,7 @@ import { AgentConversationTimeline } from
 import { AgentPlanningWorkspace } from
   "../../src/renderer/src/features/tasks/AgentPlanningWorkspace.js";
 import { TaskWorkspace } from "../../src/renderer/src/features/tasks/TaskWorkspace.js";
+import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 
 const NOW = "2026-08-05T09:00:00.000Z";
 const SESSION_ID = `agt_${"a".repeat(32)}`;
@@ -156,6 +157,41 @@ const FAILED_SPEECH_MODEL = agentSessionViewSchema.parse({
   revision: 2,
   status: "failed",
 });
+const FAILED_SCHEMA = agentSessionViewSchema.parse({
+  ...PLANNING,
+  error: {
+    code: "invalid_model_output",
+    diagnostic: {
+      reason: "model_output_schema_mismatch",
+      schema_version: 1,
+      stage: "plan_validation",
+    },
+    retryable: true,
+  },
+  revision: 2,
+  status: "failed",
+});
+const FAILED_PROVIDER = agentSessionViewSchema.parse({
+  ...PLANNING,
+  error: {
+    code: "provider_error",
+    diagnostic: {
+      reason: "provider_request_failed",
+      schema_version: 1,
+      stage: "model_planning",
+    },
+    retryable: true,
+  },
+  revision: 2,
+  status: "failed",
+});
+const FAILED_LEGACY_PROVIDER = agentSessionViewSchema.parse({
+  ...PLANNING,
+  error: { code: "provider_error", retryable: true },
+  revision: 2,
+  status: "failed",
+});
+const SECRET_PROVIDER_TEXT = "Authorization: Bearer private-token";
 const FAILED_WITH_RETIRED_SKILL = agentSessionViewSchema.parse({
   ...FAILED_SPEECH_MODEL,
   selected_skills: [{ id: "retired-skill", version: "3.0.0" }],
@@ -270,6 +306,73 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
 afterEach(() => cleanup());
 
 describe("inline Agent planning workspace", () => {
+  it("renders an actionable diagnostic failure without raw provider text", () => {
+    render(
+      <AgentConversationTimeline
+        busy={false}
+        capabilityCatalog={CAPABILITY_CATALOG}
+        currentSession={FAILED_SCHEMA}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onRevise={vi.fn()}
+        turns={[{
+          goal: "Create a launch video.",
+          key: "turn:1",
+          session: {
+            ...FAILED_SCHEMA,
+            error: { ...FAILED_SCHEMA.error!, provider_message: SECRET_PROVIDER_TEXT } as never,
+          },
+        }]}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Plan validation failed");
+    expect(alert.textContent).toContain("does not match the onePix plan format");
+    expect(alert.textContent).toContain("Retry or choose another planning model");
+    expect(alert.textContent).toContain("model_output_schema_mismatch");
+    expect(alert.textContent).not.toContain(SECRET_PROVIDER_TEXT);
+  });
+
+  it("renders provider diagnostics in Simplified Chinese and preserves legacy providers", () => {
+    const view = render(
+      <LocaleProvider
+        settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async (value) => value }}
+        systemLanguages={["zh-CN"]}
+      >
+        <AgentConversationTimeline
+          busy={false}
+          capabilityCatalog={CAPABILITY_CATALOG}
+          currentSession={FAILED_PROVIDER}
+          onApprove={vi.fn()}
+          onReject={vi.fn()}
+          onRevise={vi.fn()}
+          turns={[{ goal: "创建发布视频。", key: "turn:1", session: FAILED_PROVIDER }]}
+        />
+      </LocaleProvider>,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("模型规划失败");
+    expect(alert.textContent).toContain("检查网络、Agent 模型配置和服务商状态");
+    expect(alert.textContent).toContain("provider_request_failed");
+
+    view.rerender(
+      <AgentConversationTimeline
+        busy={false}
+        capabilityCatalog={CAPABILITY_CATALOG}
+        currentSession={FAILED_LEGACY_PROVIDER}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onRevise={vi.fn()}
+        turns={[{ goal: "Create a launch video.", key: "turn:1", session: FAILED_LEGACY_PROVIDER }]}
+      />,
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain("Planning provider call failed");
+    expect(screen.getByRole("alert").textContent).not.toContain("Agent planning failed");
+  });
+
   it("keeps only the newest matching reviewed plan interactive", () => {
     render(
       <AgentConversationTimeline
