@@ -1,0 +1,227 @@
+import type {
+  AgentAvailabilityV1,
+  AgentSessionViewV1,
+} from "@onepix/contracts";
+import { Bot, LoaderCircle } from "lucide-react";
+import { useLayoutEffect, useRef } from "react";
+
+import type { AgentOperation } from "../../hooks/useAgentSession.js";
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { Translate } from "../../localization/core.js";
+import { AgentPlanReview } from "./AgentPlanReview.js";
+import type { AgentConversationTurn } from "./agent-conversation.js";
+
+interface AgentConversationTimelineProps {
+  readonly busy: boolean;
+  readonly capabilityCatalog: Extract<
+    AgentAvailabilityV1,
+    { readonly available: true }
+  >["capability_catalog"];
+  readonly currentSession?: AgentSessionViewV1;
+  readonly interactiveSessionId?: string;
+  readonly onApprove: () => void;
+  readonly onReject: () => void;
+  readonly onRevise: () => void;
+  readonly operation?: AgentOperation;
+  readonly turns: readonly AgentConversationTurn[];
+  readonly workActivity?: React.ReactNode;
+}
+
+export function AgentConversationTimeline({
+  busy,
+  capabilityCatalog,
+  currentSession,
+  interactiveSessionId,
+  onApprove,
+  onReject,
+  onRevise,
+  operation,
+  turns,
+  workActivity,
+}: AgentConversationTimelineProps): React.JSX.Element | null {
+  const { t } = useI18n();
+  const logRef = useRef<HTMLDivElement>(null);
+  const currentSessionRepresented = currentSession === undefined || turns.some((turn) =>
+    turn.session?.agent_session_id === currentSession.agent_session_id
+  );
+  const orphanedPlan = currentSessionRepresented ? undefined : currentSession?.plan;
+  const visible = turns.length > 0 || orphanedPlan !== undefined || workActivity !== undefined;
+
+  useLayoutEffect(() => {
+    const log = logRef.current;
+    if (log !== null) log.scrollTop = log.scrollHeight;
+  }, [operation, turns, workActivity]);
+
+  if (!visible) return null;
+
+  return (
+    <div
+      aria-label={t("agent.conversation.label")}
+      aria-live="polite"
+      aria-relevant="additions text"
+      className="agent-conversation"
+      ref={logRef}
+      role="log"
+    >
+      {turns.map((turn, index) => {
+        const session = turn.session;
+        const isLatest = index === turns.length - 1;
+        const isInteractive = session !== undefined &&
+          session.status === "awaiting_approval" &&
+          session.agent_session_id === interactiveSessionId;
+        const status = conversationTurnStatus(
+          turn,
+          isLatest ? operation : undefined,
+          t,
+        );
+        return (
+          <div className="agent-conversation-turn" key={turn.key}>
+            <article
+              aria-label={t("agent.message.you")}
+              className="agent-message agent-message--user"
+            >
+              <div className="agent-message-bubble"><p>{turn.goal}</p></div>
+            </article>
+            {session?.plan !== undefined ? (
+              <article
+                aria-label={t("agent.message.agent")}
+                className="agent-message agent-message--assistant"
+              >
+                <AgentAvatar />
+                <div className="agent-message-bubble agent-message-bubble--plan">
+                  <AgentPlanReview
+                    busy={busy}
+                    capabilityCatalog={capabilityCatalog}
+                    onApprove={onApprove}
+                    onReject={onReject}
+                    onRevise={onRevise}
+                    readOnly={!isInteractive}
+                    session={session}
+                    statusText={agentStatusLabel(
+                      session,
+                      isLatest ? operation : undefined,
+                      t,
+                    ) ?? t("agent.status.awaitingApproval")}
+                  />
+                </div>
+              </article>
+            ) : status === undefined ? null : (
+              <article
+                aria-label={t("agent.message.agent")}
+                className="agent-message agent-message--assistant"
+              >
+                <AgentAvatar />
+                <div className="agent-message-bubble">
+                  <p role={turn.errorCode !== undefined || session?.status === "failed"
+                    ? "alert"
+                    : "status"}>
+                    {isLatest && operation === "planning"
+                      ? <LoaderCircle aria-hidden="true" className="spin" size={16} />
+                      : null}
+                    {status}
+                  </p>
+                </div>
+              </article>
+            )}
+          </div>
+        );
+      })}
+      {orphanedPlan !== undefined && currentSession !== undefined ? (
+        <article
+          aria-label={t("agent.message.agent")}
+          className="agent-message agent-message--assistant"
+        >
+          <AgentAvatar />
+          <div className="agent-message-bubble agent-message-bubble--plan">
+            <AgentPlanReview
+              busy={busy}
+              capabilityCatalog={capabilityCatalog}
+              onApprove={onApprove}
+              onReject={onReject}
+              onRevise={onRevise}
+              readOnly={currentSession.agent_session_id !== interactiveSessionId}
+              session={currentSession}
+              statusText={agentStatusLabel(currentSession, operation, t) ??
+                t("agent.status.awaitingApproval")}
+            />
+          </div>
+        </article>
+      ) : null}
+      {workActivity === undefined ? null : (
+        <section
+          aria-label={t("agent.message.agent")}
+          className="agent-message agent-message--assistant agent-message--activity"
+        >
+          <AgentAvatar />
+          <div className="agent-message-bubble agent-message-bubble--activity">
+            {workActivity}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function AgentAvatar(): React.JSX.Element {
+  return (
+    <span aria-hidden="true" className="agent-message-avatar">
+      <Bot size={18} />
+    </span>
+  );
+}
+
+function conversationTurnStatus(
+  turn: AgentConversationTurn,
+  operation: AgentOperation | undefined,
+  t: Translate,
+): string | undefined {
+  if (turn.errorCode !== undefined) return agentErrorStatusLabel(turn.errorCode, t);
+  return agentStatusLabel(turn.session, operation, t) ?? t("agent.status.planning");
+}
+
+export function agentErrorStatusLabel(
+  errorCode: string,
+  t: Translate,
+): string {
+  switch (errorCode) {
+    case "invalid_request":
+      return t("agent.status.invalidRequest");
+    case "invalid_model_output":
+      return t("agent.status.invalidModelOutput");
+    default:
+      return t("agent.status.providerFailure");
+  }
+}
+
+export function agentStatusLabel(
+  session: AgentSessionViewV1 | undefined,
+  operation: AgentOperation | undefined,
+  t: Translate,
+): string | undefined {
+  if (operation === "loading") return t("agent.status.loading");
+  if (operation === "planning") return t("agent.status.planning");
+  if (operation === "approving") return t("agent.status.starting");
+  if (operation === "rejecting") return t("agent.status.rejecting");
+  if (operation === "cancelling") return t("agent.status.cancelling");
+  if (operation === "importing") return t("agent.status.importing");
+  if (operation === "removing") return t("agent.status.removing");
+  if (session === undefined) return undefined;
+  switch (session.status) {
+    case "idle": return t("agent.status.idle");
+    case "assembling": return t("agent.status.assembling");
+    case "planning": return t("agent.status.planning");
+    case "awaiting_approval": return t("agent.status.awaitingApproval");
+    case "rejected": return t("agent.status.rejected");
+    case "stale": return t("agent.status.stale");
+    case "starting": return t("agent.status.starting");
+    case "started": return t("agent.status.started");
+    case "cancelled": return t("agent.status.cancelled");
+    case "failed": return session.error?.code === "execution_model_unavailable" &&
+        session.error.capability !== undefined
+      ? t("agent.status.executionModelUnavailable", {
+          capability: t(`agent.modelSettings.${session.error.capability}`),
+        })
+      : t("agent.status.failed");
+    case "interrupted": return t("agent.status.interrupted");
+  }
+}

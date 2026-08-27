@@ -52,6 +52,25 @@ describe("Agent conversation turns", () => {
     expect(attachAgentSession(attached, revisionOne)[0]?.session?.revision).toBe(2);
   });
 
+  it("attaches a revised session to the newest pending turn without rewriting history", () => {
+    const firstSession = planningSession("d", "First goal", 2);
+    const revisedSession = {
+      ...firstSession,
+      goal: "Revised goal",
+      revision: 3,
+    } as AgentSessionViewV1;
+    const firstTurn = attachAgentSession(
+      appendAgentTurn([], "turn-1", "First goal"),
+      firstSession,
+    );
+    const withRevision = appendAgentTurn(firstTurn, "turn-2", "Revised goal");
+
+    expect(attachAgentSession(withRevision, revisedSession)).toEqual([
+      { goal: "First goal", key: "turn-1", session: firstSession },
+      { goal: "Revised goal", key: "turn-2", session: revisedSession },
+    ]);
+  });
+
   it("restores one persisted goal per session without duplicating polling updates", () => {
     const session = planningSession("e", "Recovered goal");
     const restored = restoreAgentSessionTurn([], session);

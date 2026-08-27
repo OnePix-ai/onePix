@@ -1625,11 +1625,27 @@ h3 {
   width: 100%;
 }
 
+.agent-planning-workspace--conversation {
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: min(900px, max(520px, calc(100dvh - 220px)));
+  overflow: hidden;
+}
+
 .agent-conversation {
+  align-content: safe end;
   display: grid;
   gap: 16px;
+  min-height: 0;
   min-width: 0;
-  padding: 8px 4px 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 4px 18px;
+  scrollbar-gutter: stable;
+}
+
+.agent-conversation-turn {
+  display: grid;
+  gap: 16px;
 }
 
 .agent-message {
@@ -1642,6 +1658,11 @@ h3 {
 
 .agent-message--user {
   justify-self: end;
+}
+
+.agent-message--activity {
+  max-width: min(100%, 920px);
+  width: 100%;
 }
 
 .agent-message-avatar {
@@ -1690,6 +1711,13 @@ h3 {
   padding: 0;
 }
 
+.agent-message-bubble--activity {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  width: 100%;
+}
+
 .agent-welcome-message {
   margin-top: 8px;
 }
@@ -1726,6 +1754,11 @@ h3 {
   min-width: 0;
   padding: 10px 12px 12px;
   width: 100%;
+}
+
+.agent-planning-workspace--conversation .agent-composer {
+  position: relative;
+  z-index: 2;
 }
 
 .agent-composer .field-label {
@@ -4066,6 +4099,10 @@ h3 {
 
   .agent-conversation {
     padding-inline: 0;
+  }
+
+  .agent-planning-workspace--conversation {
+    height: min(760px, max(480px, calc(100dvh - 170px)));
   }
 
   .agent-message {

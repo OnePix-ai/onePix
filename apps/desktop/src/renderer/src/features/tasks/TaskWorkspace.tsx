@@ -628,6 +628,31 @@ export function TaskWorkspace({
     setCreationKind("script");
   }, [active, agentInitializing, templateEntry]);
 
+  const agentWorkActivity = batchActivity !== undefined ? (
+    <BatchActivity
+      activity={batchActivity}
+      onCancel={() => void cancelBatch()}
+    />
+  ) : activity !== undefined ? (
+    <TaskActivity
+      activity={activity}
+      onCancel={() => void cancelTask()}
+      onResume={() => void resume()}
+    />
+  ) : undefined;
+  const directWorkActivity = ownerRef.current?.kind === "batch" || creationKind === "batch" ? (
+    <BatchActivity
+      {...(batchActivity === undefined ? {} : { activity: batchActivity })}
+      onCancel={() => void cancelBatch()}
+    />
+  ) : (
+    <TaskActivity
+      {...(activity === undefined ? {} : { activity })}
+      onCancel={() => void cancelTask()}
+      onResume={() => void resume()}
+    />
+  );
+
   return (
     <section aria-labelledby="tasks-heading" className="workbench-band">
       <div className="band-content task-content quick-create-flow">
@@ -768,6 +793,7 @@ export function TaskWorkspace({
             settings={contextControls}
             {...(taskCreationDefaults === undefined ? {} : { taskCreationDefaults })}
             utilityReady={utilityReady}
+            {...(agentWorkActivity === undefined ? {} : { workActivity: agentWorkActivity })}
             workspace={agentWorkspace}
           />
         ) : creationKind === "script" ? (
@@ -899,22 +925,7 @@ export function TaskWorkspace({
             utilityReady={utilityReady}
           />
         )}
-        {(ownerRef.current?.kind === "batch" || (
-          creationSurface === "agent" && batchActivity !== undefined
-        ) || (
-          creationSurface === "direct" && creationKind === "batch"
-        )) ? (
-          <BatchActivity
-            {...(batchActivity === undefined ? {} : { activity: batchActivity })}
-            onCancel={() => void cancelBatch()}
-          />
-        ) : (
-          <TaskActivity
-            {...(activity === undefined ? {} : { activity })}
-            onCancel={() => void cancelTask()}
-            onResume={() => void resume()}
-          />
-        )}
+        {creationSurface === "direct" ? directWorkActivity : null}
       </div>
     </section>
   );

@@ -14,6 +14,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { useId } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 
@@ -26,7 +27,9 @@ interface AgentPlanReviewProps {
   readonly onApprove: () => void;
   readonly onReject: () => void;
   readonly onRevise: () => void;
+  readonly readOnly?: boolean;
   readonly session: AgentSessionViewV1;
+  readonly statusText?: string;
 }
 
 export function AgentPlanReview({
@@ -35,9 +38,12 @@ export function AgentPlanReview({
   onApprove,
   onReject,
   onRevise,
+  readOnly = false,
   session,
+  statusText,
 }: AgentPlanReviewProps): React.JSX.Element | null {
   const { t } = useI18n();
+  const headingId = useId();
   const plan = session.plan;
   if (plan === undefined) return null;
   const estimatedSeconds = Math.ceil(plan.estimates.time_ms / 1_000);
@@ -53,15 +59,15 @@ export function AgentPlanReview({
   const catalogDrifted = plannedProfiles.some(({ entry }) => entry === undefined);
 
   return (
-    <section aria-labelledby="agent-plan-heading" className="agent-plan-review">
+    <section aria-labelledby={headingId} className="agent-plan-review">
       <div className="agent-plan-heading">
         <div>
           <p className="section-kicker">{t("agent.review.kicker")}</p>
-          <h3 id="agent-plan-heading">{t("agent.review.heading")}</h3>
+          <h3 id={headingId}>{t("agent.review.heading")}</h3>
         </div>
         <span className="agent-plan-status">
           <Check aria-hidden="true" size={15} />
-          {t("agent.status.awaitingApproval")}
+          {statusText ?? t("agent.status.awaitingApproval")}
         </span>
       </div>
 
@@ -186,7 +192,7 @@ export function AgentPlanReview({
         </div>
       ) : null}
 
-      <div className="agent-plan-actions">
+      {readOnly ? null : <div className="agent-plan-actions">
         <button
           className="secondary-button"
           disabled={busy}
@@ -214,7 +220,7 @@ export function AgentPlanReview({
           <Play aria-hidden="true" size={16} />
           {t("agent.action.approve")}
         </button>
-      </div>
+      </div>}
     </section>
   );
 }

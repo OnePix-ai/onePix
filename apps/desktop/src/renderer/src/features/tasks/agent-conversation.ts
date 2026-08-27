@@ -24,14 +24,13 @@ export function attachAgentSession(
   turns: readonly AgentConversationTurn[],
   session: AgentSessionViewV1,
 ): readonly AgentConversationTurn[] {
+  const pendingIndex = findLastIndex(turns, (turn) =>
+    turn.session === undefined && turn.errorCode === undefined
+  );
   const matchingIndex = findLastIndex(turns, (turn) =>
     turn.session?.agent_session_id === session.agent_session_id
   );
-  const targetIndex = matchingIndex >= 0
-    ? matchingIndex
-    : findLastIndex(turns, (turn) =>
-      turn.session === undefined && turn.errorCode === undefined
-    );
+  const targetIndex = pendingIndex >= 0 ? pendingIndex : matchingIndex;
   if (targetIndex < 0) return restoreAgentSessionTurn(turns, session);
   const current = turns[targetIndex]!;
   if (

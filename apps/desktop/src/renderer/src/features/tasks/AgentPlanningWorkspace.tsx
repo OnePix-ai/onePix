@@ -17,14 +17,18 @@ import type {
   AgentModelOverridesV1,
   AgentSkillReferenceV1,
 } from "@onepix/agent-contracts";
-import { Bot, LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
+import { LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentApi } from "../../../../preload/agent-api.js";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useAgentSession } from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
-import { AgentPlanReview } from "./AgentPlanReview.js";
+import {
+  AgentConversationTimeline,
+  agentErrorStatusLabel,
+  agentStatusLabel,
+} from "./AgentConversationTimeline.js";
 import {
   AgentModelSettings,
   areAgentModelSelectionsValid,
@@ -81,6 +85,7 @@ interface AgentPlanningWorkspaceProps {
   readonly settings?: React.ReactNode;
   readonly taskCreationDefaults?: TaskCreationDefaultsV1;
   readonly utilityReady: boolean;
+  readonly workActivity?: React.ReactNode;
   readonly workspace: TaskWorkspaceSelectionV1;
 }
 
@@ -96,6 +101,7 @@ export function AgentPlanningWorkspace({
   settings,
   taskCreationDefaults,
   utilityReady,
+  workActivity,
   workspace,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
@@ -293,9 +299,9 @@ export function AgentPlanningWorkspace({
     await controller.reject(t("agent.rejectReason"));
   }, [controller, t]);
 
-  const statusText = statusLabel(controller.session, controller.operation, t);
+  const statusText = agentStatusLabel(controller.session, controller.operation, t);
   const actionStatusText = controller.errorCode !== undefined
-    ? errorStatusLabel(controller.errorCode, t)
+    ? agentErrorStatusLabel(controller.errorCode, t)
     : controller.availability !== undefined && !controller.availability.available
     ? t("agent.status.unavailable")
     : statusText;
@@ -303,92 +309,28 @@ export function AgentPlanningWorkspace({
   const showReview = !editing
     && controller.session?.plan !== undefined
     && controller.session?.status === "awaiting_approval";
-  const reviewTurnIndex = showReview && controller.session !== undefined
-    ? turns.findIndex((turn) =>
-      turn.session?.agent_session_id === controller.session?.agent_session_id
-    )
-    : -1;
-  const conversation = turns.length > 0 || showReview ? (
-    <div
-      aria-label={t("agent.conversation.label")}
-      className="agent-conversation"
-      role="log"
-    >
-      {turns.map((turn, index) => {
-        const turnShowsReview = showReview && index === reviewTurnIndex &&
-          controller.session !== undefined;
-        const turnStatus = turnShowsReview
-          ? undefined
-          : conversationTurnStatus(turn, index === turns.length - 1
-            ? controller.operation
-            : undefined, t);
-        return (
-          <div className="agent-conversation-turn" key={turn.key}>
-            <article aria-label={t("agent.message.you")} className="agent-message agent-message--user">
-              <div className="agent-message-bubble"><p>{turn.goal}</p></div>
-            </article>
-            {turnShowsReview ? (
-              <article aria-label={t("agent.message.agent")} className="agent-message agent-message--assistant">
-                <span aria-hidden="true" className="agent-message-avatar">
-                  <Bot size={18} />
-                </span>
-                <div className="agent-message-bubble agent-message-bubble--plan">
-                  <AgentPlanReview
-                    busy={busy}
-                    capabilityCatalog={controller.availability?.available === true
-                      ? controller.availability.capability_catalog
-                      : []}
-                    onApprove={() => void controller.approveAndStart()}
-                    onReject={() => void reject()}
-                    onRevise={revise}
-                    session={controller.session!}
-                  />
-                </div>
-              </article>
-            ) : turnStatus === undefined ? null : (
-              <article aria-label={t("agent.message.agent")} className="agent-message agent-message--assistant">
-                <span aria-hidden="true" className="agent-message-avatar">
-                  <Bot size={18} />
-                </span>
-                <div className="agent-message-bubble">
-                  <p role={turn.errorCode !== undefined || turn.session?.status === "failed"
-                    ? "alert"
-                    : "status"}>
-                    {index === turns.length - 1 && controller.operation === "planning"
-                      ? <LoaderCircle aria-hidden="true" className="spin" size={16} />
-                      : null}
-                    {turnStatus}
-                  </p>
-                </div>
-              </article>
-            )}
-          </div>
-        );
-      })}
-      {showReview && controller.session !== undefined && reviewTurnIndex < 0 ? (
-          <article aria-label={t("agent.message.agent")} className="agent-message agent-message--assistant">
-            <span aria-hidden="true" className="agent-message-avatar">
-              <Bot size={18} />
-            </span>
-            <div className="agent-message-bubble agent-message-bubble--plan">
-              <AgentPlanReview
-                busy={busy}
-                capabilityCatalog={controller.availability?.available === true
-                  ? controller.availability.capability_catalog
-                  : []}
-                onApprove={() => void controller.approveAndStart()}
-                onReject={() => void reject()}
-                onRevise={revise}
-                session={controller.session}
-              />
-            </div>
-          </article>
-      ) : null}
-    </div>
-  ) : null;
+  const hasConversation = turns.length > 0 || showReview || workActivity !== undefined;
 
   return (
-    <div className="agent-planning-workspace">
+    <div className={`agent-planning-workspace${hasConversation
+      ? " agent-planning-workspace--conversation"
+      : ""}`}>
+      <AgentConversationTimeline
+        busy={busy}
+        capabilityCatalog={controller.availability?.available === true
+          ? controller.availability.capability_catalog
+          : []}
+        {...(controller.session === undefined ? {} : { currentSession: controller.session })}
+        {...(showReview && controller.session !== undefined
+          ? { interactiveSessionId: controller.session.agent_session_id }
+          : {})}
+        onApprove={() => void controller.approveAndStart()}
+        onReject={() => void reject()}
+        onRevise={revise}
+        {...(controller.operation === undefined ? {} : { operation: controller.operation })}
+        turns={turns}
+        {...(workActivity === undefined ? {} : { workActivity })}
+      />
       <div
         aria-label={t("agent.composer.label")}
         className="agent-composer"
@@ -533,67 +475,10 @@ export function AgentPlanningWorkspace({
           </div>
         ) : null}
       </div>
-      {conversation}
     </div>
   );
 }
 
-function conversationTurnStatus(
-  turn: AgentConversationTurn,
-  operation: string | undefined,
-  t: ReturnType<typeof useI18n>["t"],
-): string | undefined {
-  if (turn.errorCode !== undefined) return errorStatusLabel(turn.errorCode, t);
-  return statusLabel(turn.session, operation, t) ?? t("agent.status.planning");
-}
-
-function errorStatusLabel(
-  errorCode: string,
-  t: ReturnType<typeof useI18n>["t"],
-): string {
-  switch (errorCode) {
-    case "invalid_request":
-      return t("agent.status.invalidRequest");
-    case "invalid_model_output":
-      return t("agent.status.invalidModelOutput");
-    default:
-      return t("agent.status.providerFailure");
-  }
-}
-
 function isCancellable(session: AgentSessionViewV1 | undefined): boolean {
   return session !== undefined && ["assembling", "planning", "starting"].includes(session.status);
-}
-
-function statusLabel(
-  session: AgentSessionViewV1 | undefined,
-  operation: string | undefined,
-  t: ReturnType<typeof useI18n>["t"],
-): string | undefined {
-  if (operation === "loading") return t("agent.status.loading");
-  if (operation === "planning") return t("agent.status.planning");
-  if (operation === "approving") return t("agent.status.starting");
-  if (operation === "rejecting") return t("agent.status.rejecting");
-  if (operation === "cancelling") return t("agent.status.cancelling");
-  if (operation === "importing") return t("agent.status.importing");
-  if (operation === "removing") return t("agent.status.removing");
-  if (session === undefined) return undefined;
-  switch (session.status) {
-    case "idle": return t("agent.status.idle");
-    case "assembling": return t("agent.status.assembling");
-    case "planning": return t("agent.status.planning");
-    case "awaiting_approval": return t("agent.status.awaitingApproval");
-    case "rejected": return t("agent.status.rejected");
-    case "stale": return t("agent.status.stale");
-    case "starting": return t("agent.status.starting");
-    case "started": return t("agent.status.started");
-    case "cancelled": return t("agent.status.cancelled");
-    case "failed": return session.error?.code === "execution_model_unavailable" &&
-        session.error.capability !== undefined
-      ? t("agent.status.executionModelUnavailable", {
-          capability: t(`agent.modelSettings.${session.error.capability}`),
-        })
-      : t("agent.status.failed");
-    case "interrupted": return t("agent.status.interrupted");
-  }
 }

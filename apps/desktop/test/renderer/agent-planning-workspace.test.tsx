@@ -292,6 +292,9 @@ describe("inline Agent planning workspace", () => {
     await user.click(screen.getByRole("button", { name: "Create" }));
 
     const conversation = screen.getByRole("log", { name: "Agent conversation" });
+    const composer = screen.getByRole("group", { name: "Agent composer" });
+    expect(conversation.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .not.toBe(0);
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
       .toContain("Create a launch video.");
     expect(within(conversation).getByRole("article", { name: "Agent" }).textContent)
@@ -299,6 +302,56 @@ describe("inline Agent planning workspace", () => {
 
     resolvePlan(AWAITING);
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
+  });
+
+  it("keeps the latest Agent revision at the bottom of the scrollable conversation", async () => {
+    const harness = createWorkspaceApi();
+    harness.agent.plan.mockImplementation(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a launch video.",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    const conversation = screen.getByRole("log", { name: "Agent conversation" });
+    Object.defineProperty(conversation, "clientHeight", { configurable: true, value: 300 });
+    Object.defineProperty(conversation, "scrollHeight", { configurable: true, value: 900 });
+    conversation.scrollTop = 0;
+
+    harness.emit(PLANNING, 1);
+
+    await waitFor(() => expect(conversation.scrollTop).toBe(900));
+  });
+
+  it("restores the persisted user goal into the conversation", async () => {
+    const recovered = agentSessionViewSchema.parse({
+      ...AWAITING,
+      goal: "Recovered launch goal",
+    });
+    const harness = createWorkspaceApi(recovered);
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    const conversation = await screen.findByRole("log", { name: "Agent conversation" });
+    expect(within(conversation).getByRole("article", { name: "You" }).textContent)
+      .toContain("Recovered launch goal");
   });
 
   it("surfaces full-request validation failure without calling Agent IPC", async () => {
@@ -678,6 +731,9 @@ describe("inline Agent planning workspace", () => {
       plan_id: AWAITING.plan?.plan_id,
     }));
     expect(screen.getByLabelText("Task activity")).toBeDefined();
+    expect(conversation.contains(screen.getByLabelText("Task activity"))).toBe(true);
+    expect(container.querySelector(".agent-planning-workspace + .task-activity-card"))
+      .toBeNull();
 
     unmount();
     expect(harness.disposeAgent).toHaveBeenCalledTimes(1);
@@ -711,6 +767,9 @@ describe("inline Agent planning workspace", () => {
     ));
     expect(harness.taskSubscribe).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Batch activity")).toBeDefined();
+    expect(screen.getByRole("log", { name: "Agent conversation" }).contains(
+      screen.getByLabelText("Batch activity"),
+    )).toBe(true);
     expect(screen.getByText("first")).toBeDefined();
     expect(screen.getByText("second")).toBeDefined();
 
