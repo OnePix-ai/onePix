@@ -49,6 +49,9 @@ import {
 import {
   createAgentRuntimeFactory,
 } from "../../src/utility/agent/runtime-factory.js";
+import {
+  desktopAgentPlanningExecutionSchemas,
+} from "../../src/utility/agent/planning-schemas.js";
 import { createE2eAgentRuntime } from "../../src/utility/agent/e2e-fixture-runtime.js";
 import { createE2eConfigurationPlanningFixture } from "../../src/utility/agent/e2e-fixture-configuration-planning.js";
 import {
@@ -306,6 +309,31 @@ async function configurationPlan(request: AgentConfigurationPlanningRequestV1) {
 }
 
 describe("Agent runtime factory", () => {
+  it("publishes the exact trusted desktop planning schema catalog", () => {
+    expect(
+      Object.keys(desktopAgentPlanningExecutionSchemas).sort(),
+    ).toEqual([
+      "action-transfer",
+      "asset-based",
+      "audio-transcription",
+      "batch",
+      "digital-human",
+      "image-to-video",
+      "standard",
+    ]);
+    expect(
+      desktopAgentPlanningExecutionSchemas.standard,
+    ).toMatchObject({ oneOf: expect.any(Array) });
+    expect(
+      desktopAgentPlanningExecutionSchemas["asset-based"],
+    ).toMatchObject({
+      properties: expect.objectContaining({
+        assets: expect.any(Object),
+      }),
+      type: "object",
+    });
+  });
+
   it("freezes exact fixture selections into its Standard V2 execution request", async () => {
     const runtime = createE2eAgentRuntime(templateBundleRefSchema.parse({
       digest: "c".repeat(64),
@@ -502,6 +530,9 @@ describe("Agent runtime factory", () => {
     const rawText = { async generate() { throw new Error("not used"); } };
     const resolvedSelections: unknown[] = [];
     const runtimeSelections: unknown[] = [];
+    let retainedSchemas:
+      | Parameters<NonNullable<Parameters<typeof createAgentRuntimeFactory>[0]["runtimeBuilder"]>>[0]["execution_request_schemas"]
+      | undefined;
     let releases = 0;
     const factory = createAgentRuntimeFactory({
       executionMode: "packaged",
@@ -519,6 +550,7 @@ describe("Agent runtime factory", () => {
         },
       },
       runtimeBuilder(input) {
+        retainedSchemas = input.execution_request_schemas;
         runtimeSelections.push({
           model_digest: input.model_digest,
           model_id: input.model_id,
@@ -550,6 +582,10 @@ describe("Agent runtime factory", () => {
       snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
       text_generation: rawText,
     })]);
+    expect(retainedSchemas).toBe(desktopAgentPlanningExecutionSchemas);
+    const standardBeforeMutation = structuredClone(retainedSchemas!.standard);
+    expect(Reflect.set(retainedSchemas!.standard, "type", "null")).toBe(false);
+    expect(retainedSchemas!.standard).toEqual(standardBeforeMutation);
     expect(releases).toBe(1);
   });
 
@@ -3041,6 +3077,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     const coordinator = new AgentPlanningCoordinator({
       clock: { now: () => NOW },
       ids: { nextSessionId: () => SESSION_ID },
+      normalizer: { async normalize() { throw new Error("must not normalize"); } },
       preparer,
       runtime: { async plan() { throw new Error("must not plan"); } },
       sessions: {
@@ -3330,6 +3367,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     const coordinator = new AgentPlanningCoordinator({
       clock: { now: () => NOW },
       ids: { nextSessionId: () => SESSION_ID },
+      normalizer: { async normalize() { throw new Error("must not normalize"); } },
       preparer,
       runtime: {
         async plan() {

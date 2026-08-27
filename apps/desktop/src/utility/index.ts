@@ -6,6 +6,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
+  AgentPlanningFailure,
   agentToolMetadataSchema,
   type AgentSessionV1,
   type AgentToolMetadataV1,
@@ -19,11 +20,13 @@ import {
   AgentPlanningCoordinator,
   canonicalSha256,
   ContextAssembler,
+  DeterministicAgentExecutionRequestNormalizer,
   PlanValidator,
 } from "@onepix/agent-planning";
 import {
   DefaultTaskCoordinator,
   RenderStyleService,
+  selectStandardDefaultTemplate,
   type JsonValue,
 } from "@onepix/application";
 import {
@@ -1251,12 +1254,39 @@ const managedAgentStart = new ManagedAgentExecutionStartPort({
   },
 });
 const agentValidator = new PlanValidator();
+const agentNormalizer = new DeterministicAgentExecutionRequestNormalizer({
+  async resolveDefaultTemplate(kind) {
+    const candidates = await templateCatalog.list();
+    const candidate = kind === "standard"
+      ? selectStandardDefaultTemplate(candidates)
+      : candidates.find((entry) =>
+          entry.id === "onepix.1080x1920.asset-default"
+        );
+    if (candidate === undefined) {
+      throw new AgentPlanningFailure({
+        code: "invalid_request",
+        diagnostic: {
+          reason: "invalid_planning_input",
+          schema_version: 1,
+          stage: "plan_validation",
+        },
+        retryable: false,
+      });
+    }
+    return templateBundleRefSchema.parse({
+      digest: candidate.digest,
+      id: candidate.id,
+      version: candidate.version,
+    });
+  },
+});
 let agentServiceRef: { publishTransition(session: AgentSessionV1): void } | undefined;
 const agentCoordinator = new AgentPlanningCoordinator({
   clock: { now: () => clock.now().toISOString() },
   ids: {
     nextSessionId: () => `agt_${randomBytes(16).toString("hex")}`,
   },
+  normalizer: agentNormalizer,
   onTransition: (session) => agentServiceRef?.publishTransition(session),
   preparer: agentPreparer,
   runtime: agentRuntime.runtime,

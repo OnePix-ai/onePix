@@ -26,6 +26,7 @@ import {
   OpenAiAgentsConfigurationPlanningAdapter,
   OpenAiAgentsPlanningAdapter,
   type AgentConfigurationPlanningPort,
+  type AgentPlanningExecutionSchemaCatalog,
   type ConfigurationPlanningInputDefinition,
 } from "@onepix/agent-runtime";
 import type { AgentAvailabilityV1 } from "@onepix/contracts";
@@ -37,6 +38,7 @@ import type {
 import { taskIdSchema, type TaskId } from "@onepix/domain";
 
 import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
+import { desktopAgentPlanningExecutionSchemas } from "./planning-schemas.js";
 
 const fixtureProfileId = "provider_profile_00000000000000000000000000";
 const fixtureDriftProfileId = "provider_profile_00000000000000000000000005";
@@ -90,6 +92,7 @@ export interface AgentRuntimeBuilderInput extends Omit<
   AgentRuntimeSelectionV1,
   "planning_model_digest" | "resolved_model_policy"
 > {
+  readonly execution_request_schemas: AgentPlanningExecutionSchemaCatalog;
   readonly managed_text_generation?: ManagedTextGenerationPort | undefined;
   readonly prompt_version: string;
   readonly text_generation: TextGenerationPort;
@@ -266,6 +269,7 @@ export function createAgentRuntimeFactory(
     );
     const adapter = runtimeBuilder({
       ...selected,
+      execution_request_schemas: desktopAgentPlanningExecutionSchemas,
       ...(managedText === undefined
         ? {}
         : { managed_text_generation: managedText }),
@@ -822,6 +826,7 @@ function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePor
     text_generation: input.text_generation,
   });
   return new OpenAiAgentsPlanningAdapter({
+    execution_request_schemas: input.execution_request_schemas,
     model_id: input.model_id,
     model_provider: modelProvider,
     prompt_version: input.prompt_version,

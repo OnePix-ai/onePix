@@ -781,6 +781,7 @@ function coordinatorHarness(
   const coordinator = new AgentPlanningCoordinator({
     clock: { now: () => NOW },
     ids: { nextSessionId: () => SESSION_ID },
+    normalizer: { async normalize() { throw new Error("not used"); } },
     preparer: { async prepare() { throw new Error("not used"); } },
     runtime: {
       async plan() {

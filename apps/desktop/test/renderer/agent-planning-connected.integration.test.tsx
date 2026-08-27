@@ -11,10 +11,10 @@ import {
 import {
   AgentPlanningCoordinator,
   ContextAssembler,
+  DeterministicAgentExecutionRequestNormalizer,
   PlanValidator,
   canonicalJson,
 } from "@onepix/agent-planning";
-import { createStandardInput } from "@onepix/application";
 import {
   agentIpcChannels,
   type AgentIpcChannel,
@@ -309,14 +309,14 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
           candidate: agentPlanCandidateV2Schema.parse({
             citations: [],
             execution_request: {
-              input: createStandardInput({
+              input: {
                 mode: "fixed",
                 schema_version: 2,
                 speech: { mode: "direct", selection: execution.speech },
                 text: request.goal,
                 text_selection: execution.text,
                 visual: execution.video,
-              }, { defaultTemplate: TEMPLATE }),
+              },
               kind: "standard",
             },
             model_digest: "0".repeat(64),
@@ -402,6 +402,11 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
   const coordinator = new AgentPlanningCoordinator({
     clock: { now: () => NOW },
     ids: { nextSessionId: () => SESSION_ID },
+    normalizer: new DeterministicAgentExecutionRequestNormalizer({
+      async resolveDefaultTemplate() {
+        return TEMPLATE;
+      },
+    }),
     onTransition: (session) => service.publishTransition(session),
     preparer,
     runtime: runtimeFactory.runtime,
