@@ -1,0 +1,63 @@
+import { AgentPlanningFailure } from "@onepix/agent-contracts";
+import { selectStandardDefaultTemplate } from "@onepix/application";
+import {
+  templateBundleRefSchema,
+  type TemplateBundleRef,
+} from "@onepix/domain";
+
+const assetDefaultTemplateId = "onepix.1080x1920.asset-default";
+
+interface DesktopAgentPlanningTemplateCandidate {
+  readonly digest: string;
+  readonly id: string;
+  readonly version: string;
+}
+
+export interface DesktopAgentPlanningTemplateCatalog {
+  list(): Promise<readonly DesktopAgentPlanningTemplateCandidate[]>;
+}
+
+export type DesktopAgentPlanningDefaultTemplateResolver = (
+  kind: "standard" | "asset-based",
+) => Promise<TemplateBundleRef>;
+
+function boundedTemplateReference(
+  candidate: DesktopAgentPlanningTemplateCandidate,
+): TemplateBundleRef | undefined {
+  const parsed = templateBundleRefSchema.safeParse({
+    digest: candidate.digest,
+    id: candidate.id,
+    version: candidate.version,
+  });
+  return parsed.success ? parsed.data : undefined;
+}
+
+function missingDefaultTemplate(): AgentPlanningFailure {
+  return new AgentPlanningFailure({
+    code: "invalid_request",
+    diagnostic: {
+      reason: "invalid_planning_input",
+      schema_version: 1,
+      stage: "plan_validation",
+    },
+    retryable: false,
+  });
+}
+
+export function createDesktopAgentPlanningDefaultTemplateResolver(
+  catalog: DesktopAgentPlanningTemplateCatalog,
+): DesktopAgentPlanningDefaultTemplateResolver {
+  return async (kind) => {
+    const candidates = await catalog.list();
+    const selected = kind === "standard"
+      ? selectStandardDefaultTemplate(candidates)
+      : candidates.find((candidate) =>
+          candidate.id === assetDefaultTemplateId &&
+          boundedTemplateReference(candidate) !== undefined
+        );
+    if (selected === undefined) throw missingDefaultTemplate();
+    const reference = boundedTemplateReference(selected);
+    if (reference === undefined) throw missingDefaultTemplate();
+    return reference;
+  };
+}

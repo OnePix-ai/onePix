@@ -6,7 +6,6 @@ import { isAbsolute, join, normalize } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
-  AgentPlanningFailure,
   agentToolMetadataSchema,
   type AgentSessionV1,
   type AgentToolMetadataV1,
@@ -26,7 +25,6 @@ import {
 import {
   DefaultTaskCoordinator,
   RenderStyleService,
-  selectStandardDefaultTemplate,
   type JsonValue,
 } from "@onepix/application";
 import {
@@ -115,6 +113,9 @@ import {
   onePixPathFlavorForPlatform,
 } from "../shared/onepix-user-data-layout.js";
 import { createRenderStyleAgentPlanner } from "./agent/render-style-planner.js";
+import {
+  createDesktopAgentPlanningDefaultTemplateResolver,
+} from "./agent/planning-defaults.js";
 import {
   createMediaToolDefinitions,
   ToolRegistry,
@@ -1255,30 +1256,8 @@ const managedAgentStart = new ManagedAgentExecutionStartPort({
 });
 const agentValidator = new PlanValidator();
 const agentNormalizer = new DeterministicAgentExecutionRequestNormalizer({
-  async resolveDefaultTemplate(kind) {
-    const candidates = await templateCatalog.list();
-    const candidate = kind === "standard"
-      ? selectStandardDefaultTemplate(candidates)
-      : candidates.find((entry) =>
-          entry.id === "onepix.1080x1920.asset-default"
-        );
-    if (candidate === undefined) {
-      throw new AgentPlanningFailure({
-        code: "invalid_request",
-        diagnostic: {
-          reason: "invalid_planning_input",
-          schema_version: 1,
-          stage: "plan_validation",
-        },
-        retryable: false,
-      });
-    }
-    return templateBundleRefSchema.parse({
-      digest: candidate.digest,
-      id: candidate.id,
-      version: candidate.version,
-    });
-  },
+  resolveDefaultTemplate:
+    createDesktopAgentPlanningDefaultTemplateResolver(templateCatalog),
 });
 let agentServiceRef: { publishTransition(session: AgentSessionV1): void } | undefined;
 const agentCoordinator = new AgentPlanningCoordinator({

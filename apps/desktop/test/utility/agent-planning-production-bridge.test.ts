@@ -2,6 +2,7 @@ import {
   agentPlanCandidateV2Schema,
   agentPlanRequestV2Schema,
 } from "@onepix/agent-contracts";
+import { join } from "node:path";
 import {
   DeterministicAgentExecutionRequestNormalizer,
   PlanValidator,
@@ -16,18 +17,27 @@ import type {
   TextGenerationRequest,
   TextGenerationResult,
 } from "@onepix/model-ports";
+import { ImmutableTemplateCatalog } from "@onepix/resources/node";
 import { describe, expect, test } from "vitest";
 
 import { createAgentCreationReviewedDataset } from "../../../../packages/agent-planning/test/fixtures/agent-creation-cases.js";
 import {
   desktopAgentPlanningExecutionSchemas,
 } from "../../src/utility/agent/planning-schemas.js";
+import {
+  createDesktopAgentPlanningDefaultTemplateResolver,
+} from "../../src/utility/agent/planning-defaults.js";
 
 const REPORTED_GOAL =
   "根据苏轼的《赤壁赋》，给我生成一段视频，表达其中最著名核心的部分句子的意境。";
 const DEFAULT_TEMPLATE = templateBundleRefSchema.parse({
-  digest: "d".repeat(64),
+  digest: "0aaf9ed1a4406d1962dff8b3804719dfe052ca9a373c3728ef52dbda6cfe52d7",
   id: "onepix.1080x1920.image-default",
+  version: "1.0.0",
+});
+const ASSET_DEFAULT_TEMPLATE = templateBundleRefSchema.parse({
+  digest: "539cb0be2af7e78ec3339bcc855c1ac9bea7e328bd18cf31c7ed700d3f5f7a20",
+  id: "onepix.1080x1920.asset-default",
   version: "1.0.0",
 });
 const EXECUTION_SELECTION = {
@@ -35,6 +45,9 @@ const EXECUTION_SELECTION = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "fixture-provider",
 } as const;
+const productionTemplateCatalog = new ImmutableTemplateCatalog(
+  join(process.cwd(), "resources"),
+);
 
 class CapturingTextGenerationPort implements TextGenerationPort {
   readonly calls: TextGenerationRequest[] = [];
@@ -49,6 +62,69 @@ class CapturingTextGenerationPort implements TextGenerationPort {
     return this.result;
   }
 }
+
+function catalogContainingOnly(id: string) {
+  return {
+    async list() {
+      return (await productionTemplateCatalog.list()).filter((entry) => entry.id === id);
+    },
+  };
+}
+
+const closedMissingDefaultFailure = {
+  code: "invalid_request",
+  diagnostic: {
+    reason: "invalid_planning_input",
+    schema_version: 1,
+    stage: "plan_validation",
+  },
+  retryable: false,
+} as const;
+
+describe("Desktop Agent planning default templates", () => {
+  test("selects the authoritative Standard default and returns only bounded fields", async () => {
+    const resolveDefaultTemplate =
+      createDesktopAgentPlanningDefaultTemplateResolver(productionTemplateCatalog);
+
+    const resolved = await resolveDefaultTemplate("standard");
+
+    expect(resolved).toEqual(DEFAULT_TEMPLATE);
+    expect(Object.keys(resolved).sort()).toEqual(["digest", "id", "version"]);
+  });
+
+  test("selects the hidden authoritative Asset exact-ID default", async () => {
+    const entries = await productionTemplateCatalog.list();
+    expect(entries.find((entry) => entry.id === ASSET_DEFAULT_TEMPLATE.id))
+      .toMatchObject({ hidden: true });
+    const resolveDefaultTemplate =
+      createDesktopAgentPlanningDefaultTemplateResolver(productionTemplateCatalog);
+
+    const resolved = await resolveDefaultTemplate("asset-based");
+
+    expect(resolved).toEqual(ASSET_DEFAULT_TEMPLATE);
+    expect(Object.keys(resolved).sort()).toEqual(["digest", "id", "version"]);
+  });
+
+  test("fails closed when the authoritative Standard default is missing", async () => {
+    const resolveDefaultTemplate = createDesktopAgentPlanningDefaultTemplateResolver(
+      catalogContainingOnly(ASSET_DEFAULT_TEMPLATE.id),
+    );
+
+    await expect(resolveDefaultTemplate("standard")).rejects.toMatchObject(
+      closedMissingDefaultFailure,
+    );
+  });
+
+  test("fails closed when the authoritative Asset default is missing", async () => {
+    const resolveDefaultTemplate = createDesktopAgentPlanningDefaultTemplateResolver(
+      catalogContainingOnly(DEFAULT_TEMPLATE.id),
+    );
+
+    await expect(resolveDefaultTemplate("asset-based")).rejects.toMatchObject(
+      closedMissingDefaultFailure,
+    );
+  });
+});
 
 describe("Desktop Agent planning production bridge", () => {
   test("normalizes the reported fresh Standard request through the real Runner", async () => {
@@ -98,9 +174,8 @@ describe("Desktop Agent planning production bridge", () => {
       prompt_version: "1.0.0",
     });
     const normalizer = new DeterministicAgentExecutionRequestNormalizer({
-      async resolveDefaultTemplate() {
-        return DEFAULT_TEMPLATE;
-      },
+      resolveDefaultTemplate:
+        createDesktopAgentPlanningDefaultTemplateResolver(productionTemplateCatalog),
     });
     const validation = {
       context: reviewed.context,
