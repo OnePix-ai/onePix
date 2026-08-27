@@ -4,6 +4,7 @@ import {
   agentDocumentViewSchema,
   agentSessionViewSchema,
   MAX_AGENT_GOAL_BYTES,
+  type RendererLibraryPageV1,
   type AgentSessionViewV1,
 } from "@onepix/contracts";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -219,15 +220,22 @@ const SKILL_PAGE = {
   schema_version: 1 as const,
   total: 1,
 };
-const BATCH_SKILL_PAGE = {
-  ...SKILL_PAGE,
+const BATCH_SKILL_PAGE: RendererLibraryPageV1 = {
   items: [{
-    ...SKILL_PAGE.items[0],
     display_name: "Batch",
     id: "skill.batch",
+    kind: "skill",
+    origin: "human-created",
+    revision: 1,
+    schema_version: 1,
+    scope: { kind: "global" },
+    status: "active",
     skill_reference: { id: "batch", version: "1.0.0" },
+    updated_at: NOW,
     version: "1.0.0",
   }],
+  schema_version: 1,
+  total: 1,
 };
 
 function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
