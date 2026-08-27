@@ -160,4 +160,41 @@ describe("Agent planning session state machine", () => {
       type: "execution.starting",
     })).toThrow(/transition/i);
   });
+
+  test("allows a reviewed bundle to fail recovery without replacing replay stale semantics", () => {
+    const assembling = reduceAgentSession(idleSession(), { timestamp, type: "assembly.started" });
+    const planning = reduceAgentSession(assembling, { timestamp, type: "planning.started" });
+    const awaiting = reduceAgentSession(planning, { bundle, timestamp, type: "planning.completed" });
+    const recoveryFailure = reduceAgentSession(awaiting, {
+      error: {
+        code: "stale_context",
+        diagnostic: {
+          reason: "stale_context",
+          schema_version: 1,
+          stage: "session_recovery",
+        },
+        retryable: false,
+      },
+      timestamp,
+      type: "session.failed",
+    });
+
+    expect(recoveryFailure).toMatchObject({
+      bundle,
+      error: {
+        code: "stale_context",
+        diagnostic: {
+          reason: "stale_context",
+          schema_version: 1,
+          stage: "session_recovery",
+        },
+        retryable: false,
+      },
+      status: "failed",
+    });
+    expect(reduceAgentSession(awaiting, {
+      timestamp,
+      type: "session.stale",
+    })).toMatchObject({ bundle, status: "stale" });
+  });
 });

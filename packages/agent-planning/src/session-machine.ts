@@ -94,7 +94,7 @@ export function reduceAgentSession(
       assertStatus(current, ["idle", "assembling", "planning", "awaiting_approval", "starting"], event);
       return nextSession(current, event, "cancelled");
     case "session.failed":
-      assertStatus(current, ["assembling", "planning", "starting"], event);
+      assertStatus(current, ["assembling", "planning", "awaiting_approval", "starting"], event);
       return nextSession(current, event, "failed", { error: event.error });
     case "session.interrupted":
       assertStatus(current, ["assembling", "planning", "starting"], event);

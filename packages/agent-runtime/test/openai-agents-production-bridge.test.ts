@@ -108,4 +108,42 @@ describe("OpenAI Agents production bridge", () => {
       status: "candidate",
     });
   });
+
+  test("classifies valid JSON missing candidate fields as a plan schema mismatch", async () => {
+    const dataset = await createAgentCreationReviewedDataset();
+    const reviewed = dataset.valid_cases[0]!;
+    const port = new CapturingTextGenerationPort({
+      adapter: { id: "fixture-text", version: "1.0.0" },
+      diagnostics: [],
+      response: { schema_version: 2 },
+      response_format: "json",
+      usage: { input_tokens: 20, output_tokens: 2, total_tokens: 22 },
+    });
+    const modelProvider = createOnePixAgentsModelProvider({
+      max_output_tokens: 4_096,
+      model_id: "fixture-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "fixture-provider",
+      text_generation: port,
+    });
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      execution_request_schemas: executionRequestSchemas(),
+      model_id: "fixture-model",
+      model_provider: modelProvider,
+      prompt_version: "1.0.0",
+    });
+
+    await expect(adapter.plan(reviewed.request, reviewed.context, {
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({
+      code: "invalid_model_output",
+      diagnostic: {
+        reason: "model_output_schema_mismatch",
+        schema_version: 1,
+        stage: "plan_validation",
+      },
+      retryable: true,
+    });
+    expect(port.calls).toHaveLength(1);
+  });
 });

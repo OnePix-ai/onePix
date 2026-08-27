@@ -51,12 +51,21 @@ export async function recoverAgentSession(
         status: session.status,
       });
     } catch {
-      const stale = reduceAgentSession(session, {
+      const failed = reduceAgentSession(session, {
+        error: {
+          code: "stale_context",
+          diagnostic: {
+            reason: "stale_context",
+            schema_version: 1,
+            stage: "session_recovery",
+          },
+          retryable: false,
+        },
         timestamp: dependencies.now(),
-        type: "session.stale",
+        type: "session.failed",
       });
-      await saveRecovered(stale, session.revision, dependencies);
-      return Object.freeze({ retryable: true, session: stale, status: stale.status });
+      await saveRecovered(failed, session.revision, dependencies);
+      return Object.freeze({ retryable: false, session: failed, status: failed.status });
     }
   }
   return Object.freeze({ retryable: false, session, status: session.status });

@@ -428,9 +428,9 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
         throw new AgentPlanningFailure({
           code: "invalid_model_output",
           diagnostic: {
-            reason: "model_output_invalid_json",
+            reason: "model_output_schema_mismatch",
             schema_version: 1,
-            stage: "model_planning",
+            stage: "plan_validation",
           },
           retryable: true,
         });

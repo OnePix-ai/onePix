@@ -50,12 +50,16 @@ export function AgentConversationTimeline({
   const currentSessionRepresented = currentSession === undefined || turns.some((turn) =>
     turn.session?.agent_session_id === currentSession.agent_session_id
   );
-  const orphanedPlan = currentSessionRepresented ? undefined : currentSession?.plan;
+  const orphanedSession = currentSessionRepresented ? undefined : currentSession;
+  const orphanedPlan = orphanedSession?.status === "failed"
+    ? undefined
+    : orphanedSession?.plan;
   const interactiveTurnKey = [...turns].reverse().find((turn) =>
     turn.session?.status === "awaiting_approval" &&
     turn.session.agent_session_id === interactiveSessionId
   )?.key;
-  const visible = turns.length > 0 || orphanedPlan !== undefined || workActivity !== undefined;
+  const visible = turns.length > 0 || orphanedPlan !== undefined ||
+    orphanedSession?.status === "failed" || workActivity !== undefined;
 
   useLayoutEffect(() => {
     const log = logRef.current;
@@ -90,7 +94,7 @@ export function AgentConversationTimeline({
             >
               <div className="agent-message-bubble"><p>{turn.goal}</p></div>
             </article>
-            {session?.plan !== undefined ? (
+            {session?.plan !== undefined && session.status !== "failed" ? (
               <article
                 aria-label={t("agent.message.agent")}
                 className="agent-message agent-message--assistant"
@@ -152,6 +156,19 @@ export function AgentConversationTimeline({
               statusText={agentStatusLabel(currentSession, operation, t) ??
                 t("agent.status.awaitingApproval")}
             />
+          </div>
+        </article>
+      ) : null}
+      {orphanedSession?.status === "failed" ? (
+        <article
+          aria-label={t("agent.message.agent")}
+          className="agent-message agent-message--assistant"
+        >
+          <AgentAvatar />
+          <div className="agent-message-bubble">
+            <p role="alert">
+              {agentStatusLabel(orphanedSession, undefined, t) ?? t("agent.status.failed")}
+            </p>
           </div>
         </article>
       ) : null}

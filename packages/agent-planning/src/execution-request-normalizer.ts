@@ -47,6 +47,30 @@ function schemaMismatch(): AgentPlanningFailure {
   });
 }
 
+function unexpectedInternalFailure(): AgentPlanningFailure {
+  return new AgentPlanningFailure({
+    code: "internal_error",
+    diagnostic: {
+      reason: "unexpected_internal_failure",
+      schema_version: 1,
+      stage: "plan_validation",
+    },
+    retryable: true,
+  });
+}
+
+async function resolveDefaultTemplate(
+  dependencies: AgentExecutionRequestNormalizerDependencies,
+  kind: "standard" | "asset-based",
+): Promise<TemplateBundleRef> {
+  try {
+    return await dependencies.resolveDefaultTemplate(kind);
+  } catch (error) {
+    if (error instanceof AgentPlanningFailure) throw error;
+    throw unexpectedInternalFailure();
+  }
+}
+
 function candidateExecutionRequest(
   value: JsonValue,
 ): { readonly input: JsonValue; readonly kind: string } {
@@ -109,13 +133,13 @@ export class DeterministicAgentExecutionRequestNormalizer
         case "standard":
           input = createStandardInput(executionRequest.input, {
             defaultTemplate:
-              await this.dependencies.resolveDefaultTemplate("standard"),
+              await resolveDefaultTemplate(this.dependencies, "standard"),
           });
           break;
         case "asset-based":
           input = createAssetBasedInput(executionRequest.input, {
             defaultTemplate:
-              await this.dependencies.resolveDefaultTemplate("asset-based"),
+              await resolveDefaultTemplate(this.dependencies, "asset-based"),
           });
           break;
         case "digital-human":

@@ -345,7 +345,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(agent.instructions).toContain("All state changes still require registered onePix commands and approval");
   });
 
-  test("rejects malformed output once and redacts SDK failures", async () => {
+  test("classifies a decoded candidate schema mismatch separately from malformed JSON", async () => {
     const { adapter, reviewed, traces } = await fixture();
     sdk.finalOutput = { schema_version: 2 };
     await expect(adapter.plan(reviewed.request, reviewed.context, {
@@ -353,9 +353,9 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     })).rejects.toMatchObject({
       code: "invalid_model_output",
       diagnostic: {
-        reason: "model_output_invalid_json",
+        reason: "model_output_schema_mismatch",
         schema_version: 1,
-        stage: "model_planning",
+        stage: "plan_validation",
       },
       retryable: true,
     });

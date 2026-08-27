@@ -287,6 +287,18 @@ function stableAgentTaskId(key: string, scope: string): TaskId {
   return taskIdSchema.parse(`task_${digest.slice(0, 26)}`);
 }
 
+function invalidPlanningInputFailure(): AgentPlanningFailure {
+  return new AgentPlanningFailure({
+    code: "invalid_request",
+    diagnostic: {
+      reason: "invalid_planning_input",
+      schema_version: 1,
+      stage: "context_assembly",
+    },
+    retryable: false,
+  });
+}
+
 export interface DesktopAgentPlanningPreparerDependencies {
   readonly context: Pick<ContextAssembler, "assemble">;
   readonly pipelines: readonly {
@@ -351,7 +363,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
         candidate.id === pipeline.id && candidate.version === pipeline.version
       )
     ) {
-      throw new Error("agent_pipeline_unavailable");
+      throw invalidPlanningInputFailure();
     }
     const selectedSkills = selectedSkillsForGoal(goal, pipeline.id);
     const unresolvedRequest = agentPlanRequestV2Schema.parse({
@@ -836,7 +848,7 @@ function skillsForGoal(goal: InternalAgentGoalRequestV1, pipelineId: string): re
     case "image-to-video": return ["image-to-video"];
     case "action-transfer": return ["action-transfer"];
     case "audio-transcription": return ["audio-transcription"];
-    default: throw new Error("agent_pipeline_unavailable");
+    default: throw invalidPlanningInputFailure();
   }
 }
 
@@ -859,7 +871,7 @@ function selectedSkillsForGoal(
     selected.push(skill);
   }
   if (selected.length > MAX_AGENT_SKILLS) {
-    throw new Error("agent_skill_limit_exceeded");
+    throw invalidPlanningInputFailure();
   }
   return selected;
 }

@@ -115,16 +115,34 @@ describe("Agent session recovery", () => {
     expect(result).toEqual({ retryable: false, session: current, status: "awaiting_approval" });
   });
 
-  it("marks an invalid surviving approval stale and recovers every session deterministically", async () => {
+  it("persists an invalid surviving approval as a safe non-retryable recovery failure", async () => {
     const records = [session("awaiting_approval"), session("planning")];
     const saves: AgentSessionV1[] = [];
+    const secret = "stale catalog leaked sk-secret-value";
     const results = await recoverAgentSessions(records, {
       now: () => RECOVERY_NOW,
-      async revalidate() { throw new Error("stale"); },
+      async revalidate() { throw new Error(secret); },
       async save(next) { saves.push(next); return true; },
     });
 
-    expect(results.map((result) => result.status)).toEqual(["stale", "interrupted"]);
-    expect(saves.map((saved) => saved.status)).toEqual(["stale", "interrupted"]);
+    expect(results[0]).toMatchObject({
+      retryable: false,
+      session: {
+        error: {
+          code: "stale_context",
+          diagnostic: {
+            reason: "stale_context",
+            schema_version: 1,
+            stage: "session_recovery",
+          },
+          retryable: false,
+        },
+        status: "failed",
+      },
+      status: "failed",
+    });
+    expect(results[1]).toMatchObject({ retryable: true, status: "interrupted" });
+    expect(saves.map((saved) => saved.status)).toEqual(["failed", "interrupted"]);
+    expect(JSON.stringify({ results, saves })).not.toContain(secret);
   });
 });

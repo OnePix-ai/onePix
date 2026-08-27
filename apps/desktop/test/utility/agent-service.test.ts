@@ -2582,7 +2582,7 @@ describe("AgentUtilityService", () => {
     });
   });
 
-  it("marks a recovered approvable plan stale when its workspace binding is unavailable", async () => {
+  it("persists a safe stale-context failure when a recovered plan cannot bind its workspace", async () => {
     const session = plannedSession();
     const saved: AgentSessionV1[] = [];
     const service = new AgentUtilityService({
@@ -2618,9 +2618,35 @@ describe("AgentUtilityService", () => {
 
     const recovered = await service.initialize();
 
-    expect(recovered[0]).toMatchObject({ retryable: true, status: "stale" });
+    expect(recovered[0]).toMatchObject({
+      retryable: false,
+      session: {
+        error: {
+          code: "stale_context",
+          diagnostic: {
+            reason: "stale_context",
+            schema_version: 1,
+            stage: "session_recovery",
+          },
+          retryable: false,
+        },
+        status: "failed",
+      },
+      status: "failed",
+    });
     expect(saved).toHaveLength(1);
-    expect(saved[0]?.status).toBe("stale");
+    expect(saved[0]).toMatchObject({
+      error: {
+        code: "stale_context",
+        diagnostic: {
+          reason: "stale_context",
+          schema_version: 1,
+          stage: "session_recovery",
+        },
+        retryable: false,
+      },
+      status: "failed",
+    });
   });
 
   it("fails closed before planning when the Provider is unavailable", async () => {
@@ -3707,10 +3733,113 @@ describe("DesktopAgentPlanningPreparer", () => {
       })),
     });
 
-    await expect(preparer.prepare(goal, SESSION_ID)).rejects.toThrow(
-      "agent_skill_limit_exceeded",
-    );
+    await expect(preparer.prepare(goal, SESSION_ID)).rejects.toMatchObject({
+      code: "invalid_request",
+      diagnostic: {
+        reason: "invalid_planning_input",
+        schema_version: 1,
+        stage: "context_assembly",
+      },
+      retryable: false,
+    });
     expect(assemblyCalls).toBe(0);
+  });
+
+  it.each([
+    {
+      goal: agentGoalRequestSchema.parse({
+        ...GOAL,
+        preferred_pipeline: { id: "image-to-video", version: "1.0.0" },
+      }),
+      name: "an unavailable preferred Pipeline",
+    },
+    {
+      goal: agentGoalRequestSchema.parse({
+        ...GOAL,
+        selected_skills: Array.from({ length: 64 }, (_, index) => ({
+          id: `additional-skill-${index}`,
+          version: "1.0.0",
+        })),
+      }),
+      name: "a selected Skill union above the context limit",
+    },
+  ])("persists $name as the exact safe preparer failure", async ({ goal }) => {
+    const sessions = new Map<string, AgentSessionV1>();
+    let assemblyCalls = 0;
+    let selectionCalls = 0;
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble() {
+          assemblyCalls += 1;
+          throw new Error("invalid planning input must not assemble context");
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: {
+        async selection() {
+          selectionCalls += 1;
+          throw new Error("invalid planning input must not select a Provider");
+        },
+      },
+      toolMetadata: [],
+    });
+    const coordinator = new AgentPlanningCoordinator({
+      clock: { now: () => NOW },
+      ids: { nextSessionId: () => SESSION_ID },
+      normalizer: { async normalize() { throw new Error("must not normalize"); } },
+      preparer,
+      runtime: { async plan() { throw new Error("must not plan"); } },
+      sessions: {
+        async get(agentSessionId) { return sessions.get(agentSessionId); },
+        async save(session, expectedRevision) {
+          const current = sessions.get(session.agent_session_id);
+          if (
+            (expectedRevision === null && current !== undefined) ||
+            (expectedRevision !== null && current?.revision !== expectedRevision)
+          ) return false;
+          sessions.set(session.agent_session_id, agentSessionSchema.parse(session));
+          return true;
+        },
+      },
+      start: {
+        async retryPending() { throw new Error("must not retry"); },
+        async start() { throw new Error("must not start"); },
+      },
+      trace: { async append() { throw new Error("must not trace"); } },
+      validation: { async current() { throw new Error("must not revalidate"); } },
+      validator: {
+        async revalidateBundle() { throw new Error("must not revalidate"); },
+        async validate() { throw new Error("must not validate"); },
+      },
+    });
+
+    const failed = await coordinator.plan(goal);
+
+    expect(failed).toMatchObject({
+      error: {
+        code: "invalid_request",
+        diagnostic: {
+          reason: "invalid_planning_input",
+          schema_version: 1,
+          stage: "context_assembly",
+        },
+        retryable: false,
+      },
+      status: "failed",
+    });
+    expect(failed.error).toEqual({
+      code: "invalid_request",
+      diagnostic: {
+        reason: "invalid_planning_input",
+        schema_version: 1,
+        stage: "context_assembly",
+      },
+      retryable: false,
+    });
+    expect(sessions.get(SESSION_ID)?.error).toEqual(failed.error);
+    expect(assemblyCalls).toBe(0);
+    expect(selectionCalls).toBe(0);
   });
 });
 

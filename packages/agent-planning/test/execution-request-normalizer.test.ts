@@ -337,4 +337,42 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
       validationFor("standard"),
     )).rejects.toBe(missingDefault);
   });
+
+  test("maps an untyped default resolver failure to a safe internal planning failure", async () => {
+    const secret = "catalog storage failed with token sk-secret-value";
+    const draft = candidateWith({
+      input: {
+        mode: "generate",
+        schema_version: 2,
+        speech: { mode: "direct", selection },
+        text: "Create five concise scenes.",
+        text_selection: selection,
+        visual: selection,
+      },
+      kind: "standard",
+    });
+    const failingNormalizer = new DeterministicAgentExecutionRequestNormalizer({
+      async resolveDefaultTemplate() {
+        throw new Error(secret);
+      },
+    });
+
+    const failure = await captureFailure(failingNormalizer.normalize(
+      draft,
+      validationFor("standard"),
+    ));
+
+    expect(failure).toMatchObject({
+      code: "internal_error",
+      diagnostic: {
+        reason: "unexpected_internal_failure",
+        schema_version: 1,
+        stage: "plan_validation",
+      },
+      retryable: true,
+    });
+    expect(failure.message).toBe("agent_planning_failure:unexpected_internal_failure");
+    expect(JSON.stringify(failure)).not.toContain(secret);
+    expect(failure.message).not.toContain(secret);
+  });
 });

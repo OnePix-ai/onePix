@@ -192,6 +192,20 @@ const FAILED_LEGACY_PROVIDER = agentSessionViewSchema.parse({
   revision: 2,
   status: "failed",
 });
+const FAILED_WITH_PLAN = agentSessionViewSchema.parse({
+  ...AWAITING,
+  error: {
+    code: "internal_error",
+    diagnostic: {
+      reason: "unexpected_internal_failure",
+      schema_version: 1,
+      stage: "task_start",
+    },
+    retryable: true,
+  },
+  revision: 3,
+  status: "failed",
+});
 const SECRET_PROVIDER_TEXT = "Authorization: Bearer private-token";
 const FAILED_WITH_RETIRED_SKILL = agentSessionViewSchema.parse({
   ...FAILED_SPEECH_MODEL,
@@ -389,6 +403,51 @@ describe("inline Agent planning workspace", () => {
 
     expect(screen.getByRole("alert").textContent).toContain("Planning provider call failed");
     expect(screen.getByRole("alert").textContent).not.toContain("Agent planning failed");
+  });
+
+  it("renders a failed retained plan as a failure reply without review success semantics", () => {
+    const view = render(
+      <AgentConversationTimeline
+        busy={false}
+        capabilityCatalog={CAPABILITY_CATALOG}
+        currentSession={FAILED_WITH_PLAN}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onRevise={vi.fn()}
+        turns={[{
+          goal: "Create a launch video.",
+          key: "turn:failed-plan",
+          session: FAILED_WITH_PLAN,
+        }]}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Task start failed");
+    expect(alert.textContent).toContain("an unexpected internal error occurred");
+    expect(alert.textContent).toContain("Retry or choose another planning model");
+    expect(alert.textContent).toContain("unexpected_internal_failure");
+    expect(screen.queryByRole("heading", { name: "Plan review" })).toBeNull();
+    expect(view.container.querySelector(".lucide-check")).toBeNull();
+  });
+
+  it("renders an orphaned failed retained plan as an alert instead of a plan review", () => {
+    render(
+      <AgentConversationTimeline
+        busy={false}
+        capabilityCatalog={CAPABILITY_CATALOG}
+        currentSession={FAILED_WITH_PLAN}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onRevise={vi.fn()}
+        turns={[]}
+      />,
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "unexpected_internal_failure",
+    );
+    expect(screen.queryByRole("heading", { name: "Plan review" })).toBeNull();
   });
 
   it("keeps only the newest matching reviewed plan interactive", () => {
