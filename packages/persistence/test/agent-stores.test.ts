@@ -119,6 +119,33 @@ describe("file-backed Agent stores", () => {
     expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
 
+  test("round-trips a failed session with only a bounded diagnostic", async () => {
+    const expected = agentSessionSchema.parse({
+      ...session(0),
+      error: {
+        code: "provider_error",
+        diagnostic: {
+          reason: "provider_request_failed",
+          schema_version: 1,
+          stage: "model_planning",
+        },
+        retryable: true,
+      },
+      status: "failed",
+    });
+    const store = new FileAgentSessionStore(root);
+
+    await expect(store.save(expected, null)).resolves.toBe(true);
+    await expect(store.get(sessionId)).resolves.toEqual(expected);
+
+    const bytes = await readFile(
+      join(root, "agent-sessions", recordFileName(sessionId)),
+      "utf8",
+    );
+    expect(bytes).toContain('"reason":"provider_request_failed"');
+    expect(bytes).not.toContain("sk-secret-value");
+  });
+
   test("retries one transient record read before quarantining a valid session", async () => {
     const store = new FileAgentSessionStore(root);
     const expected = session(0);
