@@ -160,12 +160,13 @@ describe("create-only atomic JSON", () => {
       ["project-output-intent.committed.json", { state: "committed" }],
       ["project-output-intent.retained.json", { state: "retained" }],
     ] as const;
-    const workers = authorities.map(([fileName, record]) =>
-      startCreateBoundaryWorker("atomic-create-boundary", directory, record, fileName)
-    );
-    await Promise.all(workers.map((worker) => waitForWorkerMessage(worker, "linked")));
-    for (const worker of workers) worker.kill("SIGKILL");
-    await Promise.all(workers.map((worker) => waitForWorkerExit(worker)));
+    const workers = authorities.map(([fileName, record]) => {
+      const worker = startCreateBoundaryWorker("atomic-create-boundary", directory, record, fileName);
+      return { linked: waitForWorkerMessage(worker, "linked"), worker };
+    });
+    await Promise.all(workers.map(({ linked }) => linked));
+    for (const { worker } of workers) worker.kill("SIGKILL");
+    await Promise.all(workers.map(({ worker }) => waitForWorkerExit(worker)));
 
     for (const [fileName, record] of authorities) {
       await expect(readCreateOnlyAtomicJson(

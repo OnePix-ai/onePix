@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 
-import type { ArtifactStore } from "@onepix/application";
+import type { ArtifactStore, CapabilitySelection } from "@onepix/application";
 import {
   providerConfigSnapshotSchema,
   providerSnapshotIdSchema,
@@ -126,11 +126,22 @@ export function createUtilityFixtureDigitalHumanServices(
     async synthesizeSpeech(request, signal, runtime) {
       if (request.script.includes("[onepix-fixture-delay-once]")) {
         delayRequestedTasks.add(request.task_id);
+        if (!isFixtureSpeechSelection(request.speech.selection)) {
+          await delay(5_000, undefined, { signal });
+          throwIfAborted(signal);
+        }
       }
       return core.assets.synthesizeSpeech(request, signal, runtime);
     },
   };
   return Object.freeze({ ...core, assets: Object.freeze(assets) });
+}
+
+function isFixtureSpeechSelection(selection: CapabilitySelection): boolean {
+  return selection.workflow_id === undefined &&
+    selection.model_id === fixtureSpeechSelection.model_id &&
+    selection.profile_id === fixtureSpeechSelection.profile_id &&
+    selection.provider_id === fixtureSpeechSelection.provider_id;
 }
 
 function fixtureProfile(

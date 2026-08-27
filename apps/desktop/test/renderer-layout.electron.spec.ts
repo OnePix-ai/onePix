@@ -645,7 +645,8 @@ describe("onePix renderer Electron layout fixture", () => {
           hasText: "cancelled",
         }).waitFor();
         await page.getByRole("button", { exact: true, name: "Script" }).click();
-        await page.getByRole("combobox", { exact: true, name: "Rendering style" }).waitFor();
+        await page.getByRole("combobox", { exact: true, name: "Rendering style" })
+          .selectOption({ index: 1 });
         await expect.poll(() =>
           page.getByRole("button", { exact: true, name: "Create" }).isEnabled()
         ).toBe(true);

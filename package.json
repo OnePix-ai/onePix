@@ -127,6 +127,9 @@
     "workflow:import:write": "node --experimental-transform-types --import ./scripts/register-typescript-relative-loader.mjs scripts/import-workflows.mjs --write --accept-reviewed-output",
     "test:renderer-layout": "vitest run --config vitest.renderer-layout.config.ts",
     "test:watch": "vitest",
+    "verify:changed": "node scripts/run-development-verification.mjs changed",
+    "verify:task": "node scripts/run-development-verification.mjs task",
+    "verify:full": "node scripts/run-development-verification.mjs full",
     "visual:update": "node scripts/update-visual-baselines.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
   },
