@@ -468,11 +468,25 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     }).toBe(true);
     await waitForReady(page);
     await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(1);
-    await expect(page.getByText("Plan needs revision")).toBeVisible({
+    const recoveryAgentArticle = page.getByRole("log", { name: "Agent conversation" })
+      .getByRole("article", { name: "Agent" }).last();
+    const recoveryAlert = recoveryAgentArticle.getByRole("alert");
+    await expect(recoveryAlert).toContainText("Session recovery failed", {
       timeout: 20_000,
     });
+    await expect(recoveryAlert).toContainText("the task context changed");
+    await expect(recoveryAlert).toContainText("stale_context");
+    await expect(recoveryAgentArticle.getByText("Plan needs revision", { exact: true }))
+      .toHaveCount(0);
+    await expect(recoveryAgentArticle.getByRole("heading", { name: "Plan review" }))
+      .toHaveCount(0);
     await expect(page.getByRole("button", { name: "Approve and run" }))
       .toHaveCount(0);
+    const recoveredSessionId = await page.evaluate(async () => {
+      const session = (await window.onePix.agent.current()).session;
+      if (session === null) throw new Error("Recovered Agent session is unavailable");
+      return session.agent_session_id;
+    });
     const authoritativeRejection = await page.evaluate(async () => {
       const current = await window.onePix.agent.current();
       const session = current.session;
@@ -498,7 +512,9 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       }
     });
     expect(authoritativeRejection).toEqual({ accepted: false });
-    await expect(page.getByText("Plan needs revision")).toBeVisible();
+    await expect(recoveryAlert).toContainText("stale_context");
+    await expect(recoveryAgentArticle.getByText("Plan needs revision", { exact: true }))
+      .toHaveCount(0);
     expect((await diagnostics(app)).taskStarts).toHaveLength(0);
 
     await app.evaluate(() => {
@@ -511,11 +527,14 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await waitForReady(page);
     await expect(page.getByRole("button", { exact: true, name: "Create" })).toBeEnabled();
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await expect.poll(async () =>
+      (await page.evaluate(async () => window.onePix.agent.current())).session?.agent_session_id
+    ).not.toBe(recoveredSessionId);
     await waitForReview(page);
-    await expect(page.getByRole("heading", { name: "Plan review" })).toHaveCount(4);
-    await expect(page.getByText(/^Production —/u)).toHaveCount(12);
+    await expect(page.getByRole("heading", { name: "Plan review" })).toHaveCount(3);
+    await expect(page.getByText(/^Production —/u)).toHaveCount(9);
     await expect(page.getByText(AGENT_SELECTION.profile_id, { exact: true }))
-      .toHaveCount(12);
+      .toHaveCount(9);
     await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(1);
 
     await page.setViewportSize({ height: 844, width: 390 });
