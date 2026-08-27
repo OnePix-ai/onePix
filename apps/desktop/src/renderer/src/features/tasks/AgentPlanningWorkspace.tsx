@@ -31,6 +31,13 @@ import {
   effectivePlanningSelection,
 } from "./AgentModelSettings.js";
 import { AgentSkillPicker } from "./AgentSkillPicker.js";
+import {
+  appendAgentTurn,
+  attachAgentSession,
+  failLatestPendingAgentTurn,
+  restoreAgentSessionTurn,
+  type AgentConversationTurn,
+} from "./agent-conversation.js";
 
 const DEFAULT_BUDGET = Object.freeze({
   max_approval_points: 4,
@@ -97,7 +104,7 @@ export function AgentPlanningWorkspace({
   const [goal, setGoal] = useState(
     (initialDraft ?? defaultTaskCreationDraft("agent")).goal,
   );
-  const [submittedGoal, setSubmittedGoal] = useState<string>();
+  const [turns, setTurns] = useState<readonly AgentConversationTurn[]>([]);
   const [managedToolBudget, setManagedToolBudget] = useState(1);
   const [selectedManagedTools, setSelectedManagedTools] = useState<
     readonly AgentManagedToolName[]
@@ -107,8 +114,10 @@ export function AgentPlanningWorkspace({
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
   const editedSession = useRef<string | undefined>(undefined);
   const restoredSkillSession = useRef<string | undefined>(undefined);
+  const localSubmissionStarted = useRef(false);
   const goalRef = useRef<HTMLTextAreaElement>(null);
   const startedTask = useRef<string | undefined>(undefined);
+  const turnSequence = useRef(0);
   const goalBytes = new TextEncoder().encode(goal).byteLength;
   const goalValid = goal.trim().length > 0 && goalBytes <= MAX_AGENT_GOAL_BYTES;
   const goalTooLong = goalBytes > MAX_AGENT_GOAL_BYTES;
@@ -163,20 +172,21 @@ export function AgentPlanningWorkspace({
     const current = controller.session;
     if (
       current !== undefined &&
-      submittedGoal === undefined &&
+      !localSubmissionStarted.current &&
       restoredSkillSession.current !== current.agent_session_id
     ) {
       restoredSkillSession.current = current.agent_session_id;
       setSelectedSkills(current.selected_skills ?? []);
     }
+    if (current !== undefined) {
+      setTurns((existing) => current.goal === undefined
+        ? attachAgentSession(existing, current)
+        : restoreAgentSessionTurn(existing, current));
+    }
     if (
       current?.status === "awaiting_approval" &&
       editedSession.current !== current.agent_session_id
     ) {
-      const restoredGoal = goal;
-      if (restoredGoal.trim().length > 0) {
-        setSubmittedGoal((submitted) => submitted ?? restoredGoal);
-      }
       setEditing(false);
     }
     if (
@@ -187,7 +197,12 @@ export function AgentPlanningWorkspace({
       startedTask.current = current.pipeline_task_id;
       onExecutionStarted(current.pipeline_task_id, current.plan?.execution);
     }
-  }, [controller.session, goal, onExecutionStarted, submittedGoal]);
+  }, [controller.session, onExecutionStarted]);
+
+  useEffect(() => {
+    if (controller.errorCode === undefined) return;
+    setTurns((current) => failLatestPendingAgentTurn(current, controller.errorCode!));
+  }, [controller.errorCode]);
 
   useLayoutEffect(() => {
     if (editing && editedSession.current !== undefined) goalRef.current?.focus();
@@ -195,7 +210,8 @@ export function AgentPlanningWorkspace({
 
   const plan = useCallback(async () => {
     if (!canCreate) return;
-    const request: AgentPlanRequestIpcV1["request"] = agentGoalRequestIpcSchema.parse({
+    const turnKey = `turn:${String(++turnSequence.current)}`;
+    const parsed = agentGoalRequestIpcSchema.safeParse({
       budget: DEFAULT_BUDGET,
       capability_requirements: [],
       constraints: taskCreationDefaults === undefined
@@ -216,11 +232,22 @@ export function AgentPlanningWorkspace({
       ...(selectedSkills.length === 0 ? {} : { selected_skills: selectedSkills }),
       skill_set_version: "1.0.0",
     });
-    setSubmittedGoal(request.goal);
+    localSubmissionStarted.current = true;
+    if (!parsed.success) {
+      setTurns((current) => failLatestPendingAgentTurn(
+        appendAgentTurn(current, turnKey, goal),
+        "invalid_request",
+      ));
+      return;
+    }
+    setTurns((current) => appendAgentTurn(current, turnKey, parsed.data.goal));
     const next = await controller.plan({
-      request,
+      request: parsed.data,
       workspace,
     });
+    if (next !== undefined) {
+      setTurns((current) => attachAgentSession(current, next));
+    }
     if (next?.status === "awaiting_approval") {
       editedSession.current = undefined;
       setEditing(false);
@@ -268,25 +295,77 @@ export function AgentPlanningWorkspace({
 
   const statusText = statusLabel(controller.session, controller.operation, t);
   const actionStatusText = controller.errorCode !== undefined
-    ? t("agent.status.failed")
+    ? errorStatusLabel(controller.errorCode, t)
     : controller.availability !== undefined && !controller.availability.available
     ? t("agent.status.unavailable")
     : statusText;
+  const composerStatusText = turns.length === 0 ? actionStatusText : undefined;
   const showReview = !editing
     && controller.session?.plan !== undefined
     && controller.session?.status === "awaiting_approval";
-  const conversation = submittedGoal !== undefined || showReview ? (
+  const reviewTurnIndex = showReview && controller.session !== undefined
+    ? turns.findIndex((turn) =>
+      turn.session?.agent_session_id === controller.session?.agent_session_id
+    )
+    : -1;
+  const conversation = turns.length > 0 || showReview ? (
     <div
       aria-label={t("agent.conversation.label")}
       className="agent-conversation"
       role="log"
     >
-        {submittedGoal !== undefined ? (
-          <article aria-label={t("agent.message.you")} className="agent-message agent-message--user">
-            <div className="agent-message-bubble"><p>{submittedGoal}</p></div>
-          </article>
-        ) : null}
-        {showReview && controller.session !== undefined ? (
+      {turns.map((turn, index) => {
+        const turnShowsReview = showReview && index === reviewTurnIndex &&
+          controller.session !== undefined;
+        const turnStatus = turnShowsReview
+          ? undefined
+          : conversationTurnStatus(turn, index === turns.length - 1
+            ? controller.operation
+            : undefined, t);
+        return (
+          <div className="agent-conversation-turn" key={turn.key}>
+            <article aria-label={t("agent.message.you")} className="agent-message agent-message--user">
+              <div className="agent-message-bubble"><p>{turn.goal}</p></div>
+            </article>
+            {turnShowsReview ? (
+              <article aria-label={t("agent.message.agent")} className="agent-message agent-message--assistant">
+                <span aria-hidden="true" className="agent-message-avatar">
+                  <Bot size={18} />
+                </span>
+                <div className="agent-message-bubble agent-message-bubble--plan">
+                  <AgentPlanReview
+                    busy={busy}
+                    capabilityCatalog={controller.availability?.available === true
+                      ? controller.availability.capability_catalog
+                      : []}
+                    onApprove={() => void controller.approveAndStart()}
+                    onReject={() => void reject()}
+                    onRevise={revise}
+                    session={controller.session!}
+                  />
+                </div>
+              </article>
+            ) : turnStatus === undefined ? null : (
+              <article aria-label={t("agent.message.agent")} className="agent-message agent-message--assistant">
+                <span aria-hidden="true" className="agent-message-avatar">
+                  <Bot size={18} />
+                </span>
+                <div className="agent-message-bubble">
+                  <p role={turn.errorCode !== undefined || turn.session?.status === "failed"
+                    ? "alert"
+                    : "status"}>
+                    {index === turns.length - 1 && controller.operation === "planning"
+                      ? <LoaderCircle aria-hidden="true" className="spin" size={16} />
+                      : null}
+                    {turnStatus}
+                  </p>
+                </div>
+              </article>
+            )}
+          </div>
+        );
+      })}
+      {showReview && controller.session !== undefined && reviewTurnIndex < 0 ? (
           <article aria-label={t("agent.message.agent")} className="agent-message agent-message--assistant">
             <span aria-hidden="true" className="agent-message-avatar">
               <Bot size={18} />
@@ -304,7 +383,7 @@ export function AgentPlanningWorkspace({
               />
             </div>
           </article>
-        ) : null}
+      ) : null}
     </div>
   ) : null;
 
@@ -422,13 +501,13 @@ export function AgentPlanningWorkspace({
 
         {!showReview ? (
           <div className="agent-planning-actions">
-            {actionStatusText !== undefined ? (
+            {composerStatusText !== undefined ? (
               <p
                 className="agent-inline-status"
                 role={controller.errorCode === undefined ? "status" : "alert"}
               >
                 {busy ? <LoaderCircle aria-hidden="true" className="spin" size={16} /> : null}
-                {actionStatusText}
+                {composerStatusText}
               </p>
             ) : <span />}
             {isCancellable(controller.session) ? (
@@ -457,6 +536,29 @@ export function AgentPlanningWorkspace({
       {conversation}
     </div>
   );
+}
+
+function conversationTurnStatus(
+  turn: AgentConversationTurn,
+  operation: string | undefined,
+  t: ReturnType<typeof useI18n>["t"],
+): string | undefined {
+  if (turn.errorCode !== undefined) return errorStatusLabel(turn.errorCode, t);
+  return statusLabel(turn.session, operation, t) ?? t("agent.status.planning");
+}
+
+function errorStatusLabel(
+  errorCode: string,
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  switch (errorCode) {
+    case "invalid_request":
+      return t("agent.status.invalidRequest");
+    case "invalid_model_output":
+      return t("agent.status.invalidModelOutput");
+    default:
+      return t("agent.status.providerFailure");
+  }
 }
 
 function isCancellable(session: AgentSessionViewV1 | undefined): boolean {

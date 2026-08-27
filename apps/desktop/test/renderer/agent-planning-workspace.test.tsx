@@ -12,6 +12,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BatchEvent, OnePixApi } from "../../src/preload/api.js";
 import { scopedOnePixApi } from "../../src/renderer/src/features/tasks/NewTaskWorkspace.js";
+import { AgentPlanningWorkspace } from
+  "../../src/renderer/src/features/tasks/AgentPlanningWorkspace.js";
 import { TaskWorkspace } from "../../src/renderer/src/features/tasks/TaskWorkspace.js";
 
 const NOW = "2026-08-05T09:00:00.000Z";
@@ -266,6 +268,96 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
 afterEach(() => cleanup());
 
 describe("inline Agent planning workspace", () => {
+  it("shows the submitted user turn and live Agent status before planning resolves", async () => {
+    const harness = createWorkspaceApi();
+    let resolvePlan!: (session: AgentSessionViewV1) => void;
+    harness.agent.plan.mockImplementation(() => new Promise((resolve) => {
+      resolvePlan = resolve;
+    }));
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a launch video.",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    const conversation = screen.getByRole("log", { name: "Agent conversation" });
+    expect(within(conversation).getByRole("article", { name: "You" }).textContent)
+      .toContain("Create a launch video.");
+    expect(within(conversation).getByRole("article", { name: "Agent" }).textContent)
+      .toContain("Planning");
+
+    resolvePlan(AWAITING);
+    expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
+  });
+
+  it("surfaces full-request validation failure without calling Agent IPC", async () => {
+    const harness = createWorkspaceApi();
+    const user = userEvent.setup();
+    render(
+      <AgentPlanningWorkspace
+        api={harness.api.agent}
+        libraryApi={harness.api.library}
+        onExecutionStarted={() => undefined}
+        taskCreationDefaults={{ schema_version: 99 } as never}
+        utilityReady
+        workspace={{ display_title: "New task", output_policy: "global" }}
+      />,
+    );
+
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a launch video.",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    const conversation = await screen.findByRole("log", { name: "Agent conversation" });
+    expect(within(conversation).getByRole("article", { name: "Agent" }).textContent)
+      .toContain("Task settings are invalid");
+    expect(harness.agent.plan).not.toHaveBeenCalled();
+  });
+
+  it("keeps the user turn and shows a safe provider failure when planning rejects", async () => {
+    const harness = createWorkspaceApi();
+    harness.agent.plan.mockRejectedValue(Object.assign(
+      new Error("Authorization: Bearer private-token"),
+      { code: "timeout" },
+    ));
+    const user = userEvent.setup();
+    const { container } = render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a launch video.",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    const conversation = await screen.findByRole("log", { name: "Agent conversation" });
+    expect(within(conversation).getByRole("article", { name: "You" }).textContent)
+      .toContain("Create a launch video.");
+    expect((await within(conversation).findByRole("alert")).textContent)
+      .toContain("Planning provider call failed");
+    expect(container.textContent).not.toContain("private-token");
+  });
+
   it("places Add Skill after context and Model settings after the goal controls", async () => {
     const harness = createWorkspaceApi();
     const user = userEvent.setup();
