@@ -411,7 +411,7 @@ describe("inline Agent planning workspace", () => {
     expect(container.textContent).not.toContain("private-token");
   });
 
-  it("places Add Skill after context and Model settings after the goal controls", async () => {
+  it("places Add skill after context and Model settings after the goal controls", async () => {
     const harness = createWorkspaceApi();
     const user = userEvent.setup();
     render(
@@ -428,7 +428,7 @@ describe("inline Agent planning workspace", () => {
       name: "Describe what you want to create",
     });
     const addContext = screen.getByRole("button", { name: "Add context" });
-    const addSkill = screen.getByRole("button", { name: "Add Skill" });
+    const addSkill = screen.getByRole("button", { name: "Add skill" });
     const modelSettings = screen.getByRole("button", { name: "Model settings" });
     expect(goal.compareDocumentPosition(modelSettings) & Node.DOCUMENT_POSITION_FOLLOWING)
       .not.toBe(0);
@@ -672,7 +672,7 @@ describe("inline Agent planning workspace", () => {
     await user.type(goal, "Create a concise launch video.");
     await user.click(screen.getByRole("button", { name: "Add context" }));
     expect(await screen.findByText("brief.md")).toBeDefined();
-    await user.click(screen.getByRole("button", { name: "Add Skill" }));
+    await user.click(screen.getByRole("button", { name: "Add skill" }));
     await user.click(await screen.findByRole("checkbox", { name: /Brand tone/ }));
     expect(container.textContent).not.toContain("/tmp/");
 

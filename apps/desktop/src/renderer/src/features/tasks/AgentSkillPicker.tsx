@@ -4,7 +4,7 @@ import {
 } from "@onepix/agent-contracts";
 import type { RendererLibrarySummaryV1 } from "@onepix/contracts";
 import { Puzzle, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -33,9 +33,12 @@ export function AgentSkillPicker({
   selected,
 }: AgentSkillPickerProps): React.JSX.Element {
   const { t } = useI18n();
+  const popupId = useId();
   const [open, setOpen] = useState(false);
   const [records, setRecords] = useState<readonly SelectableSkillSummary[]>([]);
   const [state, setState] = useState<LoadState>("idle");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async (): Promise<void> => {
     setState("loading");
@@ -57,6 +60,34 @@ export function AgentSkillPicker({
   useEffect(() => {
     if (state === "idle" && (open || selected.length > 0)) void load();
   }, [load, open, selected.length, state]);
+
+  const close = useCallback((restoreFocus: boolean): void => {
+    setOpen(false);
+    if (restoreFocus) triggerRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      close(true);
+    };
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target;
+      if (target instanceof Node && !rootRef.current?.contains(target)) close(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [close, open]);
+
+  useEffect(() => {
+    if (disabled && open) close(false);
+  }, [close, disabled, open]);
 
   const available = useMemo(
     () => new Map(records.map((record) => [skillIdentity(record.skill_reference), record])),
@@ -88,12 +119,15 @@ export function AgentSkillPicker({
   }, [onChange, selected]);
 
   return (
-    <div className="agent-skill-picker">
+    <div className="agent-skill-picker" ref={rootRef}>
       <button
+        aria-controls={popupId}
         aria-expanded={open}
+        aria-haspopup="dialog"
         className="agent-attachment-button"
         disabled={disabled}
         onClick={() => setOpen((current) => !current)}
+        ref={triggerRef}
         title={t("agent.skillPicker.add")}
         type="button"
       >
@@ -129,12 +163,23 @@ export function AgentSkillPicker({
       ) : null}
 
       {open ? (
-        <fieldset
+        <div
           aria-label={t("agent.skillPicker.label")}
-          className="agent-skill-picker__panel"
-          disabled={disabled}
+          className="agent-skill-picker__popup"
+          id={popupId}
+          role="dialog"
         >
-          <legend>{t("agent.skillPicker.label")}</legend>
+          <div className="agent-skill-picker__heading">
+            <strong>{t("agent.skillPicker.label")}</strong>
+            <button
+              aria-label={t("common.close")}
+              className="icon-button"
+              onClick={() => close(true)}
+              type="button"
+            >
+              <X aria-hidden="true" size={14} />
+            </button>
+          </div>
           {state === "loading" || state === "idle" ? (
             <p className="quiet-text" role="status">{t("agent.skillPicker.loading")}</p>
           ) : state === "error" ? (
@@ -157,7 +202,7 @@ export function AgentSkillPicker({
                   <label key={identity}>
                     <input
                       checked={checked}
-                      disabled={!checked && selected.length >= MAX_AGENT_SKILLS}
+                      disabled={disabled || (!checked && selected.length >= MAX_AGENT_SKILLS)}
                       onChange={() => toggle(record)}
                       type="checkbox"
                     />
@@ -168,7 +213,7 @@ export function AgentSkillPicker({
               })}
             </div>
           )}
-        </fieldset>
+        </div>
       ) : null}
     </div>
   );

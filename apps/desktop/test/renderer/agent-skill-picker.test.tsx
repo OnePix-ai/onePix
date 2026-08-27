@@ -2,7 +2,7 @@
 
 import type { AgentSkillReferenceV1 } from "@onepix/agent-contracts";
 import type { RendererLibraryPageV1 } from "@onepix/contracts";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OnePixApi } from "../../src/preload/api.js";
 import { AgentSkillPicker } from
   "../../src/renderer/src/features/tasks/AgentSkillPicker.js";
+import { LocaleProvider } from
+  "../../src/renderer/src/localization/LocaleProvider.js";
 
 const NOW = "2026-08-26T12:00:00.000Z";
 const ACTIVE_SKILLS: RendererLibraryPageV1 = {
@@ -47,6 +49,7 @@ afterEach(cleanup);
 function renderPicker(
   list: OnePixApi["library"]["list"],
   initial: readonly AgentSkillReferenceV1[] = [],
+  systemLanguages: readonly string[] = ["en-US"],
 ) {
   const validity: boolean[] = [];
   function Host(): React.JSX.Element {
@@ -60,36 +63,92 @@ function renderPicker(
       />
     );
   }
-  return { validity, ...render(<Host />) };
+  return {
+    validity,
+    ...render(
+      <LocaleProvider
+        settings={{
+          get: async () => ({
+            ui_language: systemLanguages[0] === "zh-CN" ? "zh-CN" : "en-US",
+          }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={systemLanguages}
+      >
+        <Host />
+      </LocaleProvider>,
+    ),
+  };
 }
 
 describe("AgentSkillPicker", () => {
-  it("loads one active Skill page on demand and preserves exact multi-selection", async () => {
+  it("loads one active skill page in an anchored dialog and preserves exact multi-selection", async () => {
     const list = vi.fn<OnePixApi["library"]["list"]>(async () => ACTIVE_SKILLS);
     const user = userEvent.setup();
     const { container } = renderPicker(list);
 
     expect(list).not.toHaveBeenCalled();
-    const toggle = screen.getByRole("button", { name: "Add Skill" });
+    const toggle = screen.getByRole("button", { name: "Add skill" });
+    expect(toggle.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     await waitFor(() => expect(list).toHaveBeenCalledWith({
       kind: "skill",
       limit: 100,
       offset: 0,
       status: "active",
     }));
-    const picker = await screen.findByRole("group", { name: "Skill picker" });
+    const picker = await screen.findByRole("dialog", { name: "Skill picker" });
+    expect(picker.closest(".agent-skill-picker"))
+      .toBe(toggle.closest(".agent-skill-picker"));
     await user.click(within(picker).getByRole("checkbox", { name: /Shot rhythm/ }));
     await user.click(within(picker).getByRole("checkbox", { name: /Brand tone/ }));
 
     expect([...container.querySelectorAll(".agent-skill-tag")].map((tag) => tag.textContent))
       .toEqual(["Shot rhythm · 2.0.0", "Brand tone · 1.2.0"]);
     await user.click(toggle);
-    expect(screen.queryByRole("group", { name: "Skill picker" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Skill picker" })).toBeNull();
     await user.click(toggle);
     expect(await screen.findByRole("checkbox", { name: /Shot rhythm/ }))
       .toHaveProperty("checked", true);
     expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("dismisses with Escape, close, and outside pointer input", async () => {
+    const list = vi.fn<OnePixApi["library"]["list"]>(async () => ACTIVE_SKILLS);
+    const user = userEvent.setup();
+    renderPicker(list);
+    const trigger = screen.getByRole("button", { name: "Add skill" });
+
+    await user.click(trigger);
+    await screen.findByRole("dialog", { name: "Skill picker" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Skill picker" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Skill picker" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    await user.click(trigger);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("dialog", { name: "Skill picker" })).toBeNull();
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses language-pure Chinese copy", async () => {
+    const list = vi.fn<OnePixApi["library"]["list"]>(async () => ACTIVE_SKILLS);
+    const user = userEvent.setup();
+    const { container } = renderPicker(list, [], ["zh-CN"]);
+
+    const trigger = await screen.findByRole("button", { name: "添加技能" });
+    await user.click(trigger);
+    const picker = await screen.findByRole("dialog", { name: "技能选择" });
+    expect(picker.textContent).not.toMatch(/Skill/iu);
+    expect(container.querySelector(".agent-skill-picker")?.textContent)
+      .not.toMatch(/Skill/iu);
   });
 
   it("shows a safe localized failure and retries without exposing exception text", async () => {
@@ -99,7 +158,7 @@ describe("AgentSkillPicker", () => {
     const user = userEvent.setup();
     const { container } = renderPicker(list);
 
-    await user.click(screen.getByRole("button", { name: "Add Skill" }));
+    await user.click(screen.getByRole("button", { name: "Add skill" }));
     expect((await screen.findByRole("alert")).textContent)
       .toBe("Skill library could not be loaded");
     expect(container.textContent).not.toContain("private-token");
@@ -130,8 +189,8 @@ describe("AgentSkillPicker", () => {
     const user = userEvent.setup();
     renderPicker(list);
 
-    await user.click(screen.getByRole("button", { name: "Add Skill" }));
-    expect(await screen.findByText("No active Skills available")).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Add skill" }));
+    expect(await screen.findByText("No active skills available")).toBeDefined();
   });
 
   it("ignores malformed or versionless summaries without failing the valid page", async () => {
@@ -147,7 +206,7 @@ describe("AgentSkillPicker", () => {
     const user = userEvent.setup();
     renderPicker(list);
 
-    await user.click(screen.getByRole("button", { name: "Add Skill" }));
+    await user.click(screen.getByRole("button", { name: "Add skill" }));
     expect(await screen.findByRole("checkbox", { name: /Shot rhythm/ })).toBeDefined();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("checkbox", { name: /Brand tone/ })).toBeNull();
