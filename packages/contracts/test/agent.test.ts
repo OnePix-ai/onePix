@@ -12,6 +12,7 @@ import {
   agentSessionRequestSchema,
   agentSessionViewSchema,
   agentStatusEventSchema,
+  MAX_AGENT_GOAL_BYTES,
   type AgentAvailabilityV1,
   type AgentSessionViewV1,
 } from "../src/index.js";
@@ -263,6 +264,22 @@ describe("closed Agent desktop contracts", () => {
       path: "/tmp/brief.md",
       scope: { id: "project-one", kind: "project" },
       source_sha256: "a".repeat(64),
+    })).toThrow();
+  });
+
+  it("publishes only the exact bounded goal needed to restore the conversation", () => {
+    const exactGoal = "  Create a concise product video.  ";
+    expect(agentSessionViewSchema.parse({
+      ...sessionView,
+      goal: exactGoal,
+    }).goal).toBe(exactGoal);
+    expect(() => agentSessionViewSchema.parse({
+      ...sessionView,
+      goal: "你".repeat(Math.floor(MAX_AGENT_GOAL_BYTES / 3) + 1),
+    })).toThrow(/goal|byte/i);
+    expect(() => agentSessionViewSchema.parse({
+      ...sessionView,
+      goal: { text: exactGoal },
     })).toThrow();
   });
 

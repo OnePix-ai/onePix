@@ -311,10 +311,16 @@ export const agentSessionStatusViewSchema = z.enum([
   "interrupted",
 ]);
 
+const agentGoalViewSchema = z.string().min(1).refine(
+  (value) => new TextEncoder().encode(value).byteLength <= MAX_AGENT_GOAL_BYTES,
+  `Agent goal must not exceed ${String(MAX_AGENT_GOAL_BYTES)} UTF-8 bytes`,
+);
+
 export const agentSessionViewSchema = z.object({
   agent_session_id: agentSessionIdSchema,
   created_at: isoDateTimeSchema,
   error: agentPublicErrorSchema.optional(),
+  goal: agentGoalViewSchema.optional(),
   interrupted_from: z.enum(["assembling", "planning", "starting"]).optional(),
   owner_token: agentOwnerTokenSchema,
   pipeline_task_id: taskIdSchema.optional(),

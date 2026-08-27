@@ -741,6 +741,7 @@ export function projectAgentSessionView(
     agent_session_id: session.agent_session_id,
     created_at: session.created_at,
     ...(session.error === undefined ? {} : { error: session.error }),
+    goal: session.goal_request.goal,
     ...(session.interrupted_from === undefined
       ? {}
       : { interrupted_from: session.interrupted_from }),

@@ -2811,14 +2811,19 @@ describe("AgentUtilityService", () => {
     expect(JSON.stringify(events)).not.toContain("agent_provider_unavailable");
   });
 
-  it("projects an internal session without goal, execution request, paths, or raw output", () => {
-    const projected = projectAgentSessionView(internalSession(), OWNER_TOKEN);
+  it("projects the exact goal but no goal request, execution request, paths, or raw output", () => {
+    const exactGoal = "  Create a deterministic fixture video.  ";
+    const projected = projectAgentSessionView(agentSessionSchema.parse({
+      ...internalSession(),
+      goal_request: { ...GOAL, goal: exactGoal },
+    }), OWNER_TOKEN);
     expect(agentStatusEventSchema.parse({
       schema_version: 1,
       sequence: 0,
       session: projected,
       timestamp: NOW,
     }).session).toEqual(projected);
+    expect(projected.goal).toBe(exactGoal);
     const serialized = JSON.stringify(projected);
     expect(serialized).not.toContain("goal_request");
     expect(serialized).not.toContain("execution_request");
