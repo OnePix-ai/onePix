@@ -14,6 +14,7 @@ import {
   agentPlanCandidateV2Schema,
   agentPlanRequestSchema,
   agentPlanRequestV2Schema,
+  agentPublicErrorSchema,
   agentResolvedModelPolicyV1Schema,
   agentSessionSchema,
   NullAgentRuntime,
@@ -626,6 +627,39 @@ describe("Agent session-oriented V2 contracts", () => {
       error: { code: "provider_error", retryable: true },
       status: "failed",
     })).toMatchObject({ status: "failed" });
+    const diagnostic = {
+      reason: "model_output_schema_mismatch",
+      schema_version: 1,
+      stage: "plan_validation",
+    } as const;
+    expect(agentPublicErrorSchema.parse({
+      code: "invalid_model_output",
+      diagnostic,
+      retryable: true,
+    })).toEqual({
+      code: "invalid_model_output",
+      diagnostic,
+      retryable: true,
+    });
+    expect(agentPublicErrorSchema.parse({
+      code: "provider_error",
+      retryable: true,
+    })).toEqual({ code: "provider_error", retryable: true });
+    expect(() => agentPublicErrorSchema.parse({
+      code: "provider_error",
+      diagnostic: { ...diagnostic, detail: "Authorization: Bearer secret" },
+      retryable: true,
+    })).toThrow();
+    expect(() => agentPublicErrorSchema.parse({
+      code: "provider_error",
+      diagnostic: { ...diagnostic, reason: "raw_provider_message" },
+      retryable: true,
+    })).toThrow();
+    expect(agentSessionSchema.parse({
+      ...base,
+      error: { code: "invalid_model_output", diagnostic, retryable: true },
+      status: "failed",
+    })).toMatchObject({ error: { diagnostic } });
     expect(agentSessionSchema.parse({
       ...base,
       error: {

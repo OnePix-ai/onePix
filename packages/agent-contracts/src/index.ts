@@ -59,6 +59,17 @@ export {
   type PortableJsonSchema,
 } from "./json-schema.js";
 export {
+  agentPlanningFailureReasonSchema,
+  agentPlanningFailureStageSchema,
+  agentPublicDiagnosticV1Schema,
+  agentPublicErrorCodeSchema,
+  AgentPlanningFailure,
+  type AgentPlanningFailureReason,
+  type AgentPlanningFailureStage,
+  type AgentPublicDiagnosticV1,
+  type AgentPublicErrorCode,
+} from "./planning-failure.js";
+export {
   agentContextSchema,
   agentPlanRequestSchema,
   agentPlanResultSchema,

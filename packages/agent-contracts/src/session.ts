@@ -25,6 +25,10 @@ import {
   type JsonObject,
   type JsonPreflightOptions,
 } from "./safety.js";
+import {
+  agentPublicDiagnosticV1Schema,
+  agentPublicErrorCodeSchema,
+} from "./planning-failure.js";
 
 export const MAX_AGENT_GOAL_BYTES = 256 * 1_024;
 export const MAX_AGENT_CONTEXT_BYTES = 512 * 1_024;
@@ -732,20 +736,8 @@ export const agentApprovalDecisionV1Schema = safeSnapshotSchema(
 export const agentPublicErrorSchema = z
   .object({
     capability: agentExecutionModelCapabilitySchema.optional(),
-    code: z.enum([
-      "agent_disabled",
-      "cancelled",
-      "denied",
-      "execution_model_unavailable",
-      "internal_error",
-      "interrupted",
-      "invalid_model_output",
-      "invalid_request",
-      "over_budget",
-      "provider_error",
-      "stale_context",
-      "unavailable",
-    ]),
+    code: agentPublicErrorCodeSchema,
+    diagnostic: agentPublicDiagnosticV1Schema.optional(),
     retryable: z.boolean(),
   })
   .strict()
