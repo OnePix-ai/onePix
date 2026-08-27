@@ -34,8 +34,8 @@ export {
 } from "./render-style-agent-adapter.js";
 export {
   OpenAiAgentsConfigurationPlanningAdapter,
-  portableJsonSchemaFromZod,
   type AgentConfigurationPlanningPort,
   type ConfigurationPlanningInputDefinition,
   type OpenAiAgentsConfigurationPlanningAdapterConfig,
 } from "./configuration-planning-adapter.js";
+export { portableJsonSchemaFromZod } from "./portable-json-schema.js";

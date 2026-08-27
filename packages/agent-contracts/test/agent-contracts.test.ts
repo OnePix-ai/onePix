@@ -561,6 +561,31 @@ describe("Agent-ready planning contracts", () => {
     })).toMatchObject({ required: ["undeclared"] });
   });
 
+  test("preserves bounded alternatives in the portable JSON Schema subset", () => {
+    const union = {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: { mode: { const: "a" } },
+          required: ["mode"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: { mode: { const: "b" } },
+          required: ["mode"],
+          type: "object",
+        },
+      ],
+    };
+
+    expect(portableJsonSchemaSchema.parse(union)).toEqual(union);
+    expect(() => portableJsonSchemaSchema.parse({ oneOf: [] })).toThrow();
+    expect(() => portableJsonSchemaSchema.parse({
+      anyOf: [{ $ref: "#/unsafe" }],
+    })).toThrow();
+  });
+
   test("preflights portable JSON Schema without executing unsafe values and enforces exact bounds", () => {
     expect(portableJsonSchemaSchema.parse(schemaWithNestedItems(64))).toMatchObject({ type: "array" });
     expect(() => portableJsonSchemaSchema.parse(schemaWithNestedItems(65))).toThrow();

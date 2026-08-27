@@ -5,7 +5,6 @@ import {
   parseAgentConfigurationPlanCandidate,
   type AgentConfigurationPlanV1,
   type AgentConfigurationPlanningRequestV1,
-  type JsonValue,
 } from "@onepix/agent-contracts";
 import { z, type ZodType } from "zod";
 
@@ -258,61 +257,4 @@ function abortError(): DOMException {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
-}
-
-export function portableJsonSchemaFromZod(schema: ZodType): Readonly<Record<string, JsonValue>> {
-  if (!(schema instanceof z.ZodType)) throw new Error("Agent command input schema is invalid");
-  const generated = z.toJSONSchema(schema, { io: "input", reused: "inline", unrepresentable: "any" });
-  return projectPortableSchema(generated);
-}
-
-function projectPortableSchema(value: unknown): Readonly<Record<string, JsonValue>> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return Object.freeze({});
-  const source = value as Record<string, unknown>;
-  if (Array.isArray(source.anyOf)) {
-    const objects = source.anyOf
-      .map((entry) => projectPortableSchema(entry))
-      .filter((entry) => entry.type === "object");
-    if (objects.length > 0) {
-      const properties = Object.assign({}, ...objects.map((entry) => entry.properties ?? {}));
-      return Object.freeze({ additionalProperties: false, properties, type: "object" });
-    }
-    return Object.freeze({});
-  }
-  const allowed = new Set([
-    "$schema", "type", "title", "description", "properties", "required",
-    "additionalProperties", "items", "enum", "const", "minimum", "maximum",
-    "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength",
-    "pattern", "format", "minItems", "maxItems",
-  ]);
-  const output: Record<string, JsonValue> = {};
-  for (const [key, nested] of Object.entries(source)) {
-    if (!allowed.has(key)) continue;
-    if (key === "properties" && nested !== null && typeof nested === "object" && !Array.isArray(nested)) {
-      output.properties = Object.fromEntries(Object.entries(nested as Record<string, unknown>)
-        .map(([name, child]) => [name, projectPortableSchema(child)]));
-    } else if (key === "items") {
-      output.items = projectPortableSchema(nested);
-    } else {
-      const parsed = jsonValue(nested);
-      if (parsed !== undefined) output[key] = parsed;
-    }
-  }
-  return Object.freeze(output);
-}
-
-function jsonValue(value: unknown): JsonValue | undefined {
-  if (value === null || typeof value === "boolean" || typeof value === "string") return value;
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (Array.isArray(value)) {
-    const nested = value.map(jsonValue);
-    if (nested.some((entry) => entry === undefined)) return undefined;
-    return nested as JsonValue[];
-  }
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value).map(([key, nested]) => [key, jsonValue(nested)] as const);
-    if (entries.some(([, nested]) => nested === undefined)) return undefined;
-    return Object.fromEntries(entries) as JsonValue;
-  }
-  return undefined;
 }

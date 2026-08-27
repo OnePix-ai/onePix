@@ -37,6 +37,7 @@ import type { TextGenerationPort } from "@onepix/model-ports";
 import {
   OpenAiAgentsConfigurationPlanningAdapter,
   createOnePixAgentsModelProvider,
+  portableJsonSchemaFromZod,
 } from "../src/index.js";
 
 const STEP = `cfgstep_${"1".repeat(32)}`;
@@ -114,6 +115,36 @@ beforeEach(() => {
 });
 
 describe("OpenAiAgentsConfigurationPlanningAdapter", () => {
+  test("keeps each discriminated-union branch as an independent portable schema", () => {
+    const converted = portableJsonSchemaFromZod(z.discriminatedUnion("mode", [
+      z.object({ alpha: z.string(), mode: z.literal("a") }).strict(),
+      z.object({ beta: z.string(), mode: z.literal("b") }).strict(),
+    ]));
+
+    expect(converted).toEqual(expect.objectContaining({
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: {
+            alpha: { type: "string" },
+            mode: { const: "a", type: "string" },
+          },
+          required: ["alpha", "mode"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            beta: { type: "string" },
+            mode: { const: "b", type: "string" },
+          },
+          required: ["beta", "mode"],
+          type: "object",
+        },
+      ],
+    }));
+  });
+
   test("uses one structured-output turn with every SDK authority surface disabled", async () => {
     const { adapter } = fixture();
     const signal = new AbortController().signal;

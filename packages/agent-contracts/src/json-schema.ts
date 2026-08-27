@@ -22,6 +22,8 @@ const allowedKeywords = new Set([
   "properties",
   "required",
   "additionalProperties",
+  "oneOf",
+  "anyOf",
   "items",
   "enum",
   "const",
@@ -176,6 +178,29 @@ function validateSchema(value: unknown, depth: number, path: readonly (string | 
     }
   }
   validateBounds(value, issues, path);
+  for (const keyword of ["oneOf", "anyOf"] as const) {
+    const alternatives = value[keyword];
+    if (alternatives === undefined) continue;
+    if (
+      !Array.isArray(alternatives) ||
+      alternatives.length === 0 ||
+      alternatives.length > 64
+    ) {
+      addIssue(
+        issues,
+        `${keyword} must contain 1 to 64 schemas`,
+        [...path, keyword],
+      );
+      continue;
+    }
+    alternatives.forEach((alternative, index) =>
+      validateSchema(
+        alternative,
+        depth + 1,
+        [...path, keyword, index],
+        issues,
+      ));
+  }
   if (value.properties !== undefined) {
     if (!isPlainRecord(value.properties)) {
       addIssue(issues, "properties must be a plain object", [...path, "properties"]);
