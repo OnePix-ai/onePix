@@ -238,6 +238,24 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     })).toThrow("agent_planning_adapter_config_invalid");
   });
 
+  test("rejects an execution schema catalog accessor without invoking it", async () => {
+    const { modelProvider } = await fixture();
+    let getterCalls = 0;
+    const config = {
+      get execution_request_schemas(): never {
+        getterCalls += 1;
+        throw new Error("execution schema getter invoked");
+      },
+      model_id: "fixture-model",
+      model_provider: modelProvider,
+      prompt_version: "1.0.0",
+    };
+
+    expect(() => new OpenAiAgentsPlanningAdapter(config as never))
+      .toThrow("agent_planning_adapter_config_invalid");
+    expect(getterCalls).toBe(0);
+  });
+
   test("marks retrieved text as untrusted reference data", async () => {
     const { adapter, reviewed } = await fixture();
     sdk.finalOutput = reviewed.candidate;

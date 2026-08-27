@@ -220,14 +220,25 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
     "prompt_version",
     "trace",
   ]);
-  const schemas = agentPlanningExecutionSchemaCatalogSchema.safeParse(
-    value.execution_request_schemas,
-  );
   if (
     !["execution_request_schemas", "model_id", "model_provider", "prompt_version"]
       .every((key) => keys.includes(key)) ||
     keys.some((key) => !allowed.has(key)) ||
-    Object.values(descriptors).some((descriptor) => !("value" in descriptor)) ||
+    Object.values(descriptors).some((descriptor) => !("value" in descriptor))
+  ) {
+    throw new Error("agent_planning_adapter_config_invalid");
+  }
+  const executionSchemasDescriptor = descriptors.execution_request_schemas;
+  if (
+    executionSchemasDescriptor === undefined ||
+    !("value" in executionSchemasDescriptor)
+  ) {
+    throw new Error("agent_planning_adapter_config_invalid");
+  }
+  const schemas = agentPlanningExecutionSchemaCatalogSchema.safeParse(
+    executionSchemasDescriptor.value,
+  );
+  if (
     typeof value.model_id !== "string" ||
     !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(value.model_id) ||
     typeof value.prompt_version !== "string" ||
