@@ -8,18 +8,23 @@ import {
   agentPlanCandidateV2Schema,
   agentPlanRequestV2Schema,
   AgentPlanningFailure,
+  creativePlanSchema,
+  portableJsonSchemaSchema,
   type AgentContextV2,
   type AgentPlanCandidateV2Result,
   type AgentPlanRequestV2,
   type AgentRunOptionsV2,
   type AgentRuntimePortV2,
+  type PortableJsonSchema,
 } from "@onepix/agent-contracts";
 import {
   ProviderOperationError,
   type ManagedToolTraceEntry,
 } from "@onepix/model-ports";
+import { z } from "zod";
 
 import { OnePixAgentsModelProvider } from "./model-bridge.js";
+import { portableJsonSchemaFromZod } from "./portable-json-schema.js";
 
 type AgentPlanningTraceStatus =
   | "cancelled"
@@ -46,6 +51,7 @@ export interface AgentPlanningRuntimeTracePort {
 }
 
 export interface OpenAiAgentsPlanningAdapterConfig {
+  readonly execution_request_schemas: AgentPlanningExecutionSchemaCatalog;
   readonly model_id: string;
   readonly model_provider: OnePixAgentsModelProvider;
   readonly prompt_version: string;
@@ -53,8 +59,42 @@ export interface OpenAiAgentsPlanningAdapterConfig {
 }
 
 interface ParsedAdapterConfig extends OpenAiAgentsPlanningAdapterConfig {
+  readonly execution_request_schemas: AgentPlanningExecutionSchemaCatalog;
   readonly trace?: AgentPlanningRuntimeTracePort;
 }
+
+export type AgentPlanningExecutionKind =
+  | "standard"
+  | "asset-based"
+  | "digital-human"
+  | "image-to-video"
+  | "action-transfer"
+  | "audio-transcription"
+  | "batch";
+
+export type AgentPlanningExecutionSchemaCatalog = Readonly<
+  Record<AgentPlanningExecutionKind, PortableJsonSchema>
+>;
+
+const agentPlanningExecutionKindSchema = z.enum([
+  "standard",
+  "asset-based",
+  "digital-human",
+  "image-to-video",
+  "action-transfer",
+  "audio-transcription",
+  "batch",
+]);
+
+const agentPlanningExecutionSchemaCatalogSchema = z.object({
+  "action-transfer": portableJsonSchemaSchema,
+  "asset-based": portableJsonSchemaSchema,
+  "audio-transcription": portableJsonSchemaSchema,
+  batch: portableJsonSchemaSchema,
+  "digital-human": portableJsonSchemaSchema,
+  "image-to-video": portableJsonSchemaSchema,
+  standard: portableJsonSchemaSchema,
+}).strict();
 
 function traceStatus(error: AgentPlanningFailure): AgentPlanningTraceStatus {
   switch (error.code) {
@@ -90,72 +130,82 @@ function providerPlanningFailure(error: unknown): AgentPlanningFailure {
   });
 }
 
-const candidateOutputSchema: JsonSchemaDefinition = {
-  name: "onepix_agent_plan_candidate_v2",
-  schema: {
-    additionalProperties: false,
-    properties: {
-      citations: {
-        items: {
+const creativePlanOutputSchema = portableJsonSchemaFromZod(creativePlanSchema);
+
+function buildCandidateOutputSchema(
+  executionKind: AgentPlanningExecutionKind,
+  executionSchema: PortableJsonSchema,
+): JsonSchemaDefinition {
+  return {
+    name: "onepix_agent_plan_candidate_v2",
+    schema: {
+      additionalProperties: false,
+      properties: {
+        citations: {
+          items: {
+            additionalProperties: false,
+            properties: {
+              chunk_id: { type: "string" },
+              content_digest: { pattern: "^[a-f0-9]{64}$", type: "string" },
+              display_label: { type: "string" },
+              document_id: { type: "string" },
+              scope: { type: "object" },
+            },
+            required: ["chunk_id", "content_digest", "display_label", "document_id", "scope"],
+            type: "object",
+          },
+          type: "array",
+        },
+        execution_request: {
           additionalProperties: false,
           properties: {
-            chunk_id: { type: "string" },
-            content_digest: { pattern: "^[a-f0-9]{64}$", type: "string" },
-            display_label: { type: "string" },
-            document_id: { type: "string" },
-            scope: { type: "object" },
+            input: executionSchema,
+            kind: { const: executionKind, type: "string" },
           },
-          required: ["chunk_id", "content_digest", "display_label", "document_id", "scope"],
+          required: ["input", "kind"],
           type: "object",
         },
-        type: "array",
-      },
-      execution_request: {
-        additionalProperties: false,
-        properties: {
-          input: { type: "object" },
-          kind: {
-            enum: [
-              "standard",
-              "asset-based",
-              "digital-human",
-              "image-to-video",
-              "action-transfer",
-              "audio-transcription",
-              "batch",
-            ],
-            type: "string",
+        model_digest: { pattern: "^[a-f0-9]{64}$", type: "string" },
+        plan: creativePlanOutputSchema,
+        schema_version: { const: 2, type: "integer" },
+        skill: {
+          additionalProperties: false,
+          properties: {
+            id: { type: "string" },
+            version: { type: "string" },
           },
+          required: ["id", "version"],
+          type: "object",
         },
-        required: ["input", "kind"],
-        type: "object",
       },
-      model_digest: { pattern: "^[a-f0-9]{64}$", type: "string" },
-      plan: { type: "object" },
-      schema_version: { const: 2, type: "integer" },
-      skill: {
-        additionalProperties: false,
-        properties: {
-          id: { type: "string" },
-          version: { type: "string" },
-        },
-        required: ["id", "version"],
-        type: "object",
-      },
+      required: [
+        "citations",
+        "execution_request",
+        "model_digest",
+        "plan",
+        "schema_version",
+        "skill",
+      ],
+      type: "object",
     },
-    required: [
-      "citations",
-      "execution_request",
-      "model_digest",
-      "plan",
-      "schema_version",
-      "skill",
-    ],
-    type: "object",
-  },
-  strict: false,
-  type: "json_schema",
-};
+    strict: false,
+    type: "json_schema",
+  };
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
+    return value;
+  }
+  for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
+    if ("value" in descriptor) deepFreeze(descriptor.value);
+  }
+  return Object.freeze(value);
+}
+
+function cloneAndFreezeSchema(schema: PortableJsonSchema): PortableJsonSchema {
+  return deepFreeze(structuredClone(schema));
+}
 
 function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterConfig {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -163,9 +213,19 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
   }
   const descriptors = Object.getOwnPropertyDescriptors(value);
   const keys = Object.keys(descriptors);
-  const allowed = new Set(["model_id", "model_provider", "prompt_version", "trace"]);
+  const allowed = new Set([
+    "execution_request_schemas",
+    "model_id",
+    "model_provider",
+    "prompt_version",
+    "trace",
+  ]);
+  const schemas = agentPlanningExecutionSchemaCatalogSchema.safeParse(
+    value.execution_request_schemas,
+  );
   if (
-    !["model_id", "model_provider", "prompt_version"].every((key) => keys.includes(key)) ||
+    !["execution_request_schemas", "model_id", "model_provider", "prompt_version"]
+      .every((key) => keys.includes(key)) ||
     keys.some((key) => !allowed.has(key)) ||
     Object.values(descriptors).some((descriptor) => !("value" in descriptor)) ||
     typeof value.model_id !== "string" ||
@@ -173,12 +233,45 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
     typeof value.prompt_version !== "string" ||
     !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.test(value.prompt_version) ||
     !(value.model_provider instanceof OnePixAgentsModelProvider) ||
-    (value.trace !== undefined && typeof value.trace.record !== "function")
+    (value.trace !== undefined && typeof value.trace.record !== "function") ||
+    !schemas.success
   ) {
     throw new Error("agent_planning_adapter_config_invalid");
   }
   value.model_provider.getModel(value.model_id);
-  return Object.freeze({ ...value });
+  return Object.freeze({
+    ...value,
+    execution_request_schemas: Object.freeze({
+      "action-transfer": cloneAndFreezeSchema(schemas.data["action-transfer"]),
+      "asset-based": cloneAndFreezeSchema(schemas.data["asset-based"]),
+      "audio-transcription": cloneAndFreezeSchema(schemas.data["audio-transcription"]),
+      batch: cloneAndFreezeSchema(schemas.data.batch),
+      "digital-human": cloneAndFreezeSchema(schemas.data["digital-human"]),
+      "image-to-video": cloneAndFreezeSchema(schemas.data["image-to-video"]),
+      standard: cloneAndFreezeSchema(schemas.data.standard),
+    }),
+  });
+}
+
+function selectExecutionSchema(
+  request: AgentPlanRequestV2,
+  catalog: AgentPlanningExecutionSchemaCatalog,
+): readonly [AgentPlanningExecutionKind, PortableJsonSchema] {
+  const kindResult = request.capability_requirements.includes("batch")
+    ? agentPlanningExecutionKindSchema.safeParse("batch")
+    : agentPlanningExecutionKindSchema.safeParse(request.pipeline.id);
+  if (!kindResult.success || catalog[kindResult.data] === undefined) {
+    throw new AgentPlanningFailure({
+      code: "invalid_request",
+      diagnostic: {
+        reason: "invalid_planning_input",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: false,
+    });
+  }
+  return [kindResult.data, catalog[kindResult.data]];
 }
 
 function abortError(): DOMException {
@@ -284,6 +377,10 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
           retryable: false,
         });
       }
+      const [executionKind, executionSchema] = selectExecutionSchema(
+        request,
+        this.#config.execution_request_schemas,
+      );
       const model = request.managed_tools === undefined
         ? this.#config.model_provider.getModel(this.#config.model_id)
         : this.#config.model_provider.getManagedModel(request.managed_tools);
@@ -301,7 +398,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
         },
         name: "onePix planning adapter",
         outputGuardrails: [],
-        outputType: candidateOutputSchema,
+        outputType: buildCandidateOutputSchema(executionKind, executionSchema),
         tools: [],
       });
       const runner = new Runner({

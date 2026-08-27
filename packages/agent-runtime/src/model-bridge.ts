@@ -7,6 +7,7 @@ import {
   type StreamEvent,
 } from "@openai/agents";
 import {
+  AgentPlanningFailure,
   agentManagedToolsSchema,
   type AgentManagedToolsV1,
 } from "@onepix/agent-contracts";
@@ -187,7 +188,15 @@ function buildPrompt(request: ModelRequest): string {
   parts.push(`[OUTPUT_JSON_SCHEMA]\n${JSON.stringify(request.outputType)}`);
   const prompt = parts.join("\n\n");
   if (textEncoder.encode(prompt).byteLength > MAX_PROMPT_BYTES) {
-    throw new Error("agent_prompt_too_large");
+    throw new AgentPlanningFailure({
+      code: "invalid_request",
+      diagnostic: {
+        reason: "prompt_too_large",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: false,
+    });
   }
   return prompt;
 }

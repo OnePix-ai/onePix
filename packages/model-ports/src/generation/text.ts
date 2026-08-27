@@ -16,7 +16,7 @@ import {
 
 export { managedToolNameSchema, type ManagedToolName };
 
-const maxPromptCharacters = 20_000;
+export const MAX_TEXT_GENERATION_PROMPT_CHARACTERS = 512 * 1_024;
 const maxOutputTokens = 32_768;
 
 export const textTokenUsageSchema = z.object({
@@ -40,7 +40,7 @@ export type TextResponseFormat = z.infer<typeof textResponseFormatSchema>;
 export const textGenerationRequestSchema = z.object({
   correlation_id: correlationIdSchema,
   max_output_tokens: z.number().int().positive().max(maxOutputTokens),
-  prompt: z.string().min(1).max(maxPromptCharacters),
+  prompt: z.string().min(1).max(MAX_TEXT_GENERATION_PROMPT_CHARACTERS),
   response_format: textResponseFormatSchema,
   selection: generationCapabilitySelectionSchema,
   task_id: generationTaskIdSchema,

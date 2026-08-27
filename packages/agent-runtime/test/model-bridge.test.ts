@@ -231,6 +231,24 @@ describe("OnePix Agents model bridge", () => {
     }).rejects.toThrow("agent_streaming_unsupported");
   });
 
+  test("rejects an oversized UTF-8 prompt before calling the Provider", async () => {
+    const { provider, textPort } = fixture();
+    const model = provider.getModel();
+
+    await expect(model.getResponse(request({
+      systemInstructions: "界".repeat(175_000),
+    }))).rejects.toMatchObject({
+      code: "invalid_request",
+      diagnostic: {
+        reason: "prompt_too_large",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: false,
+    });
+    expect(textPort.calls).toHaveLength(0);
+  });
+
   test("bounds output and rejects unreviewed public configuration fields", () => {
     const { provider, textPort } = fixture();
     expect(() => provider.parseOutput({ payload: "x".repeat(1024 * 1024) }))

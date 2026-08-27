@@ -39,11 +39,15 @@ vi.mock("@openai/agents", async (importOriginal) => {
   return { ...actual, Agent, Runner };
 });
 
-import { agentPlanRequestV2Schema } from "@onepix/agent-contracts";
+import {
+  agentPlanRequestV2Schema,
+  type PortableJsonSchema,
+} from "@onepix/agent-contracts";
 import { ProviderOperationError, type TextGenerationPort } from "@onepix/model-ports";
 import {
   OpenAiAgentsPlanningAdapter,
   createOnePixAgentsModelProvider,
+  type AgentPlanningExecutionSchemaCatalog,
   type AgentPlanningRuntimeTraceV1,
 } from "@onepix/agent-runtime";
 
@@ -56,6 +60,52 @@ class NetworkProbe implements TextGenerationPort {
     this.calls += 1;
     throw new Error("network probe must not be reached by the SDK mock");
   }
+}
+
+const standardExecutionSchema: PortableJsonSchema = {
+  oneOf: [
+    {
+      additionalProperties: false,
+      properties: {
+        mode: { const: "fixed", type: "string" },
+        n_scenes: { minimum: 1, type: "integer" },
+      },
+      required: ["mode", "n_scenes"],
+      type: "object",
+    },
+    {
+      additionalProperties: false,
+      properties: {
+        mode: { const: "topics", type: "string" },
+        topics: { items: { type: "string" }, type: "array" },
+      },
+      required: ["mode", "topics"],
+      type: "object",
+    },
+  ],
+};
+
+function executionRequestSchemas(): AgentPlanningExecutionSchemaCatalog {
+  const basicSchema: PortableJsonSchema = {
+    additionalProperties: false,
+    properties: { schema_version: { const: 2, type: "integer" } },
+    required: ["schema_version"],
+    type: "object",
+  };
+  return {
+    "action-transfer": basicSchema,
+    "asset-based": basicSchema,
+    "audio-transcription": basicSchema,
+    batch: {
+      additionalProperties: false,
+      properties: { title_prefix: { type: "string" } },
+      required: ["title_prefix"],
+      type: "object",
+    },
+    "digital-human": basicSchema,
+    "image-to-video": basicSchema,
+    standard: structuredClone(standardExecutionSchema),
+  };
 }
 
 beforeEach(() => {
@@ -78,7 +128,9 @@ async function fixture() {
     text_generation: networkProbe,
   });
   const traces: AgentPlanningRuntimeTraceV1[] = [];
+  const executionSchemas = executionRequestSchemas();
   const adapter = new OpenAiAgentsPlanningAdapter({
+    execution_request_schemas: executionSchemas,
     model_id: "fixture-model",
     model_provider: modelProvider,
     prompt_version: "1.0.0",
@@ -88,14 +140,18 @@ async function fixture() {
       },
     },
   });
-  return { adapter, networkProbe, reviewed, traces };
+  return { adapter, executionSchemas, modelProvider, networkProbe, reviewed, traces };
 }
 
 describe("OpenAiAgentsPlanningAdapter", () => {
   test("runs one planning-only structured-output turn with all SDK authority disabled", async () => {
-    const { adapter, networkProbe, reviewed, traces } = await fixture();
+    const { adapter, executionSchemas, networkProbe, reviewed, traces } = await fixture();
     sdk.finalOutput = reviewed.candidate;
     const signal = new AbortController().signal;
+    const standardBranch = executionSchemas.standard as unknown as {
+      oneOf: Array<{ properties: { n_scenes: { minimum: number } } }>;
+    };
+    standardBranch.oneOf[0]!.properties.n_scenes.minimum = 99;
 
     await expect(adapter.plan(reviewed.request, reviewed.context, { signal }))
       .resolves.toEqual({ candidate: reviewed.candidate, status: "candidate" });
@@ -113,6 +169,33 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       name: "onepix_agent_plan_candidate_v2",
       type: "json_schema",
     });
+    const outputSchema = (agent.outputType as {
+      schema: {
+        properties: {
+          execution_request: {
+            properties: { input: unknown; kind: unknown };
+          };
+          plan: {
+            properties?: Record<string, unknown>;
+            required?: string[];
+          };
+        };
+      };
+    }).schema;
+    expect(outputSchema.properties.execution_request.properties.input)
+      .toEqual(standardExecutionSchema);
+    expect(outputSchema.properties.execution_request.properties.kind)
+      .toEqual({ const: "standard", type: "string" });
+    expect(outputSchema.properties.plan.properties).toEqual(expect.objectContaining({
+      approval_points: expect.any(Object),
+      pipeline: expect.any(Object),
+      steps: expect.any(Object),
+    }));
+    expect(outputSchema.properties.plan.required).toEqual(expect.arrayContaining([
+      "approval_points",
+      "pipeline",
+      "steps",
+    ]));
     expect(runner).toMatchObject({
       traceIncludeSensitiveData: false,
       tracingDisabled: true,
@@ -132,6 +215,27 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       total_tokens: 30,
     })]);
     expect(traces[0]?.duration_ms).toBeGreaterThanOrEqual(0);
+  });
+
+  test("requires an exact independently captured seven-schema catalog", async () => {
+    const { modelProvider } = await fixture();
+    const { batch: _batch, ...missingBatch } = executionRequestSchemas();
+
+    expect(() => new OpenAiAgentsPlanningAdapter({
+      execution_request_schemas: missingBatch as never,
+      model_id: "fixture-model",
+      model_provider: modelProvider,
+      prompt_version: "1.0.0",
+    })).toThrow("agent_planning_adapter_config_invalid");
+    expect(() => new OpenAiAgentsPlanningAdapter({
+      execution_request_schemas: {
+        ...executionRequestSchemas(),
+        unreviewed: { type: "object" },
+      } as never,
+      model_id: "fixture-model",
+      model_provider: modelProvider,
+      prompt_version: "1.0.0",
+    })).toThrow("agent_planning_adapter_config_invalid");
   });
 
   test("marks retrieved text as untrusted reference data", async () => {
@@ -198,6 +302,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     const getModel = vi.spyOn(modelProvider, "getModel");
     const getManagedModel = vi.spyOn(modelProvider, "getManagedModel");
     const managedAdapter = new OpenAiAgentsPlanningAdapter({
+      execution_request_schemas: executionRequestSchemas(),
       model_id: "fixture-model",
       model_provider: modelProvider,
       prompt_version: "1.0.0",
@@ -253,6 +358,56 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     await expect(adapter.plan(reviewed.request, reviewed.context, {
       signal: new AbortController().signal,
     })).rejects.not.toThrow(/sk-secret-value/u);
+  });
+
+  test("selects the batch schema only for an explicit batch capability", async () => {
+    const { adapter, reviewed } = await fixture();
+    sdk.finalOutput = reviewed.candidate;
+    const request = agentPlanRequestV2Schema.parse({
+      ...reviewed.request,
+      capability_requirements: [...reviewed.request.capability_requirements, "batch"],
+    });
+
+    await adapter.plan(request, reviewed.context, {
+      signal: new AbortController().signal,
+    });
+
+    const outputSchema = (sdk.agentConfigs[0] as {
+      outputType: {
+        schema: {
+          properties: {
+            execution_request: { properties: { input: unknown; kind: unknown } };
+          };
+        };
+      };
+    }).outputType.schema;
+    expect(outputSchema.properties.execution_request.properties.input)
+      .toEqual(executionRequestSchemas().batch);
+    expect(outputSchema.properties.execution_request.properties.kind)
+      .toEqual({ const: "batch", type: "string" });
+  });
+
+  test("fails safely when the requested pipeline has no execution schema", async () => {
+    const { adapter, networkProbe, reviewed } = await fixture();
+    const request = agentPlanRequestV2Schema.parse({
+      ...reviewed.request,
+      pipeline: { id: "unregistered-pipeline", version: "1.0.0" },
+    });
+
+    await expect(adapter.plan(request, reviewed.context, {
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({
+      code: "invalid_request",
+      diagnostic: {
+        reason: "invalid_planning_input",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: false,
+    });
+    expect(sdk.agentConfigs).toHaveLength(0);
+    expect(sdk.runCalls).toHaveLength(0);
+    expect(networkProbe.calls).toBe(0);
   });
 
   test("maps only closed invalid Provider output without retaining its detail", async () => {

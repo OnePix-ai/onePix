@@ -632,15 +632,15 @@ describe("provider-neutral generation contracts", () => {
     }).prompt).toBe("p");
     expect(textGenerationRequestSchema.parse({
       ...validTextRequest,
-      prompt: "p".repeat(20_000),
-    }).prompt).toHaveLength(20_000);
+      prompt: "p".repeat(512 * 1_024),
+    }).prompt).toHaveLength(512 * 1_024);
     expect(() => textGenerationRequestSchema.parse({
       ...validTextRequest,
       prompt: "",
     })).toThrow();
     expect(() => textGenerationRequestSchema.parse({
       ...validTextRequest,
-      prompt: "p".repeat(20_001),
+      prompt: "p".repeat(512 * 1_024 + 1),
     })).toThrow();
 
     expect(textGenerationRequestSchema.parse({

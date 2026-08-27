@@ -22,6 +22,8 @@ export {
 } from "./model-bridge.js";
 export {
   OpenAiAgentsPlanningAdapter,
+  type AgentPlanningExecutionKind,
+  type AgentPlanningExecutionSchemaCatalog,
   type AgentPlanningRuntimeTracePort,
   type AgentPlanningRuntimeTraceV1,
   type OpenAiAgentsPlanningAdapterConfig,
