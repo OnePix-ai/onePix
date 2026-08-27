@@ -166,8 +166,11 @@ describe("SkillManifestV1", () => {
     expect(() => skillManifestSchema.parse(manifest({
       input_schema: { $ref: "#/$defs/input", type: "string" },
     }))).toThrow();
+    const outputSchema = { oneOf: [{ type: "string" }, { type: "number" }] };
+    expect(skillManifestSchema.parse(manifest({ output_schema: outputSchema })))
+      .toMatchObject({ output_schema: outputSchema });
     expect(() => skillManifestSchema.parse(manifest({
-      output_schema: { oneOf: [{ type: "string" }, { type: "number" }] },
+      output_schema: { items: { $ref: "#/$defs/output" }, type: "array" },
     }))).toThrow();
   });
 

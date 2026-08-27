@@ -84,10 +84,13 @@ function expectedExecutionKind(
 
 export class DeterministicAgentExecutionRequestNormalizer
   implements AgentExecutionRequestNormalizerPort {
+  private readonly dependencies: AgentExecutionRequestNormalizerDependencies;
+
   constructor(
-    private readonly dependencies:
-      AgentExecutionRequestNormalizerDependencies,
-  ) {}
+    dependencies: AgentExecutionRequestNormalizerDependencies,
+  ) {
+    this.dependencies = dependencies;
+  }
 
   async normalize(
     rawCandidate: AgentPlanCandidateV2,
