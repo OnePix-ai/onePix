@@ -58,6 +58,7 @@ interface AgentComposerControlsGeometry {
 }
 
 interface AgentConversationGeometry {
+  readonly composerBottomAnchored: boolean;
   readonly composerAfterLog: boolean;
   readonly latestAtBottom: boolean;
   readonly latestVisible: boolean;
@@ -198,7 +199,7 @@ async function enterAgent(page: Page): Promise<void> {
 async function plan(page: Page, goal: string): Promise<void> {
   const input = page.getByRole("textbox", { name: "Describe what you want to create" });
   await input.fill(goal);
-  await page.getByRole("button", { exact: true, name: "Create" }).click();
+  await page.getByRole("button", { exact: true, name: "Start" }).click();
 }
 
 async function waitForReview(page: Page): Promise<void> {
@@ -306,17 +307,35 @@ async function agentConversationGeometry(page: Page): Promise<AgentConversationG
     );
     const log = document.querySelector<HTMLElement>(".agent-conversation");
     const composer = document.querySelector<HTMLElement>(".agent-composer");
+    const taskContent = workspace?.closest<HTMLElement>(".task-content");
+    const workbench = workspace?.closest<HTMLElement>(".workbench-band");
+    const workspaceMain = workspace?.closest<HTMLElement>(".workspace-main");
     const latest = log?.lastElementChild;
     if (
       workspace === null ||
       log === null ||
       composer === null ||
+      taskContent === null ||
+      taskContent === undefined ||
+      workbench === null ||
+      workbench === undefined ||
+      workspaceMain === null ||
+      workspaceMain === undefined ||
       latest === null ||
       latest === undefined
     ) {
       throw new Error("Agent conversation geometry is unavailable");
     }
+    const taskContentStyle = getComputedStyle(taskContent);
+    const taskContentBottom = taskContent.getBoundingClientRect().bottom -
+      Number.parseFloat(taskContentStyle.paddingBottom);
     return {
+      composerBottomAnchored:
+        Math.abs(composer.getBoundingClientRect().bottom - taskContentBottom) <= 2 &&
+        Math.abs(
+          workbench.getBoundingClientRect().bottom -
+            workspaceMain.getBoundingClientRect().bottom,
+        ) <= 2,
       composerAfterLog: Boolean(
         log.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING,
       ),
@@ -544,19 +563,21 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await expect(pendingConversation.getByRole("article", { name: "Agent" }).last())
       .toContainText("Planning");
     expect(await agentConversationGeometry(page)).toEqual({
+      composerBottomAnchored: true,
       composerAfterLog: true,
       latestAtBottom: true,
       latestVisible: true,
       scrollable: true,
       workspaceContained: true,
     });
-    await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible({ timeout: 20_000 });
-    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByRole("button", { name: "Stop" })).toBeVisible({ timeout: 20_000 });
+    await page.getByRole("button", { name: "Stop" }).click();
     await expect(page.getByText("Planning cancelled")).toBeVisible({ timeout: 20_000 });
 
     await plan(page, "Create a concise deterministic launch video.");
     await waitForReview(page);
     expect(await agentConversationGeometry(page)).toEqual({
+      composerBottomAnchored: true,
       composerAfterLog: true,
       latestAtBottom: true,
       latestVisible: true,
@@ -584,7 +605,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await page.getByRole("button", { name: "Revise" }).click();
     const goal = page.getByRole("textbox", { name: "Describe what you want to create" });
     await expect(goal).toBeFocused();
-    await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await page.getByRole("button", { exact: true, name: "Start" }).click();
     await waitForReview(page);
     await page.getByRole("button", { name: "Reject" }).click();
     await expect(page.getByText("Plan rejected").last()).toBeVisible();
@@ -665,8 +686,8 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       timeout: 20_000,
     }).toBe(true);
     await waitForReady(page);
-    await expect(page.getByRole("button", { exact: true, name: "Create" })).toBeEnabled();
-    await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await expect(page.getByRole("button", { exact: true, name: "Start" })).toBeEnabled();
+    await page.getByRole("button", { exact: true, name: "Start" }).click();
     await expect.poll(async () =>
       (await page.evaluate(async () => window.onePix.agent.current())).session?.agent_session_id
     ).not.toBe(recoveredSessionId);
@@ -714,6 +735,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       .getByLabel("Task activity")).toBeVisible();
     await expect(page.locator(".task-activity-card--completed")).toBeVisible({ timeout: 75_000 });
     expect(await agentConversationGeometry(page)).toEqual({
+      composerBottomAnchored: true,
       composerAfterLog: true,
       latestAtBottom: true,
       latestVisible: true,
@@ -778,7 +800,7 @@ test("keeps Direct creation available when Agent planning has no provider", asyn
     await waitForReady(page);
     await enterAgent(page);
     await expect(page.getByText("Agent planning unavailable")).toBeVisible();
-    await expect(page.getByRole("button", { exact: true, name: "Create" })).toBeDisabled();
+    await expect(page.getByRole("button", { exact: true, name: "Start" })).toBeDisabled();
     await page.getByRole("switch", { name: "Manual parameters" }).click();
     await expect(page.getByRole("group", { name: "Source type" })).toBeVisible();
   } finally {

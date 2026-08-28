@@ -23,11 +23,13 @@ export interface BatchActivityState {
 export interface BatchActivityProps {
   readonly activity?: BatchActivityState;
   readonly onCancel: () => void;
+  readonly showCancelControl?: boolean;
 }
 
 export function BatchActivity({
   activity,
   onCancel,
+  showCancelControl = true,
 }: BatchActivityProps): React.JSX.Element {
   const { t } = useI18n();
   const canCancel = activity?.phase === "running" ||
@@ -53,7 +55,7 @@ export function BatchActivity({
               <p className="task-status">{t(`tasks.batch.phase.${activity.phase}`)}</p>
               <h3>{t("tasks.batch.completeCount", { completed, total })}</h3>
             </div>
-            {canCancel ? (
+            {showCancelControl && canCancel ? (
               <button
                 aria-label={t("tasks.batch.cancel")}
                 className="icon-button icon-button--danger"

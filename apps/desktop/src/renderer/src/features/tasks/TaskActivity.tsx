@@ -31,9 +31,15 @@ export interface TaskActivityProps {
   readonly activity?: TaskActivityState;
   readonly onCancel: () => void;
   readonly onResume: () => void;
+  readonly showCancelControl?: boolean;
 }
 
-export function TaskActivity({ activity, onCancel, onResume }: TaskActivityProps): React.JSX.Element {
+export function TaskActivity({
+  activity,
+  onCancel,
+  onResume,
+  showCancelControl = true,
+}: TaskActivityProps): React.JSX.Element {
   const { t } = useI18n();
   const canCancel = activity?.phase === "running" || activity?.phase === "cancelling";
   const canResume = activity?.phase === "interrupted" ||
@@ -49,7 +55,7 @@ export function TaskActivity({ activity, onCancel, onResume }: TaskActivityProps
               <p className="task-status">{t(`tasks.activity.phase.${activity.phase}`)}</p>
               <h3>{activityMessage(activity.action, t)}</h3>
             </div>
-            {canCancel ? (
+            {showCancelControl && canCancel ? (
               <button aria-label={t("tasks.activity.cancel")} className="icon-button icon-button--danger" disabled={activity.phase === "cancelling"} onClick={onCancel} title={t("tasks.activity.cancel")} type="button">
                 <Square aria-hidden="true" size={16} />
               </button>

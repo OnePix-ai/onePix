@@ -4391,7 +4391,14 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(/\.agent-composer textarea:focus-visible\s*\{[^}]*box-shadow:\s*inset 0 0 0 2px var\(--color-accent\)[^}]*outline:\s*none/s);
     expect(appCss).toMatch(/\.agent-composer-toolbar\s*\{[^}]*justify-content:\s*flex-start/s);
     expect(appCss).toMatch(/\.agent-skill-picker\s*\{[^}]*justify-content:\s*flex-start/s);
+    expect(appCss).toMatch(/\.workspace-main:has\(\.agent-planning-workspace--conversation\)\s*\{[^}]*display:\s*grid[^}]*grid-template-rows:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/\.workspace-main \.workbench-band:has\(\.agent-planning-workspace--conversation\)\s*\{[^}]*display:\s*grid/s);
+    expect(appCss).toMatch(/\.new-task-workspace:has\(\.agent-planning-workspace--conversation\)\s*\{[^}]*display:\s*grid[^}]*grid-template-rows:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/\.quick-create-flow:has\(> \.agent-planning-workspace--conversation\)\s*\{[^}]*grid-template-rows:\s*auto minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/\.agent-planning-workspace--conversation\s*\{[^}]*min-height:\s*0/s);
+    expect(appCss).toMatch(/\.agent-run-control\s*\{[^}]*width:\s*38px/s);
     expect(appCss).not.toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.agent-composer-toolbar\s*\{[^}]*flex-direction:\s*column/s);
+    expect(appCss).not.toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.agent-planning-actions\s*\{[^}]*flex-direction:\s*column/s);
     expect(appCss).toMatch(/\.result-video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
     expect(appCss).toMatch(/\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(300px, 0\.82fr\) minmax\(0, 1\.18fr\)/s);
     expect(appCss).toMatch(/\.history-final-media\s*[^}]*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);

@@ -527,6 +527,14 @@ export function TaskWorkspace({
     }
   }, [api, replaceBatchActivity]);
 
+  const stopAgentExecution = useCallback(() => {
+    if (ownerRef.current?.kind === "batch") {
+      void cancelBatch();
+      return;
+    }
+    void cancelTask();
+  }, [cancelBatch, cancelTask]);
+
   const onTaskStarting = useCallback(() => {
     replaceBatchActivity(undefined);
     replaceActivity({
@@ -562,6 +570,14 @@ export function TaskWorkspace({
     ].includes(batchActivity.phase)
   );
   const active = taskActive || batchActive || agentActive;
+  const agentExecutionActive = (
+    ownerRef.current?.kind === "task" && activity !== undefined
+  ) || (
+    ownerRef.current?.kind === "batch" && batchActivity !== undefined
+  );
+  const agentExecutionStopping = activity?.phase === "cancelling" ||
+    activity?.phase === "resuming" ||
+    batchActivity?.phase === "cancelling";
   useEffect(() => {
     const generation = ++catalogGeneration.current;
     if (active) return;
@@ -637,12 +653,14 @@ export function TaskWorkspace({
     <BatchActivity
       activity={batchActivity}
       onCancel={() => void cancelBatch()}
+      showCancelControl={false}
     />
   ) : activity !== undefined ? (
     <TaskActivity
       activity={activity}
       onCancel={() => void cancelTask()}
       onResume={() => void resume()}
+      showCancelControl={false}
     />
   ) : undefined;
   const directWorkActivity = ownerRef.current?.kind === "batch" || creationKind === "batch" ? (
@@ -786,6 +804,8 @@ export function TaskWorkspace({
         {creationSurface === "agent" ? (
           <AgentPlanningWorkspace
             api={api.agent}
+            executionActive={agentExecutionActive}
+            executionStopping={agentExecutionStopping}
             libraryApi={api.library}
             {...(initialTaskDraft?.kind === "agent"
               ? { initialDraft: initialTaskDraft }
@@ -793,6 +813,7 @@ export function TaskWorkspace({
             onActiveChange={setAgentActive}
             onInitializationChange={setAgentInitializing}
             onExecutionStarted={onAgentExecutionStarted}
+            onStopExecution={stopAgentExecution}
             {...(projectId === undefined ? {} : { projectId })}
             recoverExistingSession={recoverAgentSession}
             {...(agentSessionRecoveryScope === undefined

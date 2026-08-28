@@ -227,7 +227,7 @@ async function planFromRenderedWorkspace(harness: ConnectedAgentHarness) {
     screen.getByRole("textbox", { name: "Describe what you want to create" }),
     "Create a connected launch video.",
   );
-  await user.click(screen.getByRole("button", { name: "Create" }));
+  await user.click(screen.getByRole("button", { name: "Start" }));
   await screen.findByRole("button", { name: "Approve and run" });
   return rendered;
 }

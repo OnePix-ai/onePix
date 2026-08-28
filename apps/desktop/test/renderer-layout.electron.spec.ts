@@ -558,6 +558,36 @@ describe("onePix renderer Electron layout fixture", () => {
         });
         await navigateCentralSurface(runtime, "New task", width, height);
         const visitedSurfaces = ["tasks"];
+        await page.getByRole("button", { exact: true, name: "Start" }).waitFor();
+        const agentComposerGeometry = await page.evaluate(() => {
+          const footer = document.querySelector<HTMLElement>(".agent-planning-actions");
+          const toolbar = document.querySelector<HTMLElement>(".agent-composer-toolbar");
+          const context = document.querySelector<HTMLElement>(
+            '.agent-attachment-button[title="Add context"]',
+          );
+          const skill = document.querySelector<HTMLElement>(
+            '.agent-attachment-button[title="Add skill"]',
+          );
+          const run = document.querySelector<HTMLElement>(".agent-run-control");
+          const runRect = run?.getBoundingClientRect();
+          return {
+            controlsShareFooter: footer !== null && toolbar !== null &&
+              context !== null && skill !== null && run !== null &&
+              footer.contains(toolbar) && toolbar.contains(context) &&
+              toolbar.contains(skill) && footer.contains(run),
+            documentOverflow:
+              document.documentElement.scrollWidth >
+                document.documentElement.clientWidth,
+            runControlIsCompact: runRect !== undefined &&
+              runRect.width <= 40 && runRect.height <= 40 &&
+              run?.textContent?.trim() === "",
+          };
+        });
+        expect(agentComposerGeometry).toEqual({
+          controlsShareFooter: true,
+          documentOverflow: false,
+          runControlIsCompact: true,
+        });
         await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
         await page.getByRole("combobox", { exact: true, name: "Rendering style" }).waitFor();
         await page.getByRole("button", { exact: true, name: "Batch" }).click();

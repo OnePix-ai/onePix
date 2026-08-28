@@ -336,7 +336,7 @@ describe("NewTaskWorkspace", () => {
       await screen.findByRole("textbox", { name: "描述你想创作的内容" }),
       "制作一支春季新品短片",
     );
-    await user.click(screen.getByRole("button", { name: "创建" }));
+    await user.click(screen.getByRole("button", { name: "开始" }));
     await waitFor(() => expect(target).toBeUndefined());
 
     await act(async () => planned.resolve({
@@ -394,7 +394,7 @@ describe("NewTaskWorkspace", () => {
       screen.getByRole("textbox", { name: "描述你想创作的内容" }),
       "按项目简报制作短片",
     );
-    await user.click(screen.getByRole("button", { name: "创建" }));
+    await user.click(screen.getByRole("button", { name: "开始" }));
     await waitFor(() => expect(harness.agentPlan).toHaveBeenCalledWith(
       expect.objectContaining({
         request: expect.objectContaining({
@@ -582,7 +582,7 @@ describe("NewTaskWorkspace", () => {
       screen.getByRole("textbox", { name: "描述你想创作的内容" }),
       "本草稿创建的对话",
     );
-    await user.click(screen.getByRole("button", { name: "创建" }));
+    await user.click(screen.getByRole("button", { name: "开始" }));
     const initialConversation = await screen.findByRole("log", { name: "Agent 对话" });
     expect(within(initialConversation).getByRole("article", { name: "你" }).textContent)
       .toContain("本草稿创建的对话");
@@ -684,7 +684,7 @@ describe("NewTaskWorkspace", () => {
       await screen.findByRole("textbox", { name: "描述你想创作的内容" }),
       "继续创作已移除项目中的任务",
     );
-    const plan = screen.getByRole("button", { name: "创建" });
+    const plan = screen.getByRole("button", { name: "开始" });
     await waitFor(() => expect((plan as HTMLButtonElement).disabled).toBe(true));
 
     await openTaskSettings();
@@ -798,9 +798,9 @@ describe("NewTaskWorkspace", () => {
     const user = userEvent.setup();
     const goal = await screen.findByRole("textbox", { name: "描述你想创作的内容" });
     await user.type(goal, "制作一支春季新品短片");
-    await waitFor(() => expect(screen.getByRole("button", { name: "创建" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始" }))
       .not.toHaveProperty("disabled", true));
-    await user.click(screen.getByRole("button", { name: "创建" }));
+    await user.click(screen.getByRole("button", { name: "开始" }));
 
     await waitFor(() => expect(harness.agentPlan).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -851,7 +851,7 @@ describe("NewTaskWorkspace", () => {
       screen.getByRole("textbox", { name: "描述你想创作的内容" }),
       "制作一支春季新品短片",
     );
-    expect(screen.getByRole("button", { name: "创建" })).toHaveProperty("disabled", false);
+    expect(screen.getByRole("button", { name: "开始" })).toHaveProperty("disabled", false);
 
     view.rerenderSelection({
       display_title: "新任务",
@@ -868,7 +868,7 @@ describe("NewTaskWorkspace", () => {
       screen.getByRole("textbox", { name: "描述你想创作的内容" }),
       "重新填写目标也不能复用上一草稿的模型选择",
     );
-    expect(screen.getByRole("button", { name: "创建" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "开始" })).toHaveProperty("disabled", true);
   });
 });
 

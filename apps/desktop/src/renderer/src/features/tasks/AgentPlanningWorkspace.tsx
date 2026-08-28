@@ -17,7 +17,7 @@ import type {
   AgentModelOverridesV1,
   AgentSkillReferenceV1,
 } from "@onepix/agent-contracts";
-import { LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
+import { LoaderCircle, Paperclip, Play, Square, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentApi } from "../../../../preload/agent-api.js";
@@ -76,6 +76,8 @@ function referencedContextScopes(
 
 interface AgentPlanningWorkspaceProps {
   readonly api: AgentApi;
+  readonly executionActive?: boolean;
+  readonly executionStopping?: boolean;
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "agent" }>;
   readonly libraryApi: Pick<OnePixApi["library"], "list">;
   readonly onActiveChange?: (active: boolean) => void;
@@ -84,6 +86,7 @@ interface AgentPlanningWorkspaceProps {
     taskId: string,
     execution: AgentPlanSummaryV1["execution"],
   ) => void;
+  readonly onStopExecution?: () => void;
   readonly projectId?: string;
   readonly recoverExistingSession?: boolean;
   readonly recoveryScope?: AgentSessionRecoveryScope;
@@ -97,11 +100,14 @@ interface AgentPlanningWorkspaceProps {
 
 export function AgentPlanningWorkspace({
   api,
+  executionActive = false,
+  executionStopping = false,
   initialDraft,
   libraryApi,
   onActiveChange,
   onExecutionStarted,
   onInitializationChange,
+  onStopExecution,
   projectId,
   recoverExistingSession = true,
   recoveryScope,
@@ -329,6 +335,24 @@ export function AgentPlanningWorkspace({
     && controller.session?.plan !== undefined
     && controller.session?.status === "awaiting_approval";
   const hasConversation = turns.length > 0 || showReview || workActivity !== undefined;
+  const planningCancellable = isCancellable(controller.session);
+  const planningInProgress = controller.operation === "planning" || planningCancellable;
+  const stopActive = planningInProgress || executionActive;
+  const stopDisabled = planningInProgress
+    ? !planningCancellable || (busy && controller.operation !== "planning")
+    : executionStopping || onStopExecution === undefined;
+
+  const toggleExecution = useCallback((): void => {
+    if (planningInProgress) {
+      if (planningCancellable) void controller.cancel();
+      return;
+    }
+    if (executionActive) {
+      onStopExecution?.();
+      return;
+    }
+    void plan();
+  }, [controller, executionActive, onStopExecution, plan, planningCancellable, planningInProgress]);
 
   return (
     <div className={`agent-planning-workspace${hasConversation
@@ -366,7 +390,7 @@ export function AgentPlanningWorkspace({
             <fieldset
               aria-label={t("agent.managedTools.group")}
               className="agent-managed-tools"
-              disabled={busy || showReview}
+              disabled={busy || executionActive || showReview}
             >
               <legend>{t("agent.managedTools.group")}</legend>
               <p className="quiet-text">{t("agent.managedTools.notice")}</p>
@@ -400,7 +424,7 @@ export function AgentPlanningWorkspace({
             <span>{t("agent.goal.label")}</span>
             <textarea
               {...(goalTooLong ? { "aria-describedby": "agent-goal-error" } : {})}
-              disabled={busy || showReview}
+              disabled={busy || executionActive || showReview}
               id="agent-goal"
               onChange={(event) => setGoal(event.currentTarget.value)}
               placeholder={t("agent.goal.placeholder")}
@@ -414,25 +438,6 @@ export function AgentPlanningWorkspace({
               </span>
             ) : null}
           </label>
-          <div className="agent-composer-toolbar">
-            <button
-              className="agent-attachment-button"
-              disabled={busy || showReview}
-              onClick={() => void controller.importDocument()}
-              title={t("agent.action.addContext")}
-              type="button"
-            >
-              <Paperclip aria-hidden="true" size={16} />
-              {t("agent.action.addContext")}
-            </button>
-            <AgentSkillPicker
-              disabled={busy || showReview}
-              libraryApi={libraryApi}
-              onChange={setSelectedSkills}
-              onValidityChange={setSelectedSkillsValid}
-              selected={selectedSkills}
-            />
-          </div>
           {controller.documents.length > 0 ? (
             <ul aria-label={t("agent.context.list")} className="agent-context-list">
               {controller.documents.map((document) => (
@@ -441,7 +446,7 @@ export function AgentPlanningWorkspace({
                   <button
                     aria-label={t("agent.action.removeContext", { name: document.display_label })}
                     className="icon-button"
-                    disabled={busy || showReview}
+                    disabled={busy || executionActive || showReview}
                     onClick={() => void controller.removeDocument(document.document_id)}
                     title={t("agent.action.removeContext", { name: document.display_label })}
                     type="button"
@@ -455,46 +460,63 @@ export function AgentPlanningWorkspace({
           {controller.availability?.available === true ? (
             <AgentModelSettings
               availability={controller.availability}
-              disabled={busy || showReview}
+              disabled={busy || executionActive || showReview}
               onChange={setModelOverrides}
               {...(modelOverrides === undefined ? {} : { modelOverrides })}
             />
           ) : null}
         </div>
 
-        {!showReview ? (
-          <div className="agent-planning-actions">
-            {composerStatusText !== undefined ? (
-              <p
-                className="agent-inline-status"
-                role={controller.errorCode === undefined ? "status" : "alert"}
-              >
-                {busy ? <LoaderCircle aria-hidden="true" className="spin" size={16} /> : null}
-                {composerStatusText}
-              </p>
-            ) : <span />}
-            {isCancellable(controller.session) ? (
-              <button
-                className="secondary-button"
-                disabled={busy && controller.operation !== "planning"}
-                onClick={() => void controller.cancel()}
-                type="button"
-              >
-                <X aria-hidden="true" size={16} />
-                {t("common.cancel")}
-              </button>
-            ) : null}
+        <div className="agent-planning-actions">
+          <div className="agent-composer-toolbar">
             <button
-              className="action-button"
-              disabled={!canCreate}
-              onClick={() => void plan()}
+              className="agent-attachment-button"
+              disabled={busy || executionActive || showReview}
+              onClick={() => void controller.importDocument()}
+              title={t("agent.action.addContext")}
               type="button"
             >
-              <Sparkles aria-hidden="true" size={16} />
-              {t("agent.action.plan")}
+              <Paperclip aria-hidden="true" size={16} />
+              {t("agent.action.addContext")}
             </button>
+            <AgentSkillPicker
+              disabled={busy || executionActive || showReview}
+              libraryApi={libraryApi}
+              onChange={setSelectedSkills}
+              onValidityChange={setSelectedSkillsValid}
+              selected={selectedSkills}
+            />
           </div>
-        ) : null}
+          {!showReview ? (
+            <>
+              {composerStatusText !== undefined ? (
+                <p
+                  className="agent-inline-status"
+                  role={controller.errorCode === undefined ? "status" : "alert"}
+                >
+                  {busy
+                    ? <LoaderCircle aria-hidden="true" className="spin" size={16} />
+                    : null}
+                  {composerStatusText}
+                </p>
+              ) : null}
+              <button
+                aria-label={t(stopActive ? "agent.action.stop" : "agent.action.start")}
+                className={`agent-run-control ${stopActive
+                  ? "icon-button icon-button--danger"
+                  : "action-button"}`}
+                disabled={stopActive ? stopDisabled : !canCreate}
+                onClick={toggleExecution}
+                title={t(stopActive ? "agent.action.stop" : "agent.action.start")}
+                type="button"
+              >
+                {stopActive
+                  ? <Square aria-hidden="true" size={15} />
+                  : <Play aria-hidden="true" fill="currentColor" size={15} />}
+              </button>
+            </>
+          ) : null}
+        </div>
       </div>
     </div>
   );

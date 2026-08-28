@@ -411,7 +411,17 @@ function createWorkspaceApi(
     batchListener = listener;
     return vi.fn();
   });
-  const taskSubscribe = vi.fn(() => vi.fn());
+  const batchCancel = vi.fn(async (batchId: string) => ({ batch_id: batchId }));
+  const taskCancel = vi.fn(async (taskId: string) => ({ task_id: taskId }));
+  let taskListener: Parameters<OnePixApi["task"]["subscribe"]>[1] | undefined;
+  const taskSubscribe = vi.fn((
+    _taskId: string,
+    listener: Parameters<OnePixApi["task"]["subscribe"]>[1],
+  ) => {
+    taskListener = listener;
+    return vi.fn();
+  });
+  const taskResume = vi.fn(async (taskId: string) => ({ task_id: taskId }));
   const libraryList = vi.fn<OnePixApi["library"]["list"]>(async () => SKILL_PAGE);
   let agentListener: Parameters<OnePixApi["agent"]["subscribe"]>[0] | undefined;
   const agent = {
@@ -444,7 +454,7 @@ function createWorkspaceApi(
   const api = {
     agent,
     batch: {
-      cancel: vi.fn(async (batchId: string) => ({ batch_id: batchId })),
+      cancel: batchCancel,
       start: vi.fn(),
       subscribe: batchSubscribe,
     },
@@ -462,9 +472,9 @@ function createWorkspaceApi(
       selectImages: vi.fn(async () => ({})),
     },
     task: {
-      cancel: async (taskId: string) => ({ task_id: taskId }),
+      cancel: taskCancel,
       prepare: async () => ({ task_id: "task_agent_prepare" }),
-      resume: async (taskId: string) => ({ task_id: taskId }),
+      resume: taskResume,
       start: async (taskId: string) => ({ task_id: taskId }),
       subscribe: taskSubscribe,
     },
@@ -476,6 +486,7 @@ function createWorkspaceApi(
       display_title: "新任务",
       output_policy: "global",
     }),
+    batchCancel,
     batchSubscribe,
     disposeAgent,
     emitBatch(event: BatchEvent) {
@@ -487,7 +498,12 @@ function createWorkspaceApi(
     emitActivity(event: AgentActivityStatusEventV1) {
       act(() => agentListener?.(event));
     },
+    emitTask(event: Parameters<NonNullable<typeof taskListener>>[0]) {
+      act(() => taskListener?.(event));
+    },
     libraryList,
+    taskCancel,
+    taskResume,
     taskSubscribe,
   };
 }
@@ -855,7 +871,7 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a launch video.",
     );
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
 
     const conversation = screen.getByRole("log", { name: "Agent conversation" });
     const composer = screen.getByRole("group", { name: "Agent composer" });
@@ -888,7 +904,7 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a launch video.",
     );
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     const conversation = screen.getByRole("log", { name: "Agent conversation" });
     Object.defineProperty(conversation, "clientHeight", { configurable: true, value: 300 });
     Object.defineProperty(conversation, "scrollHeight", { configurable: true, value: 900 });
@@ -1034,7 +1050,7 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a process-visible video.",
     );
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     harness.emitActivity({
       event: {
         activity_id: "activity_plan_generation",
@@ -1072,7 +1088,7 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a fresh process-visible video.",
     );
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     harness.emitActivity({
       event: {
         activity_id: "activity_plan_generation",
@@ -1121,7 +1137,7 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a launch video.",
     );
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
 
     const conversation = await screen.findByRole("log", { name: "Agent conversation" });
     expect(within(conversation).getByRole("article", { name: "Agent" }).textContent)
@@ -1178,7 +1194,7 @@ describe("inline Agent planning workspace", () => {
       },
       session: FAILED_PROVIDER,
     });
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
 
     const conversation = await screen.findByRole("log", { name: "Agent conversation" });
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
@@ -1216,7 +1232,7 @@ describe("inline Agent planning workspace", () => {
     });
     expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
     await user.type(goal, "Create a genuinely new video.");
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
 
     const conversation = await screen.findByRole("log", { name: "Agent conversation" });
     expect(await within(conversation).findByRole("alert")).toBeDefined();
@@ -1224,7 +1240,7 @@ describe("inline Agent planning workspace", () => {
     expect(conversation.textContent).not.toContain("Generate the script.");
   });
 
-  it("places Add skill after context and Model settings after the goal controls", async () => {
+  it("keeps context, Skills, and the compact Start control in one footer row", async () => {
     const harness = createWorkspaceApi();
     const user = userEvent.setup();
     render(
@@ -1242,15 +1258,20 @@ describe("inline Agent planning workspace", () => {
     });
     const addContext = screen.getByRole("button", { name: "Add context" });
     const addSkill = screen.getByRole("button", { name: "Add skill" });
+    const start = screen.getByRole("button", { name: "Start" });
     const modelSettings = screen.getByRole("button", { name: "Model settings" });
     expect(goal.compareDocumentPosition(modelSettings) & Node.DOCUMENT_POSITION_FOLLOWING)
       .not.toBe(0);
-    expect(addContext.compareDocumentPosition(modelSettings) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(modelSettings.compareDocumentPosition(addContext) & Node.DOCUMENT_POSITION_FOLLOWING)
       .not.toBe(0);
     expect(addContext.compareDocumentPosition(addSkill) & Node.DOCUMENT_POSITION_FOLLOWING)
       .not.toBe(0);
     expect(addContext.closest(".agent-composer-toolbar"))
       .toBe(addSkill.closest(".agent-composer-toolbar"));
+    expect(addContext.closest(".agent-planning-actions"))
+      .toBe(start.closest(".agent-planning-actions"));
+    expect(start.textContent).toBe("");
+    expect(screen.queryByRole("button", { name: "Create" })).toBeNull();
     expect(screen.queryByLabelText("Prompt suggestions")).toBeNull();
     expect(screen.queryByRole("log", { name: "Agent conversation" })).toBeNull();
   });
@@ -1273,13 +1294,13 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     const status = await screen.findByText("Required Speech model unavailable");
     expect(status.textContent).toBe("Required Speech model unavailable");
     expect(harness.agent.plan).toHaveBeenCalledOnce();
   });
 
-  it("restores unavailable Skills once and blocks Create until the user removes them", async () => {
+  it("restores unavailable Skills once and blocks Start until the user removes them", async () => {
     const harness = createWorkspaceApi(FAILED_WITH_RETIRED_SKILL);
     const user = userEvent.setup();
     render(
@@ -1298,7 +1319,7 @@ describe("inline Agent planning workspace", () => {
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
-    const create = screen.getByRole("button", { name: "Create" });
+    const create = screen.getByRole("button", { name: "Start" });
     expect(create).toHaveProperty("disabled", true);
 
     await user.click(screen.getByRole("button", { name: "Remove retired-skill" }));
@@ -1355,7 +1376,7 @@ describe("inline Agent planning workspace", () => {
     });
     await waitFor(() => expect(manual.getAttribute("aria-checked")).toBe("false"));
     await user.type(goal, "Plan a concise launch video.");
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1407,7 +1428,7 @@ describe("inline Agent planning workspace", () => {
       name: "Describe what you want to create",
     });
     await user.type(goal, "Plan without stale form preferences.");
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1444,9 +1465,9 @@ describe("inline Agent planning workspace", () => {
         name: "Describe what you want to create",
       });
       await user.type(goal, `Plan from ${source} defaults.`);
-      await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
+      await waitFor(() => expect(screen.getByRole("button", { name: "Start" }))
         .not.toHaveProperty("disabled", true));
-      await user.click(screen.getByRole("button", { name: "Create" }));
+      await user.click(screen.getByRole("button", { name: "Start" }));
 
       await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1489,10 +1510,10 @@ describe("inline Agent planning workspace", () => {
     await user.click(await screen.findByRole("checkbox", { name: /Brand tone/ }));
     expect(container.textContent).not.toContain("/tmp/");
 
-    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Start" }))
       .not.toHaveProperty("disabled", true));
     expect(screen.queryByRole("button", { name: "Generate plan" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     const conversation = screen.getByRole("log", { name: "Agent conversation" });
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
@@ -1525,9 +1546,9 @@ describe("inline Agent planning workspace", () => {
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
       .toContain("Create a concise launch video.");
     await waitFor(() => expect(document.activeElement).toBe(goal));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Start" }))
       .not.toHaveProperty("disabled", true));
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     expect(within(conversation).getAllByRole("heading", { name: "Plan review" }))
       .toHaveLength(2);
@@ -1552,6 +1573,10 @@ describe("inline Agent planning workspace", () => {
     expect(conversation.contains(screen.getByLabelText("Task activity"))).toBe(true);
     expect(container.querySelector(".agent-planning-workspace + .task-activity-card"))
       .toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    expect(harness.taskCancel).toHaveBeenCalledWith("task_agent_started");
 
     unmount();
     expect(harness.disposeAgent).toHaveBeenCalledTimes(1);
@@ -1577,7 +1602,7 @@ describe("inline Agent planning workspace", () => {
     );
     await user.click(screen.getByRole("button", { name: "Add skill" }));
     await user.click(await screen.findByRole("checkbox", { name: /Batch/ }));
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
@@ -1606,7 +1631,7 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create two batch videos.",
     );
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     await user.click(await screen.findByRole("button", { name: "Approve and run" }));
 
     await waitFor(() => expect(harness.batchSubscribe).toHaveBeenCalledWith(
@@ -1620,6 +1645,10 @@ describe("inline Agent planning workspace", () => {
     )).toBe(true);
     expect(screen.getByText("first")).toBeDefined();
     expect(screen.getByText("second")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Cancel batch" })).toBeNull();
+
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    expect(harness.batchCancel).toHaveBeenCalledWith("task_agent_batch_started");
 
     harness.emitBatch({
       active_index: null,
@@ -1637,6 +1666,37 @@ describe("inline Agent planning workspace", () => {
     expect(document.querySelector(".batch-activity--completed")).not.toBeNull();
     expect(screen.getByText("first")).toBeDefined();
     expect(screen.getByText("second")).toBeDefined();
+  });
+
+  it("keeps Stop and Resume available while an owned Agent task is interrupted", async () => {
+    const harness = createWorkspaceApi(STARTED);
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await waitFor(() => expect(harness.taskSubscribe).toHaveBeenCalledWith(
+      "task_agent_started",
+      expect.any(Function),
+    ));
+    harness.emitTask({
+      action: "Utility interrupted",
+      event_type: "interrupted",
+      progress: 0.25,
+    });
+
+    expect(await screen.findByRole("button", { name: "Stop" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Resume task" }));
+    expect(harness.taskResume).toHaveBeenCalledWith("task_agent_started");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop" }))
+      .not.toHaveProperty("disabled", true));
   });
 
   it("recovers an awaiting plan and returns keyboard focus to the goal on revise", async () => {
@@ -1659,7 +1719,7 @@ describe("inline Agent planning workspace", () => {
     expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
   });
 
-  it("disables Create for recovered active sessions after initial loading completes", async () => {
+  it("offers Stop for recovered active sessions after initial loading completes", async () => {
     for (const [session, status] of [
       [ASSEMBLING, "Assembling context"],
       [PLANNING, "Planning"],
@@ -1677,7 +1737,8 @@ describe("inline Agent planning workspace", () => {
 
       await userEvent.click(screen.getByRole("switch", { name: "Manual parameters" }));
       await waitFor(() => expect(screen.getByRole("status").textContent).toBe(status));
-      expect(await screen.findByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+      expect(await screen.findByRole("button", { name: "Stop" }))
+        .not.toHaveProperty("disabled", true);
       expect(harness.agent.plan).not.toHaveBeenCalled();
       view.unmount();
     }
@@ -1830,7 +1891,7 @@ describe("inline Agent planning workspace", () => {
     await user.click(manualParameters);
     const unavailable = await screen.findByText("Agent planning unavailable");
     expect(unavailable.closest(".agent-planning-actions")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
     await user.click(manualParameters);
     expect(screen.getByRole("group", { name: "Source type" })).toBeDefined();
   });
@@ -1890,7 +1951,7 @@ describe("inline Agent planning workspace", () => {
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Research and plan a concise launch video.",
     );
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
 
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
@@ -1941,13 +2002,13 @@ describe("inline Agent planning workspace", () => {
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
-    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
     const explicit = within(planning).getByRole("option", { name: "Explicit planning model" });
     await user.selectOptions(planning, explicit.getAttribute("value")!);
-    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", false);
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false);
     expect(await screen.findByRole("checkbox", { name: "Code interpreter" })).toBeDefined();
 
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
         model_overrides: {
@@ -1962,9 +2023,9 @@ describe("inline Agent planning workspace", () => {
     }));
 
     await user.click(screen.getByRole("button", { name: "Revise" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Start" }))
       .not.toHaveProperty("disabled", true));
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     expect(harness.agent.plan).toHaveBeenLastCalledWith(expect.objectContaining({
       request: expect.objectContaining({
         model_overrides: {
@@ -1979,7 +2040,7 @@ describe("inline Agent planning workspace", () => {
     }));
   });
 
-  it("disables Create when an explicit execution model becomes stale", async () => {
+  it("disables Start when an explicit execution model becomes stale", async () => {
     const speechEntry = {
       ...CAPABILITY_CATALOG[0],
       capabilities: ["speech"],
@@ -2023,14 +2084,14 @@ describe("inline Agent planning workspace", () => {
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
-    expect(screen.getByRole("button", { name: "Create" })).not.toHaveProperty("disabled", true);
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    expect(screen.getByRole("button", { name: "Start" })).not.toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(harness.agent.current.mock.calls.length).toBeGreaterThan(1));
     await user.click(await screen.findByRole("button", { name: "Revise" }));
     harness.emit(REJECTED, 2);
 
     expect(await screen.findByText("Selected model is unavailable")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
   });
 
   it("rejects a reviewed plan through the owned session binding", async () => {
@@ -2073,9 +2134,9 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a short product video.",
     );
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     harness.emit(PLANNING, 1);
-    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
 
     expect(harness.agent.cancel).toHaveBeenCalledWith({
       agent_session_id: SESSION_ID,
@@ -2107,17 +2168,17 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a short product video.",
     );
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     harness.emit(PLANNING, 1);
-    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
 
-    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Start" }))
       .toHaveProperty("disabled", false));
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
     await act(async () => resolveFirst(PLANNING));
     harness.emit(PLANNING_SECOND, 1);
 
-    expect(await screen.findByRole("button", { name: "Cancel" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Stop" })).toBeDefined();
   });
 
   it("accepts an exact 256 KiB UTF-8 goal without a normal-use byte counter", async () => {
@@ -2142,10 +2203,10 @@ describe("inline Agent planning workspace", () => {
     expect(goal.getAttribute("aria-describedby")).toBeNull();
     expect(screen.queryByText(/bytes$/iu)).toBeNull();
     expect(screen.queryByText("Goal is too long")).toBeNull();
-    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", false);
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false);
   });
 
-  it("keeps a UTF-8 plus-one goal intact while disabling Create with one inline error", async () => {
+  it("keeps a UTF-8 plus-one goal intact while disabling Start with one inline error", async () => {
     const harness = createWorkspaceApi();
     render(
       <TaskWorkspace
@@ -2165,7 +2226,7 @@ describe("inline Agent planning workspace", () => {
 
     expect((goal as HTMLTextAreaElement).value).toBe(oversizedGoal);
     expect(screen.getByText("Goal is too long").getAttribute("role")).toBe("alert");
-    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
   });
 
   it("counts whitespace toward the raw goal byte limit", async () => {
@@ -2188,7 +2249,7 @@ describe("inline Agent planning workspace", () => {
 
     expect((goal as HTMLTextAreaElement).value).toBe(whitespaceOverflow);
     expect(screen.getByText("Goal is too long")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
   });
 
   it("submits the goal without trimming surrounding whitespace", async () => {
@@ -2209,7 +2270,7 @@ describe("inline Agent planning workspace", () => {
     });
     const rawGoal = "  Create a concise launch video.  ";
     fireEvent.change(goal, { target: { value: rawGoal } });
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
 
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({ goal: rawGoal }),
