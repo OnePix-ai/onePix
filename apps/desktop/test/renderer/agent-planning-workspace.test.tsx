@@ -531,6 +531,11 @@ describe("Agent process disclosure", () => {
 
   it("opens a new failure once and respects a later manual collapse", async () => {
     const user = userEvent.setup();
+    const running = singleProcessActivity({
+      activity_id: "activity_plan_generation",
+      kind: "plan_generation",
+      status: "running",
+    });
     const failed = singleProcessActivity({
       activity_id: "activity_plan_generation",
       error: {
@@ -545,16 +550,40 @@ describe("Agent process disclosure", () => {
       kind: "plan_generation",
       status: "failed",
     });
-    const { rerender } = render(<AgentProcessDisclosure snapshot={failed} />);
+    const { rerender } = render(<AgentProcessDisclosure snapshot={running} />);
+    rerender(<AgentProcessDisclosure snapshot={failed} />);
 
     const toggle = screen.getByRole("button", { name: "Process needs attention" });
     await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(document.activeElement).toBe(toggle);
     expect(screen.getByRole("alert").textContent).toContain("Plan generation");
 
     await user.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     rerender(<AgentProcessDisclosure snapshot={failed} />);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps a failure recovered on first mount collapsed", () => {
+    const failed = singleProcessActivity({
+      activity_id: "activity_plan_generation",
+      error: {
+        code: "provider_error",
+        diagnostic: {
+          reason: "provider_request_failed",
+          schema_version: 1,
+          stage: "model_planning",
+        },
+        retryable: true,
+      },
+      kind: "plan_generation",
+      status: "failed",
+    });
+
+    render(<AgentProcessDisclosure snapshot={failed} />);
+
+    expect(screen.getByRole("button", { name: "Process needs attention" })
+      .getAttribute("aria-expanded")).toBe("false");
   });
 
   it("reports zero knowledge matches and an unavailable legacy journal safely", async () => {

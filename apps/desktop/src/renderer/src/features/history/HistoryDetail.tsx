@@ -192,6 +192,7 @@ export function HistoryDetail({
         >
           <h4 id="history-agent-process-heading">{t("history.agentProcess")}</h4>
           <AgentProcessDisclosure
+            autoExpandFailure={false}
             key={detail.summary.task_id}
             {...(agentActivity === undefined ? {} : { snapshot: agentActivity })}
           />

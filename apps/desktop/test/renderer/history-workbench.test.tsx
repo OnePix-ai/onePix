@@ -103,6 +103,35 @@ function activity(
   });
 }
 
+function failedActivity(sessionId: string): AgentActivitySnapshotViewV1 {
+  return agentActivitySnapshotViewSchema.parse({
+    record_status: "available",
+    snapshot: {
+      activities: [{
+        activity_id: "activity_plan_generation",
+        agent_session_id: sessionId,
+        error: {
+          code: "provider_error",
+          diagnostic: {
+            reason: "provider_request_failed",
+            schema_version: 1,
+            stage: "model_planning",
+          },
+          retryable: true,
+        },
+        kind: "plan_generation",
+        schema_version: 1,
+        sequence: 1,
+        status: "failed",
+        timestamp: NOW,
+      }],
+      agent_session_id: sessionId,
+      last_sequence: 1,
+      schema_version: 1,
+    },
+  });
+}
+
 function historyApi(): OnePixApi["history"] {
   return {
     deleteTask: vi.fn(async () => ({ status: "deleted" as const, task_id: FIRST_TASK })),
@@ -161,6 +190,14 @@ describe("History Agent process", () => {
 
     await screen.findByRole("heading", { name: "First Agent task" });
     expect(screen.queryByRole("heading", { name: "Agent process" })).toBeNull();
+  });
+
+  it("keeps a historical Agent failure collapsed by default", async () => {
+    renderHistory(FIRST_TASK, vi.fn(async () => failedActivity(FIRST_SESSION)));
+
+    const toggle = await screen.findByRole("button", { name: "Process needs attention" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("shows bounded unavailable copy when lookup fails without breaking detail", async () => {

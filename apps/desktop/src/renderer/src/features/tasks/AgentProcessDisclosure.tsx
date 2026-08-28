@@ -16,18 +16,18 @@ import type { MessageKey } from "../../localization/catalogs.js";
 import type { Translate } from "../../localization/core.js";
 
 interface AgentProcessDisclosureProps {
+  readonly autoExpandFailure?: boolean;
   readonly snapshot?: AgentActivitySnapshotViewV1;
 }
 
 export function AgentProcessDisclosure({
+  autoExpandFailure = true,
   snapshot,
 }: AgentProcessDisclosureProps): React.JSX.Element {
   const { t } = useI18n();
   const regionId = useId();
   const [expanded, setExpanded] = useState(false);
-  const autoOpenedFailure = useRef(0);
   const sessionId = activitySessionId(snapshot);
-  const previousSessionId = useRef(sessionId);
   const activities = snapshot?.record_status === "available"
     ? snapshot.snapshot.activities
     : [];
@@ -37,19 +37,24 @@ export function AgentProcessDisclosure({
       : latest,
     0,
   );
+  const autoOpenedFailure = useRef(failedSequence);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const previousSessionId = useRef(sessionId);
 
   useEffect(() => {
     if (previousSessionId.current === sessionId) return;
     previousSessionId.current = sessionId;
-    autoOpenedFailure.current = 0;
+    autoOpenedFailure.current = failedSequence;
     setExpanded(false);
-  }, [sessionId]);
+  }, [failedSequence, sessionId]);
 
   useEffect(() => {
+    if (!autoExpandFailure) return;
     if (failedSequence <= autoOpenedFailure.current) return;
     autoOpenedFailure.current = failedSequence;
     setExpanded(true);
-  }, [failedSequence]);
+    toggleRef.current?.focus();
+  }, [autoExpandFailure, failedSequence]);
 
   const summary = processSummary(snapshot, t);
   const available = snapshot?.record_status === "available";
@@ -62,6 +67,7 @@ export function AgentProcessDisclosure({
         className="agent-process__toggle"
         disabled={!available}
         onClick={() => setExpanded((current) => !current)}
+        ref={toggleRef}
         type="button"
       >
         {available && expanded
