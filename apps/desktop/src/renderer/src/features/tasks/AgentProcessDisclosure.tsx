@@ -16,7 +16,7 @@ import type { MessageKey } from "../../localization/catalogs.js";
 import type { Translate } from "../../localization/core.js";
 
 interface AgentProcessDisclosureProps {
-  readonly snapshot: AgentActivitySnapshotViewV1;
+  readonly snapshot?: AgentActivitySnapshotViewV1;
 }
 
 export function AgentProcessDisclosure({
@@ -28,7 +28,7 @@ export function AgentProcessDisclosure({
   const autoOpenedFailure = useRef(0);
   const sessionId = activitySessionId(snapshot);
   const previousSessionId = useRef(sessionId);
-  const activities = snapshot.record_status === "available"
+  const activities = snapshot?.record_status === "available"
     ? snapshot.snapshot.activities
     : [];
   const failedSequence = activities.reduce(
@@ -52,7 +52,7 @@ export function AgentProcessDisclosure({
   }, [failedSequence]);
 
   const summary = processSummary(snapshot, t);
-  const available = snapshot.record_status === "available";
+  const available = snapshot?.record_status === "available";
 
   return (
     <section className="agent-process">
@@ -142,10 +142,10 @@ function ActivityStatusIcon({
 }
 
 function processSummary(
-  snapshot: AgentActivitySnapshotViewV1,
+  snapshot: AgentActivitySnapshotViewV1 | undefined,
   t: Translate,
 ): string {
-  if (snapshot.record_status === "unavailable") {
+  if (snapshot === undefined || snapshot.record_status === "unavailable") {
     return t("agent.process.summary.unavailable");
   }
   const activities = snapshot.snapshot.activities;
@@ -267,7 +267,8 @@ function activityStatusKey(status: AgentActivityEventV1["status"]): MessageKey {
   }
 }
 
-function activitySessionId(snapshot: AgentActivitySnapshotViewV1): string {
+function activitySessionId(snapshot: AgentActivitySnapshotViewV1 | undefined): string {
+  if (snapshot === undefined) return "unavailable";
   return snapshot.record_status === "available"
     ? snapshot.snapshot.agent_session_id
     : snapshot.agent_session_id;

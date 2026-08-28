@@ -358,6 +358,7 @@ function Workbench(): React.JSX.Element {
   const historySurface = (
     <div className="history-route">
       <HistoryWorkbench
+        agentApi={api.agent}
         api={api.history}
         group={historyGroup}
         onCreateSimilar={createSimilarTask}

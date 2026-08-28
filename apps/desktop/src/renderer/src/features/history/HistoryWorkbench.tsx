@@ -1,5 +1,6 @@
 import { History as HistoryIcon } from "lucide-react";
 import type {
+  AgentActivitySnapshotViewV1,
   HistoryDetailV1,
   HistoryListQueryV1,
   HistoryPageV1,
@@ -41,6 +42,7 @@ interface HistoryNotice {
 }
 
 export interface HistoryWorkbenchProps {
+  readonly agentApi?: Pick<OnePixApi["agent"], "activityForTask">;
   readonly api: OnePixApi["history"];
   readonly group: HistoryProjectGroupV1;
   readonly onDetailChange: (detail: HistoryDetailV1 | undefined) => void;
@@ -56,6 +58,7 @@ export interface HistoryWorkbenchProps {
 }
 
 export function HistoryWorkbench({
+  agentApi,
   api,
   group,
   onDetailChange,
@@ -78,11 +81,16 @@ export function HistoryWorkbench({
   const [detail, setDetail] = useState<HistoryDetailV1 | undefined>(undefined);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<MessageKey | undefined>(undefined);
+  const [agentActivity, setAgentActivity] = useState<
+    AgentActivitySnapshotViewV1 | null | undefined
+  >(undefined);
+  const [agentActivityUnavailable, setAgentActivityUnavailable] = useState(false);
   const [mutation, setMutation] = useState<HistoryMutation | undefined>(undefined);
   const [notice, setNotice] = useState<HistoryNotice | undefined>(undefined);
   const mounted = useRef(false);
   const listRequests = useRef(new RequestGeneration());
   const detailRequests = useRef(new RequestGeneration());
+  const activityRequests = useRef(new RequestGeneration());
   const mutationRef = useRef<HistoryMutation | undefined>(undefined);
   const detailFocusTask = useRef<TaskId | undefined>(undefined);
   const rowFocusTask = useRef<TaskId | undefined>(undefined);
@@ -95,6 +103,7 @@ export function HistoryWorkbench({
       mounted.current = false;
       listRequests.current.invalidate();
       detailRequests.current.invalidate();
+      activityRequests.current.invalidate();
     };
   }, []);
 
@@ -148,6 +157,26 @@ export function HistoryWorkbench({
     }
   }, [api, onDetailChange, onDetailStateChange, utilityReady]);
 
+  const loadAgentActivity = useCallback(async (taskId: TaskId) => {
+    if (!utilityReady || agentApi === undefined) return;
+    const generation = activityRequests.current.begin();
+    if (mounted.current) {
+      setAgentActivity(undefined);
+      setAgentActivityUnavailable(false);
+    }
+    try {
+      const nextActivity = await agentApi.activityForTask(taskId);
+      if (mounted.current && activityRequests.current.isCurrent(generation)) {
+        setAgentActivity(nextActivity);
+      }
+    } catch {
+      if (mounted.current && activityRequests.current.isCurrent(generation)) {
+        setAgentActivity(undefined);
+        setAgentActivityUnavailable(true);
+      }
+    }
+  }, [agentApi, utilityReady]);
+
   useEffect(() => {
     setQuery((current) => {
       const grouped = controlledQuery(current, group);
@@ -161,8 +190,11 @@ export function HistoryWorkbench({
     if (!utilityReady) {
       listRequests.current.invalidate();
       detailRequests.current.invalidate();
+      activityRequests.current.invalidate();
       setListLoading(false);
       setDetailLoading(false);
+      setAgentActivity(undefined);
+      setAgentActivityUnavailable(false);
       return;
     }
     void loadList(query);
@@ -171,7 +203,10 @@ export function HistoryWorkbench({
   useEffect(() => {
     if (selectedTaskId === undefined) {
       detailRequests.current.invalidate();
+      activityRequests.current.invalidate();
       setDetail(undefined);
+      setAgentActivity(undefined);
+      setAgentActivityUnavailable(false);
       onDetailChange(undefined);
       onDetailStateChange?.(undefined, "empty");
       setDetailError(undefined);
@@ -179,8 +214,25 @@ export function HistoryWorkbench({
       detailFocusTask.current = undefined;
       return;
     }
-    if (utilityReady) void loadDetail(selectedTaskId);
-  }, [loadDetail, onDetailChange, onDetailStateChange, refreshKey, selectedTaskId, utilityReady]);
+    if (utilityReady) {
+      void loadDetail(selectedTaskId);
+      if (agentApi === undefined) {
+        setAgentActivity(null);
+        setAgentActivityUnavailable(false);
+      } else {
+        void loadAgentActivity(selectedTaskId);
+      }
+    }
+  }, [
+    agentApi,
+    loadAgentActivity,
+    loadDetail,
+    onDetailChange,
+    onDetailStateChange,
+    refreshKey,
+    selectedTaskId,
+    utilityReady,
+  ]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -226,6 +278,9 @@ export function HistoryWorkbench({
 
   const backToList = (): void => {
     detailRequests.current.invalidate();
+    activityRequests.current.invalidate();
+    setAgentActivity(undefined);
+    setAgentActivityUnavailable(false);
     onTaskSelected(undefined);
   };
 
@@ -325,6 +380,7 @@ export function HistoryWorkbench({
     runMutation("delete", () => api.deleteTask(selectedTaskId), (result) => {
       if (result.status !== "deleted") return;
       detailRequests.current.invalidate();
+      activityRequests.current.invalidate();
       onTaskSelected(undefined);
       setDetail(undefined);
       onDetailChange(undefined);
@@ -402,6 +458,8 @@ export function HistoryWorkbench({
           {showDetail ? (
             <HistoryDetail
               compact={compact}
+              {...(agentActivity === undefined ? {} : { agentActivity })}
+              agentActivityUnavailable={agentActivityUnavailable}
               detail={detail}
               error={detailError === undefined ? undefined : t(detailError)}
               loading={detailLoading}

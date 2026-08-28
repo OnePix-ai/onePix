@@ -6,6 +6,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type {
+  AgentActivitySnapshotViewV1,
   HistoryDetailV1,
   HistoryFrameSummaryV1,
   HistoryMediaRefV1,
@@ -13,6 +14,7 @@ import type {
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { AgentProcessDisclosure } from "../tasks/AgentProcessDisclosure.js";
 import { nextFrameLimit } from "./history-controller.js";
 import {
   formatHistoryDuration,
@@ -25,6 +27,8 @@ import {
 const INITIAL_FRAME_LIMIT = 24;
 
 export interface HistoryDetailProps {
+  readonly agentActivity?: AgentActivitySnapshotViewV1 | null;
+  readonly agentActivityUnavailable?: boolean;
   readonly compact: boolean;
   readonly detail: HistoryDetailV1 | undefined;
   readonly error: string | undefined;
@@ -40,6 +44,8 @@ export interface HistoryDetailProps {
 }
 
 export function HistoryDetail({
+  agentActivity,
+  agentActivityUnavailable = false,
   compact,
   detail,
   error,
@@ -176,6 +182,21 @@ export function HistoryDetail({
           </div>
         </dl>
       </header>
+
+      {agentActivity === null || (
+        agentActivity === undefined && !agentActivityUnavailable
+      ) ? null : (
+        <section
+          aria-labelledby="history-agent-process-heading"
+          className="history-detail-section history-agent-process"
+        >
+          <h4 id="history-agent-process-heading">{t("history.agentProcess")}</h4>
+          <AgentProcessDisclosure
+            key={detail.summary.task_id}
+            {...(agentActivity === undefined ? {} : { snapshot: agentActivity })}
+          />
+        </section>
+      )}
 
       {detail.warnings.length === 0 ? null : (
         <section className="history-detail-section history-warnings" aria-labelledby="history-warnings-heading">
