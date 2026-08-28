@@ -148,10 +148,16 @@ export function useAgentSession(
   }, [commitSession]);
 
   const acceptActivity = useCallback((event: AgentActivityStatusEventV1) => {
+    if (!mounted.current) return;
     if (
       !recoverExistingSession &&
-      recoveryScope.ownedSessionId !== event.event.agent_session_id &&
-      claimSessionGeneration.current === undefined
+      (
+        recoveryScope.ignoredSessionId === event.event.agent_session_id ||
+        (
+          recoveryScope.ownedSessionId !== event.event.agent_session_id &&
+          claimSessionGeneration.current === undefined
+        )
+      )
     ) {
       return;
     }
@@ -165,8 +171,13 @@ export function useAgentSession(
     if (candidate === undefined || candidateSession === null) return;
     if (
       !recoverExistingSession &&
-      recoveryScope.ownedSessionId !== candidateSession.agent_session_id &&
-      claimSessionGeneration.current === undefined
+      (
+        recoveryScope.ignoredSessionId === candidateSession.agent_session_id ||
+        (
+          recoveryScope.ownedSessionId !== candidateSession.agent_session_id &&
+          claimSessionGeneration.current === undefined
+        )
+      )
     ) {
       return;
     }

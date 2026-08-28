@@ -196,9 +196,14 @@ export function AgentPlanningWorkspace({
       setSelectedSkills(current.selected_skills ?? []);
     }
     if (current !== undefined) {
-      setTurns((existing) => current.goal === undefined
-        ? attachAgentSession(existing, current)
-        : restoreAgentSessionTurn(existing, current));
+      setTurns((existing) => {
+        const attached = current.goal === undefined
+          ? attachAgentSession(existing, current)
+          : restoreAgentSessionTurn(existing, current);
+        return controller.activity === undefined
+          ? attached
+          : attachAgentActivity(attached, controller.activity);
+      });
     }
     if (
       current?.status === "awaiting_approval" &&
@@ -214,12 +219,7 @@ export function AgentPlanningWorkspace({
       startedTask.current = current.pipeline_task_id;
       onExecutionStarted(current.pipeline_task_id, current.plan?.execution);
     }
-  }, [controller.session, onExecutionStarted]);
-
-  useEffect(() => {
-    if (controller.activity === undefined) return;
-    setTurns((current) => attachAgentActivity(current, controller.activity!));
-  }, [controller.activity]);
+  }, [controller.activity, controller.session, onExecutionStarted]);
 
   useEffect(() => {
     if (controller.errorCode === undefined) return;

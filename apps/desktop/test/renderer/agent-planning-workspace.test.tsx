@@ -892,7 +892,6 @@ describe("inline Agent planning workspace", () => {
       "Create a process-visible video.",
     );
     await user.click(screen.getByRole("button", { name: "Create" }));
-    harness.emit(PLANNING, 1);
     harness.emitActivity({
       event: {
         activity_id: "activity_plan_generation",
@@ -905,6 +904,57 @@ describe("inline Agent planning workspace", () => {
       },
       schema_version: 1,
     });
+    harness.emit(PLANNING, 1);
+
+    expect(await screen.findByRole("button", { name: "Working · Plan generation" }))
+      .toBeDefined();
+  });
+
+  it("does not let ignored-session activity poison a fresh planning claim", async () => {
+    const harness = createWorkspaceApi(PLANNING);
+    harness.agent.plan.mockImplementation(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        recoverAgentSession={false}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a fresh process-visible video.",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    harness.emitActivity({
+      event: {
+        activity_id: "activity_plan_generation",
+        agent_session_id: PLANNING.agent_session_id,
+        kind: "plan_generation",
+        schema_version: 1,
+        sequence: 1,
+        status: "running",
+        timestamp: NOW,
+      },
+      schema_version: 1,
+    });
+    harness.emitActivity({
+      event: {
+        activity_id: "activity_plan_generation",
+        agent_session_id: PLANNING_SECOND.agent_session_id,
+        kind: "plan_generation",
+        schema_version: 1,
+        sequence: 1,
+        status: "running",
+        timestamp: NOW,
+      },
+      schema_version: 1,
+    });
+    harness.emit(PLANNING_SECOND, 1);
 
     expect(await screen.findByRole("button", { name: "Working · Plan generation" }))
       .toBeDefined();
