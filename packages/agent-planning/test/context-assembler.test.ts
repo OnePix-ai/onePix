@@ -217,7 +217,8 @@ describe("Agent ContextAssembler", () => {
       expect.objectContaining({ kind: "knowledge_retrieval", status: "running" }),
       expect.objectContaining({
         detail: expect.objectContaining({
-          cited_count: 2,
+          citations: [],
+          cited_count: 0,
           retained_count: 2,
           retrieved_count: 2,
         }),

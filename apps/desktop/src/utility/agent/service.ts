@@ -75,6 +75,15 @@ import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 type AgentCommand = Extract<UtilityCommand, { type: `agent.${string}` }>;
 
+function activityDisplayLabel(value: string, fallback: string): string {
+  const normalized = value.trim();
+  return normalized.length > 0 &&
+      normalized.length <= 128 &&
+      !/[\/\\\r\n\p{Cc}\p{Cf}]/u.test(normalized)
+    ? normalized
+    : fallback;
+}
+
 export interface AgentUtilitySessionRepository {
   get(agentSessionId: string): Promise<AgentSessionV1 | undefined>;
   list(): Promise<readonly AgentSessionV1[]>;
@@ -163,7 +172,10 @@ export class AgentActivityJournal implements AgentActivitySink {
         last_sequence: 0,
         schema_version: 1,
       });
-      this.#sequences.set(id, snapshot.last_sequence);
+      this.#sequences.set(
+        id,
+        Math.max(this.#sequences.get(id) ?? 0, snapshot.last_sequence),
+      );
       return agentActivitySnapshotViewSchema.parse({
         record_status: "available",
         snapshot,
@@ -195,10 +207,11 @@ export class AgentActivityJournal implements AgentActivitySink {
 
   async #persist(input: Parameters<AgentActivitySink["record"]>[0]): Promise<void> {
     const id = agentSessionIdSchema.parse(input.agent_session_id);
+    let event: AgentActivityEventV1;
     try {
       const currentSequence = this.#sequences.get(id) ??
         (await this.#store.get(id))?.last_sequence ?? 0;
-      const event = agentActivityEventSchema.parse({
+      event = agentActivityEventSchema.parse({
         ...input,
         schema_version: 1,
         sequence: currentSequence + 1,
@@ -207,6 +220,25 @@ export class AgentActivityJournal implements AgentActivitySink {
       const snapshot = await this.#store.append(event);
       this.#sequences.set(id, snapshot.last_sequence);
       this.#unavailable.delete(id);
+    } catch (error) {
+      this.#unavailable.add(id);
+      try {
+        this.#publish(utilityEventSchema.parse({
+          activity: {
+            agent_session_id: id,
+            record_status: "unavailable",
+          },
+          request_id: `activity_unavailable_${id}`,
+          schema_version: 1,
+          timestamp: this.#clock.now(),
+          type: "agent.activity-unavailable",
+        }));
+      } catch {
+        // Publication failure cannot replace the authoritative storage failure.
+      }
+      throw error;
+    }
+    try {
       this.#publish(utilityEventSchema.parse({
         event,
         request_id: `activity_${id}_${String(event.sequence)}`,
@@ -214,9 +246,8 @@ export class AgentActivityJournal implements AgentActivitySink {
         timestamp: this.#clock.now(),
         type: "agent.activity",
       }));
-    } catch (error) {
-      this.#unavailable.add(id);
-      throw error;
+    } catch {
+      // The persisted snapshot repairs a transient publication failure.
     }
   }
 }
@@ -669,11 +700,22 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
           ? {}
           : {
               detail: {
-                model_display_name: selectedCatalogEntry.model_display_name,
-                provider_display_name: selectedCatalogEntry.provider_display_name,
+                model_display_name: activityDisplayLabel(
+                  selectedCatalogEntry.model_display_name,
+                  "Configured model",
+                ),
+                provider_display_name: activityDisplayLabel(
+                  selectedCatalogEntry.provider_display_name,
+                  "Configured provider",
+                ),
                 ...(selectedCatalogEntry.workflow === undefined
                   ? {}
-                  : { workflow_display_name: selectedCatalogEntry.workflow.display_name }),
+                  : {
+                      workflow_display_name: activityDisplayLabel(
+                        selectedCatalogEntry.workflow.display_name,
+                        "Configured workflow",
+                      ),
+                    }),
               },
             }),
         kind: "model_selection",
@@ -698,6 +740,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
       });
       return Object.freeze({
         context: assembled.context,
+        context_report: assembled.report,
         expected_model_digest: legacy
           ? selection.planning_model_digest
           : selection.model_digest,

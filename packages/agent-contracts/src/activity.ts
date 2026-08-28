@@ -26,10 +26,15 @@ export const MAX_AGENT_ACTIVITY_REFERENCES = 64;
 const MAX_AGENT_ACTIVITY_BYTES = 256 * 1_024;
 
 const safeActivityTextSchema = secretSafeStringSchema(
-  z.string().trim().min(1).max(128).refine(
-    (value) => !/[\r\n\p{Cc}\p{Cf}]/u.test(value),
-    "Activity labels must be single-line text",
-  ),
+  z.string().trim().min(1).max(128)
+    .refine(
+      (value) => !/[\r\n\p{Cc}\p{Cf}]/u.test(value),
+      "Activity labels must be single-line text",
+    )
+    .refine(
+      (value) => !value.includes("/") && !value.includes("\\"),
+      "Activity labels must not contain paths",
+    ),
   "Activity labels contain secret-bearing text",
 );
 

@@ -202,6 +202,35 @@ describe("Agent conversation turns", () => {
     });
   });
 
+  it("restores earlier authoritative rows when live activity already reached the same sequence", () => {
+    const session = planningSession("a", "Create a launch video.");
+    const earlier = {
+      ...activityEvent(session.agent_session_id, 4).event,
+      activity_id: "activity_skill_resolution",
+      detail: { skills: [] },
+      kind: "skill_resolution" as const,
+    };
+    const latest = activityEvent(session.agent_session_id, 5, "completed");
+    const liveOnly = availableActivity(session.agent_session_id, latest);
+    const authoritative = agentActivitySnapshotViewSchema.parse({
+      record_status: "available",
+      snapshot: {
+        activities: [earlier, latest.event],
+        agent_session_id: session.agent_session_id,
+        last_sequence: 5,
+        schema_version: 1,
+      },
+    });
+
+    expect(mergeAgentActivitySnapshot(liveOnly, authoritative)).toMatchObject({
+      record_status: "available",
+      snapshot: {
+        activities: [{ sequence: 4 }, { sequence: 5 }],
+        last_sequence: 5,
+      },
+    });
+  });
+
   it("ignores activity from another session and terminal-to-running regressions", () => {
     const first = planningSession("a", "First");
     const second = planningSession("b", "Second");
@@ -216,6 +245,14 @@ describe("Agent conversation turns", () => {
       snapshot,
       activityEvent(first.agent_session_id, 3),
     )).toBe(snapshot);
+    const regressedSnapshot = availableActivity(
+      first.agent_session_id,
+      activityEvent(first.agent_session_id, 3),
+    );
+    expect(mergeAgentActivitySnapshot(snapshot, regressedSnapshot)).toMatchObject({
+      record_status: "available",
+      snapshot: { activities: [{ sequence: 2, status: "completed" }] },
+    });
   });
 
   it("attaches activity only to its matching session turn", () => {

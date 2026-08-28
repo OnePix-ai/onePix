@@ -382,8 +382,8 @@ export class ContextAssembler {
             activity_id: knowledgeActivityId,
             agent_session_id: agentSessionId,
             detail: {
-              citations: [...report.knowledge.citations],
-              cited_count: report.knowledge.citations.length,
+              citations: [],
+              cited_count: 0,
               retained_count: report.knowledge.retained_count,
               retrieved_count: report.knowledge.retrieved_count,
             },

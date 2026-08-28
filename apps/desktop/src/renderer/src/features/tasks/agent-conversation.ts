@@ -85,17 +85,14 @@ export function mergeAgentActivitySnapshot(
     return current;
   }
   if (!("event" in incoming)) {
-    if (
-      current?.record_status === "available" &&
-      incoming.record_status === "available" &&
-      incoming.snapshot.last_sequence <= current.snapshot.last_sequence
-    ) {
-      return current;
-    }
-    return incoming;
+    if (incoming.record_status === "unavailable") return incoming;
+    if (current?.record_status !== "available") return incoming;
+    return availableActivitySnapshot(incomingSessionId, [
+      ...current.snapshot.activities,
+      ...incoming.snapshot.activities,
+    ]);
   }
-  if (current?.record_status === "unavailable") return current;
-  const snapshot = current?.snapshot;
+  const snapshot = current?.record_status === "available" ? current.snapshot : undefined;
   if (
     current !== undefined &&
     current.record_status === "available" &&
@@ -113,18 +110,39 @@ export function mergeAgentActivitySnapshot(
   ) {
     return current ?? unavailableActivity(incomingSessionId);
   }
-  const activities = [
-    ...(snapshot?.activities.filter(({ activity_id: id }) =>
-      id !== incoming.event.activity_id
-    ) ?? []),
+  return availableActivitySnapshot(incomingSessionId, [
+    ...(snapshot?.activities ?? []),
     incoming.event,
-  ].sort((left, right) => left.sequence - right.sequence);
+  ]);
+}
+
+function availableActivitySnapshot(
+  agentSessionId: string,
+  candidates: readonly AgentActivityStatusEventV1["event"][],
+): AgentActivitySnapshotViewV1 {
+  const byId = new Map<string, AgentActivityStatusEventV1["event"]>();
+  for (const candidate of candidates) {
+    const current = byId.get(candidate.activity_id);
+    if (
+      current === undefined ||
+      (
+        current.status === "running"
+          ? candidate.status !== "running" || candidate.sequence > current.sequence
+          : candidate.status !== "running" && candidate.sequence > current.sequence
+      )
+    ) {
+      byId.set(candidate.activity_id, candidate);
+    }
+  }
+  const activities = [...byId.values()]
+    .sort((left, right) => left.sequence - right.sequence)
+    .slice(-32);
   return agentActivitySnapshotViewSchema.parse({
     record_status: "available",
     snapshot: {
       activities,
-      agent_session_id: incomingSessionId,
-      last_sequence: incoming.event.sequence,
+      agent_session_id: agentSessionId,
+      last_sequence: activities.at(-1)?.sequence ?? 0,
       schema_version: 1,
     },
   });

@@ -1,5 +1,6 @@
 import {
   agentActivitySnapshotViewSchema,
+  agentActivityRecordStatusEventSchema,
   agentActivityStatusEventSchema,
   agentCurrentSessionValueSchema,
   agentIpcChannels,
@@ -117,6 +118,19 @@ const NEXT_ACTIVITY = agentActivityStatusEventSchema.parse({
   },
   schema_version: 1,
 });
+const ACTIVITY_UNAVAILABLE = agentActivityRecordStatusEventSchema.parse({
+  activity: {
+    agent_session_id: SESSION_ID,
+    record_status: "unavailable",
+  },
+  schema_version: 1,
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise; });
+  return { promise, resolve };
+}
 
 class FakeSupervisor {
   readonly commands: UtilityCommand[] = [];
@@ -267,9 +281,15 @@ describe("AgentUtilityClient", () => {
       timestamp: NOW,
       type: "agent.activity",
     }));
+    supervisor.emit(utilityEventSchema.parse({
+      ...ACTIVITY_UNAVAILABLE,
+      request_id: "activity_unavailable_unsolicited_1",
+      timestamp: NOW,
+      type: "agent.activity-unavailable",
+    }));
 
     await expect(pending).resolves.toEqual(ACTIVITY_VIEW);
-    expect(received).toEqual([ACTIVITY]);
+    expect(received).toEqual([ACTIVITY, ACTIVITY_UNAVAILABLE]);
   });
 
   it("chunks the maximum supported Agent budget into Node-safe timer delays", async () => {
@@ -643,6 +663,41 @@ describe("AgentIpcHandlers", () => {
       .toEqual({ ok: true, value: NEXT_SESSION });
     client.generationDisposed();
     expect(client.statusListeners.size).toBe(0);
+    handlers.dispose();
+  });
+
+  it("buffers matching live activity while subscription ownership is being verified", async () => {
+    const rawFrame = {};
+    const frame = new FakeFrame();
+    const lifecycle = new FakeLifecycle();
+    const client = new FakeAgentClient();
+    const current = deferred<typeof CURRENT>();
+    client.current = async () => current.promise;
+    const handlers = new AgentIpcHandlers({
+      appOrigin: "onepix://app",
+      client,
+      documentImport: { async importSelectedDocument() { return undefined; } },
+      frameResolver: {
+        resolveCurrent: (candidate) => candidate === rawFrame ? frame : undefined,
+      },
+      senderLifecycle: lifecycle,
+    });
+    handlers.activate();
+    const sender = new FakeSender();
+    const pending = handlers.routes.get(agentIpcChannels.subscribe)!(
+      { sender, senderFrame: rawFrame },
+      { agent_session_id: SESSION_ID, owner_token: OWNER_TOKEN },
+    );
+
+    await Promise.resolve();
+    client.emit(ACTIVITY);
+    expect(sender.sent).toEqual([]);
+    current.resolve(CURRENT);
+
+    await expect(pending).resolves.toEqual({ ok: true, value: SESSION });
+    expect(sender.sent).toEqual([
+      { channel: agentIpcChannels.subscribe, value: ACTIVITY },
+    ]);
     handlers.dispose();
   });
 });

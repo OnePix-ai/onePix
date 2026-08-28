@@ -166,15 +166,15 @@ export function useAgentSession(
 
   const acceptActivitySnapshot = useCallback((
     candidate: AgentActivitySnapshotViewV1 | undefined,
-    candidateSession: AgentSessionViewV1 | null,
   ) => {
-    if (candidate === undefined || candidateSession === null) return;
+    if (candidate === undefined) return;
+    const candidateSessionId = activitySessionId(candidate);
     if (
       !recoverExistingSession &&
       (
-        recoveryScope.ignoredSessionId === candidateSession.agent_session_id ||
+        recoveryScope.ignoredSessionId === candidateSessionId ||
         (
-          recoveryScope.ownedSessionId !== candidateSession.agent_session_id &&
+          recoveryScope.ownedSessionId !== candidateSessionId &&
           claimSessionGeneration.current === undefined
         )
       )
@@ -199,7 +199,8 @@ export function useAgentSession(
     try {
       dispose = api.subscribe((event) => {
         if ("session" in event) acceptStatus(event);
-        else acceptActivity(event);
+        else if ("event" in event) acceptActivity(event);
+        else acceptActivitySnapshot(event.activity);
       });
     } catch (error) {
       setErrorCode(errorCodeOf(error));
@@ -215,7 +216,7 @@ export function useAgentSession(
           recoveryScope.ignoredSessionId = current.session?.agent_session_id;
         }
         commitSession(current.session ?? undefined);
-        acceptActivitySnapshot(current.activity, current.session);
+        acceptActivitySnapshot(current.activity);
         setErrorCode(undefined);
       },
       (error) => {
@@ -250,7 +251,7 @@ export function useAgentSession(
       void api.current().then((current) => {
         if (mounted.current) {
           commitSession(current.session ?? undefined);
-          acceptActivitySnapshot(current.activity, current.session);
+          acceptActivitySnapshot(current.activity);
         }
       }).catch(() => undefined);
     }, 300);
@@ -265,7 +266,7 @@ export function useAgentSession(
         setAvailability(current.availability);
         if (current.session !== null) {
           commitSession(current.session);
-          acceptActivitySnapshot(current.activity, current.session);
+          acceptActivitySnapshot(current.activity);
         }
       }).catch(() => undefined);
     };
@@ -300,6 +301,24 @@ export function useAgentSession(
     } finally {
       if (
         nextOperation === "planning" &&
+        mounted.current &&
+        generation === operationGeneration.current
+      ) {
+        try {
+          const current = await api.current();
+          if (mounted.current && generation === operationGeneration.current) {
+            setAvailability(current.availability);
+            if (current.session !== null) {
+              commitSession(current.session, true);
+              acceptActivitySnapshot(current.activity);
+            }
+          }
+        } catch {
+          // The operation result remains authoritative when reconciliation is unavailable.
+        }
+      }
+      if (
+        nextOperation === "planning" &&
         claimSessionGeneration.current === generation
       ) {
         claimSessionGeneration.current = undefined;
@@ -308,7 +327,7 @@ export function useAgentSession(
         setOperation(undefined);
       }
     }
-  }, [commitSession, operation]);
+  }, [acceptActivitySnapshot, api, commitSession, operation]);
 
   const plan = useCallback((request: AgentPlanRequestIpcV1) =>
     runSession("planning", () => api.plan(request)), [api, runSession]);

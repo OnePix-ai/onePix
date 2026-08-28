@@ -84,6 +84,7 @@ export function HistoryWorkbench({
   const [agentActivity, setAgentActivity] = useState<
     AgentActivitySnapshotViewV1 | null | undefined
   >(undefined);
+  const [agentActivityTaskId, setAgentActivityTaskId] = useState<TaskId>();
   const [agentActivityUnavailable, setAgentActivityUnavailable] = useState(false);
   const [mutation, setMutation] = useState<HistoryMutation | undefined>(undefined);
   const [notice, setNotice] = useState<HistoryNotice | undefined>(undefined);
@@ -162,16 +163,19 @@ export function HistoryWorkbench({
     const generation = activityRequests.current.begin();
     if (mounted.current) {
       setAgentActivity(undefined);
+      setAgentActivityTaskId(undefined);
       setAgentActivityUnavailable(false);
     }
     try {
       const nextActivity = await agentApi.activityForTask(taskId);
       if (mounted.current && activityRequests.current.isCurrent(generation)) {
         setAgentActivity(nextActivity);
+        setAgentActivityTaskId(taskId);
       }
     } catch {
       if (mounted.current && activityRequests.current.isCurrent(generation)) {
         setAgentActivity(undefined);
+        setAgentActivityTaskId(taskId);
         setAgentActivityUnavailable(true);
       }
     }
@@ -194,6 +198,7 @@ export function HistoryWorkbench({
       setListLoading(false);
       setDetailLoading(false);
       setAgentActivity(undefined);
+      setAgentActivityTaskId(undefined);
       setAgentActivityUnavailable(false);
       return;
     }
@@ -206,6 +211,7 @@ export function HistoryWorkbench({
       activityRequests.current.invalidate();
       setDetail(undefined);
       setAgentActivity(undefined);
+      setAgentActivityTaskId(undefined);
       setAgentActivityUnavailable(false);
       onDetailChange(undefined);
       onDetailStateChange?.(undefined, "empty");
@@ -218,6 +224,7 @@ export function HistoryWorkbench({
       void loadDetail(selectedTaskId);
       if (agentApi === undefined) {
         setAgentActivity(null);
+        setAgentActivityTaskId(selectedTaskId);
         setAgentActivityUnavailable(false);
       } else {
         void loadAgentActivity(selectedTaskId);
@@ -280,6 +287,7 @@ export function HistoryWorkbench({
     detailRequests.current.invalidate();
     activityRequests.current.invalidate();
     setAgentActivity(undefined);
+    setAgentActivityTaskId(undefined);
     setAgentActivityUnavailable(false);
     onTaskSelected(undefined);
   };
@@ -400,6 +408,10 @@ export function HistoryWorkbench({
   const showList = !compact || selectedTaskId === undefined;
   const showDetail = !compact || selectedTaskId !== undefined;
   const controlsDisabled = !utilityReady || mutation !== undefined;
+  const activityMatchesDetail =
+    selectedTaskId !== undefined &&
+    agentActivityTaskId === selectedTaskId &&
+    detail?.summary.task_id === selectedTaskId;
 
   return (
     <section
@@ -458,8 +470,10 @@ export function HistoryWorkbench({
           {showDetail ? (
             <HistoryDetail
               compact={compact}
-              {...(agentActivity === undefined ? {} : { agentActivity })}
-              agentActivityUnavailable={agentActivityUnavailable}
+              {...(!activityMatchesDetail || agentActivity === undefined
+                ? {}
+                : { agentActivity })}
+              agentActivityUnavailable={activityMatchesDetail && agentActivityUnavailable}
               detail={detail}
               error={detailError === undefined ? undefined : t(detailError)}
               loading={detailLoading}

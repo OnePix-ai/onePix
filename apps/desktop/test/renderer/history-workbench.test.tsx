@@ -6,6 +6,7 @@ import {
   historyPageSchema,
   historyTaskSummarySchema,
   type AgentActivitySnapshotViewV1,
+  type HistoryDetailV1,
 } from "@onepix/contracts";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -181,7 +182,7 @@ describe("History Agent process", () => {
     renderHistory(FIRST_TASK, vi.fn(async () => activity(FIRST_SESSION, 2)));
 
     expect(await screen.findByRole("heading", { name: "Agent process" })).toBeDefined();
-    const toggle = screen.getByRole("button", { name: "Process complete · 2 steps" });
+    const toggle = screen.getByRole("button", { name: /Process complete · 2 steps/u });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 
@@ -230,16 +231,54 @@ describe("History Agent process", () => {
       />,
     );
     second.resolve(activity(SECOND_SESSION));
-    expect(await screen.findByRole("button", { name: "Process complete · 1 steps" }))
+    expect(await screen.findByRole("button", { name: /Process complete · 1 step/u }))
       .toBeDefined();
 
-    await userEvent.click(screen.getByRole("button", { name: "Process complete · 1 steps" }));
+    await userEvent.click(screen.getByRole("button", { name: /Process complete · 1 step/u }));
     expect(screen.getByRole("region", { name: "Agent process details" })).toBeDefined();
     first.resolve(activity(FIRST_SESSION, 2));
 
     await waitFor(() => expect(
-      screen.queryByRole("button", { name: "Process complete · 2 steps" }),
+      screen.queryByRole("button", { name: /Process complete · 2 steps/u }),
     ).toBeNull());
     expect(screen.getByRole("heading", { name: "Second Agent task" })).toBeDefined();
+  });
+
+  it("does not display the next task process under the previous task detail", async () => {
+    const secondDetail = deferred<HistoryDetailV1>();
+    const secondActivity = deferred<AgentActivitySnapshotViewV1 | null>();
+    const api = historyApi();
+    api.get = vi.fn((taskId: string) => taskId === FIRST_TASK
+      ? Promise.resolve(detail(FIRST_TASK))
+      : secondDetail.promise) as OnePixApi["history"]["get"];
+    const activityForTask = vi.fn((taskId: string) => taskId === FIRST_TASK
+      ? Promise.resolve(activity(FIRST_SESSION))
+      : secondActivity.promise);
+    const props = {
+      agentApi: { activityForTask },
+      api,
+      group: { kind: "other" as const },
+      onDetailChange: vi.fn(),
+      onTaskSelected: vi.fn(),
+      utilityReady: true,
+    };
+    const { rerender } = render(
+      <HistoryWorkbench {...props} selectedTaskId={FIRST_TASK} />,
+    );
+    expect(await screen.findByRole("heading", { name: "First Agent task" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: /Process complete · 1 step/u }))
+      .toBeDefined();
+
+    rerender(<HistoryWorkbench {...props} selectedTaskId={SECOND_TASK} />);
+    secondActivity.resolve(activity(SECOND_SESSION));
+    await waitFor(() => expect(activityForTask).toHaveBeenCalledWith(SECOND_TASK));
+    await Promise.resolve();
+    expect(screen.getByRole("heading", { name: "First Agent task" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Agent process" })).toBeNull();
+
+    secondDetail.resolve(detail(SECOND_TASK));
+    expect(await screen.findByRole("heading", { name: "Second Agent task" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: /Process complete · 1 step/u }))
+      .toBeDefined();
   });
 });

@@ -15,6 +15,7 @@ import type {
   ValidatedAgentPlanBundleV1,
 } from "./plan-validator.js";
 import type { AgentActivitySink } from "./activity.js";
+import type { AgentContextAssemblyReportV1 } from "./context-assembler.js";
 
 export interface AgentClock {
   now(): string;
@@ -31,6 +32,7 @@ export interface AgentSessionStore {
 
 export interface PreparedAgentPlanningContext {
   readonly context: AgentContextV2;
+  readonly context_report?: AgentContextAssemblyReportV1 | undefined;
   readonly expected_model_digest: string;
   /** Releases any provider snapshot retained for this planning attempt. */
   readonly release?: (() => void) | undefined;

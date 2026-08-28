@@ -77,6 +77,13 @@ const candidate = agentPlanCandidateV2Schema.parse({
   schema_version: 2,
   skill: { id: "script-to-video", version: "1.0.0" },
 });
+const citation = {
+  chunk_id: "chunk-one",
+  content_digest: "9".repeat(64),
+  display_label: "Reviewed brief",
+  document_id: "document-one",
+  scope: { id: "launch", kind: "project" as const },
+};
 const bundle = agentPlanBundleSchema.parse({
   agent_session_id: sessionId,
   bundle_digest: "b".repeat(64),
@@ -128,6 +135,7 @@ class FixtureValidator implements AgentPlanValidatorPort {
   failure: Error | undefined;
   receivedCandidate: AgentPlanCandidateV2 | undefined;
   revalidateCalls = 0;
+  result: ValidatedAgentPlanBundleV1 | undefined;
   stale = false;
   validateCalls = 0;
 
@@ -135,7 +143,7 @@ class FixtureValidator implements AgentPlanValidatorPort {
     this.validateCalls += 1;
     this.receivedCandidate = candidateValue;
     if (this.failure !== undefined) throw this.failure;
-    return {
+    return this.result ?? {
       ...bundle,
       execution_request: candidateValue.execution_request,
     } as ValidatedAgentPlanBundleV1;
@@ -289,6 +297,46 @@ describe("AgentPlanningCoordinator", () => {
         status: "completed",
       }),
     ]);
+  });
+
+  test("updates retained Knowledge with only citations used by the validated plan", async () => {
+    const preparedWithReport: PreparedAgentPlanningContext = {
+      ...prepared,
+      context_report: {
+        knowledge: {
+          citations: [citation, { ...citation, chunk_id: "chunk-two" }],
+          retained_count: 2,
+          retrieved_count: 3,
+        },
+        memory: { item_count: 0, scopes: [] },
+        skills: [],
+        tools: [],
+      },
+    };
+    const fixture = coordinatorFixture(
+      new FixtureRuntime(),
+      undefined,
+      undefined,
+      preparedWithReport,
+    );
+    fixture.validator.result = {
+      ...bundle,
+      citations: [citation],
+    } as ValidatedAgentPlanBundleV1;
+
+    await fixture.coordinator.plan(goal);
+
+    expect(fixture.activities).toContainEqual(expect.objectContaining({
+      activity_id: `${sessionId}.knowledge_retrieval`,
+      detail: {
+        citations: [citation],
+        cited_count: 1,
+        retained_count: 2,
+        retrieved_count: 3,
+      },
+      kind: "knowledge_retrieval",
+      status: "completed",
+    }));
   });
 
   test("records task start only after an approved plan actually launches", async () => {

@@ -1,5 +1,6 @@
 import {
   utilityCommandSchema,
+  agentActivityRecordStatusEventSchema,
   agentActivityStatusEventSchema,
   type AgentActivityForTaskRequestV1,
   type AgentActivitySnapshotViewV1,
@@ -299,11 +300,20 @@ export class AgentUtilityClient {
 
   #handleEvent(event: UtilityEvent): void {
     if (this.#disposed || !event.type.startsWith("agent.")) return;
-    if (event.type === "agent.status" || event.type === "agent.activity") {
+    if (
+      event.type === "agent.status" ||
+      event.type === "agent.activity" ||
+      event.type === "agent.activity-unavailable"
+    ) {
       const subscriptionEvent = event.type === "agent.status"
         ? event.event
-        : agentActivityStatusEventSchema.parse({
+        : event.type === "agent.activity"
+        ? agentActivityStatusEventSchema.parse({
             event: event.event,
+            schema_version: event.schema_version,
+          })
+        : agentActivityRecordStatusEventSchema.parse({
+            activity: event.activity,
             schema_version: event.schema_version,
           });
       for (const listener of [...this.#statusListeners]) {

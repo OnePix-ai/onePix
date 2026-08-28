@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
   agentActivityForTaskRequestSchema,
+  agentActivityRecordStatusEventSchema,
   agentActivitySnapshotViewSchema,
   agentActivityStatusEventSchema,
   agentApprovalDecisionIpcSchema,
@@ -181,6 +182,15 @@ describe("closed Agent desktop contracts", () => {
       agent_session_id: SESSION_ID,
       record_status: "unavailable",
     });
+    expect(agentSubscriptionEventSchema.parse(
+      agentActivityRecordStatusEventSchema.parse({
+        activity: {
+          agent_session_id: SESSION_ID,
+          record_status: "unavailable",
+        },
+        schema_version: 1,
+      }),
+    )).toMatchObject({ activity: { record_status: "unavailable" } });
   });
 
   it("accepts bounded requests and rejects paths or Provider secrets", () => {

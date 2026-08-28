@@ -1,4 +1,9 @@
-import type { AgentActivityEventV1 } from "@onepix/agent-contracts";
+import type {
+  AgentActivityEventV1,
+  AgentPlanningFailureReason,
+  AgentPlanningFailureStage,
+  AgentPublicErrorV1,
+} from "@onepix/agent-contracts";
 import type { AgentActivitySnapshotViewV1 } from "@onepix/contracts";
 import {
   AlertCircle,
@@ -9,7 +14,7 @@ import {
   CircleSlash2,
   LoaderCircle,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/catalogs.js";
@@ -17,11 +22,13 @@ import type { Translate } from "../../localization/core.js";
 
 interface AgentProcessDisclosureProps {
   readonly autoExpandFailure?: boolean;
+  readonly onLayoutChange?: () => void;
   readonly snapshot?: AgentActivitySnapshotViewV1;
 }
 
 export function AgentProcessDisclosure({
   autoExpandFailure = true,
+  onLayoutChange,
   snapshot,
 }: AgentProcessDisclosureProps): React.JSX.Element {
   const { t } = useI18n();
@@ -39,6 +46,7 @@ export function AgentProcessDisclosure({
   );
   const autoOpenedFailure = useRef(failedSequence);
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const previousSessionId = useRef(sessionId);
 
   useEffect(() => {
@@ -53,14 +61,19 @@ export function AgentProcessDisclosure({
     if (failedSequence <= autoOpenedFailure.current) return;
     autoOpenedFailure.current = failedSequence;
     setExpanded(true);
-    toggleRef.current?.focus();
+    const turn = sectionRef.current?.closest(".agent-conversation-turn");
+    if (turn?.contains(document.activeElement) === true) toggleRef.current?.focus();
   }, [autoExpandFailure, failedSequence]);
+
+  useLayoutEffect(() => {
+    onLayoutChange?.();
+  }, [expanded, onLayoutChange]);
 
   const summary = processSummary(snapshot, t);
   const available = snapshot?.record_status === "available";
 
   return (
-    <section className="agent-process">
+    <section className="agent-process" ref={sectionRef}>
       <button
         aria-controls={available ? regionId : undefined}
         aria-expanded={available ? expanded : false}
@@ -88,7 +101,11 @@ export function AgentProcessDisclosure({
               <li
                 className={`agent-process__item agent-process__item--${activity.status}`}
                 key={activity.activity_id}
-                {...(activity.status === "failed" ? { role: "alert" } : {})}
+                {...(activity.status === "failed"
+                  ? { role: "alert" }
+                  : activity.status === "running"
+                  ? { role: "status" }
+                  : {})}
               >
                 <ActivityStatusIcon status={activity.status} />
                 <span className="agent-process__content">
@@ -164,10 +181,32 @@ function processSummary(
       step: t(activityKindKey(running.kind)),
     });
   }
-  return t("agent.process.summary.complete", { count: activities.length });
+  const memory = activities.find(({ kind }) => kind === "memory_loading");
+  const knowledge = activities.find(({ kind }) => kind === "knowledge_retrieval");
+  const skills = activities.find(({ kind }) => kind === "skill_resolution");
+  return t(
+    activities.length === 1
+      ? "agent.process.summary.completeOne"
+      : "agent.process.summary.completeMany",
+    {
+      count: activities.length,
+      knowledge: knowledge?.kind === "knowledge_retrieval"
+        ? knowledge.detail?.cited_count ?? 0
+        : 0,
+      memory: memory?.kind === "memory_loading" ? memory.detail?.item_count ?? 0 : 0,
+      skills: skills?.kind === "skill_resolution" ? skills.detail?.skills.length ?? 0 : 0,
+    },
+  );
 }
 
 function activityDetail(activity: AgentActivityEventV1, t: Translate): string {
+  const evidence = activityEvidenceDetail(activity, t);
+  return activity.error === undefined
+    ? evidence
+    : `${evidence} · ${activityFailureDetail(activity.error, t)}`;
+}
+
+function activityEvidenceDetail(activity: AgentActivityEventV1, t: Translate): string {
   if (activity.detail === undefined) return t(activityStatusKey(activity.status));
   switch (activity.kind) {
     case "request_resolution": {
@@ -201,20 +240,27 @@ function activityDetail(activity: AgentActivityEventV1, t: Translate): string {
     }
     case "memory_loading": {
       const detail = activity.detail;
-      return t("agent.process.memory", {
-        items: detail.item_count,
-        scopes: detail.scopes.length,
-      });
+      return detail.scopes.length === 0
+        ? t("agent.process.memory.none", { items: detail.item_count })
+        : t("agent.process.memory", {
+          items: detail.item_count,
+          references: detail.scopes.map(({ id, kind }) => `${kind}:${id}`).join(", "),
+        });
     }
     case "knowledge_retrieval": {
       const detail = activity.detail;
-      return detail.retrieved_count === 0
+      const counts = detail.retrieved_count === 0
         ? t("agent.process.knowledge.none")
         : t("agent.process.knowledge", {
           cited: detail.cited_count,
           retained: detail.retained_count,
           retrieved: detail.retrieved_count,
         });
+      return detail.citations.length === 0
+        ? counts
+        : `${counts} · ${t("agent.process.knowledge.sources", {
+          references: detail.citations.map(({ display_label: label }) => label).join(", "),
+        })}`;
     }
     case "tool_validation": {
       const detail = activity.detail;
@@ -245,6 +291,60 @@ function activityDetail(activity: AgentActivityEventV1, t: Translate): string {
       const detail = activity.detail;
       return t("agent.process.task", { task: detail.pipeline_task_id });
     }
+  }
+}
+
+function activityFailureDetail(error: AgentPublicErrorV1, t: Translate): string {
+  if (error.diagnostic === undefined) {
+    return t("agent.process.failure.code", { code: error.code });
+  }
+  return t("agent.failure.message", {
+    action: t(failureActionKey(error.diagnostic.reason, error.retryable)),
+    code: error.diagnostic.reason,
+    reason: t(failureReasonKey(error.diagnostic.reason)),
+    stage: t(failureStageKey(error.diagnostic.stage)),
+  });
+}
+
+function failureStageKey(stage: AgentPlanningFailureStage): MessageKey {
+  switch (stage) {
+    case "context_assembly": return "agent.failure.stage.contextAssembly";
+    case "model_planning": return "agent.failure.stage.modelPlanning";
+    case "plan_validation": return "agent.failure.stage.planValidation";
+    case "task_start": return "agent.failure.stage.taskStart";
+    case "session_recovery": return "agent.failure.stage.sessionRecovery";
+  }
+}
+
+function failureReasonKey(reason: AgentPlanningFailureReason): MessageKey {
+  switch (reason) {
+    case "agent_unavailable": return "agent.failure.reason.agentUnavailable";
+    case "execution_model_unavailable": return "agent.failure.reason.executionModelUnavailable";
+    case "invalid_planning_input": return "agent.failure.reason.invalidPlanningInput";
+    case "model_output_invalid_json": return "agent.failure.reason.modelOutputInvalidJson";
+    case "model_output_schema_mismatch": return "agent.failure.reason.modelOutputSchemaMismatch";
+    case "prompt_too_large": return "agent.failure.reason.promptTooLarge";
+    case "provider_request_failed": return "agent.failure.reason.providerRequestFailed";
+    case "stale_context": return "agent.failure.reason.staleContext";
+    case "unexpected_internal_failure": return "agent.failure.reason.unexpectedInternalFailure";
+  }
+}
+
+function failureActionKey(
+  reason: AgentPlanningFailureReason,
+  retryable: boolean,
+): MessageKey {
+  switch (reason) {
+    case "execution_model_unavailable": return "agent.failure.action.changeModel";
+    case "invalid_planning_input": return "agent.failure.action.checkSettings";
+    case "prompt_too_large": return "agent.failure.action.reduceContext";
+    case "provider_request_failed": return "agent.failure.action.checkProvider";
+    case "agent_unavailable":
+    case "model_output_invalid_json":
+    case "model_output_schema_mismatch":
+    case "stale_context":
+    case "unexpected_internal_failure":
+      return retryable ? "agent.failure.action.retry" : "agent.failure.action.checkSettings";
   }
 }
 

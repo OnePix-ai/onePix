@@ -143,6 +143,15 @@ describe("Agent activity contracts", () => {
       },
       kind: "model_selection",
     })).success).toBe(false);
+    for (const unsafeLabel of ["org/model", "C:\\models\\planning"]) {
+      expect(agentActivityEventSchema.safeParse(event({
+        detail: {
+          model_display_name: unsafeLabel,
+          provider_display_name: "Reviewed provider",
+        },
+        kind: "model_selection",
+      })).success).toBe(false);
+    }
     expect(agentActivityEventSchema.safeParse(event({
       detail: {
         citations: [{ title: "Unsafe", url: "http://example.com/source" }],

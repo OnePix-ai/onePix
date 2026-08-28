@@ -66,6 +66,7 @@ import {
 } from "./batch.js";
 import {
   agentActivityForTaskRequestSchema,
+  agentActivityRecordStatusEventSchema,
   agentActivitySnapshotViewSchema,
   agentActivityStatusEventSchema,
   agentApprovalDecisionIpcSchema,
@@ -354,6 +355,11 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
     ...utilityEnvelope,
     ...agentActivityStatusEventSchema.shape,
     type: z.literal("agent.activity"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    ...agentActivityRecordStatusEventSchema.shape,
+    type: z.literal("agent.activity-unavailable"),
   }).strict(),
   z.object({
     ...utilityEnvelope,

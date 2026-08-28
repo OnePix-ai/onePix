@@ -1,5 +1,6 @@
 import {
   agentActivitySnapshotViewSchema,
+  agentActivityRecordStatusEventSchema,
   agentActivityStatusEventSchema,
   agentCurrentSessionValueSchema,
   agentIpcChannels,
@@ -83,6 +84,13 @@ const ACTIVITY_VIEW = agentActivitySnapshotViewSchema.parse({
     last_sequence: 1,
     schema_version: 1,
   },
+});
+const ACTIVITY_UNAVAILABLE = agentActivityRecordStatusEventSchema.parse({
+  activity: {
+    agent_session_id: SESSION_ID,
+    record_status: "unavailable",
+  },
+  schema_version: 1,
 });
 
 class FakePort implements IpcRendererPort {
@@ -249,9 +257,10 @@ describe("closed Agent Preload API", () => {
     ]);
     port.emit(agentIpcChannels.subscribe, STATUS);
     port.emit(agentIpcChannels.subscribe, ACTIVITY);
+    port.emit(agentIpcChannels.subscribe, ACTIVITY_UNAVAILABLE);
     await vi.waitFor(() => {
-      expect(first).toEqual([STATUS, ACTIVITY]);
-      expect(second).toEqual([STATUS, ACTIVITY]);
+      expect(first).toEqual([STATUS, ACTIVITY, ACTIVITY_UNAVAILABLE]);
+      expect(second).toEqual([STATUS, ACTIVITY, ACTIVITY_UNAVAILABLE]);
     });
 
     unsubscribeFirst();

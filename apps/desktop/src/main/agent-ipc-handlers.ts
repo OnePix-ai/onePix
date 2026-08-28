@@ -73,8 +73,10 @@ interface ActiveSubscription {
   readonly disposers: (() => void)[];
   readonly frame: TrustedSenderSnapshot;
   readonly ownerToken: string;
+  readonly queue: AgentSubscriptionEventV1[];
   readonly sender: IpcSender;
   readonly sessionId: string;
+  ready: boolean;
 }
 
 class AgentIpcFailure extends Error {
@@ -207,26 +209,34 @@ export class AgentIpcHandlers {
         return {};
       case agentIpcChannels.subscribe: {
         const ownership = request as AgentSessionRequestV1;
-        const current = await this.#dependencies.client.current(signal);
-        if (
-          current.session === null ||
-          current.session.agent_session_id !== ownership.agent_session_id ||
-          current.session.owner_token !== ownership.owner_token
-        ) {
-          throw new AgentIpcFailure("denied", false);
+        const subscription = this.#prepareSubscription(sender, frame, ownership);
+        try {
+          const current = await this.#dependencies.client.current(signal);
+          if (
+            current.session === null ||
+            current.session.agent_session_id !== ownership.agent_session_id ||
+            current.session.owner_token !== ownership.owner_token
+          ) {
+            throw new AgentIpcFailure("denied", false);
+          }
+          this.#notifyExecutionStarted(sender, frame, current.session);
+          this.#resumeSubscription(subscription);
+          return current.session;
+        } catch (error) {
+          if (this.#subscription === subscription && !subscription.ready) {
+            this.#clearSubscription();
+          }
+          throw error;
         }
-        this.#notifyExecutionStarted(sender, frame, current.session);
-        this.#activateSubscription(sender, frame, ownership);
-        return current.session;
       }
     }
   }
 
-  #activateSubscription(
+  #prepareSubscription(
     sender: IpcSender,
     frame: TrustedSenderSnapshot,
     ownership: AgentSessionRequestV1,
-  ): void {
+  ): ActiveSubscription {
     const current = this.#subscription;
     if (current !== undefined) {
       const sameRenderer =
@@ -239,7 +249,7 @@ export class AgentIpcHandlers {
         current.sessionId === ownership.agent_session_id &&
         current.ownerToken === ownership.owner_token
       ) {
-        return;
+        return current;
       }
       if (!sameRenderer) throw new AgentIpcFailure("denied", false);
       this.#clearSubscription();
@@ -248,6 +258,8 @@ export class AgentIpcHandlers {
       disposers: [],
       frame,
       ownerToken: ownership.owner_token,
+      queue: [],
+      ready: false,
       sender,
       sessionId: ownership.agent_session_id,
     };
@@ -255,11 +267,10 @@ export class AgentIpcHandlers {
       if (this.#subscription === subscription) this.#clearSubscription();
     };
     try {
+      this.#subscription = subscription;
       subscription.disposers.push(
         this.#dependencies.client.subscribe((event) => {
-          const eventSessionId = "session" in event
-            ? event.session.agent_session_id
-            : event.event.agent_session_id;
+          const eventSessionId = subscriptionEventSessionId(event);
           if (
             this.#subscription !== subscription ||
             eventSessionId !== subscription.sessionId ||
@@ -270,11 +281,12 @@ export class AgentIpcHandlers {
           if ("session" in event) {
             this.#notifyExecutionStarted(sender, frame, event.session);
           }
-          try {
-            sender.send(agentIpcChannels.subscribe, event);
-          } catch {
-            clear();
+          if (!subscription.ready) {
+            if (subscription.queue.length >= 64) subscription.queue.shift();
+            subscription.queue.push(event);
+            return;
           }
+          this.#sendSubscriptionEvent(subscription, event);
         }),
         this.#dependencies.client.onGenerationDisposed(clear),
         this.#dependencies.senderLifecycle.onDestroyed(sender, clear),
@@ -286,10 +298,30 @@ export class AgentIpcHandlers {
       ) {
         throw new AgentIpcFailure("interrupted", true);
       }
-      this.#subscription = subscription;
     } catch (error) {
+      if (this.#subscription === subscription) this.#subscription = undefined;
       for (const dispose of subscription.disposers.reverse()) safeDispose(dispose);
       throw error;
+    }
+    return subscription;
+  }
+
+  #resumeSubscription(subscription: ActiveSubscription): void {
+    if (this.#subscription !== subscription) return;
+    subscription.ready = true;
+    while (subscription.queue.length > 0 && this.#subscription === subscription) {
+      this.#sendSubscriptionEvent(subscription, subscription.queue.shift()!);
+    }
+  }
+
+  #sendSubscriptionEvent(
+    subscription: ActiveSubscription,
+    event: AgentSubscriptionEventV1,
+  ): void {
+    try {
+      subscription.sender.send(agentIpcChannels.subscribe, event);
+    } catch {
+      if (this.#subscription === subscription) this.#clearSubscription();
     }
   }
 
@@ -345,6 +377,12 @@ export class AgentIpcHandlers {
     );
     return sender === undefined || frame === undefined ? undefined : { frame, sender };
   }
+}
+
+function subscriptionEventSessionId(event: AgentSubscriptionEventV1): string {
+  if ("session" in event) return event.session.agent_session_id;
+  if ("event" in event) return event.event.agent_session_id;
+  return event.activity.agent_session_id;
 }
 
 function failure(

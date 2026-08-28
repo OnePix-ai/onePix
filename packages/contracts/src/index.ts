@@ -5,6 +5,7 @@ export {
 } from "./provider-voice-catalog.js";
 export {
   agentActivityForTaskRequestSchema,
+  agentActivityRecordStatusEventSchema,
   agentActivitySnapshotViewSchema,
   agentActivityStatusEventSchema,
   agentApprovalDecisionIpcSchema,
@@ -31,6 +32,7 @@ export {
   type AgentApprovalDecisionIpcV1,
   type AgentApprovalDecisionV1,
   type AgentActivityForTaskRequestV1,
+  type AgentActivityRecordStatusEventV1,
   type AgentActivitySnapshotViewV1,
   type AgentActivityStatusEventV1,
   type AgentAvailabilityV1,

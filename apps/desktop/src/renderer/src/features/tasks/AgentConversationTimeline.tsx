@@ -8,7 +8,7 @@ import type {
   AgentPublicErrorV1,
 } from "@onepix/agent-contracts";
 import { Bot, LoaderCircle } from "lucide-react";
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentOperation } from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -49,6 +49,10 @@ export function AgentConversationTimeline({
   const { t } = useI18n();
   const logRef = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
+  const [layoutRevision, setLayoutRevision] = useState(0);
+  const handleProcessLayoutChange = useCallback(() => {
+    setLayoutRevision((current) => current + 1);
+  }, []);
   const currentSessionRepresented = currentSession === undefined || turns.some((turn) =>
     turn.session?.agent_session_id === currentSession.agent_session_id
   );
@@ -66,7 +70,7 @@ export function AgentConversationTimeline({
   useLayoutEffect(() => {
     const log = logRef.current;
     if (log !== null && followLatest.current) log.scrollTop = log.scrollHeight;
-  }, [operation, turns, workActivity]);
+  }, [layoutRevision, operation, turns, workActivity]);
 
   if (!visible) return null;
 
@@ -109,7 +113,10 @@ export function AgentConversationTimeline({
                 <div className="agent-message-bubble agent-message-bubble--plan">
                   {turn.activity === undefined
                     ? null
-                    : <AgentProcessDisclosure snapshot={turn.activity} />}
+                    : <AgentProcessDisclosure
+                      onLayoutChange={handleProcessLayoutChange}
+                      snapshot={turn.activity}
+                    />}
                   <AgentPlanReview
                     busy={busy}
                     capabilityCatalog={capabilityCatalog}
@@ -135,7 +142,10 @@ export function AgentConversationTimeline({
                 <div className="agent-message-bubble">
                   {turn.activity === undefined
                     ? null
-                    : <AgentProcessDisclosure snapshot={turn.activity} />}
+                    : <AgentProcessDisclosure
+                      onLayoutChange={handleProcessLayoutChange}
+                      snapshot={turn.activity}
+                    />}
                   <p role={turn.errorCode !== undefined || session?.status === "failed"
                     ? "alert"
                     : "status"}>

@@ -249,6 +249,22 @@ export class AgentPlanningCoordinator {
         });
         return afterValidation;
       }
+      if (prepared.context_report !== undefined) {
+        await this.#record({
+          activity_id: agentActivityId(agentSessionId, "knowledge_retrieval"),
+          agent_session_id: agentSessionId,
+          detail: {
+            citations: [...bundle.citations],
+            cited_count: bundle.citations.length,
+            retained_count: prepared.context_report.knowledge.retained_count,
+            retrieved_count: prepared.context_report.knowledge.retrieved_count,
+          },
+          kind: "knowledge_retrieval",
+          status: prepared.context_report.knowledge.retrieved_count === 0
+            ? "skipped"
+            : "completed",
+        });
+      }
       await this.#record({
         activity_id: validationActivityId,
         agent_session_id: agentSessionId,

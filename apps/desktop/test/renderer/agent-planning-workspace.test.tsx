@@ -512,11 +512,13 @@ describe("Agent process disclosure", () => {
     expect(within(region).getByText("Knowledge retrieval")).toBeDefined();
     expect(within(region).getByText("Tool validation")).toBeDefined();
     expect(within(region).getByText("Plan validation")).toBeDefined();
+    expect(region.textContent).toContain("user:global");
+    expect(region.textContent).toContain("brief.md");
     expect(container.textContent).not.toContain("raw memory value");
     expect(container.textContent).not.toContain("Authorization: Bearer");
   });
 
-  it("names the running step in the collapsed summary", () => {
+  it("names the running step in the collapsed summary and exposes live status semantics", async () => {
     const running = singleProcessActivity({
       activity_id: "activity_plan_generation",
       kind: "plan_generation",
@@ -525,8 +527,10 @@ describe("Agent process disclosure", () => {
 
     render(<AgentProcessDisclosure snapshot={running} />);
 
-    expect(screen.getByRole("button", { name: "Working · Plan generation" }))
-      .toBeDefined();
+    const toggle = screen.getByRole("button", { name: "Working · Plan generation" });
+    expect(toggle).toBeDefined();
+    await userEvent.click(toggle);
+    expect(screen.getByRole("status").textContent).toContain("Plan generation");
   });
 
   it("opens a new failure once and respects a later manual collapse", async () => {
@@ -550,8 +554,17 @@ describe("Agent process disclosure", () => {
       kind: "plan_generation",
       status: "failed",
     });
-    const { rerender } = render(<AgentProcessDisclosure snapshot={running} />);
-    rerender(<AgentProcessDisclosure snapshot={failed} />);
+    const { rerender } = render(
+      <div className="agent-conversation-turn">
+        <AgentProcessDisclosure snapshot={running} />
+      </div>,
+    );
+    screen.getByRole("button", { name: "Working · Plan generation" }).focus();
+    rerender(
+      <div className="agent-conversation-turn">
+        <AgentProcessDisclosure snapshot={failed} />
+      </div>,
+    );
 
     const toggle = screen.getByRole("button", { name: "Process needs attention" });
     await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
@@ -560,8 +573,54 @@ describe("Agent process disclosure", () => {
 
     await user.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    rerender(<AgentProcessDisclosure snapshot={failed} />);
+    rerender(
+      <div className="agent-conversation-turn">
+        <AgentProcessDisclosure snapshot={failed} />
+      </div>,
+    );
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("does not steal unrelated focus when a new failure expands", async () => {
+    const running = singleProcessActivity({
+      activity_id: "activity_plan_generation",
+      kind: "plan_generation",
+      status: "running",
+    });
+    const failed = singleProcessActivity({
+      activity_id: "activity_plan_generation",
+      error: {
+        code: "provider_error",
+        diagnostic: {
+          reason: "provider_request_failed",
+          schema_version: 1,
+          stage: "model_planning",
+        },
+        retryable: true,
+      },
+      kind: "plan_generation",
+      status: "failed",
+    });
+    const { rerender } = render(<>
+      <button type="button">Outside</button>
+      <div className="agent-conversation-turn">
+        <AgentProcessDisclosure snapshot={running} />
+      </div>
+    </>);
+    const outside = screen.getByRole("button", { name: "Outside" });
+    outside.focus();
+    rerender(<>
+      <button type="button">Outside</button>
+      <div className="agent-conversation-turn">
+        <AgentProcessDisclosure snapshot={failed} />
+      </div>
+    </>);
+
+    await waitFor(() => expect(
+      screen.getByRole("button", { name: "Process needs attention" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true"));
+    expect(document.activeElement).toBe(outside);
   });
 
   it("keeps a failure recovered on first mount collapsed", () => {
@@ -811,6 +870,32 @@ describe("inline Agent planning workspace", () => {
     await waitFor(() => expect(conversation.scrollTop).toBe(900));
   });
 
+  it("keeps following the latest content after a process disclosure changes height", async () => {
+    render(
+      <AgentConversationTimeline
+        busy={false}
+        capabilityCatalog={CAPABILITY_CATALOG}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onRevise={vi.fn()}
+        turns={[{
+          activity: PROCESS_ACTIVITY,
+          goal: "First",
+          key: "turn:1",
+          session: PLANNING,
+        }]}
+      />,
+    );
+    const conversation = screen.getByRole("log", { name: "Agent conversation" });
+    Object.defineProperty(conversation, "clientHeight", { configurable: true, value: 300 });
+    Object.defineProperty(conversation, "scrollHeight", { configurable: true, value: 900 });
+    conversation.scrollTop = 0;
+
+    await userEvent.click(screen.getByRole("button", { name: /Process complete · 8 steps/u }));
+
+    await waitFor(() => expect(conversation.scrollTop).toBe(900));
+  });
+
   it("keeps a reader's scroll position until they return near the latest message", () => {
     const common = {
       busy: false,
@@ -898,7 +983,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await userEvent.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    expect(await screen.findByRole("button", { name: "Process complete · 8 steps" }))
+    expect(await screen.findByRole("button", { name: /Process complete · 8 steps/u }))
       .toBeDefined();
   });
 
@@ -1017,6 +1102,20 @@ describe("inline Agent planning workspace", () => {
 
   it("keeps the user turn and shows a safe provider failure when planning rejects", async () => {
     const harness = createWorkspaceApi();
+    const failedProcess = singleProcessActivity({
+      activity_id: "activity_plan_generation",
+      error: {
+        code: "provider_error",
+        diagnostic: {
+          reason: "provider_request_failed",
+          schema_version: 1,
+          stage: "model_planning",
+        },
+        retryable: true,
+      },
+      kind: "plan_generation",
+      status: "failed",
+    });
     harness.agent.plan.mockRejectedValue(Object.assign(
       new Error("Authorization: Bearer private-token"),
       { code: "timeout" },
@@ -1036,13 +1135,32 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a launch video.",
     );
+    harness.agent.current.mockResolvedValue({
+      activity: failedProcess,
+      availability: {
+        available: true,
+        capability_defaults: {},
+        capability_catalog: CAPABILITY_CATALOG,
+        planning_default: {
+          model_id: "text-model",
+          profile_id: PROFILE_ID,
+          provider_id: "reviewed-provider",
+        },
+      },
+      session: FAILED_PROVIDER,
+    });
     await user.click(screen.getByRole("button", { name: "Create" }));
 
     const conversation = await screen.findByRole("log", { name: "Agent conversation" });
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
       .toContain("Create a launch video.");
-    expect((await within(conversation).findByRole("alert")).textContent)
-      .toContain("Planning provider call failed");
+    expect((await within(conversation).findAllByRole("alert")).some(({ textContent }) =>
+      textContent?.includes("Model planning failed") === true &&
+      textContent.includes("Check your network")
+    )).toBe(true);
+    expect(await within(conversation).findByRole("button", {
+      name: "Process needs attention",
+    })).toBeDefined();
     expect(container.textContent).not.toContain("private-token");
   });
 

@@ -2459,7 +2459,108 @@ describe("AgentUtilityService", () => {
       "persist:running",
       "publish:agent.activity",
       "persist:completed",
+      "publish:agent.activity-unavailable",
     ]);
+  });
+
+  it("keeps the sequence monotonic when an older snapshot read finishes after a write", async () => {
+    const oldSnapshot = agentActivitySnapshotSchema.parse({
+      activities: [{
+        activity_id: `${SESSION_ID}.request_resolution`,
+        agent_session_id: SESSION_ID,
+        detail: {
+          pipeline: { id: "standard", version: "1.0.0" },
+          target_artifact_count: 1,
+        },
+        kind: "request_resolution",
+        schema_version: 1,
+        sequence: 1,
+        status: "completed",
+        timestamp: NOW,
+      }],
+      agent_session_id: SESSION_ID,
+      last_sequence: 1,
+      schema_version: 1,
+    });
+    let resolveOldRead!: (snapshot: typeof oldSnapshot) => void;
+    const oldRead = new Promise<typeof oldSnapshot>((resolve) => { resolveOldRead = resolve; });
+    let reads = 0;
+    const appended: number[] = [];
+    const journal = new AgentActivityJournal({
+      clock: { now: () => NOW },
+      publish() {},
+      store: {
+        async append(event) {
+          appended.push(event.sequence);
+          return agentActivitySnapshotSchema.parse({
+            activities: [event],
+            agent_session_id: SESSION_ID,
+            last_sequence: event.sequence,
+            schema_version: 1,
+          });
+        },
+        async get() {
+          reads += 1;
+          return reads === 1 ? oldRead : oldSnapshot;
+        },
+        async interruptOpen() { return oldSnapshot; },
+      },
+    });
+
+    const staleRead = journal.snapshot(SESSION_ID);
+    await journal.record({
+      activity_id: `${SESSION_ID}.plan_generation`,
+      agent_session_id: SESSION_ID,
+      kind: "plan_generation",
+      status: "running",
+    });
+    resolveOldRead(oldSnapshot);
+    await staleRead;
+    await journal.record({
+      activity_id: `${SESSION_ID}.plan_validation`,
+      agent_session_id: SESSION_ID,
+      kind: "plan_validation",
+      status: "running",
+    });
+
+    expect(appended).toEqual([2, 3]);
+  });
+
+  it("does not mark a persisted journal unavailable when live publication fails", async () => {
+    let snapshot = agentActivitySnapshotSchema.parse({
+      activities: [],
+      agent_session_id: SESSION_ID,
+      last_sequence: 0,
+      schema_version: 1,
+    });
+    const journal = new AgentActivityJournal({
+      clock: { now: () => NOW },
+      publish() { throw new Error("renderer_detached"); },
+      store: {
+        async append(event) {
+          snapshot = agentActivitySnapshotSchema.parse({
+            activities: [event],
+            agent_session_id: SESSION_ID,
+            last_sequence: event.sequence,
+            schema_version: 1,
+          });
+          return snapshot;
+        },
+        async get() { return snapshot; },
+        async interruptOpen() { return snapshot; },
+      },
+    });
+
+    await expect(journal.record({
+      activity_id: `${SESSION_ID}.plan_generation`,
+      agent_session_id: SESSION_ID,
+      kind: "plan_generation",
+      status: "running",
+    })).resolves.toBeUndefined();
+    await expect(journal.snapshot(SESSION_ID)).resolves.toMatchObject({
+      record_status: "available",
+      snapshot: { last_sequence: 1 },
+    });
   });
 
   it("recovers activity snapshots and resolves them only by authoritative task ID", async () => {
@@ -3172,7 +3273,11 @@ describe("DesktopAgentPlanningPreparer", () => {
       runtime: {
         async selection() {
           return {
-            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG.map((entry) => ({
+              ...entry,
+              model_display_name: "org/fixture",
+              provider_display_name: "C:\\providers\\reviewed",
+            })) as never,
             model_digest: "d".repeat(64),
             model_id: "fixture",
             planning_model_digest: "d".repeat(64),
@@ -3190,7 +3295,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       toolMetadata: [],
     });
 
-    await preparer.prepare(agentGoalRequestSchema.parse(GOAL), SESSION_ID);
+    const prepared = await preparer.prepare(agentGoalRequestSchema.parse(GOAL), SESSION_ID);
 
     expect(activities).toEqual([
       expect.objectContaining({ kind: "request_resolution", status: "running" }),
@@ -3205,13 +3310,14 @@ describe("DesktopAgentPlanningPreparer", () => {
       expect.objectContaining({ kind: "model_selection", status: "running" }),
       expect.objectContaining({
         detail: {
-          model_display_name: "fixture",
-          provider_display_name: "Deterministic",
+          model_display_name: "Configured model",
+          provider_display_name: "Configured provider",
         },
         kind: "model_selection",
         status: "completed",
       }),
     ]);
+    expect(prepared.context_report).toBe(EMPTY_ASSEMBLY_REPORT);
   });
 
   it("projects only actual managed Tool trace entries into safe activities", async () => {

@@ -415,9 +415,18 @@ export const agentActivityStatusEventSchema = z.object({
   schema_version: z.literal(1),
 }).strict();
 
+export const agentActivityRecordStatusEventSchema = z.object({
+  activity: z.object({
+    agent_session_id: agentSessionIdSchema,
+    record_status: z.literal("unavailable"),
+  }).strict(),
+  schema_version: z.literal(1),
+}).strict();
+
 export const agentSubscriptionEventSchema = z.union([
   agentStatusEventSchema,
   agentActivityStatusEventSchema,
+  agentActivityRecordStatusEventSchema,
 ]);
 
 export const agentActivityForTaskRequestSchema = z.object({
@@ -452,6 +461,9 @@ export const agentDesktopErrorSchema = z.object({
 export type AgentAvailabilityV1 = z.infer<typeof agentAvailabilitySchema>;
 export type AgentActivityForTaskRequestV1 = z.infer<typeof agentActivityForTaskRequestSchema>;
 export type AgentActivitySnapshotViewV1 = z.infer<typeof agentActivitySnapshotViewSchema>;
+export type AgentActivityRecordStatusEventV1 = z.infer<
+  typeof agentActivityRecordStatusEventSchema
+>;
 export type AgentActivityStatusEventV1 = z.infer<typeof agentActivityStatusEventSchema>;
 export type AgentApprovalDecisionV1 = z.infer<typeof agentApprovalDecisionIpcSchema>;
 export type AgentApprovalDecisionIpcV1 = z.infer<typeof agentApprovalDecisionIpcSchema>;
