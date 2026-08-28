@@ -516,8 +516,8 @@ test("closes the native main window without reporting cleanup failure", async ({
   runtimeLog,
 }) => {
   await expectSecureLaunch(electronApp, page);
-  const exited = new Promise<void>((resolveExit) => {
-    electronApp.process().once("exit", () => resolveExit());
+  const closed = new Promise<number | null>((resolveClose) => {
+    electronApp.process().once("close", (code) => resolveClose(code));
   });
 
   await electronApp.evaluate(({ BrowserWindow }) => {
@@ -527,9 +527,9 @@ test("closes the native main window without reporting cleanup failure", async ({
     }
     window.close();
   });
-  await exited;
+  const exitCode = await closed;
 
-  expect(electronApp.process().exitCode).toBe(0);
+  expect(exitCode).toBe(0);
   expect(runtimeLog.join("\n")).not.toContain(
     '"event":"desktop.window_cleanup_failed"',
   );

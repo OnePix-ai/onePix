@@ -97,6 +97,7 @@ class FakeSession implements SessionPolicyAdapter {
 
 interface WindowHarnessOptions {
   destroyFailures?: number;
+  listenerDisposalFailure?: () => unknown;
   listenerDisposalFailures?: number;
   failAt?:
     | "close-during-listener"
@@ -169,6 +170,9 @@ function createWindowHarness(options: WindowHarnessOptions = {}) {
             listenerDisposals += 1;
             if (listenerDisposalFailures > 0) {
               listenerDisposalFailures -= 1;
+              if (options.listenerDisposalFailure !== undefined) {
+                throw options.listenerDisposalFailure();
+              }
               throw new Error("listener disposal failed");
             }
             closeListener = undefined;
@@ -530,6 +534,28 @@ describe("createMainWindow", () => {
     expect(failure).toEqual(expect.objectContaining({
       cause: expect.objectContaining({ message: "destroy failed" }),
       message: "Main window cleanup failed: window",
+    }));
+    controller.dispose();
+  });
+
+  it("preserves a nullish first cleanup cause across later failures", async () => {
+    const harness = createWindowHarness({
+      destroyFailures: 1,
+      listenerDisposalFailure: () => null,
+      listenerDisposalFailures: 1,
+    });
+    const controller = await createMainWindow(harness.dependencies);
+    let failure: unknown;
+
+    try {
+      controller.dispose();
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toEqual(expect.objectContaining({
+      cause: null,
+      message: "Main window cleanup failed: closed-listener, window",
     }));
     controller.dispose();
   });

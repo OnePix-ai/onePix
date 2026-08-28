@@ -63,7 +63,9 @@ class WindowCleanup {
         try {
           action.dispose();
         } catch (error) {
-          firstFailure ??= error;
+          if (failed.length === 0) {
+            firstFailure = error;
+          }
           failed.push(action);
         }
       }
