@@ -75,7 +75,7 @@ const maximumMachineReportBytes = 128 * 1_024 * 1_024;
 const maximumProductionFileBytes = 16 * 1_024 * 1_024;
 const reviewedAgentApiPath = "apps/desktop/src/preload/agent-api.ts";
 const reviewedAgentApiSha256 =
-  "cedd3fd40bb4b6e7bf3462dfcceefa4b9c60bcf94511b7574746bd15a9e3a18c";
+  "c40511593820455488feb7ee3d11fe42b24cc5dc286edfa1a4a85e01c1d61142";
 const textExtensions = new Set([".cjs", ".js", ".json", ".mjs", ".py", ".ts"]);
 const repeatNamePattern = PROVIDER_VERIFICATION_REPEAT_TEST_NAMES
   .map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))

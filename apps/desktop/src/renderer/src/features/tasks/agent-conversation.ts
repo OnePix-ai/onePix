@@ -3,7 +3,7 @@ import {
   type AgentActivitySnapshotViewV1,
   type AgentActivityStatusEventV1,
   type AgentSessionViewV1,
-} from "@onepix/contracts";
+} from "@onepix/contracts/agent";
 
 export const MAX_AGENT_CONVERSATION_TURNS = 64;
 
