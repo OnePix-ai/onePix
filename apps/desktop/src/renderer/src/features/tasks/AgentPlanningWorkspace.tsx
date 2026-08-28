@@ -22,7 +22,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import type { AgentApi } from "../../../../preload/agent-api.js";
 import type { OnePixApi } from "../../../../preload/api.js";
-import { useAgentSession } from "../../hooks/useAgentSession.js";
+import {
+  useAgentSession,
+  type AgentSessionRecoveryScope,
+} from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import {
   AgentConversationTimeline,
@@ -81,6 +84,8 @@ interface AgentPlanningWorkspaceProps {
     execution: AgentPlanSummaryV1["execution"],
   ) => void;
   readonly projectId?: string;
+  readonly recoverExistingSession?: boolean;
+  readonly recoveryScope?: AgentSessionRecoveryScope;
   readonly referencedDocument?: AgentDocumentViewV1;
   readonly settings?: React.ReactNode;
   readonly taskCreationDefaults?: TaskCreationDefaultsV1;
@@ -97,6 +102,8 @@ export function AgentPlanningWorkspace({
   onExecutionStarted,
   onInitializationChange,
   projectId,
+  recoverExistingSession = true,
+  recoveryScope,
   referencedDocument,
   settings,
   taskCreationDefaults,
@@ -105,7 +112,10 @@ export function AgentPlanningWorkspace({
   workspace,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
-  const controller = useAgentSession(api, utilityReady);
+  const controller = useAgentSession(api, utilityReady, {
+    recoverExistingSession,
+    ...(recoveryScope === undefined ? {} : { recoveryScope }),
+  });
   const [editing, setEditing] = useState(true);
   const [goal, setGoal] = useState(
     (initialDraft ?? defaultTaskCreationDraft("agent")).goal,
@@ -339,110 +349,112 @@ export function AgentPlanningWorkspace({
         className="agent-composer"
         role="group"
       >
-        {settings}
-        {showReview && controller.errorCode !== undefined ? (
-          <p className="agent-inline-status" role="alert">
-            {actionStatusText}
-          </p>
-        ) : null}
-        {availableManagedTools.length > 0 ? (
-          <fieldset
-            aria-label={t("agent.managedTools.group")}
-            className="agent-managed-tools"
-            disabled={busy || showReview}
-          >
-            <legend>{t("agent.managedTools.group")}</legend>
-            <p className="quiet-text">{t("agent.managedTools.notice")}</p>
-            <div className="agent-managed-tools__choices">
-              {availableManagedTools.map((tool) => (
-                <label key={tool}>
-                  <input
-                    checked={selectedManagedTools.includes(tool)}
-                    onChange={() => toggleManagedTool(tool)}
-                    type="checkbox"
-                  />
-                  <span>{t(`agent.managedTools.${tool}`)}</span>
-                </label>
-              ))}
-            </div>
-            <label className="field-label">
-              <span>{t("agent.managedTools.budget")}</span>
-              <select
-                disabled={selectedManagedTools.length === 0}
-                onChange={(event) => setManagedToolBudget(Number(event.currentTarget.value))}
-                value={managedToolBudget}
-              >
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => (
-                  <option key={value} value={value}>{value}</option>
-                ))}
-              </select>
-            </label>
-          </fieldset>
-        ) : null}
-        <label className="field-label" htmlFor="agent-goal">
-          <span>{t("agent.goal.label")}</span>
-          <textarea
-            {...(goalTooLong ? { "aria-describedby": "agent-goal-error" } : {})}
-            disabled={busy || showReview}
-            id="agent-goal"
-            onChange={(event) => setGoal(event.currentTarget.value)}
-            placeholder={t("agent.goal.placeholder")}
-            ref={goalRef}
-            rows={4}
-            value={goal}
-          />
-          {goalTooLong ? (
-            <span className="error-text" id="agent-goal-error" role="alert">
-              {t("agent.goal.tooLong")}
-            </span>
+        <div className="agent-composer__body">
+          {settings}
+          {showReview && controller.errorCode !== undefined ? (
+            <p className="agent-inline-status" role="alert">
+              {actionStatusText}
+            </p>
           ) : null}
-        </label>
-        <div className="agent-composer-toolbar">
-          <button
-            className="agent-attachment-button"
-            disabled={busy || showReview}
-            onClick={() => void controller.importDocument()}
-            title={t("agent.action.addContext")}
-            type="button"
-          >
-            <Paperclip aria-hidden="true" size={16} />
-            {t("agent.action.addContext")}
-          </button>
-          <AgentSkillPicker
-            disabled={busy || showReview}
-            libraryApi={libraryApi}
-            onChange={setSelectedSkills}
-            onValidityChange={setSelectedSkillsValid}
-            selected={selectedSkills}
-          />
-        </div>
-        {controller.documents.length > 0 ? (
-          <ul aria-label={t("agent.context.list")} className="agent-context-list">
-            {controller.documents.map((document) => (
-              <li key={document.document_id}>
-                <span>{document.display_label}</span>
-                <button
-                  aria-label={t("agent.action.removeContext", { name: document.display_label })}
-                  className="icon-button"
-                  disabled={busy || showReview}
-                  onClick={() => void controller.removeDocument(document.document_id)}
-                  title={t("agent.action.removeContext", { name: document.display_label })}
-                  type="button"
+          {availableManagedTools.length > 0 ? (
+            <fieldset
+              aria-label={t("agent.managedTools.group")}
+              className="agent-managed-tools"
+              disabled={busy || showReview}
+            >
+              <legend>{t("agent.managedTools.group")}</legend>
+              <p className="quiet-text">{t("agent.managedTools.notice")}</p>
+              <div className="agent-managed-tools__choices">
+                {availableManagedTools.map((tool) => (
+                  <label key={tool}>
+                    <input
+                      checked={selectedManagedTools.includes(tool)}
+                      onChange={() => toggleManagedTool(tool)}
+                      type="checkbox"
+                    />
+                    <span>{t(`agent.managedTools.${tool}`)}</span>
+                  </label>
+                ))}
+              </div>
+              <label className="field-label">
+                <span>{t("agent.managedTools.budget")}</span>
+                <select
+                  disabled={selectedManagedTools.length === 0}
+                  onChange={(event) => setManagedToolBudget(Number(event.currentTarget.value))}
+                  value={managedToolBudget}
                 >
-                  <Trash2 aria-hidden="true" size={16} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {controller.availability?.available === true ? (
-          <AgentModelSettings
-            availability={controller.availability}
-            disabled={busy || showReview}
-            onChange={setModelOverrides}
-            {...(modelOverrides === undefined ? {} : { modelOverrides })}
-          />
-        ) : null}
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => (
+                    <option key={value} value={value}>{value}</option>
+                  ))}
+                </select>
+              </label>
+            </fieldset>
+          ) : null}
+          <label className="field-label" htmlFor="agent-goal">
+            <span>{t("agent.goal.label")}</span>
+            <textarea
+              {...(goalTooLong ? { "aria-describedby": "agent-goal-error" } : {})}
+              disabled={busy || showReview}
+              id="agent-goal"
+              onChange={(event) => setGoal(event.currentTarget.value)}
+              placeholder={t("agent.goal.placeholder")}
+              ref={goalRef}
+              rows={4}
+              value={goal}
+            />
+            {goalTooLong ? (
+              <span className="error-text" id="agent-goal-error" role="alert">
+                {t("agent.goal.tooLong")}
+              </span>
+            ) : null}
+          </label>
+          <div className="agent-composer-toolbar">
+            <button
+              className="agent-attachment-button"
+              disabled={busy || showReview}
+              onClick={() => void controller.importDocument()}
+              title={t("agent.action.addContext")}
+              type="button"
+            >
+              <Paperclip aria-hidden="true" size={16} />
+              {t("agent.action.addContext")}
+            </button>
+            <AgentSkillPicker
+              disabled={busy || showReview}
+              libraryApi={libraryApi}
+              onChange={setSelectedSkills}
+              onValidityChange={setSelectedSkillsValid}
+              selected={selectedSkills}
+            />
+          </div>
+          {controller.documents.length > 0 ? (
+            <ul aria-label={t("agent.context.list")} className="agent-context-list">
+              {controller.documents.map((document) => (
+                <li key={document.document_id}>
+                  <span>{document.display_label}</span>
+                  <button
+                    aria-label={t("agent.action.removeContext", { name: document.display_label })}
+                    className="icon-button"
+                    disabled={busy || showReview}
+                    onClick={() => void controller.removeDocument(document.document_id)}
+                    title={t("agent.action.removeContext", { name: document.display_label })}
+                    type="button"
+                  >
+                    <Trash2 aria-hidden="true" size={16} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {controller.availability?.available === true ? (
+            <AgentModelSettings
+              availability={controller.availability}
+              disabled={busy || showReview}
+              onChange={setModelOverrides}
+              {...(modelOverrides === undefined ? {} : { modelOverrides })}
+            />
+          ) : null}
+        </div>
 
         {!showReview ? (
           <div className="agent-planning-actions">

@@ -121,8 +121,8 @@ describe("AgentModelSettings", () => {
       .toBe(true);
     const chips = container.querySelectorAll(".agent-model-settings__chips span");
     expect([...chips].map((chip) => chip.textContent)).toEqual([
-      "Planning · Studio · Planning model",
-      "Image · Media · Image model · Portrait workflow",
+      "Planning · Planning model",
+      "Image · Image model · Portrait workflow",
     ]);
 
     await userEvent.click(summary);

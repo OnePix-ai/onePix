@@ -22,8 +22,9 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { TemplateEntryRequest } from "../templates/template-entry.js";
+import type { AgentSessionRecoveryScope } from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import type { TemplateEntryRequest } from "../templates/template-entry.js";
 import { AssetCreateForm } from "./AssetCreateForm.js";
 import { ActionTransferForm } from "./ActionTransferForm.js";
 import { AgentPlanningWorkspace } from "./AgentPlanningWorkspace.js";
@@ -62,6 +63,8 @@ interface TaskWorkspaceProps {
   ) => void) | undefined;
   readonly onOpenTemplates?: (() => void) | undefined;
   readonly projectId?: string;
+  readonly recoverAgentSession?: boolean;
+  readonly agentSessionRecoveryScope?: AgentSessionRecoveryScope;
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
@@ -96,6 +99,8 @@ export function TaskWorkspace({
   onFileReferenceTargetChange,
   onOpenTemplates,
   projectId,
+  recoverAgentSession = true,
+  agentSessionRecoveryScope,
   templateEntry,
   utilityReady,
   workflowCatalogRevision,
@@ -789,6 +794,10 @@ export function TaskWorkspace({
             onInitializationChange={setAgentInitializing}
             onExecutionStarted={onAgentExecutionStarted}
             {...(projectId === undefined ? {} : { projectId })}
+            recoverExistingSession={recoverAgentSession}
+            {...(agentSessionRecoveryScope === undefined
+              ? {}
+              : { recoveryScope: agentSessionRecoveryScope })}
             {...(agentDocument === undefined ? {} : { referencedDocument: agentDocument })}
             settings={contextControls}
             {...(taskCreationDefaults === undefined ? {} : { taskCreationDefaults })}

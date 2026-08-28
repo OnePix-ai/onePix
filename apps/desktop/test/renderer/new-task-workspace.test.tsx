@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { agentSessionViewSchema } from "@onepix/contracts";
 import type {
   AgentPlanRequestIpcV1,
   AgentDocumentViewV1,
@@ -47,6 +48,20 @@ const AGENT_PLANNING_DEFAULT = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "planning-provider",
 } as const;
+
+function failedAgentSession(goal: string, seed: string): AgentSessionViewV1 {
+  return agentSessionViewSchema.parse({
+    agent_session_id: `agt_${seed.repeat(32)}`,
+    created_at: "2026-08-27T12:00:00.000Z",
+    error: { code: "internal_error", retryable: true },
+    goal,
+    owner_token: `agt_owner_${seed.repeat(64)}`,
+    revision: 2,
+    schema_version: 1,
+    status: "failed",
+    updated_at: "2026-08-27T12:01:00.000Z",
+  });
+}
 
 const PROJECTS = [
   {
@@ -443,7 +458,8 @@ describe("NewTaskWorkspace", () => {
     const composer = screen.getByRole("group", { name: "Agent 创作区" });
     const settings = screen.getByRole("button", { name: "任务设置" });
     expect(within(composer).getByRole("button", { name: "任务设置" })).toBe(settings);
-    expect(composer.firstElementChild).toBe(settings.closest(".new-task-settings"));
+    expect(composer.querySelector(".agent-composer__body")?.firstElementChild)
+      .toBe(settings.closest(".new-task-settings"));
     expect(screen.queryByLabelText("创作建议")).toBeNull();
     expect(screen.queryByRole("log", { name: "Agent 对话" })).toBeNull();
     expect(settings.getAttribute("aria-expanded")).toBe("false");
@@ -500,6 +516,86 @@ describe("NewTaskWorkspace", () => {
     const goal = await screen.findByRole("textbox", { name: "描述你想创作的内容" });
     expect((goal as HTMLTextAreaElement).value).toBe("");
     expect(screen.queryByRole("button", { name: "制作一支新品发布短片" })).toBeNull();
+  });
+
+  it("does not restore a previous Agent conversation for a fresh draft revision", async () => {
+    const harness = apiHarness();
+    vi.mocked(harness.api.agent.current).mockResolvedValue({
+      availability: {
+        available: true,
+        capability_defaults: {},
+        capability_catalog: AGENT_CAPABILITY_CATALOG,
+        planning_default: AGENT_PLANNING_DEFAULT,
+      },
+      session: failedAgentSession("上一个任务的历史对话", "a"),
+    });
+
+    renderWorkspace({
+      display_title: "新任务",
+      draftRevision: 1,
+      locked: false,
+      output_policy: "global",
+      reconfirmOutput: false,
+    }, { api: harness.api });
+
+    await waitFor(() => expect((screen.getByRole("switch", {
+      name: "手动参数",
+    }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole("log", { name: "Agent 对话" })).toBeNull();
+    expect(screen.queryByText("上一个任务的历史对话")).toBeNull();
+  });
+
+  it("restores the session created by the same fresh draft after switching modes", async () => {
+    const harness = apiHarness();
+    const availability = {
+      available: true,
+      capability_defaults: {},
+      capability_catalog: AGENT_CAPABILITY_CATALOG,
+      planning_default: AGENT_PLANNING_DEFAULT,
+    } as const;
+    const previous = failedAgentSession("旧草稿对话", "a");
+    const currentDraft = failedAgentSession("本草稿创建的对话", "c");
+    vi.mocked(harness.api.agent.current).mockResolvedValue({
+      availability,
+      session: previous,
+    });
+    harness.agentPlan.mockImplementation(async () => {
+      vi.mocked(harness.api.agent.current).mockResolvedValue({
+        availability,
+        session: currentDraft,
+      });
+      return currentDraft;
+    });
+    renderWorkspace({
+      display_title: "新任务",
+      draftRevision: 1,
+      locked: false,
+      output_policy: "global",
+      reconfirmOutput: false,
+    }, { api: harness.api });
+    const user = userEvent.setup();
+
+    await waitFor(() => expect((screen.getByRole("switch", {
+      name: "手动参数",
+    }) as HTMLButtonElement).disabled).toBe(false));
+    await user.type(
+      screen.getByRole("textbox", { name: "描述你想创作的内容" }),
+      "本草稿创建的对话",
+    );
+    await user.click(screen.getByRole("button", { name: "创建" }));
+    const initialConversation = await screen.findByRole("log", { name: "Agent 对话" });
+    expect(within(initialConversation).getByRole("article", { name: "你" }).textContent)
+      .toContain("本草稿创建的对话");
+
+    const manual = screen.getByRole("switch", { name: "手动参数" });
+    await waitFor(() => expect((manual as HTMLButtonElement).disabled).toBe(false));
+    await user.click(manual);
+    await user.click(screen.getByRole("switch", { name: "手动参数" }));
+
+    const conversation = await screen.findByRole("log", { name: "Agent 对话" });
+    expect(within(conversation).getByRole("article", { name: "你" }).textContent)
+      .toContain("本草稿创建的对话");
+    expect(within(conversation).queryByText("旧草稿对话")).toBeNull();
   });
 
   it("keeps the workspace editable while Agent restores its current session", async () => {

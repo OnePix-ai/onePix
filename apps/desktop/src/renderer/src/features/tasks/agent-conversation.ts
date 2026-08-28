@@ -30,7 +30,10 @@ export function attachAgentSession(
   const matchingIndex = findLastIndex(turns, (turn) =>
     turn.session?.agent_session_id === session.agent_session_id
   );
-  const targetIndex = pendingIndex >= 0 ? pendingIndex : matchingIndex;
+  const revisedGoalTargetsPending = pendingIndex >= 0 && (
+    matchingIndex < 0 || turns[matchingIndex]?.goal !== session.goal
+  );
+  const targetIndex = revisedGoalTargetsPending ? pendingIndex : matchingIndex;
   if (targetIndex < 0) return restoreAgentSessionTurn(turns, session);
   const current = turns[targetIndex]!;
   if (

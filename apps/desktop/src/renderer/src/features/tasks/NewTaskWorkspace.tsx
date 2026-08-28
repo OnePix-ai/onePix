@@ -8,8 +8,9 @@ import { ChevronDown, Folder, Globe2, Settings2 } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
-import type { TemplateEntryRequest } from "../templates/template-entry.js";
+import { createAgentSessionRecoveryScope } from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import type { TemplateEntryRequest } from "../templates/template-entry.js";
 import type { WorkspaceState } from "../workspace/workspace-state.js";
 import { TaskWorkspace } from "./TaskWorkspace.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
@@ -54,6 +55,10 @@ export function NewTaskWorkspace({
 }: NewTaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const agentSessionRecoveryScope = useMemo(
+    () => createAgentSessionRecoveryScope(),
+    [selection.draftRevision],
+  );
   const selectedProject = selection.project_id === undefined
     ? undefined
     : projects.find(({ project_id }) => project_id === selection.project_id);
@@ -201,6 +206,7 @@ export function NewTaskWorkspace({
     >
       <TaskWorkspace
         agentWorkspace={workspace}
+        agentSessionRecoveryScope={agentSessionRecoveryScope}
         api={apiForWorkspace}
         {...(creationPreset === undefined ? {} : { creationPreset })}
         contextControls={contextControls}
@@ -212,6 +218,7 @@ export function NewTaskWorkspace({
         onFileReferenceTargetChange={onFileReferenceTargetChange}
         onOpenTemplates={onOpenTemplates}
         {...(selection.project_id === undefined ? {} : { projectId: selection.project_id })}
+        recoverAgentSession={selection.draftRevision === 0}
         {...(templateEntry === undefined ? {} : { templateEntry })}
         key={`${selection.draftRevision}:${creationPreset?.source_task_id ?? "fresh"}`}
         utilityReady={creationReady}

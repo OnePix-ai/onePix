@@ -156,9 +156,7 @@ function modelSelectionChips(
     if (selection === undefined) return [];
     const entry = findAgentModelCatalogEntry(availability.capability_catalog, selection);
     if (entry === undefined) return [`${label} · ${t("agent.modelSettings.unavailable")}`];
-    return [
-      `${label} · ${entry.alias.trim() || entry.provider_display_name} · ${optionLabel(entry)}`,
-    ];
+    return [`${label} · ${optionLabel(entry)}`];
   });
 }
 

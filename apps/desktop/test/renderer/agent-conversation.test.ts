@@ -95,6 +95,21 @@ describe("Agent conversation turns", () => {
     }]);
   });
 
+  it("keeps a late update on its matching session when a same-goal turn is pending", () => {
+    const previous = planningSession("f", "Create a launch video.", 1);
+    const previousUpdate = { ...previous, revision: 2 } as AgentSessionViewV1;
+    const completed = attachAgentSession(
+      appendAgentTurn([], "turn-1", previous.goal!),
+      previous,
+    );
+    const pending = appendAgentTurn(completed, "turn-2", previous.goal!);
+
+    expect(restoreAgentSessionTurn(pending, previousUpdate)).toEqual([
+      { goal: previous.goal, key: "turn-1", session: previousUpdate },
+      { goal: previous.goal, key: "turn-2" },
+    ]);
+  });
+
   it("fails only the newest pending turn with a bounded safe code", () => {
     const completed = attachAgentSession(
       appendAgentTurn([], "turn-1", "First"),

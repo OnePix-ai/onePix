@@ -4,7 +4,15 @@ import {
 } from "@onepix/agent-contracts";
 import type { RendererLibrarySummaryV1 } from "@onepix/contracts";
 import { Puzzle, X } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -20,6 +28,12 @@ export interface AgentSkillPickerProps {
 }
 
 type LoadState = "error" | "idle" | "loading" | "ready";
+interface PopupLayout {
+  readonly left: number;
+  readonly maxHeight: number;
+  readonly top: number;
+  readonly width: number;
+}
 type SelectableSkillSummary = RendererLibrarySummaryV1 & {
   readonly skill_reference: AgentSkillReferenceV1;
   readonly version: string;
@@ -35,9 +49,11 @@ export function AgentSkillPicker({
   const { t } = useI18n();
   const popupId = useId();
   const [open, setOpen] = useState(false);
+  const [popupLayout, setPopupLayout] = useState<PopupLayout>();
   const [records, setRecords] = useState<readonly SelectableSkillSummary[]>([]);
   const [state, setState] = useState<LoadState>("idle");
   const rootRef = useRef<HTMLDivElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async (): Promise<void> => {
@@ -63,8 +79,48 @@ export function AgentSkillPicker({
 
   const close = useCallback((restoreFocus: boolean): void => {
     setOpen(false);
+    setPopupLayout(undefined);
     if (restoreFocus) triggerRef.current?.focus();
   }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const update = (): void => {
+      const popup = popupRef.current;
+      const trigger = triggerRef.current;
+      if (popup === null || trigger === null) return;
+      const gap = 8;
+      const margin = 16;
+      const maximumHeight = 420;
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+      const triggerRect = trigger.getBoundingClientRect();
+      const width = Math.min(360, Math.max(0, viewportWidth - (margin * 2)));
+      const maximumLeft = Math.max(margin, viewportWidth - margin - width);
+      const left = Math.min(maximumLeft, Math.max(margin, triggerRect.right - width));
+      const availableAbove = Math.max(0, triggerRect.top - gap - margin);
+      const availableBelow = Math.max(0, viewportHeight - triggerRect.bottom - gap - margin);
+      const naturalHeight = Math.min(maximumHeight, popup.scrollHeight);
+      const opensAbove = availableAbove >= Math.min(naturalHeight, 160) ||
+        availableAbove >= availableBelow;
+      const maxHeight = Math.min(
+        maximumHeight,
+        opensAbove ? availableAbove : availableBelow,
+      );
+      const renderedHeight = Math.min(naturalHeight, maxHeight);
+      const top = opensAbove
+        ? triggerRect.top - gap - renderedHeight
+        : triggerRect.bottom + gap;
+      setPopupLayout({ left, maxHeight, top, width });
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [open, records.length, state]);
 
   useEffect(() => {
     if (!open) return;
@@ -167,7 +223,11 @@ export function AgentSkillPicker({
           aria-label={t("agent.skillPicker.label")}
           className="agent-skill-picker__popup"
           id={popupId}
+          ref={popupRef}
           role="dialog"
+          style={popupLayout === undefined
+            ? { visibility: "hidden" }
+            : popupLayout}
         >
           <div className="agent-skill-picker__heading">
             <strong>{t("agent.skillPicker.label")}</strong>

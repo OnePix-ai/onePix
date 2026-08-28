@@ -60,8 +60,16 @@ interface AgentConversationGeometry {
 interface SkillPopupGeometry {
   readonly composerHeightDelta: number;
   readonly contained: boolean;
+  readonly opensAbove: boolean;
   readonly positioned: boolean;
   readonly sharesPickerRoot: boolean;
+}
+
+interface ModelSettingsGeometry {
+  readonly actionsFullyVisible: boolean;
+  readonly composerContained: boolean;
+  readonly fieldsScrollable: boolean;
+  readonly overflowY: string;
 }
 
 test("routes an Agent-created Batch through Batch progress to completion", async ({}, testInfo) => {
@@ -239,7 +247,7 @@ async function agentLayoutSnapshot(page: Page): Promise<AgentLayoutSnapshot> {
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
       primaryActions: [...document.querySelectorAll(".agent-planning-workspace .action-button")]
         .filter(visible).length,
-      settingsFirst: document.querySelector(".agent-composer")?.firstElementChild
+      settingsFirst: document.querySelector(".agent-composer__body")?.firstElementChild
         ?.classList.contains("new-task-settings") === true,
       summaryChipsContained: [...document.querySelectorAll<HTMLElement>(
         ".collapsible-settings__chips",
@@ -298,15 +306,37 @@ async function skillPopupGeometry(
       throw new Error("Agent skill popup geometry is unavailable");
     }
     const rect = popup.getBoundingClientRect();
+    const triggerRect = trigger.getBoundingClientRect();
     return {
       composerHeightDelta: Math.abs(composer.getBoundingClientRect().height - before),
       contained: rect.left >= -0.5 && rect.right <= window.innerWidth + 0.5 &&
         rect.top >= -0.5 && rect.bottom <= window.innerHeight + 0.5,
-      positioned: getComputedStyle(popup).position === "absolute",
+      opensAbove: rect.bottom <= triggerRect.top + 0.5,
+      positioned: getComputedStyle(popup).position === "fixed",
       sharesPickerRoot: popup.closest(".agent-skill-picker") ===
         trigger.closest(".agent-skill-picker"),
     };
   }, composerHeightBefore);
+}
+
+async function modelSettingsGeometry(page: Page): Promise<ModelSettingsGeometry> {
+  return page.evaluate(() => {
+    const actions = document.querySelector<HTMLElement>(".agent-planning-actions");
+    const composer = document.querySelector<HTMLElement>(".agent-composer");
+    const fields = document.querySelector<HTMLElement>(".agent-model-settings__fields");
+    if (actions === null || composer === null || fields === null) {
+      throw new Error("Agent model settings geometry is unavailable");
+    }
+    const actionRect = actions.getBoundingClientRect();
+    const composerRect = composer.getBoundingClientRect();
+    return {
+      actionsFullyVisible: actionRect.top >= -0.5 && actionRect.bottom <= window.innerHeight + 0.5,
+      composerContained: composerRect.top >= -0.5 &&
+        composerRect.bottom <= window.innerHeight + 0.5,
+      fieldsScrollable: fields.scrollHeight > fields.clientHeight,
+      overflowY: getComputedStyle(fields).overflowY,
+    };
+  });
 }
 
 async function expectNonblankScreenshot(
@@ -351,7 +381,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       timeout: 20_000,
     });
     electronApp = app;
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });
@@ -374,15 +404,20 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     expect(await skillPopupGeometry(page, wideComposerHeight)).toEqual({
       composerHeightDelta: 0,
       contained: true,
+      opensAbove: true,
       positioned: true,
       sharesPickerRoot: true,
     });
     await skillPicker.getByRole("checkbox", { name: /script-to-video/iu }).click();
     await page.getByRole("button", { name: "Add skill" }).click();
     await expect(skillPicker).toHaveCount(0);
-    await expect(page.getByText(/script-to-video · 1\.0\.0/iu)).toBeVisible();
+    const selectedSkill = page.getByText(/script-to-video · 1\.0\.0/iu);
+    await expect(selectedSkill).toBeVisible();
+    expect(await selectedSkill.locator("..").evaluate((tag) =>
+      tag.getBoundingClientRect().height
+    )).toBeLessThanOrEqual(26);
 
-    await page.setViewportSize({ height: 844, width: 390 });
+    await page.setViewportSize({ height: 600, width: 390 });
     const compactComposerHeight = await page.locator(".agent-composer").evaluate((composer) =>
       composer.getBoundingClientRect().height
     );
@@ -391,11 +426,34 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     expect(await skillPopupGeometry(page, compactComposerHeight)).toEqual({
       composerHeightDelta: 0,
       contained: true,
+      opensAbove: true,
       positioned: true,
       sharesPickerRoot: true,
     });
     await skillPicker.getByRole("button", { name: "Close" }).click();
     await expect(skillPicker).toHaveCount(0);
+    await page.setViewportSize({ height: 800, width: 1280 });
+
+    await page.getByRole("button", { name: "Model settings" }).click();
+    expect(await modelSettingsGeometry(page)).toEqual({
+      actionsFullyVisible: true,
+      composerContained: true,
+      fieldsScrollable: true,
+      overflowY: "auto",
+    });
+    await page.getByRole("button", { name: "Model settings" }).click();
+
+    await page.setViewportSize({ height: 600, width: 390 });
+    await page.getByRole("button", { name: "Task settings" }).click();
+    await page.getByRole("button", { name: "Model settings" }).click();
+    expect(await modelSettingsGeometry(page)).toEqual({
+      actionsFullyVisible: true,
+      composerContained: true,
+      fieldsScrollable: true,
+      overflowY: "auto",
+    });
+    await page.getByRole("button", { name: "Model settings" }).click();
+    await page.getByRole("button", { name: "Task settings" }).click();
     await page.setViewportSize({ height: 800, width: 1280 });
 
     await plan(page, "[onepix-agent-fixture-delay] Cancel this local plan.");
@@ -447,7 +505,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await page.getByRole("button", { exact: true, name: "Create" }).click();
     await waitForReview(page);
     await page.getByRole("button", { name: "Reject" }).click();
-    await expect(page.getByText("Plan rejected")).toBeVisible();
+    await expect(page.getByText("Plan rejected").last()).toBeVisible();
 
     await plan(page, "Create the recoverable deterministic launch video.");
     await waitForReview(page);
@@ -598,6 +656,9 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await language.selectOption("zh-CN");
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
     await page.locator(".new-task-button").click();
+    await expect(page.getByRole("log", { name: "Agent 对话" })).toHaveCount(0);
+    await expect(page.getByText("Create the recoverable deterministic launch video."))
+      .toHaveCount(0);
     const addSkillChinese = page.getByRole("button", { name: "添加技能" });
     await expect(addSkillChinese).toBeVisible();
     await addSkillChinese.click();

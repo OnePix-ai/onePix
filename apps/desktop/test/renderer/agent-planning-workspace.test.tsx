@@ -116,6 +116,11 @@ const PLANNING = agentSessionViewSchema.parse({
   status: "planning",
   updated_at: NOW,
 });
+const PLANNING_SECOND = agentSessionViewSchema.parse({
+  ...PLANNING,
+  agent_session_id: `agt_${"d".repeat(32)}`,
+  owner_token: `agt_owner_${"e".repeat(64)}`,
+});
 const ASSEMBLING = agentSessionViewSchema.parse({
   ...PLANNING,
   status: "assembling",
@@ -1474,6 +1479,43 @@ describe("inline Agent planning workspace", () => {
       agent_session_id: SESSION_ID,
       owner_token: OWNER_TOKEN,
     });
+  });
+
+  it("keeps a newer fresh-session claim when a cancelled planning promise settles late", async () => {
+    const harness = createWorkspaceApi();
+    let resolveFirst!: (session: AgentSessionViewV1) => void;
+    harness.agent.plan
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveFirst = resolve;
+      }))
+      .mockImplementationOnce(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        recoverAgentSession={false}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a short product video.",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    harness.emit(PLANNING, 1);
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
+      .toHaveProperty("disabled", false));
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await act(async () => resolveFirst(PLANNING));
+    harness.emit(PLANNING_SECOND, 1);
+
+    expect(await screen.findByRole("button", { name: "Cancel" })).toBeDefined();
   });
 
   it("accepts an exact 256 KiB UTF-8 goal without a normal-use byte counter", async () => {

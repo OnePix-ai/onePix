@@ -34,6 +34,25 @@ export interface AgentSessionController {
   removeDocument(documentId: string): Promise<boolean>;
 }
 
+export interface AgentSessionRecoveryScope {
+  baselineInitialized: boolean;
+  ignoredSessionId: string | undefined;
+  ownedSessionId: string | undefined;
+}
+
+interface UseAgentSessionOptions {
+  readonly recoverExistingSession?: boolean;
+  readonly recoveryScope?: AgentSessionRecoveryScope;
+}
+
+export function createAgentSessionRecoveryScope(): AgentSessionRecoveryScope {
+  return {
+    baselineInitialized: false,
+    ignoredSessionId: undefined,
+    ownedSessionId: undefined,
+  };
+}
+
 const activeStatuses = new Set<AgentSessionViewV1["status"]>([
   "assembling",
   "awaiting_approval",
@@ -44,7 +63,9 @@ const activeStatuses = new Set<AgentSessionViewV1["status"]>([
 export function useAgentSession(
   api: AgentApi,
   utilityReady = true,
+  options: UseAgentSessionOptions = {},
 ): AgentSessionController {
+  const recoverExistingSession = options.recoverExistingSession ?? true;
   const [availability, setAvailability] = useState<AgentAvailabilityV1>();
   const [documents, setDocuments] = useState<readonly AgentDocumentViewV1[]>([]);
   const [errorCode, setErrorCode] = useState<string>();
@@ -56,10 +77,34 @@ export function useAgentSession(
     readonly sessionId: string;
     readonly value: number;
   } | undefined>(undefined);
+  const localRecoveryScope = useRef(createAgentSessionRecoveryScope());
+  const recoveryScope = options.recoveryScope ?? localRecoveryScope.current;
+  const claimSessionGeneration = useRef<number | undefined>(undefined);
   const sessionRef = useRef<AgentSessionViewV1 | undefined>(undefined);
 
-  const commitSession = useCallback((candidate: AgentSessionViewV1 | undefined) => {
+  const commitSession = useCallback((
+    candidate: AgentSessionViewV1 | undefined,
+    owned = false,
+  ) => {
     if (!mounted.current) return;
+    if (owned && candidate !== undefined) {
+      recoveryScope.ownedSessionId = candidate.agent_session_id;
+      claimSessionGeneration.current = undefined;
+    }
+    if (
+      candidate !== undefined &&
+      !recoverExistingSession &&
+      recoveryScope.ownedSessionId !== candidate.agent_session_id
+    ) {
+      if (
+        claimSessionGeneration.current === undefined ||
+        recoveryScope.ignoredSessionId === candidate.agent_session_id
+      ) {
+        return;
+      }
+      recoveryScope.ownedSessionId = candidate.agent_session_id;
+      claimSessionGeneration.current = undefined;
+    }
     const current = sessionRef.current;
     if (
       current !== undefined &&
@@ -71,7 +116,7 @@ export function useAgentSession(
     }
     sessionRef.current = candidate;
     setSession(candidate);
-  }, []);
+  }, [recoverExistingSession, recoveryScope]);
 
   const acceptStatus = useCallback((event: AgentStatusEventV1) => {
     const previous = sequence.current;
@@ -111,6 +156,10 @@ export function useAgentSession(
       (current) => {
         if (!mounted.current || generation !== operationGeneration.current) return;
         setAvailability(current.availability);
+        if (!recoverExistingSession && !recoveryScope.baselineInitialized) {
+          recoveryScope.baselineInitialized = true;
+          recoveryScope.ignoredSessionId = current.session?.agent_session_id;
+        }
         commitSession(current.session ?? undefined);
         setErrorCode(undefined);
       },
@@ -129,7 +178,14 @@ export function useAgentSession(
       operationGeneration.current += 1;
       dispose();
     };
-  }, [acceptStatus, api, commitSession, utilityReady]);
+  }, [
+    acceptStatus,
+    api,
+    commitSession,
+    recoverExistingSession,
+    recoveryScope,
+    utilityReady,
+  ]);
 
   useEffect(() => {
     if (operation !== "planning") return;
@@ -162,12 +218,13 @@ export function useAgentSession(
   ): Promise<AgentSessionViewV1 | undefined> => {
     if (operation !== undefined && !supersede) return undefined;
     const generation = ++operationGeneration.current;
+    if (nextOperation === "planning") claimSessionGeneration.current = generation;
     setOperation(nextOperation);
     setErrorCode(undefined);
     try {
       const next = await operationCall();
       if (!mounted.current || generation !== operationGeneration.current) return undefined;
-      commitSession(next);
+      commitSession(next, nextOperation === "planning");
       return next;
     } catch (error) {
       if (mounted.current && generation === operationGeneration.current) {
@@ -175,6 +232,12 @@ export function useAgentSession(
       }
       return undefined;
     } finally {
+      if (
+        nextOperation === "planning" &&
+        claimSessionGeneration.current === generation
+      ) {
+        claimSessionGeneration.current = undefined;
+      }
       if (mounted.current && generation === operationGeneration.current) {
         setOperation(undefined);
       }
