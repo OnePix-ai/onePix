@@ -4387,7 +4387,10 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control button span\s*\{[^}]*display:\s*none/s);
     expect(appCss).toMatch(/\.agent-message-bubble\s*\{[^}]*overflow-wrap:\s*anywhere/s);
     expect(appCss).toMatch(/\.agent-context-list li > span\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/s);
-    expect(appCss).toMatch(/\.agent-composer textarea:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/s);
+    expect(appCss).toMatch(/\.agent-composer textarea:focus-visible\s*\{[^}]*box-shadow:\s*inset 0 0 0 2px var\(--color-accent\)[^}]*outline:\s*none/s);
+    expect(appCss).toMatch(/\.agent-composer-toolbar\s*\{[^}]*justify-content:\s*flex-start/s);
+    expect(appCss).toMatch(/\.agent-skill-picker\s*\{[^}]*justify-content:\s*flex-start/s);
+    expect(appCss).not.toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.agent-composer-toolbar\s*\{[^}]*flex-direction:\s*column/s);
     expect(appCss).toMatch(/\.result-video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
     expect(appCss).toMatch(/\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(300px, 0\.82fr\) minmax\(0, 1\.18fr\)/s);
     expect(appCss).toMatch(/\.history-final-media\s*[^}]*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
