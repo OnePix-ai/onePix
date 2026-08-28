@@ -94,6 +94,7 @@ const ACTIVITY_UNAVAILABLE = agentActivityRecordStatusEventSchema.parse({
 });
 
 class FakePort implements IpcRendererPort {
+  readonly currentValues: unknown[] = [];
   readonly invocations: Array<{ channel: IpcChannel; request: unknown }> = [];
   readonly listeners = new Map<IpcEventChannel, Set<(value: unknown) => void>>();
   readonly teardown = new Set<() => void>();
@@ -111,7 +112,7 @@ class FakePort implements IpcRendererPort {
       case agentIpcChannels.reject:
         return { ok: true, value: SESSION };
       case agentIpcChannels.sessionCurrent:
-        return { ok: true, value: CURRENT };
+        return { ok: true, value: this.currentValues.shift() ?? CURRENT };
       case agentIpcChannels.subscribe:
         return { ok: true, value: SESSION };
       case agentIpcChannels.documentImport:
@@ -251,16 +252,27 @@ describe("closed Agent Preload API", () => {
     await Promise.resolve();
 
     expect(port.listeners.get(agentIpcChannels.subscribe)?.size).toBe(1);
-    expect(port.invocations.map(({ channel }) => channel)).toEqual([
+    await vi.waitFor(() => expect(port.invocations.map(({ channel }) => channel)).toEqual([
       agentIpcChannels.sessionCurrent,
       agentIpcChannels.subscribe,
-    ]);
+      agentIpcChannels.sessionCurrent,
+    ]));
     port.emit(agentIpcChannels.subscribe, STATUS);
     port.emit(agentIpcChannels.subscribe, ACTIVITY);
     port.emit(agentIpcChannels.subscribe, ACTIVITY_UNAVAILABLE);
     await vi.waitFor(() => {
-      expect(first).toEqual([STATUS, ACTIVITY, ACTIVITY_UNAVAILABLE]);
-      expect(second).toEqual([STATUS, ACTIVITY, ACTIVITY_UNAVAILABLE]);
+      expect(first).toEqual([
+        { current: CURRENT, schema_version: 1 },
+        STATUS,
+        ACTIVITY,
+        ACTIVITY_UNAVAILABLE,
+      ]);
+      expect(second).toEqual([
+        { current: CURRENT, schema_version: 1 },
+        STATUS,
+        ACTIVITY,
+        ACTIVITY_UNAVAILABLE,
+      ]);
     });
 
     unsubscribeFirst();
@@ -280,8 +292,42 @@ describe("closed Agent Preload API", () => {
 
     const unsubscribe = api.subscribe((event) => received.push(event));
     port.emit(agentIpcChannels.subscribe, ACTIVITY);
-    await vi.waitFor(() => expect(received).toEqual([ACTIVITY]));
+    await vi.waitFor(() => expect(received).toEqual([
+      ACTIVITY,
+      { current: CURRENT, schema_version: 1 },
+    ]));
 
+    unsubscribe();
+  });
+
+  it("reconciles the current snapshot after the Main subscription becomes active", async () => {
+    const failed = agentSessionViewSchema.parse({
+      ...SESSION,
+      error: { code: "provider_error", retryable: true },
+      revision: 3,
+      status: "failed",
+    });
+    const failedCurrent = agentCurrentSessionValueSchema.parse({
+      ...CURRENT,
+      activity: ACTIVITY_VIEW,
+      session: failed,
+    });
+    const port = new FakePort();
+    port.currentValues.push(CURRENT, failedCurrent);
+    const api = createAgentApi(port);
+    const received: unknown[] = [];
+
+    const unsubscribe = api.subscribe((event) => received.push(event));
+
+    await vi.waitFor(() => expect(received).toContainEqual({
+      current: failedCurrent,
+      schema_version: 1,
+    }));
+    expect(port.invocations.map(({ channel }) => channel)).toEqual([
+      agentIpcChannels.sessionCurrent,
+      agentIpcChannels.subscribe,
+      agentIpcChannels.sessionCurrent,
+    ]);
     unsubscribe();
   });
 

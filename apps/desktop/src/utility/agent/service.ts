@@ -3,7 +3,6 @@ import { z } from "zod";
 
 import {
   agentActivityEventSchema,
-  agentActivitySnapshotSchema,
   agentApprovalDecisionV1Schema,
   agentGoalRequestSchema,
   agentPlanRequestV2Schema,
@@ -23,6 +22,7 @@ import {
 import {
   agentActivityId,
   parseAgentExecutionRequest,
+  projectAgentActivityLabel,
   projectAgentExecutionCapabilities,
   recordAgentActivity,
 } from "@onepix/agent-planning";
@@ -74,15 +74,6 @@ import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 type AgentCommand = Extract<UtilityCommand, { type: `agent.${string}` }>;
-
-function activityDisplayLabel(value: string, fallback: string): string {
-  const normalized = value.trim();
-  return normalized.length > 0 &&
-      normalized.length <= 128 &&
-      !/[\/\\\r\n\p{Cc}\p{Cf}]/u.test(normalized)
-    ? normalized
-    : fallback;
-}
 
 export interface AgentUtilitySessionRepository {
   get(agentSessionId: string): Promise<AgentSessionV1 | undefined>;
@@ -166,12 +157,13 @@ export class AgentActivityJournal implements AgentActivitySink {
       });
     }
     try {
-      const snapshot = await this.#store.get(id) ?? agentActivitySnapshotSchema.parse({
-        activities: [],
-        agent_session_id: id,
-        last_sequence: 0,
-        schema_version: 1,
-      });
+      const snapshot = await this.#store.get(id);
+      if (snapshot === undefined) {
+        return agentActivitySnapshotViewSchema.parse({
+          agent_session_id: id,
+          record_status: "missing",
+        });
+      }
       this.#sequences.set(
         id,
         Math.max(this.#sequences.get(id) ?? 0, snapshot.last_sequence),
@@ -636,7 +628,10 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
                   status: "running",
                 });
                 const detail = {
-                  citations: [...entry.citations],
+                  citations: entry.citations.map(({ title, url }) => ({
+                    title: projectAgentActivityLabel(title, "Managed source"),
+                    url,
+                  })),
                   elapsed_ms: entry.elapsed_ms,
                   result_count: entry.result_count,
                   tool: entry.tool,
@@ -700,18 +695,18 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
           ? {}
           : {
               detail: {
-                model_display_name: activityDisplayLabel(
+                model_display_name: projectAgentActivityLabel(
                   selectedCatalogEntry.model_display_name,
                   "Configured model",
                 ),
-                provider_display_name: activityDisplayLabel(
+                provider_display_name: projectAgentActivityLabel(
                   selectedCatalogEntry.provider_display_name,
                   "Configured provider",
                 ),
                 ...(selectedCatalogEntry.workflow === undefined
                   ? {}
                   : {
-                      workflow_display_name: activityDisplayLabel(
+                      workflow_display_name: projectAgentActivityLabel(
                         selectedCatalogEntry.workflow.display_name,
                         "Configured workflow",
                       ),

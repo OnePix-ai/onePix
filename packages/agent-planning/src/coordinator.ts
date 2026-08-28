@@ -15,6 +15,7 @@ import {
 import { canonicalJson } from "./canonical.js";
 import {
   agentActivityId,
+  projectAgentActivityLabel,
   recordAgentActivity,
   type AgentActivityRecordInput,
 } from "./activity.js";
@@ -254,7 +255,13 @@ export class AgentPlanningCoordinator {
           activity_id: agentActivityId(agentSessionId, "knowledge_retrieval"),
           agent_session_id: agentSessionId,
           detail: {
-            citations: [...bundle.citations],
+            citations: bundle.citations.map((citation) => ({
+              ...citation,
+              display_label: projectAgentActivityLabel(
+                citation.display_label,
+                "Referenced source",
+              ),
+            })),
             cited_count: bundle.citations.length,
             retained_count: prepared.context_report.knowledge.retained_count,
             retrieved_count: prepared.context_report.knowledge.retrieved_count,

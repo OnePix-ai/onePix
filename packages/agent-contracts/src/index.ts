@@ -10,6 +10,7 @@ export {
 export {
   agentActivityEventSchema,
   agentActivityKindSchema,
+  agentActivityLabelSchema,
   agentActivitySnapshotSchema,
   agentActivityStatusSchema,
   MAX_AGENT_ACTIVITIES,

@@ -1,4 +1,7 @@
-import type { AgentActivityEventV1 } from "@onepix/agent-contracts";
+import {
+  agentActivityLabelSchema,
+  type AgentActivityEventV1,
+} from "@onepix/agent-contracts";
 
 type WithoutActivityEnvelope<Event> = Event extends unknown
   ? Omit<Event, "schema_version" | "sequence" | "timestamp">
@@ -16,6 +19,11 @@ export function agentActivityId(
   attempt = 1,
 ): string {
   return `${agentSessionId}.${kind}${attempt === 1 ? "" : `.${attempt}`}`;
+}
+
+export function projectAgentActivityLabel(value: string, fallback: string): string {
+  const parsed = agentActivityLabelSchema.safeParse(value);
+  return parsed.success ? parsed.data : agentActivityLabelSchema.parse(fallback);
 }
 
 export async function recordAgentActivity(

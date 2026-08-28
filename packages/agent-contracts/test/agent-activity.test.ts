@@ -154,6 +154,30 @@ describe("Agent activity contracts", () => {
     }
     expect(agentActivityEventSchema.safeParse(event({
       detail: {
+        citations: [{
+          chunk_id: "chunk-1",
+          content_digest: DIGEST,
+          display_label: "/private/brief.md",
+          document_id: "document-1",
+          scope: { id: "launch", kind: "project" },
+        }],
+        cited_count: 1,
+        retained_count: 1,
+        retrieved_count: 1,
+      },
+      kind: "knowledge_retrieval",
+    })).success).toBe(false);
+    expect(agentActivityEventSchema.safeParse(event({
+      detail: {
+        citations: [{ title: "C:\\sources\\brief.md", url: "https://example.com/source" }],
+        elapsed_ms: 1,
+        result_count: 1,
+        tool: "web_search",
+      },
+      kind: "managed_tool_invocation",
+    })).success).toBe(false);
+    expect(agentActivityEventSchema.safeParse(event({
+      detail: {
         citations: [{ title: "Unsafe", url: "http://example.com/source" }],
         elapsed_ms: 1,
         result_count: 1,

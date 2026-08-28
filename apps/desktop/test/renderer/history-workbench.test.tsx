@@ -196,7 +196,7 @@ describe("History Agent process", () => {
   it("keeps a historical Agent failure collapsed by default", async () => {
     renderHistory(FIRST_TASK, vi.fn(async () => failedActivity(FIRST_SESSION)));
 
-    const toggle = await screen.findByRole("button", { name: "Process needs attention" });
+    const toggle = await screen.findByRole("button", { name: /Failed during Model planning/u });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("alert")).toBeNull();
   });

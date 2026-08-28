@@ -177,6 +177,13 @@ describe("closed Agent desktop contracts", () => {
     }
     expect(agentActivitySnapshotViewSchema.parse({
       agent_session_id: SESSION_ID,
+      record_status: "missing",
+    })).toEqual({
+      agent_session_id: SESSION_ID,
+      record_status: "missing",
+    });
+    expect(agentActivitySnapshotViewSchema.parse({
+      agent_session_id: SESSION_ID,
       record_status: "unavailable",
     })).toEqual({
       agent_session_id: SESSION_ID,

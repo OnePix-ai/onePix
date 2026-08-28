@@ -198,7 +198,11 @@ export function useAgentSession(
     let dispose: () => void = () => undefined;
     try {
       dispose = api.subscribe((event) => {
-        if ("session" in event) acceptStatus(event);
+        if ("current" in event) {
+          setAvailability(event.current.availability);
+          commitSession(event.current.session ?? undefined);
+          acceptActivitySnapshot(event.current.activity);
+        } else if ("session" in event) acceptStatus(event);
         else if ("event" in event) acceptActivity(event);
         else acceptActivitySnapshot(event.activity);
       });
@@ -308,7 +312,10 @@ export function useAgentSession(
           const current = await api.current();
           if (mounted.current && generation === operationGeneration.current) {
             setAvailability(current.availability);
-            if (current.session !== null) {
+            if (
+              current.session !== null &&
+              current.session.agent_session_id !== recoveryScope.ignoredSessionId
+            ) {
               commitSession(current.session, true);
               acceptActivitySnapshot(current.activity);
             }
@@ -327,7 +334,7 @@ export function useAgentSession(
         setOperation(undefined);
       }
     }
-  }, [acceptActivitySnapshot, api, commitSession, operation]);
+  }, [acceptActivitySnapshot, api, commitSession, operation, recoveryScope]);
 
   const plan = useCallback((request: AgentPlanRequestIpcV1) =>
     runSession("planning", () => api.plan(request)), [api, runSession]);

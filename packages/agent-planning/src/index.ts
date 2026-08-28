@@ -15,6 +15,7 @@ export {
 } from "./canonical.js";
 export {
   agentActivityId,
+  projectAgentActivityLabel,
   recordAgentActivity,
   type AgentActivityRecordInput,
   type AgentActivitySink,

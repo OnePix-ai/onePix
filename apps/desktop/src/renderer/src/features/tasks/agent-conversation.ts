@@ -85,7 +85,7 @@ export function mergeAgentActivitySnapshot(
     return current;
   }
   if (!("event" in incoming)) {
-    if (incoming.record_status === "unavailable") return incoming;
+    if (incoming.record_status !== "available") return incoming;
     if (current?.record_status !== "available") return incoming;
     return availableActivitySnapshot(incomingSessionId, [
       ...current.snapshot.activities,

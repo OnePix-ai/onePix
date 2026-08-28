@@ -29,8 +29,17 @@ export interface AgentApi {
   plan(request: AgentPlanRequestIpcV1): Promise<AgentSessionViewV1>;
   reject(request: AgentRejectRequestV1): Promise<AgentSessionViewV1>;
   removeDocument(request: AgentDocumentRemoveRequestV1): Promise<void>;
-  subscribe(listener: (event: AgentSubscriptionEventV1) => void): () => void;
+  subscribe(listener: (event: AgentRendererSubscriptionEventV1) => void): () => void;
 }
+
+export interface AgentReconciliationEventV1 {
+  readonly current: AgentCurrentSessionValueV1;
+  readonly schema_version: 1;
+}
+
+export type AgentRendererSubscriptionEventV1 =
+  | AgentSubscriptionEventV1
+  | AgentReconciliationEventV1;
 
 export class AgentApiError extends Error {
   readonly code: string;
@@ -62,7 +71,7 @@ export function createAgentApi(port: IpcRendererPort): AgentApi {
     return response.data.value;
   };
 
-  const listeners = new Set<(event: AgentSubscriptionEventV1) => void>();
+  const listeners = new Set<(event: AgentRendererSubscriptionEventV1) => void>();
   const queue: AgentSubscriptionEventV1[] = [];
   let boundKey: string | undefined;
   let disposeNative: (() => void) | undefined;
@@ -107,6 +116,26 @@ export function createAgentApi(port: IpcRendererPort): AgentApi {
       boundKey = key;
       ready = true;
       flush();
+      try {
+        const current = await invoke(
+          agentIpcChannels.sessionCurrent,
+          {},
+        ) as AgentCurrentSessionValueV1;
+        if (
+          generation === currentGeneration &&
+          boundKey === key &&
+          current.session?.agent_session_id === session.agent_session_id &&
+          current.session.owner_token === session.owner_token
+        ) {
+          const event: AgentReconciliationEventV1 = Object.freeze({
+            current,
+            schema_version: 1,
+          });
+          for (const listener of [...listeners]) notify(listener, event);
+        }
+      } catch {
+        // Live delivery remains active; a later snapshot can reconcile this best-effort read.
+      }
     } catch {
       if (generation === currentGeneration) queue.length = 0;
     }
@@ -121,7 +150,9 @@ export function createAgentApi(port: IpcRendererPort): AgentApi {
     return session;
   };
 
-  const subscribe = (listener: (event: AgentSubscriptionEventV1) => void): (() => void) => {
+  const subscribe = (
+    listener: (event: AgentRendererSubscriptionEventV1) => void,
+  ): (() => void) => {
     if (typeof listener !== "function") throw new AgentApiError("invalid_request", false);
     listeners.add(listener);
     if (disposeNative === undefined) {
@@ -183,8 +214,8 @@ export function createAgentApi(port: IpcRendererPort): AgentApi {
 }
 
 function notify(
-  listener: (event: AgentSubscriptionEventV1) => void,
-  event: AgentSubscriptionEventV1,
+  listener: (event: AgentRendererSubscriptionEventV1) => void,
+  event: AgentRendererSubscriptionEventV1,
 ): void {
   try {
     Promise.resolve(listener(event)).catch(() => undefined);

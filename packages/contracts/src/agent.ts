@@ -406,6 +406,10 @@ export const agentActivitySnapshotViewSchema = z.discriminatedUnion("record_stat
   }).strict(),
   z.object({
     agent_session_id: agentSessionIdSchema,
+    record_status: z.literal("missing"),
+  }).strict(),
+  z.object({
+    agent_session_id: agentSessionIdSchema,
     record_status: z.literal("unavailable"),
   }).strict(),
 ]);

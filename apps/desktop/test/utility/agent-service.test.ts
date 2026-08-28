@@ -2399,6 +2399,23 @@ describe("DesktopAgentExecutionStartPort", () => {
 });
 
 describe("AgentUtilityService", () => {
+  it("distinguishes a missing legacy activity journal from storage failure", async () => {
+    const journal = new AgentActivityJournal({
+      clock: { now: () => NOW },
+      publish() {},
+      store: {
+        async append() { throw new Error("not used"); },
+        async get() { return undefined; },
+        async interruptOpen() { return undefined; },
+      },
+    });
+
+    await expect(journal.snapshot(SESSION_ID)).resolves.toEqual({
+      agent_session_id: SESSION_ID,
+      record_status: "missing",
+    });
+  });
+
   it("persists Agent activity before publishing and exposes bounded unavailable state", async () => {
     const effects: string[] = [];
     let snapshot = agentActivitySnapshotSchema.parse({
@@ -3377,7 +3394,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       duration_ms: 50,
       input_tokens: 10,
       managed_tool_trace: [{
-        citations: [{ title: "Reviewed source", url: "https://example.com/source" }],
+        citations: [{ title: "C:\\sources\\reviewed.md", url: "https://example.com/source" }],
         elapsed_ms: 25,
         result_count: 2,
         status: "completed",
@@ -3410,7 +3427,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       }),
       expect.objectContaining({
         detail: {
-          citations: [{ title: "Reviewed source", url: "https://example.com/source" }],
+          citations: [{ title: "Managed source", url: "https://example.com/source" }],
           elapsed_ms: 25,
           result_count: 2,
           tool: "web_search",

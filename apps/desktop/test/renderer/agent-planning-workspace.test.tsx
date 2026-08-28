@@ -518,7 +518,7 @@ describe("Agent process disclosure", () => {
     expect(container.textContent).not.toContain("Authorization: Bearer");
   });
 
-  it("names the running step in the collapsed summary and exposes live status semantics", async () => {
+  it("names the running step and exposes live status semantics while collapsed", () => {
     const running = singleProcessActivity({
       activity_id: "activity_plan_generation",
       kind: "plan_generation",
@@ -529,8 +529,37 @@ describe("Agent process disclosure", () => {
 
     const toggle = screen.getByRole("button", { name: "Working · Plan generation" });
     expect(toggle).toBeDefined();
-    await userEvent.click(toggle);
-    expect(screen.getByRole("status").textContent).toContain("Plan generation");
+    expect(screen.getByRole("status").textContent).toContain("Working · Plan generation");
+  });
+
+  it("distinguishes missing and interrupted process records from success", () => {
+    const { rerender } = render(<AgentProcessDisclosure snapshot={{
+      agent_session_id: SESSION_ID,
+      record_status: "missing",
+    }} />);
+
+    expect(screen.getByRole("button", { name: "No process record" }))
+      .toHaveProperty("disabled", true);
+
+    rerender(<AgentProcessDisclosure snapshot={agentActivitySnapshotViewSchema.parse({
+      record_status: "available",
+      snapshot: {
+        activities: [],
+        agent_session_id: SESSION_ID,
+        last_sequence: 0,
+        schema_version: 1,
+      },
+    })} />);
+    expect(screen.getByRole("button", { name: "No process record" }))
+      .toHaveProperty("disabled", true);
+
+    rerender(<AgentProcessDisclosure snapshot={singleProcessActivity({
+      activity_id: "activity_plan_generation",
+      kind: "plan_generation",
+      status: "interrupted",
+    })} />);
+    expect(screen.getByRole("button", { name: "Process interrupted · 1 step" }))
+      .toBeDefined();
   });
 
   it("opens a new failure once and respects a later manual collapse", async () => {
@@ -566,7 +595,7 @@ describe("Agent process disclosure", () => {
       </div>,
     );
 
-    const toggle = screen.getByRole("button", { name: "Process needs attention" });
+    const toggle = screen.getByRole("button", { name: /Failed during Model planning/u });
     await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
     expect(document.activeElement).toBe(toggle);
     expect(screen.getByRole("alert").textContent).toContain("Plan generation");
@@ -617,7 +646,7 @@ describe("Agent process disclosure", () => {
     </>);
 
     await waitFor(() => expect(
-      screen.getByRole("button", { name: "Process needs attention" })
+      screen.getByRole("button", { name: /Failed during Model planning/u })
         .getAttribute("aria-expanded"),
     ).toBe("true"));
     expect(document.activeElement).toBe(outside);
@@ -641,7 +670,7 @@ describe("Agent process disclosure", () => {
 
     render(<AgentProcessDisclosure snapshot={failed} />);
 
-    expect(screen.getByRole("button", { name: "Process needs attention" })
+    expect(screen.getByRole("button", { name: /Failed during Model planning/u })
       .getAttribute("aria-expanded")).toBe("false");
   });
 
@@ -1159,9 +1188,40 @@ describe("inline Agent planning workspace", () => {
       textContent.includes("Check your network")
     )).toBe(true);
     expect(await within(conversation).findByRole("button", {
-      name: "Process needs attention",
+      name: /Failed during Model planning/u,
     })).toBeDefined();
     expect(container.textContent).not.toContain("private-token");
+  });
+
+  it("does not reclaim an ignored old session when a new planning request fails", async () => {
+    const harness = createWorkspaceApi(AWAITING, PROCESS_ACTIVITY);
+    harness.agent.plan.mockRejectedValue(Object.assign(
+      new Error("transport failed"),
+      { code: "timeout" },
+    ));
+    const user = userEvent.setup();
+    render(
+      <AgentPlanningWorkspace
+        api={harness.api.agent}
+        libraryApi={harness.api.library}
+        onExecutionStarted={() => undefined}
+        recoverExistingSession={false}
+        utilityReady
+        workspace={{ display_title: "New task", output_policy: "global" }}
+      />,
+    );
+
+    const goal = await screen.findByRole("textbox", {
+      name: "Describe what you want to create",
+    });
+    expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
+    await user.type(goal, "Create a genuinely new video.");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    const conversation = await screen.findByRole("log", { name: "Agent conversation" });
+    expect(await within(conversation).findByRole("alert")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
+    expect(conversation.textContent).not.toContain("Generate the script.");
   });
 
   it("places Add skill after context and Model settings after the goal controls", async () => {

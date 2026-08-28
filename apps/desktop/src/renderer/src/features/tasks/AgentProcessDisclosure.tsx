@@ -70,7 +70,8 @@ export function AgentProcessDisclosure({
   }, [expanded, onLayoutChange]);
 
   const summary = processSummary(snapshot, t);
-  const available = snapshot?.record_status === "available";
+  const available = snapshot?.record_status === "available" && activities.length > 0;
+  const running = activities.some(({ status }) => status === "running");
 
   return (
     <section className="agent-process" ref={sectionRef}>
@@ -86,8 +87,11 @@ export function AgentProcessDisclosure({
         {available && expanded
           ? <ChevronDown aria-hidden="true" size={16} />
           : <ChevronRight aria-hidden="true" size={16} />}
-        <ProcessSummaryIcon activities={activities} available={available} />
-        <span>{summary}</span>
+        <ProcessSummaryIcon
+          activities={activities}
+          recordStatus={snapshot?.record_status}
+        />
+        <span {...(running ? { role: "status" } : {})}>{summary}</span>
       </button>
       {available && expanded ? (
         <div
@@ -135,17 +139,25 @@ export function AgentProcessDisclosure({
 
 function ProcessSummaryIcon({
   activities,
-  available,
+  recordStatus,
 }: {
   readonly activities: readonly AgentActivityEventV1[];
-  readonly available: boolean;
+  readonly recordStatus: AgentActivitySnapshotViewV1["record_status"] | undefined;
 }): React.JSX.Element {
-  if (!available) return <CircleSlash2 aria-hidden="true" size={16} />;
+  if (recordStatus === undefined || recordStatus === "unavailable") {
+    return <CircleSlash2 aria-hidden="true" size={16} />;
+  }
+  if (recordStatus === "missing" || activities.length === 0) {
+    return <CircleDashed aria-hidden="true" size={16} />;
+  }
   if (activities.some(({ status }) => status === "failed")) {
     return <AlertCircle aria-hidden="true" size={16} />;
   }
   if (activities.some(({ status }) => status === "running")) {
     return <LoaderCircle aria-hidden="true" className="spin" size={16} />;
+  }
+  if (activities.some(({ status }) => status === "interrupted")) {
+    return <CircleDashed aria-hidden="true" size={16} />;
   }
   return <CheckCircle2 aria-hidden="true" size={16} />;
 }
@@ -171,15 +183,32 @@ function processSummary(
   if (snapshot === undefined || snapshot.record_status === "unavailable") {
     return t("agent.process.summary.unavailable");
   }
+  if (snapshot.record_status === "missing") {
+    return t("agent.process.summary.noRecord");
+  }
   const activities = snapshot.snapshot.activities;
-  if (activities.some(({ status }) => status === "failed")) {
-    return t("agent.process.summary.failed");
+  if (activities.length === 0) return t("agent.process.summary.noRecord");
+  const failed = [...activities].reverse().find(({ status }) => status === "failed");
+  if (failed !== undefined) {
+    return failed.error?.diagnostic === undefined
+      ? t("agent.process.summary.failed")
+      : t("agent.process.summary.failedStage", {
+        stage: t(failureStageKey(failed.error.diagnostic.stage)),
+      });
   }
   const running = [...activities].reverse().find(({ status }) => status === "running");
   if (running !== undefined) {
     return t("agent.process.summary.running", {
       step: t(activityKindKey(running.kind)),
     });
+  }
+  if (activities.some(({ status }) => status === "interrupted")) {
+    return t(
+      activities.length === 1
+        ? "agent.process.summary.interruptedOne"
+        : "agent.process.summary.interruptedMany",
+      { count: activities.length },
+    );
   }
   const memory = activities.find(({ kind }) => kind === "memory_loading");
   const knowledge = activities.find(({ kind }) => kind === "knowledge_retrieval");

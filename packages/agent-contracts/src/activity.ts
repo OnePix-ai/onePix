@@ -25,7 +25,7 @@ export const MAX_AGENT_ACTIVITIES = 32;
 export const MAX_AGENT_ACTIVITY_REFERENCES = 64;
 const MAX_AGENT_ACTIVITY_BYTES = 256 * 1_024;
 
-const safeActivityTextSchema = secretSafeStringSchema(
+export const agentActivityLabelSchema = secretSafeStringSchema(
   z.string().trim().min(1).max(128)
     .refine(
       (value) => !/[\r\n\p{Cc}\p{Cf}]/u.test(value),
@@ -39,13 +39,7 @@ const safeActivityTextSchema = secretSafeStringSchema(
 );
 
 const managedCitationSchema = z.object({
-  title: secretSafeStringSchema(
-    z.string().trim().min(1).max(256).refine(
-      (value) => !/[\r\n\p{Cc}\p{Cf}]/u.test(value),
-      "Managed citation titles must be single-line text",
-    ),
-    "Managed citation titles contain secret-bearing text",
-  ),
+  title: agentActivityLabelSchema,
   url: z.string().min(1).max(2_048).refine((value) => {
     try {
       const url = new URL(value);
@@ -87,10 +81,20 @@ const requestResolutionDetailSchema = z.object({
 }).strict();
 
 const modelSelectionDetailSchema = z.object({
-  model_display_name: safeActivityTextSchema,
-  provider_display_name: safeActivityTextSchema,
-  workflow_display_name: safeActivityTextSchema.optional(),
+  model_display_name: agentActivityLabelSchema,
+  provider_display_name: agentActivityLabelSchema,
+  workflow_display_name: agentActivityLabelSchema.optional(),
 }).strict();
+
+const activityCitationSchema = agentCitationSchema.superRefine((citation, context) => {
+  if (!agentActivityLabelSchema.safeParse(citation.display_label).success) {
+    context.addIssue({
+      code: "custom",
+      message: "Activity citation labels must be safe public labels",
+      path: ["display_label"],
+    });
+  }
+});
 
 const skillResolutionDetailSchema = z.object({
   skills: z.array(agentSkillReferenceSchema).max(MAX_AGENT_ACTIVITY_REFERENCES),
@@ -116,7 +120,7 @@ const memoryLoadingDetailSchema = z.object({
 });
 
 const knowledgeRetrievalDetailSchema = z.object({
-  citations: z.array(agentCitationSchema).max(MAX_AGENT_ACTIVITY_REFERENCES),
+  citations: z.array(activityCitationSchema).max(MAX_AGENT_ACTIVITY_REFERENCES),
   cited_count: z.number().int().min(0).max(4_096),
   retained_count: z.number().int().min(0).max(4_096),
   retrieved_count: z.number().int().min(0).max(4_096),

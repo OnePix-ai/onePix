@@ -300,11 +300,12 @@ describe("AgentPlanningCoordinator", () => {
   });
 
   test("updates retained Knowledge with only citations used by the validated plan", async () => {
+    const unsafeCitation = { ...citation, display_label: "/private/brief.md" };
     const preparedWithReport: PreparedAgentPlanningContext = {
       ...prepared,
       context_report: {
         knowledge: {
-          citations: [citation, { ...citation, chunk_id: "chunk-two" }],
+          citations: [unsafeCitation, { ...citation, chunk_id: "chunk-two" }],
           retained_count: 2,
           retrieved_count: 3,
         },
@@ -321,7 +322,7 @@ describe("AgentPlanningCoordinator", () => {
     );
     fixture.validator.result = {
       ...bundle,
-      citations: [citation],
+      citations: [unsafeCitation],
     } as ValidatedAgentPlanBundleV1;
 
     await fixture.coordinator.plan(goal);
@@ -329,7 +330,7 @@ describe("AgentPlanningCoordinator", () => {
     expect(fixture.activities).toContainEqual(expect.objectContaining({
       activity_id: `${sessionId}.knowledge_retrieval`,
       detail: {
-        citations: [citation],
+        citations: [{ ...unsafeCitation, display_label: "Referenced source" }],
         cited_count: 1,
         retained_count: 2,
         retrieved_count: 3,
