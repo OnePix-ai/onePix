@@ -67,6 +67,7 @@ function localizedApi(settings: OnePixApi["settings"] = {
   let prepared = 0;
   return {
     agent: {
+      activityForTask: async () => null,
       approveAndStart: async () => { throw new Error("Agent unavailable"); },
       cancel: async () => { throw new Error("Agent unavailable"); },
       current: async () => ({

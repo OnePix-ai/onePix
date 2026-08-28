@@ -1,5 +1,8 @@
 import {
   utilityCommandSchema,
+  agentActivityStatusEventSchema,
+  type AgentActivityForTaskRequestV1,
+  type AgentActivitySnapshotViewV1,
   type AgentApprovalDecisionV1,
   type AgentCurrentSessionValueV1,
   type AgentDesktopErrorV1,
@@ -8,7 +11,7 @@ import {
   type AgentRejectRequestV1,
   type AgentSessionRequestV1,
   type AgentSessionViewV1,
-  type AgentStatusEventV1,
+  type AgentSubscriptionEventV1,
   type RenderStyleAgentCatalogSnapshotV2,
   type RenderStyleAgentProposalV2,
   type RenderStyleAgentRequestV2,
@@ -22,7 +25,7 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 type AgentCommand = Extract<UtilityCommand, { type: `agent.${string}` }>;
 type AgentSuccessEvent = Extract<UtilityEvent, {
-  type: "agent.current" | "agent.document-removed" | "agent.render-style-proposed" | "agent.status";
+  type: "agent.activity-for-task" | "agent.current" | "agent.document-removed" | "agent.render-style-proposed" | "agent.status";
 }>;
 
 export interface AgentUtilityClientSupervisor {
@@ -74,7 +77,7 @@ export class AgentUtilityClient {
   readonly #removeDisposedListener: () => void;
   readonly #removeEventListener: () => void;
   readonly #removeReadyListener: () => void;
-  readonly #statusListeners = new Set<(event: AgentStatusEventV1) => void>();
+  readonly #statusListeners = new Set<(event: AgentSubscriptionEventV1) => void>();
   #disposed = false;
   #ready = false;
 
@@ -104,6 +107,21 @@ export class AgentUtilityClient {
       signal,
       budgetedRequestTimeout(this.#dependencies.requestTimeoutMs, request.request.budget.max_time_ms),
     ));
+  }
+
+  async activityForTask(
+    request: AgentActivityForTaskRequestV1,
+    signal?: AbortSignal,
+  ): Promise<AgentActivitySnapshotViewV1 | null> {
+    const event = await this.#request(
+      "agent.activity-for-task",
+      (metadata) => ({ ...metadata, ...request, type: "agent.activity-for-task" }),
+      signal,
+    );
+    if (event.type !== "agent.activity-for-task") {
+      throw clientError("internal_error", false);
+    }
+    return event.activity;
   }
 
   async proposeRenderStyle(
@@ -188,7 +206,7 @@ export class AgentUtilityClient {
     }
   }
 
-  subscribe(listener: (event: AgentStatusEventV1) => void): () => void {
+  subscribe(listener: (event: AgentSubscriptionEventV1) => void): () => void {
     if (typeof listener !== "function" || this.#disposed) return () => undefined;
     this.#statusListeners.add(listener);
     return () => this.#statusListeners.delete(listener);
@@ -281,8 +299,16 @@ export class AgentUtilityClient {
 
   #handleEvent(event: UtilityEvent): void {
     if (this.#disposed || !event.type.startsWith("agent.")) return;
-    if (event.type === "agent.status") {
-      for (const listener of [...this.#statusListeners]) notify(listener, event.event);
+    if (event.type === "agent.status" || event.type === "agent.activity") {
+      const subscriptionEvent = event.type === "agent.status"
+        ? event.event
+        : agentActivityStatusEventSchema.parse({
+            event: event.event,
+            schema_version: event.schema_version,
+          });
+      for (const listener of [...this.#statusListeners]) {
+        notify(listener, subscriptionEvent);
+      }
     }
     const pending = this.#pending.get(event.request_id);
     if (pending === undefined) return;
@@ -294,6 +320,7 @@ export class AgentUtilityClient {
     }
     if (
       (event.type !== "agent.current" &&
+        event.type !== "agent.activity-for-task" &&
         event.type !== "agent.document-removed" &&
         event.type !== "agent.render-style-proposed" &&
         event.type !== "agent.status") ||
@@ -386,7 +413,10 @@ function clientError(
   return new AgentUtilityClientError(code, retryable);
 }
 
-function notify(listener: (event: AgentStatusEventV1) => void, event: AgentStatusEventV1): void {
+function notify(
+  listener: (event: AgentSubscriptionEventV1) => void,
+  event: AgentSubscriptionEventV1,
+): void {
   try {
     Promise.resolve(listener(event)).catch(() => undefined);
   } catch {

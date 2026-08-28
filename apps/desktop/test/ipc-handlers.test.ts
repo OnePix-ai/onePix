@@ -1326,6 +1326,7 @@ function createHarness(options: {
   const dependencies: IpcHandlerDependencies = {
     agent: {
       client: {
+        async activityForTask() { return null; },
         async approveAndStart() { throw new Error("Agent unavailable"); },
         async cancel() { throw new Error("Agent unavailable"); },
         async current() {

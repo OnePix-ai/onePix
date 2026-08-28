@@ -1,4 +1,5 @@
 import {
+  agentActivitySnapshotSchema,
   agentApprovalDecisionV1Schema,
   createAgentConfigurationPlan,
   agentGoalRequestSchema,
@@ -38,6 +39,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
+  AgentActivityJournal,
   AgentWorkspaceBindingStore,
   AgentUtilityService,
   DesktopAgentPlanningPreparer,
@@ -2397,6 +2399,169 @@ describe("DesktopAgentExecutionStartPort", () => {
 });
 
 describe("AgentUtilityService", () => {
+  it("persists Agent activity before publishing and exposes bounded unavailable state", async () => {
+    const effects: string[] = [];
+    let snapshot = agentActivitySnapshotSchema.parse({
+      activities: [],
+      agent_session_id: SESSION_ID,
+      last_sequence: 0,
+      schema_version: 1,
+    });
+    let failWrites = false;
+    const journal = new AgentActivityJournal({
+      clock: { now: () => NOW },
+      publish(event) {
+        effects.push(`publish:${event.type}`);
+      },
+      store: {
+        async append(event) {
+          effects.push(`persist:${event.status}`);
+          if (failWrites) throw new Error("storage_failed");
+          snapshot = agentActivitySnapshotSchema.parse({
+            activities: [event],
+            agent_session_id: event.agent_session_id,
+            last_sequence: event.sequence,
+            schema_version: 1,
+          });
+          return snapshot;
+        },
+        async get() { return snapshot; },
+        async interruptOpen() { return snapshot; },
+      },
+    });
+
+    await journal.record({
+      activity_id: `${SESSION_ID}.plan_generation`,
+      agent_session_id: SESSION_ID,
+      kind: "plan_generation",
+      status: "running",
+    });
+
+    expect(effects).toEqual(["persist:running", "publish:agent.activity"]);
+    await expect(journal.snapshot(SESSION_ID)).resolves.toEqual({
+      record_status: "available",
+      snapshot,
+    });
+
+    failWrites = true;
+    await expect(journal.record({
+      activity_id: `${SESSION_ID}.plan_generation`,
+      agent_session_id: SESSION_ID,
+      detail: { request_count: 1 },
+      kind: "plan_generation",
+      status: "completed",
+    })).rejects.toThrow("storage_failed");
+    await expect(journal.snapshot(SESSION_ID)).resolves.toEqual({
+      agent_session_id: SESSION_ID,
+      record_status: "unavailable",
+    });
+    expect(effects).toEqual([
+      "persist:running",
+      "publish:agent.activity",
+      "persist:completed",
+    ]);
+  });
+
+  it("recovers activity snapshots and resolves them only by authoritative task ID", async () => {
+    const taskId = "task_agent_started";
+    const started = agentSessionSchema.parse({
+      ...reviewedSession("fixture"),
+      pipeline_task_id: taskId,
+      revision: 5,
+      status: "started",
+    });
+    const snapshot = agentActivitySnapshotSchema.parse({
+      activities: [{
+        activity_id: `${SESSION_ID}.task_start`,
+        agent_session_id: SESSION_ID,
+        detail: { pipeline_task_id: taskId },
+        kind: "task_start",
+        schema_version: 1,
+        sequence: 1,
+        status: "completed",
+        timestamp: NOW,
+      }],
+      agent_session_id: SESSION_ID,
+      last_sequence: 1,
+      schema_version: 1,
+    });
+    const interrupted: string[] = [];
+    const events: UtilityEvent[] = [];
+    const service = new AgentUtilityService({
+      activities: {
+        async interruptSessions(sessionIds) { interrupted.push(...sessionIds); },
+        async snapshot(agentSessionId) {
+          expect(agentSessionId).toBe(SESSION_ID);
+          return { record_status: "available" as const, snapshot };
+        },
+      },
+      clock: { now: () => NOW },
+      coordinator: {
+        async approveAndStart() { return started; },
+        async cancel() { return started; },
+        dispose() {},
+        async plan() { return started; },
+        async reject() { return started; },
+        async replay() { throw new Error("terminal sessions are not replayed"); },
+      },
+      documents: { async deleteDocument() { return true; } },
+      execution: { dispose() {} },
+      nextOwnerToken: () => OWNER_TOKEN,
+      publish(event) { events.push(utilityEventSchema.parse(event)); },
+      runtime: {
+        async availability() {
+          return {
+            available: true,
+            capability_defaults: {},
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+          } as const;
+        },
+      },
+      sessions: {
+        async get() { return started; },
+        async list() { return [started]; },
+        async save() { return true; },
+      },
+      workspace: { capturePlan() {} },
+    });
+
+    await service.initialize();
+    await service.handle(utilityCommandSchema.parse({
+      request_id: "agent_current_activity",
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.current",
+    }));
+    await service.handle(utilityCommandSchema.parse({
+      request_id: "agent_activity_for_task",
+      schema_version: 1,
+      task_id: taskId,
+      timestamp: NOW,
+      type: "agent.activity-for-task",
+    }));
+    await service.handle(utilityCommandSchema.parse({
+      request_id: "agent_activity_for_unknown_task",
+      schema_version: 1,
+      task_id: "task_unknown",
+      timestamp: NOW,
+      type: "agent.activity-for-task",
+    }));
+
+    expect(interrupted).toEqual([SESSION_ID]);
+    expect(events[0]).toMatchObject({
+      current: { activity: { record_status: "available", snapshot } },
+      type: "agent.current",
+    });
+    expect(events[1]).toMatchObject({
+      activity: { record_status: "available", snapshot },
+      type: "agent.activity-for-task",
+    });
+    expect(events[2]).toMatchObject({
+      activity: null,
+      type: "agent.activity-for-task",
+    });
+  });
+
   it("returns a capability-specific failed planning session to the initiating request", async () => {
     const failed = agentSessionSchema.parse({
       agent_session_id: SESSION_ID,

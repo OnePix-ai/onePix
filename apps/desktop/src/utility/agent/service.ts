@@ -2,6 +2,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
 import {
+  agentActivityEventSchema,
+  agentActivitySnapshotSchema,
   agentApprovalDecisionV1Schema,
   agentGoalRequestSchema,
   agentPlanRequestV2Schema,
@@ -11,6 +13,8 @@ import {
   MAX_AGENT_CONTEXT_BYTES,
   MAX_AGENT_SKILLS,
   type AgentGoalRequestV1 as InternalAgentGoalRequestV1,
+  type AgentActivityEventV1,
+  type AgentActivitySnapshotV1,
   type AgentPublicErrorV1,
   type AgentSkillReferenceV1,
   type AgentToolMetadataV1,
@@ -33,6 +37,7 @@ import type {
 } from "@onepix/agent-planning";
 import {
   agentCurrentSessionValueSchema,
+  agentActivitySnapshotViewSchema,
   agentOwnerTokenSchema,
   agentSessionViewSchema,
   agentStatusEventSchema,
@@ -40,6 +45,7 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
   type AgentAvailabilityV1,
+  type AgentActivitySnapshotViewV1,
   type AgentSessionViewV1,
   type TaskWorkspaceSelectionV1,
   type UtilityCommand,
@@ -76,6 +82,10 @@ export interface AgentUtilitySessionRepository {
 }
 
 export interface AgentUtilityServiceDependencies {
+  readonly activities?: {
+    interruptSessions(agentSessionIds: readonly string[], timestamp: string): Promise<void>;
+    snapshot(agentSessionId: string): Promise<AgentActivitySnapshotViewV1>;
+  } | undefined;
   readonly clock: { now(): string };
   readonly coordinator: Pick<
     AgentPlanningCoordinator,
@@ -102,6 +112,113 @@ export interface AgentUtilityServiceDependencies {
   readonly workspace: {
     capturePlan(binding: AgentWorkspacePlanBinding): void;
   };
+}
+
+export interface AgentActivityJournalStore {
+  append(event: AgentActivityEventV1): Promise<AgentActivitySnapshotV1>;
+  get(agentSessionId: string): Promise<AgentActivitySnapshotV1 | undefined>;
+  interruptOpen(
+    agentSessionId: string,
+    timestamp: string,
+  ): Promise<AgentActivitySnapshotV1 | undefined>;
+}
+
+export class AgentActivityJournal implements AgentActivitySink {
+  readonly #clock: { now(): string };
+  readonly #publish: (event: UtilityEvent) => void;
+  readonly #sequences = new Map<string, number>();
+  readonly #store: AgentActivityJournalStore;
+  readonly #tails = new Map<string, Promise<void>>();
+  readonly #unavailable = new Set<string>();
+
+  constructor(dependencies: {
+    readonly clock: { now(): string };
+    readonly publish: (event: UtilityEvent) => void;
+    readonly store: AgentActivityJournalStore;
+  }) {
+    this.#clock = dependencies.clock;
+    this.#publish = dependencies.publish;
+    this.#store = dependencies.store;
+  }
+
+  record(input: Parameters<AgentActivitySink["record"]>[0]): Promise<void> {
+    const previous = this.#tails.get(input.agent_session_id) ?? Promise.resolve();
+    const operation = previous.then(() => this.#persist(input));
+    this.#tails.set(input.agent_session_id, operation.catch(() => undefined));
+    return operation;
+  }
+
+  async snapshot(agentSessionId: string): Promise<AgentActivitySnapshotViewV1> {
+    const id = agentSessionIdSchema.parse(agentSessionId);
+    if (this.#unavailable.has(id)) {
+      return agentActivitySnapshotViewSchema.parse({
+        agent_session_id: id,
+        record_status: "unavailable",
+      });
+    }
+    try {
+      const snapshot = await this.#store.get(id) ?? agentActivitySnapshotSchema.parse({
+        activities: [],
+        agent_session_id: id,
+        last_sequence: 0,
+        schema_version: 1,
+      });
+      this.#sequences.set(id, snapshot.last_sequence);
+      return agentActivitySnapshotViewSchema.parse({
+        record_status: "available",
+        snapshot,
+      });
+    } catch {
+      this.#unavailable.add(id);
+      return agentActivitySnapshotViewSchema.parse({
+        agent_session_id: id,
+        record_status: "unavailable",
+      });
+    }
+  }
+
+  async interruptSessions(
+    agentSessionIds: readonly string[],
+    timestamp: string,
+  ): Promise<void> {
+    for (const rawId of agentSessionIds) {
+      const id = agentSessionIdSchema.parse(rawId);
+      try {
+        const snapshot = await this.#store.interruptOpen(id, timestamp);
+        if (snapshot !== undefined) this.#sequences.set(id, snapshot.last_sequence);
+        this.#unavailable.delete(id);
+      } catch {
+        this.#unavailable.add(id);
+      }
+    }
+  }
+
+  async #persist(input: Parameters<AgentActivitySink["record"]>[0]): Promise<void> {
+    const id = agentSessionIdSchema.parse(input.agent_session_id);
+    try {
+      const currentSequence = this.#sequences.get(id) ??
+        (await this.#store.get(id))?.last_sequence ?? 0;
+      const event = agentActivityEventSchema.parse({
+        ...input,
+        schema_version: 1,
+        sequence: currentSequence + 1,
+        timestamp: this.#clock.now(),
+      });
+      const snapshot = await this.#store.append(event);
+      this.#sequences.set(id, snapshot.last_sequence);
+      this.#unavailable.delete(id);
+      this.#publish(utilityEventSchema.parse({
+        event,
+        request_id: `activity_${id}_${String(event.sequence)}`,
+        schema_version: 1,
+        timestamp: this.#clock.now(),
+        type: "agent.activity",
+      }));
+    } catch (error) {
+      this.#unavailable.add(id);
+      throw error;
+    }
+  }
 }
 
 export interface AgentWorkspacePlanBinding {
@@ -630,6 +747,7 @@ export class AgentUtilityService {
   readonly #dependencies: AgentUtilityServiceDependencies;
   readonly #owners = new Map<string, string>();
   readonly #sequences = new Map<string, number>();
+  readonly #taskSessions = new Map<string, string>();
   #currentSessionId: string | undefined;
   #disposed = false;
 
@@ -639,6 +757,10 @@ export class AgentUtilityService {
 
   async initialize(): Promise<readonly AgentRecoveryResult[]> {
     const records = await this.#dependencies.sessions.list();
+    await this.#dependencies.activities?.interruptSessions(
+      records.map((session) => session.agent_session_id),
+      this.#dependencies.clock.now(),
+    );
     const recovered = await recoverAgentSessions(records, {
       now: () => this.#dependencies.clock.now(),
       revalidate: async (session) => {
@@ -652,6 +774,7 @@ export class AgentUtilityService {
       .map((result) => result.session)
       .sort(compareSessions)
       .at(-1);
+    for (const result of recovered) this.#indexTaskSession(result.session);
     this.#currentSessionId = current?.agent_session_id;
     return recovered;
   }
@@ -684,6 +807,19 @@ export class AgentUtilityService {
     }
     try {
       switch (command.type) {
+        case "agent.activity-for-task": {
+          const sessionId = this.#taskSessions.get(command.task_id);
+          this.#post({
+            activity: sessionId === undefined || this.#dependencies.activities === undefined
+              ? null
+              : await this.#dependencies.activities.snapshot(sessionId),
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: this.#dependencies.clock.now(),
+            type: "agent.activity-for-task",
+          });
+          return;
+        }
         case "agent.availability":
           this.#post({
             availability: await this.availability(),
@@ -750,6 +886,11 @@ export class AgentUtilityService {
           const session = await this.#current();
           this.#post({
             current: agentCurrentSessionValueSchema.parse({
+              ...(session === undefined || this.#dependencies.activities === undefined
+                ? {}
+                : { activity: await this.#dependencies.activities.snapshot(
+                    session.agent_session_id,
+                  ) }),
               availability: await this.availability(),
               session: session === undefined
                 ? null
@@ -839,6 +980,7 @@ export class AgentUtilityService {
     }
     this.#owners.clear();
     this.#sequences.clear();
+    this.#taskSessions.clear();
   }
 
   async #current(): Promise<AgentSessionV1 | undefined> {
@@ -851,6 +993,13 @@ export class AgentUtilityService {
     const parsed = agentSessionSchema.parse(session);
     this.#currentSessionId = parsed.agent_session_id;
     this.#owner(parsed.agent_session_id);
+    this.#indexTaskSession(parsed);
+  }
+
+  #indexTaskSession(session: AgentSessionV1): void {
+    if (session.pipeline_task_id !== undefined) {
+      this.#taskSessions.set(session.pipeline_task_id, session.agent_session_id);
+    }
   }
 
   #owner(sessionId: string): string {

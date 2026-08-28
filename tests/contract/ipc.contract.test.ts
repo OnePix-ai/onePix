@@ -86,7 +86,7 @@ describe("desktop IPC contract exports", () => {
       | "updates"
     >();
     expectTypeOf<keyof OnePixApi["agent"]>().toEqualTypeOf<
-      "approveAndStart" | "cancel" | "current" | "importDocument" | "plan" |
+      "activityForTask" | "approveAndStart" | "cancel" | "current" | "importDocument" | "plan" |
         "reject" | "removeDocument" | "subscribe"
     >();
     expectTypeOf<keyof OnePixApi["batch"]>().toEqualTypeOf<

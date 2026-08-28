@@ -3,6 +3,8 @@ import {
   agentIpcChannels,
   ipcContract,
   type AgentApprovalDecisionV1,
+  type AgentActivityForTaskRequestV1,
+  type AgentActivitySnapshotViewV1,
   type AgentCurrentSessionValueV1,
   type AgentDesktopErrorV1,
   type AgentDocumentRemoveRequestV1,
@@ -11,7 +13,7 @@ import {
   type AgentRejectRequestV1,
   type AgentSessionRequestV1,
   type AgentSessionViewV1,
-  type AgentStatusEventV1,
+  type AgentSubscriptionEventV1,
 } from "@onepix/contracts";
 import type { IngestedAgentDocumentV1 } from "@onepix/retrieval";
 
@@ -32,6 +34,10 @@ const localAgentContextScope = Object.freeze({ id: "local", kind: "user" as cons
 const localDocumentScope = "user:local" as const;
 
 export interface AgentIpcClient {
+  activityForTask(
+    request: AgentActivityForTaskRequestV1,
+    signal?: AbortSignal,
+  ): Promise<AgentActivitySnapshotViewV1 | null>;
   approveAndStart(
     request: AgentApprovalDecisionV1,
     signal?: AbortSignal,
@@ -42,7 +48,7 @@ export interface AgentIpcClient {
   plan(request: AgentPlanRequestIpcV1, signal?: AbortSignal): Promise<AgentSessionViewV1>;
   reject(request: AgentRejectRequestV1, signal?: AbortSignal): Promise<AgentSessionViewV1>;
   removeDocument(request: AgentDocumentRemoveRequestV1, signal?: AbortSignal): Promise<void>;
-  subscribe(listener: (event: AgentStatusEventV1) => void): () => void;
+  subscribe(listener: (event: AgentSubscriptionEventV1) => void): () => void;
 }
 
 export interface AgentIpcHandlerDependencies {
@@ -162,6 +168,11 @@ export class AgentIpcHandlers {
     signal: AbortSignal,
   ): Promise<unknown> {
     switch (channel) {
+      case agentIpcChannels.activityForTask:
+        return this.#dependencies.client.activityForTask(
+          request as AgentActivityForTaskRequestV1,
+          signal,
+        );
       case agentIpcChannels.plan:
         return this.#dependencies.client.plan(request as AgentPlanRequestIpcV1, signal);
       case agentIpcChannels.cancel:
@@ -246,14 +257,19 @@ export class AgentIpcHandlers {
     try {
       subscription.disposers.push(
         this.#dependencies.client.subscribe((event) => {
+          const eventSessionId = "session" in event
+            ? event.session.agent_session_id
+            : event.event.agent_session_id;
           if (
             this.#subscription !== subscription ||
-            event.session.agent_session_id !== subscription.sessionId ||
-            event.session.owner_token !== subscription.ownerToken
+            eventSessionId !== subscription.sessionId ||
+            ("session" in event && event.session.owner_token !== subscription.ownerToken)
           ) {
             return;
           }
-          this.#notifyExecutionStarted(sender, frame, event.session);
+          if ("session" in event) {
+            this.#notifyExecutionStarted(sender, frame, event.session);
+          }
           try {
             sender.send(agentIpcChannels.subscribe, event);
           } catch {

@@ -268,6 +268,7 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
   const libraryList = vi.fn<OnePixApi["library"]["list"]>(async () => SKILL_PAGE);
   let agentListener: Parameters<OnePixApi["agent"]["subscribe"]>[0] | undefined;
   const agent = {
+    activityForTask: vi.fn(async () => null),
     approveAndStart: vi.fn(async () => STARTED),
     cancel: vi.fn(async () => ({ ...AWAITING, status: "cancelled" } as AgentSessionViewV1)),
     current: vi.fn<OnePixApi["agent"]["current"]>(async () => ({

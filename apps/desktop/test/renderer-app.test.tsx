@@ -809,6 +809,7 @@ function createApiHarness(
     .mockResolvedValue({ catalog: null, custom_voice_id_allowed: false });
   const api: OnePixApi = {
     agent: {
+      activityForTask: async () => null,
       approveAndStart: async () => { throw new Error("Quick Create does not use Agent mode"); },
       cancel: async () => { throw new Error("Quick Create does not use Agent mode"); },
       current: async () => ({

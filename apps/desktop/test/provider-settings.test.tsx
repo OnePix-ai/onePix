@@ -432,6 +432,7 @@ function harness(
   return {
     api: {
       agent: {
+        activityForTask: async () => null,
         approveAndStart: async () => { throw new Error("not used"); },
         cancel: async () => { throw new Error("not used"); },
         current: async () => ({

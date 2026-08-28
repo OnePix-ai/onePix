@@ -146,7 +146,9 @@ export function useAgentSession(
     }
     let dispose: () => void = () => undefined;
     try {
-      dispose = api.subscribe(acceptStatus);
+      dispose = api.subscribe((event) => {
+        if ("session" in event) acceptStatus(event);
+      });
     } catch (error) {
       setErrorCode(errorCodeOf(error));
     }

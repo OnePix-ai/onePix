@@ -1,4 +1,6 @@
 import {
+  agentActivitySnapshotViewSchema,
+  agentActivityStatusEventSchema,
   agentCurrentSessionValueSchema,
   agentIpcChannels,
   agentPlanRequestIpcSchema,
@@ -6,6 +8,7 @@ import {
   agentStatusEventSchema,
   utilityEventSchema,
   type AgentStatusEventV1,
+  type AgentSubscriptionEventV1,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
@@ -83,6 +86,36 @@ const NEXT_SESSION = agentSessionViewSchema.parse({
 const NEXT_STATUS = agentStatusEventSchema.parse({
   ...STATUS,
   session: NEXT_SESSION,
+});
+const ACTIVITY = agentActivityStatusEventSchema.parse({
+  event: {
+    activity_id: `${SESSION_ID}.plan_generation`,
+    agent_session_id: SESSION_ID,
+    detail: { request_count: 1 },
+    kind: "plan_generation",
+    schema_version: 1,
+    sequence: 1,
+    status: "completed",
+    timestamp: NOW,
+  },
+  schema_version: 1,
+});
+const ACTIVITY_VIEW = agentActivitySnapshotViewSchema.parse({
+  record_status: "available",
+  snapshot: {
+    activities: [ACTIVITY.event],
+    agent_session_id: SESSION_ID,
+    last_sequence: 1,
+    schema_version: 1,
+  },
+});
+const NEXT_ACTIVITY = agentActivityStatusEventSchema.parse({
+  event: {
+    ...ACTIVITY.event,
+    activity_id: `${NEXT_SESSION.agent_session_id}.plan_generation`,
+    agent_session_id: NEXT_SESSION.agent_session_id,
+  },
+  schema_version: 1,
 });
 
 class FakeSupervisor {
@@ -172,11 +205,12 @@ class FakeLifecycle implements SenderLifecycleAdapter {
 class FakeAgentClient implements AgentIpcClient {
   currentValue = CURRENT;
   readonly disposedListeners = new Set<() => void>();
-  readonly statusListeners = new Set<(event: AgentStatusEventV1) => void>();
+  readonly statusListeners = new Set<(event: AgentSubscriptionEventV1) => void>();
   planCalls = 0;
   readonly planRequests: unknown[] = [];
 
   async approveAndStart() { return SESSION; }
+  async activityForTask() { return ACTIVITY_VIEW; }
   async cancel() { return SESSION; }
   async current() { return this.currentValue; }
   async plan(request: unknown) { this.planCalls += 1; this.planRequests.push(request); return SESSION; }
@@ -186,12 +220,12 @@ class FakeAgentClient implements AgentIpcClient {
     this.disposedListeners.add(listener);
     return () => this.disposedListeners.delete(listener);
   }
-  subscribe(listener: (event: AgentStatusEventV1) => void): () => void {
+  subscribe(listener: (event: AgentSubscriptionEventV1) => void): () => void {
     this.statusListeners.add(listener);
     return () => this.statusListeners.delete(listener);
   }
 
-  emit(event: AgentStatusEventV1): void {
+  emit(event: AgentSubscriptionEventV1): void {
     for (const listener of [...this.statusListeners]) listener(event);
   }
 
@@ -201,6 +235,43 @@ class FakeAgentClient implements AgentIpcClient {
 }
 
 describe("AgentUtilityClient", () => {
+  it("correlates activity snapshots and forwards strict live activity events", async () => {
+    const supervisor = new FakeSupervisor();
+    const client = new AgentUtilityClient({
+      clock: { now: () => new Date(NOW) },
+      nextRequestId: () => "agent_activity_request_0001",
+      requestTimeoutMs: 1_000,
+      supervisor,
+      timer: { clearTimeout() {}, setTimeout() { return 1; } },
+    });
+    supervisor.generationReady();
+    const received: AgentSubscriptionEventV1[] = [];
+    client.subscribe((event) => received.push(event));
+
+    const pending = client.activityForTask({ task_id: "task_agent_started" });
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toMatchObject({
+      task_id: "task_agent_started",
+      type: "agent.activity-for-task",
+    });
+    supervisor.emit(utilityEventSchema.parse({
+      activity: ACTIVITY_VIEW,
+      request_id: command.request_id,
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.activity-for-task",
+    }));
+    supervisor.emit(utilityEventSchema.parse({
+      ...ACTIVITY,
+      request_id: "activity_unsolicited_1",
+      timestamp: NOW,
+      type: "agent.activity",
+    }));
+
+    await expect(pending).resolves.toEqual(ACTIVITY_VIEW);
+    expect(received).toEqual([ACTIVITY]);
+  });
+
   it("chunks the maximum supported Agent budget into Node-safe timer delays", async () => {
     const supervisor = new FakeSupervisor();
     const timers: Array<{ callback: () => void; delayMs: number }> = [];
@@ -298,7 +369,9 @@ describe("AgentUtilityClient", () => {
     });
     supervisor.generationReady();
     const statuses: AgentStatusEventV1[] = [];
-    client.subscribe((event) => statuses.push(event));
+    client.subscribe((event) => {
+      if ("session" in event) statuses.push(event);
+    });
 
     const planned = client.plan(GOAL);
     const planCommand = supervisor.commands.at(-1)!;
@@ -416,6 +489,29 @@ describe("AgentUtilityClient", () => {
 });
 
 describe("AgentIpcHandlers", () => {
+  it("exposes activity only through a validated task lookup", async () => {
+    const rawFrame = {};
+    const client = new FakeAgentClient();
+    const handlers = new AgentIpcHandlers({
+      appOrigin: "onepix://app",
+      client,
+      documentImport: { async importSelectedDocument() { return undefined; } },
+      frameResolver: { resolveCurrent: (candidate) => candidate === rawFrame ? new FakeFrame() : undefined },
+      senderLifecycle: new FakeLifecycle(),
+    });
+    handlers.activate();
+    const sender = new FakeSender();
+
+    await expect(handlers.routes.get(agentIpcChannels.activityForTask)?.(
+      { sender, senderFrame: rawFrame },
+      { task_id: "task_agent_started" },
+    )).resolves.toEqual({ ok: true, value: ACTIVITY_VIEW });
+    await expect(handlers.routes.get(agentIpcChannels.activityForTask)?.(
+      { sender, senderFrame: rawFrame },
+      { agent_session_id: SESSION_ID },
+    )).resolves.toMatchObject({ error: { code: "invalid_request" }, ok: false });
+  });
+
   it("forwards exact Renderer overrides through the strict trusted plan route", async () => {
     const rawFrame = {};
     const client = new FakeAgentClient();
@@ -513,7 +609,11 @@ describe("AgentIpcHandlers", () => {
     await expect(subscribe({ sender: second, senderFrame: rawFrame }, request)).resolves
       .toEqual({ error: { code: "denied", retryable: false }, ok: false });
     client.emit(STATUS);
-    expect(first.sent).toEqual([{ channel: agentIpcChannels.subscribe, value: STATUS }]);
+    client.emit(ACTIVITY);
+    expect(first.sent).toEqual([
+      { channel: agentIpcChannels.subscribe, value: STATUS },
+      { channel: agentIpcChannels.subscribe, value: ACTIVITY },
+    ]);
     expect(second.sent).toEqual([]);
 
     client.currentValue = agentCurrentSessionValueSchema.parse({
@@ -529,7 +629,12 @@ describe("AgentIpcHandlers", () => {
     first.sent.length = 0;
     client.emit(STATUS);
     client.emit(NEXT_STATUS);
-    expect(first.sent).toEqual([{ channel: agentIpcChannels.subscribe, value: NEXT_STATUS }]);
+    client.emit(ACTIVITY);
+    client.emit(NEXT_ACTIVITY);
+    expect(first.sent).toEqual([
+      { channel: agentIpcChannels.subscribe, value: NEXT_STATUS },
+      { channel: agentIpcChannels.subscribe, value: NEXT_ACTIVITY },
+    ]);
     expect(client.statusListeners.size).toBe(1);
 
     lifecycle.emitNavigation(first);

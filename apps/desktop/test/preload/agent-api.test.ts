@@ -1,4 +1,6 @@
 import {
+  agentActivitySnapshotViewSchema,
+  agentActivityStatusEventSchema,
   agentCurrentSessionValueSchema,
   agentIpcChannels,
   agentPlanRequestIpcSchema,
@@ -61,6 +63,27 @@ const STATUS = agentStatusEventSchema.parse({
   session: SESSION,
   timestamp: NOW,
 });
+const ACTIVITY = agentActivityStatusEventSchema.parse({
+  event: {
+    activity_id: `${SESSION_ID}.plan_generation`,
+    agent_session_id: SESSION_ID,
+    kind: "plan_generation",
+    schema_version: 1,
+    sequence: 1,
+    status: "running",
+    timestamp: NOW,
+  },
+  schema_version: 1,
+});
+const ACTIVITY_VIEW = agentActivitySnapshotViewSchema.parse({
+  record_status: "available",
+  snapshot: {
+    activities: [ACTIVITY.event],
+    agent_session_id: SESSION_ID,
+    last_sequence: 1,
+    schema_version: 1,
+  },
+});
 
 class FakePort implements IpcRendererPort {
   readonly invocations: Array<{ channel: IpcChannel; request: unknown }> = [];
@@ -72,6 +95,8 @@ class FakePort implements IpcRendererPort {
     this.invocations.push({ channel, request });
     if (this.nextResponse !== undefined) return this.nextResponse;
     switch (channel) {
+      case agentIpcChannels.activityForTask:
+        return { ok: true, value: ACTIVITY_VIEW };
       case agentIpcChannels.plan:
       case agentIpcChannels.cancel:
       case agentIpcChannels.approveAndStart:
@@ -116,11 +141,12 @@ class FakePort implements IpcRendererPort {
 }
 
 describe("closed Agent Preload API", () => {
-  it("exposes exactly eight schema-checked Agent capabilities", async () => {
+  it("exposes exactly nine schema-checked Agent capabilities", async () => {
     const port = new FakePort();
     const api = createAgentApi(port);
 
     expect(Object.keys(api).sort()).toEqual([
+      "activityForTask",
       "approveAndStart",
       "cancel",
       "current",
@@ -130,6 +156,14 @@ describe("closed Agent Preload API", () => {
       "removeDocument",
       "subscribe",
     ]);
+    await expect(api.activityForTask("task_agent_started")).resolves.toEqual(ACTIVITY_VIEW);
+    expect(port.invocations.at(-1)).toEqual({
+      channel: agentIpcChannels.activityForTask,
+      request: { task_id: "task_agent_started" },
+    });
+    await expect(api.activityForTask("../session.json")).rejects.toMatchObject({
+      code: "invalid_request",
+    });
     await expect(api.plan(GOAL)).resolves.toEqual(SESSION);
     expect(port.invocations.at(-1)).toEqual({ channel: agentIpcChannels.plan, request: GOAL });
     await expect(api.plan({
@@ -151,7 +185,7 @@ describe("closed Agent Preload API", () => {
       request: { ...GOAL.request, goal: "g".repeat((256 * 1_024) + 1) },
     })).rejects
       .toMatchObject({ code: "invalid_request" } satisfies Partial<AgentApiError>);
-    expect(port.invocations).toHaveLength(3);
+    expect(port.invocations).toHaveLength(4);
 
     port.nextResponse = {
       ok: true,
@@ -214,9 +248,10 @@ describe("closed Agent Preload API", () => {
       agentIpcChannels.subscribe,
     ]);
     port.emit(agentIpcChannels.subscribe, STATUS);
+    port.emit(agentIpcChannels.subscribe, ACTIVITY);
     await vi.waitFor(() => {
-      expect(first).toEqual([STATUS]);
-      expect(second).toEqual([STATUS]);
+      expect(first).toEqual([STATUS, ACTIVITY]);
+      expect(second).toEqual([STATUS, ACTIVITY]);
     });
 
     unsubscribeFirst();
@@ -227,6 +262,18 @@ describe("closed Agent Preload API", () => {
     api.subscribe(() => undefined);
     for (const teardown of [...port.teardown]) teardown();
     expect(port.listeners.get(agentIpcChannels.subscribe)?.size).toBe(0);
+  });
+
+  it("queues a live activity that arrives before the current snapshot binds", async () => {
+    const port = new FakePort();
+    const api = createAgentApi(port);
+    const received: unknown[] = [];
+
+    const unsubscribe = api.subscribe((event) => received.push(event));
+    port.emit(agentIpcChannels.subscribe, ACTIVITY);
+    await vi.waitFor(() => expect(received).toEqual([ACTIVITY]));
+
+    unsubscribe();
   });
 
   it("is composed into window.onePix without exposing generic transport", () => {

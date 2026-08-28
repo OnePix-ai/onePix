@@ -58,6 +58,7 @@ import {
   FsCheckpointStore,
   FsDirectMediaTaskBindingPersistence,
   FsEventStore,
+  FileAgentActivityStore,
   FileAgentSessionStore,
   FileAgentTraceStore,
   FileDocumentStore,
@@ -219,6 +220,7 @@ import {
   AgentWorkspaceBindingStore,
   AgentUtilityService,
   DesktopAgentPlanningPreparer,
+  AgentActivityJournal,
 } from "./agent/service.js";
 import { NodeAgentWorkspace } from "./agent/workspace.js";
 import { DesktopAgentExecutionStartPort } from
@@ -1017,6 +1019,12 @@ const runtimeProviderHost = fixtureCapabilities
 const agentWorkspacesRoot = join(agentRoot, "workspaces");
 await mkdir(agentWorkspacesRoot, { mode: 0o700, recursive: true });
 const agentRuns = new FileAgentRunStore(agentRoot);
+const agentActivityStore = new FileAgentActivityStore(agentRoot);
+const agentActivityJournal = new AgentActivityJournal({
+  clock: { now: () => clock.now().toISOString() },
+  publish: (event) => utilityPort.postMessage(utilityEventSchema.parse(event)),
+  store: agentActivityStore,
+});
 const agentSessions = new FileAgentSessionStore(agentRoot);
 agentSessionsForBatchRecovery = agentSessions;
 const agentTraces = new FileAgentTraceStore(agentRoot);
@@ -1153,6 +1161,7 @@ const agentSettlement = new AgentSedimentationService({
 await librarySkills.activate([]);
 const agentToolMetadata = await createAgentToolMetadata(agentToolDefinitions);
 const agentContext = new ContextAssembler({
+  activities: agentActivityJournal,
   documents: agentDocuments,
   memory: agentMemory,
   retriever: new DeterministicTokenRetriever(agentDocuments),
@@ -1202,6 +1211,7 @@ const configurationAgent = createUtilityConfigurationAgent({
 // root; exposing it later must reuse this instance rather than add an IPC writer.
 void configurationAgent;
 const agentPreparer = new DesktopAgentPlanningPreparer({
+  activities: agentActivityJournal,
   context: agentContext,
   pipelines: agentPipelines,
   promptDigest: await canonicalSha256({
@@ -1257,6 +1267,7 @@ const agentNormalizer = new DeterministicAgentExecutionRequestNormalizer({
 });
 let agentServiceRef: { publishTransition(session: AgentSessionV1): void } | undefined;
 const agentCoordinator = new AgentPlanningCoordinator({
+  activities: agentActivityJournal,
   clock: { now: () => clock.now().toISOString() },
   ids: {
     nextSessionId: () => `agt_${randomBytes(16).toString("hex")}`,
@@ -1274,6 +1285,7 @@ const agentCoordinator = new AgentPlanningCoordinator({
   validator: agentValidator,
 });
 const agentService = new AgentUtilityService({
+  activities: agentActivityJournal,
   clock: { now: () => clock.now().toISOString() },
   coordinator: agentCoordinator,
   documents: agentDocuments,

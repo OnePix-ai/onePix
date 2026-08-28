@@ -1,8 +1,10 @@
 import {
   agentIpcChannels,
-  agentStatusEventSchema,
+  agentSubscriptionEventSchema,
   ipcContract,
   type AgentApprovalDecisionV1,
+  type AgentActivityForTaskRequestV1,
+  type AgentActivitySnapshotViewV1,
   type AgentCurrentSessionValueV1,
   type AgentDocumentRemoveRequestV1,
   type AgentDocumentViewV1,
@@ -11,12 +13,15 @@ import {
   type AgentRejectRequestV1,
   type AgentSessionRequestV1,
   type AgentSessionViewV1,
-  type AgentStatusEventV1,
+  type AgentSubscriptionEventV1,
 } from "@onepix/contracts";
 
 import type { IpcRendererPort } from "./ipc-renderer-port.js";
 
 export interface AgentApi {
+  activityForTask(
+    taskId: AgentActivityForTaskRequestV1["task_id"],
+  ): Promise<AgentActivitySnapshotViewV1 | null>;
   approveAndStart(request: AgentApprovalDecisionV1): Promise<AgentSessionViewV1>;
   cancel(request: AgentSessionRequestV1): Promise<AgentSessionViewV1>;
   current(): Promise<AgentCurrentSessionValueV1>;
@@ -24,7 +29,7 @@ export interface AgentApi {
   plan(request: AgentPlanRequestIpcV1): Promise<AgentSessionViewV1>;
   reject(request: AgentRejectRequestV1): Promise<AgentSessionViewV1>;
   removeDocument(request: AgentDocumentRemoveRequestV1): Promise<void>;
-  subscribe(listener: (event: AgentStatusEventV1) => void): () => void;
+  subscribe(listener: (event: AgentSubscriptionEventV1) => void): () => void;
 }
 
 export class AgentApiError extends Error {
@@ -57,8 +62,8 @@ export function createAgentApi(port: IpcRendererPort): AgentApi {
     return response.data.value;
   };
 
-  const listeners = new Set<(event: AgentStatusEventV1) => void>();
-  const queue: AgentStatusEventV1[] = [];
+  const listeners = new Set<(event: AgentSubscriptionEventV1) => void>();
+  const queue: AgentSubscriptionEventV1[] = [];
   let boundKey: string | undefined;
   let disposeNative: (() => void) | undefined;
   let disposeTeardown: (() => void) | undefined;
@@ -116,14 +121,14 @@ export function createAgentApi(port: IpcRendererPort): AgentApi {
     return session;
   };
 
-  const subscribe = (listener: (event: AgentStatusEventV1) => void): (() => void) => {
+  const subscribe = (listener: (event: AgentSubscriptionEventV1) => void): (() => void) => {
     if (typeof listener !== "function") throw new AgentApiError("invalid_request", false);
     listeners.add(listener);
     if (disposeNative === undefined) {
       generation += 1;
       const currentGeneration = generation;
       const receive = (value: unknown): void => {
-        const parsed = agentStatusEventSchema.safeParse(value);
+        const parsed = agentSubscriptionEventSchema.safeParse(value);
         if (!parsed.success || generation !== currentGeneration) return;
         if (queue.length >= 64) queue.shift();
         queue.push(parsed.data);
@@ -151,6 +156,9 @@ export function createAgentApi(port: IpcRendererPort): AgentApi {
   };
 
   return Object.freeze({
+    activityForTask: (taskId: AgentActivityForTaskRequestV1["task_id"]) =>
+      invoke(agentIpcChannels.activityForTask, { task_id: taskId }) as
+        Promise<AgentActivitySnapshotViewV1 | null>,
     approveAndStart: (request: AgentApprovalDecisionV1) =>
       invokeSession(agentIpcChannels.approveAndStart, request),
     cancel: (request: AgentSessionRequestV1) =>
@@ -175,8 +183,8 @@ export function createAgentApi(port: IpcRendererPort): AgentApi {
 }
 
 function notify(
-  listener: (event: AgentStatusEventV1) => void,
-  event: AgentStatusEventV1,
+  listener: (event: AgentSubscriptionEventV1) => void,
+  event: AgentSubscriptionEventV1,
 ): void {
   try {
     Promise.resolve(listener(event)).catch(() => undefined);
