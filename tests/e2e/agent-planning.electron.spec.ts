@@ -49,6 +49,13 @@ interface AgentLayoutSnapshot {
   readonly toolbarOrder: boolean;
 }
 
+interface AgentComposerControlsGeometry {
+  readonly attachmentControlsShareRow: boolean;
+  readonly controlsFlowFromLeft: boolean;
+  readonly focusRingIsInset: boolean;
+  readonly skillTagsFlowRight: boolean;
+}
+
 interface AgentConversationGeometry {
   readonly composerAfterLog: boolean;
   readonly latestAtBottom: boolean;
@@ -292,6 +299,42 @@ async function agentConversationGeometry(page: Page): Promise<AgentConversationG
   });
 }
 
+async function agentComposerControlsGeometry(
+  page: Page,
+): Promise<AgentComposerControlsGeometry> {
+  return page.evaluate(() => {
+    const toolbar = document.querySelector<HTMLElement>(".agent-composer-toolbar");
+    const context = document.querySelector<HTMLElement>(
+      ".agent-composer-toolbar > .agent-attachment-button",
+    );
+    const skill = document.querySelector<HTMLElement>(
+      '.agent-skill-picker > button[aria-haspopup="dialog"]',
+    );
+    const goal = document.querySelector<HTMLTextAreaElement>("#agent-goal");
+    const tags = [...document.querySelectorAll<HTMLElement>(".agent-skill-tag")];
+    if (toolbar === null || context === null || skill === null || goal === null) {
+      throw new Error("Agent composer control geometry is unavailable");
+    }
+    const toolbarRect = toolbar.getBoundingClientRect();
+    const contextRect = context.getBoundingClientRect();
+    const skillRect = skill.getBoundingClientRect();
+    const tagRects = tags.map((tag) => tag.getBoundingClientRect());
+    const focusStyle = getComputedStyle(goal);
+    return {
+      attachmentControlsShareRow: Math.abs(contextRect.top - skillRect.top) <= 1,
+      controlsFlowFromLeft: Math.abs(contextRect.left - toolbarRect.left) <= 1 &&
+        skillRect.left >= contextRect.right && skillRect.left - contextRect.right <= 14,
+      focusRingIsInset: focusStyle.outlineStyle === "none" &&
+        focusStyle.boxShadow.includes("inset"),
+      skillTagsFlowRight: tagRects.length >= 2 && tagRects.every((rect, index) => {
+        if (index === 0) return rect.left >= skillRect.right;
+        const previous = tagRects[index - 1]!;
+        return Math.abs(rect.top - previous.top) <= 1 && rect.left >= previous.right;
+      }),
+    };
+  });
+}
+
 async function skillPopupGeometry(
   page: Page,
   composerHeightBefore: number,
@@ -408,6 +451,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       positioned: true,
       sharesPickerRoot: true,
     });
+    await skillPicker.getByRole("checkbox", { name: /digital-human/iu }).click();
     await skillPicker.getByRole("checkbox", { name: /script-to-video/iu }).click();
     await page.getByRole("button", { name: "Add skill" }).click();
     await expect(skillPicker).toHaveCount(0);
@@ -416,6 +460,13 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     expect(await selectedSkill.locator("..").evaluate((tag) =>
       tag.getBoundingClientRect().height
     )).toBeLessThanOrEqual(26);
+    await page.getByRole("textbox", { name: "Describe what you want to create" }).focus();
+    expect(await agentComposerControlsGeometry(page)).toEqual({
+      attachmentControlsShareRow: true,
+      controlsFlowFromLeft: true,
+      focusRingIsInset: true,
+      skillTagsFlowRight: true,
+    });
 
     await page.setViewportSize({ height: 600, width: 390 });
     const compactComposerHeight = await page.locator(".agent-composer").evaluate((composer) =>
