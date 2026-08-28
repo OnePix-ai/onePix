@@ -142,8 +142,11 @@ Unknown fields fail strict Zod parsing.
 ### 4.2 Public snapshot and live event
 
 `@onepix/contracts` owns a narrower `AgentActivityViewV1` and
-`AgentActivitySnapshotV1`. Public projection removes internal identity data that
-is unnecessary for presentation and preserves only the safe detail variants.
+`AgentActivitySnapshotViewV1`. Public projection removes internal identity data
+that is unnecessary for presentation and preserves only the safe detail
+variants. The public snapshot includes `record_status: "available" |
+"unavailable"`; an available snapshot carries the persisted activities and an
+unavailable snapshot carries no free-form diagnostic.
 
 The existing current-session response gains an optional `activity` snapshot for
 backward-compatible restoration. A distinct `agent.activity` Utility event carries
