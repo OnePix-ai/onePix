@@ -231,6 +231,20 @@ describe("Agent conversation turns", () => {
     });
   });
 
+  it("does not let a delayed missing snapshot erase live activity", () => {
+    const session = planningSession("a", "Create a launch video.");
+    const live = availableActivity(
+      session.agent_session_id,
+      activityEvent(session.agent_session_id, 1),
+    );
+    const missing = agentActivitySnapshotViewSchema.parse({
+      agent_session_id: session.agent_session_id,
+      record_status: "missing",
+    });
+
+    expect(mergeAgentActivitySnapshot(live, missing)).toBe(live);
+  });
+
   it("ignores activity from another session and terminal-to-running regressions", () => {
     const first = planningSession("a", "First");
     const second = planningSession("b", "Second");

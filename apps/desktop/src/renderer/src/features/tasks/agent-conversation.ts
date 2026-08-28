@@ -85,6 +85,7 @@ export function mergeAgentActivitySnapshot(
     return current;
   }
   if (!("event" in incoming)) {
+    if (incoming.record_status === "missing") return current ?? incoming;
     if (incoming.record_status !== "available") return incoming;
     if (current?.record_status !== "available") return incoming;
     return availableActivitySnapshot(incomingSessionId, [

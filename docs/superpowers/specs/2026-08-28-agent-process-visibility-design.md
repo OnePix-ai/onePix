@@ -144,9 +144,10 @@ Unknown fields fail strict Zod parsing.
 `@onepix/contracts` owns a narrower `AgentActivityViewV1` and
 `AgentActivitySnapshotViewV1`. Public projection removes internal identity data
 that is unnecessary for presentation and preserves only the safe detail
-variants. The public snapshot includes `record_status: "available" |
-"unavailable"`; an available snapshot carries the persisted activities and an
-unavailable snapshot carries no free-form diagnostic.
+variants. The public snapshot includes `record_status: "available" | "missing" |
+"unavailable"`; an available snapshot carries the persisted activities, a
+missing snapshot marks a legacy or not-yet-recorded journal, and an unavailable
+snapshot marks a storage failure without carrying a free-form diagnostic.
 
 The existing current-session response gains an optional `activity` snapshot for
 backward-compatible restoration. A distinct `agent.activity` Utility event carries
@@ -269,7 +270,7 @@ Collapsed summaries are derived from structured activity data:
 - running: `Planning · Retrieving knowledge`;
 - completed: `Completed 8 steps · 2 memories · 4 knowledge citations · 1 Skill`;
 - failed: `Failed during plan validation · View details`;
-- unavailable legacy session: `No process record`;
+- missing or empty legacy session: `No process record`;
 - damaged or unavailable journal: `Some process details are unavailable`.
 
 Expanded content is an ordered vertical activity list. Every row has a status
