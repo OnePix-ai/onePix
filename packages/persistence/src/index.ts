@@ -12,6 +12,7 @@ export {
   recoverInterruptedAgentStoreWrites,
 } from "./agent-record-file.js";
 export { FileAgentSessionStore } from "./agent-session-store.js";
+export { FileAgentActivityStore } from "./agent-activity-store.js";
 export { FileAgentTraceStore } from "./agent-trace-store.js";
 export { FileMemoryStore } from "./file-memory-store.js";
 export {

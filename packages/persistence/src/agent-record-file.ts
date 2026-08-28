@@ -27,6 +27,7 @@ import {
 import { withProcessRootLock } from "./task-lock.js";
 
 export const agentStoreNamespaces = Object.freeze([
+  "agent-activities",
   "agent-documents",
   "agent-memory",
   "agent-sessions",

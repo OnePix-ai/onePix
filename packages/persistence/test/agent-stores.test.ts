@@ -15,11 +15,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  MAX_AGENT_ACTIVITIES,
+  agentActivityEventSchema,
   agentGoalRequestSchema,
   agentSessionSchema,
   agentTraceLinkSchema,
 } from "@onepix/agent-contracts";
 import {
+  FileAgentActivityStore,
   FileAgentSessionStore,
   FileAgentTraceStore,
   FileDocumentStore,
@@ -27,7 +30,11 @@ import {
 } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { AgentStoreError, recordFileName } from "../src/agent-record-file.js";
+import {
+  AgentStoreError,
+  canonicalAgentJson,
+  recordFileName,
+} from "../src/agent-record-file.js";
 
 let root: string;
 
@@ -67,6 +74,31 @@ function session(revision: number, status: "idle" | "planning" = "idle") {
     schema_version: 1,
     status,
     updated_at: `2026-08-05T00:00:0${revision}.000Z`,
+  });
+}
+
+function activity(
+  activityId: string,
+  sequence: number,
+  status: "completed" | "failed" | "interrupted" | "running" | "skipped",
+) {
+  return agentActivityEventSchema.parse({
+    activity_id: activityId,
+    agent_session_id: sessionId,
+    detail: { request_count: 1 },
+    ...(status === "failed"
+      ? {
+          error: {
+            code: "provider_error",
+            retryable: true,
+          },
+        }
+      : {}),
+    kind: "plan_generation",
+    schema_version: 1,
+    sequence,
+    status,
+    timestamp: `2026-08-05T00:01:${String(sequence).padStart(2, "0")}.000Z`,
   });
 }
 
@@ -219,6 +251,118 @@ describe("file-backed Agent stores", () => {
     await expect(store.append({ ...event, bundle_digest: "b".repeat(64) }))
       .rejects.toThrow("immutable_trace_conflict");
     await expect(store.get(sessionId)).resolves.toEqual(event);
+  });
+
+  test("Agent activity journals create, replace, and isolate session snapshots", async () => {
+    const store = new FileAgentActivityStore(root);
+    const secondSessionId = `agt_${"2".repeat(32)}`;
+
+    await expect(store.append(activity("plan", 1, "running"))).resolves.toMatchObject({
+      activities: [activity("plan", 1, "running")],
+      agent_session_id: sessionId,
+      last_sequence: 1,
+    });
+    await store.append(activity("validation", 2, "completed"));
+    await expect(store.append(activity("plan", 3, "completed"))).resolves.toMatchObject({
+      activities: [
+        activity("validation", 2, "completed"),
+        activity("plan", 3, "completed"),
+      ],
+      last_sequence: 3,
+    });
+    await store.append({
+      ...activity("other-plan", 1, "completed"),
+      agent_session_id: secondSessionId,
+    });
+
+    await expect(store.get(sessionId)).resolves.toMatchObject({
+      activities: [
+        activity("validation", 2, "completed"),
+        activity("plan", 3, "completed"),
+      ],
+      agent_session_id: sessionId,
+      last_sequence: 3,
+    });
+    await expect(store.get(secondSessionId)).resolves.toMatchObject({
+      agent_session_id: secondSessionId,
+      last_sequence: 1,
+    });
+  });
+
+  test("Agent activity journals reject stale sequences and terminal regression", async () => {
+    const store = new FileAgentActivityStore(root);
+    await store.append(activity("plan", 1, "running"));
+
+    await expect(store.append(activity("validation", 1, "completed")))
+      .rejects.toMatchObject({ code: "stale_activity_sequence" });
+    await store.append(activity("plan", 2, "completed"));
+    await expect(store.append(activity("plan", 3, "running")))
+      .rejects.toMatchObject({ code: "terminal_activity_regression" });
+  });
+
+  test("Agent activity journals enforce the unique activity bound", async () => {
+    const store = new FileAgentActivityStore(root);
+    for (let index = 1; index <= MAX_AGENT_ACTIVITIES; index += 1) {
+      await store.append(activity(`activity-${index}`, index, "completed"));
+    }
+
+    await expect(store.append(activity(
+      "activity-overflow",
+      MAX_AGENT_ACTIVITIES + 1,
+      "completed",
+    ))).rejects.toMatchObject({ code: "activity_limit_exceeded" });
+  }, 15_000);
+
+  test("Agent activity journals interrupt all open activities with new sequences", async () => {
+    const store = new FileAgentActivityStore(root);
+    await store.append(activity("request", 1, "completed"));
+    await store.append(activity("memory", 2, "running"));
+    await store.append(activity("retrieval", 3, "running"));
+
+    await expect(store.interruptOpen(
+      sessionId,
+      "2026-08-05T00:02:00.000Z",
+    )).resolves.toMatchObject({
+      activities: [
+        activity("request", 1, "completed"),
+        {
+          activity_id: "memory",
+          sequence: 4,
+          status: "interrupted",
+          timestamp: "2026-08-05T00:02:00.000Z",
+        },
+        {
+          activity_id: "retrieval",
+          sequence: 5,
+          status: "interrupted",
+          timestamp: "2026-08-05T00:02:00.000Z",
+        },
+      ],
+      last_sequence: 5,
+    });
+    await expect(store.interruptOpen(
+      `agt_${"3".repeat(32)}`,
+      "2026-08-05T00:02:00.000Z",
+    )).resolves.toBeUndefined();
+  });
+
+  test("Agent activity journals reject forged strict records", async () => {
+    const store = new FileAgentActivityStore(root);
+    await store.append(activity("plan", 1, "completed"));
+    const path = join(root, "agent-activities", recordFileName(sessionId));
+    const envelope = JSON.parse(await readFile(path, "utf8")) as {
+      digest: string;
+      record: Record<string, unknown>;
+    };
+    envelope.record.unexpected = true;
+    envelope.digest = createHash("sha256")
+      .update(canonicalAgentJson(envelope.record), "utf8")
+      .digest("hex");
+    await writeFile(path, `${canonicalAgentJson(envelope)}\n`, { mode: 0o600 });
+
+    await expect(store.get(sessionId)).rejects.toThrow();
+    expect((await readdir(join(root, "agent-activities")))
+      .some((name) => name.endsWith(".bad"))).toBe(true);
   });
 
   test("deletes every stored chunk for one public document identifier", async () => {
