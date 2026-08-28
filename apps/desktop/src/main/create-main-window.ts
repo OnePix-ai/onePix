@@ -8,6 +8,11 @@ import {
 
 type Dispose = () => void;
 
+interface WindowCleanupAction {
+  dispose: Dispose;
+  label: string;
+}
+
 export interface BrowserWindowOptions {
   webPreferences: typeof secureWebPreferences & { preload: string };
 }
@@ -35,15 +40,15 @@ export interface MainWindowController {
 }
 
 class WindowCleanup {
-  #actions: Dispose[] = [];
+  #actions: WindowCleanupAction[] = [];
   #running = false;
 
   get hasPending(): boolean {
     return this.#actions.length > 0;
   }
 
-  add(action: Dispose): void {
-    this.#actions.unshift(action);
+  add(label: string, dispose: Dispose): void {
+    this.#actions.unshift({ dispose, label });
   }
 
   run(): void {
@@ -51,12 +56,14 @@ class WindowCleanup {
       return;
     }
     this.#running = true;
-    const failed: Dispose[] = [];
+    const failed: WindowCleanupAction[] = [];
+    let firstFailure: unknown;
     try {
       for (const action of this.#actions) {
         try {
-          action();
-        } catch {
+          action.dispose();
+        } catch (error) {
+          firstFailure ??= error;
           failed.push(action);
         }
       }
@@ -65,7 +72,10 @@ class WindowCleanup {
       this.#running = false;
     }
     if (failed.length > 0) {
-      throw new Error("Main window cleanup failed");
+      throw new Error(
+        `Main window cleanup failed: ${failed.map(({ label }) => label).join(", ")}`,
+        { cause: firstFailure },
+      );
     }
   }
 }
@@ -75,26 +85,26 @@ const pendingConstructionCleanup = new Set<WindowCleanup>();
 function runOrEnrollCleanup(cleanup: WindowCleanup): void {
   try {
     cleanup.run();
-  } catch {
+  } catch (error) {
     if (cleanup.hasPending) {
       pendingConstructionCleanup.add(cleanup);
     }
-    throw new Error("Main window cleanup failed");
+    throw error;
   }
   pendingConstructionCleanup.delete(cleanup);
 }
 
 function retryPendingConstructionCleanup(): void {
-  let failed = false;
+  let failure: unknown;
   for (const cleanup of [...pendingConstructionCleanup]) {
     try {
       runOrEnrollCleanup(cleanup);
-    } catch {
-      failed = true;
+    } catch (error) {
+      failure ??= error;
     }
   }
-  if (failed) {
-    throw new Error("Main window cleanup failed");
+  if (failure !== undefined) {
+    throw failure;
   }
 }
 
@@ -128,12 +138,13 @@ export async function createMainWindow(
       },
     });
     const ownedWindow = window;
-    cleanup.add(() => {
+    cleanup.add("window", () => {
       if (!ownedWindow.isDestroyed()) {
         ownedWindow.destroy();
       }
     });
     cleanup.add(
+      "closed-listener",
       window.on("closed", () => {
         closed = true;
         try {
@@ -148,6 +159,7 @@ export async function createMainWindow(
     }
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     cleanup.add(
+      "navigation-listener",
       window.webContents.onWillNavigate((url) => isTrustedNavigationUrl(url)),
     );
     await window.loadURL(dependencies.appUrl);

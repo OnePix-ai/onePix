@@ -510,6 +510,31 @@ previewTest("renders a production template through Main, Utility, and the previe
     .not.toHaveAttribute("aria-busy", "true");
 });
 
+test("closes the native main window without reporting cleanup failure", async ({
+  electronApp,
+  page,
+  runtimeLog,
+}) => {
+  await expectSecureLaunch(electronApp, page);
+  const exited = new Promise<void>((resolveExit) => {
+    electronApp.process().once("exit", () => resolveExit());
+  });
+
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0];
+    if (window === undefined) {
+      throw new Error("Main window is unavailable");
+    }
+    window.close();
+  });
+  await exited;
+
+  expect(electronApp.process().exitCode).toBe(0);
+  expect(runtimeLog.join("\n")).not.toContain(
+    '"event":"desktop.window_cleanup_failed"',
+  );
+});
+
 test("blocks hostile navigation and restores a later trusted document", async ({
   electronApp,
   page,

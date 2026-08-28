@@ -1421,8 +1421,8 @@ async function shutdownDesktop(): Promise<void> {
   ownership.window = undefined;
   try {
     window?.dispose();
-  } catch {
-    logger.error("desktop.window_cleanup_failed");
+  } catch (error) {
+    logger.error("desktop.window_cleanup_failed", error);
   }
 
   const sessionPolicy = ownership.sessionPolicy;
@@ -1480,6 +1480,7 @@ function createElectronBrowserWindow(
     webPreferences: options.webPreferences,
     width: 1280,
   });
+  const webContents = window.webContents;
   const navigationRestore = createNavigationRestoreController({
     destroyWindow: () => window.destroy(),
     isWindowDestroyed: () => window.isDestroyed(),
@@ -1524,18 +1525,20 @@ function createElectronBrowserWindow(
               }
             }
             event.preventDefault();
-            window.webContents.stop();
+            webContents.stop();
             navigationRestore.requestRestore();
           }
         };
-        window.webContents.on("will-frame-navigate", listener);
+        webContents.on("will-frame-navigate", listener);
         return createEventDisposer(() => {
           navigationRestore.dispose();
-          window.webContents.removeListener("will-frame-navigate", listener);
+          if (!webContents.isDestroyed()) {
+            webContents.removeListener("will-frame-navigate", listener);
+          }
         });
       },
       setWindowOpenHandler: (handler) => {
-        window.webContents.setWindowOpenHandler(handler);
+        webContents.setWindowOpenHandler(handler);
       },
     },
   };

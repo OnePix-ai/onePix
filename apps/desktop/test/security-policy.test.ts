@@ -516,6 +516,24 @@ describe("createMainWindow", () => {
     controller.dispose();
   });
 
+  it("preserves the failed cleanup action and cause for diagnostics", async () => {
+    const harness = createWindowHarness({ destroyFailures: 1 });
+    const controller = await createMainWindow(harness.dependencies);
+    let failure: unknown;
+
+    try {
+      controller.dispose();
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toEqual(expect.objectContaining({
+      cause: expect.objectContaining({ message: "destroy failed" }),
+      message: "Main window cleanup failed: window",
+    }));
+    controller.dispose();
+  });
+
   it("retains and retries transient cleanup failures while construction unwinds", async () => {
     const windowFailure = createWindowHarness({ destroyFailures: 1, failAt: "load-reject" });
     await expect(async () => createMainWindow(windowFailure.dependencies)).rejects.toThrow(
