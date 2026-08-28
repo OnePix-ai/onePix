@@ -1,10 +1,19 @@
-import { agentSessionViewSchema, type AgentSessionViewV1 } from "@onepix/contracts";
+import {
+  agentActivitySnapshotViewSchema,
+  agentActivityStatusEventSchema,
+  agentSessionViewSchema,
+  type AgentActivitySnapshotViewV1,
+  type AgentActivityStatusEventV1,
+  type AgentSessionViewV1,
+} from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
   appendAgentTurn,
+  attachAgentActivity,
   attachAgentSession,
   failLatestPendingAgentTurn,
+  mergeAgentActivitySnapshot,
   restoreAgentSessionTurn,
 } from "../../src/renderer/src/features/tasks/agent-conversation.js";
 
@@ -25,6 +34,41 @@ function planningSession(
     schema_version: 1,
     status: "planning",
     updated_at: NOW,
+  });
+}
+
+function activityEvent(
+  sessionId: string,
+  sequence: number,
+  status: "completed" | "running" = "running",
+): AgentActivityStatusEventV1 {
+  return agentActivityStatusEventSchema.parse({
+    event: {
+      activity_id: "activity_memory_loading",
+      agent_session_id: sessionId,
+      ...(status === "completed" ? { detail: { item_count: 2, scopes: [] } } : {}),
+      kind: "memory_loading",
+      schema_version: 1,
+      sequence,
+      status,
+      timestamp: NOW,
+    },
+    schema_version: 1,
+  });
+}
+
+function availableActivity(
+  sessionId: string,
+  ...events: readonly AgentActivityStatusEventV1[]
+): AgentActivitySnapshotViewV1 {
+  return agentActivitySnapshotViewSchema.parse({
+    record_status: "available",
+    snapshot: {
+      activities: events.map(({ event }) => event),
+      agent_session_id: sessionId,
+      last_sequence: events.at(-1)?.event.sequence ?? 0,
+      schema_version: 1,
+    },
   });
 }
 
@@ -134,5 +178,65 @@ describe("Agent conversation turns", () => {
     expect(turns).toHaveLength(64);
     expect(turns[0]).toMatchObject({ key: "turn-1" });
     expect(turns.at(-1)).toMatchObject({ key: "turn-64" });
+  });
+
+  it("merges recovered and live activity monotonically without duplicate rows", () => {
+    const session = planningSession("a", "Create a launch video.");
+    const running = activityEvent(session.agent_session_id, 1);
+    const recovered = availableActivity(session.agent_session_id, running);
+    const completed = activityEvent(session.agent_session_id, 2, "completed");
+
+    expect(mergeAgentActivitySnapshot(recovered, running)).toBe(recovered);
+    expect(mergeAgentActivitySnapshot(recovered, {
+      ...running,
+      event: { ...running.event, sequence: 0 },
+    } as AgentActivityStatusEventV1)).toBe(recovered);
+
+    const merged = mergeAgentActivitySnapshot(recovered, completed);
+    expect(merged).toMatchObject({
+      record_status: "available",
+      snapshot: {
+        activities: [{ sequence: 2, status: "completed" }],
+        last_sequence: 2,
+      },
+    });
+  });
+
+  it("ignores activity from another session and terminal-to-running regressions", () => {
+    const first = planningSession("a", "First");
+    const second = planningSession("b", "Second");
+    const completed = activityEvent(first.agent_session_id, 2, "completed");
+    const snapshot = availableActivity(first.agent_session_id, completed);
+
+    expect(mergeAgentActivitySnapshot(
+      snapshot,
+      activityEvent(second.agent_session_id, 3),
+    )).toBe(snapshot);
+    expect(mergeAgentActivitySnapshot(
+      snapshot,
+      activityEvent(first.agent_session_id, 3),
+    )).toBe(snapshot);
+  });
+
+  it("attaches activity only to its matching session turn", () => {
+    const first = planningSession("a", "First");
+    const second = planningSession("b", "Second");
+    const turns = attachAgentSession(
+      attachAgentSession(
+        appendAgentTurn(appendAgentTurn([], "turn-1", "First"), "turn-2", "Second"),
+        first,
+      ),
+      second,
+    );
+    const snapshot = availableActivity(
+      first.agent_session_id,
+      activityEvent(first.agent_session_id, 1),
+    );
+
+    expect(attachAgentActivity(turns, snapshot)).toEqual([
+      { activity: snapshot, goal: "First", key: "turn-1", session: first },
+      { goal: "Second", key: "turn-2", session: second },
+    ]);
+    expect(appendAgentTurn(turns, "turn-3", "Third").at(-1)?.activity).toBeUndefined();
   });
 });

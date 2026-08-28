@@ -1697,6 +1697,92 @@ h3 {
   margin: 0;
 }
 
+.agent-process {
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  margin: -2px 0 7px;
+  min-width: 0;
+  padding-bottom: 7px;
+}
+
+.agent-process__toggle {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  display: flex;
+  font: inherit;
+  gap: 7px;
+  min-height: 30px;
+  padding: 2px 0;
+  text-align: left;
+  width: 100%;
+}
+
+.agent-process__toggle:not(:disabled) {
+  cursor: pointer;
+}
+
+.agent-process__toggle:not(:disabled):hover {
+  color: var(--color-text);
+}
+
+.agent-process__toggle:disabled {
+  opacity: 0.78;
+}
+
+.agent-process__details {
+  padding: 5px 0 2px 22px;
+}
+
+.agent-process__list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.agent-process__item {
+  align-items: start;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+}
+
+.agent-process__item > svg {
+  margin-top: 3px;
+}
+
+.agent-process__item--completed > svg {
+  color: var(--color-success);
+}
+
+.agent-process__item--failed {
+  color: var(--color-danger);
+}
+
+.agent-process__content {
+  display: grid;
+  min-width: 0;
+}
+
+.agent-process__title {
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.agent-process__meta,
+.agent-process__state {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.agent-process__state {
+  white-space: nowrap;
+}
+
 .agent-message--user .agent-message-bubble {
   background: var(--color-accent);
   border-color: var(--color-accent);
@@ -4183,6 +4269,15 @@ h3 {
 
   .agent-message {
     max-width: 100%;
+  }
+
+  .agent-process__item {
+    grid-template-columns: 16px minmax(0, 1fr);
+  }
+
+  .agent-process__state {
+    grid-column: 2;
+    white-space: normal;
   }
 
   .agent-suggestions {

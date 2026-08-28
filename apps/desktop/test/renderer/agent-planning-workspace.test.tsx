@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
 
 import {
+  agentActivitySnapshotViewSchema,
   agentDocumentViewSchema,
   agentSessionViewSchema,
   MAX_AGENT_GOAL_BYTES,
   type RendererLibraryPageV1,
   type AgentSessionViewV1,
+  type AgentActivitySnapshotViewV1,
+  type AgentActivityStatusEventV1,
 } from "@onepix/contracts";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -17,6 +20,8 @@ import { AgentConversationTimeline } from
   "../../src/renderer/src/features/tasks/AgentConversationTimeline.js";
 import { AgentPlanningWorkspace } from
   "../../src/renderer/src/features/tasks/AgentPlanningWorkspace.js";
+import { AgentProcessDisclosure } from
+  "../../src/renderer/src/features/tasks/AgentProcessDisclosure.js";
 import { TaskWorkspace } from "../../src/renderer/src/features/tasks/TaskWorkspace.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 
@@ -222,6 +227,145 @@ const DOCUMENT = agentDocumentViewSchema.parse({
   scope: { id: "local", kind: "user" },
   source_sha256: "1".repeat(64),
 });
+const PROCESS_ACTIVITY = agentActivitySnapshotViewSchema.parse({
+  record_status: "available",
+  snapshot: {
+    activities: [
+      {
+        activity_id: "activity_request_resolution",
+        agent_session_id: SESSION_ID,
+        detail: {
+          pipeline: { id: "standard", version: "1.0.0" },
+          target_artifact_count: 1,
+        },
+        duration_ms: 3,
+        kind: "request_resolution",
+        schema_version: 1,
+        sequence: 1,
+        status: "completed",
+        timestamp: NOW,
+      },
+      {
+        activity_id: "activity_model_selection",
+        agent_session_id: SESSION_ID,
+        detail: {
+          model_display_name: "Text model",
+          provider_display_name: "Reviewed provider",
+        },
+        duration_ms: 2,
+        kind: "model_selection",
+        schema_version: 1,
+        sequence: 2,
+        status: "completed",
+        timestamp: NOW,
+      },
+      {
+        activity_id: "activity_skill_resolution",
+        agent_session_id: SESSION_ID,
+        detail: { skills: [{ id: "script-to-video", version: "1.0.0" }] },
+        duration_ms: 4,
+        kind: "skill_resolution",
+        schema_version: 1,
+        sequence: 3,
+        status: "completed",
+        timestamp: NOW,
+      },
+      {
+        activity_id: "activity_memory_loading",
+        agent_session_id: SESSION_ID,
+        detail: { item_count: 2, scopes: [{ id: "global", kind: "user" }] },
+        duration_ms: 5,
+        kind: "memory_loading",
+        schema_version: 1,
+        sequence: 4,
+        status: "completed",
+        timestamp: NOW,
+      },
+      {
+        activity_id: "activity_knowledge_retrieval",
+        agent_session_id: SESSION_ID,
+        detail: {
+          citations: [{
+            chunk_id: "doc-one.chunk-0001",
+            content_digest: "e".repeat(64),
+            display_label: "brief.md",
+            document_id: "doc-one",
+            scope: { id: "global", kind: "user" },
+          }],
+          cited_count: 1,
+          retained_count: 1,
+          retrieved_count: 2,
+        },
+        duration_ms: 6,
+        kind: "knowledge_retrieval",
+        schema_version: 1,
+        sequence: 5,
+        status: "completed",
+        timestamp: NOW,
+      },
+      {
+        activity_id: "activity_tool_validation",
+        agent_session_id: SESSION_ID,
+        detail: { tools: [{ id: "content.generate", version: "1.0.0" }] },
+        duration_ms: 2,
+        kind: "tool_validation",
+        schema_version: 1,
+        sequence: 6,
+        status: "completed",
+        timestamp: NOW,
+      },
+      {
+        activity_id: "activity_plan_generation",
+        agent_session_id: SESSION_ID,
+        detail: { request_count: 1 },
+        duration_ms: 40,
+        kind: "plan_generation",
+        schema_version: 1,
+        sequence: 7,
+        status: "completed",
+        timestamp: NOW,
+      },
+      {
+        activity_id: "activity_plan_validation",
+        agent_session_id: SESSION_ID,
+        detail: { step_count: 1 },
+        duration_ms: 3,
+        kind: "plan_validation",
+        schema_version: 1,
+        sequence: 8,
+        status: "completed",
+        timestamp: NOW,
+      },
+    ],
+    agent_session_id: SESSION_ID,
+    last_sequence: 8,
+    schema_version: 1,
+  },
+});
+
+function singleProcessActivity(
+  overrides: Record<string, unknown>,
+): AgentActivitySnapshotViewV1 {
+  const event = {
+    activity_id: "activity_knowledge_retrieval",
+    agent_session_id: SESSION_ID,
+    kind: "knowledge_retrieval",
+    schema_version: 1,
+    sequence: 1,
+    status: "completed",
+    timestamp: NOW,
+    ...overrides,
+  };
+  return agentActivitySnapshotViewSchema.parse({
+    record_status: "available",
+    snapshot: {
+      activities: [event],
+      agent_session_id: SESSION_ID,
+      last_sequence: 1,
+      schema_version: 1,
+    },
+  });
+}
 const SKILL_PAGE = {
   items: [{
     display_name: "Brand tone",
@@ -257,7 +401,10 @@ const BATCH_SKILL_PAGE: RendererLibraryPageV1 = {
   total: 1,
 };
 
-function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
+function createWorkspaceApi(
+  currentSession: AgentSessionViewV1 | null = null,
+  currentActivity?: AgentActivitySnapshotViewV1,
+) {
   const disposeAgent = vi.fn();
   let batchListener: ((event: BatchEvent) => void) | undefined;
   const batchSubscribe = vi.fn((_batchId: string, listener: (event: BatchEvent) => void) => {
@@ -282,6 +429,7 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
           provider_id: "reviewed-provider",
         },
       } as const,
+      ...(currentActivity === undefined ? {} : { activity: currentActivity }),
       session: currentSession,
     })),
     importDocument: vi.fn(async () => DOCUMENT),
@@ -336,12 +484,101 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
     emit(session: AgentSessionViewV1, sequence: number) {
       act(() => agentListener?.({ schema_version: 1, sequence, session, timestamp: NOW }));
     },
+    emitActivity(event: AgentActivityStatusEventV1) {
+      act(() => agentListener?.(event));
+    },
     libraryList,
     taskSubscribe,
   };
 }
 
 afterEach(() => cleanup());
+
+describe("Agent process disclosure", () => {
+  it("keeps a completed process collapsed until the user expands safe details", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<AgentProcessDisclosure snapshot={PROCESS_ACTIVITY} />);
+
+    const toggle = screen.getByRole("button", { name: /Process complete · 8 steps/u });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("region", { name: "Agent process details" })).toBeNull();
+
+    await user.click(toggle);
+
+    const region = screen.getByRole("region", { name: "Agent process details" });
+    expect(within(region).getByText("Model selection")).toBeDefined();
+    expect(within(region).getByText("Skills")).toBeDefined();
+    expect(within(region).getByText("Memory")).toBeDefined();
+    expect(within(region).getByText("Knowledge retrieval")).toBeDefined();
+    expect(within(region).getByText("Tool validation")).toBeDefined();
+    expect(within(region).getByText("Plan validation")).toBeDefined();
+    expect(container.textContent).not.toContain("raw memory value");
+    expect(container.textContent).not.toContain("Authorization: Bearer");
+  });
+
+  it("names the running step in the collapsed summary", () => {
+    const running = singleProcessActivity({
+      activity_id: "activity_plan_generation",
+      kind: "plan_generation",
+      status: "running",
+    });
+
+    render(<AgentProcessDisclosure snapshot={running} />);
+
+    expect(screen.getByRole("button", { name: "Working · Plan generation" }))
+      .toBeDefined();
+  });
+
+  it("opens a new failure once and respects a later manual collapse", async () => {
+    const user = userEvent.setup();
+    const failed = singleProcessActivity({
+      activity_id: "activity_plan_generation",
+      error: {
+        code: "provider_error",
+        diagnostic: {
+          reason: "provider_request_failed",
+          schema_version: 1,
+          stage: "model_planning",
+        },
+        retryable: true,
+      },
+      kind: "plan_generation",
+      status: "failed",
+    });
+    const { rerender } = render(<AgentProcessDisclosure snapshot={failed} />);
+
+    const toggle = screen.getByRole("button", { name: "Process needs attention" });
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(screen.getByRole("alert").textContent).toContain("Plan generation");
+
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    rerender(<AgentProcessDisclosure snapshot={failed} />);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("reports zero knowledge matches and an unavailable legacy journal safely", async () => {
+    const user = userEvent.setup();
+    const empty = singleProcessActivity({
+      detail: {
+        citations: [],
+        cited_count: 0,
+        retained_count: 0,
+        retrieved_count: 0,
+      },
+    });
+    const { rerender } = render(<AgentProcessDisclosure snapshot={empty} />);
+    await user.click(screen.getByRole("button", { name: /Process complete/u }));
+    expect(screen.getByText("No knowledge matches")).toBeDefined();
+
+    rerender(<AgentProcessDisclosure snapshot={{
+      agent_session_id: SESSION_ID,
+      record_status: "unavailable",
+    }} />);
+    expect(screen.getByRole("button", { name: "Process details unavailable" }))
+      .toBeDefined();
+  });
+});
 
 describe("inline Agent planning workspace", () => {
   it("renders an actionable diagnostic failure without raw provider text", () => {
@@ -545,6 +782,56 @@ describe("inline Agent planning workspace", () => {
     await waitFor(() => expect(conversation.scrollTop).toBe(900));
   });
 
+  it("keeps a reader's scroll position until they return near the latest message", () => {
+    const common = {
+      busy: false,
+      capabilityCatalog: CAPABILITY_CATALOG,
+      onApprove: vi.fn(),
+      onReject: vi.fn(),
+      onRevise: vi.fn(),
+    } as const;
+    const { rerender } = render(
+      <AgentConversationTimeline
+        {...common}
+        turns={[{ goal: "First", key: "turn:1", session: PLANNING }]}
+      />,
+    );
+    const conversation = screen.getByRole("log", { name: "Agent conversation" });
+    Object.defineProperty(conversation, "clientHeight", { configurable: true, value: 300 });
+    Object.defineProperty(conversation, "scrollHeight", { configurable: true, value: 900 });
+    conversation.scrollTop = 200;
+    fireEvent.scroll(conversation);
+
+    rerender(
+      <AgentConversationTimeline
+        {...common}
+        turns={[{
+          activity: PROCESS_ACTIVITY,
+          goal: "First",
+          key: "turn:1",
+          session: PLANNING,
+        }]}
+      />,
+    );
+    expect(conversation.scrollTop).toBe(200);
+
+    conversation.scrollTop = 598;
+    fireEvent.scroll(conversation);
+    rerender(
+      <AgentConversationTimeline
+        {...common}
+        operation="planning"
+        turns={[{
+          activity: PROCESS_ACTIVITY,
+          goal: "First",
+          key: "turn:1",
+          session: PLANNING,
+        }]}
+      />,
+    );
+    expect(conversation.scrollTop).toBe(900);
+  });
+
   it("restores the persisted user goal into the conversation", async () => {
     const recovered = agentSessionViewSchema.parse({
       ...AWAITING,
@@ -564,6 +851,63 @@ describe("inline Agent planning workspace", () => {
     const conversation = await screen.findByRole("log", { name: "Agent conversation" });
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
       .toContain("Recovered launch goal");
+  });
+
+  it("restores and expands the persisted Agent process for its conversation turn", async () => {
+    const recovered = agentSessionViewSchema.parse({
+      ...AWAITING,
+      goal: "Recovered process goal",
+    });
+    const harness = createWorkspaceApi(recovered, PROCESS_ACTIVITY);
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    expect(await screen.findByRole("button", { name: "Process complete · 8 steps" }))
+      .toBeDefined();
+  });
+
+  it("merges a live Agent activity into the active conversation turn", async () => {
+    const harness = createWorkspaceApi();
+    harness.agent.plan.mockImplementation(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a process-visible video.",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    harness.emit(PLANNING, 1);
+    harness.emitActivity({
+      event: {
+        activity_id: "activity_plan_generation",
+        agent_session_id: SESSION_ID,
+        kind: "plan_generation",
+        schema_version: 1,
+        sequence: 1,
+        status: "running",
+        timestamp: NOW,
+      },
+      schema_version: 1,
+    });
+
+    expect(await screen.findByRole("button", { name: "Working · Plan generation" }))
+      .toBeDefined();
   });
 
   it("surfaces full-request validation failure without calling Agent IPC", async () => {

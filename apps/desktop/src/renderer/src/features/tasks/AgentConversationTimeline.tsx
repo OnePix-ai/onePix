@@ -15,6 +15,7 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/catalogs.js";
 import type { Translate } from "../../localization/core.js";
 import { AgentPlanReview } from "./AgentPlanReview.js";
+import { AgentProcessDisclosure } from "./AgentProcessDisclosure.js";
 import type { AgentConversationTurn } from "./agent-conversation.js";
 
 interface AgentConversationTimelineProps {
@@ -47,6 +48,7 @@ export function AgentConversationTimeline({
 }: AgentConversationTimelineProps): React.JSX.Element | null {
   const { t } = useI18n();
   const logRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
   const currentSessionRepresented = currentSession === undefined || turns.some((turn) =>
     turn.session?.agent_session_id === currentSession.agent_session_id
   );
@@ -63,7 +65,7 @@ export function AgentConversationTimeline({
 
   useLayoutEffect(() => {
     const log = logRef.current;
-    if (log !== null) log.scrollTop = log.scrollHeight;
+    if (log !== null && followLatest.current) log.scrollTop = log.scrollHeight;
   }, [operation, turns, workActivity]);
 
   if (!visible) return null;
@@ -74,6 +76,10 @@ export function AgentConversationTimeline({
       aria-live="polite"
       aria-relevant="additions text"
       className="agent-conversation"
+      onScroll={(event) => {
+        const log = event.currentTarget;
+        followLatest.current = log.scrollHeight - log.clientHeight - log.scrollTop <= 48;
+      }}
       ref={logRef}
       role="log"
     >
@@ -101,6 +107,9 @@ export function AgentConversationTimeline({
               >
                 <AgentAvatar />
                 <div className="agent-message-bubble agent-message-bubble--plan">
+                  {turn.activity === undefined
+                    ? null
+                    : <AgentProcessDisclosure snapshot={turn.activity} />}
                   <AgentPlanReview
                     busy={busy}
                     capabilityCatalog={capabilityCatalog}
@@ -124,6 +133,9 @@ export function AgentConversationTimeline({
               >
                 <AgentAvatar />
                 <div className="agent-message-bubble">
+                  {turn.activity === undefined
+                    ? null
+                    : <AgentProcessDisclosure snapshot={turn.activity} />}
                   <p role={turn.errorCode !== undefined || session?.status === "failed"
                     ? "alert"
                     : "status"}>

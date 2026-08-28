@@ -1,4 +1,6 @@
 import type {
+  AgentActivitySnapshotViewV1,
+  AgentActivityStatusEventV1,
   AgentAvailabilityV1,
   AgentDocumentViewV1,
   AgentPlanRequestIpcV1,
@@ -8,6 +10,8 @@ import type {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentApi } from "../../../preload/agent-api.js";
+import { mergeAgentActivitySnapshot } from
+  "../features/tasks/agent-conversation.js";
 
 export type AgentOperation =
   | "approving"
@@ -20,6 +24,7 @@ export type AgentOperation =
 
 export interface AgentSessionController {
   readonly active: boolean;
+  readonly activity: AgentActivitySnapshotViewV1 | undefined;
   readonly availability: AgentAvailabilityV1 | undefined;
   readonly documents: readonly AgentDocumentViewV1[];
   readonly errorCode: string | undefined;
@@ -66,6 +71,7 @@ export function useAgentSession(
   options: UseAgentSessionOptions = {},
 ): AgentSessionController {
   const recoverExistingSession = options.recoverExistingSession ?? true;
+  const [activity, setActivity] = useState<AgentActivitySnapshotViewV1>();
   const [availability, setAvailability] = useState<AgentAvailabilityV1>();
   const [documents, setDocuments] = useState<readonly AgentDocumentViewV1[]>([]);
   const [errorCode, setErrorCode] = useState<string>();
@@ -114,6 +120,14 @@ export function useAgentSession(
     ) {
       return;
     }
+    if (candidate?.agent_session_id !== current?.agent_session_id) {
+      setActivity((existing) => {
+        if (candidate === undefined || existing === undefined) return undefined;
+        return activitySessionId(existing) === candidate.agent_session_id
+          ? existing
+          : undefined;
+      });
+    }
     sessionRef.current = candidate;
     setSession(candidate);
   }, [recoverExistingSession, recoveryScope]);
@@ -133,6 +147,32 @@ export function useAgentSession(
     commitSession(event.session);
   }, [commitSession]);
 
+  const acceptActivity = useCallback((event: AgentActivityStatusEventV1) => {
+    if (
+      !recoverExistingSession &&
+      recoveryScope.ownedSessionId !== event.event.agent_session_id &&
+      claimSessionGeneration.current === undefined
+    ) {
+      return;
+    }
+    setActivity((current) => mergeAgentActivitySnapshot(current, event));
+  }, [recoverExistingSession, recoveryScope]);
+
+  const acceptActivitySnapshot = useCallback((
+    candidate: AgentActivitySnapshotViewV1 | undefined,
+    candidateSession: AgentSessionViewV1 | null,
+  ) => {
+    if (candidate === undefined || candidateSession === null) return;
+    if (
+      !recoverExistingSession &&
+      recoveryScope.ownedSessionId !== candidateSession.agent_session_id &&
+      claimSessionGeneration.current === undefined
+    ) {
+      return;
+    }
+    setActivity((current) => mergeAgentActivitySnapshot(current, candidate));
+  }, [recoverExistingSession, recoveryScope]);
+
   useEffect(() => {
     mounted.current = true;
     if (!utilityReady) {
@@ -148,6 +188,7 @@ export function useAgentSession(
     try {
       dispose = api.subscribe((event) => {
         if ("session" in event) acceptStatus(event);
+        else acceptActivity(event);
       });
     } catch (error) {
       setErrorCode(errorCodeOf(error));
@@ -163,6 +204,7 @@ export function useAgentSession(
           recoveryScope.ignoredSessionId = current.session?.agent_session_id;
         }
         commitSession(current.session ?? undefined);
+        acceptActivitySnapshot(current.activity, current.session);
         setErrorCode(undefined);
       },
       (error) => {
@@ -182,6 +224,8 @@ export function useAgentSession(
     };
   }, [
     acceptStatus,
+    acceptActivity,
+    acceptActivitySnapshot,
     api,
     commitSession,
     recoverExistingSession,
@@ -193,11 +237,14 @@ export function useAgentSession(
     if (operation !== "planning") return;
     const timer = setInterval(() => {
       void api.current().then((current) => {
-        if (mounted.current) commitSession(current.session ?? undefined);
+        if (mounted.current) {
+          commitSession(current.session ?? undefined);
+          acceptActivitySnapshot(current.activity, current.session);
+        }
       }).catch(() => undefined);
     }, 300);
     return () => clearInterval(timer);
-  }, [operation, api, commitSession]);
+  }, [operation, acceptActivitySnapshot, api, commitSession]);
 
   useEffect(() => {
     if (!utilityReady || session?.status !== "awaiting_approval") return;
@@ -205,13 +252,16 @@ export function useAgentSession(
       void api.current().then((current) => {
         if (!mounted.current) return;
         setAvailability(current.availability);
-        if (current.session !== null) commitSession(current.session);
+        if (current.session !== null) {
+          commitSession(current.session);
+          acceptActivitySnapshot(current.activity, current.session);
+        }
       }).catch(() => undefined);
     };
     refresh();
     const timer = setInterval(refresh, 300);
     return () => clearInterval(timer);
-  }, [api, commitSession, session?.status, utilityReady]);
+  }, [acceptActivitySnapshot, api, commitSession, session?.status, utilityReady]);
 
   const runSession = useCallback(async (
     nextOperation: Exclude<AgentOperation, "importing" | "loading" | "removing">,
@@ -220,7 +270,10 @@ export function useAgentSession(
   ): Promise<AgentSessionViewV1 | undefined> => {
     if (operation !== undefined && !supersede) return undefined;
     const generation = ++operationGeneration.current;
-    if (nextOperation === "planning") claimSessionGeneration.current = generation;
+    if (nextOperation === "planning") {
+      claimSessionGeneration.current = generation;
+      setActivity(undefined);
+    }
     setOperation(nextOperation);
     setErrorCode(undefined);
     try {
@@ -354,6 +407,7 @@ export function useAgentSession(
 
   return {
     active,
+    activity,
     addDocument,
     availability,
     approveAndStart,
@@ -367,6 +421,12 @@ export function useAgentSession(
     removeDocument,
     session,
   };
+}
+
+function activitySessionId(activity: AgentActivitySnapshotViewV1): string {
+  return activity.record_status === "available"
+    ? activity.snapshot.agent_session_id
+    : activity.agent_session_id;
 }
 
 function errorCodeOf(error: unknown): string {

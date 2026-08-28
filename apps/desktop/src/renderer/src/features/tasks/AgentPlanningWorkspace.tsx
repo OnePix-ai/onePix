@@ -40,6 +40,7 @@ import {
 import { AgentSkillPicker } from "./AgentSkillPicker.js";
 import {
   appendAgentTurn,
+  attachAgentActivity,
   attachAgentSession,
   failLatestPendingAgentTurn,
   restoreAgentSessionTurn,
@@ -214,6 +215,11 @@ export function AgentPlanningWorkspace({
       onExecutionStarted(current.pipeline_task_id, current.plan?.execution);
     }
   }, [controller.session, onExecutionStarted]);
+
+  useEffect(() => {
+    if (controller.activity === undefined) return;
+    setTurns((current) => attachAgentActivity(current, controller.activity!));
+  }, [controller.activity]);
 
   useEffect(() => {
     if (controller.errorCode === undefined) return;
