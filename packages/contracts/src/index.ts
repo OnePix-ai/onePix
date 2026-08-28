@@ -4,6 +4,9 @@ export {
   type ProviderVoiceCatalogResult,
 } from "./provider-voice-catalog.js";
 export {
+  agentActivityForTaskRequestSchema,
+  agentActivitySnapshotViewSchema,
+  agentActivityStatusEventSchema,
   agentApprovalDecisionIpcSchema,
   agentAvailabilitySchema,
   agentChannelNames,
@@ -23,9 +26,13 @@ export {
   agentSessionStatusViewSchema,
   agentSessionViewSchema,
   agentStatusEventSchema,
+  agentSubscriptionEventSchema,
   MAX_AGENT_GOAL_BYTES,
   type AgentApprovalDecisionIpcV1,
   type AgentApprovalDecisionV1,
+  type AgentActivityForTaskRequestV1,
+  type AgentActivitySnapshotViewV1,
+  type AgentActivityStatusEventV1,
   type AgentAvailabilityV1,
   type AgentCurrentSessionValueV1,
   type AgentDesktopErrorV1,
@@ -39,6 +46,7 @@ export {
   type AgentSessionRequestV1,
   type AgentSessionViewV1,
   type AgentStatusEventV1,
+  type AgentSubscriptionEventV1,
 } from "./agent.js";
 export {
   batchActivityItemSchema,

@@ -1,6 +1,9 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
+  agentActivityForTaskRequestSchema,
+  agentActivitySnapshotViewSchema,
+  agentActivityStatusEventSchema,
   agentApprovalDecisionIpcSchema,
   agentAvailabilitySchema,
   agentChannelNames,
@@ -12,6 +15,7 @@ import {
   agentSessionRequestSchema,
   agentSessionViewSchema,
   agentStatusEventSchema,
+  agentSubscriptionEventSchema,
   MAX_AGENT_GOAL_BYTES,
   type AgentAvailabilityV1,
   type AgentSessionViewV1,
@@ -41,6 +45,27 @@ const BUDGET = {
   max_cost_microunits: 0,
   max_time_ms: 60_000,
   max_tool_calls: 8,
+} as const;
+
+const activityEvent = {
+  activity_id: "activity_model_selection",
+  agent_session_id: SESSION_ID,
+  detail: {
+    model_display_name: "Text model",
+    provider_display_name: "Reviewed provider",
+  },
+  kind: "model_selection",
+  schema_version: 1,
+  sequence: 1,
+  status: "completed",
+  timestamp: NOW,
+} as const;
+
+const activitySnapshot = {
+  activities: [activityEvent],
+  agent_session_id: SESSION_ID,
+  last_sequence: 1,
+  schema_version: 1,
 } as const;
 
 const planRequest = {
@@ -110,6 +135,7 @@ const sessionView = {
 describe("closed Agent desktop contracts", () => {
   it("exports the exact closed Agent channel surface", () => {
     expect(agentChannelNames).toEqual([
+      "agent:activity-for-task",
       "agent:approve-and-start",
       "agent:cancel",
       "agent:document-import",
@@ -119,6 +145,42 @@ describe("closed Agent desktop contracts", () => {
       "agent:session-current",
       "agent:subscribe",
     ]);
+  });
+
+  it("publishes bounded activity snapshots without provider authority or raw context", () => {
+    const view = {
+      record_status: "available",
+      snapshot: activitySnapshot,
+    } as const;
+    expect(agentActivitySnapshotViewSchema.parse(view)).toEqual(view);
+    expect(agentActivityForTaskRequestSchema.parse({
+      task_id: `task_${"1".repeat(26)}`,
+    })).toEqual({ task_id: `task_${"1".repeat(26)}` });
+    expect(agentActivityStatusEventSchema.parse({
+      event: activityEvent,
+      schema_version: 1,
+    })).toMatchObject({ event: { sequence: 1 } });
+    expect(agentSubscriptionEventSchema.parse({
+      event: activityEvent,
+      schema_version: 1,
+    })).toMatchObject({ event: { kind: "model_selection" } });
+    for (const detail of [
+      { ...activityEvent.detail, provider_id: "reviewed-provider" },
+      { ...activityEvent.detail, endpoint: "https://provider.example" },
+      { ...activityEvent.detail, raw_content: "hidden context" },
+    ]) {
+      expect(agentActivityStatusEventSchema.safeParse({
+        event: { ...activityEvent, detail },
+        schema_version: 1,
+      }).success).toBe(false);
+    }
+    expect(agentActivitySnapshotViewSchema.parse({
+      agent_session_id: SESSION_ID,
+      record_status: "unavailable",
+    })).toEqual({
+      agent_session_id: SESSION_ID,
+      record_status: "unavailable",
+    });
   });
 
   it("accepts bounded requests and rejects paths or Provider secrets", () => {
@@ -337,6 +399,10 @@ describe("closed Agent desktop contracts", () => {
     expect(agentDocumentRemoveRequestSchema.parse({ document_id: "doc-one" }))
       .toEqual({ document_id: "doc-one" });
     expect(agentCurrentSessionValueSchema.parse({
+      activity: {
+        record_status: "available",
+        snapshot: activitySnapshot,
+      },
       availability: {
         available: true,
         capability_defaults: { text: EXACT_TEXT_SELECTION },
@@ -344,7 +410,10 @@ describe("closed Agent desktop contracts", () => {
         planning_default: EXACT_TEXT_SELECTION,
       },
       session: sessionView,
-    })).toMatchObject({ session: { agent_session_id: SESSION_ID } });
+    })).toMatchObject({
+      activity: { snapshot: { last_sequence: 1 } },
+      session: { agent_session_id: SESSION_ID },
+    });
     expect(agentStatusEventSchema.parse({
       schema_version: 1,
       sequence: 1,

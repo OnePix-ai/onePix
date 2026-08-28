@@ -1,4 +1,6 @@
 import {
+  agentActivityEventSchema,
+  agentActivitySnapshotSchema,
   agentCapabilityCatalogSchema,
   agentCapabilityModelIdSchema,
   agentCitationSchema,
@@ -41,6 +43,7 @@ const documentLabelSchema = z.string().min(1).refine(
 );
 
 export const agentIpcChannels = {
+  activityForTask: "agent:activity-for-task",
   approveAndStart: "agent:approve-and-start",
   cancel: "agent:cancel",
   documentImport: "agent:document-import",
@@ -384,6 +387,7 @@ export const agentSessionViewSchema = z.object({
 });
 
 export const agentCurrentSessionValueSchema = z.object({
+  activity: z.lazy(() => agentActivitySnapshotViewSchema).optional(),
   availability: agentAvailabilitySchema,
   session: agentSessionViewSchema.nullable(),
 }).strict();
@@ -393,6 +397,31 @@ export const agentStatusEventSchema = z.object({
   sequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   session: agentSessionViewSchema,
   timestamp: isoDateTimeSchema,
+}).strict();
+
+export const agentActivitySnapshotViewSchema = z.discriminatedUnion("record_status", [
+  z.object({
+    record_status: z.literal("available"),
+    snapshot: agentActivitySnapshotSchema,
+  }).strict(),
+  z.object({
+    agent_session_id: agentSessionIdSchema,
+    record_status: z.literal("unavailable"),
+  }).strict(),
+]);
+
+export const agentActivityStatusEventSchema = z.object({
+  event: agentActivityEventSchema,
+  schema_version: z.literal(1),
+}).strict();
+
+export const agentSubscriptionEventSchema = z.union([
+  agentStatusEventSchema,
+  agentActivityStatusEventSchema,
+]);
+
+export const agentActivityForTaskRequestSchema = z.object({
+  task_id: taskIdSchema,
 }).strict();
 
 export const agentDesktopErrorCodeSchema = z.enum([
@@ -421,6 +450,9 @@ export const agentDesktopErrorSchema = z.object({
 }).strict();
 
 export type AgentAvailabilityV1 = z.infer<typeof agentAvailabilitySchema>;
+export type AgentActivityForTaskRequestV1 = z.infer<typeof agentActivityForTaskRequestSchema>;
+export type AgentActivitySnapshotViewV1 = z.infer<typeof agentActivitySnapshotViewSchema>;
+export type AgentActivityStatusEventV1 = z.infer<typeof agentActivityStatusEventSchema>;
 export type AgentApprovalDecisionV1 = z.infer<typeof agentApprovalDecisionIpcSchema>;
 export type AgentApprovalDecisionIpcV1 = z.infer<typeof agentApprovalDecisionIpcSchema>;
 export type AgentCurrentSessionValueV1 = z.infer<typeof agentCurrentSessionValueSchema>;
@@ -435,3 +467,4 @@ export type AgentRejectRequestV1 = z.infer<typeof agentRejectRequestSchema>;
 export type AgentSessionRequestV1 = z.infer<typeof agentSessionRequestSchema>;
 export type AgentSessionViewV1 = z.infer<typeof agentSessionViewSchema>;
 export type AgentStatusEventV1 = z.infer<typeof agentStatusEventSchema>;
+export type AgentSubscriptionEventV1 = z.infer<typeof agentSubscriptionEventSchema>;

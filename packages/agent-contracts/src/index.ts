@@ -8,6 +8,18 @@ export {
   type ApprovalRequestV1,
 } from "./approval.js";
 export {
+  agentActivityEventSchema,
+  agentActivityKindSchema,
+  agentActivitySnapshotSchema,
+  agentActivityStatusSchema,
+  MAX_AGENT_ACTIVITIES,
+  MAX_AGENT_ACTIVITY_REFERENCES,
+  type AgentActivityEventV1,
+  type AgentActivityKind,
+  type AgentActivitySnapshotV1,
+  type AgentActivityStatus,
+} from "./activity.js";
+export {
   budgetConsumptionSchema,
   budgetPolicySchema,
   MAX_APPROVAL_REQUESTS,

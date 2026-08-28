@@ -59,6 +59,8 @@ import {
 } from "./batch.js";
 import { updateStatusV1Schema } from "./update.js";
 import {
+  agentActivityForTaskRequestSchema,
+  agentActivitySnapshotViewSchema,
   agentApprovalDecisionIpcSchema,
   agentCurrentSessionValueSchema,
   agentDesktopErrorSchema,
@@ -69,7 +71,7 @@ import {
   agentRejectRequestSchema,
   agentSessionRequestSchema,
   agentSessionViewSchema,
-  agentStatusEventSchema,
+  agentSubscriptionEventSchema,
 } from "./agent.js";
 import {
   projectFileNodeSchema,
@@ -97,6 +99,7 @@ import {
 export { taskIdSchema } from "@onepix/domain";
 
 export const ipcChannels = {
+  agentActivityForTask: agentIpcChannels.activityForTask,
   agentApproveAndStart: agentIpcChannels.approveAndStart,
   agentCancel: agentIpcChannels.cancel,
   agentDocumentImport: agentIpcChannels.documentImport,
@@ -836,6 +839,13 @@ const responseSchema = <Value extends z.ZodType>(value: Value) =>
   responseSchemaWithError(value, ipcErrorSchema);
 
 export const ipcContract = {
+  [ipcChannels.agentActivityForTask]: {
+    request: agentActivityForTaskRequestSchema,
+    response: responseSchemaWithError(
+      agentActivitySnapshotViewSchema.nullable(),
+      agentDesktopErrorSchema,
+    ),
+  },
   [ipcChannels.agentApproveAndStart]: {
     request: agentApprovalDecisionIpcSchema,
     response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
@@ -865,7 +875,7 @@ export const ipcContract = {
     response: responseSchemaWithError(agentCurrentSessionValueSchema, agentDesktopErrorSchema),
   },
   [ipcChannels.agentSubscribe]: {
-    event: agentStatusEventSchema,
+    event: agentSubscriptionEventSchema,
     request: agentSessionRequestSchema,
     response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
   },

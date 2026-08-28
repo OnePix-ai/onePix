@@ -214,6 +214,7 @@ describe("task activity projection", () => {
 describe("ipcContract", () => {
   it("registers every Agent request and event channel exactly once", () => {
     expect(Object.values(agentIpcChannels).sort()).toEqual([
+      "agent:activity-for-task",
       "agent:approve-and-start",
       "agent:cancel",
       "agent:document-import",
@@ -552,6 +553,7 @@ describe("ipcContract", () => {
 
   it("keeps the approved channel list closed", () => {
     expect(ipcChannels).toEqual({
+      agentActivityForTask: "agent:activity-for-task",
       agentApproveAndStart: "agent:approve-and-start",
       agentCancel: "agent:cancel",
       agentDocumentImport: "agent:document-import",

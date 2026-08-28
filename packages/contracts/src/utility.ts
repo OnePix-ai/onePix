@@ -65,6 +65,9 @@ import {
   desktopBatchCreateInputSchema,
 } from "./batch.js";
 import {
+  agentActivityForTaskRequestSchema,
+  agentActivitySnapshotViewSchema,
+  agentActivityStatusEventSchema,
   agentApprovalDecisionIpcSchema,
   agentAvailabilitySchema,
   agentCurrentSessionValueSchema,
@@ -124,6 +127,11 @@ export const providerConnectionCapabilitySummarySchema = z.object({
 }).strict();
 
 export const utilityCommandSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...utilityEnvelope,
+    ...agentActivityForTaskRequestSchema.shape,
+    type: z.literal("agent.activity-for-task"),
+  }).strict(),
   z.object({ ...utilityEnvelope, type: z.literal("agent.availability") }).strict(),
   z.object({
     ...utilityEnvelope,
@@ -337,6 +345,16 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
 ]);
 
 export const utilityEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...utilityEnvelope,
+    activity: agentActivitySnapshotViewSchema.nullable(),
+    type: z.literal("agent.activity-for-task"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    ...agentActivityStatusEventSchema.shape,
+    type: z.literal("agent.activity"),
+  }).strict(),
   z.object({
     ...utilityEnvelope,
     availability: agentAvailabilitySchema,
