@@ -10,6 +10,9 @@ import {
   type AgentContextItemV1,
   type AgentContextScopeV1,
   type AgentContextV2,
+  type AgentCitationV1,
+  type AgentPublicErrorV1,
+  type AgentSkillReferenceV1,
   type AgentSkillMetadataV1,
   type AgentToolMetadataV1,
   type JsonPreflightOptions,
@@ -34,6 +37,12 @@ import type { ToolRegistry } from "@onepix/tools";
 import { z } from "zod";
 
 import { canonicalJson, canonicalSha256 } from "./canonical.js";
+import {
+  agentActivityId,
+  recordAgentActivity,
+  type AgentActivityRecordInput,
+  type AgentActivitySink,
+} from "./activity.js";
 
 const MIN_AGENT_CONTEXT_BYTES = 512;
 const DEFAULT_RETRIEVAL_LIMIT = 64;
@@ -158,6 +167,7 @@ interface RankedContextItem {
 }
 
 export interface ContextAssemblerDependencies {
+  readonly activities?: AgentActivitySink | undefined;
   readonly documents: DocumentStore;
   readonly memory: MemoryStore;
   readonly retriever: Retriever;
@@ -169,7 +179,25 @@ export type ContextAssemblyInput = z.output<typeof contextAssemblyInputDataSchem
 
 export interface AssembledAgentContextV2 {
   readonly context: AgentContextV2;
+  readonly report: AgentContextAssemblyReportV1;
   readonly serialized_context: string;
+}
+
+export interface AgentContextAssemblyReportV1 {
+  readonly knowledge: {
+    readonly citations: readonly AgentCitationV1[];
+    readonly retained_count: number;
+    readonly retrieved_count: number;
+  };
+  readonly memory: {
+    readonly item_count: number;
+    readonly scopes: readonly AgentContextScopeV1[];
+  };
+  readonly skills: readonly AgentSkillReferenceV1[];
+  readonly tools: readonly {
+    readonly id: string;
+    readonly version: string;
+  }[];
 }
 
 export class ContextAssembler {
@@ -186,22 +214,105 @@ export class ContextAssembler {
       throw new Error("Requested pipeline is absent from the available pipeline snapshot");
     }
 
-    const skillManifests = await this.#skillMetadata(input);
-    const tools = this.#toolMetadata(input, skillManifests);
-    const scopes = input.request.context_scopes.map(memoryScope);
-    const items = scopes.length === 0
-      ? []
-      : [
-          ...await this.#memoryItems(scopes),
-          ...await this.#retrievalItems(
-            input.request.goal,
-            input.request.constraints,
-            scopes,
-            input.retrieval_limit ?? DEFAULT_RETRIEVAL_LIMIT,
-          ),
-        ];
+    const agentSessionId = input.request.agent_session_id;
+    const openActivities = new Map<AgentActivityRecordInput["kind"], string>();
+    const activityFailure: AgentPublicErrorV1 = {
+      code: "internal_error",
+      diagnostic: {
+        reason: "unexpected_internal_failure",
+        schema_version: 1,
+        stage: "context_assembly",
+      },
+      retryable: true,
+    };
+    const startActivity = async (kind: AgentActivityRecordInput["kind"]) => {
+      const activityId = agentActivityId(agentSessionId, kind);
+      openActivities.set(kind, activityId);
+      await recordAgentActivity(this.#dependencies.activities, {
+        activity_id: activityId,
+        agent_session_id: agentSessionId,
+        kind,
+        status: "running",
+      } as AgentActivityRecordInput);
+      return activityId;
+    };
+    const completeActivity = async (input: AgentActivityRecordInput) => {
+      await recordAgentActivity(this.#dependencies.activities, input);
+      openActivities.delete(input.kind);
+    };
 
-    const availablePipelines = [...input.available_pipelines]
+    try {
+      const skillActivityId = await startActivity("skill_resolution");
+      const skillManifests = await this.#skillMetadata(input);
+      await completeActivity({
+        activity_id: skillActivityId,
+        agent_session_id: agentSessionId,
+        detail: {
+          skills: skillManifests.map(({ id, version }) => ({ id, version })),
+        },
+        kind: "skill_resolution",
+        status: "completed",
+      });
+
+      const toolActivityId = await startActivity("tool_validation");
+      const tools = this.#toolMetadata(input, skillManifests);
+      await completeActivity({
+        activity_id: toolActivityId,
+        agent_session_id: agentSessionId,
+        detail: { tools: tools.map(({ id, version }) => ({ id, version })) },
+        kind: "tool_validation",
+        status: "completed",
+      });
+
+      const scopes = input.request.context_scopes.map(memoryScope);
+      let memoryItems: readonly RankedContextItem[];
+      let retrievalItems: readonly RankedContextItem[];
+      if (scopes.length === 0) {
+        memoryItems = [];
+        retrievalItems = [];
+        await recordAgentActivity(this.#dependencies.activities, {
+          activity_id: agentActivityId(agentSessionId, "memory_loading"),
+          agent_session_id: agentSessionId,
+          detail: { item_count: 0, scopes: [] },
+          kind: "memory_loading",
+          status: "skipped",
+        });
+        await recordAgentActivity(this.#dependencies.activities, {
+          activity_id: agentActivityId(agentSessionId, "knowledge_retrieval"),
+          agent_session_id: agentSessionId,
+          detail: {
+            citations: [],
+            cited_count: 0,
+            retained_count: 0,
+            retrieved_count: 0,
+          },
+          kind: "knowledge_retrieval",
+          status: "skipped",
+        });
+      } else {
+        const memoryActivityId = await startActivity("memory_loading");
+        memoryItems = await this.#memoryItems(scopes);
+        await completeActivity({
+          activity_id: memoryActivityId,
+          agent_session_id: agentSessionId,
+          detail: {
+            item_count: memoryItems.length,
+            scopes: input.request.context_scopes,
+          },
+          kind: "memory_loading",
+          status: "completed",
+        });
+        await startActivity("knowledge_retrieval");
+        retrievalItems = await this.#retrievalItems(
+          input.request.goal,
+          input.request.constraints,
+          scopes,
+          input.retrieval_limit ?? DEFAULT_RETRIEVAL_LIMIT,
+        );
+      }
+      const items = [...memoryItems, ...retrievalItems];
+
+      const availablePipelines = [...input.available_pipelines]
       .sort((left, right) => compareText(referenceKey(left), referenceKey(right)));
     const availableSkills = skillManifests
       .map(({ id, version }) => ({ id, version }))
@@ -214,8 +325,8 @@ export class ContextAssembler {
       tools,
     });
 
-    const retained = [...items];
-    for (;;) {
+      const retained = [...items];
+      for (;;) {
       const rawContext = {
         agent_session_id: input.request.agent_session_id,
         allocated_target_artifacts: input.request.target_artifacts,
@@ -249,7 +360,38 @@ export class ContextAssembler {
         if (textEncoder.encode(serializedContext).byteLength > input.max_context_bytes) {
           throw new Error("Context budget changed during canonicalization");
         }
-        return deepFreeze({ context, serialized_context: serializedContext });
+        const retainedRetrieval = retained
+          .filter(({ retrieval }) => retrieval)
+          .sort((left, right) => compareText(left.item.stable_id, right.item.stable_id));
+        const report: AgentContextAssemblyReportV1 = {
+          knowledge: {
+            citations: retainedRetrieval.map(({ item }) => item.citation!),
+            retained_count: retainedRetrieval.length,
+            retrieved_count: retrievalItems.length,
+          },
+          memory: {
+            item_count: memoryItems.length,
+            scopes: input.request.context_scopes,
+          },
+          skills: availableSkills,
+          tools: tools.map(({ id, version }) => ({ id, version })),
+        };
+        const knowledgeActivityId = openActivities.get("knowledge_retrieval");
+        if (knowledgeActivityId !== undefined) {
+          await completeActivity({
+            activity_id: knowledgeActivityId,
+            agent_session_id: agentSessionId,
+            detail: {
+              citations: [...report.knowledge.citations],
+              cited_count: report.knowledge.citations.length,
+              retained_count: report.knowledge.retained_count,
+              retrieved_count: report.knowledge.retrieved_count,
+            },
+            kind: "knowledge_retrieval",
+            status: "completed",
+          });
+        }
+        return deepFreeze({ context, report, serialized_context: serializedContext });
       }
 
       const removable = retained
@@ -260,6 +402,18 @@ export class ContextAssembler {
         throw new Error("Context budget is too small for required non-retrieval context");
       }
       retained.splice(removable.index, 1);
+      }
+    } catch (error) {
+      for (const [kind, activityId] of openActivities) {
+        await recordAgentActivity(this.#dependencies.activities, {
+          activity_id: activityId,
+          agent_session_id: agentSessionId,
+          error: activityFailure,
+          kind,
+          status: "failed",
+        } as AgentActivityRecordInput);
+      }
+      throw error;
     }
   }
 

@@ -27,6 +27,7 @@ import {
   OpenAiAgentsPlanningAdapter,
   type AgentConfigurationPlanningPort,
   type AgentPlanningExecutionSchemaCatalog,
+  type AgentPlanningRuntimeTracePort,
   type ConfigurationPlanningInputDefinition,
 } from "@onepix/agent-runtime";
 import type { AgentAvailabilityV1 } from "@onepix/contracts";
@@ -96,6 +97,7 @@ export interface AgentRuntimeBuilderInput extends Omit<
   readonly managed_text_generation?: ManagedTextGenerationPort | undefined;
   readonly prompt_version: string;
   readonly text_generation: TextGenerationPort;
+  readonly trace?: AgentPlanningRuntimeTracePort | undefined;
 }
 
 export interface AgentConfigurationPlanningBuilderInput {
@@ -111,6 +113,7 @@ export interface AgentRuntimeFactory {
   availability(): Promise<AgentAvailabilityV1>;
   beginPlanning(
     overrides?: AgentModelOverridesV1,
+    trace?: AgentPlanningRuntimeTracePort,
   ): Promise<AgentRuntimePlanningAttemptV1 | undefined>;
   configurationPlanning(
     commands: readonly ConfigurationPlanningInputDefinition[],
@@ -222,6 +225,7 @@ export function createAgentRuntimeFactory(
     request: AgentPlanRequestV2,
     context: AgentContextV2,
     runOptions: AgentRunOptionsV2,
+    trace?: AgentPlanningRuntimeTracePort,
   ): Promise<AgentPlanCandidateV2Result> => {
     const selected = resolvePlanningSelectionFromLease(
       lease,
@@ -276,6 +280,7 @@ export function createAgentRuntimeFactory(
       model_digest: modelDigest,
       prompt_version: request.prompt_version,
       text_generation: text,
+      ...(trace === undefined ? {} : { trace }),
     });
     const result = await adapter.plan(request, context, runOptions);
     if (result.status !== "candidate") return result;
@@ -330,6 +335,7 @@ export function createAgentRuntimeFactory(
 
   const beginPlanning = async (
     overrides?: AgentModelOverridesV1,
+    trace?: AgentPlanningRuntimeTracePort,
   ): Promise<AgentRuntimePlanningAttemptV1 | undefined> => {
     if (fixtureEnabled) {
       const selected = fixtureSelection(overrides);
@@ -363,7 +369,7 @@ export function createAgentRuntimeFactory(
           runOptions: AgentRunOptionsV2,
         ) {
           if (released) throw new Error("agent_provider_snapshot_released");
-          return planWithLease(retainedLease, request, context, runOptions);
+          return planWithLease(retainedLease, request, context, runOptions, trace);
         },
       });
       lease = undefined;
@@ -830,6 +836,7 @@ function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePor
     model_id: input.model_id,
     model_provider: modelProvider,
     prompt_version: input.prompt_version,
+    ...(input.trace === undefined ? {} : { trace: input.trace }),
   });
 }
 

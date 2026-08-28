@@ -189,9 +189,12 @@ const commonEventFields = {
   timestamp: isoDateTimeSchema,
 };
 
-function eventVariant<Kind extends z.infer<typeof agentActivityKindSchema>>(
+function eventVariant<
+  Kind extends z.infer<typeof agentActivityKindSchema>,
+  Detail extends z.ZodType,
+>(
   kind: Kind,
-  detail: z.ZodType,
+  detail: Detail,
 ) {
   return z.object({
     ...commonEventFields,

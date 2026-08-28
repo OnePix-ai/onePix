@@ -14,6 +14,7 @@ import type {
   PlanValidationContext,
   ValidatedAgentPlanBundleV1,
 } from "./plan-validator.js";
+import type { AgentActivitySink } from "./activity.js";
 
 export interface AgentClock {
   now(): string;
@@ -105,6 +106,7 @@ export interface AgentTraceStore {
 }
 
 export interface AgentPlanningCoordinatorDependencies {
+  readonly activities?: AgentActivitySink | undefined;
   readonly clock: AgentClock;
   readonly ids: AgentIdGenerator;
   readonly normalizer: AgentExecutionRequestNormalizerPort;

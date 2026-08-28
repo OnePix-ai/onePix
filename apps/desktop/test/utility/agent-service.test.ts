@@ -82,6 +82,12 @@ const BUDGET = {
   max_time_ms: 60_000,
   max_tool_calls: 8,
 } as const;
+const EMPTY_ASSEMBLY_REPORT = {
+  knowledge: { citations: [], retained_count: 0, retrieved_count: 0 },
+  memory: { item_count: 0, scopes: [] },
+  skills: [],
+  tools: [],
+} as const;
 function startOptions(key: string) {
   return {
     approval: {
@@ -2981,6 +2987,169 @@ describe("AgentUtilityService", () => {
 });
 
 describe("DesktopAgentPlanningPreparer", () => {
+  it("records resolved request and reviewed planning model milestones", async () => {
+    const activities: unknown[] = [];
+    const preparer = new DesktopAgentPlanningPreparer({
+      activities: {
+        async record(activity) { activities.push(activity); },
+      },
+      context: {
+        async assemble() {
+          return {
+            context: { agent_session_id: SESSION_ID } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: {
+        async selection() {
+          return {
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+            model_digest: "d".repeat(64),
+            model_id: "fixture",
+            planning_model_digest: "d".repeat(64),
+            profile_id: "provider_profile_00000000000000000000000000",
+            provider_id: "deterministic",
+            resolved_model_policy: {
+              execution: {},
+              planning: FIXTURE_SELECTION,
+              schema_version: 1,
+            },
+            snapshot_id: "provider_snapshot_fixture",
+          };
+        },
+      },
+      toolMetadata: [],
+    });
+
+    await preparer.prepare(agentGoalRequestSchema.parse(GOAL), SESSION_ID);
+
+    expect(activities).toEqual([
+      expect.objectContaining({ kind: "request_resolution", status: "running" }),
+      expect.objectContaining({
+        detail: {
+          pipeline: { id: "standard", version: "1.0.0" },
+          target_artifact_count: 1,
+        },
+        kind: "request_resolution",
+        status: "completed",
+      }),
+      expect.objectContaining({ kind: "model_selection", status: "running" }),
+      expect.objectContaining({
+        detail: {
+          model_display_name: "fixture",
+          provider_display_name: "Deterministic",
+        },
+        kind: "model_selection",
+        status: "completed",
+      }),
+    ]);
+  });
+
+  it("projects only actual managed Tool trace entries into safe activities", async () => {
+    const activities: unknown[] = [];
+    let trace: { record(value: unknown): Promise<void> | void } | undefined;
+    const selection = {
+      capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+      model_digest: "d".repeat(64),
+      model_id: "fixture",
+      planning_model_digest: "d".repeat(64),
+      profile_id: "provider_profile_00000000000000000000000000",
+      provider_id: "deterministic",
+      resolved_model_policy: {
+        execution: {},
+        planning: FIXTURE_SELECTION,
+        schema_version: 1 as const,
+      },
+      snapshot_id: "provider_snapshot_fixture",
+    };
+    const preparer = new DesktopAgentPlanningPreparer({
+      activities: {
+        async record(activity) { activities.push(activity); },
+      },
+      context: {
+        async assemble() {
+          return {
+            context: { agent_session_id: SESSION_ID } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: {
+        async beginPlanning(_overrides, planningTrace?: typeof trace) {
+          trace = planningTrace;
+          return {
+            ...selection,
+            release() {},
+            runtime: {
+              async plan() { return { reason: "agent_disabled", status: "disabled" }; },
+            },
+          };
+        },
+        async selection() { return selection; },
+      },
+      toolMetadata: [],
+    });
+
+    await preparer.prepare(agentGoalRequestSchema.parse({
+      ...GOAL,
+      managed_tools: { max_calls: 2, tools: ["web_search"] },
+    }), SESSION_ID);
+    const beforeTrace = activities.length;
+    await trace?.record({
+      duration_ms: 50,
+      input_tokens: 10,
+      managed_tool_trace: [{
+        citations: [{ title: "Reviewed source", url: "https://example.com/source" }],
+        elapsed_ms: 25,
+        result_count: 2,
+        status: "completed",
+        tool: "web_search",
+      }],
+      model_id: "fixture",
+      output_tokens: 5,
+      prompt_version: "1.0.0",
+      requests: 1,
+      schema_version: 1,
+      status: "success",
+      total_tokens: 15,
+    });
+    await trace?.record({
+      duration_ms: 10,
+      input_tokens: 1,
+      model_id: "fixture",
+      output_tokens: 1,
+      prompt_version: "1.0.0",
+      requests: 1,
+      schema_version: 1,
+      status: "success",
+      total_tokens: 2,
+    });
+
+    expect(activities.slice(beforeTrace)).toEqual([
+      expect.objectContaining({
+        kind: "managed_tool_invocation",
+        status: "running",
+      }),
+      expect.objectContaining({
+        detail: {
+          citations: [{ title: "Reviewed source", url: "https://example.com/source" }],
+          elapsed_ms: 25,
+          result_count: 2,
+          tool: "web_search",
+        },
+        kind: "managed_tool_invocation",
+        status: "completed",
+      }),
+    ]);
+  });
+
   it("rejects a policy-less persisted bundle carrying new model overrides", async () => {
     const assemblyRequests: unknown[] = [];
     const planningUsage: string[] = [];
@@ -2996,6 +3165,7 @@ describe("DesktopAgentPlanningPreparer", () => {
                 ? {}
                 : { resolved_model_policy: input.request.resolved_model_policy }),
             } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
             serialized_context: "{}",
           };
         },
@@ -3066,6 +3236,7 @@ describe("DesktopAgentPlanningPreparer", () => {
                 ? {}
                 : { resolved_model_policy: input.request.resolved_model_policy }),
             } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
             serialized_context: "{}",
           };
         },
@@ -3213,6 +3384,7 @@ describe("DesktopAgentPlanningPreparer", () => {
               agent_session_id: SESSION_ID,
               resolved_model_policy: input.request.resolved_model_policy,
             } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
             serialized_context: "{}",
           };
         },
@@ -3373,6 +3545,7 @@ describe("DesktopAgentPlanningPreparer", () => {
               agent_session_id: SESSION_ID,
               resolved_model_policy: input.request.resolved_model_policy,
             } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
             serialized_context: "{}",
           };
         },
@@ -3517,6 +3690,7 @@ describe("DesktopAgentPlanningPreparer", () => {
           assemblyInputs.push(input);
           return {
             context: { agent_session_id: SESSION_ID } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
             serialized_context: "{}",
           };
         },
@@ -3595,6 +3769,7 @@ describe("DesktopAgentPlanningPreparer", () => {
           selectedSkills.push(input.selected_skills);
           return {
             context: { agent_session_id: SESSION_ID } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
             serialized_context: "{}",
           };
         },
@@ -3642,6 +3817,7 @@ describe("DesktopAgentPlanningPreparer", () => {
           selectedSkills.push(input.selected_skills);
           return {
             context: { agent_session_id: SESSION_ID } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
             serialized_context: "{}",
           };
         },

@@ -14,6 +14,11 @@ import {
 
 import { canonicalJson } from "./canonical.js";
 import {
+  agentActivityId,
+  recordAgentActivity,
+  type AgentActivityRecordInput,
+} from "./activity.js";
+import {
   AgentExecutionModelUnavailableError,
   type ValidatedAgentPlanBundleV1,
 } from "./plan-validator.js";
@@ -41,6 +46,7 @@ export class AgentPlanningCoordinator {
   readonly #approvalStarts = new Map<string, InFlightApprovalStart>();
   readonly #cancellations = new Map<string, Promise<AgentSessionV1>>();
   readonly #dependencies: AgentPlanningCoordinatorDependencies;
+  readonly #activityAttempts = new Map<string, number>();
   readonly #planningControllers = new Map<string, AbortController>();
   #disposed = false;
 
@@ -98,6 +104,17 @@ export class AgentPlanningCoordinator {
       });
       if (session.status !== "planning") return session;
 
+      const generationActivityId = this.#nextActivityId(
+        agentSessionId,
+        "plan_generation",
+      );
+      await this.#record({
+        activity_id: generationActivityId,
+        agent_session_id: agentSessionId,
+        kind: "plan_generation",
+        status: "running",
+      });
+
       let result;
       try {
         result = await (prepared.runtime ?? this.#dependencies.runtime).plan(
@@ -107,8 +124,16 @@ export class AgentPlanningCoordinator {
         );
       } catch (error) {
         const current = await this.#current(agentSessionId);
-        if (controller.signal.aborted || current.status === "cancelled") return current;
-        return this.#fail(current, publicPlanningFailure(error, {
+        if (controller.signal.aborted || current.status === "cancelled") {
+          await this.#record({
+            activity_id: generationActivityId,
+            agent_session_id: agentSessionId,
+            kind: "plan_generation",
+            status: "interrupted",
+          });
+          return current;
+        }
+        const failure = publicPlanningFailure(error, {
           code: "provider_error",
           diagnostic: {
             reason: "provider_request_failed",
@@ -116,12 +141,28 @@ export class AgentPlanningCoordinator {
             stage: "model_planning",
           },
           retryable: true,
-        }));
+        });
+        await this.#record({
+          activity_id: generationActivityId,
+          agent_session_id: agentSessionId,
+          error: failure,
+          kind: "plan_generation",
+          status: "failed",
+        });
+        return this.#fail(current, failure);
       }
       const current = await this.#current(agentSessionId);
-      if (controller.signal.aborted || current.status !== "planning") return current;
+      if (controller.signal.aborted || current.status !== "planning") {
+        await this.#record({
+          activity_id: generationActivityId,
+          agent_session_id: agentSessionId,
+          kind: "plan_generation",
+          status: "interrupted",
+        });
+        return current;
+      }
       if (result.status === "disabled") {
-        return this.#fail(current, {
+        const failure: AgentPublicErrorV1 = {
           code: "agent_disabled",
           diagnostic: {
             reason: "agent_unavailable",
@@ -129,8 +170,34 @@ export class AgentPlanningCoordinator {
             stage: "model_planning",
           },
           retryable: false,
+        };
+        await this.#record({
+          activity_id: generationActivityId,
+          agent_session_id: agentSessionId,
+          error: failure,
+          kind: "plan_generation",
+          status: "failed",
         });
+        return this.#fail(current, failure);
       }
+
+      await this.#record({
+        activity_id: generationActivityId,
+        agent_session_id: agentSessionId,
+        detail: { request_count: 1 },
+        kind: "plan_generation",
+        status: "completed",
+      });
+      const validationActivityId = this.#nextActivityId(
+        agentSessionId,
+        "plan_validation",
+      );
+      await this.#record({
+        activity_id: validationActivityId,
+        agent_session_id: agentSessionId,
+        kind: "plan_validation",
+        status: "running",
+      });
 
       let bundle;
       try {
@@ -143,10 +210,8 @@ export class AgentPlanningCoordinator {
           prepared.validation,
         );
       } catch (error) {
-        return error instanceof AgentExecutionModelUnavailableError
-          ? this.#fail(
-              current,
-              {
+        const failure: AgentPublicErrorV1 = error instanceof AgentExecutionModelUnavailableError
+          ? {
                 capability: error.capability,
                 code: "execution_model_unavailable",
                 diagnostic: {
@@ -155,9 +220,8 @@ export class AgentPlanningCoordinator {
                   stage: "plan_validation",
                 },
                 retryable: false,
-              },
-            )
-          : this.#fail(current, publicPlanningFailure(error, {
+              }
+          : publicPlanningFailure(error, {
               code: "invalid_model_output",
               diagnostic: {
                 reason: "model_output_schema_mismatch",
@@ -165,10 +229,33 @@ export class AgentPlanningCoordinator {
                 stage: "plan_validation",
               },
               retryable: true,
-            }));
+            });
+        await this.#record({
+          activity_id: validationActivityId,
+          agent_session_id: agentSessionId,
+          error: failure,
+          kind: "plan_validation",
+          status: "failed",
+        });
+        return this.#fail(current, failure);
       }
       const afterValidation = await this.#current(agentSessionId);
-      if (controller.signal.aborted || afterValidation.status !== "planning") return afterValidation;
+      if (controller.signal.aborted || afterValidation.status !== "planning") {
+        await this.#record({
+          activity_id: validationActivityId,
+          agent_session_id: agentSessionId,
+          kind: "plan_validation",
+          status: "interrupted",
+        });
+        return afterValidation;
+      }
+      await this.#record({
+        activity_id: validationActivityId,
+        agent_session_id: agentSessionId,
+        detail: { step_count: bundle.plan.steps.length },
+        kind: "plan_validation",
+        status: "completed",
+      });
       return this.#transition(afterValidation, {
         bundle: agentPlanBundleSchema.parse(bundle),
         timestamp: this.#dependencies.clock.now(),
@@ -388,6 +475,17 @@ export class AgentPlanningCoordinator {
       return launchState;
     }
 
+    const taskStartActivityId = this.#nextActivityId(
+      decision.agent_session_id,
+      "task_start",
+    );
+    await this.#record({
+      activity_id: taskStartActivityId,
+      agent_session_id: decision.agent_session_id,
+      kind: "task_start",
+      status: "running",
+    });
+
     try {
       const started = await this.#dependencies.start.start(bundle.execution_request, {
         approval: {
@@ -415,9 +513,38 @@ export class AgentPlanningCoordinator {
           schema_version: 1,
           type: "agent.pipeline-linked",
         }));
+        await this.#record({
+          activity_id: taskStartActivityId,
+          agent_session_id: decision.agent_session_id,
+          detail: { pipeline_task_id: started.pipeline_task_id },
+          kind: "task_start",
+          status: "completed",
+        });
+      } else {
+        await this.#record({
+          activity_id: taskStartActivityId,
+          agent_session_id: decision.agent_session_id,
+          kind: "task_start",
+          status: "interrupted",
+        });
       }
       return completed;
     } catch (error) {
+      await this.#record({
+        activity_id: taskStartActivityId,
+        agent_session_id: decision.agent_session_id,
+        error: publicPlanningFailure(error, {
+          code: "internal_error",
+          diagnostic: {
+            reason: "unexpected_internal_failure",
+            schema_version: 1,
+            stage: "task_start",
+          },
+          retryable: true,
+        }),
+        kind: "task_start",
+        status: "failed",
+      });
       return this.#rethrowExecutionStartFailure(decision.agent_session_id, error);
     }
   }
@@ -448,6 +575,20 @@ export class AgentPlanningCoordinator {
       throw new Error("Agent session was not found");
     }
     return agentSessionSchema.parse(session);
+  }
+
+  #nextActivityId(
+    agentSessionId: string,
+    kind: AgentActivityRecordInput["kind"],
+  ): string {
+    const key = `${agentSessionId}\u0000${kind}`;
+    const attempt = (this.#activityAttempts.get(key) ?? 0) + 1;
+    this.#activityAttempts.set(key, attempt);
+    return agentActivityId(agentSessionId, kind, attempt);
+  }
+
+  #record(input: AgentActivityRecordInput): Promise<void> {
+    return recordAgentActivity(this.#dependencies.activities, input);
   }
 
   async #fail(

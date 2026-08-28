@@ -345,6 +345,49 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(agent.instructions).toContain("All state changes still require registered onePix commands and approval");
   });
 
+  test("reports managed Tool activity only for actual bounded trace entries", async () => {
+    const { adapter, modelProvider, reviewed, traces } = await fixture();
+    sdk.finalOutput = reviewed.candidate;
+    vi.spyOn(modelProvider, "getManagedModel")
+      .mockImplementation(() => modelProvider.getModel());
+    const consume = vi.spyOn(modelProvider, "consumeManagedToolTrace")
+      .mockReturnValueOnce([{
+        citations: [{
+          title: "Reviewed source",
+          url: "https://example.com/reviewed-source",
+        }],
+        elapsed_ms: 42,
+        result_count: 3,
+        status: "completed",
+        tool: "web_search",
+      }])
+      .mockReturnValueOnce([]);
+    const managedRequest = agentPlanRequestV2Schema.parse({
+      ...reviewed.request,
+      managed_tools: { max_calls: 2, tools: ["web_search"] },
+    });
+
+    await adapter.plan(managedRequest, reviewed.context, {
+      signal: new AbortController().signal,
+    });
+    expect(traces.at(-1)?.managed_tool_trace).toEqual([{
+      citations: [{
+        title: "Reviewed source",
+        url: "https://example.com/reviewed-source",
+      }],
+      elapsed_ms: 42,
+      result_count: 3,
+      status: "completed",
+      tool: "web_search",
+    }]);
+
+    await adapter.plan(managedRequest, reviewed.context, {
+      signal: new AbortController().signal,
+    });
+    expect(traces.at(-1)).not.toHaveProperty("managed_tool_trace");
+    expect(consume).toHaveBeenCalledTimes(2);
+  });
+
   test("classifies a decoded candidate schema mismatch separately from malformed JSON", async () => {
     const { adapter, reviewed, traces } = await fixture();
     sdk.finalOutput = { schema_version: 2 };

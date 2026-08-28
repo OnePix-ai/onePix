@@ -11,15 +11,20 @@ import {
   MAX_AGENT_CONTEXT_BYTES,
   MAX_AGENT_SKILLS,
   type AgentGoalRequestV1 as InternalAgentGoalRequestV1,
+  type AgentPublicErrorV1,
   type AgentSkillReferenceV1,
   type AgentToolMetadataV1,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
 import {
+  agentActivityId,
   parseAgentExecutionRequest,
   projectAgentExecutionCapabilities,
+  recordAgentActivity,
 } from "@onepix/agent-planning";
+import type { AgentPlanningRuntimeTraceV1 } from "@onepix/agent-runtime";
 import type {
+  AgentActivitySink,
   AgentCurrentValidationPort,
   AgentPlanningCoordinator,
   AgentPlanningPreparerPort,
@@ -299,7 +304,21 @@ function invalidPlanningInputFailure(): AgentPlanningFailure {
   });
 }
 
+function preparationActivityFailure(
+  error: unknown,
+  fallback: AgentPublicErrorV1,
+): AgentPublicErrorV1 {
+  return error instanceof AgentPlanningFailure
+    ? {
+        code: error.code,
+        diagnostic: error.diagnostic,
+        retryable: error.retryable,
+      }
+    : fallback;
+}
+
 export interface DesktopAgentPlanningPreparerDependencies {
+  readonly activities?: AgentActivitySink | undefined;
   readonly context: Pick<ContextAssembler, "assemble">;
   readonly pipelines: readonly {
     readonly id: string;
@@ -353,45 +372,94 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     trackResourceUsage: boolean,
   ): Promise<PreparedAgentPlanningContext> {
     const goal = agentGoalRequestSchema.parse(rawGoal);
-    const pipelines = this.#dependencies.pipelines.map((pipeline) =>
-      pipelineReferenceSchema.parse(pipeline)
-    );
-    const pipeline = goal.preferred_pipeline ?? pipelines.find(({ id }) => id === "standard");
-    if (
-      pipeline === undefined ||
-      !pipelines.some((candidate) =>
-        candidate.id === pipeline.id && candidate.version === pipeline.version
-      )
-    ) {
-      throw invalidPlanningInputFailure();
-    }
-    const selectedSkills = selectedSkillsForGoal(goal, pipeline.id);
-    const unresolvedRequest = agentPlanRequestV2Schema.parse({
+    const activities = trackResourceUsage ? this.#dependencies.activities : undefined;
+    const requestActivityId = agentActivityId(agentSessionId, "request_resolution");
+    await recordAgentActivity(activities, {
+      activity_id: requestActivityId,
       agent_session_id: agentSessionId,
-      budget: goal.budget,
-      capability_requirements: goal.capability_requirements,
-      constraints: goal.constraints,
-      context_scopes: goal.context_scopes,
-      goal: goal.goal,
-      ...(goal.managed_tools === undefined
-        ? {}
-        : { managed_tools: goal.managed_tools }),
-      ...(goal.model_overrides === undefined
-        ? {}
-        : { model_overrides: goal.model_overrides }),
-      pipeline,
-      prompt_version: goal.prompt_version,
-      schema_version: 2,
-      skill_set_version: goal.skill_set_version,
-      target_artifacts: goal.desired_artifact_kinds.map((kind, index) => ({
-        kind,
-        path: `agent/${agentSessionId}/output-${String(index + 1).padStart(2, "0")}.${artifactExtension(kind)}`,
-      })),
+      kind: "request_resolution",
+      status: "running",
     });
+    let pipelines;
+    let pipeline;
+    let selectedSkills;
+    let unresolvedRequest;
+    try {
+      pipelines = this.#dependencies.pipelines.map((candidate) =>
+        pipelineReferenceSchema.parse(candidate)
+      );
+      pipeline = goal.preferred_pipeline ?? pipelines.find(({ id }) => id === "standard");
+      if (
+        pipeline === undefined ||
+        !pipelines.some((candidate) =>
+          candidate.id === pipeline!.id && candidate.version === pipeline!.version
+        )
+      ) {
+        throw invalidPlanningInputFailure();
+      }
+      selectedSkills = selectedSkillsForGoal(goal, pipeline.id);
+      unresolvedRequest = agentPlanRequestV2Schema.parse({
+        agent_session_id: agentSessionId,
+        budget: goal.budget,
+        capability_requirements: goal.capability_requirements,
+        constraints: goal.constraints,
+        context_scopes: goal.context_scopes,
+        goal: goal.goal,
+        ...(goal.managed_tools === undefined
+          ? {}
+          : { managed_tools: goal.managed_tools }),
+        ...(goal.model_overrides === undefined
+          ? {}
+          : { model_overrides: goal.model_overrides }),
+        pipeline,
+        prompt_version: goal.prompt_version,
+        schema_version: 2,
+        skill_set_version: goal.skill_set_version,
+        target_artifacts: goal.desired_artifact_kinds.map((kind, index) => ({
+          kind,
+          path: `agent/${agentSessionId}/output-${String(index + 1).padStart(2, "0")}.${artifactExtension(kind)}`,
+        })),
+      });
+      await recordAgentActivity(activities, {
+        activity_id: requestActivityId,
+        agent_session_id: agentSessionId,
+        detail: {
+          pipeline,
+          target_artifact_count: unresolvedRequest.target_artifacts.length,
+        },
+        kind: "request_resolution",
+        status: "completed",
+      });
+    } catch (error) {
+      await recordAgentActivity(activities, {
+        activity_id: requestActivityId,
+        agent_session_id: agentSessionId,
+        error: preparationActivityFailure(error, {
+          code: "invalid_request",
+          diagnostic: {
+            reason: "invalid_planning_input",
+            schema_version: 1,
+            stage: "context_assembly",
+          },
+          retryable: false,
+        }),
+        kind: "request_resolution",
+        status: "failed",
+      });
+      throw error;
+    }
     if (trackResourceUsage) {
       this.#dependencies.resourceUsage?.beginPlanning(agentSessionId);
     }
     let releasePlanningAttempt: (() => void) | undefined;
+    const modelActivityId = agentActivityId(agentSessionId, "model_selection");
+    let modelActivityOpen = true;
+    await recordAgentActivity(activities, {
+      activity_id: modelActivityId,
+      agent_session_id: agentSessionId,
+      kind: "model_selection",
+      status: "running",
+    });
     try {
       const selectionOverrides = legacy
         ? (goal.model_overrides?.planning === undefined
@@ -401,9 +469,60 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
                 schema_version: 1 as const,
               })
         : goal.model_overrides;
+      let managedToolActivityIndex = 0;
+      const planningTrace = activities === undefined
+        ? undefined
+        : {
+            record: async (trace: AgentPlanningRuntimeTraceV1) => {
+              for (const entry of trace.managed_tool_trace ?? []) {
+                managedToolActivityIndex += 1;
+                const activityId = agentActivityId(
+                  agentSessionId,
+                  "managed_tool_invocation",
+                  managedToolActivityIndex,
+                );
+                await recordAgentActivity(activities, {
+                  activity_id: activityId,
+                  agent_session_id: agentSessionId,
+                  kind: "managed_tool_invocation",
+                  status: "running",
+                });
+                const detail = {
+                  citations: [...entry.citations],
+                  elapsed_ms: entry.elapsed_ms,
+                  result_count: entry.result_count,
+                  tool: entry.tool,
+                };
+                await recordAgentActivity(activities, entry.status === "completed"
+                  ? {
+                      activity_id: activityId,
+                      agent_session_id: agentSessionId,
+                      detail,
+                      kind: "managed_tool_invocation",
+                      status: "completed",
+                    }
+                  : {
+                      activity_id: activityId,
+                      agent_session_id: agentSessionId,
+                      detail,
+                      error: {
+                        code: "provider_error",
+                        diagnostic: {
+                          reason: "provider_request_failed",
+                          schema_version: 1,
+                          stage: "model_planning",
+                        },
+                        retryable: true,
+                      },
+                      kind: "managed_tool_invocation",
+                      status: "failed",
+                    });
+              }
+            },
+          };
       const planningAttempt = trackResourceUsage &&
           this.#dependencies.runtime.beginPlanning !== undefined
-        ? await this.#dependencies.runtime.beginPlanning(selectionOverrides)
+        ? await this.#dependencies.runtime.beginPlanning(selectionOverrides, planningTrace)
         : undefined;
       const selection = trackResourceUsage &&
           this.#dependencies.runtime.beginPlanning !== undefined
@@ -420,6 +539,30 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
           retryable: true,
         });
       }
+      const selectedCatalogEntry = selection.capability_catalog.find((entry) =>
+        entry.model_id === selection.model_id &&
+        entry.profile_id === selection.profile_id &&
+        entry.provider_id === selection.provider_id &&
+        entry.workflow?.workflow_id === selection.resolved_model_policy.planning.workflow_id
+      );
+      await recordAgentActivity(activities, {
+        activity_id: modelActivityId,
+        agent_session_id: agentSessionId,
+        ...(selectedCatalogEntry === undefined
+          ? {}
+          : {
+              detail: {
+                model_display_name: selectedCatalogEntry.model_display_name,
+                provider_display_name: selectedCatalogEntry.provider_display_name,
+                ...(selectedCatalogEntry.workflow === undefined
+                  ? {}
+                  : { workflow_display_name: selectedCatalogEntry.workflow.display_name }),
+              },
+            }),
+        kind: "model_selection",
+        status: "completed",
+      });
+      modelActivityOpen = false;
       releasePlanningAttempt = planningAttempt?.release;
       const request = legacy
         ? unresolvedRequest
@@ -457,6 +600,23 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
         }),
       });
     } catch (error) {
+      if (modelActivityOpen) {
+        await recordAgentActivity(activities, {
+          activity_id: modelActivityId,
+          agent_session_id: agentSessionId,
+          error: preparationActivityFailure(error, {
+            code: "unavailable",
+            diagnostic: {
+              reason: "agent_unavailable",
+              schema_version: 1,
+              stage: "model_planning",
+            },
+            retryable: true,
+          }),
+          kind: "model_selection",
+          status: "failed",
+        });
+      }
       releasePlanningAttempt?.();
       if (trackResourceUsage) {
         this.#dependencies.resourceUsage?.finishPlanning(agentSessionId);

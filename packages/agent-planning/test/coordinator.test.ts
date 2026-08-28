@@ -185,6 +185,7 @@ function coordinatorFixture(
   startImplementation?: AgentExecutionStartPort["start"],
   retryPendingImplementation?: AgentExecutionStartPort["retryPending"],
   preparedContext: PreparedAgentPlanningContext = prepared,
+  activityRecord?: (input: unknown) => Promise<void>,
 ) {
   const sessions = new MemorySessionStore();
   const preparer = {
@@ -198,7 +199,14 @@ function coordinatorFixture(
   const normalizer = new FixtureNormalizer();
   const starts: unknown[] = [];
   const links: unknown[] = [];
-  const dependencies: AgentPlanningCoordinatorDependencies = {
+  const activities: unknown[] = [];
+  const dependencies = {
+    activities: {
+      async record(input: unknown) {
+        activities.push(input);
+        await activityRecord?.(input);
+      },
+    },
     clock: { now: () => now },
     ids: { nextSessionId: () => sessionId },
     normalizer,
@@ -220,8 +228,9 @@ function coordinatorFixture(
     trace: { async append(event) { links.push(event); } },
     validation: { async current() { return validation; } },
     validator,
-  };
+  } as AgentPlanningCoordinatorDependencies;
   return {
+    activities,
     coordinator: new AgentPlanningCoordinator(dependencies),
     links,
     normalizer,
@@ -255,6 +264,51 @@ describe("AgentPlanningCoordinator", () => {
     expect(fixture.validator.validateCalls).toBe(1);
     expect(fixture.normalizer.calls).toBe(1);
     expect((fixture.runtime as FixtureRuntime).calls).toBe(1);
+    expect(fixture.activities).toEqual([
+      expect.objectContaining({
+        activity_id: `${sessionId}.plan_generation`,
+        agent_session_id: sessionId,
+        kind: "plan_generation",
+        status: "running",
+      }),
+      expect.objectContaining({
+        activity_id: `${sessionId}.plan_generation`,
+        detail: { request_count: 1 },
+        kind: "plan_generation",
+        status: "completed",
+      }),
+      expect.objectContaining({
+        activity_id: `${sessionId}.plan_validation`,
+        kind: "plan_validation",
+        status: "running",
+      }),
+      expect.objectContaining({
+        activity_id: `${sessionId}.plan_validation`,
+        detail: { step_count: 1 },
+        kind: "plan_validation",
+        status: "completed",
+      }),
+    ]);
+  });
+
+  test("records task start only after an approved plan actually launches", async () => {
+    const fixture = coordinatorFixture();
+    await fixture.coordinator.plan(goal);
+    await fixture.coordinator.approveAndStart(approval());
+
+    expect(fixture.activities.slice(-2)).toEqual([
+      expect.objectContaining({
+        activity_id: `${sessionId}.task_start`,
+        kind: "task_start",
+        status: "running",
+      }),
+      expect.objectContaining({
+        activity_id: `${sessionId}.task_start`,
+        detail: { pipeline_task_id: "task_started" },
+        kind: "task_start",
+        status: "completed",
+      }),
+    ]);
   });
 
   test("normalizes exactly once before validating and persisting the candidate", async () => {
@@ -355,6 +409,26 @@ describe("AgentPlanningCoordinator", () => {
       retryable: true,
     });
     expect(JSON.stringify(session)).not.toContain("sk-secret-value");
+    expect(fixture.activities.at(-1)).toEqual(expect.objectContaining({
+      error: session.error,
+      kind: "plan_generation",
+      status: "failed",
+    }));
+  });
+
+  test("does not let an activity sink failure replace the planning result", async () => {
+    const fixture = coordinatorFixture(
+      new FixtureRuntime(),
+      undefined,
+      undefined,
+      prepared,
+      async () => { throw new Error("activity_store_failed"); },
+    );
+
+    await expect(fixture.coordinator.plan(goal)).resolves.toMatchObject({
+      bundle,
+      status: "awaiting_approval",
+    });
   });
 
   test("uses the closed validation fallback for an invalid candidate", async () => {
@@ -399,6 +473,10 @@ describe("AgentPlanningCoordinator", () => {
     await expect(planning).resolves.toMatchObject({ status: "cancelled" });
     expect(fixture.validator.validateCalls).toBe(0);
     expect(releases).toBe(1);
+    expect(fixture.activities.at(-1)).toEqual(expect.objectContaining({
+      kind: "plan_generation",
+      status: "interrupted",
+    }));
   });
 
   test("aborts in-flight planning and rejects new plans after disposal", async () => {

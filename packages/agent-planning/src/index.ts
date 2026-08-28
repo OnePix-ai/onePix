@@ -14,7 +14,14 @@ export {
   canonicalSha256,
 } from "./canonical.js";
 export {
+  agentActivityId,
+  recordAgentActivity,
+  type AgentActivityRecordInput,
+  type AgentActivitySink,
+} from "./activity.js";
+export {
   ContextAssembler,
+  type AgentContextAssemblyReportV1,
   type AssembledAgentContextV2,
   type ContextAssemblerDependencies,
   type ContextAssemblyInput,

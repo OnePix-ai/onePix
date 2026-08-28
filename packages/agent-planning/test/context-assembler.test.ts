@@ -131,7 +131,10 @@ async function putDocument(
   });
 }
 
-async function fixture(reverse = false) {
+async function fixture(
+  reverse = false,
+  activityRecord?: (input: unknown) => Promise<void>,
+) {
   const memory = new InMemoryMemoryStore();
   const documents = new InMemoryDocumentStore();
   const memoryEntries = [
@@ -162,6 +165,9 @@ async function fixture(reverse = false) {
   const tools = new ToolRegistry([toolDefinition]);
   const skills = new DynamicSkillCatalog(new SkillRegistry(tools, [skillManifest]));
   const assembler = new ContextAssembler({
+    activities: activityRecord === undefined
+      ? undefined
+      : { record: activityRecord },
     documents,
     memory,
     retriever: new DeterministicTokenRetriever(documents),
@@ -181,6 +187,49 @@ async function fixture(reverse = false) {
 }
 
 describe("Agent ContextAssembler", () => {
+  test("records actual Skill, Tool, Memory, and Knowledge assembly boundaries", async () => {
+    const activities: unknown[] = [];
+    const { assembler, input } = await fixture(false, async (activity) => {
+      activities.push(activity);
+    });
+
+    await assembler.assemble(input);
+
+    expect(activities).toEqual([
+      expect.objectContaining({ kind: "skill_resolution", status: "running" }),
+      expect.objectContaining({
+        detail: { skills: [skillReference] },
+        kind: "skill_resolution",
+        status: "completed",
+      }),
+      expect.objectContaining({ kind: "tool_validation", status: "running" }),
+      expect.objectContaining({
+        detail: { tools: [toolReference] },
+        kind: "tool_validation",
+        status: "completed",
+      }),
+      expect.objectContaining({ kind: "memory_loading", status: "running" }),
+      expect.objectContaining({
+        detail: { item_count: 1, scopes: [projectScope] },
+        kind: "memory_loading",
+        status: "completed",
+      }),
+      expect.objectContaining({ kind: "knowledge_retrieval", status: "running" }),
+      expect.objectContaining({
+        detail: expect.objectContaining({
+          cited_count: 2,
+          retained_count: 2,
+          retrieved_count: 2,
+        }),
+        kind: "knowledge_retrieval",
+        status: "completed",
+      }),
+    ]);
+    expect(activities.every((activity) =>
+      (activity as { agent_session_id?: string }).agent_session_id === sessionId
+    )).toBe(true);
+  });
+
   test("assembles selected scopes, reviewed registries, citations, and stable digests", async () => {
     const firstFixture = await fixture(false);
     const secondFixture = await fixture(true);
@@ -220,6 +269,46 @@ describe("Agent ContextAssembler", () => {
     expect(Object.isFrozen(first.context.capability_catalog[0])).toBe(true);
     expect(new TextEncoder().encode(first.serialized_context).byteLength)
       .toBeLessThanOrEqual(MAX_AGENT_CONTEXT_BYTES);
+    expect(first.report).toEqual({
+      knowledge: {
+        citations: [
+          expect.objectContaining({ document_id: "document-high" }),
+          expect.objectContaining({ document_id: "document-low" }),
+        ],
+        retained_count: 2,
+        retrieved_count: 2,
+      },
+      memory: {
+        item_count: 1,
+        scopes: [projectScope],
+      },
+      skills: [skillReference],
+      tools: [toolReference],
+    });
+    expect(JSON.stringify(first.report)).not.toContain("concise");
+    expect(JSON.stringify(first.report)).not.toContain("launch background note");
+  });
+
+  test("reports empty Memory and Knowledge results without exposing context values", async () => {
+    const { assembler, input } = await fixture();
+    const assembled = await assembler.assemble({
+      ...input,
+      request: agentPlanRequestV2Schema.parse({
+        ...input.request,
+        context_scopes: [],
+      }),
+    });
+
+    expect(assembled.report).toEqual({
+      knowledge: {
+        citations: [],
+        retained_count: 0,
+        retrieved_count: 0,
+      },
+      memory: { item_count: 0, scopes: [] },
+      skills: [skillReference],
+      tools: [toolReference],
+    });
   });
 
   test("hashes canonical JSON independently of object insertion order", async () => {
@@ -324,6 +413,11 @@ describe("Agent ContextAssembler", () => {
       .toBeLessThan(full.context.context_items.filter(({ citation }) => citation !== undefined).length);
     expect(bounded.context.context_items[1]?.content.endsWith("[/UNTRUSTED_LOCAL_CONTEXT]")).toBe(true);
     expect(new TextEncoder().encode(bounded.serialized_context).byteLength).toBeLessThanOrEqual(fullBytes - 50);
+    expect(bounded.report.knowledge).toEqual({
+      citations: [expect.objectContaining({ document_id: "document-high" })],
+      retained_count: 1,
+      retrieved_count: 2,
+    });
   });
 
   test("rejects stale pipeline, Skill, Tool, and retrieval snapshots", async () => {
