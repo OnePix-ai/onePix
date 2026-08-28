@@ -41,6 +41,7 @@ interface AgentLayoutSnapshot {
   readonly clippedControls: string[];
   readonly composerFillsWorkspace: boolean;
   readonly controlsOverlap: boolean;
+  readonly overlappingControls: string[];
   readonly nestedCards: number;
   readonly overflow: boolean;
   readonly primaryActions: number;
@@ -216,29 +217,57 @@ async function waitForReview(page: Page): Promise<void> {
 
 async function agentLayoutSnapshot(page: Page): Promise<AgentLayoutSnapshot> {
   return page.evaluate(() => {
-    const visible = (element: Element): element is HTMLElement => {
+    const rendered = (element: Element): element is HTMLElement => {
       const node = element as HTMLElement;
       const style = window.getComputedStyle(node);
-      const box = node.getBoundingClientRect();
-      return style.visibility !== "hidden" && style.display !== "none" && box.width > 0 && box.height > 0;
+      const rawBox = node.getBoundingClientRect();
+      return style.visibility !== "hidden" &&
+        style.display !== "none" &&
+        rawBox.width > 0 &&
+        rawBox.height > 0;
+    };
+    const visibleBox = (element: Element): DOMRect | undefined => {
+      if (!rendered(element)) return undefined;
+      const node = element as HTMLElement;
+      const rawBox = node.getBoundingClientRect();
+      let { bottom, left, right, top } = rawBox;
+      for (let ancestor = node.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
+        const ancestorStyle = window.getComputedStyle(ancestor);
+        const ancestorBox = ancestor.getBoundingClientRect();
+        if (/^(?:auto|clip|hidden|scroll)$/u.test(ancestorStyle.overflowX)) {
+          left = Math.max(left, ancestorBox.left);
+          right = Math.min(right, ancestorBox.right);
+        }
+        if (/^(?:auto|clip|hidden|scroll)$/u.test(ancestorStyle.overflowY)) {
+          top = Math.max(top, ancestorBox.top);
+          bottom = Math.min(bottom, ancestorBox.bottom);
+        }
+        if (right - left <= 0 || bottom - top <= 0) return undefined;
+      }
+      return new DOMRect(left, top, right - left, bottom - top);
     };
     const controls = [...document.querySelectorAll<HTMLElement>("button, input, select, textarea")]
-      .filter(visible);
-    const clippedControls = controls.flatMap((control) => {
+      .flatMap((control) => {
+        const box = visibleBox(control);
+        return box === undefined ? [] : [{ box, control }];
+      });
+    const clippedControls = controls.flatMap(({ control }) => {
       const box = control.getBoundingClientRect();
       return box.left < -0.5 || box.right > document.documentElement.clientWidth + 0.5
         ? [control.getAttribute("aria-label") ?? control.textContent?.trim() ?? control.tagName]
         : [];
     });
-    const controlsOverlap = controls.some((control, index) => {
-      const first = control.getBoundingClientRect();
-      return controls.slice(index + 1).some((candidate) => {
-        const second = candidate.getBoundingClientRect();
+    const controlLabel = (control: HTMLElement): string =>
+      control.getAttribute("aria-label") ?? control.textContent?.trim() ?? control.tagName;
+    const overlappingControls = controls.flatMap(({ box: first, control }, index) =>
+      controls.slice(index + 1).flatMap(({ box: second, control: candidate }) => {
         const overlapWidth = Math.min(first.right, second.right) - Math.max(first.left, second.left);
         const overlapHeight = Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top);
-        return overlapWidth > 2 && overlapHeight > 2;
-      });
-    });
+        return overlapWidth > 2 && overlapHeight > 2
+          ? [`${controlLabel(control)} <> ${controlLabel(candidate)}`]
+          : [];
+      })
+    );
     return {
       clippedControls,
       composerFillsWorkspace: (() => {
@@ -248,12 +277,13 @@ async function agentLayoutSnapshot(page: Page): Promise<AgentLayoutSnapshot> {
         return workspace !== undefined && composer !== undefined &&
           Math.abs(workspace.width - composer.width) <= 1;
       })(),
-      controlsOverlap,
+      controlsOverlap: overlappingControls.length > 0,
+      overlappingControls,
       nestedCards: document.querySelectorAll(".agent-plan-review .task-card, .task-card .task-card")
         .length,
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
       primaryActions: [...document.querySelectorAll(".agent-planning-workspace .action-button")]
-        .filter(visible).length,
+        .filter(rendered).length,
       settingsFirst: document.querySelector(".agent-composer__body")?.firstElementChild
         ?.classList.contains("new-task-settings") === true,
       summaryChipsContained: [...document.querySelectorAll<HTMLElement>(
@@ -537,6 +567,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       clippedControls: [],
       composerFillsWorkspace: true,
       controlsOverlap: false,
+      overlappingControls: [],
       nestedCards: 0,
       overflow: false,
       primaryActions: 1,
@@ -651,6 +682,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       clippedControls: [],
       composerFillsWorkspace: true,
       controlsOverlap: false,
+      overlappingControls: [],
       nestedCards: 0,
       overflow: false,
       primaryActions: 1,
