@@ -43,7 +43,11 @@ import {
   agentPlanRequestV2Schema,
   type PortableJsonSchema,
 } from "@onepix/agent-contracts";
-import { ProviderOperationError, type TextGenerationPort } from "@onepix/model-ports";
+import {
+  ProviderOperationError,
+  type ProviderFailureCode,
+  type TextGenerationPort,
+} from "@onepix/model-ports";
 import {
   OpenAiAgentsPlanningAdapter,
   createOnePixAgentsModelProvider,
@@ -495,6 +499,45 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       retryable: false,
     });
   });
+
+  test.each([
+    ["CONFIG_INVALID", "provider_configuration_invalid", false],
+    ["AUTHENTICATION_FAILED", "provider_authentication_failed", false],
+    ["PERMISSION_DENIED", "provider_permission_denied", false],
+    ["RATE_LIMITED", "provider_rate_limited", true],
+    ["QUOTA_EXCEEDED", "provider_quota_exceeded", false],
+    ["NETWORK_UNAVAILABLE", "provider_network_unavailable", true],
+    ["TIMEOUT", "provider_timeout", true],
+    ["UPSTREAM_UNAVAILABLE", "provider_unavailable", true],
+    ["UPSTREAM_REJECTED", "provider_request_rejected", false],
+  ] as const)(
+    "maps Provider %s to bounded Agent reason %s",
+    async (providerCode, reason, retryable) => {
+      const { adapter, reviewed } = await fixture();
+      sdk.error = new ProviderOperationError({
+        adapter: { id: "fixture", version: "1.0.0" },
+        code: providerCode satisfies ProviderFailureCode,
+        correlation_id: `correlation_${"b".repeat(26)}`,
+        detail: "provider returned sk-secret-value",
+        model_id: "fixture-model",
+        phase: providerCode === "CONFIG_INVALID" ? "configure" : "submit",
+        provider_id: "fixture-provider",
+        retryable,
+      });
+
+      await expect(adapter.plan(reviewed.request, reviewed.context, {
+        signal: new AbortController().signal,
+      })).rejects.toMatchObject({
+        code: "provider_error",
+        diagnostic: {
+          reason,
+          schema_version: 1,
+          stage: "model_planning",
+        },
+        retryable,
+      });
+    },
+  );
 
   test("honours pre-cancellation before constructing SDK run state", async () => {
     const { adapter, reviewed } = await fixture();

@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   agentActivityEventSchema,
   agentActivitySnapshotSchema,
+  agentPlanningFailureReasonSchema,
   MAX_AGENT_ACTIVITIES,
 } from "@onepix/agent-contracts";
 
@@ -28,6 +29,23 @@ function event(overrides: Record<string, unknown> = {}) {
 }
 
 describe("Agent activity contracts", () => {
+  test("accepts bounded provider planning failure reasons", () => {
+    const reasons = [
+      "provider_authentication_failed",
+      "provider_configuration_invalid",
+      "provider_network_unavailable",
+      "provider_permission_denied",
+      "provider_quota_exceeded",
+      "provider_rate_limited",
+      "provider_request_rejected",
+      "provider_timeout",
+      "provider_unavailable",
+    ] as const;
+
+    expect(reasons.map((reason) => agentPlanningFailureReasonSchema.parse(reason)))
+      .toEqual(reasons);
+  });
+
   test("accepts every bounded observable activity kind", () => {
     const values = [
       event({

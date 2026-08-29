@@ -9,6 +9,7 @@ import {
   agentPlanRequestV2Schema,
   AgentPlanningFailure,
   creativePlanSchema,
+  type AgentPlanningFailureReason,
   portableJsonSchemaSchema,
   type AgentContextV2,
   type AgentPlanCandidateV2Result,
@@ -19,6 +20,7 @@ import {
 } from "@onepix/agent-contracts";
 import {
   ProviderOperationError,
+  type ProviderFailureCode,
   type ManagedToolTraceEntry,
 } from "@onepix/model-ports";
 import { z } from "zod";
@@ -108,11 +110,22 @@ function traceStatus(error: AgentPlanningFailure): AgentPlanningTraceStatus {
 }
 
 function providerPlanningFailure(error: unknown): AgentPlanningFailure {
-  if (error instanceof ProviderOperationError && error.failure.code === "OUTPUT_INVALID") {
+  if (error instanceof ProviderOperationError) {
+    if (error.failure.code === "OUTPUT_INVALID") {
+      return new AgentPlanningFailure({
+        code: "invalid_model_output",
+        diagnostic: {
+          reason: "model_output_invalid_json",
+          schema_version: 1,
+          stage: "model_planning",
+        },
+        retryable: error.failure.retryable,
+      });
+    }
     return new AgentPlanningFailure({
-      code: "invalid_model_output",
+      code: "provider_error",
       diagnostic: {
-        reason: "model_output_invalid_json",
+        reason: providerFailureReason(error.failure.code),
         schema_version: 1,
         stage: "model_planning",
       },
@@ -128,6 +141,39 @@ function providerPlanningFailure(error: unknown): AgentPlanningFailure {
     },
     retryable: true,
   });
+}
+
+function providerFailureReason(
+  code: ProviderFailureCode,
+): AgentPlanningFailureReason {
+  switch (code) {
+    case "AUTHENTICATION_FAILED":
+      return "provider_authentication_failed";
+    case "CAPABILITY_UNAVAILABLE":
+    case "CONFIG_INVALID":
+      return "provider_configuration_invalid";
+    case "NETWORK_UNAVAILABLE":
+      return "provider_network_unavailable";
+    case "PERMISSION_DENIED":
+      return "provider_permission_denied";
+    case "QUOTA_EXCEEDED":
+      return "provider_quota_exceeded";
+    case "RATE_LIMITED":
+      return "provider_rate_limited";
+    case "OUTPUT_REJECTED":
+    case "UPSTREAM_REJECTED":
+      return "provider_request_rejected";
+    case "TIMEOUT":
+      return "provider_timeout";
+    case "SUBMISSION_UNKNOWN":
+    case "UPSTREAM_UNAVAILABLE":
+      return "provider_unavailable";
+    case "CANCELLED":
+    case "CANCEL_UNSAFE":
+    case "DOWNLOAD_FAILED":
+    case "OUTPUT_INVALID":
+      return "provider_request_failed";
+  }
 }
 
 const creativePlanOutputSchema = portableJsonSchemaFromZod(creativePlanSchema);
