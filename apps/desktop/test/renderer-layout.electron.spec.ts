@@ -1512,4 +1512,61 @@ describe("onePix renderer Electron layout fixture", () => {
       await closeRuntime(runtime);
     }
   }, 20_000);
+
+  it("keeps the project sidebar separator behind the opaque Skill picker shield", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1280, 800);
+      await navigateCentralSurface(runtime, "New task", 1280, 800);
+      await runtime.page.locator(".agent-planning-workspace").evaluate((workspace) => {
+        workspace.classList.add("agent-planning-workspace--conversation");
+      });
+      await runtime.page.getByRole("button", { exact: true, name: "Add skill" }).click();
+      await runtime.page.getByRole("dialog", { exact: true, name: "Skill picker" }).waitFor();
+
+      const initialValue = await runtime.page.getByRole("separator", {
+        name: "Resize project sidebar",
+      }).getAttribute("aria-valuenow");
+      const layering = await runtime.page.evaluate(() => {
+        const dialog = document.querySelector<HTMLElement>(".agent-skill-picker__popup")!;
+        const separator = document.querySelector<HTMLElement>(
+          ".workspace-resize-handle--sidebar",
+        )!;
+        const dialogBox = dialog.getBoundingClientRect();
+        const separatorBox = separator.getBoundingClientRect();
+        const intersectionTop = Math.max(dialogBox.top, separatorBox.top);
+        const intersectionBottom = Math.min(dialogBox.bottom, separatorBox.bottom);
+        const topmost = document.elementFromPoint(
+          separatorBox.left + (separatorBox.width / 2),
+          intersectionTop + ((intersectionBottom - intersectionTop) / 2),
+        );
+        return {
+          background: getComputedStyle(dialog).backgroundColor,
+          dialogCoversSeparator: topmost !== null && dialog.contains(topmost),
+          intersects: intersectionBottom > intersectionTop,
+        };
+      });
+      expect(layering.intersects).toBe(true);
+      expect(layering.dialogCoversSeparator).toBe(true);
+      expect(layering.background).not.toMatch(/rgba\([^)]*,\s*(?:0|0?\.\d+)\s*\)$/u);
+      expect(layering.background).not.toBe("transparent");
+
+      const separatorBox = await runtime.page.getByRole("separator", {
+        name: "Resize project sidebar",
+      }).boundingBox();
+      expect(separatorBox).not.toBeNull();
+      await runtime.page.mouse.move(
+        separatorBox!.x + (separatorBox!.width / 2),
+        100,
+      );
+      await runtime.page.mouse.down();
+      await runtime.page.mouse.move(separatorBox!.x + 80, 100);
+      await runtime.page.mouse.up();
+      expect(await runtime.page.getByRole("separator", {
+        name: "Resize project sidebar",
+      }).getAttribute("aria-valuenow")).toBe(initialValue);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
 });

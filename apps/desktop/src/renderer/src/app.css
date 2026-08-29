@@ -2027,6 +2027,13 @@ h3 {
   width: 20px;
 }
 
+.agent-skill-picker__backdrop {
+  background: transparent;
+  inset: 0;
+  position: fixed;
+  z-index: 40;
+}
+
 .agent-skill-picker__popup {
   background: var(--color-surface);
   border: 1px solid var(--color-border);

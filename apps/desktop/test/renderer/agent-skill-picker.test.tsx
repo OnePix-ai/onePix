@@ -82,7 +82,7 @@ function renderPicker(
 }
 
 describe("AgentSkillPicker", () => {
-  it("loads one active skill page in an anchored dialog and preserves exact multi-selection", async () => {
+  it("loads one active skill page in a top-level interaction shield and preserves exact multi-selection", async () => {
     const list = vi.fn<OnePixApi["library"]["list"]>(async () => ACTIVE_SKILLS);
     const user = userEvent.setup();
     const { container } = renderPicker(list);
@@ -100,8 +100,9 @@ describe("AgentSkillPicker", () => {
       status: "active",
     }));
     const picker = await screen.findByRole("dialog", { name: "Skill picker" });
-    expect(picker.closest(".agent-skill-picker"))
-      .toBe(toggle.closest(".agent-skill-picker"));
+    const shield = picker.closest(".agent-skill-picker__backdrop");
+    expect(shield?.parentElement).toBe(document.body);
+    expect(picker.closest(".agent-skill-picker")).toBeNull();
     await user.click(within(picker).getByRole("checkbox", { name: /Shot rhythm/ }));
     await user.click(within(picker).getByRole("checkbox", { name: /Brand tone/ }));
 
@@ -115,7 +116,7 @@ describe("AgentSkillPicker", () => {
     expect(list).toHaveBeenCalledTimes(1);
   });
 
-  it("dismisses with Escape, close, and outside pointer input", async () => {
+  it("dismisses with Escape, close, and interaction-shield pointer input", async () => {
     const list = vi.fn<OnePixApi["library"]["list"]>(async () => ACTIVE_SKILLS);
     const user = userEvent.setup();
     renderPicker(list);
@@ -133,8 +134,9 @@ describe("AgentSkillPicker", () => {
     expect(document.activeElement).toBe(trigger);
 
     await user.click(trigger);
-    fireEvent.pointerDown(document.body);
+    fireEvent.pointerDown(document.querySelector(".agent-skill-picker__backdrop")!);
     expect(screen.queryByRole("dialog", { name: "Skill picker" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
     expect(list).toHaveBeenCalledTimes(1);
   });
 

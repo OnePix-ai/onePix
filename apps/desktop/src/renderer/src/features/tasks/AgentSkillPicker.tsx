@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -52,7 +53,6 @@ export function AgentSkillPicker({
   const [popupLayout, setPopupLayout] = useState<PopupLayout>();
   const [records, setRecords] = useState<readonly SelectableSkillSummary[]>([]);
   const [state, setState] = useState<LoadState>("idle");
-  const rootRef = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
@@ -129,15 +129,9 @@ export function AgentSkillPicker({
       event.preventDefault();
       close(true);
     };
-    const onPointerDown = (event: PointerEvent): void => {
-      const target = event.target;
-      if (target instanceof Node && !rootRef.current?.contains(target)) close(false);
-    };
     document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("pointerdown", onPointerDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("pointerdown", onPointerDown);
     };
   }, [close, open]);
 
@@ -175,7 +169,7 @@ export function AgentSkillPicker({
   }, [onChange, selected]);
 
   return (
-    <div className="agent-skill-picker" ref={rootRef}>
+    <div className="agent-skill-picker">
       <button
         aria-controls={popupId}
         aria-expanded={open}
@@ -218,62 +212,70 @@ export function AgentSkillPicker({
         </div>
       ) : null}
 
-      {open ? (
+      {open ? createPortal(
         <div
-          aria-label={t("agent.skillPicker.label")}
-          className="agent-skill-picker__popup"
-          id={popupId}
-          ref={popupRef}
-          role="dialog"
-          style={popupLayout === undefined
-            ? { visibility: "hidden" }
-            : popupLayout}
+          className="agent-skill-picker__backdrop"
+          onPointerDown={(event) => {
+            if (event.target === event.currentTarget) close(true);
+          }}
         >
-          <div className="agent-skill-picker__heading">
-            <strong>{t("agent.skillPicker.label")}</strong>
-            <button
-              aria-label={t("common.close")}
-              className="icon-button"
-              onClick={() => close(true)}
-              type="button"
-            >
-              <X aria-hidden="true" size={14} />
-            </button>
-          </div>
-          {state === "loading" || state === "idle" ? (
-            <p className="quiet-text" role="status">{t("agent.skillPicker.loading")}</p>
-          ) : state === "error" ? (
-            <div className="agent-skill-picker__state">
-              <p className="error-text" role="alert">{t("agent.skillPicker.error")}</p>
-              <button className="secondary-button" onClick={() => void load()} type="button">
-                {t("common.retry")}
+          <div
+            aria-label={t("agent.skillPicker.label")}
+            className="agent-skill-picker__popup"
+            id={popupId}
+            ref={popupRef}
+            role="dialog"
+            style={popupLayout === undefined
+              ? { visibility: "hidden" }
+              : popupLayout}
+          >
+            <div className="agent-skill-picker__heading">
+              <strong>{t("agent.skillPicker.label")}</strong>
+              <button
+                aria-label={t("common.close")}
+                className="icon-button"
+                onClick={() => close(true)}
+                type="button"
+              >
+                <X aria-hidden="true" size={14} />
               </button>
             </div>
-          ) : records.length === 0 ? (
-            <p className="quiet-text">{t("agent.skillPicker.empty")}</p>
-          ) : (
-            <div className="agent-skill-picker__choices">
-              {records.map((record) => {
-                const identity = skillIdentity(record.skill_reference);
-                const checked = selected.some((candidate) =>
-                  skillIdentity(candidate) === identity
-                );
-                return (
-                  <label key={identity}>
-                    <input
-                      checked={checked}
-                      disabled={disabled || (!checked && selected.length >= MAX_AGENT_SKILLS)}
-                      onChange={() => toggle(record)}
-                      type="checkbox"
-                    />
-                    <span>{record.display_name}</span>
-                    <small>{record.version}</small>
-                  </label>
-                );
-              })}
-            </div>
-          )}
-        </div>
+            {state === "loading" || state === "idle" ? (
+              <p className="quiet-text" role="status">{t("agent.skillPicker.loading")}</p>
+            ) : state === "error" ? (
+              <div className="agent-skill-picker__state">
+                <p className="error-text" role="alert">{t("agent.skillPicker.error")}</p>
+                <button className="secondary-button" onClick={() => void load()} type="button">
+                  {t("common.retry")}
+                </button>
+              </div>
+            ) : records.length === 0 ? (
+              <p className="quiet-text">{t("agent.skillPicker.empty")}</p>
+            ) : (
+              <div className="agent-skill-picker__choices">
+                {records.map((record) => {
+                  const identity = skillIdentity(record.skill_reference);
+                  const checked = selected.some((candidate) =>
+                    skillIdentity(candidate) === identity
+                  );
+                  return (
+                    <label key={identity}>
+                      <input
+                        checked={checked}
+                        disabled={disabled || (!checked && selected.length >= MAX_AGENT_SKILLS)}
+                        onChange={() => toggle(record)}
+                        type="checkbox"
+                      />
+                      <span>{record.display_name}</span>
+                      <small>{record.version}</small>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>,
+        document.body,
       ) : null}
     </div>
   );
