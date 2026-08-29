@@ -534,6 +534,32 @@ describe("Agent process disclosure", () => {
     expect(container.textContent).not.toContain("Authorization: Bearer");
   });
 
+  it("renders a bounded provider rejection in expanded process details", async () => {
+    const user = userEvent.setup();
+    const failed = singleProcessActivity({
+      activity_id: "activity_plan_generation",
+      error: {
+        code: "provider_error",
+        diagnostic: {
+          reason: "provider_request_rejected",
+          schema_version: 1,
+          stage: "model_planning",
+        },
+        retryable: false,
+      },
+      kind: "plan_generation",
+      status: "failed",
+    });
+
+    const { container } = render(<AgentProcessDisclosure snapshot={failed} />);
+    await user.click(screen.getByRole("button", { name: /Failed during Model planning/u }));
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("the planning provider rejected the request");
+    expect(alert.textContent).toContain("provider_request_rejected");
+    expect(container.textContent).not.toContain(SECRET_PROVIDER_TEXT);
+  });
+
   it("names the running step and exposes live status semantics while collapsed", () => {
     const running = singleProcessActivity({
       activity_id: "activity_plan_generation",
@@ -741,6 +767,85 @@ describe("inline Agent planning workspace", () => {
     expect(alert.textContent).toContain("model_output_schema_mismatch");
     expect(alert.textContent).not.toContain(SECRET_PROVIDER_TEXT);
   });
+
+  it.each([
+    [
+      "provider_authentication_failed",
+      "the planning provider rejected the API credential",
+      "Check onePix settings and try again",
+      false,
+    ],
+    [
+      "provider_configuration_invalid",
+      "the planning provider configuration is invalid",
+      "Check onePix settings and try again",
+      false,
+    ],
+    [
+      "provider_rate_limited",
+      "the planning provider rate limit was reached",
+      "Retry or choose another planning model",
+      true,
+    ],
+    [
+      "provider_quota_exceeded",
+      "the planning provider quota is exhausted",
+      "Check the Token Plan subscription and provider quota, then retry",
+      false,
+    ],
+    [
+      "provider_timeout",
+      "the planning provider request timed out",
+      "Check your network, Agent model configuration, and provider status, then retry",
+      true,
+    ],
+    [
+      "provider_request_rejected",
+      "the planning provider rejected the request",
+      "Choose another compatible model and try again",
+      false,
+    ],
+  ] as const)(
+    "renders actionable bounded provider diagnostic %s",
+    (reason, expectedReason, expectedAction, retryable) => {
+      const session = agentSessionViewSchema.parse({
+        ...FAILED_PROVIDER,
+        error: {
+          code: "provider_error",
+          diagnostic: {
+            reason,
+            schema_version: 1,
+            stage: "model_planning",
+          },
+          retryable,
+        },
+      });
+      render(
+        <AgentConversationTimeline
+          busy={false}
+          capabilityCatalog={CAPABILITY_CATALOG}
+          currentSession={session}
+          onApprove={vi.fn()}
+          onReject={vi.fn()}
+          onRevise={vi.fn()}
+          turns={[{
+            goal: "Create a launch video.",
+            key: `turn:${reason}`,
+            session: {
+              ...session,
+              error: { ...session.error!, provider_message: SECRET_PROVIDER_TEXT } as never,
+            },
+          }]}
+        />,
+      );
+
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain(expectedReason);
+      expect(alert.textContent).toContain(expectedAction);
+      expect(alert.textContent).toContain(reason);
+      expect(alert.textContent).not.toContain(SECRET_PROVIDER_TEXT);
+    },
+  );
 
   it("renders provider diagnostics in Simplified Chinese and preserves legacy providers", () => {
     const view = render(
