@@ -155,7 +155,7 @@ describe("Utility AssetBased services", () => {
       profiles: [providerProfile([providerModel("vision-model", ["vision"])])],
       revision: 1,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     const analyze = vi.fn();
     const resolveVision = vi.fn(() => ({ analyze }));
@@ -340,7 +340,7 @@ describe("Utility AssetBased services", () => {
       ],
       revision: 1,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     const sourceBytes = new Uint8Array([1, 2, 3]);
     const providerBytes = new Uint8Array([4, 5, 6]);

@@ -45,7 +45,7 @@ describe("onePix storage composition", () => {
     await writeFile(layout.workflowMappingsFile, "{}", { mode: 0o600 });
     await writeFile(join(layout.mediaCacheRoot, "cache-sentinel.bin"), "cache", { mode: 0o600 });
 
-    expect(providers.current()).toMatchObject({ agent_defaults: {}, schema_version: 5 });
+    expect(providers.current()).toMatchObject({ agent_defaults: {}, schema_version: 6 });
     expect(await settings.get()).toEqual({ locale: "zh-CN" });
     expect(await readdir(electronUserData)).toEqual([]);
     await rm(electronUserData, { force: true, recursive: true });

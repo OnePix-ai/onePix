@@ -87,7 +87,7 @@ const SNAPSHOT = createProviderConfigSnapshot({
   profiles: [PROFILE],
   revision: 1,
   agent_defaults: {},
-  schema_version: 5,
+  schema_version: 6,
 });
 const DEFAULT_TEMPLATE = templateBundleRefSchema.parse({
   digest: "d".repeat(64),

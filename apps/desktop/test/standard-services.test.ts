@@ -297,7 +297,7 @@ describe("Utility Standard service assembly", () => {
       profiles: [],
       revision: 81,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     const model = {
       adapter: { id: "fixture-text", version: "1.0.0" },
@@ -1187,7 +1187,7 @@ function providerLease(
     profiles: [],
     revision,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
   const profileId = providerProfileIdSchema.parse(
     `provider_profile_${revision.toString(36).padStart(26, "0")}`,

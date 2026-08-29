@@ -178,7 +178,7 @@ describe("FsWorkflowTaskBindingPersistence", () => {
       profiles: [primary],
       revision: 1,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     const {
       alias: _alias,
@@ -248,7 +248,7 @@ describe("FsWorkflowTaskBindingPersistence", () => {
       profiles: [primary, secondary],
       revision: 2,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     await writeLegacy(ambiguousSnapshot.snapshot_id, 2);
     await expect(store(tasksRoot).migrateLegacyBindings(

@@ -16,14 +16,14 @@ const SNAPSHOT = createProviderConfigSnapshot({
   profiles: [],
   revision: 1,
   agent_defaults: {},
-  schema_version: 5,
+  schema_version: 6,
 });
 const SNAPSHOT_B = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 2,
   agent_defaults: {},
-  schema_version: 5,
+  schema_version: 6,
 });
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";

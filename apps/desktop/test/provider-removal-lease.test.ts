@@ -23,7 +23,7 @@ const SNAPSHOT = createProviderConfigSnapshot({
   })],
   revision: 1,
   agent_defaults: {},
-  schema_version: 5,
+  schema_version: 6,
 });
 
 class ManualTimer {

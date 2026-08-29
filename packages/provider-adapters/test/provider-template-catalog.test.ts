@@ -574,7 +574,7 @@ describe("provider template catalog", () => {
           template_version: 1,
         }],
         revision: 7,
-        schema_version: 5,
+        schema_version: 6,
       });
     },
   );

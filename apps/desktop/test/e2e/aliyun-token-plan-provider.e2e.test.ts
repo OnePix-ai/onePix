@@ -70,7 +70,7 @@ describe("Alibaba Token Plan Personal cross-category profile", () => {
       defaults: {},
       profiles: [profile],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
     });
 
     expect(utilityCommandSchema.safeParse({

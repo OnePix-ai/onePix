@@ -176,7 +176,7 @@ function snapshot(selected: SafeProviderProfileV4): ProviderConfigSnapshot {
     },
     profiles: [selected],
     revision: 1,
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 

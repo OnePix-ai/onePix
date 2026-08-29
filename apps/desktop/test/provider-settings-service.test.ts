@@ -177,7 +177,7 @@ describe("PersistentProviderSettingsService", () => {
     });
   }
 
-  it("creates and reopens a strict empty version-5 snapshot", async () => {
+  it("creates and reopens a strict empty version-6 snapshot", async () => {
     const credentials = new CredentialIndex();
     const file = createAtomicFileAdapter(root, "providers.json");
     let profileSequence = 0;
@@ -194,7 +194,7 @@ describe("PersistentProviderSettingsService", () => {
       defaults: {},
       profiles: [],
       revision: 0,
-      schema_version: 5,
+      schema_version: 6,
     });
     expect(profileSequence).toBe(0);
     expect(credentials.checks).toEqual([]);
@@ -228,11 +228,32 @@ describe("PersistentProviderSettingsService", () => {
     const service = await createService(new CredentialIndex(), file);
 
     expect(service.current().revision).toBe(9);
-    expect(service.current()).toMatchObject({ agent_defaults: {}, schema_version: 5 });
+    expect(service.current()).toMatchObject({ agent_defaults: {}, schema_version: 6 });
     expect(file.writes).toHaveLength(1);
     expect(JSON.parse(new TextDecoder().decode(file.writes[0]))).toMatchObject({
       agent_defaults: {},
+      schema_version: 6,
+    });
+  });
+
+  it("migrates version-5 bytes once during startup", async () => {
+    const file = new GateFile();
+    file.value = new TextEncoder().encode(JSON.stringify({
+      agent_defaults: {},
+      defaults: {},
+      profiles: [],
+      revision: 10,
       schema_version: 5,
+    }));
+
+    const service = await createService(new CredentialIndex(), file);
+
+    expect(service.current().revision).toBe(10);
+    expect(service.current()).toMatchObject({ agent_defaults: {}, schema_version: 6 });
+    expect(file.writes).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(file.writes[0]))).toMatchObject({
+      agent_defaults: {},
+      schema_version: 6,
     });
   });
 
@@ -567,7 +588,7 @@ describe("PersistentProviderSettingsService", () => {
         defaults: {},
         profiles: [prepared.profile, ...dormantProfiles],
         revision: 1,
-        schema_version: 5,
+        schema_version: 6,
       }),
     );
   });

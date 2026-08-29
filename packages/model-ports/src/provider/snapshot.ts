@@ -31,6 +31,10 @@ import {
 } from "./endpoint.js";
 import { modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
 import {
+  managedToolNameSchema,
+  type ManagedToolName,
+} from "./managed-tool.js";
+import {
   providerProfileIdSchema,
   type ProviderProfileId,
 } from "./profile-id.js";
@@ -526,10 +530,37 @@ export interface ExactProviderCapabilityDefaults {
 }
 
 export interface ProviderAgentDefaults {
+  readonly managed_tools?: ProviderManagedTools | undefined;
   readonly planning?: CapabilitySelection | undefined;
 }
 
+export interface ProviderManagedTools {
+  readonly max_calls: number;
+  readonly tools: readonly ManagedToolName[];
+}
+
+export const providerManagedToolsSchema: z.ZodType<ProviderManagedTools> = z
+  .object({
+    max_calls: z.number().int().min(1).max(8),
+    tools: z.array(managedToolNameSchema).min(1).max(5),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (new Set(value.tools).size !== value.tools.length) {
+      context.addIssue({
+        code: "custom",
+        message: "Managed tools must be unique",
+        path: ["tools"],
+      });
+    }
+  });
+
 const providerAgentDefaultsSchema = z.object({
+  managed_tools: providerManagedToolsSchema.optional(),
+  planning: capabilitySelectionSchema.optional(),
+}).strict();
+
+const legacyProviderAgentDefaultsSchema = z.object({
   planning: capabilitySelectionSchema.optional(),
 }).strict();
 
@@ -549,7 +580,7 @@ export interface ProviderConfigSnapshotBody {
   readonly defaults: ExactProviderCapabilityDefaults;
   readonly profiles: readonly SafeProviderProfileV5[];
   readonly revision: number;
-  readonly schema_version: 5;
+  readonly schema_version: 6;
 }
 
 function validateDefault(
@@ -650,6 +681,40 @@ function refineProviderSnapshot(
     context,
     ["agent_defaults", "planning"],
   );
+  const managedTools = snapshot.agent_defaults?.managed_tools;
+  if (managedTools !== undefined) {
+    const planning = snapshot.agent_defaults?.planning;
+    if (planning === undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Managed tools require an Agent planning selection",
+        path: ["agent_defaults", "managed_tools"],
+      });
+      return;
+    }
+    const models = snapshot.profiles.flatMap((profile) =>
+      profile.enabled &&
+        profile.profile_id === planning.profile_id &&
+        profile.provider_id === planning.provider_id
+        ? profile.models.filter((model) =>
+          model.model_id === planning.model_id &&
+          model.verified &&
+          model.capabilities.includes("text")
+        )
+        : []
+    );
+    const model = models.length === 1 ? models[0] : undefined;
+    if (
+      model === undefined ||
+      managedTools.tools.some((tool) => !model.managed_tools?.includes(tool))
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Managed tools must be supported by the exact Agent planning model",
+        path: ["agent_defaults", "managed_tools", "tools"],
+      });
+    }
+  }
 }
 
 const legacyV4ProviderConfigSnapshotBodySchema = z.object({
@@ -661,6 +726,14 @@ const legacyV4ProviderConfigSnapshotBodySchema = z.object({
 
 export const providerConfigSnapshotBodySchema = z.object({
   agent_defaults: providerAgentDefaultsSchema,
+  defaults: exactProviderCapabilityDefaultsSchema,
+  profiles: z.array(safeProviderProfileV5Schema),
+  revision: z.number().int().safe().nonnegative(),
+  schema_version: z.literal(6),
+}).strict().superRefine(refineProviderSnapshot);
+
+const legacyV5ProviderConfigSnapshotBodySchema = z.object({
+  agent_defaults: legacyProviderAgentDefaultsSchema,
   defaults: exactProviderCapabilityDefaultsSchema,
   profiles: z.array(safeProviderProfileV5Schema),
   revision: z.number().int().safe().nonnegative(),
@@ -819,6 +892,9 @@ type LegacyProviderConfigSnapshotBodyV3 = z.infer<
 type LegacyProviderConfigSnapshotBodyV4 = z.infer<
   typeof legacyV4ProviderConfigSnapshotBodySchema
 >;
+type LegacyProviderConfigSnapshotBodyV5 = z.infer<
+  typeof legacyV5ProviderConfigSnapshotBodySchema
+>;
 
 export interface ProviderSnapshotMigrationCatalog {
   resolve(
@@ -869,9 +945,16 @@ export function migrateProviderSnapshotBody(
   if (version === undefined) {
     return providerConfigSnapshotBodySchema.parse(value) as ProviderConfigSnapshotBody;
   }
+  if (version === 5) {
+    return migrateV5ProviderSnapshotBody(
+      legacyV5ProviderConfigSnapshotBodySchema.parse(value),
+    );
+  }
   if (version === 4) {
-    return migrateV4ProviderSnapshotBody(
-      legacyV4ProviderConfigSnapshotBodySchema.parse(value),
+    return migrateV5ProviderSnapshotBody(
+      migrateV4ProviderSnapshotBody(
+        legacyV4ProviderConfigSnapshotBodySchema.parse(value),
+      ),
     );
   }
   if (catalog === undefined) throw new Error("MIGRATION_CATALOG_REQUIRED");
@@ -881,17 +964,19 @@ export function migrateProviderSnapshotBody(
     : version === 2
     ? migrateV2ProviderSnapshotBody(legacyV2ProviderConfigSnapshotBodySchema.parse(value))
     : migrateV2ProviderSnapshotBody(migrateV1ProviderSnapshotBody(value));
-  return migrateV4ProviderSnapshotBody(
-    migrateV3ProviderSnapshotBody(legacyV3, catalog, version),
+  return migrateV5ProviderSnapshotBody(
+    migrateV4ProviderSnapshotBody(
+      migrateV3ProviderSnapshotBody(legacyV3, catalog, version),
+    ),
   );
 }
 
-function readLegacySnapshotVersion(value: unknown): 1 | 2 | 3 | 4 | undefined {
+function readLegacySnapshotVersion(value: unknown): 1 | 2 | 3 | 4 | 5 | undefined {
   if (value === null || typeof value !== "object" || !("schema_version" in value)) {
     return undefined;
   }
   const version = value.schema_version;
-  return version === 1 || version === 2 || version === 3 || version === 4
+  return version === 1 || version === 2 || version === 3 || version === 4 || version === 5
     ? version
     : undefined;
 }
@@ -988,8 +1073,8 @@ function migrateV3ProviderSnapshotBody(
 
 function migrateV4ProviderSnapshotBody(
   legacy: LegacyProviderConfigSnapshotBodyV4,
-): ProviderConfigSnapshotBody {
-  return providerConfigSnapshotBodySchema.parse({
+): LegacyProviderConfigSnapshotBodyV5 {
+  return legacyV5ProviderConfigSnapshotBodySchema.parse({
     agent_defaults: legacy.defaults.text === undefined
       ? {}
       : { planning: legacy.defaults.text },
@@ -997,6 +1082,15 @@ function migrateV4ProviderSnapshotBody(
     profiles: legacy.profiles,
     revision: legacy.revision,
     schema_version: 5,
+  }) as LegacyProviderConfigSnapshotBodyV5;
+}
+
+function migrateV5ProviderSnapshotBody(
+  legacy: LegacyProviderConfigSnapshotBodyV5,
+): ProviderConfigSnapshotBody {
+  return providerConfigSnapshotBodySchema.parse({
+    ...legacy,
+    schema_version: 6,
   }) as ProviderConfigSnapshotBody;
 }
 

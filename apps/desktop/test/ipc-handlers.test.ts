@@ -1686,7 +1686,7 @@ function createHarness(options: {
         },
         profiles: [currentProviderProfile],
         revision: 1,
-        schema_version: 5 as const,
+        schema_version: 6 as const,
         snapshot_id: `provider_snapshot_${"a".repeat(64)}` as const,
       }),
       list: () => [currentProviderProfile],
@@ -2728,7 +2728,7 @@ describe("registerIpcHandlers", () => {
       profiles: [COMFYUI_PROFILE],
       revision: 1,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     await host.applyStartupSnapshot(activeSnapshot);
     const oldLease = host.retainCurrent();
@@ -2832,7 +2832,7 @@ describe("registerIpcHandlers", () => {
         profiles: [],
         revision: 2,
         agent_defaults: {},
-        schema_version: 5,
+        schema_version: 6,
       }));
       await expect(api.providers.workflowCatalog()).resolves.toEqual([]);
       expect(harness.utility.commands.filter(({ type }) => type === "task.start"))
@@ -3489,7 +3489,7 @@ describe("registerIpcHandlers", () => {
       profiles: [disabledProfile],
       revision: 4,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
       snapshot_id: oldSnapshotId,
     };
     const newSnapshot: ProviderConfigSnapshot = {

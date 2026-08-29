@@ -37,7 +37,7 @@ describe("Utility audio transcription services", () => {
       defaults: {},
       profiles: [],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
     });
     const lease = {
       catalog: [{

@@ -110,7 +110,7 @@ function snapshot(
     profiles: [profile],
     revision: snapshotId === OLD_SNAPSHOT_ID ? 1 : 2,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
     snapshot_id: snapshotId,
   };
 }
@@ -417,7 +417,7 @@ function refreshSnapshot(
     profiles: [profile],
     revision,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
     snapshot_id: snapshotId,
   };
 }
@@ -533,7 +533,7 @@ function createModelRefreshHarness() {
     profiles: [profile, sibling],
     revision: 20,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
   const refreshedModels = ["current-model", "new-model"].map((modelId) => ({
     ...profile.models[0]!,
@@ -545,7 +545,7 @@ function createModelRefreshHarness() {
     profiles: [refreshedProfile, sibling],
     revision: 21,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
   let current = oldSnapshot;
   let expectedRefreshedModels = refreshedModels;
@@ -635,7 +635,7 @@ function createModelRefreshHarness() {
         defaults,
         profiles: [nextProfile, sibling],
         revision: oldSnapshot.revision + 1,
-        schema_version: 5,
+        schema_version: 6,
       });
       settings.candidate = {
         prepared_settings_id: "model-refresh-settings-candidate",
@@ -1355,7 +1355,7 @@ describe("ProviderConfigurationCoordinator", () => {
       profiles: [profile],
       revision: 31,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     const voiceCatalogs = new ProviderVoiceCatalogStore(new MemoryFile());
     let refreshFailure: "forged" | "none" | "throw" = "none";

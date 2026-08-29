@@ -289,7 +289,7 @@ describe("DirectTtsAdapter", () => {
       profiles: [current.profile],
       revision: 1,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     const registration = createDirectTtsRegistration({
       binding: current.binding,

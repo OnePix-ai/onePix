@@ -301,7 +301,7 @@ function snapshot(
     profiles: [profile],
     revision,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 
@@ -322,7 +322,7 @@ function workflowSnapshot(
     profiles,
     revision,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 
@@ -341,7 +341,7 @@ function edgeSnapshot(
     profiles: [profile],
     revision,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 
@@ -357,7 +357,7 @@ function emptySnapshot(): ProviderConfigSnapshot {
     profiles: [],
     revision: 2,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 
