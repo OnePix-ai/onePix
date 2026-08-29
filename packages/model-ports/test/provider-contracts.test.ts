@@ -268,6 +268,13 @@ describe("provider contracts", () => {
       ...body,
       agent_defaults: {
         ...body.agent_defaults,
+        managed_tools: { max_calls: 1, tools: ["web_extractor"] },
+      },
+    })).toThrow();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      agent_defaults: {
+        ...body.agent_defaults,
         managed_tools: { max_calls: 1, tools: ["code_interpreter"] },
       },
     })).toThrow();

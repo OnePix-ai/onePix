@@ -553,6 +553,16 @@ export const providerManagedToolsSchema: z.ZodType<ProviderManagedTools> = z
         path: ["tools"],
       });
     }
+    if (
+      value.tools.includes("web_extractor") &&
+      !value.tools.includes("web_search")
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Web extractor requires web search",
+        path: ["tools"],
+      });
+    }
   });
 
 const providerAgentDefaultsSchema = z.object({
