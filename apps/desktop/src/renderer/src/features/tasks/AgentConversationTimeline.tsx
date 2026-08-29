@@ -269,7 +269,6 @@ export function agentStatusLabel(
   if (operation === "approving") return t("agent.status.starting");
   if (operation === "rejecting") return t("agent.status.rejecting");
   if (operation === "cancelling") return t("agent.status.cancelling");
-  if (operation === "importing") return t("agent.status.importing");
   if (operation === "removing") return t("agent.status.removing");
   if (session === undefined) return undefined;
   switch (session.status) {

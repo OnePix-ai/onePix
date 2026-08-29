@@ -1507,6 +1507,29 @@ describe("inline Agent planning workspace", () => {
     expect(screen.queryByRole("log", { name: "Agent conversation" })).toBeNull();
   });
 
+  it("does not narrate context import while the native file picker is open", async () => {
+    const harness = createWorkspaceApi();
+    harness.agent.importDocument.mockImplementation(() =>
+      new Promise(() => undefined)
+    );
+    const user = userEvent.setup();
+    render(
+      <AgentPlanningWorkspace
+        api={harness.api.agent}
+        libraryApi={harness.api.library}
+        onExecutionStarted={() => undefined}
+        utilityReady
+        workspace={{ display_title: "New task", output_policy: "global" }}
+      />,
+    );
+
+    const addContext = await screen.findByRole("button", { name: "Add context" });
+    await user.click(addContext);
+
+    await waitFor(() => expect(addContext).toHaveProperty("disabled", true));
+    expect(screen.queryByText("Adding context")).toBeNull();
+  });
+
   it("shows a localized missing capability without provider or model details", async () => {
     const harness = createWorkspaceApi();
     harness.agent.plan.mockResolvedValue(FAILED_SPEECH_MODEL);
