@@ -137,7 +137,10 @@ export function buildTokenPlanChatRequest(
       model: authority.model.model_id,
       n: 1,
       ...(authority.request.response_format === "json"
-        ? { response_format: { type: "json_object" } }
+        ? {
+            enable_thinking: false,
+            response_format: { type: "json_object" },
+          }
         : {}),
       stream: false,
       temperature: authority.request.temperature,

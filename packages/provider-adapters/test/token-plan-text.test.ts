@@ -245,7 +245,8 @@ describe("Token Plan Text adapter", () => {
       : undefined).toBe(
       `${TOKEN_PLAN_ORIGIN}/compatible-mode/v1/chat/completions`,
     );
-    expect(JSON.parse(new TextDecoder().decode(http.requests[0]?.body))).toEqual({
+    const body = JSON.parse(new TextDecoder().decode(http.requests[0]?.body));
+    expect(body).toEqual({
       max_completion_tokens: 128,
       messages: [{ content: REQUEST.prompt, role: "user" }],
       model: "qwen3.8-max",
@@ -253,6 +254,7 @@ describe("Token Plan Text adapter", () => {
       stream: false,
       temperature: 0.2,
     });
+    expect(body).not.toHaveProperty("enable_thinking");
   });
 
   it("accepts the documented reasoning response without exposing reasoning text", async () => {
@@ -292,12 +294,17 @@ describe("Token Plan Text adapter", () => {
   it("maps JSON-object responses through the strict JSON result contract", async () => {
     const response = structuredClone(fixture.standard) as Record<string, any>;
     response.choices[0].message.content = '{"ready":true}';
-    const { adapter } = adapterFor(response);
+    const { adapter, http } = adapterFor(response);
 
     await expect(adapter.generate(
       { ...REQUEST, response_format: "json" },
       new AbortController().signal,
     )).resolves.toMatchObject({ response: { ready: true }, response_format: "json" });
+    expect(JSON.parse(new TextDecoder().decode(http.requests[0]?.body)))
+      .toMatchObject({
+        enable_thinking: false,
+        response_format: { type: "json_object" },
+      });
   });
 
   it.each([
