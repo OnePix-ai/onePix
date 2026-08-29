@@ -467,9 +467,9 @@ Record the command, exit status, and verifier-selected checks. Do not edit repos
 
 Use the repository's existing desktop build command selected by the task verifier/package scripts. Confirm the worktree remains unchanged after building.
 
-- [ ] **Step 2: Create an isolated acceptance root**
+- [ ] **Step 2: Create an isolated acceptance root and production bootstrap**
 
-Use `mktemp -d /private/tmp/onepix-agent-real-acceptance.XXXXXX`. Configure an isolated app-data root with the production Provider snapshot/configuration path and access the existing encrypted credential only through the production credential resolver/lease. Never open or print the encrypted credential file itself.
+Use `mktemp -d /private/tmp/onepix-agent-real-acceptance.XXXXXX`. Create a temporary Electron bootstrap outside the repository that calls `app.setPath("home", isolatedHome)` before importing the exact built `out/main/index.js`; keep every E2E/fixture flag disabled. Copy only `providers.json` and encrypted `credentials.bin` into the isolated `home/.onepix/config` tree without opening or printing the credential bytes, then access the credential only through the production resolver/lease. Drive the built production preload IPC and inspect only the isolated session/task outputs.
 
 - [ ] **Step 3: Perform the real planning request**
 

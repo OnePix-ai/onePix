@@ -1460,6 +1460,7 @@ class HandlerRegistration implements Registration {
       case ipcChannels.providerList:
         this.#requireActive();
         const connectionModes = await this.#connectionModes();
+        const agentDefaults = this.#dependencies.providerSettings.current().agent_defaults;
         const templates = new Map((await this.#dependencies.providerTemplateCatalog.list())
           .map((template) => [template.template_id, template] as const));
         return {
@@ -1472,11 +1473,27 @@ class HandlerRegistration implements Registration {
                   "Invalid response",
                 );
               }
-              return sanitizeProviderProfileForRenderer(
+              const safeProfile = sanitizeProviderProfileForRenderer(
                 profile,
                 template,
                 connectionModes.get(profile.profile_id),
               );
+              const planning = agentDefaults.planning;
+              return planning?.workflow_id === undefined &&
+                  planning?.profile_id === profile.profile_id &&
+                  planning.provider_id === profile.provider_id
+                ? {
+                    ...safeProfile,
+                    agent_default: {
+                      ...(agentDefaults.managed_tools === undefined
+                        ? {}
+                        : { managed_tools: agentDefaults.managed_tools }),
+                      model_id: planning.model_id,
+                      profile_id: planning.profile_id,
+                      provider_id: planning.provider_id,
+                    },
+                  }
+                : safeProfile;
             },
           ),
         };

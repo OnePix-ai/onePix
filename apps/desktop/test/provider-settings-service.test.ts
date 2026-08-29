@@ -257,12 +257,15 @@ describe("PersistentProviderSettingsService", () => {
     });
   });
 
-  it("rereads an exclusively initialized winner instead of overwriting it", async () => {
+  it.each([4, 5] as const)(
+    "rereads and migrates an exclusively initialized v%s winner",
+    async (schemaVersion) => {
     const winner = new TextEncoder().encode(JSON.stringify({
+      ...(schemaVersion === 5 ? { agent_defaults: {} } : {}),
       defaults: {},
       profiles: [],
       revision: 11,
-      schema_version: 4,
+      schema_version: schemaVersion,
     }));
     let reads = 0;
     let ordinaryWrites = 0;
@@ -282,6 +285,7 @@ describe("PersistentProviderSettingsService", () => {
     const service = await createService(new CredentialIndex(), file);
 
     expect(service.current().revision).toBe(11);
+    expect(service.current().schema_version).toBe(6);
     expect(reads).toBe(2);
     expect(ordinaryWrites).toBe(1);
   });

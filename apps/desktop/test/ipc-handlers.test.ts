@@ -2556,6 +2556,18 @@ describe("registerIpcHandlers", () => {
 
   it("lists only safe provider profiles and template defaults", async () => {
     const harness = createHarness({ ready: true });
+    const current = harness.dependencies.providerSettings.current();
+    harness.dependencies.providerSettings.current = () => ({
+      ...current,
+      agent_defaults: {
+        managed_tools: { max_calls: 2, tools: ["web_search"] },
+        planning: {
+          model_id: "gpt-4.1-mini",
+          profile_id: current.profiles[0]!.profile_id,
+          provider_id: current.profiles[0]!.provider_id,
+        },
+      },
+    });
     registerIpcHandlers(harness.dependencies);
 
     const listed = await handlerFor(harness, ipcChannels.providerList)(
@@ -2577,7 +2589,17 @@ describe("registerIpcHandlers", () => {
 
     expect(listed).toEqual({
       ok: true,
-      value: { profiles: [PROVIDER_RENDERER_PROFILE] },
+      value: {
+        profiles: [{
+          ...PROVIDER_RENDERER_PROFILE,
+          agent_default: {
+            managed_tools: { max_calls: 2, tools: ["web_search"] },
+            model_id: "gpt-4.1-mini",
+            profile_id: current.profiles[0]!.profile_id,
+            provider_id: current.profiles[0]!.provider_id,
+          },
+        }],
+      },
     });
     expect(catalog).toEqual({
       ok: true,

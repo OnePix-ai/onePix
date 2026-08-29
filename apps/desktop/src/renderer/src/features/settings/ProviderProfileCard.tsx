@@ -161,11 +161,15 @@ export function ProviderProfileCard({
   const [voiceCatalogLoading, setVoiceCatalogLoading] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [selectedDefaults, setSelectedDefaults] = useState<Readonly<Record<string, string>>>({});
-  const [selectedAgentModel, setSelectedAgentModel] = useState("");
+  const [selectedAgentModel, setSelectedAgentModel] = useState(
+    profile.agent_default?.model_id ?? "",
+  );
   const [selectedAgentTools, setSelectedAgentTools] = useState<
     readonly ManagedToolName[]
-  >([]);
-  const [selectedAgentToolBudget, setSelectedAgentToolBudget] = useState(1);
+  >(profile.agent_default?.managed_tools?.tools ?? []);
+  const [selectedAgentToolBudget, setSelectedAgentToolBudget] = useState(
+    profile.agent_default?.managed_tools?.max_calls ?? 1,
+  );
   const mounted = useRef(true);
   const accessKeyRevision = useRef(0);
   const secretRevision = useRef(0);
@@ -197,8 +201,9 @@ export function ProviderProfileCard({
       ]),
     ));
     setCredentialConfigured(profile.credential_configured);
-    setSelectedAgentTools([]);
-    setSelectedAgentToolBudget(1);
+    setSelectedAgentModel(profile.agent_default?.model_id ?? "");
+    setSelectedAgentTools(profile.agent_default?.managed_tools?.tools ?? []);
+    setSelectedAgentToolBudget(profile.agent_default?.managed_tools?.max_calls ?? 1);
   }, [profile, template]);
 
   const busy = operation !== undefined;

@@ -737,6 +737,36 @@ describe("ProviderSettings Token Plan Personal", () => {
     expect(fixture.setDefault).not.toHaveBeenCalled();
   });
 
+  it("hydrates the persisted exact Agent Harness default when settings reopen", async () => {
+    const profile = {
+      ...TOKEN_PLAN_PROFILE,
+      agent_default: {
+        managed_tools: {
+          max_calls: 3,
+          tools: ["web_search", "web_extractor"] as const,
+        },
+        model_id: "qwen3.8-max",
+        profile_id: TOKEN_PLAN_PROFILE.profile_id,
+        provider_id: TOKEN_PLAN_PROFILE.provider_id,
+      },
+    };
+    const fixture = harness([profile], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    expect(screen.getByLabelText("Agent planning model")).toHaveProperty(
+      "value",
+      "qwen3.8-max",
+    );
+    const tools = screen.getByRole("group", { name: "Provider-managed Harness tools" });
+    expect(within(tools).getByRole("checkbox", { name: "Web search" }))
+      .toHaveProperty("checked", true);
+    expect(within(tools).getByRole("checkbox", { name: "Web extractor" }))
+      .toHaveProperty("checked", true);
+    expect(within(tools).getByRole("combobox", { name: "Managed tool call limit" }))
+      .toHaveProperty("value", "3");
+  });
+
   it("uses Test to authenticate and replace the pending catalog without generation", async () => {
     const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);

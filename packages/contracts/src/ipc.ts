@@ -398,6 +398,12 @@ function refineRendererProviderProfile(
 
 export const rendererProviderProfileSchema = z.object({
   ...providerProfileFields,
+  agent_default: z.object({
+    managed_tools: providerManagedToolsSchema.optional(),
+    model_id: modelIdSchema,
+    profile_id: providerProfileIdSchema,
+    provider_id: providerIdSchema,
+  }).strict().optional(),
   connection_mode: z.enum(["local-validation", "remote-safe"]).optional(),
   credential_configured: z.boolean(),
   editable_config: rendererEditableConfigSchema,

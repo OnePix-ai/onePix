@@ -209,7 +209,8 @@ implements PersistentProviderSettingsServiceContract {
       const parsed: unknown = JSON.parse(
         new TextDecoder("utf-8", { fatal: true }).decode(winner),
       );
-      const requiresMigrationWrite = hasSnapshotSchemaVersion(parsed, 4);
+      const requiresMigrationWrite = hasSnapshotSchemaVersion(parsed, 4) ||
+        hasSnapshotSchemaVersion(parsed, 5);
       const templateById = options.templateById ?? providerTemplateById;
       const body = loadProviderSettingsCatalog(parsed, (profile) =>
         assertProfileMatchesProviderTemplate(profile, templateById(profile.template_id))
