@@ -50,7 +50,7 @@ describe("onePix storage composition", () => {
     expect(await readdir(electronUserData)).toEqual([]);
     await rm(electronUserData, { force: true, recursive: true });
     expect(await readFile(layout.settingsFile, "utf8")).toBe('{"locale":"zh-CN"}');
-    expect(await readFile(layout.providersFile, "utf8")).toContain('"schema_version":5');
+    expect(await readFile(layout.providersFile, "utf8")).toContain('"schema_version":6');
   });
 
   it("contains no authoritative Electron userData persistence in Main or Utility", async () => {
