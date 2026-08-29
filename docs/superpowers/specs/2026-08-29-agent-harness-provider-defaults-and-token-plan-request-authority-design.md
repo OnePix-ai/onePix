@@ -48,6 +48,10 @@ targets minted by `composeProviderRequestTarget`. Consequently:
    `给我生成一个小兔子的可爱视频。` to Alibaba Cloud Token Plan, approves the
    resulting plan, and performs one short-video generation. It may consume
    planning and video-generation quota.
+10. Real acceptance is a temporary local operation. It must not add or retain
+    repository scripts, environment-specific test cases, credential fixtures,
+    network-dependent verifier steps, or changes to the normal development
+    acceptance commands.
 
 ## Architecture
 
@@ -221,6 +225,11 @@ After automated verification:
 7. Verify the produced video artifact exists, is non-empty, and passes the
    normal media probe. Report its safe path and metadata without exposing
    secrets or raw upstream payloads.
+8. Leave the repository on its original deterministic acceptance model:
+   `pnpm verify:task` and its existing impact map remain unchanged, and no
+   temporary probe or real-call hook is present in the Git diff or committed
+   tree. Temporary probe files live only under an isolated system temporary
+   directory and are not part of the implementation.
 
 The objective is not complete if only the provider connection test passes, if
 planning succeeds but video execution is not attempted, or if an artifact is
