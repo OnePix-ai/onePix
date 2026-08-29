@@ -21,6 +21,8 @@ const AGENT_SELECTION = {
   profile_id: "provider_profile_00000000000000000000000000",
   provider_id: "deterministic",
 } as const;
+const PROVIDER_CONFIGURATION_FAILURE_MARKER =
+  "[onepix-agent-fixture-provider-configuration-invalid]";
 
 interface MainDiagnostics {
   readonly activeAgentSubscriptions: number;
@@ -448,6 +450,71 @@ async function expectNonblankScreenshot(
   expect(colors.size).toBeGreaterThan(32);
   expect(nonBackground).toBeGreaterThan(width * height * 0.01);
 }
+
+test("keeps an Agent provider configuration failure visible without blanking the renderer", async ({}, testInfo) => {
+  test.setTimeout(120_000);
+  let electronApp: ElectronApplication | undefined;
+  const profilePath = testInfo.outputPath("agent-provider-configuration-failure-profile");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(profilePath, { recursive: true });
+  try {
+    const app = await _electron.launch({
+      args: onePixElectronArgs(profilePath, [
+        "--force-color-profile=srgb",
+        "--lang=en-US",
+      ]),
+      chromiumSandbox: true,
+      cwd: repositoryRoot,
+      executablePath: electronExecutable,
+      env: {
+        ...process.env,
+        ONEPIX_E2E_TEST_MODE: "1",
+        ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_AGENT_CREATION_FIXTURE: "1",
+      },
+      timeout: 20_000,
+    });
+    electronApp = app;
+    const page = await app.firstWindow({ timeout: 20_000 });
+    const rendererErrors: string[] = [];
+    page.on("pageerror", (error) => rendererErrors.push(error.message));
+    await page.waitForLoadState("domcontentloaded");
+    await page.setViewportSize({ height: 800, width: 1280 });
+    await useEnglish(page);
+    await waitForReady(page);
+    await enterAgent(page);
+
+    await plan(
+      page,
+      `${PROVIDER_CONFIGURATION_FAILURE_MARKER} Create a diagnostic launch video.`,
+    );
+    await expect.poll(() => page.evaluate(async () =>
+      (await window.onePix.agent.current()).session
+    ), { timeout: 20_000 }).toMatchObject({
+      error: {
+        diagnostic: {
+          reason: "provider_configuration_invalid",
+          stage: "model_planning",
+        },
+      },
+      status: "failed",
+    });
+
+    const reply = page.getByRole("log", { name: "Agent conversation" })
+      .getByRole("article", { name: "Agent" }).last();
+    await expect(reply).toContainText("Model planning failed");
+    await expect(reply).toContainText("the planning provider configuration is invalid");
+    await expect(reply).toContainText("Check onePix settings and try again");
+    await expect(page.locator("#root")).not.toBeEmpty();
+    expect(rendererErrors).toEqual([]);
+
+    const screenshot = testInfo.outputPath("agent-provider-configuration-failure.png");
+    await page.screenshot({ path: screenshot, scale: "css" });
+    await expectNonblankScreenshot(screenshot, 1280, 800);
+  } finally {
+    await electronApp?.close();
+  }
+});
 
 test("runs the inline Agent flow offline with cancellation and restart recovery", async ({}, testInfo) => {
   test.setTimeout(360_000);

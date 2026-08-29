@@ -24,6 +24,8 @@ import { AgentProcessDisclosure } from
   "../../src/renderer/src/features/tasks/AgentProcessDisclosure.js";
 import { TaskWorkspace } from "../../src/renderer/src/features/tasks/TaskWorkspace.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
+import { RendererErrorBoundary } from
+  "../../src/renderer/src/RendererErrorBoundary.js";
 
 const NOW = "2026-08-05T09:00:00.000Z";
 const SESSION_ID = `agt_${"a".repeat(32)}`;
@@ -510,6 +512,49 @@ function createWorkspaceApi(
 
 afterEach(() => cleanup());
 
+describe("renderer failure containment", () => {
+  it("replaces a root render failure with a recoverable screen", async () => {
+    const user = userEvent.setup();
+    const reload = vi.fn();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const previousLanguage = document.documentElement.lang;
+    document.documentElement.lang = "en-US";
+
+    try {
+      render(
+        <RendererErrorBoundary onReload={reload}>
+          <CrashingRendererSurface />
+        </RendererErrorBoundary>,
+      );
+
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("onePix could not display this screen");
+      expect(alert.textContent).toContain("Your task data remains stored");
+      expect(alert.textContent).toContain("renderer_failure");
+      const boundaryCalls = consoleError.mock.calls.filter(
+        ([message]) => message === "ONEPIX_RENDERER_FATAL",
+      );
+      expect(boundaryCalls).toEqual([[
+        "ONEPIX_RENDERER_FATAL",
+        expect.objectContaining({
+          component_stack: expect.any(String),
+          error_name: "Error",
+        }),
+      ]]);
+      expect(JSON.stringify(boundaryCalls)).not.toContain("renderer-test-failure");
+      await user.click(screen.getByRole("button", { name: "Reload onePix" }));
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      document.documentElement.lang = previousLanguage;
+      consoleError.mockRestore();
+    }
+  });
+});
+
+function CrashingRendererSurface(): React.JSX.Element {
+  throw new Error("renderer-test-failure");
+}
+
 describe("Agent process disclosure", () => {
   it("keeps a completed process collapsed until the user expands safe details", async () => {
     const user = userEvent.setup();
@@ -846,6 +891,87 @@ describe("inline Agent planning workspace", () => {
       expect(alert.textContent).not.toContain(SECRET_PROVIDER_TEXT);
     },
   );
+
+  it("keeps the conversation visible for a diagnostic introduced by a newer runtime", () => {
+    const futureSession = {
+      ...FAILED_PROVIDER,
+      error: {
+        code: "provider_error",
+        diagnostic: {
+          reason: "provider_transport_retired",
+          schema_version: 1,
+          stage: "provider_preflight",
+        },
+        retryable: false,
+      },
+    } as unknown as AgentSessionViewV1;
+
+    render(
+      <AgentConversationTimeline
+        busy={false}
+        capabilityCatalog={CAPABILITY_CATALOG}
+        currentSession={futureSession}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onRevise={vi.fn()}
+        turns={[{
+          goal: "Create a launch video.",
+          key: "turn:future-diagnostic",
+          session: futureSession,
+        }]}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("unrecognized Agent diagnostic");
+    expect(alert.textContent).toContain("Reload onePix or update to a compatible version");
+    expect(alert.textContent).toContain("provider_transport_retired");
+  });
+
+  it("keeps process details visible for a failure stage introduced by a newer runtime", async () => {
+    const user = userEvent.setup();
+    const knownFailure = singleProcessActivity({
+      activity_id: "activity_plan_generation",
+      error: {
+        code: "provider_error",
+        diagnostic: {
+          reason: "provider_request_failed",
+          schema_version: 1,
+          stage: "model_planning",
+        },
+        retryable: true,
+      },
+      kind: "plan_generation",
+      status: "failed",
+    });
+    if (knownFailure.record_status !== "available") {
+      throw new Error("Expected an available Agent activity fixture");
+    }
+    const futureFailure = {
+      ...knownFailure,
+      snapshot: {
+        ...knownFailure.snapshot,
+        activities: knownFailure.snapshot.activities.map((activity) => ({
+          ...activity,
+          error: {
+            code: "provider_error",
+            diagnostic: {
+              reason: "provider_request_failed",
+              schema_version: 1,
+              stage: "provider_preflight",
+            },
+            retryable: true,
+          },
+        })),
+      },
+    } as unknown as AgentActivitySnapshotViewV1;
+
+    render(<AgentProcessDisclosure snapshot={futureFailure} />);
+    const toggle = screen.getByRole("button", { name: /Failed during Agent planning/u });
+    await user.click(toggle);
+
+    expect(screen.getByRole("alert").textContent).toContain("provider_request_failed");
+  });
 
   it("renders provider diagnostics in Simplified Chinese and preserves legacy providers", () => {
     const view = render(

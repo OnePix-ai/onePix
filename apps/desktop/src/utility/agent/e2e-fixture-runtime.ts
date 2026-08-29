@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
+  AgentPlanningFailure,
   agentPlanCandidateV2Schema,
   type AgentContextV2,
   type AgentPlanCandidateV2Result,
@@ -12,6 +13,8 @@ import { batchCreateInputSchema } from "@onepix/application/batch";
 
 const delayMarker = "[onepix-agent-fixture-delay]";
 const batchMarker = "[onepix-agent-fixture-batch]";
+const providerConfigurationFailureMarker =
+  "[onepix-agent-fixture-provider-configuration-invalid]";
 
 export function createE2eAgentRuntime(): AgentRuntimePortV2 {
   return Object.freeze({
@@ -23,6 +26,17 @@ export function createE2eAgentRuntime(): AgentRuntimePortV2 {
       options.signal.throwIfAborted();
       if (request.goal.includes(delayMarker)) {
         await delay(60_000, undefined, { signal: options.signal });
+      }
+      if (request.goal.includes(providerConfigurationFailureMarker)) {
+        throw new AgentPlanningFailure({
+          code: "provider_error",
+          diagnostic: {
+            reason: "provider_configuration_invalid",
+            schema_version: 1,
+            stage: "model_planning",
+          },
+          retryable: false,
+        });
       }
       const batch = request.capability_requirements.includes("batch");
       const skill = context.available_skills.find(({ id }) =>

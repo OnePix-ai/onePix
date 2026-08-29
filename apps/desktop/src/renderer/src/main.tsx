@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import App from "./App.js";
+import { RendererErrorBoundary } from "./RendererErrorBoundary.js";
 import "./app.css";
 import "./features/render-styles/render-style.css";
 
@@ -13,6 +14,8 @@ if (root === null) {
 
 createRoot(root).render(
   <StrictMode>
-    <App />
+    <RendererErrorBoundary>
+      <App />
+    </RendererErrorBoundary>
   </StrictMode>,
 );

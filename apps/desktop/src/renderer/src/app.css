@@ -99,6 +99,47 @@ button:disabled {
   opacity: 0.48;
 }
 
+.renderer-failure {
+  align-items: center;
+  background: var(--color-page);
+  display: flex;
+  justify-content: center;
+  min-height: 100dvh;
+  padding: 24px;
+}
+
+.renderer-failure__card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  box-shadow: 0 12px 36px rgb(32 40 45 / 14%);
+  display: grid;
+  gap: 14px;
+  max-width: 520px;
+  padding: 28px;
+  width: 100%;
+}
+
+.renderer-failure__card h1,
+.renderer-failure__card p {
+  margin: 0;
+}
+
+.renderer-failure__card h1 {
+  font-size: 20px;
+  line-height: 1.35;
+}
+
+.renderer-failure__brand,
+.renderer-failure__code {
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.renderer-failure__card .action-button {
+  justify-self: start;
+}
+
 .app-shell {
   background: var(--color-page);
   min-height: 0;

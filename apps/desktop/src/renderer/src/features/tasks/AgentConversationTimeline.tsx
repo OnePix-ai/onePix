@@ -3,8 +3,6 @@ import type {
   AgentSessionViewV1,
 } from "@onepix/contracts";
 import type {
-  AgentPlanningFailureReason,
-  AgentPlanningFailureStage,
   AgentPublicErrorV1,
 } from "@onepix/agent-contracts";
 import { Bot, LoaderCircle } from "lucide-react";
@@ -12,10 +10,10 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentOperation } from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
-import type { MessageKey } from "../../localization/catalogs.js";
 import type { Translate } from "../../localization/core.js";
 import { AgentPlanReview } from "./AgentPlanReview.js";
 import { AgentProcessDisclosure } from "./AgentProcessDisclosure.js";
+import { agentDiagnosticFailureLabel } from "./agent-failure-format.js";
 import type { AgentConversationTurn } from "./agent-conversation.js";
 
 interface AgentConversationTimelineProps {
@@ -244,13 +242,7 @@ export function agentFailureStatusLabel(
   error: AgentPublicErrorV1,
   t: Translate,
 ): string {
-  if (error.diagnostic === undefined) return legacyAgentErrorStatusLabel(error, t);
-  return t("agent.failure.message", {
-    action: t(actionKey(error.diagnostic.reason, error.retryable)),
-    code: error.diagnostic.reason,
-    reason: t(reasonKey(error.diagnostic.reason)),
-    stage: t(stageKey(error.diagnostic.stage)),
-  });
+  return agentDiagnosticFailureLabel(error, t) ?? legacyAgentErrorStatusLabel(error, t);
 }
 
 function legacyAgentErrorStatusLabel(error: AgentPublicErrorV1, t: Translate): string {
@@ -264,68 +256,6 @@ function legacyAgentErrorStatusLabel(error: AgentPublicErrorV1, t: Translate): s
     case "invalid_model_output": return t("agent.status.invalidModelOutput");
     case "provider_error": return t("agent.status.providerFailure");
     default: return t("agent.status.failed");
-  }
-}
-
-function stageKey(stage: AgentPlanningFailureStage): MessageKey {
-  switch (stage) {
-    case "context_assembly": return "agent.failure.stage.contextAssembly";
-    case "model_planning": return "agent.failure.stage.modelPlanning";
-    case "plan_validation": return "agent.failure.stage.planValidation";
-    case "task_start": return "agent.failure.stage.taskStart";
-    case "session_recovery": return "agent.failure.stage.sessionRecovery";
-  }
-}
-
-function reasonKey(reason: AgentPlanningFailureReason): MessageKey {
-  switch (reason) {
-    case "agent_unavailable": return "agent.failure.reason.agentUnavailable";
-    case "execution_model_unavailable": return "agent.failure.reason.executionModelUnavailable";
-    case "invalid_planning_input": return "agent.failure.reason.invalidPlanningInput";
-    case "model_output_invalid_json": return "agent.failure.reason.modelOutputInvalidJson";
-    case "model_output_schema_mismatch": return "agent.failure.reason.modelOutputSchemaMismatch";
-    case "prompt_too_large": return "agent.failure.reason.promptTooLarge";
-    case "provider_authentication_failed": return "agent.failure.reason.providerAuthenticationFailed";
-    case "provider_configuration_invalid": return "agent.failure.reason.providerConfigurationInvalid";
-    case "provider_network_unavailable": return "agent.failure.reason.providerNetworkUnavailable";
-    case "provider_permission_denied": return "agent.failure.reason.providerPermissionDenied";
-    case "provider_quota_exceeded": return "agent.failure.reason.providerQuotaExceeded";
-    case "provider_rate_limited": return "agent.failure.reason.providerRateLimited";
-    case "provider_request_rejected": return "agent.failure.reason.providerRequestRejected";
-    case "provider_request_failed": return "agent.failure.reason.providerRequestFailed";
-    case "provider_timeout": return "agent.failure.reason.providerTimeout";
-    case "provider_unavailable": return "agent.failure.reason.providerUnavailable";
-    case "stale_context": return "agent.failure.reason.staleContext";
-    case "unexpected_internal_failure": return "agent.failure.reason.unexpectedInternalFailure";
-  }
-}
-
-function actionKey(
-  reason: AgentPlanningFailureReason,
-  retryable: boolean,
-): MessageKey {
-  switch (reason) {
-    case "execution_model_unavailable": return "agent.failure.action.changeModel";
-    case "invalid_planning_input": return "agent.failure.action.checkSettings";
-    case "prompt_too_large": return "agent.failure.action.reduceContext";
-    case "provider_authentication_failed":
-    case "provider_configuration_invalid":
-    case "provider_permission_denied":
-      return "agent.failure.action.checkSettings";
-    case "provider_quota_exceeded": return "agent.failure.action.checkQuota";
-    case "provider_rate_limited": return "agent.failure.action.retry";
-    case "provider_request_rejected": return "agent.failure.action.changeModel";
-    case "provider_network_unavailable":
-    case "provider_request_failed": return "agent.failure.action.checkProvider";
-    case "provider_timeout":
-    case "provider_unavailable":
-      return "agent.failure.action.checkProvider";
-    case "agent_unavailable":
-    case "model_output_invalid_json":
-    case "model_output_schema_mismatch":
-    case "stale_context":
-    case "unexpected_internal_failure":
-      return retryable ? "agent.failure.action.retry" : "agent.failure.action.checkSettings";
   }
 }
 
