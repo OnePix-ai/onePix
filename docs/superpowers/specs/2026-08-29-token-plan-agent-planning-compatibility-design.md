@@ -114,4 +114,3 @@ the new reasons to localized phrases and one of the existing bounded actions:
   render actionable copy without raw provider detail.
 - Run the focused regression set during TDD, then run `pnpm verify:task` once
   after the final code change as required by `AGENTS.md`.
-

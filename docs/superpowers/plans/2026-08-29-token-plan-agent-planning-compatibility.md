@@ -259,4 +259,3 @@ Use `superpowers:requesting-code-review`,
 `superpowers:verification-before-completion`, and
 `superpowers:finishing-a-development-branch`. After review approval, fast-forward
 the local and remote `main` branch to the verified feature tip without force.
-
