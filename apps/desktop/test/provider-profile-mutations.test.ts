@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  providerAgentDefaultSetCommandSchema,
   providerDefaultSetCommandSchema,
   providerProfileCreateCommandSchema,
   providerProfileRemoveCommandSchema,
@@ -94,6 +95,27 @@ describe("provider profile mutation commands", () => {
       model_id: "gpt-4.1-mini",
       profile_id: PROFILE_ID,
       provider_id: "openai-compatible",
+    }).success).toBe(false);
+  });
+
+  it("accepts one bounded provider-managed Harness default with Agent planning", () => {
+    const command = {
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_search", "web_extractor"],
+      },
+      model_id: "qwen3.8-max",
+      profile_id: PROFILE_ID,
+    } as const;
+
+    expect(providerAgentDefaultSetCommandSchema.parse(command)).toEqual(command);
+    expect(providerAgentDefaultSetCommandSchema.safeParse({
+      ...command,
+      managed_tools: { max_calls: 2, tools: ["web_search", "web_search"] },
+    }).success).toBe(false);
+    expect(providerAgentDefaultSetCommandSchema.safeParse({
+      ...command,
+      managed_tools: { max_calls: 9, tools: ["web_search"] },
     }).success).toBe(false);
   });
 });

@@ -2897,14 +2897,18 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.providerMutations).toHaveLength(1);
   });
 
-  it("routes only profile and model identity for the Agent planning default", async () => {
+  it("routes profile, model, and bounded Harness authority for the Agent planning default", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);
 
     const request = {
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_search", "web_extractor"],
+      },
       model_id: "gpt-4.1-mini",
       profile_id: PROVIDER_PROFILE_ID,
-    };
+    } as const;
     await expect(handlerFor(harness, ipcChannels.providerAgentDefaultSet)(
       harness.event,
       request,

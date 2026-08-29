@@ -695,9 +695,17 @@ describe("ProviderConfigurationCoordinator", () => {
     const harness = createHarness();
 
     await expect(harness.coordinator.setAgentDefault({
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_search", "web_extractor"],
+      },
       model_id: "gpt-4.1-mini",
       profile_id: PROFILE_ID,
     })).resolves.toEqual({
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_search", "web_extractor"],
+      },
       model_id: "gpt-4.1-mini",
       profile_id: PROFILE_ID,
       provider_id: "openai-compatible",

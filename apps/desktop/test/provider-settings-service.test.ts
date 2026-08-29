@@ -1472,6 +1472,86 @@ describe("PersistentProviderSettingsService", () => {
     expect(removed.snapshot.defaults).toEqual({});
   });
 
+  it("atomically saves only Harness tools supported by the exact Agent planning model", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({
+      alias: "Token Plan",
+      template_id: "aliyun-token-plan-personal",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const credentialed = await service.prepareAttachCredential(
+      created.profile.profile_id,
+      CREDENTIAL_REF,
+    );
+    await service.commitPrepared(credentialed.prepared_settings_id);
+    const refreshed = await service.prepareModelRefresh(
+      created.profile.profile_id,
+      listTokenPlanReviewedModelDescriptors(),
+    );
+    await service.commitPrepared(refreshed.prepared_settings_id);
+    const enabled = await service.prepareUpdate({
+      enabled: true,
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(enabled.prepared_settings_id);
+
+    const selected = await service.prepareSetAgentDefault({
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_search", "web_extractor"],
+      },
+      model_id: "qwen3.8-max",
+      profile_id: created.profile.profile_id,
+    });
+
+    expect(selected.snapshot.agent_defaults).toEqual({
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_search", "web_extractor"],
+      },
+      planning: {
+        model_id: "qwen3.8-max",
+        profile_id: created.profile.profile_id,
+        provider_id: "aliyun-token-plan",
+      },
+    });
+    expect(selected.snapshot.revision).toBe(service.current().revision + 1);
+    await service.commitPrepared(selected.prepared_settings_id);
+
+    const disabled = await service.prepareUpdate({
+      enabled: false,
+      profile_id: created.profile.profile_id,
+    });
+    expect(disabled.snapshot.agent_defaults).toEqual({});
+    await service.discardPrepared(disabled.prepared_settings_id);
+
+    const removed = await service.prepareRemove({
+      profile_id: created.profile.profile_id,
+    });
+    expect(removed.snapshot.agent_defaults).toEqual({});
+    await service.discardPrepared(removed.prepared_settings_id);
+
+    const reducedTools = listTokenPlanReviewedModelDescriptors().map((model) =>
+      model.model_id === "qwen3.8-max"
+        ? { ...model, managed_tools: ["web_search"] as Array<"web_search"> }
+        : model
+    );
+    const reconciled = await service.prepareModelRefresh(
+      created.profile.profile_id,
+      reducedTools,
+    );
+    expect(reconciled.snapshot.agent_defaults).toEqual({
+      planning: selected.snapshot.agent_defaults.planning,
+    });
+    await service.discardPrepared(reconciled.prepared_settings_id);
+
+    await expect(service.prepareSetAgentDefault({
+      managed_tools: { max_calls: 1, tools: ["image_search"] },
+      model_id: "qwen3.7-max",
+      profile_id: created.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_AGENT_DEFAULT_INVALID" });
+  });
+
   it("rejects Agent planning selection when template scope is Direct-only", async () => {
     const ordinary = providerTemplateById("alibaba-qwen");
     const directOnly: ProviderTemplate = {

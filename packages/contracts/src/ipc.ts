@@ -28,6 +28,7 @@ import {
   modelDescriptorSchema,
   modelIdSchema,
   providerEditableFieldNameSchema,
+  providerManagedToolsSchema,
   providerProfileConfigSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
@@ -505,6 +506,7 @@ const providerSetDefaultValueSchema = providerSetDefaultRequestSchema.extend({
   provider_id: providerIdSchema,
 }).strict();
 const providerAgentDefaultSetRequestSchema = z.object({
+  managed_tools: providerManagedToolsSchema.optional(),
   model_id: z.string().min(1).max(128),
   profile_id: providerProfileIdSchema,
 }).strict();

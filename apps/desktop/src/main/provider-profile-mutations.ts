@@ -4,12 +4,14 @@ import {
   providerAliasSchema,
   providerCapabilitySchema,
   providerExecutionLimitsSchema,
+  providerManagedToolsSchema,
   providerProfileConfigSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
   workflowIdSchema,
   type ProviderAlias,
   type ProviderCapability,
+  type ProviderManagedTools,
   type ProviderProfileId,
   type ProviderTemplateId,
   type StrictJsonRecord,
@@ -108,6 +110,7 @@ export const providerDefaultSetCommandSchema: z.ZodType<
 });
 
 export interface ProviderAgentDefaultSetCommand {
+  readonly managed_tools?: ProviderManagedTools | undefined;
   readonly model_id: string;
   readonly profile_id: ProviderProfileId;
 }
@@ -115,6 +118,7 @@ export interface ProviderAgentDefaultSetCommand {
 export const providerAgentDefaultSetCommandSchema: z.ZodType<
   ProviderAgentDefaultSetCommand
 > = z.object({
+  managed_tools: providerManagedToolsSchema.optional(),
   model_id: modelIdSchema,
   profile_id: providerProfileIdSchema,
 }).strict();
