@@ -2150,7 +2150,7 @@ describe("inline Agent planning workspace", () => {
     expect(screen.getByRole("group", { name: "Source type" })).toBeDefined();
   });
 
-  it("opts into only the exact planning model's provider-managed Harness tools", async () => {
+  it("keeps provider-managed Harness configuration out of each task request", async () => {
     const harness = createWorkspaceApi();
     harness.agent.current.mockResolvedValue({
       availability: {
@@ -2187,34 +2187,21 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    const tools = await screen.findByRole("group", {
+    expect(screen.queryByRole("group", {
       name: "Provider-managed Harness tools",
-    });
-    expect(within(tools).getAllByRole("checkbox").every((checkbox) =>
-      checkbox.getAttribute("aria-checked") === "false" ||
-      !(checkbox as HTMLInputElement).checked
-    )).toBe(true);
-    expect(screen.getByText(/untrusted data/iu)).toBeDefined();
-    await user.click(within(tools).getByRole("checkbox", { name: "Web extractor" }));
-    expect(within(tools).getByRole("checkbox", { name: "Web search" }))
-      .toHaveProperty("checked", true);
-    const budget = screen.getByRole("combobox", { name: "Managed tool call limit" });
-    expect(budget).toHaveProperty("value", "1");
-    await user.selectOptions(budget, "2");
+    })).toBeNull();
     await user.type(
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Research and plan a concise launch video.",
     );
     await user.click(screen.getByRole("button", { name: "Start" }));
 
-    expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
-      request: expect.objectContaining({
-        managed_tools: {
-          max_calls: 2,
-          tools: ["web_extractor", "web_search"],
-        },
-      }),
-    }));
+    expect(harness.agent.plan).toHaveBeenCalledOnce();
+    const submitted = (harness.agent.plan.mock.calls as unknown as Array<[
+      { readonly request: unknown },
+    ]>)[0]?.[0];
+    expect(submitted?.request)
+      .not.toHaveProperty("managed_tools");
   });
 
   it("requires an explicit planning override when no planning default exists", async () => {
@@ -2260,7 +2247,7 @@ describe("inline Agent planning workspace", () => {
     const explicit = within(planning).getByRole("option", { name: "Explicit planning model" });
     await user.selectOptions(planning, explicit.getAttribute("value")!);
     expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false);
-    expect(await screen.findByRole("checkbox", { name: "Code interpreter" })).toBeDefined();
+    expect(screen.queryByRole("checkbox", { name: "Code interpreter" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Start" }));
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
@@ -2275,6 +2262,11 @@ describe("inline Agent planning workspace", () => {
         },
       }),
     }));
+    const submitted = (harness.agent.plan.mock.calls as unknown as Array<[
+      { readonly request: unknown },
+    ]>)[0]?.[0];
+    expect(submitted?.request)
+      .not.toHaveProperty("managed_tools");
 
     await user.click(screen.getByRole("button", { name: "Revise" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Start" }))

@@ -16,6 +16,8 @@ import {
   type AgentActivitySnapshotV1,
   type AgentPublicErrorV1,
   type AgentSkillReferenceV1,
+  type AgentManagedToolsV1,
+  type AgentModelOverridesV1,
   type AgentToolMetadataV1,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
@@ -101,7 +103,12 @@ export interface AgentUtilityServiceDependencies {
     dispose(): void;
     finishPlanning(agentSessionId: string): void;
   };
-  readonly runtime: { availability(): Promise<AgentAvailabilityV1> };
+  readonly runtime: {
+    availability(): Promise<AgentAvailabilityV1>;
+    managedToolDefaults?(
+      overrides?: AgentModelOverridesV1,
+    ): Promise<AgentManagedToolsV1 | undefined>;
+  };
   readonly renderStyles?: {
     propose(
       request: Extract<AgentCommand, { type: "agent.render-style-propose" }>["request"],
@@ -873,7 +880,18 @@ export class AgentUtilityService {
             this.#postFailure(command.request_id, "unavailable", true);
             return;
           }
-          const session = await this.#dependencies.coordinator.plan(command.request.request);
+          const {
+            managed_tools: _rendererManagedTools,
+            ...rendererGoal
+          } = command.request.request;
+          const managedTools = await this.#dependencies.runtime.managedToolDefaults?.(
+            rendererGoal.model_overrides,
+          );
+          const authoritativeGoal = agentGoalRequestSchema.parse({
+            ...rendererGoal,
+            ...(managedTools === undefined ? {} : { managed_tools: managedTools }),
+          });
+          const session = await this.#dependencies.coordinator.plan(authoritativeGoal);
           if (["cancelled", "failed", "interrupted"].includes(session.status)) {
             this.#dependencies.resourceUsage?.discard(session.agent_session_id);
             this.#setCurrent(session);
