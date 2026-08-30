@@ -28,3 +28,7 @@ export {
   parseSkillMarkdownV1,
   type SkillMarkdownV1,
 } from "./frontmatter.js";
+export {
+  compileSkillBundleV2,
+  type SkillBundleDigestPort,
+} from "./compiler.js";
