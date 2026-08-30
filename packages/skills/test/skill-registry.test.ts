@@ -388,6 +388,18 @@ describe("SkillRegistry", () => {
     )).toThrow("Duplicate Skill registration");
   });
 
+  test("rejects an unverified clone of an exact compiled V1 projection", async () => {
+    const v1Manifest = skillManifestSchema.parse(manifest({ id: "script-to-video" }));
+    const compiledV1 = await compileSkillBundleV2(projectSkillManifestV1(v1Manifest), digests);
+
+    expect(() => new SkillRegistry(
+      toolRegistry(),
+      [v1Manifest],
+      [{ id: "text.generate", version: "1.0.0" }],
+      [structuredClone(compiledV1)],
+    )).toThrow();
+  });
+
   test("keys and resolves exact immutable manifests deterministically", () => {
     const registry = new SkillRegistry(toolRegistry(), [
       manifest({ id: "zeta.skill" }),

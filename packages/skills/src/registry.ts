@@ -3,11 +3,14 @@ import { skillReferenceSchema } from "@onepix/domain";
 import { ToolRegistry } from "@onepix/tools";
 
 import {
-  compiledSkillBundleV2Schema,
   type CompiledSkillBundleV2,
   type SkillBundleManifestV2,
 } from "./bundle.js";
 import { projectSkillManifestV1 } from "./compatibility.js";
+import {
+  requireVerifiedCompiledSkillBundleV2,
+  type VerifiedCompiledSkillBundleV2,
+} from "./compiler.js";
 import {
   skillKey,
   skillManifestSchema,
@@ -77,13 +80,14 @@ export class SkillRegistry {
   #commands: ReadonlySet<string> | undefined;
   #manifests: ReadonlyMap<string, SkillManifestV1>;
   #runtime: ReadonlyMap<string, ResolvedSkillV2>;
+  #runtimeBundles: ReadonlyMap<string, VerifiedCompiledSkillBundleV2>;
   readonly #tools: ToolRegistry;
 
   constructor(
     tools: ToolRegistry,
     manifests: readonly unknown[] = [],
     commands?: readonly { readonly id: string; readonly version: ContractVersion }[],
-    runtimeBundles: readonly unknown[] = [],
+    runtimeBundles: readonly VerifiedCompiledSkillBundleV2[] = [],
   ) {
     if (!(tools instanceof ToolRegistry)) {
       throw new Error("Invalid Tool registry");
@@ -104,6 +108,7 @@ export class SkillRegistry {
       }
       this.#manifests = registered;
       const runtime = new Map<string, ResolvedSkillV2>();
+      const verifiedBundles = new Map<string, VerifiedCompiledSkillBundleV2>();
       for (const rawBundle of runtimeBundles) {
         const bundle = this.#validateRuntime(rawBundle);
         const key = skillKey(bundle.manifest);
@@ -115,8 +120,10 @@ export class SkillRegistry {
           throw new DuplicateSkillError();
         }
         runtime.set(key, resolvedRuntime(bundle, v1Manifest === undefined ? "v2-bundle" : "v1-projected"));
+        verifiedBundles.set(key, bundle);
       }
       this.#runtime = runtime;
+      this.#runtimeBundles = verifiedBundles;
       Object.freeze(this);
     } catch (error) {
       if (
@@ -157,20 +164,15 @@ export class SkillRegistry {
       registry.#commands = this.#commands;
       registry.#manifests = new Map([...this.#manifests, [key, manifest]]);
       const runtime = new Map(this.#runtime);
-      const existingRuntime = runtime.get(key);
-      if (existingRuntime !== undefined) {
-        const compiled = compiledSkillBundleV2Schema.parse({
-          bundle_digest: existingRuntime.bundle_digest,
-          files: existingRuntime.files,
-          manifest: existingRuntime.manifest,
-          schema_version: 2,
-        });
-        if (!isCompiledProjectionOfV1(compiled, manifest)) {
+      const existingBundle = this.#runtimeBundles.get(key);
+      if (existingBundle !== undefined) {
+        if (!isCompiledProjectionOfV1(existingBundle, manifest)) {
           throw new DuplicateSkillError();
         }
-        runtime.set(key, resolvedRuntime(compiled, "v1-projected"));
+        runtime.set(key, resolvedRuntime(existingBundle, "v1-projected"));
       }
       registry.#runtime = runtime;
+      registry.#runtimeBundles = new Map(this.#runtimeBundles);
       return registry;
     } catch (error) {
       if (
@@ -202,8 +204,8 @@ export class SkillRegistry {
     }
   }
 
-  #validateRuntime(rawBundle: unknown): CompiledSkillBundleV2 {
-    const bundle = compiledSkillBundleV2Schema.parse(rawBundle);
+  #validateRuntime(rawBundle: unknown): VerifiedCompiledSkillBundleV2 {
+    const bundle = requireVerifiedCompiledSkillBundleV2(rawBundle);
     if (this.#commands !== undefined) {
       for (const command of bundle.manifest.dependencies.commands) {
         if (!this.#commands.has(`${command.id}@${command.version}`)) {

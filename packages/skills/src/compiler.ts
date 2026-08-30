@@ -11,6 +11,14 @@ export interface SkillBundleDigestPort {
   digest(bytes: Uint8Array): Promise<string>;
 }
 
+declare const verifiedCompiledSkillBundleBrand: unique symbol;
+
+export type VerifiedCompiledSkillBundleV2 = CompiledSkillBundleV2 & {
+  readonly [verifiedCompiledSkillBundleBrand]: true;
+};
+
+const verifiedRuntimeBundles = new WeakSet<object>();
+
 type CompiledFile = SkillBundleFileV2 & {
   readonly digest: string;
   readonly size_bytes: number;
@@ -109,10 +117,38 @@ function validateBundleInventory(manifest: SkillBundleManifestV2, files: readonl
   }
 }
 
+function markRuntimeVerified(bundle: CompiledSkillBundleV2): VerifiedCompiledSkillBundleV2 {
+  verifiedRuntimeBundles.add(bundle);
+  return bundle as VerifiedCompiledSkillBundleV2;
+}
+
+export function requireVerifiedCompiledSkillBundleV2(rawBundle: unknown): VerifiedCompiledSkillBundleV2 {
+  if (typeof rawBundle !== "object" || rawBundle === null || !verifiedRuntimeBundles.has(rawBundle)) {
+    throw new Error("Unverified compiled Skill bundle");
+  }
+  return rawBundle as VerifiedCompiledSkillBundleV2;
+}
+
+export async function verifyCompiledSkillBundleV2(
+  rawBundle: unknown,
+  digests: SkillBundleDigestPort,
+): Promise<VerifiedCompiledSkillBundleV2> {
+  const bundle = compiledSkillBundleV2Schema.parse(rawBundle);
+  await Promise.all(bundle.files.map(async (file) => {
+    const digest = await digests.digest(decodeBundleFile(file));
+    if (digest !== file.digest) throw new Error("Compiled Skill bundle file digest mismatch");
+  }));
+  validateSkillMarkdownIdentity(bundle.manifest, bundle.files);
+  validateBundleInventory(bundle.manifest, bundle.files);
+  const bundleDigest = await digests.digest(canonicalSkillBundleBytes(bundle.manifest, bundle.files));
+  if (bundleDigest !== bundle.bundle_digest) throw new Error("Compiled Skill bundle digest mismatch");
+  return markRuntimeVerified(bundle);
+}
+
 export async function compileSkillBundleV2(
   rawSource: unknown,
   digests: SkillBundleDigestPort,
-): Promise<CompiledSkillBundleV2> {
+): Promise<VerifiedCompiledSkillBundleV2> {
   const source = skillBundleSourceV2Schema.parse(rawSource);
   const files = await Promise.all([...source.files]
     .sort((left, right) => compareUtf8(left.path, right.path))
@@ -122,10 +158,10 @@ export async function compileSkillBundleV2(
     }));
   validateSkillMarkdownIdentity(source.manifest, files);
   validateBundleInventory(source.manifest, files);
-  return compiledSkillBundleV2Schema.parse({
+  return markRuntimeVerified(compiledSkillBundleV2Schema.parse({
     bundle_digest: await digests.digest(canonicalSkillBundleBytes(source.manifest, files)),
     files,
     manifest: source.manifest,
     schema_version: 2,
-  });
+  }));
 }

@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import { compileSkillBundleV2 } from "../src/index.js";
+import {
+  compileSkillBundleV2,
+  verifyCompiledSkillBundleV2,
+} from "../src/index.js";
 
 const digests = {
   digest: async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex"),
@@ -91,5 +94,39 @@ describe("compileSkillBundleV2", () => {
     await expect(compileSkillBundleV2(sourceWithFiles([
       textFile("SKILL.md", skillMarkdown("another-skill")),
     ]), digests)).rejects.toThrow("identity");
+  });
+
+  it("verifies a serialized compiled bundle before runtime reuse", async () => {
+    const compiled = await compileSkillBundleV2(sourceWithFiles([
+      textFile("SKILL.md", skillMarkdown("web-research")),
+    ]), digests);
+
+    const verified = await verifyCompiledSkillBundleV2(structuredClone(compiled), digests);
+
+    expect(verified).toEqual(compiled);
+    expect(verified).not.toBe(compiled);
+  });
+
+  it("rejects a forged compiled file digest", async () => {
+    const compiled = await compileSkillBundleV2(sourceWithFiles([
+      textFile("SKILL.md", skillMarkdown("web-research")),
+    ]), digests);
+    const forgedDigest = compiled.files[0]!.digest === "0".repeat(64) ? "1".repeat(64) : "0".repeat(64);
+    const forged = {
+      ...compiled,
+      files: compiled.files.map((file, index) => index === 0 ? { ...file, digest: forgedDigest } : file),
+    };
+
+    await expect(verifyCompiledSkillBundleV2(forged, digests)).rejects.toThrow("digest");
+  });
+
+  it("rejects a forged compiled bundle digest", async () => {
+    const compiled = await compileSkillBundleV2(sourceWithFiles([
+      textFile("SKILL.md", skillMarkdown("web-research")),
+    ]), digests);
+    const forgedDigest = compiled.bundle_digest === "0".repeat(64) ? "1".repeat(64) : "0".repeat(64);
+
+    await expect(verifyCompiledSkillBundleV2({ ...compiled, bundle_digest: forgedDigest }, digests))
+      .rejects.toThrow("digest");
   });
 });

@@ -34,5 +34,7 @@ export {
 } from "./frontmatter.js";
 export {
   compileSkillBundleV2,
+  verifyCompiledSkillBundleV2,
   type SkillBundleDigestPort,
+  type VerifiedCompiledSkillBundleV2,
 } from "./compiler.js";
