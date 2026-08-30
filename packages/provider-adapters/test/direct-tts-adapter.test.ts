@@ -11,6 +11,7 @@ import {
   createProfileFromTemplate,
   createProviderConfigSnapshot,
   createProviderFailure,
+  DirectSpeechAudioFinalizationError,
   directTtsProtocolBindingForProfile,
   DirectTtsAdapter,
   ImmutableProviderRegistrySnapshot,
@@ -165,6 +166,7 @@ describe("DirectTtsAdapter", () => {
   });
 
   it.each([
+    [400, "UPSTREAM_REJECTED", false],
     [401, "AUTHENTICATION_FAILED", false],
     [403, "PERMISSION_DENIED", false],
     [429, "RATE_LIMITED", true],
@@ -181,7 +183,7 @@ describe("DirectTtsAdapter", () => {
       .rejects.toMatchObject({
         failure: {
           code,
-          detail: "Speech provider operation failed",
+          detail: `HTTP ${String(status)}`,
           phase: "submit",
           retryable,
           ...(status === 429 ? { retry_after_ms: 2_000 } : {}),
@@ -218,8 +220,163 @@ describe("DirectTtsAdapter", () => {
     const current = fixture({ finalizer: { finalize } });
 
     await expect(current.adapter.synthesize(request(), new AbortController().signal))
-      .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
+      .rejects.toMatchObject({
+        failure: {
+          code: "OUTPUT_INVALID",
+          detail: "TTS_AUDIO_FINALIZATION_FAILED",
+          phase: "decode",
+        },
+      });
     expect(received).toEqual(new Uint8Array(4));
+  });
+
+  it("preserves a safe finalization failure kind", async () => {
+    const current = fixture({
+      finalizer: {
+        finalize: vi.fn(async () => {
+          throw new DirectSpeechAudioFinalizationError("output-duration-invalid");
+        }),
+      },
+    });
+
+    await expect(current.adapter.synthesize(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        failure: {
+          detail: "TTS_AUDIO_FINALIZATION_FAILED:output-duration-invalid",
+        },
+      });
+  });
+
+  it("classifies finalized audio that exceeds the Speech duration budget", async () => {
+    const current = fixture({
+      finalizer: {
+        finalize: vi.fn(async (input) => ({
+          artifact: {
+            digest: "a".repeat(64),
+            id: "art_01j30000000000000000000000",
+            kind: "audio" as const,
+            schema_version: 1 as const,
+            task_id: input.task_id,
+          },
+          channels: 1,
+          duration_seconds: 31,
+          format: input.requested_format,
+          sample_rate: 24_000,
+        })),
+      },
+    });
+
+    await expect(current.adapter.synthesize(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        failure: {
+          detail: "TTS_FINALIZED_RESULT_INVALID:duration-budget",
+        },
+      });
+  });
+
+  it("classifies invalid HTTP response metadata without exposing extra fields", async () => {
+    const current = fixture({
+      http: {
+        request: vi.fn(async () => ({
+          ...response(),
+          provider_secret: "private",
+        }) as never),
+      },
+    });
+
+    await expect(current.adapter.synthesize(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        failure: {
+          code: "OUTPUT_INVALID",
+          detail: "TTS_RESPONSE_METADATA_INVALID:keys",
+          phase: "decode",
+        },
+      });
+    expect(current.finalizer.finalize).not.toHaveBeenCalled();
+  });
+
+  it("classifies a JSON audio URL body without exposing its value", async () => {
+    const current = fixture({
+      http: {
+        request: vi.fn(async () => ({
+          body: new TextEncoder().encode('{"output":{"audio_url":"https://media.example.test/speech.mp3"}}'),
+          headers: { "content-type": "application/json; charset=utf-8" },
+          status: 200,
+        })),
+      },
+    });
+
+    await expect(current.adapter.synthesize(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        failure: {
+          code: "OUTPUT_INVALID",
+          detail: "TTS_JSON_RESPONSE_AUDIO_URL:output.audio_url:https-valid",
+          phase: "decode",
+        },
+      });
+    expect(current.finalizer.finalize).not.toHaveBeenCalled();
+  });
+
+  it("classifies a JSON provider error body without exposing its fields", async () => {
+    const current = fixture({
+      http: {
+        request: vi.fn(async () => ({
+          body: new TextEncoder().encode('{"code":"InvalidParameter","message":"private"}'),
+          headers: { "content-type": "application/json; charset=utf-8" },
+          status: 200,
+        })),
+      },
+    });
+
+    await expect(current.adapter.synthesize(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        failure: {
+          code: "OUTPUT_INVALID",
+          detail: "TTS_JSON_RESPONSE_PROVIDER_ERROR",
+          phase: "decode",
+        },
+      });
+    expect(current.finalizer.finalize).not.toHaveBeenCalled();
+  });
+
+  it("classifies an unknown JSON output envelope without exposing its fields", async () => {
+    const current = fixture({
+      http: {
+        request: vi.fn(async () => ({
+          body: new TextEncoder().encode('{"request_id":"private","output":{"metadata":"private"}}'),
+          headers: { "content-type": "application/json" },
+          status: 200,
+        })),
+      },
+    });
+
+    await expect(current.adapter.synthesize(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        failure: {
+          detail: "TTS_JSON_RESPONSE_OUTPUT_ENVELOPE",
+        },
+      });
+  });
+
+  it("classifies nested JSON audio data without exposing its value", async () => {
+    const current = fixture({
+      http: {
+        request: vi.fn(async () => ({
+          body: new TextEncoder().encode(
+            '{"output":{"choices":[{"message":{"content":[{"audio":"private-data"}]}}]}}',
+          ),
+          headers: { "content-type": "application/json" },
+          status: 200,
+        })),
+      },
+    });
+
+    await expect(current.adapter.synthesize(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        failure: {
+          detail: "TTS_JSON_RESPONSE_AUDIO_DATA",
+        },
+      });
   });
 
   it("never retries an ambiguous submit and lets cancellation win", async () => {

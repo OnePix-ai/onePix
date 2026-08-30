@@ -9,9 +9,11 @@ import {
   createProfileFromTemplate,
   createTokenPlanRegistration,
   createTtsVoiceCatalogSource,
+  DirectSpeechAudioRetrievalError,
   directTtsProtocolBindingForProfile,
   ProviderConcurrencyRegistry,
   listTokenPlanReviewedModelDescriptors,
+  type DirectSpeechAudioRetrieverPort,
   type DirectSpeechAudioFinalizerPort,
   type DirectTtsHttpTransport,
   type ProviderSemaphoreClock,
@@ -65,7 +67,14 @@ function request(overrides: Partial<SpeechSynthesisRequest> = {}): SpeechSynthes
   };
 }
 
-function fixture(profileValue = profile, modelValue = model) {
+function fixture(
+  profileValue = profile,
+  modelValue = model,
+  options: {
+    readonly response?: ProviderHttpResponse;
+    readonly retriever?: DirectSpeechAudioRetrieverPort;
+  } = {},
+) {
   const clock = new Clock();
   const concurrency = new ProviderConcurrencyRegistry(clock);
   const llmRequest = vi.fn(async (): Promise<ProviderHttpResponse> => {
@@ -77,7 +86,7 @@ function fixture(profileValue = profile, modelValue = model) {
   const speechHttp: DirectTtsHttpTransport = {
     async request(input): Promise<ProviderHttpResponse> {
       speechRequests.push(input);
-      return {
+      return options.response ?? {
         body: Uint8Array.of(0x49, 0x44, 0x33, 0x04),
         headers: { "content-type": "audio/mpeg" },
         status: 200,
@@ -111,6 +120,7 @@ function fixture(profileValue = profile, modelValue = model) {
     speech: {
       finalizer: { finalize },
       http: speechHttp,
+      ...(options.retriever === undefined ? {} : { retriever: options.retriever }),
     },
     vision: {
       http: { request: vi.fn() } as never,
@@ -164,6 +174,87 @@ describe("Token Plan TTS", () => {
       sample_rate: 24_000,
     });
     expect(result).not.toHaveProperty("bytes");
+  });
+
+  it("negotiates native MP3 while finalizing the WAV requested by the Pipeline", async () => {
+    const current = fixture();
+
+    const result = await current.adapter.synthesize(
+      request({ format: "wav" }),
+      new AbortController().signal,
+    );
+
+    expect(new TextDecoder().decode(current.speechRequests[0]?.body)).toContain(
+      '"format":"mp3"',
+    );
+    expect(current.finalize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requested_format: "wav",
+        source_audio_format: "auto",
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(result).toMatchObject({ format: "wav", sample_rate: 24_000 });
+  });
+
+  it("retrieves and finalizes the fixed Token Plan JSON audio URL response", async () => {
+    const retrievedBytes = Uint8Array.of(0x49, 0x44, 0x33, 0x04);
+    const source = `http://dashscope-result.oss-cn-hangzhou.aliyuncs.com/speech.mp3?signature=${"a".repeat(9_000)}`;
+    const upgradedSource = `https://${source.slice("http://".length)}`;
+    const retrieve = vi.fn<DirectSpeechAudioRetrieverPort["retrieve"]>(async () => ({
+      bytes: retrievedBytes,
+      mime_type: "audio/mpeg",
+    }));
+    const current = fixture(profile, model, {
+      response: {
+        body: new TextEncoder().encode(JSON.stringify({ output: { audio: { url: source } } })),
+        headers: { "content-type": "application/json" },
+        status: 200,
+      },
+      retriever: { retrieve },
+    });
+
+    const result = await current.adapter.synthesize(
+      request({ format: "wav" }),
+      new AbortController().signal,
+    );
+
+    expect(retrieve).toHaveBeenCalledWith({
+      correlation_id: request().correlation_id,
+      source: upgradedSource,
+      task_id: TASK_ID,
+    }, expect.any(AbortSignal));
+    expect(current.finalizedBytes()).toEqual(Uint8Array.of(0x49, 0x44, 0x33, 0x04));
+    expect(result).toMatchObject({ format: "wav" });
+    expect(retrievedBytes).toEqual(new Uint8Array(4));
+  });
+
+  it("preserves a safe Token Plan audio retrieval failure category", async () => {
+    const current = fixture(profile, model, {
+      response: {
+        body: new TextEncoder().encode(JSON.stringify({
+          output: {
+            audio: {
+              url: "http://dashscope-result.oss-cn-hangzhou.aliyuncs.com/speech.mp3",
+            },
+          },
+        })),
+        headers: { "content-type": "application/json" },
+        status: 200,
+      },
+      retriever: {
+        async retrieve(): Promise<never> {
+          throw new DirectSpeechAudioRetrievalError("policy-denied");
+        },
+      },
+    });
+
+    await expect(current.adapter.synthesize(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        failure: {
+          detail: "TTS_AUDIO_RETRIEVAL_FAILED:policy-denied",
+        },
+      });
   });
 
   it("pins the selected model when a refreshed catalog exposes multiple TTS models", async () => {

@@ -222,13 +222,198 @@ export function mapProviderFailure(
   capability: "Speech" | "Text" | "Transcription" | "Video" | "Vision" = "Text",
 ): OnePixErrorRecord {
   const code = providerCodeMap[failure.code];
+  const safeHttpStatus = /^HTTP [1-5][0-9]{2}$/u.test(failure.detail)
+    ? ` (${failure.detail})`
+    : "";
+  const responseContentType =
+    /^TTS_RESPONSE_DECODE_INVALID:(application\/(?:json|octet-stream)|audio\/(?:mpeg|mp3|wav|x-wav)|missing|other)$/u
+      .exec(failure.detail)?.[1];
+  const audioUrlSchema =
+    /^TTS_JSON_RESPONSE_AUDIO_URL:(output(?:\.audio_url|\.url|\.audio(?:\.url|\.audio_url)?|\.choices\.message\.content\.audio(?:\.url|\.audio_url)?)):(credentials|http|https-nondefault-port|https-valid|invalid|too-long|unsupported-protocol)$/u
+      .exec(failure.detail);
+  const retrievalPolicyHost = safeSpeechRetrievalPolicyHost(failure.detail);
+  const imageMaterialization = safeImageMaterializationFailure(failure.detail);
+  const audioFinalizationClass =
+    /^TTS_AUDIO_FINALIZATION_FAILED:(input-invalid|output-(?:candidate|duration|integrity|probe-output|probe-process|probe|spec)-invalid|output-invalid|process-failed|storage-failed|timeout)$/u
+      .exec(failure.detail)?.[1];
+  const responseMetadataClass =
+    /^TTS_RESPONSE_METADATA_INVALID:(body|headers|keys|response|status|unknown)$/u
+      .exec(failure.detail)?.[1];
+  const visualPhase = capability === "Video" || capability === "Vision"
+    ? failure.phase
+    : undefined;
+  const baseMessage = failure.code === "CONFIG_INVALID" && visualPhase !== undefined
+    ? `${capability} provider configuration or request is invalid (phase: ${visualPhase})`
+    : imageMaterialization !== undefined
+    ? `${capability} result download or validation failed (host: ${imageMaterialization.hostname}${
+      imageMaterialization.kind === undefined ? "" : `; kind: ${imageMaterialization.kind}`
+    })`
+    : failure.detail === "DASHSCOPE_IMAGE_MATERIALIZATION_FAILED"
+    ? `${capability} result download or validation failed`
+    : responseContentType !== undefined
+    ? `${capability} provider returned invalid output (Content-Type: ${responseContentType})`
+    : failure.detail === "TTS_JSON_RESPONSE_AUDIO_DATA"
+    ? `${capability} provider returned unsupported JSON audio data`
+    : audioUrlSchema !== null
+    ? `${capability} provider returned an audio URL instead of audio bytes (schema: ${audioUrlSchema[1]}; URL class: ${audioUrlSchema[2]})`
+    : failure.detail === "TTS_JSON_RESPONSE_PROVIDER_ERROR"
+    ? `${capability} provider returned an error envelope with HTTP 2xx`
+    : failure.detail === "TTS_JSON_RESPONSE_OUTPUT_ENVELOPE"
+    ? `${capability} provider returned an unsupported JSON output envelope`
+    : failure.detail === "TTS_AUDIO_FINALIZATION_FAILED"
+    ? `${capability} audio finalization failed`
+    : audioFinalizationClass === "input-invalid"
+    ? `${capability} audio finalization received invalid input`
+    : audioFinalizationClass === "output-invalid"
+    ? `${capability} audio finalization produced invalid output`
+    : audioFinalizationClass === "output-candidate-invalid"
+    ? `${capability} audio finalization produced an invalid container`
+    : audioFinalizationClass === "output-duration-invalid"
+    ? `${capability} audio finalization produced invalid duration metadata`
+    : audioFinalizationClass === "output-probe-invalid"
+    ? `${capability} audio finalization could not verify the output with FFprobe`
+    : audioFinalizationClass === "output-probe-process-invalid"
+    ? `${capability} audio finalization could not run FFprobe`
+    : audioFinalizationClass === "output-probe-output-invalid"
+    ? `${capability} audio finalization received invalid FFprobe output`
+    : audioFinalizationClass === "output-spec-invalid"
+    ? `${capability} audio finalization produced a non-canonical audio format`
+    : audioFinalizationClass === "output-integrity-invalid"
+    ? `${capability} audio finalization failed output integrity verification`
+    : audioFinalizationClass === "process-failed"
+    ? `${capability} audio processing failed during finalization`
+    : audioFinalizationClass === "storage-failed"
+    ? `${capability} audio storage failed during finalization`
+    : audioFinalizationClass === "timeout"
+    ? `${capability} audio finalization timed out`
+    : retrievalPolicyHost !== undefined
+    ? `${capability} audio download was blocked by the result-source policy or upstream connection (host: ${retrievalPolicyHost})`
+    : failure.detail === "TTS_AUDIO_RETRIEVAL_FAILED:policy-denied"
+    ? `${capability} audio download was blocked by the result-source policy or upstream connection`
+    : failure.detail === "TTS_AUDIO_RETRIEVAL_FAILED:timeout"
+    ? `${capability} audio download timed out`
+    : failure.detail === "TTS_AUDIO_RETRIEVAL_FAILED:integrity"
+    ? `${capability} audio download failed integrity verification`
+    : failure.detail === "TTS_AUDIO_RETRIEVAL_FAILED:input-invalid" ||
+        failure.detail === "TTS_AUDIO_RETRIEVAL_FAILED"
+    ? `${capability} audio download or validation failed`
+    : failure.detail === "TTS_FINALIZED_RESULT_INVALID:duration-budget"
+    ? `${capability} audio exceeds the task duration budget`
+    : failure.detail === "TTS_FINALIZED_RESULT_INVALID:format"
+    ? `${capability} audio format does not match the task request`
+    : failure.detail === "TTS_FINALIZED_RESULT_INVALID:task"
+    ? `${capability} audio belongs to a different task`
+    : failure.detail === "TTS_FINALIZED_RESULT_INVALID:schema"
+    ? `${capability} finalized audio metadata is invalid`
+    : failure.detail === "SPEECH_WRAPPER_RESULT_INVALID:adapter"
+    ? `${capability} result adapter identity does not match the selected provider`
+    : failure.detail === "SPEECH_WRAPPER_RESULT_INVALID:duration-budget"
+    ? `${capability} result exceeds the task duration budget`
+    : failure.detail === "SPEECH_WRAPPER_RESULT_INVALID:format"
+    ? `${capability} result format does not match the task request`
+    : failure.detail === "SPEECH_WRAPPER_RESULT_INVALID:task"
+    ? `${capability} result belongs to a different task`
+    : failure.detail === "SPEECH_WRAPPER_RESULT_INVALID:schema"
+    ? `${capability} result metadata is invalid`
+    : failure.detail === "SPEECH_OUTPUT_FAILURE_CLASS:provider-generic"
+    ? `${capability} provider returned invalid output before a specific diagnostic was available`
+    : failure.detail === "SPEECH_OUTPUT_FAILURE_CLASS:diagnostic"
+    ? `${capability} synthesis reported invalid media output`
+    : failure.detail === "SPEECH_OUTPUT_FAILURE_CLASS:tts"
+    ? `${capability} TTS adapter returned an unclassified invalid output`
+    : failure.detail === "SPEECH_OUTPUT_FAILURE_CLASS:tts-retrieval"
+    ? `${capability} TTS audio retrieval returned an unclassified invalid output`
+    : failure.detail === "SPEECH_OUTPUT_FAILURE_CLASS:tts-response"
+    ? `${capability} TTS response decoding returned an unclassified invalid output`
+    : failure.detail === "SPEECH_OUTPUT_FAILURE_CLASS:tts-finalization"
+    ? `${capability} TTS audio finalization returned an unclassified invalid output`
+    : failure.detail === "SPEECH_OUTPUT_FAILURE_CLASS:workflow"
+    ? `${capability} workflow returned an unclassified invalid output`
+    : failure.detail === "SPEECH_OUTPUT_FAILURE_CLASS:other"
+    ? `${capability} provider returned an unclassified invalid output`
+    : responseMetadataClass !== undefined
+    ? `${capability} provider returned structurally invalid HTTP response metadata (class: ${responseMetadataClass})`
+    : failure.code === "OUTPUT_INVALID"
+    ? `${capability} provider returned invalid output${
+      visualPhase === undefined ? "" : ` (phase: ${visualPhase})`
+    }`
+    : providerMessages[code].replace("Text", capability);
   return Object.freeze(onePixErrorRecordSchema.parse({
     code,
     message: code === "TASK_CANCELLED"
       ? providerMessages[code]
-      : providerMessages[code].replace("Text", capability),
+      : `${baseMessage}${safeHttpStatus}`,
     retryable: failure.retryable,
   }));
+}
+
+function safeSpeechRetrievalPolicyHost(detail: string): string | undefined {
+  const prefix = "TTS_AUDIO_RETRIEVAL_FAILED:policy-denied:host=";
+  if (!detail.startsWith(prefix)) return undefined;
+  const hostname = detail.slice(prefix.length);
+  if (
+    hostname.length < 1 ||
+    hostname.length > 253 ||
+    !hostname.includes(".oss-") ||
+    !hostname.endsWith(".aliyuncs.com") ||
+    !/^[a-z0-9.-]+$/u.test(hostname)
+  ) return undefined;
+  try {
+    return new URL(`https://${hostname}`).hostname === hostname
+      ? hostname
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeImageMaterializationFailure(
+  detail: string,
+): { readonly hostname: string; readonly kind?: string } | undefined {
+  const prefix = "DASHSCOPE_IMAGE_MATERIALIZATION_FAILED:host=";
+  if (!detail.startsWith(prefix)) return undefined;
+  const remainder = detail.slice(prefix.length);
+  const kindSeparator = ":kind=";
+  const kindIndex = remainder.indexOf(kindSeparator);
+  const encodedHostname = kindIndex < 0 ? remainder : remainder.slice(0, kindIndex);
+  const kind = kindIndex < 0 ? undefined : remainder.slice(kindIndex + kindSeparator.length);
+  if (
+    kind !== undefined &&
+    ![
+      "download-integrity",
+      "download-policy-denied",
+      "download-timeout",
+      "download-unavailable",
+      "input-invalid",
+      "output-invalid",
+      "verification-failed",
+      "verification-cleanup-failed",
+      "verification-content-invalid",
+      "verification-decode-failed",
+      "verification-input-invalid",
+      "verification-integrity-failed",
+      "verification-probe-failed",
+      "verification-runtime-failed",
+      "verification-storage-failed",
+      "verification-workspace-invalid",
+    ].includes(kind)
+  ) return undefined;
+  if (!/^[a-z0-9-]+(?:\[\.\][a-z0-9-]+)+$/u.test(encodedHostname)) return undefined;
+  const hostname = encodedHostname.replaceAll("[.]", ".");
+  if (
+    hostname.length < 1 ||
+    hostname.length > 253 ||
+    !hostname.includes(".oss-") ||
+    !hostname.endsWith(".aliyuncs.com") ||
+    !/^[a-z0-9.-]+$/u.test(hostname)
+  ) return undefined;
+  try {
+    return new URL(`https://${hostname}`).hostname === hostname
+      ? Object.freeze({ hostname, ...(kind === undefined ? {} : { kind }) })
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function prompt(
@@ -238,7 +423,7 @@ function prompt(
   const outputContract = operation === "STANDARD_NARRATIONS_V1"
     ? 'Return an object with exactly one key named "narrations". Its value must be an array with exactly n_scenes non-empty strings; keep each narration between min_words and max_words.'
     : operation === "STANDARD_VISUAL_PROMPTS_V1"
-    ? 'Return an object with exactly one key named "prompts". Its value must be an array with exactly one non-empty visual prompt per narration; keep each prompt between min_words and max_words.'
+    ? 'Return an object with exactly one key named "prompts". Its value must be an array with exactly one non-empty visual prompt per narration; keep each prompt between min_words and max_words. For these bounds, count each Han, Hiragana, Katakana, or Hangul character as one word; count each remaining letter or number token as one word, and do not count punctuation.'
     : "Return only one concise title line without quotes, Markdown, or explanation.";
   return `${operation}\n${outputContract}\nINPUT\n${JSON.stringify(request)}`;
 }

@@ -822,7 +822,9 @@ function templateDescriptor(
       width: manifest.canvas.width,
     },
     category: manifest.category,
-    compatible_resource_fields: [],
+    compatible_resource_fields: manifest.capabilities.inputs.includes("image")
+      ? ["visual"]
+      : [],
     default_parameters: validateTemplateParameters(manifest.parameters, {}),
     frame_template: manifest.id,
     media_workflow: manifest.category === "static"

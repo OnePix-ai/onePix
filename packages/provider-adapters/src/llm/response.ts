@@ -87,8 +87,8 @@ export function parseLlmChatResponse(
       adapter: authority.profile.adapter,
       diagnostics: [],
       response: authority.request.response_format === "json"
-        ? strictJsonValueSchema.parse(parseBoundedProviderJson(
-          new TextEncoder().encode(choice.message.content),
+        ? strictJsonValueSchema.parse(parseModelJsonContent(
+          choice.message.content,
         ))
         : choice.message.content,
       response_format: authority.request.response_format,
@@ -98,6 +98,13 @@ export function parseLlmChatResponse(
   } catch {
     throw invalidResponse();
   }
+}
+
+function parseModelJsonContent(content: string): unknown {
+  const fenced = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu.exec(content);
+  return parseBoundedProviderJson(
+    new TextEncoder().encode(fenced?.[1] ?? content),
+  );
 }
 
 export function parseBoundedProviderJson(body: Uint8Array): unknown {

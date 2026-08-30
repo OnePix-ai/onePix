@@ -51,6 +51,8 @@ export {
   createUtilityProviderMediaHttpBoundary,
   createUtilityDirectMediaResourceResolver,
   createUtilityDirectMediaResultMaterializer,
+  selectUtilityDirectMediaResultMaterializerIds,
+  createUtilityDirectSpeechAudioRetriever,
   createUtilityDirectMediaTaskResourceStoreAdapter,
   type UtilityDirectMediaResultMaterializerOptions,
   type UtilityDirectMediaOutputRetrieval,

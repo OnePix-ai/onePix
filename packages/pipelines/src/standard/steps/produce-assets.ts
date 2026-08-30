@@ -5,7 +5,6 @@ import type {
 import {
   artifactRefSchema,
   type ArtifactRef,
-  type RelativeArtifactPath,
   type ResourceRef,
   type StoryboardFrame,
 } from "@onepix/domain";
@@ -262,13 +261,20 @@ function isRunningHubWorkflow(
 
 function renderResourceGrants(
   context: StandardSetupContext,
-): Readonly<Record<string, ResourceRef>> {
-  const grants: Record<string, ResourceRef> = {};
+  visual: ArtifactRef | undefined,
+): Readonly<Record<string, ArtifactRef | ResourceRef>> {
+  const grants: Record<string, ArtifactRef | ResourceRef> = {};
   if (
     context.input.speech.reference_audio !== null &&
     context.template.compatible_resource_fields.includes("reference_audio")
   ) {
     grants.reference_audio = context.input.speech.reference_audio;
+  }
+  if (
+    visual !== undefined &&
+    context.template.compatible_resource_fields.includes("visual")
+  ) {
+    grants.visual = visual;
   }
   return grants;
 }
@@ -276,14 +282,13 @@ function renderResourceGrants(
 function renderRequest(
   context: StandardSetupContext,
   frame: StoryboardFrame,
-  visualPath: RelativeArtifactPath | undefined,
+  visual: ArtifactRef | undefined,
 ): StandardStaticPublicationRequest {
   const parameters: JsonObject = {
     ...context.template.default_parameters,
     ...(context.input.template_params ?? {}),
     frame_index: frame.index,
     narration: frame.narration,
-    ...(visualPath === undefined ? {} : { visual_path: visualPath }),
   };
   return {
     budget: {
@@ -295,7 +300,7 @@ function renderRequest(
     expected_canvas: context.template.canvas,
     parameters,
     purpose: "frame",
-    resource_grants: renderResourceGrants(context),
+    resource_grants: renderResourceGrants(context, visual),
     task_id: context.task_id,
   };
 }
@@ -464,7 +469,7 @@ async function visualForFrame(
     correlation_id: correlationId(frame.index, kind),
     height: context.template.canvas.height,
     inputs: [],
-    parameters,
+    parameters: {},
     prompt: frame.image_prompt,
     selection: descriptor.selection,
     task_id: context.task_id,
@@ -531,7 +536,7 @@ async function produceFrame(
     await completeUnit(progress, runtime);
   }
 
-  const request = renderRequest(context, frame, visual?.path);
+  const request = renderRequest(context, frame, visual?.artifact);
   const composed = parseRendered(
     context.template_category === "static"
       ? await services.assets.publishStatic(request, signal)

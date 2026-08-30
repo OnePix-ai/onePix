@@ -71,6 +71,27 @@ export interface VerifiedLocalMediaOutputRequest {
   readonly output: IntendedArtifact;
 }
 
+export type VerifiedLocalMediaOutputFailureKind =
+  | "cleanup-failed"
+  | "content-invalid"
+  | "decode-failed"
+  | "input-invalid"
+  | "integrity-failed"
+  | "probe-failed"
+  | "runtime-failed"
+  | "storage-failed"
+  | "workspace-invalid";
+
+export class VerifiedLocalMediaOutputError extends TypeError {
+  readonly kind: VerifiedLocalMediaOutputFailureKind;
+
+  constructor(kind: VerifiedLocalMediaOutputFailureKind) {
+    super("Direct media output materialization is invalid");
+    this.kind = kind;
+    Object.freeze(this);
+  }
+}
+
 interface Dependencies {
   readonly artifactStore: Pick<ArtifactStore, "put">;
   readonly put: ArtifactStore["put"];
@@ -133,7 +154,7 @@ export class VerifiedLocalMediaOutputMaterializer {
       ownedContext = snapshotContext(context);
       request = snapshotRequest(input);
     } catch {
-      throw invalidMaterialization();
+      throw new VerifiedLocalMediaOutputError("input-invalid");
     }
     let workspace: MediaWorkspace | undefined;
     let persisted: PersistedCandidate | undefined;
@@ -141,6 +162,7 @@ export class VerifiedLocalMediaOutputMaterializer {
     let failed = false;
     let failure: unknown;
     let commitStarted = false;
+    let failureKind: VerifiedLocalMediaOutputFailureKind = "content-invalid";
     try {
       assertLive(ownedContext.signal);
       const identified = identifyMedia(request.bytes);
@@ -154,6 +176,7 @@ export class VerifiedLocalMediaOutputMaterializer {
       const path = relativeArtifactPathSchema.parse(
         `media/${request.output.id}.${identified.extension}`,
       );
+      failureKind = "workspace-invalid";
       const candidateWorkspace = await awaitAbortable(
         Reflect.apply(this.#dependencies.workspaceFactory, undefined, [
           this.#dependencies.utilityRoot,
@@ -178,11 +201,13 @@ export class VerifiedLocalMediaOutputMaterializer {
         persistedMedia.kind !== identified.kind ||
         persistedMedia.mimeType !== identified.mimeType
       ) throw new TypeError("persisted media mismatch");
+      failureKind = "runtime-failed";
       const runtime = await awaitAbortable(
         Reflect.apply(this.#dependencies.resolveRuntime, undefined, []),
         ownedContext.signal,
       );
       const runner = this.#dependencies.supervisorFactory(workspace.root, runtime);
+      failureKind = persistedMedia.kind === "image" ? "decode-failed" : "probe-failed";
       const evidence = persistedMedia.kind === "image"
         ? await verifyImage(
           candidate,
@@ -202,11 +227,13 @@ export class VerifiedLocalMediaOutputMaterializer {
           persistedMedia,
           ownedContext,
         );
+      failureKind = "integrity-failed";
       assertLive(ownedContext.signal);
       await verifyCandidateForPublication(candidate, persisted, maxBytes);
       assertLive(ownedContext.signal);
       // Publication is the non-cancellable commit point.
       commitStarted = true;
+      failureKind = "storage-failed";
       const recordValue = await Reflect.apply(this.#dependencies.put, this.#dependencies.artifactStore, [{
         bytes: persisted.bytes,
         kind: request.output.kind,
@@ -230,7 +257,9 @@ export class VerifiedLocalMediaOutputMaterializer {
       failed = true;
       failure = !commitStarted && ownedContext.signal.aborted
         ? abortReason(ownedContext.signal)
-        : invalidMaterialization();
+        : error instanceof VerifiedLocalMediaOutputError
+        ? error
+        : new VerifiedLocalMediaOutputError(failureKind);
     } finally {
       zero(request.bytes);
       if (persisted !== undefined) zero(persisted.storage);
@@ -238,12 +267,12 @@ export class VerifiedLocalMediaOutputMaterializer {
         const cleaned = await cleanupWorkspace(workspace);
         if (!cleaned && !failed) {
           failed = true;
-          failure = invalidMaterialization();
+          failure = new VerifiedLocalMediaOutputError("cleanup-failed");
         }
       }
     }
     if (failed) throw failure;
-    if (result === undefined) throw invalidMaterialization();
+    if (result === undefined) throw new VerifiedLocalMediaOutputError("content-invalid");
     return result;
   }
 }
@@ -389,8 +418,7 @@ async function verifyImage(
   context: VerifiedLocalMediaOutputContext,
 ): Promise<Omit<VerifiedLocalMediaOutput, "artifact">> {
   const result = await runner.run({
-    argv: ["-v", "error", "-i", "pipe:0", "-f", "null", "-"],
-    binaryInput: processBinaryInput(persisted, maxBytes),
+    argv: ["-v", "error", "-i", candidate.path, "-f", "null", "-"],
     candidatePaths: [candidate.path],
     candidateRoot: candidate.root,
     correlationId: context.correlationId,
@@ -839,10 +867,6 @@ function abortReason(signal: unknown): unknown {
   return signal instanceof AbortSignal && signal.reason !== undefined
     ? signal.reason
     : new DOMException("The operation was aborted", "AbortError");
-}
-
-function invalidMaterialization(): TypeError {
-  return new TypeError("Direct media output materialization is invalid");
 }
 
 async function cleanupLateWorkspace(

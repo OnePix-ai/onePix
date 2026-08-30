@@ -113,6 +113,13 @@ async function logicalFiles(definition, shared) {
   const variantBytes = await readText(
     join(sourceRoot, "variants", `${definition.variant}.css`),
   );
+  const frameBytes = definition.compatibleInputs.includes("image")
+    ? shared.frame
+    : normalizedTextBytes(
+      Buffer.from(shared.frame)
+        .toString("utf8")
+        .replace(' data-onepix-field="visual"', ""),
+    );
   return Object.freeze([
     mediaRecord("assets/editorial.webp", "image/webp", "Project-owned", imageBytes),
     mediaRecord(
@@ -127,7 +134,7 @@ async function logicalFiles(definition, shared) {
       "OFL-1.1",
       shared.chineseFont,
     ),
-    mediaRecord("index.html", "text/html", "Apache-2.0", shared.frame),
+    mediaRecord("index.html", "text/html", "Apache-2.0", frameBytes),
     mediaRecord("styles/base.css", "text/css", "Apache-2.0", shared.baseCss),
     mediaRecord("styles/variant.css", "text/css", "Apache-2.0", variantBytes),
   ].sort((left, right) => compareUtf8(left.record.path, right.record.path)));

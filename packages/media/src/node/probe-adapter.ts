@@ -33,6 +33,33 @@ export interface MediaProbeInspection {
   readonly timing: MediaStreamTiming;
 }
 
+export type MediaProbeFailureKind = "output" | "process";
+
+export type MediaProbeExecutionError = MediaExecutionError & {
+  readonly probeFailureKind: MediaProbeFailureKind;
+};
+
+export function isMediaProbeExecutionError(
+  value: unknown,
+): value is MediaProbeExecutionError {
+  return value instanceof MediaExecutionError &&
+    (value as Partial<MediaProbeExecutionError>).probeFailureKind !== undefined;
+}
+
+function probeExecutionError(
+  diagnostic: ConstructorParameters<typeof MediaExecutionError>[0],
+  kind: MediaProbeFailureKind,
+): MediaProbeExecutionError {
+  const error = new MediaExecutionError(diagnostic);
+  Object.defineProperty(error, "probeFailureKind", {
+    configurable: false,
+    enumerable: false,
+    value: kind,
+    writable: false,
+  });
+  return error as MediaProbeExecutionError;
+}
+
 export class FfmpegProbeAdapter {
   readonly #runner: MediaProcessRunner;
 
@@ -82,15 +109,16 @@ export class FfmpegProbeAdapter {
         result.diagnostic.code === "MEDIA_PROCESS_FAILED" &&
         result.diagnostic.detail === "Media process failed"
       ) {
-        throw new MediaExecutionError(
+        throw probeExecutionError(
           mediaDiagnostic(
             context.correlationId,
             "MEDIA_INPUT_INVALID",
             "Media input probe is invalid",
           ),
+          "process",
         );
       }
-      throw new MediaExecutionError(result.diagnostic);
+      throw probeExecutionError(result.diagnostic, "process");
     }
     try {
       const { normalizeProbe } = await import("../planning/probe.js");
@@ -104,12 +132,13 @@ export class FfmpegProbeAdapter {
         timing: streamTiming(raw),
       });
     } catch {
-      throw new MediaExecutionError(
+      throw probeExecutionError(
         mediaDiagnostic(
           context.correlationId,
           "MEDIA_INPUT_INVALID",
           "Media input probe is invalid",
         ),
+        "output",
       );
     }
   }

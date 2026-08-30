@@ -24,6 +24,7 @@ import {
   MAX_DIRECT_MEDIA_VIDEO_DURATION_SECONDS,
   TaskMediaWorkspace,
   VerifiedLocalMediaOutputMaterializer,
+  VerifiedLocalMediaOutputError,
   type MediaCandidate,
   type MediaProcessResult,
   type MediaProcessRunner,
@@ -150,17 +151,17 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
       join(request?.candidateRoot ?? "", "output.png"),
     ]);
     expect(request?.argv).toEqual([
-      "-v", "error", "-i", "pipe:0", "-f", "null", "-",
+      "-v", "error", "-i", request?.candidatePaths?.[0], "-f", "null", "-",
     ]);
-    expect(fixture.binaryInputs).toEqual([new Uint8Array(tinyPng)]);
-    expect(request?.binaryInput?.maxBytes).toBe(20 * 1024 * 1024);
+    expect(fixture.binaryInputs).toEqual([]);
+    expect(request?.binaryInput).toBeUndefined();
     expect(await readdir(fixture.utilityRoot)).toEqual([]);
   });
 
   it("rejects truncated PNG bytes before invoking a decoder or publishing", async () => {
     const fixture = await setup();
 
-    await expect(fixture.materializer.materialize({
+    const error = await fixture.materializer.materialize({
       bytes: new Uint8Array(tinyPng.subarray(0, -4)),
       output: {
         id: "art_01j00000000000000000000000",
@@ -171,9 +172,44 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
     }, {
       correlationId: "correlation_01j00000000000000000000000",
       signal: new AbortController().signal,
-    })).rejects.toThrow("Direct media output materialization is invalid");
+    }).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(VerifiedLocalMediaOutputError);
+    expect(error).toMatchObject({ kind: "content-invalid" });
     expect(fixture.artifactStore.put).not.toHaveBeenCalled();
     expect(await readdir(fixture.utilityRoot)).toEqual([]);
+  });
+
+  it("classifies a failed image decoder without exposing process output", async () => {
+    const fixture = await setup({
+      run: async () => ({
+        diagnostic: {
+          code: "MEDIA_PROCESS_FAILED",
+          correlation_id: "correlation_01j00000000000000000000000",
+          detail: "private decoder output",
+          retryable: false,
+          stage: "media",
+        },
+        ok: false,
+      }),
+    });
+
+    const error = await fixture.materializer.materialize({
+      bytes: new Uint8Array(tinyPng),
+      output: {
+        id: "art_01j00000000000000000000000",
+        kind: "image",
+        schema_version: 1,
+        task_id: taskId,
+      },
+    }, {
+      correlationId: "correlation_01j00000000000000000000000",
+      signal: new AbortController().signal,
+    }).catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(VerifiedLocalMediaOutputError);
+    expect(error).toMatchObject({ kind: "decode-failed" });
+    expect(String(error)).not.toContain("private decoder output");
+    expect(fixture.artifactStore.put).not.toHaveBeenCalled();
   });
 
   it("enforces the direct image byte limit before staging or publication", async () => {

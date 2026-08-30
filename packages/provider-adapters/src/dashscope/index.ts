@@ -4,6 +4,7 @@ export {
   dashScopeImageCancelResponseSchema,
   dashScopeImageParameterValidator,
   dashScopeImageSyncResponseSchema,
+  dashScopeQwenImageSyncResponseSchema,
   dashScopeVideoAsyncAcceptedResponseSchema,
   dashScopeVideoAsyncPollResponseSchema,
   dashScopeVideoCancelResponseSchema,

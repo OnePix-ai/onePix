@@ -140,8 +140,35 @@ export const dashScopeVisionResponseSchema = z.object({
   usage: usageSchema.optional(),
 }).strict();
 
+const dashScopeImageUrlSchema = z.string().min(1).max(8_192).transform(
+  (value, context) => {
+    try {
+      const url = new URL(value);
+      if (
+        url.username !== "" ||
+        url.password !== "" ||
+        !(
+          (url.protocol === "http:" && url.port === "") ||
+          (url.protocol === "https:" && (url.port === "" || url.port === "443"))
+        )
+      ) {
+        throw new TypeError("invalid image URL authority");
+      }
+      return url.protocol === "http:"
+        ? value.replace(/^http:/iu, "https:")
+        : value;
+    } catch {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "DashScope image URL is invalid",
+      });
+      return z.NEVER;
+    }
+  },
+);
+
 const imageContentSchema = z.object({
-  image: z.string().min(1).max(8_192),
+  image: dashScopeImageUrlSchema,
   type: z.literal("image"),
 }).strict();
 
@@ -185,6 +212,32 @@ export const dashScopeImageSyncResponseSchema = z.object({
   }).strict(),
   request_id: z.string().min(1).max(256).optional(),
   usage: imageUsageSchema.optional(),
+}).strict();
+
+const qwenImageUsageSchema = z.object({
+  input_image_count: tokenCountSchema,
+  input_image_type: z.enum(["qima_input_1k", "qima_input_2k"]),
+  output_height: z.number().int().positive().max(16_384),
+  output_image_count: z.literal(1),
+  output_image_type: z.enum(["qima_output_1k", "qima_output_2k"]),
+  output_width: z.number().int().positive().max(16_384),
+}).strict();
+
+export const dashScopeQwenImageSyncResponseSchema = z.object({
+  output: z.object({
+    choices: z.array(z.object({
+      finish_reason: z.literal("stop"),
+      message: z.object({
+        content: z.array(z.object({
+          image: dashScopeImageUrlSchema,
+        }).strict()).length(1),
+        role: z.literal("assistant"),
+      }).strict(),
+    }).strict()).length(1),
+    rewrite_status: z.string().min(1).max(256).optional(),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+  usage: qwenImageUsageSchema.optional(),
 }).strict();
 
 export const dashScopeImageAsyncAcceptedResponseSchema = z.object({

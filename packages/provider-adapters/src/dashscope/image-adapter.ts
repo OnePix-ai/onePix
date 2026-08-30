@@ -23,6 +23,7 @@ import { ProviderConcurrencyRegistry, type ProviderSemaphoreClock } from "../cor
 import { verifyProviderConfigSnapshot } from "../core/snapshot.js";
 import {
   DirectMediaDataUrlStopError,
+  DirectMediaMaterializationError,
   directMediaModelBindingMatchesModel,
   directMediaMaterializationRequestSchema,
   executeAsyncDirectMedia,
@@ -49,6 +50,7 @@ import {
   dashScopeImageAsyncPollResponseSchema,
   dashScopeImageCancelResponseSchema,
   dashScopeImageSyncResponseSchema,
+  dashScopeQwenImageSyncResponseSchema,
   parseDashScopeProviderJson,
 } from "./schemas.js";
 
@@ -199,7 +201,11 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
         );
         this.#throwForStatus(response, request.correlation_id, "submit");
         try {
-          const parsed = dashScopeImageSyncResponseSchema.parse(parseDashScopeProviderJson(response.body));
+          const parsed = (
+            this.#protocol() === "token-plan-qwen-image-sync"
+              ? dashScopeQwenImageSyncResponseSchema
+              : dashScopeImageSyncResponseSchema
+          ).parse(parseDashScopeProviderJson(response.body));
           return { url: parsed.output.choices[0]!.message.content[0]!.image };
         } catch {
           throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
@@ -510,7 +516,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
       if (signal.aborted) throw new TypeError();
       materialized = await this.#dependencies.materializer.materialize(materializationRequest, signal);
       if (signal.aborted) throw new TypeError();
-    } catch {
+    } catch (error) {
       if (signal.aborted) {
         if (resumable) {
           // Accepted async work can resume its download without generating again.
@@ -521,7 +527,17 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
         }
         throw this.#failure("CANCELLED", correlationId, "cancel", false);
       }
-      throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "download", resumable);
+      throw this.#failure(
+        "UPSTREAM_UNAVAILABLE",
+        correlationId,
+        "download",
+        resumable,
+        undefined,
+        safeDashScopeImageMaterializationDetail(
+          providerResult.url,
+          safeDirectMediaMaterializationFailureKind(error),
+        ),
+      );
     }
 
     try {
@@ -792,8 +808,16 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     phase: ProviderFailurePhase,
     retryable: boolean,
     retryAfterMs?: number,
+    detail?: string,
   ): ProviderOperationError {
-    return new ProviderOperationError(this.#failureValue(code, correlationId, phase, retryable, retryAfterMs));
+    return new ProviderOperationError(this.#failureValue(
+      code,
+      correlationId,
+      phase,
+      retryable,
+      retryAfterMs,
+      detail,
+    ));
   }
 
   #failureValue(
@@ -802,12 +826,13 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     phase: ProviderFailurePhase,
     retryable: boolean,
     retryAfterMs?: number,
+    detail = "DashScope image operation failed",
   ): ProviderFailure {
     return createProviderFailure({
       adapter: this.#profile.adapter,
       code,
       correlation_id: correlationId,
-      detail: "DashScope image operation failed",
+      detail,
       model_id: this.#model.model_id,
       phase,
       provider_id: this.#profile.provider_id,
@@ -902,5 +927,70 @@ function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
       return code;
     default:
       return "UPSTREAM_UNAVAILABLE";
+  }
+}
+
+function safeDashScopeImageMaterializationDetail(
+  source: string,
+  kind?: DirectMediaMaterializationError["kind"],
+): string {
+  const fallback = "DASHSCOPE_IMAGE_MATERIALIZATION_FAILED";
+  try {
+    const url = new URL(source);
+    const hostname = url.hostname.toLowerCase();
+    if (
+      url.protocol !== "https:" ||
+      (url.port !== "" && url.port !== "443") ||
+      hostname.length > 253 ||
+      !hostname.includes(".oss-") ||
+      !hostname.endsWith(".aliyuncs.com") ||
+      !/^[a-z0-9.-]+$/u.test(hostname)
+    ) {
+      return fallback;
+    }
+    const hostDetail = `${fallback}:host=${hostname.replaceAll(".", "[.]")}`;
+    return kind === undefined ? hostDetail : `${hostDetail}:kind=${kind}`;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeDirectMediaMaterializationFailureKind(
+  value: unknown,
+): DirectMediaMaterializationError["kind"] | undefined {
+  if (value instanceof DirectMediaMaterializationError) return value.kind;
+  if (typeof value !== "object" || value === null) return undefined;
+  try {
+    const name = Object.getOwnPropertyDescriptor(value, "name");
+    const kind = Object.getOwnPropertyDescriptor(value, "kind");
+    if (
+      name === undefined ||
+      !("value" in name) ||
+      name.value !== "DirectMediaMaterializationError" ||
+      kind === undefined ||
+      !("value" in kind) ||
+      typeof kind.value !== "string" ||
+      ![
+        "download-integrity",
+        "download-policy-denied",
+        "download-timeout",
+        "download-unavailable",
+        "input-invalid",
+        "output-invalid",
+        "verification-failed",
+        "verification-cleanup-failed",
+        "verification-content-invalid",
+        "verification-decode-failed",
+        "verification-input-invalid",
+        "verification-integrity-failed",
+        "verification-probe-failed",
+        "verification-runtime-failed",
+        "verification-storage-failed",
+        "verification-workspace-invalid",
+      ].includes(kind.value)
+    ) return undefined;
+    return kind.value as DirectMediaMaterializationError["kind"];
+  } catch {
+    return undefined;
   }
 }

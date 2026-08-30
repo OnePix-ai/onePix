@@ -146,7 +146,9 @@ export function createVerifiedDirectMediaOutputRetriever(
       const correlationId = correlationIdSchema.parse(context.correlation_id);
       if (
         !(context.signal instanceof AbortSignal) ||
-        (request.expected_kind !== "image" && request.expected_kind !== "video") ||
+        (request.expected_kind !== "audio" &&
+          request.expected_kind !== "image" &&
+          request.expected_kind !== "video") ||
         typeof request.source !== "string"
       ) {
         throw new TypeError("Direct media output retrieval is invalid");

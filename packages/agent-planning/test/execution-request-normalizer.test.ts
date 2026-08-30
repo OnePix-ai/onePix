@@ -96,6 +96,12 @@ function normalizer() {
     async resolveDefaultTemplate(kind) {
       return kind === "standard" ? defaultTemplate : assetDefaultTemplate;
     },
+    async resolveSpeechVoiceId(_selection, requestedVoiceId) {
+      if (requestedVoiceId === undefined) return "longanhuan_v3.6";
+      return requestedVoiceId === "longanhuan_v3.6"
+        ? requestedVoiceId
+        : undefined;
+    },
   });
 }
 
@@ -233,13 +239,73 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
         schema_version: 2,
         speech: {
           reference_audio: null,
-          speed: 1.2,
-          voice_id: "zh-CN-YunjianNeural",
+          speed: 1,
+          voice_id: "longanhuan_v3.6",
         },
         template: defaultTemplate,
         template_params: null,
         video_fps: 30,
         visual: { max_prompt_words: 60, min_prompt_words: 30 },
+      },
+    });
+  });
+
+  test("refreshes a stale model-authored default template identity", async () => {
+    const draft = candidateWith({
+      input: {
+        mode: "generate",
+        schema_version: 2,
+        speech: { mode: "direct", selection },
+        template: {
+          ...defaultTemplate,
+          digest: "0".repeat(64),
+          version: "0.9.0",
+        },
+        text: "Create five concise scenes.",
+        text_selection: selection,
+        visual: selection,
+      },
+      kind: "standard",
+    });
+
+    const normalized = await normalizer().normalize(
+      draft,
+      validationFor("standard"),
+    );
+
+    expect(normalized.execution_request).toMatchObject({
+      input: { template: defaultTemplate },
+      kind: "standard",
+    });
+  });
+
+  test("rejects a direct Speech voice outside the selected model catalog", async () => {
+    const draft = candidateWith({
+      input: {
+        mode: "generate",
+        schema_version: 2,
+        speech: {
+          mode: "direct",
+          selection,
+          voice_id: "voice-from-another-provider",
+        },
+        text: "Create five concise scenes.",
+        text_selection: selection,
+        visual: selection,
+      },
+      kind: "standard",
+    });
+
+    const failure = await captureFailure(normalizer().normalize(
+      draft,
+      validationFor("standard"),
+    ));
+
+    expect(failure).toMatchObject({
+      code: "invalid_model_output",
+      diagnostic: {
+        reason: "model_output_schema_mismatch",
+        stage: "plan_validation",
       },
     });
   });
@@ -330,6 +396,9 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
       async resolveDefaultTemplate() {
         throw missingDefault;
       },
+      async resolveSpeechVoiceId() {
+        return "longanhuan_v3.6";
+      },
     });
 
     await expect(failingNormalizer.normalize(
@@ -354,6 +423,9 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
     const failingNormalizer = new DeterministicAgentExecutionRequestNormalizer({
       async resolveDefaultTemplate() {
         throw new Error(secret);
+      },
+      async resolveSpeechVoiceId() {
+        return "longanhuan_v3.6";
       },
     });
 

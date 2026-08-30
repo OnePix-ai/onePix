@@ -1588,6 +1588,37 @@ describe("provider HTTP transport", () => {
     expect(JSON.stringify(error)).not.toContain("credential-value-must-not-leak");
   });
 
+  it("classifies a local credential resolver failure as invalid configuration", async () => {
+    let requests = 0;
+    const server = await startHttpServer((_request, response) => {
+      requests += 1;
+      response.end("unexpected");
+    });
+    const transport = transportFor(server.origin, {
+      credentialResolver: {
+        async resolve() {
+          throw new Error("credential-store-detail-must-not-leak");
+        },
+      },
+    });
+
+    const error = await transport.request({
+      ...requestFor(server.origin),
+      credential: bearerCredential(),
+    }, new AbortController().signal).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({
+      failure: {
+        code: "CONFIG_INVALID",
+        detail: "Provider operation failed",
+        phase: "configure",
+        retryable: false,
+      },
+    });
+    expect(JSON.stringify(error)).not.toContain("credential-store-detail-must-not-leak");
+    expect(requests).toBe(0);
+  });
+
   it("counts the leased bearer value toward the request header byte bound", async () => {
     let requests = 0;
     const server = await startHttpServer((_request, response) => {

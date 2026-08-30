@@ -314,6 +314,36 @@ function providerBoundaryRunner(
 }
 
 describe("Standard content adversaries", () => {
+  it("defines CJK visual prompt bounds exactly as the pipeline validator", async () => {
+    const generate = vi.fn<TextGenerationPort["generate"]>(async () => ({
+      adapter: { id: "provider", version: "1.0.0" },
+      diagnostics: [],
+      response: { prompts: ["白兔闻花"] },
+      response_format: "json" as const,
+    }));
+    const service = new StandardContentService({
+      ids: {
+        nextCorrelationId: () =>
+          "correlation_01k00000000000000000000000",
+      },
+      selection: directSelection,
+      text: { generate },
+    });
+
+    await service.visualPrompts({
+      category: "image",
+      max_words: 4,
+      min_words: 2,
+      narrations: ["小兔子在花园里。"],
+      selection: directSelection,
+      source_text: "小兔子的一天。",
+    }, new AbortController().signal);
+
+    expect(generate.mock.calls[0]?.[0].prompt).toContain(
+      "count each Han, Hiragana, Katakana, or Hangul character as one word",
+    );
+  });
+
   it("explicitly requests JSON for structured text generation", async () => {
     const generate = vi.fn(async (
       _request: Parameters<TextGenerationPort["generate"]>[0],
@@ -358,7 +388,7 @@ describe("Standard content adversaries", () => {
     ["UPSTREAM_UNAVAILABLE", "PROVIDER_TRANSIENT", "Text provider is temporarily unavailable"],
     ["UPSTREAM_REJECTED", "PROVIDER_REJECTED", "Text provider rejected the request"],
     ["SUBMISSION_UNKNOWN", "PROVIDER_REJECTED", "Text provider rejected the request"],
-    ["OUTPUT_INVALID", "PROVIDER_REJECTED", "Text provider rejected the request"],
+    ["OUTPUT_INVALID", "PROVIDER_REJECTED", "Text provider returned invalid output"],
     ["OUTPUT_REJECTED", "PROVIDER_REJECTED", "Text provider rejected the request"],
     ["DOWNLOAD_FAILED", "PROVIDER_TRANSIENT", "Text provider is temporarily unavailable"],
     ["CANCELLED", "TASK_CANCELLED", "Task cancelled"],

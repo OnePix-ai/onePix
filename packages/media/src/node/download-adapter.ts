@@ -35,6 +35,7 @@ import {
   MAX_DIRECT_MEDIA_IMAGE_BYTES,
   MAX_DIRECT_MEDIA_VIDEO_BYTES,
 } from "./local-output-materializer.js";
+import { MAX_SPEECH_AUDIO_BYTES } from "./speech-audio-processor.js";
 import {
   isTaskMediaCandidate,
   isTaskMediaWorkspace,
@@ -334,13 +335,14 @@ export interface ProviderOutputMaterializationRequest {
 }
 
 export interface ProviderOutputRetrievalRequest {
-  readonly mediaKind: "image" | "video";
+  readonly mediaKind: DownloadMediaKind;
   readonly source: string;
 }
 
 export interface RetrievedProviderOutput {
   readonly bytes: Uint8Array;
   readonly mimeType:
+    | "audio/mpeg"
     | "image/gif"
     | "image/jpeg"
     | "image/png"
@@ -613,14 +615,16 @@ export class VerifiedDownloadAdapter {
         throw inputError(context.correlationId);
       }
       if (
-        (mediaKind !== "image" && mediaKind !== "video") ||
+        !isDownloadMediaKind(mediaKind) ||
         typeof source !== "string"
       ) {
         throw inputError(context.correlationId);
       }
       const grant: OwnedRetrievalGrant = Object.freeze({
         expectedMime: null,
-        maxBytes: mediaKind === "image"
+        maxBytes: mediaKind === "audio"
+          ? MAX_SPEECH_AUDIO_BYTES
+          : mediaKind === "image"
           ? MAX_DIRECT_MEDIA_IMAGE_BYTES
           : MAX_DIRECT_MEDIA_VIDEO_BYTES,
         mediaKind,
@@ -2390,8 +2394,10 @@ function mediaKindForMime(mime: string): DownloadMediaKind | undefined {
 
 function directOutputKindForMime(
   mime: string,
-): "image" | "video" | undefined {
+): DownloadMediaKind | undefined {
   switch (mime) {
+    case "audio/mpeg":
+      return "audio";
     case "image/gif":
     case "image/jpeg":
     case "image/png":

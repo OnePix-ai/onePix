@@ -72,8 +72,8 @@ function agentFailureActionKey(
     case "execution_model_unavailable": return "agent.failure.action.changeModel";
     case "invalid_planning_input": return "agent.failure.action.checkSettings";
     case "prompt_too_large": return "agent.failure.action.reduceContext";
+    case "provider_configuration_invalid": return "agent.failure.action.reconfigureProvider";
     case "provider_authentication_failed":
-    case "provider_configuration_invalid":
     case "provider_permission_denied":
       return "agent.failure.action.checkSettings";
     case "provider_quota_exceeded": return "agent.failure.action.checkQuota";

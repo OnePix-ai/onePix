@@ -631,6 +631,11 @@ describe("ProviderSettings Token Plan Personal", () => {
     await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
     expect(fixture.create).toHaveBeenCalledWith({
       alias: "Alibaba Cloud Model Studio Token Plan Personal",
+      limits: {
+        first_byte_timeout_ms: 120_000,
+        idle_timeout_ms: 120_000,
+        total_timeout_ms: 180_000,
+      },
       template_id: "aliyun-token-plan-personal",
     });
   });

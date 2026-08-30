@@ -214,7 +214,9 @@ describe("onePix production templates", () => {
       expect(definition.summary).toMatch(/[\u3400-\u9fff].*[A-Za-z]|[A-Za-z].*[\u3400-\u9fff]/u);
       expect(definition.visualTraits.length).toBeGreaterThanOrEqual(3);
       expect(definition.visualTraits).toContain(`composition:${definition.composition}`);
-      expect(definition.compatibleInputs).toEqual([]);
+      expect(definition.compatibleInputs).toEqual(
+        definition.category === "image" ? ["image"] : [],
+      );
       expect(Object.keys(definition.parameters).sort(compareUtf8)).toEqual(
         expectedParameterNames,
       );
@@ -231,7 +233,7 @@ describe("onePix production templates", () => {
     const renderedFields = [...frame.matchAll(/data-onepix-field="([^"]+)"/gu)]
       .map((match) => match[1]!)
       .sort(compareUtf8);
-    expect(renderedFields).toEqual(expectedParameterNames);
+    expect(renderedFields).toEqual([...expectedParameterNames, "visual"].sort(compareUtf8));
     expect(new Set(renderedFields).size).toBe(renderedFields.length);
   });
 
@@ -339,8 +341,12 @@ describe("onePix production templates", () => {
       const bundle = await loader.load(entry.id, entry.version, entry.digest);
       expect(await computeTemplateBundleDigest(bundle.manifest)).toBe(entry.digest);
       expect(bundle.manifest.displayName).toMatch(/[\u3400-\u9fff]/u);
-      expect(bundle.manifest.agentMetadata.compatibleInputs).toEqual([]);
-      expect(bundle.manifest.capabilities).toEqual({ inputs: [], media: [] });
+      const expectedInputs = bundle.manifest.category === "image" ? ["image"] : [];
+      expect(bundle.manifest.agentMetadata.compatibleInputs).toEqual(expectedInputs);
+      expect(bundle.manifest.capabilities).toEqual({
+        inputs: expectedInputs,
+        media: expectedInputs,
+      });
       expect(bundle.manifest.assets).toEqual([
         { path: "assets/editorial.webp", role: "decoration" },
       ]);

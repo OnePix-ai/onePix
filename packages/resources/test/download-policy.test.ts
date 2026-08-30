@@ -344,6 +344,9 @@ describe("direct media output origin policies", () => {
     ["base64-only", "https://api.example.test/result.png", false],
     ["same-origin", "https://api.example.test/result.png", true],
     ["dashscope-managed", "https://result-01.oss-cn-beijing.aliyuncs.com/result.png", true],
+    ["dashscope-managed", "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/result.wav", true],
+    ["dashscope-managed", "https://dashscope-result-sz.oss-cn-shenzhen.aliyuncs.com/result.png", true],
+    ["dashscope-managed", "https://dashscope-a717.oss-accelerate.aliyuncs.com/result.png", true],
     ["ark-managed", "https://result-01.tos-cn-beijing.volces.com/result.png", true],
     ["kling-managed", "https://cdn-01.klingai.com/result.png", true],
   ] as const)("applies the immutable %s host rule", (policy_id, source, accepted) => {
@@ -358,6 +361,12 @@ describe("direct media output origin policies", () => {
   it.each([
     ["dashscope-managed", "https://result-01.oss-cn-beijing.aliyuncs.com.evil.test/result.png"],
     ["dashscope-managed", "https://result-01.oss-cn-chengdu.aliyuncs.com/result.png"],
+    ["dashscope-managed", "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com.evil.test/result.wav"],
+    ["dashscope-managed", "https://dashscope-result-sz.oss-cn-shenzhen.aliyuncs.com.evil.test/result.png"],
+    ["dashscope-managed", "https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/result.wav"],
+    ["dashscope-managed", "https://dashscope-a717.oss-accelerate.aliyuncs.com.evil.test/result.png"],
+    ["dashscope-managed", "https://dashscope-a717-extra.oss-accelerate.aliyuncs.com/result.png"],
+    ["dashscope-managed", "https://attacker-a717.oss-accelerate.aliyuncs.com/result.png"],
     ["ark-managed", "https://result-01.tos-cn-beijing.volces.com.evil.test/result.png"],
     ["ark-managed", "https://result-01.tos-cn-beijing.object.example.test/result.png"],
     ["kling-managed", "https://cdn-01.klingai.com.evil.test/result.png"],

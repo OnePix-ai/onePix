@@ -11,6 +11,8 @@ import {
   createDigitalHumanInput,
   createImageToVideoInput,
   createStandardInput,
+  standardDraftInputSchema,
+  type CapabilitySelection,
 } from "@onepix/application";
 import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
 import type { TemplateBundleRef } from "@onepix/domain";
@@ -33,6 +35,10 @@ export interface AgentExecutionRequestNormalizerDependencies {
   resolveDefaultTemplate(
     kind: "standard" | "asset-based",
   ): Promise<TemplateBundleRef>;
+  resolveSpeechVoiceId(
+    selection: CapabilitySelection,
+    requestedVoiceId: string | undefined,
+  ): Promise<string | undefined>;
 }
 
 function schemaMismatch(): AgentPlanningFailure {
@@ -65,6 +71,24 @@ async function resolveDefaultTemplate(
 ): Promise<TemplateBundleRef> {
   try {
     return await dependencies.resolveDefaultTemplate(kind);
+  } catch (error) {
+    if (error instanceof AgentPlanningFailure) throw error;
+    throw unexpectedInternalFailure();
+  }
+}
+
+async function resolveSpeechVoiceId(
+  dependencies: AgentExecutionRequestNormalizerDependencies,
+  selection: CapabilitySelection,
+  requestedVoiceId: string | undefined,
+): Promise<string> {
+  try {
+    const voiceId = await dependencies.resolveSpeechVoiceId(
+      selection,
+      requestedVoiceId,
+    );
+    if (voiceId === undefined) throw schemaMismatch();
+    return voiceId;
   } catch (error) {
     if (error instanceof AgentPlanningFailure) throw error;
     throw unexpectedInternalFailure();
@@ -130,12 +154,34 @@ export class DeterministicAgentExecutionRequestNormalizer
 
       let input;
       switch (kind) {
-        case "standard":
-          input = createStandardInput(executionRequest.input, {
-            defaultTemplate:
-              await resolveDefaultTemplate(this.dependencies, "standard"),
+        case "standard": {
+          const draft = standardDraftInputSchema.parse(executionRequest.input);
+          const defaultTemplate = await resolveDefaultTemplate(
+            this.dependencies,
+            "standard",
+          );
+          const currentDraft = draft.template?.id === defaultTemplate.id
+            ? { ...draft, template: defaultTemplate }
+            : draft;
+          const resolvedDraft = currentDraft.speech.mode === "direct"
+            ? {
+              ...currentDraft,
+              speech: {
+                ...currentDraft.speech,
+                speed: currentDraft.speech.speed ?? 1,
+                voice_id: await resolveSpeechVoiceId(
+                  this.dependencies,
+                  currentDraft.speech.selection,
+                  currentDraft.speech.voice_id,
+                ),
+              },
+            }
+            : currentDraft;
+          input = createStandardInput(resolvedDraft, {
+            defaultTemplate,
           });
           break;
+        }
         case "asset-based":
           input = createAssetBasedInput(executionRequest.input, {
             defaultTemplate:

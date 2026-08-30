@@ -197,9 +197,16 @@ class DeterministicTextPort implements TextGenerationPort {
   ) {
     const request = textGenerationRequestSchema.parse(requestValue);
     this.#dependencies.onCall?.("text.generate");
-    const separator = request.prompt.indexOf("\n");
-    const operation = request.prompt.slice(0, separator);
-    const input = JSON.parse(request.prompt.slice(separator + 1)) as Record<
+    const protocol = request.prompt.startsWith("Return valid JSON only.\n")
+      ? request.prompt.slice("Return valid JSON only.\n".length)
+      : request.prompt;
+    const operationSeparator = protocol.indexOf("\n");
+    const inputSeparator = protocol.indexOf("\nINPUT\n");
+    if (operationSeparator <= 0 || inputSeparator <= operationSeparator) {
+      throw new TypeError("Deterministic text prompt is invalid");
+    }
+    const operation = protocol.slice(0, operationSeparator);
+    const input = JSON.parse(protocol.slice(inputSeparator + "\nINPUT\n".length)) as Record<
       string,
       unknown
     >;

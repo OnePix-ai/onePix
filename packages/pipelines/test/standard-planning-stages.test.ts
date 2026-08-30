@@ -624,13 +624,28 @@ describe("Standard planning stages", () => {
     );
   });
 
+  it("counts CJK characters as lexical units for visual prompt bounds", async () => {
+    const fixture = planningFixture({
+      generatedVisualPrompts: ["白兔闻花", "抱着萝卜"],
+    });
+    let context = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+    context = await generateContent(context, fixture.services, signal);
+    context = await determineTitle(context, fixture.services, signal);
+    context = await planVisuals(context, fixture.services, signal);
+
+    expect(context.visual_prompts).toEqual([
+      "Cinematic: 白兔闻花",
+      "Cinematic: 抱着萝卜",
+    ]);
+  });
+
   it("preserves ordinary Basic/Bearer prose and ordinary web URLs at every checkpoint", async () => {
     const fixture = planningFixture({
       generatedNarrations: ["Basic introduction", "Bearer instrument"],
       generatedTitle: "Basic Bearer prose",
       generatedVisualPrompts: [
-        "visit https://example.test/first",
-        "watch wss://example.test/second",
+        "visit https://example.test",
+        "watch wss://example.test",
       ],
     });
     let context = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
@@ -640,8 +655,8 @@ describe("Standard planning stages", () => {
     expect(context.title).toBe("Basic Bearer pr");
     context = await planVisuals(context, fixture.services, signal);
     expect(context.visual_prompts).toEqual([
-      "Cinematic: visit https://example.test/first",
-      "Cinematic: watch wss://example.test/second",
+      "Cinematic: visit https://example.test",
+      "Cinematic: watch wss://example.test",
     ]);
   });
 

@@ -322,13 +322,38 @@ async function runCase(fixture: DirectTtsFixture, caseId: CaseId): Promise<void>
     failure: {
       code: expected[0],
       correlation_id: CORRELATION_ID,
-      detail: "Speech provider operation failed",
+      detail: expectedFailureDetail(fixture, caseId),
       phase: expected[1],
       provider_id: fixture.template_id,
     },
   });
   if (caseId === "cancellation-before-request") expect(requests).toHaveLength(0);
   else expect(requests).toHaveLength(1);
+}
+
+function expectedFailureDetail(
+  fixture: DirectTtsFixture,
+  caseId: CaseId,
+): string {
+  const statuses: Partial<Record<CaseId, number>> = {
+    "bad-request": 400,
+    authentication: 401,
+    permission: 403,
+    "rate-limit": 429,
+    server: 500,
+  };
+  const status = statuses[caseId];
+  if (status !== undefined) return `HTTP ${status}`;
+  if (caseId === "malformed-response") {
+    return "TTS_RESPONSE_DECODE_INVALID:application/json";
+  }
+  if (caseId === "oversized-response") {
+    return `TTS_RESPONSE_DECODE_INVALID:${
+      fixture.success.headers["content-type"] ?? "missing"
+    }`;
+  }
+  if (caseId === "invalid-audio") return "TTS_AUDIO_FINALIZATION_FAILED";
+  return "Speech provider operation failed";
 }
 
 async function loadDirectTtsFixture(

@@ -222,7 +222,7 @@ function contextFixture(options: ContextOptions = {}): StandardContextV1 {
     bundle: template,
     canvas: { height: 1920, width: 1080 },
     category,
-    compatible_resource_fields: [],
+    compatible_resource_fields: category === "image" ? ["visual"] : [],
     default_parameters: { caption_color: "white" },
     frame_template: "template.1080x1920.default",
     media_workflow: category === "static" ? null : `workflow.${category}.default`,
@@ -374,6 +374,7 @@ function createHarness(options: HarnessOptions = {}) {
   const submissions: Parameters<StandardServices["assets"]["submitWorkflow"]>[0][] = [];
   const collections: Parameters<StandardServices["assets"]["collectWorkflow"]>[0][] = [];
   const cancellations: Parameters<StandardServices["assets"]["cancelWorkflow"]>[0][] = [];
+  const directVisualParameters: unknown[] = [];
   const renders: Parameters<StandardServices["assets"]["render"]>[0][] = [];
   const staticRenders: Parameters<StandardServices["assets"]["publishStatic"]>[0][] = [];
   const segmentJobs: Extract<MediaJob, { readonly kind: "segment" }>[] = [];
@@ -411,6 +412,7 @@ function createHarness(options: HarnessOptions = {}) {
         };
       },
       async generateImage(request) {
+        directVisualParameters.push(request.parameters);
         const index = Number(request.prompt.split(" ").at(-1));
         operations.push(`visual:${index}`);
         return {
@@ -420,6 +422,7 @@ function createHarness(options: HarnessOptions = {}) {
         };
       },
       async generateVideo(request) {
+        directVisualParameters.push(request.parameters);
         const index = Number(request.prompt.split(" ").at(-1));
         operations.push(`visual:${index}`);
         return {
@@ -576,6 +579,7 @@ function createHarness(options: HarnessOptions = {}) {
   return {
     cancellations,
     collections,
+    directVisualParameters,
     operations,
     progress,
     registered,
@@ -913,10 +917,9 @@ describe("Standard produce_assets", () => {
         caption_color: "white",
         frame_index: 0,
         narration: "Narration 0",
-        visual_path: "frames/0/visual.png",
       },
       purpose: "frame",
-      resource_grants: {},
+      resource_grants: { visual: artifact(20, "image") },
       task_id: taskId,
     });
     expect(Object.isFrozen(result)).toBe(true);
@@ -961,6 +964,26 @@ describe("Standard produce_assets", () => {
               { image: null, video: "frames/1/visual.mp4" },
             ],
       );
+    },
+  );
+
+  it.each(["image", "video"] as const)(
+    "keeps template render parameters out of direct %s provider requests",
+    async (category) => {
+      const harness = createHarness();
+
+      await produceAssets(
+        contextFixture({ category, frameCount: 1 }),
+        harness.services,
+        new AbortController().signal,
+        harness.runtime,
+      );
+
+      expect(harness.directVisualParameters).toEqual([{}]);
+      expect(harness.renders[0]?.parameters).toMatchObject({
+        caption_color: "white",
+        frame_index: 0,
+      });
     },
   );
 

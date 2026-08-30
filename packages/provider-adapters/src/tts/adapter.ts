@@ -20,12 +20,20 @@ import {
   type ProviderSemaphoreClock,
 } from "../core/semaphore.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
-import type { DirectSpeechAudioFinalizerPort } from "../speech/contracts.js";
+import {
+  DirectSpeechAudioFinalizationError,
+  DirectSpeechAudioRetrievalError,
+  type DirectSpeechAudioFinalizerPort,
+  type DirectSpeechAudioRetrieverPort,
+} from "../speech/contracts.js";
 import type { DirectTtsProtocolBinding } from "./binding.js";
 import type { DirectTtsHttpTransport } from "./http.js";
 import { buildTtsRequest, validateTtsRequestAuthority } from "./request.js";
 import {
   decodeTtsResponse,
+  MAX_DIRECT_TTS_AUDIO_BYTES,
+  safeTtsResponseMetadataFailureDetail,
+  safeTtsResponseFailureDetail,
   snapshotTtsHttpResponseMetadata,
 } from "./response.js";
 import {
@@ -44,6 +52,7 @@ export interface DirectTtsAdapterDependencies {
   readonly concurrency: ProviderConcurrencyRegistry;
   readonly finalizer: DirectSpeechAudioFinalizerPort;
   readonly http: DirectTtsHttpTransport;
+  readonly retriever?: DirectSpeechAudioRetrieverPort;
   readonly snapshot_id: ProviderSnapshotId;
 }
 
@@ -52,11 +61,20 @@ export function snapshotDirectTtsAdapterDependencies(
 ): DirectTtsAdapterDependencies {
   try {
     if (!isPlainRecord(value)) throw invalidAdapter();
-    const expected = ["clock", "concurrency", "finalizer", "http", "snapshot_id"] as const;
+    const expected = [
+      "clock",
+      "concurrency",
+      "finalizer",
+      "http",
+      "retriever",
+      "snapshot_id",
+    ] as const;
     const keys = Reflect.ownKeys(value);
     if (
-      keys.length !== expected.length ||
-      keys.some((key) => typeof key !== "string" || !expected.includes(key as never))
+      keys.some((key) => typeof key !== "string" || !expected.includes(key as never)) ||
+      !["clock", "concurrency", "finalizer", "http", "snapshot_id"].every((key) =>
+        keys.includes(key)
+      )
     ) {
       throw invalidAdapter();
     }
@@ -64,11 +82,15 @@ export function snapshotDirectTtsAdapterDependencies(
     const concurrency = ownEnumerableData(value, "concurrency");
     const finalizer = ownEnumerableData(value, "finalizer");
     const http = ownEnumerableData(value, "http");
+    const retriever = keys.includes("retriever")
+      ? ownEnumerableData(value, "retriever")
+      : undefined;
     const snapshotId = ownEnumerableData(value, "snapshot_id");
     if (
       !isProviderClock(clock) ||
       !(concurrency instanceof ProviderConcurrencyRegistry) ||
       !isFinalizer(finalizer) ||
+      (retriever !== undefined && !isRetriever(retriever)) ||
       !isHttp(http)
     ) {
       throw invalidAdapter();
@@ -86,6 +108,14 @@ export function snapshotDirectTtsAdapterDependencies(
         request: (...args: Parameters<DirectTtsHttpTransport["request"]>) =>
           Reflect.apply(request, http, args),
       }),
+      ...(retriever === undefined
+        ? {}
+        : {
+            retriever: Object.freeze({
+              retrieve: (...args: Parameters<DirectSpeechAudioRetrieverPort["retrieve"]>) =>
+                Reflect.apply(retriever.retrieve, retriever, args),
+            }),
+          }),
       snapshot_id: providerSnapshotIdSchema.parse(snapshotId),
     });
   } catch {
@@ -131,10 +161,22 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
     signal: AbortSignal,
   ): Promise<SpeechSynthesisResult> {
     let request: SpeechSynthesisRequest;
+    let providerRequest: SpeechSynthesisRequest;
     try {
       request = pinTtsRequest(requestValue);
+      providerRequest = pinTtsRequest({
+        ...request,
+        format: this.#binding.formats.includes(request.format)
+          ? request.format
+          : this.#binding.formats[0],
+      });
       if (!(signal instanceof AbortSignal)) throw invalidAdapter();
-      validateTtsRequestAuthority(this.#binding, this.#profile, request, this.#model);
+      validateTtsRequestAuthority(
+        this.#binding,
+        this.#profile,
+        providerRequest,
+        this.#model,
+      );
     } catch {
       throw this.#failure(
         "CONFIG_INVALID",
@@ -151,7 +193,12 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
         { deadline_at_ms: deadlineAtMs, signal },
         () => executeProviderOperation({
           clock: this.#dependencies.clock,
-          operation: () => this.#synthesizeAttempt(request, signal, deadlineAtMs),
+          operation: () => this.#synthesizeAttempt(
+            request,
+            providerRequest,
+            signal,
+            deadlineAtMs,
+          ),
           policy: {
             deadline_at_ms: deadlineAtMs,
             initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
@@ -170,12 +217,13 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
 
   async #synthesizeAttempt(
     request: SpeechSynthesisRequest,
+    providerRequest: SpeechSynthesisRequest,
     signal: AbortSignal,
     deadlineAtMs: number,
   ): Promise<SpeechSynthesisResult> {
     let input;
     try {
-      input = buildTtsRequest(this.#binding, this.#profile, request, {
+      input = buildTtsRequest(this.#binding, this.#profile, providerRequest, {
         deadline_at_ms: deadlineAtMs,
         now_ms: this.#dependencies.clock.now(),
       }, this.#model);
@@ -187,48 +235,135 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
     try {
       metadata = snapshotTtsHttpResponseMetadata(response);
     } catch {
-      throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
+      throw this.#failure(
+        "OUTPUT_INVALID",
+        request.correlation_id,
+        "decode",
+        false,
+        undefined,
+        safeTtsResponseMetadataFailureDetail(response),
+      );
     }
     this.#throwForStatus(metadata, request.correlation_id);
     let decoded;
     try {
       decoded = decodeTtsResponse(this.#binding, response);
     } catch {
-      throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
+      throw this.#failure(
+        "OUTPUT_INVALID",
+        request.correlation_id,
+        "decode",
+        false,
+        undefined,
+        safeTtsResponseFailureDetail(response) ??
+          `TTS_RESPONSE_DECODE_INVALID:${safeTtsContentType(metadata.headers)}`,
+      );
     }
+    let ownedBytes: Uint8Array | undefined;
     try {
+      if (decoded.kind === "bytes") {
+        ownedBytes = decoded.bytes;
+      } else {
+        const retriever = this.#dependencies.retriever;
+        if (retriever === undefined) {
+          throw this.#failure(
+            "OUTPUT_INVALID",
+            request.correlation_id,
+            "decode",
+            false,
+            undefined,
+            "TTS_AUDIO_RETRIEVAL_FAILED",
+          );
+        }
+        try {
+          const retrieved = await retriever.retrieve({
+            correlation_id: request.correlation_id,
+            source: decoded.source,
+            task_id: request.task_id,
+          }, signal);
+          ownedBytes = snapshotRetrievedAudioBytes(retrieved);
+        } catch (error) {
+          if (signal.aborted) {
+            throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
+          }
+          if (this.#isAdapterFailure(error, request.correlation_id)) throw error;
+          const detail = error instanceof DirectSpeechAudioRetrievalError
+            ? error.kind === "policy-denied" &&
+                safeTtsTargetHost(error.target_host) !== undefined
+              ? `TTS_AUDIO_RETRIEVAL_FAILED:policy-denied:host=${safeTtsTargetHost(error.target_host)}`
+              : `TTS_AUDIO_RETRIEVAL_FAILED:${error.kind}`
+            : "TTS_AUDIO_RETRIEVAL_FAILED";
+          throw this.#failure(
+            "OUTPUT_INVALID",
+            request.correlation_id,
+            "decode",
+            false,
+            undefined,
+            detail,
+          );
+        }
+      }
       let finalized;
       try {
         finalized = await this.#dependencies.finalizer.finalize({
           budget: request.budget,
-          bytes: decoded.bytes,
+          bytes: ownedBytes,
           correlation_id: request.correlation_id,
           requested_format: request.format,
           source_audio_format: decoded.source_audio_format,
           task_id: request.task_id,
         }, signal);
-      } catch {
+      } catch (error) {
         if (signal.aborted) {
           throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
         }
-        throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
+        throw this.#failure(
+          "OUTPUT_INVALID",
+          request.correlation_id,
+          "decode",
+          false,
+          undefined,
+          error instanceof DirectSpeechAudioFinalizationError
+            ? `TTS_AUDIO_FINALIZATION_FAILED:${error.kind}`
+            : "TTS_AUDIO_FINALIZATION_FAILED",
+        );
       }
       const result = speechSynthesisResultSchema.safeParse({
         adapter: this.#profile.adapter,
         ...finalized,
         diagnostics: [],
       });
-      if (
-        !result.success ||
-        result.data.artifact.task_id !== request.task_id ||
-        result.data.format !== request.format ||
-        result.data.duration_seconds > request.budget.max_duration_seconds
-      ) {
-        throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
+      if (!result.success) {
+        throw this.#failure(
+          "OUTPUT_INVALID",
+          request.correlation_id,
+          "decode",
+          false,
+          undefined,
+          "TTS_FINALIZED_RESULT_INVALID:schema",
+        );
       }
-      return Object.freeze(result.data);
+      const data = result.data;
+      const invalidResultKind = data.artifact.task_id !== request.task_id
+        ? "task"
+        : data.format !== request.format
+        ? "format"
+        : data.duration_seconds > request.budget.max_duration_seconds
+        ? "duration-budget"
+        : undefined;
+      if (invalidResultKind !== undefined) {
+        throw this.#failure(
+          "OUTPUT_INVALID",
+          request.correlation_id,
+          "decode",
+          false,
+          undefined,
+          `TTS_FINALIZED_RESULT_INVALID:${invalidResultKind}`,
+        );
+      }
+      return Object.freeze(data);
     } finally {
-      decoded.bytes.fill(0);
+      ownedBytes?.fill(0);
     }
   }
 
@@ -262,11 +397,26 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
     correlationId: string,
   ): void {
     if (response.status >= 200 && response.status < 300) return;
+    const detail = `HTTP ${String(response.status)}`;
     if (response.status === 401) {
-      throw this.#failure("AUTHENTICATION_FAILED", correlationId, "submit", false);
+      throw this.#failure(
+        "AUTHENTICATION_FAILED",
+        correlationId,
+        "submit",
+        false,
+        undefined,
+        detail,
+      );
     }
     if (response.status === 403) {
-      throw this.#failure("PERMISSION_DENIED", correlationId, "submit", false);
+      throw this.#failure(
+        "PERMISSION_DENIED",
+        correlationId,
+        "submit",
+        false,
+        undefined,
+        detail,
+      );
     }
     if (response.status === 429) {
       throw this.#failure(
@@ -275,12 +425,27 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
         "submit",
         true,
         parseRetryAfter(response.headers["retry-after"], this.#dependencies.clock.now()),
+        detail,
       );
     }
     if (response.status >= 500 && response.status <= 599) {
-      throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "submit", true);
+      throw this.#failure(
+        "UPSTREAM_UNAVAILABLE",
+        correlationId,
+        "submit",
+        true,
+        undefined,
+        detail,
+      );
     }
-    throw this.#failure("UPSTREAM_REJECTED", correlationId, "submit", false);
+    throw this.#failure(
+      "UPSTREAM_REJECTED",
+      correlationId,
+      "submit",
+      false,
+      undefined,
+      detail,
+    );
   }
 
   #failure(
@@ -289,12 +454,13 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
     phase: ProviderFailurePhase,
     retryable: boolean,
     retryAfterMs?: number,
+    detail = "Speech provider operation failed",
   ): ProviderOperationError {
     return new ProviderOperationError(createProviderFailure({
       adapter: this.#profile.adapter,
       code,
       correlation_id: correlationId,
-      detail: "Speech provider operation failed",
+      detail,
       model_id: this.#model.model_id,
       phase,
       provider_id: this.#profile.provider_id,
@@ -333,6 +499,40 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
       value.failure.model_id === this.#model.model_id &&
       value.failure.provider_id === this.#profile.provider_id &&
       value.failure.detail === "Speech provider operation failed";
+  }
+}
+
+function safeTtsContentType(headers: Readonly<Record<string, string>>): string {
+  const mediaType = headers["content-type"]?.split(";", 1)[0]?.trim()
+    .toLowerCase();
+  switch (mediaType) {
+    case "application/json":
+    case "application/octet-stream":
+    case "audio/mpeg":
+    case "audio/mp3":
+    case "audio/wav":
+    case "audio/x-wav":
+      return mediaType;
+    case undefined:
+    case "":
+      return "missing";
+    default:
+      return "other";
+  }
+}
+
+function safeTtsTargetHost(value: string | undefined): string | undefined {
+  if (
+    value === undefined ||
+    value.length > 253 ||
+    !value.includes(".oss-") ||
+    !value.endsWith(".aliyuncs.com") ||
+    !/^[a-z0-9.-]+$/u.test(value)
+  ) return undefined;
+  try {
+    return new URL(`https://${value}`).hostname === value ? value : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -420,6 +620,35 @@ function isFinalizer(value: unknown): value is DirectSpeechAudioFinalizerPort {
 
 function isHttp(value: unknown): value is DirectTtsHttpTransport {
   return value !== null && typeof value === "object" && hasDataMethod(value, "request");
+}
+
+function isRetriever(value: unknown): value is DirectSpeechAudioRetrieverPort {
+  return value !== null && typeof value === "object" && hasDataMethod(value, "retrieve");
+}
+
+function snapshotRetrievedAudioBytes(value: unknown): Uint8Array {
+  if (!isPlainRecord(value)) throw invalidAdapter();
+  const keys = Reflect.ownKeys(value);
+  if (
+    keys.length !== 2 ||
+    !keys.includes("bytes") ||
+    !keys.includes("mime_type") ||
+    keys.some((key) => typeof key !== "string")
+  ) {
+    throw invalidAdapter();
+  }
+  const bytes = ownEnumerableData(value, "bytes");
+  const mimeType = ownEnumerableData(value, "mime_type");
+  if (
+    !(bytes instanceof Uint8Array) ||
+    bytes.byteLength < 1 ||
+    bytes.byteLength > MAX_DIRECT_TTS_AUDIO_BYTES ||
+    mimeType !== "audio/mpeg"
+  ) {
+    if (bytes instanceof Uint8Array) bytes.fill(0);
+    throw invalidAdapter();
+  }
+  return bytes;
 }
 
 function hasDataMethod(value: unknown, name: string): boolean {

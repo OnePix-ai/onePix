@@ -12,7 +12,12 @@ const visualFailure = Object.freeze({
 function hasBoundedWordCount(value: string, min: number, max: number): boolean {
   const text = value.trim();
   if (text.length === 0) return false;
-  const count = text.split(/\s+/u).length;
+  const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+  const cjkCount = text.match(cjk)?.length ?? 0;
+  const nonCjkWords = text
+    .replace(cjk, " ")
+    .match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
+  const count = cjkCount + nonCjkWords;
   return count >= min && count <= max;
 }
 

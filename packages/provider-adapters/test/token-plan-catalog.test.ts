@@ -109,7 +109,27 @@ describe("Token Plan Personal catalog", () => {
         "realtime-speech",
       ],
       display_name: "Alibaba Cloud Model Studio Token Plan Personal",
-      editable_fields: [{ kind: "model-id", name: "model_id" }],
+      editable_fields: [
+        { kind: "model-id", name: "model_id" },
+        {
+          kind: "integer",
+          maximum: 300_000,
+          minimum: 30_000,
+          name: "first_byte_timeout_ms",
+        },
+        {
+          kind: "integer",
+          maximum: 300_000,
+          minimum: 30_000,
+          name: "idle_timeout_ms",
+        },
+        {
+          kind: "integer",
+          maximum: 600_000,
+          minimum: 60_000,
+          name: "total_timeout_ms",
+        },
+      ],
       invocation_scopes: ["agent-interactive", "direct"],
       model_catalog: {
         descriptor_source: "provider",
@@ -124,6 +144,11 @@ describe("Token Plan Personal catalog", () => {
           kind: "https",
           origin: TOKEN_PLAN_ORIGIN,
           proxy: null,
+        },
+        limits: {
+          first_byte_timeout_ms: 120_000,
+          idle_timeout_ms: 120_000,
+          total_timeout_ms: 180_000,
         },
         result_origins: [
           "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",

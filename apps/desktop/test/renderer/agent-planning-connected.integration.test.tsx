@@ -406,6 +406,9 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
       async resolveDefaultTemplate() {
         return TEMPLATE;
       },
+      async resolveSpeechVoiceId(_selection, requestedVoiceId) {
+        return requestedVoiceId ?? "zh-CN-YunjianNeural";
+      },
     }),
     onTransition: (session) => service.publishTransition(session),
     preparer,

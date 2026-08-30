@@ -822,8 +822,8 @@ describe("inline Agent planning workspace", () => {
     ],
     [
       "provider_configuration_invalid",
-      "the planning provider configuration is invalid",
-      "Check onePix settings and try again",
+      "the planning provider or its stored API credential is not configured correctly",
+      "Open Provider settings, re-save the API credential, and check the Agent model configuration",
       false,
     ],
     [

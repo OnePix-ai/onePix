@@ -12,6 +12,7 @@ import type {
 import {
   artifactRecordSchema,
   resourceRefSchema,
+  templateBundleRefSchema,
   type ArtifactRecord,
   type TaskId,
 } from "@onepix/domain";
@@ -35,6 +36,8 @@ import {
   StandardArtifactManifestRegistry,
   StandardMediaService,
 } from "../src/utility/standard/media-service.js";
+import { mapProviderFailure } from
+  "../src/utility/standard/content-service.js";
 import {
   createUtilityStandardServices,
   type UtilityStandardServiceDependencies,
@@ -44,11 +47,11 @@ import {
   UtilityStandardCapabilityRegistry,
 } from "../src/utility/standard/visual-service.js";
 
-const defaultTemplate = {
-  digest: "0aaf9ed1a4406d1962dff8b3804719dfe052ca9a373c3728ef52dbda6cfe52d7",
+const defaultTemplate = templateBundleRefSchema.parse({
+  digest: "732df21df6937ce2aa063cbbc99c2081750a3ee85658f24adeb9b11b99c33b5e",
   id: "onepix.1080x1920.image-default",
   version: "1.0.0",
-} as const;
+});
 const taskId = "task_01k00000000000000000000000" as TaskId;
 const fixtureProfileId =
   "provider_profile_00000000000000000000000000";
@@ -139,6 +142,7 @@ function utilityStandardFixture(options: {
   readonly audit?: (operation: string) => void;
   readonly fixtureCapabilities: boolean;
   readonly speech?: SpeechSynthesisPort;
+  readonly templateInputs?: readonly ("image" | "video")[];
   readonly text?: TextGenerationPort;
 } = { fixtureCapabilities: true }) {
   const clock = { now: () => new Date("2026-07-26T00:00:00.000Z") };
@@ -152,13 +156,16 @@ function utilityStandardFixture(options: {
         return {
           manifest: {
             agentMetadata: {
-              compatibleInputs: [],
+              compatibleInputs: [...(options.templateInputs ?? [])],
               summary: "Fixture bundle.",
               tags: ["fixture"],
               visualTraits: ["fixture"],
             },
             assets: [],
-            capabilities: { inputs: [], media: [] },
+            capabilities: {
+              inputs: [...(options.templateInputs ?? [])],
+              media: [...(options.templateInputs ?? [])],
+            },
             canvas: { dpr: 1, height: 1920, width: 1080 },
             category: "image",
             digest: bundleDigest,
@@ -282,6 +289,326 @@ function publishingSpeech(
 }
 
 describe("Utility Standard service assembly", () => {
+  it("shows a safe HTTP status for a rejected Provider request", () => {
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-image", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "Authorization: Bearer visual-secret https://private.example/result",
+      model_id: "image-model",
+      phase: "decode",
+      provider_id: "image-provider",
+      retryable: false,
+    }), "Vision")).toMatchObject({
+      code: "PROVIDER_REJECTED",
+      message: "Vision provider returned invalid output (phase: decode)",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-image", version: "1.0.0" },
+      code: "CONFIG_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "Authorization: Bearer visual-secret",
+      model_id: "image-model",
+      phase: "configure",
+      provider_id: "image-provider",
+      retryable: false,
+    }), "Vision")).toMatchObject({
+      code: "CONFIG_MISSING",
+      message: "Vision provider configuration or request is invalid (phase: configure)",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-image", version: "1.0.0" },
+      code: "UPSTREAM_UNAVAILABLE",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "DASHSCOPE_IMAGE_MATERIALIZATION_FAILED:host=dashscope-result-sz[.]oss-cn-shenzhen[.]aliyuncs[.]com:kind=download-policy-denied",
+      model_id: "image-model",
+      phase: "download",
+      provider_id: "image-provider",
+      retryable: false,
+    }), "Vision")).toMatchObject({
+      code: "PROVIDER_TRANSIENT",
+      message: "Vision result download or validation failed (host: dashscope-result-sz.oss-cn-shenzhen.aliyuncs.com; kind: download-policy-denied)",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "UPSTREAM_REJECTED",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "HTTP 400",
+      model_id: "speech-model",
+      phase: "submit",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      code: "PROVIDER_REJECTED",
+      message: "Speech provider rejected the request (HTTP 400)",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "Speech provider operation failed",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      code: "PROVIDER_REJECTED",
+      message: "Speech provider returned invalid output",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_RESPONSE_DECODE_INVALID:application/json",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech provider returned invalid output (Content-Type: application/json)",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_JSON_RESPONSE_AUDIO_URL:output.audio_url:https-valid",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech provider returned an audio URL instead of audio bytes (schema: output.audio_url; URL class: https-valid)",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_JSON_RESPONSE_PROVIDER_ERROR",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech provider returned an error envelope with HTTP 2xx",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_JSON_RESPONSE_OUTPUT_ENVELOPE",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech provider returned an unsupported JSON output envelope",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_JSON_RESPONSE_AUDIO_DATA",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech provider returned unsupported JSON audio data",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_AUDIO_RETRIEVAL_FAILED:policy-denied",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech audio download was blocked by the result-source policy or upstream connection",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_AUDIO_RETRIEVAL_FAILED:policy-denied:host=dashscope-result.audio.oss-cn-beijing.aliyuncs.com",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech audio download was blocked by the result-source policy or upstream connection (host: dashscope-result.audio.oss-cn-beijing.aliyuncs.com)",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_AUDIO_FINALIZATION_FAILED:output-duration-invalid",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech audio finalization produced invalid duration metadata",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_AUDIO_FINALIZATION_FAILED:output-probe-process-invalid",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech audio finalization could not run FFprobe",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_AUDIO_FINALIZATION_FAILED:output-probe-output-invalid",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech audio finalization received invalid FFprobe output",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_FINALIZED_RESULT_INVALID:duration-budget",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech audio exceeds the task duration budget",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "SPEECH_WRAPPER_RESULT_INVALID:adapter",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech result adapter identity does not match the selected provider",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "SPEECH_OUTPUT_FAILURE_CLASS:provider-generic",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech provider returned invalid output before a specific diagnostic was available",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "SPEECH_OUTPUT_FAILURE_CLASS:diagnostic",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech synthesis reported invalid media output",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "SPEECH_OUTPUT_FAILURE_CLASS:tts",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech TTS adapter returned an unclassified invalid output",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "SPEECH_OUTPUT_FAILURE_CLASS:tts-retrieval",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech TTS audio retrieval returned an unclassified invalid output",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "SPEECH_OUTPUT_FAILURE_CLASS:tts-response",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech TTS response decoding returned an unclassified invalid output",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "SPEECH_OUTPUT_FAILURE_CLASS:tts-finalization",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech TTS audio finalization returned an unclassified invalid output",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "SPEECH_OUTPUT_FAILURE_CLASS:workflow",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech workflow returned an unclassified invalid output",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "SPEECH_OUTPUT_FAILURE_CLASS:other",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech provider returned an unclassified invalid output",
+    });
+    expect(mapProviderFailure(createProviderFailure({
+      adapter: { id: "fixture-speech", version: "1.0.0" },
+      code: "OUTPUT_INVALID",
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "TTS_RESPONSE_METADATA_INVALID:keys",
+      model_id: "speech-model",
+      phase: "decode",
+      provider_id: "speech-provider",
+      retryable: false,
+    }), "Speech")).toMatchObject({
+      message: "Speech provider returned structurally invalid HTTP response metadata (class: keys)",
+    });
+  });
+
   it("routes V2 Text through an exact profile and never reads retained defaults", async () => {
     const fixture = utilityStandardFixture({ fixtureCapabilities: false });
     const profileA = "provider_profile_01k00000000000000000000001";
@@ -366,6 +693,20 @@ describe("Utility Standard service assembly", () => {
       },
     });
     expect(fixture.externalRequests).toEqual([]);
+  });
+
+  it("maps a reviewed image input capability to the visual render grant", async () => {
+    const fixture = utilityStandardFixture({
+      fixtureCapabilities: true,
+      templateInputs: ["image"],
+    });
+
+    await expect(fixture.services.templates.describe(
+      defaultTemplate,
+      new AbortController().signal,
+    )).resolves.toMatchObject({
+      compatible_resource_fields: ["visual"],
+    });
   });
 
   it("does not register a null-trace Standard definition in production composition", () => {
@@ -910,6 +1251,85 @@ describe("Utility Standard service assembly", () => {
       width: 32,
     }, signal)).rejects.toBe(videoFailure);
     expect(resolved).toEqual([imageSelection, videoSelection]);
+  });
+
+  it("maps direct visual provider failures without exposing provider detail", async () => {
+    const secret = "Authorization: Bearer visual-secret";
+    const profileId = "provider_profile_01j00000000000000000000004";
+    const selection = (mediaKind: "image" | "video") => ({
+      model_id: `${mediaKind}-failure`,
+      profile_id: profileId,
+      provider_id: "provider-visual",
+    });
+    const failure = (
+      mediaKind: "image" | "video",
+      code: "UPSTREAM_REJECTED" | "UPSTREAM_UNAVAILABLE",
+    ) => new ProviderOperationError(createProviderFailure({
+      adapter: { id: "fixture-direct", version: "1.0.0" },
+      code,
+      correlation_id: "correlation_01k00000000000000000000001",
+      detail: `${secret} https://private.example/result`,
+      model_id: `${mediaKind}-failure`,
+      phase: mediaKind === "image" ? "download" : "submit",
+      provider_id: "provider-visual",
+      retryable: code === "UPSTREAM_UNAVAILABLE",
+    }));
+    const descriptor = (mediaKind: "image" | "video") => ({
+      adapter: { id: "fixture-direct", version: "1.0.0" },
+      execution: "direct" as const,
+      media_kind: mediaKind,
+      registry_identity: null,
+      runninghub_eligible: false as const,
+      selection: selection(mediaKind),
+      supports_cancel: false as const,
+    });
+    const visual = new StandardVisualService({
+      artifactManifest: new StandardArtifactManifestRegistry(),
+      artifactStore: memoryArtifacts({
+        now: () => new Date("2026-08-30T00:00:00.000Z"),
+      }),
+      registry: new UtilityStandardCapabilityRegistry([
+        {
+          descriptor: descriptor("image"),
+          image: { async generate() { throw failure("image", "UPSTREAM_UNAVAILABLE"); } },
+          profile_id: profileId,
+        },
+        {
+          descriptor: descriptor("video"),
+          profile_id: profileId,
+          video: { async generate() { throw failure("video", "UPSTREAM_REJECTED"); } },
+        },
+      ]),
+    });
+    const request = (mediaKind: "image" | "video") => ({
+      correlation_id: "correlation_01k00000000000000000000001",
+      height: 32,
+      inputs: [],
+      parameters: {},
+      prompt: "Safe visual request.",
+      selection: selection(mediaKind),
+      task_id: taskId,
+      width: 32,
+    });
+
+    const [imageError, videoError] = await Promise.all([
+      visual.generateImage(request("image"), new AbortController().signal)
+        .catch((error: unknown) => error),
+      visual.generateVideo(request("video"), new AbortController().signal)
+        .catch((error: unknown) => error),
+    ]);
+
+    expect(imageError).toEqual({
+      code: "PROVIDER_TRANSIENT",
+      message: "Vision provider is temporarily unavailable",
+      retryable: true,
+    });
+    expect(videoError).toEqual({
+      code: "PROVIDER_REJECTED",
+      message: "Video provider rejected the request",
+      retryable: false,
+    });
+    expect(JSON.stringify([imageError, videoError])).not.toContain(secret);
   });
 
   it("isolates same-provider models by exact profile for image and video", async () => {

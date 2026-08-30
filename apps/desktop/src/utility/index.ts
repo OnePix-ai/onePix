@@ -117,6 +117,7 @@ import { createRenderStyleAgentPlanner } from "./agent/render-style-planner.js";
 import {
   createDesktopAgentPlanningDefaultTemplateResolver,
 } from "./agent/planning-defaults.js";
+import { resolveAgentSpeechVoiceId } from "./agent/speech-voice.js";
 import {
   createMediaToolDefinitions,
   ToolRegistry,
@@ -161,6 +162,8 @@ import {
   createUtilityProviderMediaHttpBoundary,
   createUtilityDirectMediaResourceResolver,
   createUtilityDirectMediaResultMaterializer,
+  selectUtilityDirectMediaResultMaterializerIds,
+  createUtilityDirectSpeechAudioRetriever,
   createUtilityDirectMediaTaskResourceStoreAdapter,
   createUtilityTokenPlanRealtimeSocketFactory,
   createUtilityWorkflowResourceResolver,
@@ -438,6 +441,7 @@ const standardIds = {
     `fixture.${randomBytes(16).toString("hex").slice(0, 26)}`,
   nextRenderRequestId: () => nextOpaqueId("render"),
 };
+const directMediaMaterializerIds = selectUtilityDirectMediaResultMaterializerIds(standardIds);
 const speechAudioProcessor = new VerifiedSpeechAudioProcessor({
   resolveRuntime: resolveFfmpegRuntime,
   utilityRoot: mediaRoot,
@@ -549,7 +553,7 @@ const directMedia = createUtilityDirectMediaComposition({
         });
     return createUtilityDirectMediaResultMaterializer({
       artifactStore,
-      ids: standardIds,
+      ids: directMediaMaterializerIds,
       resolveRuntime: resolveFfmpegRuntime,
       utilityRoot: mediaRoot,
       ...(urlRetriever === undefined ? {} : { urlRetriever }),
@@ -578,6 +582,18 @@ const providerHost = new UtilityProviderHost({
   directSpeech: {
     finalizer: directSpeechFinalizer,
     http: directSpeechHttp,
+    createRetriever(profile) {
+      return createUtilityDirectSpeechAudioRetriever(
+        createVerifiedDirectMediaOutputRetriever({
+          outputPolicy: {
+            endpoint_origin: profile.endpoint.origin,
+            policy_id: "dashscope-managed",
+            result_origins: profile.result_origins,
+          },
+          utilityRoot: mediaRoot,
+        }),
+      );
+    },
   },
   ids: {
     preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
@@ -1264,6 +1280,8 @@ const agentValidator = new PlanValidator();
 const agentNormalizer = new DeterministicAgentExecutionRequestNormalizer({
   resolveDefaultTemplate:
     createDesktopAgentPlanningDefaultTemplateResolver(templateCatalog),
+  resolveSpeechVoiceId: (selection, requestedVoiceId) =>
+    resolveAgentSpeechVoiceId(providerHost, selection, requestedVoiceId),
 });
 let agentServiceRef: { publishTransition(session: AgentSessionV1): void } | undefined;
 const agentCoordinator = new AgentPlanningCoordinator({
