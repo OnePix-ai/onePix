@@ -258,6 +258,29 @@ describe("Agent-ready planning contracts", () => {
     })).toThrow(/incompatible/i);
   });
 
+  test.each([
+    ["action-transfer", "resolve_capability", "generate_video"],
+    ["audio-transcription", "resolve_capability", "transcribe_audio"],
+    ["image-to-video", "resolve_capability", "verify_and_publish"],
+  ] as const)(
+    "uses the %s lifecycle when planning that pipeline",
+    (pipelineId, firstStage, secondStage) => {
+      const specializedPlan = {
+        ...validPlan,
+        approval_points: [],
+        budget: { ...validPlan.budget, max_approval_points: 0 },
+        estimates: { ...validPlan.estimates, approval_points: 0 },
+        pipeline: { id: pipelineId, version: "1.0.0" },
+        steps: [
+          { ...validPlan.steps[0], stage: firstStage },
+          { ...validPlan.steps[1], stage: secondStage },
+        ],
+      } as const;
+
+      expect(creativePlanSchema.parse(specializedPlan)).toEqual(specializedPlan);
+    },
+  );
+
   test("rejects unsafe creative plan shapes and limits", () => {
     expect(() => creativePlanSchema.parse({ ...validPlan, unexpected: true })).toThrow();
     expect(() => creativePlanSchema.parse({ ...validPlan, max_steps: 999 })).toThrow();

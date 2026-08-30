@@ -314,6 +314,38 @@ function providerBoundaryRunner(
 }
 
 describe("Standard content adversaries", () => {
+  it("explicitly requests JSON for structured text generation", async () => {
+    const generate = vi.fn(async (
+      _request: Parameters<TextGenerationPort["generate"]>[0],
+    ) => ({
+      adapter: { id: "provider", version: "1.0.0" },
+      diagnostics: [],
+      response: ["A small rabbit waves hello."],
+      response_format: "json" as const,
+    }));
+    const service = new StandardContentService({
+      ids: {
+        nextCorrelationId: () =>
+          "correlation_01k00000000000000000000000",
+      },
+      selection: directSelection,
+      text: { generate },
+    });
+
+    await service.narrations({
+      max_words: 20,
+      min_words: 5,
+      n_scenes: 1,
+      selection: directSelection,
+      source_text: "Create a cute rabbit video.",
+    }, new AbortController().signal);
+
+    expect(generate.mock.calls[0]?.[0]?.prompt).toContain("Return valid JSON only.");
+    expect(generate.mock.calls[0]?.[0]?.prompt).toContain(
+      'Return an object with exactly one key named "narrations"',
+    );
+  });
+
   it.each([
     ["CONFIG_INVALID", "CONFIG_MISSING", "Text provider is not configured"],
     ["CAPABILITY_UNAVAILABLE", "CONFIG_MISSING", "Text provider is not configured"],

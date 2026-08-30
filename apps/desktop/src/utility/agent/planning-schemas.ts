@@ -9,6 +9,7 @@ import {
 import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
 import {
   portableJsonSchemaFromZod,
+  type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
 } from "@onepix/agent-runtime";
 
@@ -32,3 +33,25 @@ export const desktopAgentPlanningExecutionSchemas = deepFreeze({
   "image-to-video": portableJsonSchemaFromZod(imageToVideoDraftInputSchema),
   standard: portableJsonSchemaFromZod(standardDraftInputSchema),
 }) satisfies AgentPlanningExecutionSchemaCatalog;
+
+export function validateDesktopAgentPlanningExecutionRequest(
+  kind: AgentPlanningExecutionKind,
+  input: unknown,
+): boolean {
+  switch (kind) {
+    case "action-transfer":
+      return actionTransferDraftInputSchema.safeParse(input).success;
+    case "asset-based":
+      return assetBasedDraftInputSchema.safeParse(input).success;
+    case "audio-transcription":
+      return audioTranscriptionInputSchema.safeParse(input).success;
+    case "batch":
+      return desktopBatchCreateInputSchema.safeParse(input).success;
+    case "digital-human":
+      return digitalHumanDraftInputSchema.safeParse(input).success;
+    case "image-to-video":
+      return imageToVideoDraftInputSchema.safeParse(input).success;
+    case "standard":
+      return standardDraftInputSchema.safeParse(input).success;
+  }
+}

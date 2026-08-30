@@ -28,6 +28,7 @@ import {
   OpenAiAgentsConfigurationPlanningAdapter,
   OpenAiAgentsPlanningAdapter,
   type AgentConfigurationPlanningPort,
+  type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
   type AgentPlanningRuntimeTracePort,
   type ConfigurationPlanningInputDefinition,
@@ -41,7 +42,10 @@ import type {
 import { taskIdSchema, type TaskId } from "@onepix/domain";
 
 import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
-import { desktopAgentPlanningExecutionSchemas } from "./planning-schemas.js";
+import {
+  desktopAgentPlanningExecutionSchemas,
+  validateDesktopAgentPlanningExecutionRequest,
+} from "./planning-schemas.js";
 
 const fixtureProfileId = "provider_profile_00000000000000000000000000";
 const fixtureDriftProfileId = "provider_profile_00000000000000000000000005";
@@ -100,6 +104,10 @@ export interface AgentRuntimeBuilderInput extends Omit<
   readonly prompt_version: string;
   readonly text_generation: TextGenerationPort;
   readonly trace?: AgentPlanningRuntimeTracePort | undefined;
+  readonly validate_execution_request: (
+    kind: AgentPlanningExecutionKind,
+    input: unknown,
+  ) => boolean;
 }
 
 export interface AgentConfigurationPlanningBuilderInput {
@@ -317,6 +325,7 @@ export function createAgentRuntimeFactory(
       model_digest: modelDigest,
       prompt_version: request.prompt_version,
       text_generation: text,
+      validate_execution_request: validateDesktopAgentPlanningExecutionRequest,
       ...(trace === undefined ? {} : { trace }),
     });
     const result = await adapter.plan(request, context, runOptions);
@@ -874,6 +883,7 @@ function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePor
     model_id: input.model_id,
     model_provider: modelProvider,
     prompt_version: input.prompt_version,
+    validate_execution_request: input.validate_execution_request,
     ...(input.trace === undefined ? {} : { trace: input.trace }),
   });
 }

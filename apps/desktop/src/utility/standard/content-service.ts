@@ -191,7 +191,9 @@ export class StandardContentService implements StandardContentPort {
     const request: TextGenerationRequest = {
       correlation_id: this.#dependencies.ids.nextCorrelationId(),
       max_output_tokens: 32_768,
-      prompt: promptValue,
+      prompt: responseFormat === "json"
+        ? `Return valid JSON only.\n${promptValue}`
+        : promptValue,
       response_format: responseFormat,
       selection,
       task_id: planningTaskId,
@@ -233,7 +235,12 @@ function prompt(
   operation: string,
   request: object,
 ): string {
-  return `${operation}\n${JSON.stringify(request)}`;
+  const outputContract = operation === "STANDARD_NARRATIONS_V1"
+    ? 'Return an object with exactly one key named "narrations". Its value must be an array with exactly n_scenes non-empty strings; keep each narration between min_words and max_words.'
+    : operation === "STANDARD_VISUAL_PROMPTS_V1"
+    ? 'Return an object with exactly one key named "prompts". Its value must be an array with exactly one non-empty visual prompt per narration; keep each prompt between min_words and max_words.'
+    : "Return only one concise title line without quotes, Markdown, or explanation.";
+  return `${operation}\n${outputContract}\nINPUT\n${JSON.stringify(request)}`;
 }
 
 function cleanTitle(value: string): string {
