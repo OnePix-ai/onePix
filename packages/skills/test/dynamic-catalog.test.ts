@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
+
 import {
+  compileSkillBundleV2,
   DynamicSkillCatalog,
   SkillRegistry,
 } from "@onepix/skills";
@@ -42,7 +45,70 @@ function manifest(id: string, version = "1.0.0") {
   } as const;
 }
 
+const digests = {
+  digest: async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex"),
+};
+
+function bundleSource(id: string, version = "1.0.0") {
+  const description = `Use ${id} at runtime.`;
+  return {
+    files: [{
+      content: `---\nname: ${id}\ndescription: ${description}\n---\n${description}\n`,
+      encoding: "utf8",
+      media_type: "text/markdown",
+      path: "SKILL.md",
+    }],
+    manifest: {
+      capabilities: [id],
+      dependencies: { commands: [{ id: toolDefinition.id, version: toolDefinition.version }], skills: [] },
+      description,
+      execution: {
+        completion_artifact_kinds: ["generated-content"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "content-generation-worker",
+      },
+      id,
+      permissions: {
+        browser: false,
+        credential_slots: [],
+        network_hosts: [],
+        scripts: false,
+        workspace_prefixes: [],
+      },
+      schema_version: 2,
+      version,
+    },
+    schema_version: 2,
+  } as const;
+}
+
 describe("DynamicSkillCatalog", () => {
+  test("forwards runtime resolution through atomic registry replacement", async () => {
+    const tools = new ToolRegistry([toolDefinition]);
+    const initialBundle = await compileSkillBundleV2(bundleSource("alpha.skill"), digests);
+    const replacementBundle = await compileSkillBundleV2(bundleSource("beta.skill", "2.0.0"), digests);
+    const catalog = new DynamicSkillCatalog(new SkillRegistry(
+      tools,
+      [],
+      [{ id: toolDefinition.id, version: toolDefinition.version }],
+      [initialBundle],
+    ));
+
+    expect(catalog.resolveRuntime({ id: "alpha.skill", version: "1.0.0" })?.source).toBe("v2-bundle");
+
+    catalog.replace(new SkillRegistry(
+      tools,
+      [],
+      [{ id: toolDefinition.id, version: toolDefinition.version }],
+      [replacementBundle],
+    ));
+
+    expect(catalog.resolveRuntime({ id: "alpha.skill", version: "1.0.0" })).toBeUndefined();
+    expect(catalog.resolveRuntime({ id: "beta.skill", version: "2.0.0" })?.bundle_digest)
+      .toBe(replacementBundle.bundle_digest);
+  });
+
   test("exposes the initial immutable registry with deterministic sorted lookup", () => {
     const tools = new ToolRegistry([toolDefinition]);
     const catalog = new DynamicSkillCatalog(new SkillRegistry(tools, [

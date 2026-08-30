@@ -1,8 +1,12 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, expectTypeOf, test } from "vitest";
 import { z } from "zod";
 
 import { portableJsonSchemaSchema } from "@onepix/agent-contracts";
 import {
+  compileSkillBundleV2,
+  projectSkillManifestV1,
   SkillRegistry,
   skillManifestSchema,
   type SkillExecutionPolicyV1,
@@ -30,6 +34,10 @@ const toolDefinition: ToolDefinition<{ prompt: string }, { text: string }> = {
 function toolRegistry(): ToolRegistry {
   return new ToolRegistry([toolDefinition]);
 }
+
+const digests = {
+  digest: async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex"),
+};
 
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -61,6 +69,41 @@ function manifest(overrides: Record<string, unknown> = {}): Record<string, unkno
     version: "1.0.0",
     ...overrides,
   };
+}
+
+function nativeBundleSource(overrides: Record<string, unknown> = {}) {
+  const nativeManifest = {
+    capabilities: ["research.web"],
+    dependencies: { commands: [{ id: "text.generate", version: "1.0.0" }], skills: [] },
+    description: "Research public sources.",
+    execution: {
+      completion_artifact_kinds: ["research-dossier"],
+      max_retries: 1,
+      max_turns: 8,
+      worker_role: "web-research-worker",
+    },
+    id: "web-research",
+    permissions: {
+      browser: false,
+      credential_slots: [],
+      network_hosts: [],
+      scripts: false,
+      workspace_prefixes: [],
+    },
+    schema_version: 2,
+    version: "1.0.0",
+    ...overrides,
+  } as const;
+  return {
+    files: [{
+      content: `---\nname: ${nativeManifest.id}\ndescription: ${nativeManifest.description}\n---\nResearch public sources.\n`,
+      encoding: "utf8",
+      media_type: "text/markdown",
+      path: "SKILL.md",
+    }],
+    manifest: nativeManifest,
+    schema_version: 2,
+  } as const;
 }
 
 function serializedStringBytes(value: string): number {
@@ -270,6 +313,81 @@ describe("descriptor-safe Skill ingress", () => {
 });
 
 describe("SkillRegistry", () => {
+  test("projects V1 manifests into deterministic immutable V2 sources", () => {
+    const parsed = skillManifestSchema.parse(manifest({ id: "script-to-video" }));
+
+    expect(projectSkillManifestV1(parsed)).toEqual({
+      files: [{
+        content: "---\nname: script-to-video\ndescription: Turn a prompt into a concise storyboard.\n---\nTurn a prompt into a concise storyboard.\n",
+        encoding: "utf8",
+        media_type: "text/markdown",
+        path: "SKILL.md",
+      }],
+      manifest: {
+        capabilities: ["script-to-video"],
+        dependencies: {
+          commands: [{ id: "text.generate", version: "1.0.0" }],
+          skills: [],
+        },
+        description: "Turn a prompt into a concise storyboard.",
+        execution: {
+          completion_artifact_kinds: ["storyboard"],
+          max_retries: 1,
+          max_turns: 4,
+          worker_role: "storyboard-worker",
+        },
+        id: "script-to-video",
+        permissions: {
+          browser: false,
+          credential_slots: [],
+          network_hosts: [],
+          scripts: false,
+          workspace_prefixes: [],
+        },
+        schema_version: 2,
+        version: "1.0.0",
+      },
+      schema_version: 2,
+    });
+  });
+
+  test("resolves compiled V1 projections and native V2 entries as immutable runtime Skills", async () => {
+    const v1Manifest = skillManifestSchema.parse(manifest({ id: "script-to-video" }));
+    const compiledV1 = await compileSkillBundleV2(projectSkillManifestV1(v1Manifest), digests);
+    const compiledV2 = await compileSkillBundleV2(nativeBundleSource(), digests);
+    const registry = new SkillRegistry(
+      toolRegistry(),
+      [v1Manifest],
+      [{ id: "text.generate", version: "1.0.0" }],
+      [compiledV1, compiledV2],
+    );
+
+    const resolvedV1 = registry.resolveRuntime({ id: "script-to-video", version: "1.0.0" });
+    const resolvedV2 = registry.resolveRuntime({ id: "web-research", version: "1.0.0" });
+    expect(resolvedV1?.source).toBe("v1-projected");
+    expect(resolvedV2?.source).toBe("v2-bundle");
+    expect(Object.isFrozen(resolvedV1)).toBe(true);
+    expect(Object.isFrozen(resolvedV2)).toBe(true);
+    expect(registry.resolve({ id: "script-to-video", version: "1.0.0" })).toEqual(v1Manifest);
+    expect(registry.resolve({ id: "web-research", version: "1.0.0" })).toBeUndefined();
+    expect(registry.keys()).toEqual(["script-to-video@1.0.0", "web-research@1.0.0"]);
+  });
+
+  test("rejects a different compiled definition that reuses a V1 identity", async () => {
+    const v1Manifest = skillManifestSchema.parse(manifest({ id: "script-to-video" }));
+    const conflicting = await compileSkillBundleV2(nativeBundleSource({
+      description: "A native replacement.",
+      id: "script-to-video",
+    }), digests);
+
+    expect(() => new SkillRegistry(
+      toolRegistry(),
+      [v1Manifest],
+      [{ id: "text.generate", version: "1.0.0" }],
+      [conflicting],
+    )).toThrow("Duplicate Skill registration");
+  });
+
   test("keys and resolves exact immutable manifests deterministically", () => {
     const registry = new SkillRegistry(toolRegistry(), [
       manifest({ id: "zeta.skill" }),

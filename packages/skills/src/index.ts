@@ -10,7 +10,11 @@ export {
   type SkillExecutionPolicyV1,
   type SkillToolReference,
 } from "./manifest.js";
-export { SkillRegistry } from "./registry.js";
+export {
+  SkillRegistry,
+  type ResolvedSkillV2,
+} from "./registry.js";
+export { projectSkillManifestV1 } from "./compatibility.js";
 export {
   DynamicSkillCatalog,
   type SkillCatalogPort,

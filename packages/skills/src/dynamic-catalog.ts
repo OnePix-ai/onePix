@@ -1,7 +1,7 @@
 import type { ContractVersion } from "@onepix/domain";
 
 import type { SkillManifestV1 } from "./manifest.js";
-import { SkillRegistry } from "./registry.js";
+import { SkillRegistry, type ResolvedSkillV2 } from "./registry.js";
 
 export interface SkillCatalogPort {
   list(): readonly { readonly id: string; readonly version: ContractVersion }[];
@@ -38,5 +38,12 @@ export class DynamicSkillCatalog implements SkillCatalogPort {
     readonly version: ContractVersion;
   }): SkillManifestV1 | undefined {
     return this.#current.resolve(reference);
+  }
+
+  resolveRuntime(reference: {
+    readonly id: string;
+    readonly version: ContractVersion;
+  }): ResolvedSkillV2 | undefined {
+    return this.#current.resolveRuntime(reference);
   }
 }
