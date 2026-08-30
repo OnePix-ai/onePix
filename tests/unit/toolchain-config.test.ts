@@ -20,8 +20,9 @@ const desktopPackage = JSON.parse(
 describe("desktop toolchain", () => {
   it("serializes the Windows gate without slowing other platforms", () => {
     expect(vitestWorkerCount("win32")).toBe(1);
-    expect(vitestWorkerCount("darwin")).toBe(4);
+    expect(vitestWorkerCount("darwin")).toBe(2);
     expect(vitestWorkerCount("linux")).toBe(4);
+    expect(vitestConfig.test?.testTimeout).toBe(30_000);
   });
 
   it("routes Electron and visual specs to Playwright only", () => {
