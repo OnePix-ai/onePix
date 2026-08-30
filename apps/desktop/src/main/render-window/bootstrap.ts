@@ -64,6 +64,9 @@ export function createVerifiedRenderBootstrapFactory(
     assertRenderGrantMatchesRequest(dependencies.registry, grant, request);
     const bytes = new TextEncoder().encode(
       JSON.stringify({
+        allowVisualFallback:
+          request.purpose === "preview" ||
+          !manifest.capabilities.inputs.includes("image"),
         canvas: {
           height: manifest.canvas.height,
           width: manifest.canvas.width,

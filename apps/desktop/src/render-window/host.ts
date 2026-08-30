@@ -72,6 +72,7 @@ interface RenderFont {
 }
 
 interface RenderDescriptor {
+  readonly allowVisualFallback: boolean;
   readonly canvas: {
     readonly height: number;
     readonly width: number;
@@ -101,7 +102,12 @@ async function start(): Promise<void> {
   const parsed = new DOMParser().parseFromString(source, "text/html");
   rejectActiveTemplate(parsed);
   silenceMedia(parsed);
-  bindFields(parsed, descriptor.parameters, descriptor.resourceGrants);
+  bindFields(
+    parsed,
+    descriptor.parameters,
+    descriptor.resourceGrants,
+    descriptor.allowVisualFallback,
+  );
   await prepareStylesheets(parsed, entryUrl);
 
   const mount = document.querySelector("#onepix-render-root");
@@ -183,6 +189,7 @@ function parseDescriptor(value: unknown): RenderDescriptor {
   if (
     JSON.stringify(keys) !==
       JSON.stringify([
+        "allowVisualFallback",
         "canvas",
         "entry",
         "fonts",
@@ -191,6 +198,7 @@ function parseDescriptor(value: unknown): RenderDescriptor {
         "resourceGrants",
         "schemaVersion",
       ]) ||
+    typeof value.allowVisualFallback !== "boolean" ||
     value.schemaVersion !== 1 ||
     typeof value.requestId !== "string" ||
     !requestIdPattern.test(value.requestId) ||
@@ -276,6 +284,7 @@ function parseDescriptor(value: unknown): RenderDescriptor {
     });
   }
   return Object.freeze({
+    allowVisualFallback: value.allowVisualFallback,
     canvas: Object.freeze({
       height: value.canvas.height,
       width: value.canvas.width,
@@ -407,6 +416,7 @@ function bindFields(
   parsed: Document,
   parameters: Readonly<Record<string, boolean | number | string>>,
   resourceGrants: Readonly<Record<string, ResourceBinding>>,
+  allowVisualFallback: boolean,
 ): void {
   for (const element of parsed.querySelectorAll("[data-onepix-field]")) {
     const field = element.getAttribute("data-onepix-field");
@@ -416,6 +426,15 @@ function bindFields(
     const hasResource =
       field !== null &&
       Object.prototype.hasOwnProperty.call(resourceGrants, field);
+    if (
+      field !== null &&
+      !hasParameter &&
+      !hasResource &&
+      allowVisualFallback &&
+      hasBundledVisualFallback(element, field)
+    ) {
+      continue;
+    }
     if (field === null || hasParameter === hasResource) {
       throw new TypeError("Template references an unknown field");
     }
@@ -428,6 +447,16 @@ function bindFields(
     }
     bindResource(element, resourceGrants[field]!);
   }
+}
+
+function hasBundledVisualFallback(element: Element, field: string): boolean {
+  if (field !== "visual" || !(element instanceof HTMLImageElement)) {
+    return false;
+  }
+  const source = element.getAttribute("src")?.trim();
+  return source !== undefined &&
+    source.startsWith("./") &&
+    isLogicalPath(source.slice(2));
 }
 
 function bindResource(

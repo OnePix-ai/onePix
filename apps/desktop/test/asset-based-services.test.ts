@@ -580,7 +580,7 @@ describe("Utility AssetBased services", () => {
       template: {
         bundle: template,
         canvas: { height: 1_920, width: 1_080 },
-        compatible_resource_fields: [],
+        compatible_resource_fields: ["visual"],
         default_parameters: { text: "Default" },
         frame_template: template.id,
       },
@@ -617,6 +617,7 @@ describe("Utility AssetBased services", () => {
       },
     }), signal);
     expect(animated.artifact.id).toBe("art_01k00000000000000000000004");
+    expect(standardServices.assets.render).not.toHaveBeenCalled();
     expect(media.segment).toHaveBeenCalledWith(expect.objectContaining({
       height: 1_920,
       visual: animated.artifact,

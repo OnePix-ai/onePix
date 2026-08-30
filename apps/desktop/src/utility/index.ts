@@ -1280,8 +1280,10 @@ const agentValidator = new PlanValidator();
 const agentNormalizer = new DeterministicAgentExecutionRequestNormalizer({
   resolveDefaultTemplate:
     createDesktopAgentPlanningDefaultTemplateResolver(templateCatalog),
-  resolveSpeechVoiceId: (selection, requestedVoiceId) =>
-    resolveAgentSpeechVoiceId(providerHost, selection, requestedVoiceId),
+  resolveSpeechVoiceId: agentFixtureEnabled
+    ? async (_selection, requestedVoiceId) => requestedVoiceId ?? "fixture-voice"
+    : (selection, requestedVoiceId) =>
+      resolveAgentSpeechVoiceId(providerHost, selection, requestedVoiceId),
 });
 let agentServiceRef: { publishTransition(session: AgentSessionV1): void } | undefined;
 const agentCoordinator = new AgentPlanningCoordinator({
