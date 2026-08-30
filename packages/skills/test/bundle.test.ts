@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  compiledSkillBundleV2Schema,
   parseSkillMarkdownV1,
   skillBundleSourceV2Schema,
 } from "../src/index.js";
@@ -42,6 +43,90 @@ describe("Skill Bundle V2 ingress", () => {
   it.each(["../SKILL.md", "/tmp/SKILL.md", "references\\a.md"])("rejects unsafe path %s", (path) => {
     expect(() => skillBundleSourceV2Schema.parse({
       files: [{ content: "x", encoding: "utf8", media_type: "text/plain", path }],
+      manifest: validManifest(),
+      schema_version: 2,
+    })).toThrow();
+  });
+
+  it.each(["C:/bundle/SKILL.md", "//server/share/SKILL.md"])("rejects rooted Windows path %s", (path) => {
+    expect(() => skillBundleSourceV2Schema.parse({
+      files: [{ content: "x", encoding: "utf8", media_type: "text/plain", path }],
+      manifest: validManifest(),
+      schema_version: 2,
+    })).toThrow();
+  });
+
+  it("rejects normalized duplicate paths", () => {
+    expect(() => skillBundleSourceV2Schema.parse({
+      files: [
+        { content: "a", encoding: "utf8", media_type: "text/plain", path: "references/café.md" },
+        { content: "b", encoding: "utf8", media_type: "text/plain", path: "references/café.md" },
+      ],
+      manifest: validManifest(),
+      schema_version: 2,
+    })).toThrow();
+  });
+
+  it("rejects invalid and oversized Base64 using decoded bytes", () => {
+    expect(() => skillBundleSourceV2Schema.parse({
+      files: [{ content: "not-base64", encoding: "base64", media_type: "application/octet-stream", path: "assets/data.bin" }],
+      manifest: validManifest(),
+      schema_version: 2,
+    })).toThrow();
+    expect(() => skillBundleSourceV2Schema.parse({
+      files: [{
+        content: Buffer.alloc(1_024 * 1_024 + 1).toString("base64"),
+        encoding: "base64",
+        media_type: "application/octet-stream",
+        path: "assets/data.bin",
+      }],
+      manifest: validManifest(),
+      schema_version: 2,
+    })).toThrow();
+  });
+
+  it("enforces text and total decoded-byte limits", () => {
+    expect(() => skillBundleSourceV2Schema.parse({
+      files: [{ content: "a".repeat(256 * 1_024 + 1), encoding: "utf8", media_type: "text/plain", path: "references/large.txt" }],
+      manifest: validManifest(),
+      schema_version: 2,
+    })).toThrow();
+    expect(() => skillBundleSourceV2Schema.parse({
+      files: Array.from({ length: 5 }, (_, index) => ({
+        content: Buffer.alloc(1_024 * 1_024).toString("base64"),
+        encoding: "base64" as const,
+        media_type: "application/octet-stream",
+        path: `assets/${index}.bin`,
+      })),
+      manifest: validManifest(),
+      schema_version: 2,
+    })).toThrow();
+  });
+
+  it("rejects secret-bearing Base64-decoded content", () => {
+    expect(() => skillBundleSourceV2Schema.parse({
+      files: [{
+        content: Buffer.from("Authorization: Bearer skill-secret").toString("base64"),
+        encoding: "base64",
+        media_type: "text/plain",
+        path: "references/secret.txt",
+      }],
+      manifest: validManifest(),
+      schema_version: 2,
+    })).toThrow();
+  });
+
+  it("rejects compiled files whose declared size is not their decoded byte length", () => {
+    expect(() => compiledSkillBundleV2Schema.parse({
+      bundle_digest: "a".repeat(64),
+      files: [{
+        content: "eA==",
+        digest: "b".repeat(64),
+        encoding: "base64",
+        media_type: "application/octet-stream",
+        path: "assets/data.bin",
+        size_bytes: 2,
+      }],
       manifest: validManifest(),
       schema_version: 2,
     })).toThrow();

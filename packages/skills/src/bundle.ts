@@ -10,7 +10,6 @@ import {
 import { z } from "zod";
 
 import type {
-  SkillExecutionPolicyV1,
   SkillToolReference,
 } from "./manifest.js";
 
@@ -35,7 +34,7 @@ export interface SkillBundleManifestV2 {
     readonly skills: readonly SkillToolReference[];
   };
   readonly description: string;
-  readonly execution: SkillExecutionPolicyV1;
+  readonly execution: SkillExecutionPolicyV2;
   readonly id: string;
   readonly permissions: {
     readonly browser: boolean;
@@ -46,6 +45,13 @@ export interface SkillBundleManifestV2 {
   };
   readonly schema_version: 2;
   readonly version: ContractVersion;
+}
+
+export interface SkillExecutionPolicyV2 {
+  readonly completion_artifact_kinds: readonly string[];
+  readonly max_retries: number;
+  readonly max_turns: number;
+  readonly worker_role: string;
 }
 
 export interface SkillBundleSourceV2 {
@@ -131,10 +137,49 @@ function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
   return Object.freeze(value);
 }
 
+function decodeBase64(value: string): Uint8Array {
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value)) {
+    throw new SkillBundleIngressError("Bundle Base64 content is invalid");
+  }
+  try {
+    const decoded = globalThis.atob(value);
+    if (globalThis.btoa(decoded) !== value) throw new SkillBundleIngressError("Bundle Base64 content is non-canonical");
+    return Uint8Array.from(decoded, (character) => character.charCodeAt(0));
+  } catch {
+    throw new SkillBundleIngressError("Bundle Base64 content is invalid");
+  }
+}
+
+function decodedFileBytes(file: SkillBundleFileV2): Uint8Array {
+  return file.encoding === "base64" ? decodeBase64(file.content) : new TextEncoder().encode(file.content);
+}
+
+function canonicalBundlePath(path: string): string {
+  return path.normalize("NFC");
+}
+
+function validateDecodedBundleFile(file: SkillBundleFileV2): number {
+  const bytes = decodedFileBytes(file);
+  const limit = file.path === "SKILL.md"
+    ? MAX_SKILL_MARKDOWN_BYTES
+    : file.media_type.startsWith("text/")
+      ? MAX_SKILL_BUNDLE_TEXT_FILE_BYTES
+      : MAX_SKILL_BUNDLE_ASSET_BYTES;
+  if (bytes.byteLength > limit) throw new SkillBundleIngressError("Bundle file exceeds decoded byte limit");
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (isSecretBearingString(text)) throw new SkillBundleIngressError("Secret-bearing decoded bundle content");
+  } catch (error) {
+    if (error instanceof SkillBundleIngressError) throw error;
+    if (file.media_type.startsWith("text/")) throw new SkillBundleIngressError("Text bundle content must be UTF-8");
+  }
+  return bytes.byteLength;
+}
+
 const nameSchema = z.string().min(1).max(128).regex(/^[a-z][a-z0-9.-]*$/u);
 const skillIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const pathSchema = z.string().min(1).max(1_024).superRefine((path, context) => {
-  if (path.includes("\\") || path.startsWith("/") || path.includes("//")) {
+  if (path.includes("\\") || path.startsWith("/") || path.startsWith("//") || /^[a-z]:/iu.test(path)) {
     context.addIssue({ code: "custom", message: "Bundle path must be normalized and relative" });
     return;
   }
@@ -212,7 +257,16 @@ const sourceSchema = z.object({
   manifest: manifestSchema,
   schema_version: z.literal(2),
 }).strict().superRefine((source, context) => {
-  const paths = source.files.map((file) => file.path);
+  let total = 0;
+  for (const [index, file] of source.files.entries()) {
+    try {
+      total += validateDecodedBundleFile(file);
+    } catch {
+      context.addIssue({ code: "custom", message: "Invalid bounded bundle file", path: ["files", index] });
+    }
+  }
+  if (total > MAX_SKILL_BUNDLE_BYTES) context.addIssue({ code: "custom", message: "Bundle exceeds decoded byte limit", path: ["files"] });
+  const paths = source.files.map((file) => canonicalBundlePath(file.path));
   if (new Set(paths).size !== paths.length) context.addIssue({ code: "custom", message: "Duplicate bundle file path", path: ["files"] });
 });
 
@@ -224,9 +278,20 @@ const compiledSchema = z.object({
   manifest: manifestSchema,
   schema_version: z.literal(2),
 }).strict().superRefine((bundle, context) => {
-  const paths = bundle.files.map((file) => file.path);
+  let total = 0;
+  for (const [index, file] of bundle.files.entries()) {
+    try {
+      const decodedBytes = validateDecodedBundleFile(file);
+      if (file.size_bytes !== decodedBytes) {
+        context.addIssue({ code: "custom", message: "Compiled file size does not match decoded bytes", path: ["files", index, "size_bytes"] });
+      }
+      total += decodedBytes;
+    } catch {
+      context.addIssue({ code: "custom", message: "Invalid bounded bundle file", path: ["files", index] });
+    }
+  }
+  const paths = bundle.files.map((file) => canonicalBundlePath(file.path));
   if (new Set(paths).size !== paths.length) context.addIssue({ code: "custom", message: "Duplicate bundle file path", path: ["files"] });
-  const total = bundle.files.reduce((sum, file) => sum + file.size_bytes, 0);
   if (total > MAX_SKILL_BUNDLE_BYTES) context.addIssue({ code: "custom", message: "Bundle exceeds byte limit" });
 });
 

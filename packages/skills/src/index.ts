@@ -22,6 +22,7 @@ export {
   type SkillBundleFileV2,
   type SkillBundleManifestV2,
   type SkillBundleSourceV2,
+  type SkillExecutionPolicyV2,
 } from "./bundle.js";
 export {
   parseSkillMarkdownV1,
