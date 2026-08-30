@@ -76,6 +76,17 @@ describe("compileSkillBundleV2", () => {
     ]), digests)).rejects.toThrow("script");
   });
 
+  it.each(["assets", "references", "scripts", "templates", "tests"])(
+    "rejects inventory root-name file %s even when its child path is present",
+    async (directory) => {
+      await expect(compileSkillBundleV2(sourceWithFiles([
+        textFile("SKILL.md", skillMarkdown("web-research")),
+        textFile(directory, "not a directory"),
+        textFile(`${directory}/example.md`, "a legitimate child"),
+      ]), digests)).rejects.toThrow("inventory");
+    },
+  );
+
   it("rejects SKILL.md frontmatter that disagrees with machine authority", async () => {
     await expect(compileSkillBundleV2(sourceWithFiles([
       textFile("SKILL.md", skillMarkdown("another-skill")),

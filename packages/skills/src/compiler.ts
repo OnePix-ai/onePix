@@ -98,7 +98,8 @@ function validateBundleInventory(manifest: SkillBundleManifestV2, files: readonl
   const allowedDirectories = new Set(["assets", "references", "scripts", "templates", "tests"]);
   for (const file of files) {
     if (file.path === "SKILL.md") continue;
-    const [directory] = file.path.split("/");
+    const separator = file.path.indexOf("/");
+    const directory = separator === -1 ? undefined : file.path.slice(0, separator);
     if (directory === undefined || !allowedDirectories.has(directory)) {
       throw new Error("Bundle file is outside the declared inventory");
     }
