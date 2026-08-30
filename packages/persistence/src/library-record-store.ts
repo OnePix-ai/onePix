@@ -85,6 +85,28 @@ function candidateKey(approvalId: string): string {
   return `candidate.${createHash("sha256").update(approvalId, "utf8").digest("hex")}`;
 }
 
+function projectStoredLegacySkillRecord(value: unknown): unknown {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    (value as Record<string, unknown>).kind !== "skill" ||
+    !Object.hasOwn(value, "manifest") ||
+    Object.hasOwn(value, "definition")
+  ) {
+    return value;
+  }
+  const { manifest, ...record } = value as Record<string, unknown>;
+  return {
+    ...record,
+    definition: { kind: "manifest-v1", manifest },
+  };
+}
+
+function snapshotStoredLocalLibraryRecordInput(value: unknown): ManagedLibraryRecordV1 {
+  return snapshotLocalLibraryRecordInput(projectStoredLegacySkillRecord(value));
+}
+
 function exactObject(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new AgentStoreError("invalid_library_approval");
@@ -195,7 +217,7 @@ function parseStoredCandidate(value: unknown): StoredCandidate {
   }
   const approvalId = parseIdentifier(input.approval_id);
   const record = invalidBoundary(
-    () => snapshotLocalLibraryRecordInput(input.record),
+    () => snapshotStoredLocalLibraryRecordInput(input.record),
     "invalid_library_approval",
   );
   return Object.freeze({
@@ -269,7 +291,7 @@ export class FileLibraryRecordRepository implements LibraryRecordRepository {
       this.root,
       RECORD_NAMESPACE,
       recordId,
-      (value) => snapshotLocalLibraryRecordInput(value),
+      (value) => snapshotStoredLocalLibraryRecordInput(value),
       (record) => record.id,
     );
   }
@@ -278,7 +300,7 @@ export class FileLibraryRecordRepository implements LibraryRecordRepository {
     const records = await listAgentRecords(
       this.root,
       RECORD_NAMESPACE,
-      (value) => snapshotLocalLibraryRecordInput(value),
+      (value) => snapshotStoredLocalLibraryRecordInput(value),
       (record) => record.id,
     );
     return Object.freeze([...records].sort((left, right) =>

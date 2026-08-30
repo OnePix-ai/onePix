@@ -2660,14 +2660,20 @@ function rendererLibraryKind(record: ManagedLibraryRecordV1):
 
 function libraryDisplayName(record: ManagedLibraryRecordV1): string {
   if (record.kind === "memory") return record.name;
-  if (record.kind === "skill") return record.manifest.id;
+  if (record.kind === "skill") return librarySkillManifest(record).id;
   return record.display_name;
 }
 
 function libraryVersion(record: ManagedLibraryRecordV1): string | undefined {
   if (record.kind === "knowledge-collection") return record.version;
-  if (record.kind === "skill") return record.manifest.version;
+  if (record.kind === "skill") return librarySkillManifest(record).version;
   return undefined;
+}
+
+function librarySkillManifest(record: Extract<ManagedLibraryRecordV1, { readonly kind: "skill" }>) {
+  return record.definition.kind === "manifest-v1"
+    ? record.definition.manifest
+    : record.definition.bundle.manifest;
 }
 
 function canonicalRendererLibraryQuery(
@@ -2713,8 +2719,8 @@ function projectLibraryPage(
       ...(record.kind === "skill"
         ? {
             skill_reference: {
-              id: record.manifest.id,
-              version: record.manifest.version,
+              id: librarySkillManifest(record).id,
+              version: librarySkillManifest(record).version,
             },
           }
         : {}),
@@ -2782,7 +2788,7 @@ function currentPackagedReference(
     id: current.id,
     version: current.kind === "knowledge-collection"
       ? current.version
-      : current.manifest.version,
+      : librarySkillManifest(current).version,
   };
 }
 
@@ -2848,7 +2854,7 @@ async function humanLibraryCommand(
       record = managedSkillRecordSchema.parse({
         ...common,
         kind: request.record.kind,
-        manifest: request.record.manifest,
+        definition: { kind: "manifest-v1", manifest: request.record.manifest },
         ...(packagedRef === undefined ? {} : { packaged_ref: packagedRef }),
         status: currentStatus === "invalid" ? "draft" : currentStatus,
         validation_issues: [],

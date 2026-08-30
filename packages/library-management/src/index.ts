@@ -14,6 +14,7 @@ export {
   managedLibraryRecordSchema,
   managedMemoryRecordSchema,
   managedSkillRecordSchema,
+  skillDefinitionSchema,
   pendingLibraryApprovalSummarySchema,
   snapshotLibraryAuditEventInput,
   snapshotLibraryMutationCommandInput,
@@ -35,7 +36,7 @@ export {
   type ManagedKnowledgeDocumentV1,
   type ManagedLibraryRecordV1,
   type ManagedMemoryRecordV1,
-  type ManagedSkillRecordV1,
+  type ManagedSkillRecordV2,
   type PendingLibraryApprovalSummaryV1,
 } from "./records.js";
 export {

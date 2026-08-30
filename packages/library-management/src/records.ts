@@ -8,7 +8,10 @@ import {
   projectIdSchema,
   sha256Schema,
 } from "@onepix/domain";
-import { skillManifestSchema } from "@onepix/skills";
+import {
+  compiledSkillBundleV2Schema,
+  skillManifestSchema,
+} from "@onepix/skills";
 import { z } from "zod";
 
 const textEncoder = new TextEncoder();
@@ -69,10 +72,15 @@ export const managedKnowledgeDocumentSchema = z.object({
   status: z.enum(["active", "disabled"]),
 }).strict();
 
+export const skillDefinitionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("manifest-v1"), manifest: skillManifestSchema }).strict(),
+  z.object({ bundle: compiledSkillBundleV2Schema, kind: z.literal("bundle-v2") }).strict(),
+]);
+
 export const managedSkillRecordSchema = z.object({
   ...managedFields,
+  definition: skillDefinitionSchema,
   kind: z.literal("skill"),
-  manifest: skillManifestSchema,
   packaged_ref: z.object({ id: z.string(), version: contractVersionSchema }).strict().optional(),
   status: z.enum(["active", "disabled", "draft", "invalid"]),
   validation_issues: z.array(z.string().min(1).max(256).superRefine(utf8ByteLimit(256))).max(64),
@@ -96,7 +104,7 @@ export const managedLibraryRecordSchema = z.discriminatedUnion("kind", [
 export type ManagedMemoryRecordV1 = z.infer<typeof managedMemoryRecordSchema>;
 export type ManagedKnowledgeCollectionV1 = z.infer<typeof managedKnowledgeCollectionSchema>;
 export type ManagedKnowledgeDocumentV1 = z.infer<typeof managedKnowledgeDocumentSchema>;
-export type ManagedSkillRecordV1 = z.infer<typeof managedSkillRecordSchema>;
+export type ManagedSkillRecordV2 = z.infer<typeof managedSkillRecordSchema>;
 export type ManagedLibraryRecordV1 = z.infer<typeof managedLibraryRecordSchema>;
 
 export type LibraryMutationOperation = "activate" | "delete" | "disable" | "restore" | "upsert";

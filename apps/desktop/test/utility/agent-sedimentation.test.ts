@@ -255,25 +255,28 @@ describe("Desktop Agent sedimentation library", () => {
     ]);
     const skill = records.find((record) => record.kind === "skill");
     expect(skill).toMatchObject({
-      manifest: {
-        allowed_tools: [],
-        execution: {
-          allowed_commands: [
-            { id: "pipeline.execute", version: "1.0.0" },
-            { id: "workspace.list", version: "1.0.0" },
-            { id: "workspace.read-text", version: "1.0.0" },
-            { id: "workspace.write-text", version: "1.0.0" },
-          ],
-          completion_artifact_kinds: ["pipeline-task"],
+      definition: {
+        kind: "manifest-v1",
+        manifest: {
+          allowed_tools: [],
+          execution: {
+            allowed_commands: [
+              { id: "pipeline.execute", version: "1.0.0" },
+              { id: "workspace.list", version: "1.0.0" },
+              { id: "workspace.read-text", version: "1.0.0" },
+              { id: "workspace.write-text", version: "1.0.0" },
+            ],
+            completion_artifact_kinds: ["pipeline-task"],
+          },
+          pipeline: { id: "standard", version: "1.0.0" },
         },
-        pipeline: { id: "standard", version: "1.0.0" },
       },
       status: "draft",
       validation_issues: [],
     });
-    expect(skill?.kind === "skill" && catalog.resolve({
-      id: skill.manifest.id,
-      version: skill.manifest.version,
+    expect(skill?.kind === "skill" && skill.definition.kind === "manifest-v1" && catalog.resolve({
+      id: skill.definition.manifest.id,
+      version: skill.definition.manifest.version,
     })).toBeUndefined();
     const suffixes = records.map((record) => record.id.slice(-64));
     expect(new Set(suffixes).size).toBe(1);
@@ -306,19 +309,22 @@ describe("Desktop Agent sedimentation library", () => {
     ]);
     const skill = records.find((record) => record.kind === "skill");
     expect(skill).toMatchObject({
-      manifest: {
-        allowed_tools: [{ id: "library.draft-upsert", version: "1.0.0" }],
-        execution: {
-          allowed_commands: [{ id: "library.draft-upsert", version: "1.0.0" }],
-          completion_artifact_kinds: ["configuration-receipt"],
+      definition: {
+        kind: "manifest-v1",
+        manifest: {
+          allowed_tools: [{ id: "library.draft-upsert", version: "1.0.0" }],
+          execution: {
+            allowed_commands: [{ id: "library.draft-upsert", version: "1.0.0" }],
+            completion_artifact_kinds: ["configuration-receipt"],
+          },
         },
       },
       status: "draft",
       validation_issues: [],
     });
-    expect(skill?.kind === "skill" && catalog.resolve({
-      id: skill.manifest.id,
-      version: skill.manifest.version,
+    expect(skill?.kind === "skill" && skill.definition.kind === "manifest-v1" && catalog.resolve({
+      id: skill.definition.manifest.id,
+      version: skill.definition.manifest.version,
     })).toBeUndefined();
   });
 });

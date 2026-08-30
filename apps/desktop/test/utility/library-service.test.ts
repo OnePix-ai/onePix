@@ -12,7 +12,7 @@ import {
   type ManagedKnowledgeCollectionV1,
   type ManagedKnowledgeDocumentV1,
   type ManagedLibraryRecordV1,
-  type ManagedSkillRecordV1,
+  type ManagedSkillRecordV2,
   type PackagedLibraryCatalog,
 } from "@onepix/library-management";
 import {
@@ -29,7 +29,12 @@ import {
   type DocumentListQueryV1,
   type RetrievalDocumentV1,
 } from "@onepix/retrieval";
-import { DynamicSkillCatalog, SkillRegistry } from "@onepix/skills";
+import {
+  compileSkillBundleV2,
+  DynamicSkillCatalog,
+  SkillRegistry,
+  type SkillManifestV1,
+} from "@onepix/skills";
 import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { describe, expect, test } from "vitest";
@@ -97,13 +102,13 @@ function skillRecord(input: {
   readonly id: string;
   readonly manifest?: Record<string, unknown>;
   readonly status?: "active" | "disabled" | "draft" | "invalid";
-}): ManagedSkillRecordV1 {
+}): ManagedSkillRecordV2 {
   const status = input.status ?? "draft";
   return managedSkillRecordSchema.parse({
     created_at: NOW,
     id: input.id,
     kind: "skill",
-    manifest: input.manifest ?? skillManifest({ id: input.id }),
+    definition: { kind: "manifest-v1", manifest: input.manifest ?? skillManifest({ id: input.id }) },
     origin: "human-created",
     revision: 0,
     schema_version: 1,
@@ -116,12 +121,12 @@ function skillRecord(input: {
 
 function packagedSkillRecord(
   manifest: Record<string, unknown> = skillManifest(),
-): ManagedSkillRecordV1 {
+): ManagedSkillRecordV2 {
   return managedSkillRecordSchema.parse({
     created_at: NOW,
     id: `skill.${String(manifest.id).replaceAll(".", "-")}`,
     kind: "skill",
-    manifest,
+    definition: { kind: "manifest-v1", manifest },
     origin: "packaged",
     revision: 0,
     schema_version: 1,
@@ -132,8 +137,63 @@ function packagedSkillRecord(
   });
 }
 
+function v1Manifest(record: ManagedSkillRecordV2): SkillManifestV1 {
+  if (record.definition.kind !== "manifest-v1") throw new Error("Expected a V1 Skill definition");
+  return record.definition.manifest;
+}
+
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+async function compiledSkillBundle() {
+  const manifest = {
+    capabilities: ["research.web"],
+    dependencies: { commands: [{ id: skillToolDefinition.id, version: skillToolDefinition.version }], skills: [] },
+    description: "Research public sources.",
+    execution: {
+      completion_artifact_kinds: ["research-dossier"],
+      max_retries: 1,
+      max_turns: 8,
+      worker_role: "web-research-worker",
+    },
+    id: "web-research",
+    permissions: {
+      browser: false,
+      credential_slots: [],
+      network_hosts: [],
+      scripts: false,
+      workspace_prefixes: ["research/"],
+    },
+    schema_version: 2 as const,
+    version: "1.0.0",
+  };
+  return compileSkillBundleV2({
+    files: [{
+      content: "---\nname: web-research\ndescription: Research public sources.\n---\n# Research\n",
+      encoding: "utf8" as const,
+      media_type: "text/markdown",
+      path: "SKILL.md",
+    }],
+    manifest,
+    schema_version: 2 as const,
+  }, { async digest(bytes) { return sha256(bytes); } });
+}
+
+async function v2SkillRecord(): Promise<ManagedSkillRecordV2> {
+  return managedSkillRecordSchema.parse({
+    created_at: NOW,
+    definition: { bundle: await compiledSkillBundle(), kind: "bundle-v2" },
+    id: "skill.web-research",
+    kind: "skill",
+    origin: "human-created",
+    revision: 0,
+    schema_version: 1,
+    scope: { kind: "global" },
+    status: "active",
+    updated_at: NOW,
+    validation_issues: [],
+  });
 }
 
 async function copyKnowledgeResources(targetRoot: string): Promise<void> {
@@ -876,8 +936,8 @@ describe("UtilitySkillCatalogService", () => {
     const { skills } = skillCatalogFixture();
     const malformed = {
       ...skillRecord({ id: "malformed-skill" }),
-      manifest: { id: "malformed-skill", instructions: "missing strict fields" },
-    } as unknown as ManagedSkillRecordV1;
+      definition: { kind: "manifest-v1", manifest: { id: "malformed-skill", instructions: "missing strict fields" } },
+    } as unknown as ManagedSkillRecordV2;
 
     await expect(skills.validate(malformed)).resolves.toEqual([
       SKILL_VALIDATION_ISSUE_CODES.invalidManifest,
@@ -936,6 +996,20 @@ describe("UtilitySkillCatalogService", () => {
     expect(catalog.resolve({ id: "disabled.local", version: "1.0.0" })).toBeUndefined();
   });
 
+  test("activates the verified V2 bundle bytes persisted with a Skill record", async () => {
+    const { catalog, skills } = skillCatalogFixture();
+    const record = await v2SkillRecord();
+    if (record.definition.kind !== "bundle-v2") throw new Error("Expected a V2 Skill record");
+
+    await skills.activate([record]);
+
+    expect(catalog.resolveRuntime({ id: "web-research", version: "1.0.0" })).toMatchObject({
+      bundle_digest: record.definition.bundle.bundle_digest,
+      files: record.definition.bundle.files,
+      source: "v2-bundle",
+    });
+  });
+
   test("hydrates disabled overrides from persisted local records when the activation callback contains only active records", async () => {
     const disabledOverride = skillRecord({
       id: "persisted-packaged-storyboard-disabled",
@@ -974,7 +1048,7 @@ describe("UtilitySkillCatalogService", () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-library-skill-restore-"));
     const packagedRecord = packagedSkillRecord();
     const records = new FileLibraryRecordRepository(root);
-    const { catalog, skills } = skillCatalogFixture([packagedRecord.manifest], records);
+    const { catalog, skills } = skillCatalogFixture([v1Manifest(packagedRecord)], records);
     const packaged: PackagedLibraryCatalog = Object.freeze({
       get(recordId: string): ManagedLibraryRecordV1 | undefined {
         return recordId === packagedRecord.id ? packagedRecord : undefined;
@@ -1007,8 +1081,8 @@ describe("UtilitySkillCatalogService", () => {
       skills,
     });
     const packagedReference = {
-      id: packagedRecord.manifest.id,
-      version: packagedRecord.manifest.version,
+      id: v1Manifest(packagedRecord).id,
+      version: v1Manifest(packagedRecord).version,
     };
 
     await expect(service.mutate({
@@ -1028,8 +1102,8 @@ describe("UtilitySkillCatalogService", () => {
       schema_version: 1,
     })).resolves.toMatchObject({ record: { origin: "packaged" }, status: "applied" });
     expect(catalog.resolve(packagedReference)).toMatchObject({
-      id: packagedRecord.manifest.id,
-      version: packagedRecord.manifest.version,
+      id: v1Manifest(packagedRecord).id,
+      version: v1Manifest(packagedRecord).version,
     });
     await expect(records.get(packagedRecord.id)).resolves.toBeUndefined();
   });
@@ -1045,7 +1119,7 @@ describe("UtilitySkillCatalogService", () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-library-skill-draft-"));
     const packagedRecord = packagedSkillRecord();
     const records = new FileLibraryRecordRepository(root);
-    const { catalog, skills } = skillCatalogFixture([packagedRecord.manifest], records);
+    const { catalog, skills } = skillCatalogFixture([v1Manifest(packagedRecord)], records);
     const packaged: PackagedLibraryCatalog = Object.freeze({
       get(recordId: string): ManagedLibraryRecordV1 | undefined {
         return recordId === packagedRecord.id ? packagedRecord : undefined;
@@ -1081,7 +1155,7 @@ describe("UtilitySkillCatalogService", () => {
       ...skillRecord({
         id: packagedRecord.id,
         manifest: skillManifest({
-          id: packagedRecord.manifest.id,
+          id: v1Manifest(packagedRecord).id,
           instructions: "Draft instructions that are not active yet.",
           ...manifestOverrides,
         }),
@@ -1099,10 +1173,10 @@ describe("UtilitySkillCatalogService", () => {
     })).resolves.toMatchObject({ status: expectedStatus });
 
     expect(catalog.resolve({
-      id: packagedRecord.manifest.id,
-      version: packagedRecord.manifest.version,
+      id: v1Manifest(packagedRecord).id,
+      version: v1Manifest(packagedRecord).version,
     })).toMatchObject({
-      instructions: packagedRecord.manifest.instructions,
+      instructions: v1Manifest(packagedRecord).instructions,
     });
   });
 

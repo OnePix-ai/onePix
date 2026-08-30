@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -9,7 +10,7 @@ import type {
   ManagedKnowledgeCollectionV1,
   ManagedKnowledgeDocumentV1,
   ManagedLibraryRecordV1,
-  ManagedSkillRecordV1,
+  ManagedSkillRecordV2,
   PackagedLibraryCatalog,
 } from "@onepix/library-management";
 import {
@@ -31,7 +32,10 @@ import {
   SkillRegistry,
   skillKey,
   skillManifestSchema,
+  verifyCompiledSkillBundleV2,
+  type SkillBundleManifestV2,
   type SkillManifestV1,
+  type VerifiedCompiledSkillBundleV2,
 } from "@onepix/skills";
 import { ToolRegistry } from "@onepix/tools";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
@@ -124,6 +128,21 @@ function manifestValidationIssues(
   return Object.freeze([...new Set(issues)]);
 }
 
+function definitionManifest(record: ManagedSkillRecordV2): SkillManifestV1 | SkillBundleManifestV2 {
+  return record.definition.kind === "manifest-v1"
+    ? record.definition.manifest
+    : record.definition.bundle.manifest;
+}
+
+async function verifiedBundle(record: ManagedSkillRecordV2): Promise<VerifiedCompiledSkillBundleV2 | undefined> {
+  if (record.definition.kind !== "bundle-v2") return undefined;
+  return verifyCompiledSkillBundleV2(record.definition.bundle, {
+    async digest(bytes) {
+      return createHash("sha256").update(bytes).digest("hex");
+    },
+  });
+}
+
 export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
   readonly #catalog: DynamicSkillCatalog;
   readonly #commands: readonly {
@@ -202,18 +221,31 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
     }
   }
 
-  async validate(record: ManagedSkillRecordV1): Promise<readonly string[]> {
-    const manifestResult = skillManifestSchema.safeParse(record.manifest);
-    if (!manifestResult.success) {
+  async validate(record: ManagedSkillRecordV2): Promise<readonly string[]> {
+    if (
+      record.definition.kind === "manifest-v1" &&
+      !skillManifestSchema.safeParse(record.definition.manifest).success
+    ) {
       return Object.freeze([SKILL_VALIDATION_ISSUE_CODES.invalidManifest]);
     }
-    const manifest = manifestResult.data;
-    const issues = [...manifestValidationIssues(
-      manifest,
-      this.#tools,
-      this.#pipelineKeys,
-      this.#commands,
-    )];
+    const manifest = definitionManifest(record);
+    const issues = record.definition.kind === "manifest-v1"
+      ? [...manifestValidationIssues(
+        record.definition.manifest,
+        this.#tools,
+        this.#pipelineKeys,
+        this.#commands,
+      )]
+      : [];
+    if (record.definition.kind === "bundle-v2") {
+      try {
+        const bundle = await verifiedBundle(record);
+        if (bundle === undefined) throw new Error("Missing V2 bundle");
+        new SkillRegistry(this.#tools, [], this.#commands, [bundle]);
+      } catch {
+        return Object.freeze([SKILL_VALIDATION_ISSUE_CODES.invalidManifest]);
+      }
+    }
     if (record.packaged_ref !== undefined) {
       const packaged = this.#packagedByReference.get(referenceKey(record.packaged_ref));
       if (
@@ -233,11 +265,10 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
       ) {
         continue;
       }
-      const currentManifest = skillManifestSchema.safeParse(current.manifest);
-      if (!currentManifest.success) {
+      if (current.definition.kind === "bundle-v2" && await verifiedBundle(current) === undefined) {
         throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
       }
-      if (skillKey(currentManifest.data) === candidateKey) {
+      if (skillKey(definitionManifest(current)) === candidateKey) {
         issues.push(SKILL_VALIDATION_ISSUE_CODES.activeDuplicateIdentity);
         break;
       }
@@ -245,13 +276,14 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
     return Object.freeze([...new Set(issues)]);
   }
 
-  async activate(records: readonly ManagedSkillRecordV1[]): Promise<void> {
+  async activate(records: readonly ManagedSkillRecordV2[]): Promise<void> {
     if (!Array.isArray(records)) {
       throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
     }
     const manifests = new Map(this.#packaged.map((manifest) => [skillKey(manifest), manifest]));
+    const runtimeBundles = new Map<string, VerifiedCompiledSkillBundleV2>();
     const activeLocalIdentities = new Set<string>();
-    const localRecords = new Map<string, ManagedSkillRecordV1>();
+    const localRecords = new Map<string, ManagedSkillRecordV2>();
     for (const record of await this.#records.list()) {
       if (record.kind === "skill" && record.origin !== "packaged") {
         localRecords.set(record.id, record);
@@ -264,11 +296,8 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
     const ordered = [...localRecords.values()]
       .sort((left, right) => compareText(left.id, right.id));
     for (const record of ordered) {
-      const parsed = skillManifestSchema.safeParse(record.manifest);
-      if (!parsed.success) {
-        throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
-      }
-      const key = skillKey(parsed.data);
+      const manifest = definitionManifest(record);
+      const key = skillKey(manifest);
       if (record.status === "disabled") {
         const packaged = record.packaged_ref === undefined
           ? undefined
@@ -276,7 +305,9 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
         if (record.packaged_ref !== undefined && packaged === undefined) {
           throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
         }
-        manifests.delete(packaged === undefined ? key : skillKey(packaged));
+        const replacedKey = packaged === undefined ? key : skillKey(packaged);
+        manifests.delete(replacedKey);
+        runtimeBundles.delete(replacedKey);
         continue;
       }
       if (record.status !== "active" || record.origin === "packaged") continue;
@@ -292,8 +323,21 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
           throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
         }
         manifests.delete(skillKey(packaged));
+        runtimeBundles.delete(skillKey(packaged));
       }
-      manifests.set(key, parsed.data);
+      if (record.definition.kind === "manifest-v1") {
+        runtimeBundles.delete(key);
+        manifests.set(key, record.definition.manifest);
+      } else {
+        try {
+          const bundle = await verifiedBundle(record);
+          if (bundle === undefined) throw new Error("Missing V2 bundle");
+          manifests.delete(key);
+          runtimeBundles.set(key, bundle);
+        } catch {
+          throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
+        }
+      }
     }
     let replacement: SkillRegistry;
     try {
@@ -301,6 +345,7 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
         this.#tools,
         [...manifests.values()],
         this.#commands,
+        [...runtimeBundles.values()],
       );
     } catch {
       throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);

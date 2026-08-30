@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   LibraryInputError,
+  managedSkillRecordSchema,
   snapshotLibraryAuditEventInput,
   snapshotLibraryMutationCommandInput,
   snapshotLibraryMutationResultInput,
@@ -12,6 +13,43 @@ import {
 const AT = "2026-08-12T10:00:00.000Z";
 const PROJECT_ID = "project_0123456789abcdefghijklmnop";
 const SHA256 = "a".repeat(64);
+
+function compiledWebResearchBundle() {
+  const content = "---\nname: web-research\ndescription: Research public sources.\n---\n# Research\n";
+  return {
+    bundle_digest: "b".repeat(64),
+    files: [{
+      content,
+      digest: "c".repeat(64),
+      encoding: "utf8" as const,
+      media_type: "text/markdown",
+      path: "SKILL.md",
+      size_bytes: new TextEncoder().encode(content).byteLength,
+    }],
+    manifest: {
+      capabilities: ["research.web"],
+      dependencies: { commands: [{ id: "web.search", version: "1.0.0" }], skills: [] },
+      description: "Research public sources.",
+      execution: {
+        completion_artifact_kinds: ["research-dossier"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "web-research-worker",
+      },
+      id: "web-research",
+      permissions: {
+        browser: false,
+        credential_slots: [],
+        network_hosts: [],
+        scripts: false,
+        workspace_prefixes: ["research/"],
+      },
+      schema_version: 2 as const,
+      version: "1.0.0",
+    },
+    schema_version: 2 as const,
+  };
+}
 
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -66,6 +104,22 @@ function expectInvalid(value: unknown, snapshot = snapshotLocalLibraryRecordInpu
 }
 
 describe("managed library records", () => {
+  test("stores a V2 Skill definition without losing or exposing mutable bundle bytes", () => {
+    const parsed = managedSkillRecordSchema.parse({
+      ...commonRecord({ id: "skill.web-research" }),
+      definition: { bundle: compiledWebResearchBundle(), kind: "bundle-v2" },
+      kind: "skill",
+      status: "draft",
+      validation_issues: [],
+    });
+
+    expect(parsed.definition.kind).toBe("bundle-v2");
+    if (parsed.definition.kind !== "bundle-v2") throw new Error("Expected a V2 bundle");
+    expect(parsed.definition.bundle.bundle_digest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(parsed.definition.bundle.files[0]?.content).toContain("# Research");
+    expect(Object.isFrozen(parsed.definition.bundle.files[0])).toBe(true);
+  });
+
   test("snapshots every record kind as deeply frozen, strict data", () => {
     const memory = snapshotLocalLibraryRecordInput(record());
     const collection = snapshotLocalLibraryRecordInput(commonRecord({
@@ -88,7 +142,7 @@ describe("managed library records", () => {
     const draft = snapshotLocalLibraryRecordInput(commonRecord({
       id: "skill.library-notes",
       kind: "skill",
-      manifest: manifest(),
+      definition: { kind: "manifest-v1", manifest: manifest() },
       status: "draft",
       validation_issues: ["Needs human review before activation"],
     }));
@@ -102,7 +156,7 @@ describe("managed library records", () => {
     expect(Object.isFrozen(memory)).toBe(true);
     expect(Object.isFrozen(collection.scope)).toBe(true);
     if (draft.kind !== "skill") throw new Error("Expected a Skill record");
-    expect(Object.isFrozen(draft.manifest)).toBe(true);
+    expect(Object.isFrozen(draft.definition)).toBe(true);
     expect(Reflect.set(memory, "name", "Changed")).toBe(false);
   });
 
@@ -153,7 +207,7 @@ describe("managed library records", () => {
       record({
         id: "skill.active-invalid",
         kind: "skill",
-        manifest: manifest(),
+        definition: { kind: "manifest-v1", manifest: manifest() },
         status: "active",
         validation_issues: ["Invalid tool reference"],
       }),
@@ -236,14 +290,14 @@ describe("managed library records", () => {
     expect(snapshotLocalLibraryRecordInput(commonRecord({
       id: "skill.byte-limits",
       kind: "skill",
-      manifest: manifest(),
+      definition: { kind: "manifest-v1", manifest: manifest() },
       status: "draft",
       validation_issues: [at256],
     })).kind).toBe("skill");
     expectInvalid(commonRecord({
       id: "skill.byte-limits",
       kind: "skill",
-      manifest: manifest(),
+      definition: { kind: "manifest-v1", manifest: manifest() },
       status: "draft",
       validation_issues: [over256],
     }));

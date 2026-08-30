@@ -428,7 +428,7 @@ function createAgentDraftRecord(
     return managedSkillRecordSchema.parse({
       ...common,
       kind,
-      manifest: input.record.manifest,
+      definition: { kind: "manifest-v1", manifest: input.record.manifest },
       status: "draft",
       validation_issues: [],
     });

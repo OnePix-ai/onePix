@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { recordFileName } from "../src/agent-record-file.js";
+import { writeAgentRecord } from "../src/agent-record-file.js";
 
 let root: string;
 
@@ -62,7 +63,97 @@ function approval(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function compiledWebResearchBundle() {
+  const content = "---\nname: web-research\ndescription: Research public sources.\n---\n# Research\n";
+  return {
+    bundle_digest: "b".repeat(64),
+    files: [{
+      content,
+      digest: "c".repeat(64),
+      encoding: "utf8" as const,
+      media_type: "text/markdown",
+      path: "SKILL.md",
+      size_bytes: new TextEncoder().encode(content).byteLength,
+    }],
+    manifest: {
+      capabilities: ["research.web"],
+      dependencies: { commands: [{ id: "web.search", version: "1.0.0" }], skills: [] },
+      description: "Research public sources.",
+      execution: {
+        completion_artifact_kinds: ["research-dossier"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "web-research-worker",
+      },
+      id: "web-research",
+      permissions: {
+        browser: false,
+        credential_slots: [],
+        network_hosts: [],
+        scripts: false,
+        workspace_prefixes: ["research/"],
+      },
+      schema_version: 2 as const,
+      version: "1.0.0",
+    },
+    schema_version: 2 as const,
+  };
+}
+
+function skillRecord(overrides: Record<string, unknown> = {}) {
+  return {
+    created_at: AT,
+    definition: { bundle: compiledWebResearchBundle(), kind: "bundle-v2" as const },
+    id: "skill.web-research",
+    kind: "skill" as const,
+    origin: "human-created" as const,
+    revision: 0,
+    schema_version: 1 as const,
+    scope: { kind: "global" as const },
+    status: "draft" as const,
+    updated_at: AT,
+    validation_issues: [],
+    ...overrides,
+  };
+}
+
 describe("FileLibraryRecordRepository", () => {
+  test("persists a V2 Skill definition without losing bundle bytes", async () => {
+    const repository = new FileLibraryRecordRepository(root);
+    const value = skillRecord();
+
+    await expect(repository.commit(value, null)).resolves.toBe(true);
+    await expect(repository.get(value.id)).resolves.toEqual(value);
+  });
+
+  test("projects a persisted legacy Skill manifest to the canonical V1 definition", async () => {
+    const { definition: _definition, ...legacyBase } = skillRecord();
+    const legacy = {
+      ...legacyBase,
+      manifest: {
+        allowed_tools: [],
+        execution: {
+          allowed_commands: [{ id: "library.read", version: "1.0.0" }],
+          completion_artifact_kinds: ["configuration-receipt"],
+          max_retries: 1,
+          max_turns: 8,
+          worker_role: "library-notes-worker",
+        },
+        id: "library.notes",
+        input_schema: { type: "object" },
+        instructions: "Summarize the supplied library entry.",
+        output_schema: { type: "object" },
+        schema_version: 1,
+        version: "1.0.0",
+      },
+    };
+    await writeAgentRecord(root, "managed-libraries", legacy.id, legacy);
+
+    await expect(new FileLibraryRecordRepository(root).get(legacy.id)).resolves.toMatchObject({
+      definition: { kind: "manifest-v1", manifest: legacy.manifest },
+    });
+  });
+
   test("commits only exact revisions across repository instances", async () => {
     const first = new FileLibraryRecordRepository(root);
     const second = new FileLibraryRecordRepository(root);

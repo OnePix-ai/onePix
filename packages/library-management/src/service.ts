@@ -9,7 +9,7 @@ import {
   type LibraryMutationCommandV1,
   type LibraryMutationResultV1,
   type ManagedLibraryRecordV1,
-  type ManagedSkillRecordV1,
+  type ManagedSkillRecordV2,
 } from "./records.js";
 import type {
   LibraryApprovalStore,
@@ -88,7 +88,11 @@ function localOrigin(actor: LibraryActor): "agent-created" | "human-created" {
 
 function packagedVersion(record: ManagedLibraryRecordV1): string | undefined {
   if (record.kind === "knowledge-collection") return record.version;
-  if (record.kind === "skill") return record.manifest.version;
+  if (record.kind === "skill") {
+    return record.definition.kind === "manifest-v1"
+      ? record.definition.manifest.version
+      : record.definition.bundle.manifest.version;
+  }
   return undefined;
 }
 
@@ -221,7 +225,7 @@ export class LibraryManagementService {
     const approvalId = this.#dependencies.ids.nextApprovalId();
     const createdAt = this.#now();
     const expiresAt = new Date(Date.parse(createdAt) + this.#dependencies.approvalLifetimeMs).toISOString();
-    const commandDigest = await this.#approvalDigest(approvalId, command);
+    const commandDigest = await this.#approvalDigest(approvalId, command, current);
     const pending: PendingLibraryApprovalV1 = Object.freeze({
       approval_id: approvalId,
       command,
@@ -250,15 +254,24 @@ export class LibraryManagementService {
     ) {
       throw new LibraryServiceError("approval_error");
     }
-    const digest = await this.#approvalDigest(approvalId, pending.command);
+    const current = (await this.#state(pending.command.record_id)).current;
+    const digest = await this.#approvalDigest(approvalId, pending.command, current);
     if (digest !== pending.command_digest) throw new LibraryServiceError("approval_error");
     return pending;
   }
 
-  async #approvalDigest(approvalId: string, command: LibraryMutationCommandV1): Promise<string> {
+  async #approvalDigest(
+    approvalId: string,
+    command: LibraryMutationCommandV1,
+    current: ManagedLibraryRecordV1 | undefined,
+  ): Promise<string> {
+    const currentBundle = current?.kind === "skill" && current.definition.kind === "bundle-v2"
+      ? current.definition.bundle
+      : null;
     return this.#dependencies.digest.digest(Object.freeze({
       approval_id: approvalId,
       command,
+      current_bundle: currentBundle,
       current_revision: command.expected_revision,
     }));
   }
@@ -521,7 +534,7 @@ export class LibraryManagementService {
   async #activateCurrentSkills(): Promise<void> {
     const records = await this.#listMerged();
     const active = records.filter(
-      (record): record is ManagedSkillRecordV1 => record.kind === "skill" && record.status === "active",
+      (record): record is ManagedSkillRecordV2 => record.kind === "skill" && record.status === "active",
     );
     await this.#dependencies.skills.activate(active);
   }
@@ -533,7 +546,7 @@ export class LibraryManagementService {
     const records = (await this.#listMerged()).filter((record) => record.id !== recordId);
     if (replacement !== undefined) records.push(snapshotManagedLibraryRecordInput(replacement));
     const active = sorted(records).filter(
-      (record): record is ManagedSkillRecordV1 => record.kind === "skill" && record.status === "active",
+      (record): record is ManagedSkillRecordV2 => record.kind === "skill" && record.status === "active",
     );
     await this.#dependencies.skills.activate(active);
   }

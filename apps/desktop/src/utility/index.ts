@@ -1044,7 +1044,7 @@ const packagedSkillRecords = Object.freeze(builtinAgentSkills.map((manifest) =>
     created_at: "2026-08-12T00:00:00.000Z",
     id: `skill.${manifest.id}`,
     kind: "skill",
-    manifest,
+    definition: { kind: "manifest-v1", manifest },
     origin: "packaged",
     revision: 0,
     schema_version: 1,
@@ -1128,10 +1128,12 @@ const agentPipelines = Object.freeze([
 const librarySkills = new UtilitySkillCatalogService({
   catalog: agentSkills,
   commands: registeredExecutionCommands,
-  packaged: packagedSkillRecords.map((record) => Object.freeze({
-    manifest: record.manifest,
-    record_id: record.id,
-  })),
+  packaged: packagedSkillRecords.map((record) => {
+    if (record.definition.kind !== "manifest-v1") {
+      throw new Error("Invalid packaged Skill definition");
+    }
+    return Object.freeze({ manifest: record.definition.manifest, record_id: record.id });
+  }),
   pipelines: agentPipelines,
   records: libraryRecords,
   tools: agentTools,

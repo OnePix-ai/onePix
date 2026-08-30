@@ -13,7 +13,7 @@ import {
   type LibraryRecordRepository,
   type LibrarySkillValidationPort,
   type ManagedLibraryRecordV1,
-  type ManagedSkillRecordV1,
+  type ManagedSkillRecordV2,
   type PackagedLibraryCatalog,
   type PendingLibraryApprovalV1,
 } from "@onepix/library-management";
@@ -58,12 +58,48 @@ function manifest() {
   };
 }
 
-function skill(overrides: Record<string, unknown> = {}): ManagedSkillRecordV1 {
+function compiledWebResearchBundle(content = "---\nname: web-research\ndescription: Research public sources.\n---\n# Research\n") {
+  return {
+    bundle_digest: "b".repeat(64),
+    files: [{
+      content,
+      digest: "c".repeat(64),
+      encoding: "utf8" as const,
+      media_type: "text/markdown",
+      path: "SKILL.md",
+      size_bytes: new TextEncoder().encode(content).byteLength,
+    }],
+    manifest: {
+      capabilities: ["research.web"],
+      dependencies: { commands: [{ id: "web.search", version: "1.0.0" }], skills: [] },
+      description: "Research public sources.",
+      execution: {
+        completion_artifact_kinds: ["research-dossier"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "web-research-worker",
+      },
+      id: "web-research",
+      permissions: {
+        browser: false,
+        credential_slots: [],
+        network_hosts: [],
+        scripts: false,
+        workspace_prefixes: ["research/"],
+      },
+      schema_version: 2 as const,
+      version: "1.0.0",
+    },
+    schema_version: 2 as const,
+  };
+}
+
+function skill(overrides: Record<string, unknown> = {}): ManagedSkillRecordV2 {
   return {
     created_at: AT,
     id: "skill.library-notes",
     kind: "skill",
-    manifest: manifest(),
+    definition: { kind: "manifest-v1", manifest: manifest() },
     origin: "agent-created",
     revision: 0,
     schema_version: 1,
@@ -72,7 +108,16 @@ function skill(overrides: Record<string, unknown> = {}): ManagedSkillRecordV1 {
     updated_at: AT,
     validation_issues: [],
     ...overrides,
-  } as ManagedSkillRecordV1;
+  } as ManagedSkillRecordV2;
+}
+
+function v2Skill(): ManagedSkillRecordV2 {
+  const { definition: _definition, ...base } = skill();
+  return {
+    ...base,
+    definition: { bundle: compiledWebResearchBundle(), kind: "bundle-v2" },
+    id: "skill.web-research",
+  } as ManagedSkillRecordV2;
 }
 
 function packagedCollection(overrides: Record<string, unknown> = {}): ManagedLibraryRecordV1 {
@@ -210,7 +255,10 @@ class Catalog implements PackagedLibraryCatalog {
 }
 
 class Digest implements LibraryDigestPort {
+  readonly inputs: unknown[] = [];
+
   async digest(value: unknown): Promise<string> {
+    this.inputs.push(structuredClone(value));
     return createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex");
   }
 }
@@ -257,14 +305,14 @@ class Materialization implements LibraryMaterializationPort {
 
 class Skills implements LibrarySkillValidationPort {
   issues: readonly string[] = [];
-  readonly activations: readonly ManagedSkillRecordV1[][] = [];
+  readonly activations: readonly ManagedSkillRecordV2[][] = [];
 
-  async validate(_record: ManagedSkillRecordV1): Promise<readonly string[]> {
+  async validate(_record: ManagedSkillRecordV2): Promise<readonly string[]> {
     return this.issues;
   }
 
-  async activate(records: readonly ManagedSkillRecordV1[]): Promise<void> {
-    (this.activations as ManagedSkillRecordV1[][]).push(structuredClone([...records]));
+  async activate(records: readonly ManagedSkillRecordV2[]): Promise<void> {
+    (this.activations as ManagedSkillRecordV2[][]).push(structuredClone([...records]));
   }
 }
 
@@ -417,6 +465,24 @@ describe("LibraryManagementService human policy", () => {
 });
 
 describe("LibraryManagementService Agent approval policy", () => {
+  test("binds approval to every byte of the current V2 Skill bundle", async () => {
+    const candidate = v2Skill();
+    records.values.set(candidate.id, candidate);
+    const pending = await service.mutate(command("activate", {
+      actor: "agent",
+      record_id: candidate.id,
+    }));
+    if (pending.status !== "approval_required") throw new Error("Expected pending approval");
+    const tampered = structuredClone(candidate) as unknown as {
+      definition: { bundle: { files: Array<{ content: string }> } };
+    };
+    tampered.definition.bundle.files[0]!.content = compiledWebResearchBundle()
+      .files[0]!.content.replace("# Research", "# Researcg");
+    records.values.set(candidate.id, tampered as unknown as ManagedLibraryRecordV1);
+
+    await expect(service.approve(pending.approval_id)).rejects.toMatchObject({ code: "approval_error" });
+  });
+
   test("allows Agent create and draft update without approval", async () => {
     const created = await service.mutate(command("upsert", {
       actor: "agent",
@@ -426,7 +492,12 @@ describe("LibraryManagementService Agent approval policy", () => {
     const revised = await service.mutate(command("upsert", {
       actor: "agent",
       expected_revision: 0,
-      record: skill({ manifest: { ...manifest(), instructions: "Revised." } }),
+      record: skill({
+        definition: {
+          kind: "manifest-v1",
+          manifest: { ...manifest(), instructions: "Revised." },
+        },
+      }),
       record_id: "skill.library-notes",
     }));
 
@@ -681,7 +752,12 @@ describe("LibraryManagementService records and effects", () => {
     const packaged = skill({ origin: "packaged", status: "active" });
     const local = skill({
       origin: "human-created",
-      packaged_ref: { id: packaged.id, version: packaged.manifest.version },
+      packaged_ref: {
+        id: packaged.id,
+        version: packaged.definition.kind === "manifest-v1"
+          ? packaged.definition.manifest.version
+          : packaged.definition.bundle.manifest.version,
+      },
       status: "disabled",
     });
     catalog.values.set(packaged.id, packaged);

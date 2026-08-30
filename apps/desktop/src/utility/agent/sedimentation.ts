@@ -92,7 +92,7 @@ function recordFromPublication(
       return managedLibraryRecordSchema.parse({
         ...common,
         kind: "skill",
-        manifest: publication.manifest,
+        definition: { kind: "manifest-v1", manifest: publication.manifest },
         status: publication.status,
         validation_issues: [],
       });
@@ -127,10 +127,13 @@ function publicationFromRecord(rawRecord: ManagedLibraryRecordV1): AgentLearning
         version: record.version,
       });
     case "skill":
+      if (record.definition.kind !== "manifest-v1") {
+        throw new Error("Desktop Agent sedimentation requires a V1 Skill definition");
+      }
       return agentLearningPublicationSchema.parse({
         fact_digest: factDigest,
         kind: "skill",
-        manifest: record.manifest,
+        manifest: record.definition.manifest,
         record_id: record.id,
         schema_version: 1,
         scope: record.scope,

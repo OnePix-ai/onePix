@@ -50,7 +50,7 @@ const RECORD = {
   created_at: NOW,
   id: "skill.library-management",
   kind: "skill" as const,
-  manifest: MANIFEST,
+  definition: { kind: "manifest-v1" as const, manifest: MANIFEST },
   origin: "packaged" as const,
   revision: 0,
   schema_version: 1 as const,

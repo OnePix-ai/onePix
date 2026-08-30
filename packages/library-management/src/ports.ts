@@ -2,7 +2,7 @@ import type {
   LibraryAuditEventV1,
   LibraryMutationCommandV1,
   ManagedLibraryRecordV1,
-  ManagedSkillRecordV1,
+  ManagedSkillRecordV2,
   PendingLibraryApprovalSummaryV1,
 } from "./records.js";
 
@@ -44,8 +44,8 @@ export interface LibraryDigestPort {
 }
 
 export interface LibrarySkillValidationPort {
-  validate(record: ManagedSkillRecordV1): Promise<readonly string[]>;
-  activate(records: readonly ManagedSkillRecordV1[]): Promise<void>;
+  validate(record: ManagedSkillRecordV2): Promise<readonly string[]>;
+  activate(records: readonly ManagedSkillRecordV2[]): Promise<void>;
 }
 
 export interface LibraryMaterializationPort {

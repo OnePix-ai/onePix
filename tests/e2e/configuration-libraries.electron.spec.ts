@@ -624,7 +624,9 @@ test("validates an Agent Skill, approves activation, and restores exact built-in
     const packagedManifest = await page.evaluate(async () => {
       const detail = await window.onePix.library.get("skill.library-management");
       if (detail.record.kind !== "skill") throw new Error("Fixture Skill missing");
-      return detail.record.manifest;
+      return detail.record.definition.kind === "manifest-v1"
+        ? detail.record.definition.manifest
+        : undefined;
     });
     expect(packagedManifest).toEqual(skillResource);
     await page.getByRole("button", { name: "Disable library-management" }).click();
@@ -636,7 +638,9 @@ test("validates an Agent Skill, approves activation, and restores exact built-in
     expect(await page.evaluate(async () => {
       const detail = await window.onePix.library.get("skill.library-management");
       if (detail.record.kind !== "skill") throw new Error("Fixture Skill missing");
-      return detail.record.manifest;
+      return detail.record.definition.kind === "manifest-v1"
+        ? detail.record.definition.manifest
+        : undefined;
     })).toEqual(skillResource);
     expect(await readFile(skillResourcePath)).toEqual(skillBytesBefore);
     await expect(page.locator("body")).not.toContainText(profile);

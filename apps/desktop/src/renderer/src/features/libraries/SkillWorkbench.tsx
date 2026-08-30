@@ -169,7 +169,9 @@ export function SkillWorkbench({ api, onDetailChange, projects, utilityReady }: 
             <div aria-label={t("skill.list")} className="library-record-list" role="list">
               {items.map((item) => {
                 const skill = skillDetails.get(item.id)?.record;
-                const manifest = skill?.kind === "skill" ? skill.manifest : undefined;
+                const manifest = skill?.kind === "skill" && skill.definition.kind === "manifest-v1"
+                  ? skill.definition.manifest
+                  : undefined;
                 const issues = skill?.kind === "skill" ? skill.validation_issues : [];
                 const restoresPackaged = item.status === "disabled" &&
                   skill?.kind === "skill" && skill.packaged_ref !== undefined;
@@ -218,7 +220,7 @@ interface SkillEditorProps {
 
 function SkillEditor({ approvalReady = false, api, detail, onApplied, pendingActivation = false, projects, translate: t }: SkillEditorProps): React.JSX.Element {
   const record = detail?.record.kind === "skill" ? detail.record : undefined;
-  const manifest = record?.manifest;
+  const manifest = record?.definition.kind === "manifest-v1" ? record.definition.manifest : undefined;
   const [recordId, setRecordId] = useState(record?.id ?? "skill.");
   const [skillId, setSkillId] = useState(manifest?.id ?? "");
   const [version, setVersion] = useState(manifest?.version ?? "1.0.0");
@@ -332,8 +334,8 @@ function SkillEditor({ approvalReady = false, api, detail, onApplied, pendingAct
           <div className="library-dialog-actions">
             <button className="secondary-button library-control" onClick={() => setRetryChoice(true)} type="button">{t("memory.keepDraft")}</button>
             <button className="secondary-button library-control" onClick={() => {
-              if (conflictCurrent !== undefined) {
-                const current = conflictCurrent.manifest;
+              if (conflictCurrent?.definition.kind === "manifest-v1") {
+                const current = conflictCurrent.definition.manifest;
                 setSkillId(current.id);
                 setVersion(current.version);
                 setInstructions(current.instructions);

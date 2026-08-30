@@ -16,6 +16,7 @@ import {
   type PendingLibraryApprovalSummaryV1,
 } from "@onepix/library-management";
 import { contractVersionSchema, skillReferenceSchema } from "@onepix/domain";
+import { skillManifestSchema } from "@onepix/skills";
 import { z } from "zod";
 
 export const libraryRecordIdSchema = managedMemoryRecordSchema.shape.id;
@@ -90,7 +91,7 @@ const rendererKnowledgeDocumentDraftSchema = z.object({
 
 const rendererSkillDraftSchema = z.object({
   kind: z.literal("skill"),
-  manifest: managedSkillRecordSchema.shape.manifest,
+  manifest: skillManifestSchema,
   packaged_ref: rendererPackagedReferenceSchema.optional(),
   scope: libraryScopeSchema,
 }).strict();
