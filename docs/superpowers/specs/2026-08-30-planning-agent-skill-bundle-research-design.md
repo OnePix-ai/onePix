@@ -1,7 +1,6 @@
 # Planning Agent Skill Bundle, Research, And Workspace Design
 
-**Status:** Proposed; solution direction approved in chat on 2026-08-30,
-detailed specification pending review
+**Status:** Approved in chat on 2026-08-30
 
 ## 1. Summary
 
