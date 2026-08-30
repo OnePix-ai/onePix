@@ -15,3 +15,15 @@ export {
   DynamicSkillCatalog,
   type SkillCatalogPort,
 } from "./dynamic-catalog.js";
+export {
+  compiledSkillBundleV2Schema,
+  skillBundleSourceV2Schema,
+  type CompiledSkillBundleV2,
+  type SkillBundleFileV2,
+  type SkillBundleManifestV2,
+  type SkillBundleSourceV2,
+} from "./bundle.js";
+export {
+  parseSkillMarkdownV1,
+  type SkillMarkdownV1,
+} from "./frontmatter.js";

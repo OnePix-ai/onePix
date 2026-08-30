@@ -543,6 +543,9 @@ importers:
       '@onepix/tools':
         specifier: workspace:*
         version: link:../tools
+      yaml:
+        specifier: 2.9.0
+        version: 2.9.0
       zod:
         specifier: 4.4.3
         version: 4.4.3
