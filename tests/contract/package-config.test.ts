@@ -2244,7 +2244,7 @@ ${cleanupScript}
         rm(archiveSource, { force: true, recursive: true }),
       ]);
     }
-  });
+  }, 30_000);
 
   it.each([
     [

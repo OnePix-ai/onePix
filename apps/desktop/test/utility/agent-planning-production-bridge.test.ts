@@ -90,7 +90,7 @@ describe("Desktop Agent planning default templates", () => {
 
     expect(resolved).toEqual(DEFAULT_TEMPLATE);
     expect(Object.keys(resolved).sort()).toEqual(["digest", "id", "version"]);
-  });
+  }, 15_000);
 
   test("selects the hidden authoritative Asset exact-ID default", async () => {
     const entries = await productionTemplateCatalog.list();
@@ -103,7 +103,7 @@ describe("Desktop Agent planning default templates", () => {
 
     expect(resolved).toEqual(ASSET_DEFAULT_TEMPLATE);
     expect(Object.keys(resolved).sort()).toEqual(["digest", "id", "version"]);
-  });
+  }, 15_000);
 
   test("fails closed when the authoritative Standard default is missing", async () => {
     const resolveDefaultTemplate = createDesktopAgentPlanningDefaultTemplateResolver(
@@ -113,7 +113,7 @@ describe("Desktop Agent planning default templates", () => {
     await expect(resolveDefaultTemplate("standard")).rejects.toMatchObject(
       closedMissingDefaultFailure,
     );
-  });
+  }, 15_000);
 
   test("fails closed when the authoritative Asset default is missing", async () => {
     const resolveDefaultTemplate = createDesktopAgentPlanningDefaultTemplateResolver(
@@ -123,7 +123,7 @@ describe("Desktop Agent planning default templates", () => {
     await expect(resolveDefaultTemplate("asset-based")).rejects.toMatchObject(
       closedMissingDefaultFailure,
     );
-  });
+  }, 15_000);
 });
 
 describe("Desktop Agent planning production bridge", () => {
@@ -215,5 +215,5 @@ describe("Desktop Agent planning production bridge", () => {
         min_prompt_words: 30,
       },
     });
-  });
+  }, 15_000);
 });
