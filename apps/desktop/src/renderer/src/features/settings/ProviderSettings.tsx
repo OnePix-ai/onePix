@@ -42,6 +42,7 @@ export function ProviderSettings({
   );
   const operationsRef = useRef<ProviderOperationMap>(providerOperations);
   const operationCounter = useRef(0);
+  const globalSettingsRefreshGeneration = useRef(0);
   const loadGeneration = useRef(0);
 
   const load = async (): Promise<void> => {
@@ -66,9 +67,21 @@ export function ProviderSettings({
   useEffect(() => {
     void load();
     return () => {
+      globalSettingsRefreshGeneration.current += 1;
       loadGeneration.current += 1;
     };
   }, [api]);
+
+  const refreshGlobalModelSettings = async (): Promise<void> => {
+    const generation = ++globalSettingsRefreshGeneration.current;
+    try {
+      const loadedSettings = await api.providers.settings();
+      if (generation !== globalSettingsRefreshGeneration.current) return;
+      setGlobalModelSettings(loadedSettings.global_model_settings);
+    } catch {
+      if (generation === globalSettingsRefreshGeneration.current) setError(true);
+    }
+  };
 
   const beginOperation = (
     profileId: ProviderProfileId,
@@ -160,7 +173,7 @@ export function ProviderSettings({
                 setProfiles((current) => current.map((candidate) =>
                   candidate.profile_id === committed.profile_id ? committed : candidate
                 ));
-                void load();
+                void refreshGlobalModelSettings();
                 onWorkflowCatalogChanged();
               }}
               onRemoved={(profileId, token) => {
@@ -169,7 +182,7 @@ export function ProviderSettings({
                   profile_id !== profileId
                 ));
                 setExpandedId(null);
-                void load();
+                void refreshGlobalModelSettings();
                 onWorkflowCatalogChanged();
               }}
               onToggle={() => {

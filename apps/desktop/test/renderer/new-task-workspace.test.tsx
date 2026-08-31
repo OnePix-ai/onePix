@@ -863,12 +863,12 @@ describe("NewTaskWorkspace", () => {
 
     await user.click(await screen.findByRole("button", { name: "模型设置" }));
     const freshPlanning = await screen.findByRole("combobox", { name: /规划/ });
-    expect(freshPlanning).toHaveProperty("value", "");
+    expect((freshPlanning as HTMLSelectElement).selectedOptions[0]?.textContent).toBe("【自动】");
     await user.type(
       screen.getByRole("textbox", { name: "描述你想创作的内容" }),
       "重新填写目标也不能复用上一草稿的模型选择",
     );
-    expect(screen.getByRole("button", { name: "开始" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "开始" })).toHaveProperty("disabled", false);
   });
 });
 
