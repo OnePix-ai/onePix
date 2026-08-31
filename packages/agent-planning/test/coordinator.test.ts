@@ -17,6 +17,7 @@ import {
   AgentPlanningCoordinator,
   type AgentExecutionStartPort,
   type AgentExecutionRequestNormalizerPort,
+  type AgentPlanningResearchPort,
   type AgentPlanValidatorPort,
   type AgentPlanningCoordinatorDependencies,
   type PreparedAgentPlanningContext,
@@ -170,11 +171,13 @@ class FixtureNormalizer implements AgentExecutionRequestNormalizerPort {
 
 class FixtureRuntime implements AgentRuntimePortV2 {
   calls = 0;
+  context?: AgentContextV2;
   readonly result = Promise.resolve({ candidate, status: "candidate" as const });
   signal?: AbortSignal;
 
-  async plan(_request: AgentPlanRequestV2, _context: AgentContextV2, options: { signal: AbortSignal }) {
+  async plan(_request: AgentPlanRequestV2, context: AgentContextV2, options: { signal: AbortSignal }) {
     this.calls += 1;
+    this.context = context;
     this.signal = options.signal;
     return this.result;
   }
@@ -194,6 +197,7 @@ function coordinatorFixture(
   retryPendingImplementation?: AgentExecutionStartPort["retryPending"],
   preparedContext: PreparedAgentPlanningContext = prepared,
   activityRecord?: (input: unknown) => Promise<void>,
+  research?: AgentPlanningResearchPort,
 ) {
   const sessions = new MemorySessionStore();
   const preparer = {
@@ -219,6 +223,7 @@ function coordinatorFixture(
     ids: { nextSessionId: () => sessionId },
     normalizer,
     preparer,
+    ...(research === undefined ? {} : { research }),
     runtime,
     sessions,
     start: {
@@ -297,6 +302,39 @@ describe("AgentPlanningCoordinator", () => {
         status: "completed",
       }),
     ]);
+  });
+
+  test("feeds verified research context into final planning before validation", async () => {
+    const runtime = new FixtureRuntime();
+    const researchedContext = { research: "verified" } as unknown as AgentContextV2;
+    const calls: PreparedAgentPlanningContext[] = [];
+    const fixture = coordinatorFixture(
+      runtime,
+      undefined,
+      undefined,
+      prepared,
+      undefined,
+      {
+        async run(preparedValue) {
+          calls.push(preparedValue);
+          return {
+            prepared: { ...preparedValue, context: researchedContext },
+            request_count: 2,
+            tool_call_count: 1,
+          };
+        },
+      },
+    );
+
+    await fixture.coordinator.plan(goal);
+
+    expect(calls).toEqual([prepared]);
+    expect(runtime.context).toBe(researchedContext);
+    expect(fixture.activities).toContainEqual(expect.objectContaining({
+      detail: { request_count: 3 },
+      kind: "plan_generation",
+      status: "completed",
+    }));
   });
 
   test("updates retained Knowledge with only citations used by the validated plan", async () => {

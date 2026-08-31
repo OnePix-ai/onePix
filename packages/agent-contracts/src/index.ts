@@ -41,6 +41,10 @@ export {
   type TargetArtifactV1,
 } from "./creative-plan.js";
 export {
+  planningCommandRequestSchema,
+  type PlanningCommandRequestV1,
+} from "./command-request.js";
+export {
   agentConfigurationCatalogSnapshotSchema,
   agentConfigurationCatalogQuerySchema,
   agentConfigurationPlanCandidateSchema,
@@ -101,6 +105,22 @@ export {
   type AgentRunOptionsV2,
   type AgentRuntimePortV2,
 } from "./runtime-v2.js";
+export {
+  planningArtifactCandidateSchema,
+  planningResearchObservationSchema,
+  planningResearchPhaseSchema,
+  planningResearchResultSchema,
+  planningResearchTurnSchema,
+  planningWorkerDecisionSchema,
+  researchSourceSchema,
+  type PlanningArtifactCandidateV1,
+  type PlanningCommandObservationV1,
+  type PlanningResearchPhase,
+  type PlanningResearchResultV1,
+  type PlanningResearchTurnV1,
+  type PlanningWorkerDecisionV1,
+  type ResearchSourceV1,
+} from "./research.js";
 export {
   isSecretBearingKey,
   isSecretBearingString,

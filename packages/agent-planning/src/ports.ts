@@ -49,6 +49,19 @@ export interface AgentPlanningPreparerPort {
   ): Promise<PreparedAgentPlanningContext>;
 }
 
+export interface AgentPlanningResearchOutcomeV1 {
+  readonly prepared: PreparedAgentPlanningContext;
+  readonly request_count: number;
+  readonly tool_call_count: number;
+}
+
+export interface AgentPlanningResearchPort {
+  run(
+    prepared: PreparedAgentPlanningContext,
+    options: { readonly signal: AbortSignal },
+  ): Promise<AgentPlanningResearchOutcomeV1>;
+}
+
 export interface AgentCurrentValidationPort {
   current(session: AgentSessionV1): Promise<PlanValidationContext>;
 }
@@ -114,6 +127,7 @@ export interface AgentPlanningCoordinatorDependencies {
   readonly normalizer: AgentExecutionRequestNormalizerPort;
   readonly onTransition?: (session: AgentSessionV1) => void;
   readonly preparer: AgentPlanningPreparerPort;
+  readonly research?: AgentPlanningResearchPort | undefined;
   readonly runtime: AgentRuntimePortV2;
   readonly sessions: AgentSessionStore;
   readonly start: AgentExecutionStartPort;

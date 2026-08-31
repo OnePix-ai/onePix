@@ -99,6 +99,13 @@ export {
   createBrowserResearchCommandDefinitions,
 } from "./browser-research-commands.js";
 export {
+  ManagedPlanningResearchRunner,
+  type ManagedPlanningResearchRunnerDependencies,
+  type PlanningResearchArtifactVerifierPort,
+  type PlanningResearchDecisionPort,
+  type PlanningResearchRunRequestV1,
+} from "./planning-research-runner.js";
+export {
   ManagedAgentExecutionStartPort,
   type ManagedAgentExecutionDelegatePort,
   type ManagedAgentExecutionStartDependencies,

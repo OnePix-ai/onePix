@@ -105,6 +105,30 @@ export class AgentPlanningCoordinator {
       });
       if (session.status !== "planning") return session;
 
+      let planningRequestCount = 1;
+      if (this.#dependencies.research !== undefined) {
+        try {
+          const outcome = await this.#dependencies.research.run(prepared, {
+            signal: controller.signal,
+          });
+          prepared = outcome.prepared;
+          planningRequestCount += outcome.request_count;
+        } catch (error) {
+          const current = await this.#current(agentSessionId);
+          if (controller.signal.aborted || current.status === "cancelled") return current;
+          return this.#fail(current, publicPlanningFailure(error, {
+            code: "provider_error",
+            diagnostic: {
+              reason: "provider_request_failed",
+              schema_version: 1,
+              stage: "model_planning",
+            },
+            retryable: true,
+          }));
+        }
+        if (controller.signal.aborted) return this.#current(agentSessionId);
+      }
+
       const generationActivityId = this.#nextActivityId(
         agentSessionId,
         "plan_generation",
@@ -185,7 +209,7 @@ export class AgentPlanningCoordinator {
       await this.#record({
         activity_id: generationActivityId,
         agent_session_id: agentSessionId,
-        detail: { request_count: 1 },
+        detail: { request_count: planningRequestCount },
         kind: "plan_generation",
         status: "completed",
       });

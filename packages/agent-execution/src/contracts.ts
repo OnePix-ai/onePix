@@ -1,7 +1,9 @@
 import {
   budgetPolicySchema,
+  planningCommandRequestSchema,
   preflightSafeJsonValue,
   type JsonValue,
+  type PlanningCommandRequestV1,
 } from "@onepix/agent-contracts";
 import {
   pipelineReferenceSchema,
@@ -57,14 +59,7 @@ export const agentArtifactSchema = z.object({
   label: z.string().min(1).max(256),
 }).strict();
 
-export const agentCommandRequestSchema = z.object({
-  command: toolReferenceSchema,
-  command_id: commandIdSchema,
-  idempotency_key: digestSchema.optional(),
-  input: jsonValueSchema,
-  schema_version: z.literal(1),
-  task_id: taskIdSchema,
-}).strict();
+export const agentCommandRequestSchema = planningCommandRequestSchema;
 
 export const agentCommandObservationSchema = z.object({
   attempt: z.number().int().min(1).max(9),
@@ -421,7 +416,7 @@ export type AgentArtifactV1 = z.infer<typeof agentArtifactSchema>;
 export type AgentApprovalGrantV1 = z.infer<typeof agentApprovalGrantSchema>;
 export type AgentAutonomyPolicyV1 = z.infer<typeof agentAutonomyPolicySchema>;
 export type AgentCommandObservationV1 = z.infer<typeof agentCommandObservationSchema>;
-export type AgentCommandRequestV1 = z.infer<typeof agentCommandRequestSchema>;
+export type AgentCommandRequestV1 = PlanningCommandRequestV1;
 export type AgentLearningContextV1 = z.infer<typeof agentLearningContextSchema>;
 export type AgentRunRequestV1 = z.infer<typeof agentRunRequestSchema>;
 export type AgentRunV1 = z.infer<typeof agentRunSchema>;

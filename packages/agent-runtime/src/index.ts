@@ -29,6 +29,11 @@ export {
   type OpenAiAgentsPlanningAdapterConfig,
 } from "./openai-agents-planning-adapter.js";
 export {
+  OpenAiPlanningResearchAdapter,
+  type OpenAiPlanningResearchAdapterConfig,
+  type PlanningResearchDecisionPort,
+} from "./planning-research-adapter.js";
+export {
   OpenAiAgentsRenderStyleAdapter,
   RenderStyleAgentAdapterError,
   type OpenAiAgentsRenderStyleAdapterConfig,
