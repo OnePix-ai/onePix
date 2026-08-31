@@ -480,6 +480,9 @@ importers:
       '@onepix/model-ports':
         specifier: workspace:*
         version: link:../model-ports
+      '@onepix/research':
+        specifier: workspace:*
+        version: link:../research
       '@onepix/resources':
         specifier: workspace:*
         version: link:../resources

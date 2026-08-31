@@ -7,6 +7,7 @@ export * from "./kling/index.js";
 export * from "./llm/index.js";
 export * from "./openai-image/index.js";
 export * from "./openai-compatible/index.js";
+export * from "./research/index.js";
 export * from "./runninghub/index.js";
 export * from "./speech/index.js";
 export * from "./token-plan/index.js";
