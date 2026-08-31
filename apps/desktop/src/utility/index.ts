@@ -112,6 +112,7 @@ import {
   onePixPathFlavorForPlatform,
 } from "../shared/onepix-user-data-layout.js";
 import { createRenderStyleAgentPlanner } from "./agent/render-style-planner.js";
+import { BrowserResearchBridgeClient } from "./agent/browser-research-client.js";
 import { loadCompiledAgentSkills } from "./agent/compiled-skills.js";
 import {
   createDesktopAgentPlanningDefaultTemplateResolver,
@@ -423,6 +424,14 @@ const credentialBridge = new ProviderCredentialBridgeClient({
   nextRequestId: () => nextOpaqueId("credential_request"),
   removalReservations: providerRemovals,
   requestTimeoutMs: 5_000,
+  timer: {
+    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
+});
+const browserResearch = new BrowserResearchBridgeClient({
+  nextRequestId: () => `browser_${randomBytes(16).toString("hex")}`,
+  timeoutMs: 30_000,
   timer: {
     clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
@@ -1316,6 +1325,7 @@ createUtilityRuntime(utilityPort, clock, {
   agentBatches: agentBatchExecution,
   agentService,
   batchService,
+  browserResearch,
   configurationService: {
     renderStyles: {
       create: (input, signal) => renderStyleService.create(input, signal),

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lookup as resolveResearchHostname } from "node:dns/promises";
 import { appendFileSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
@@ -32,6 +33,7 @@ import {
 import {
   BrowserWindow,
   MessageChannelMain,
+  WebContentsView,
   app,
   dialog,
   ipcMain,
@@ -136,6 +138,16 @@ import {
   ProviderCredentialBridgeHost,
   openProviderCredentialBridgeGeneration,
 } from "./provider-credential-bridge-host.js";
+import {
+  BrowserResearchBridgeHost,
+  openBrowserResearchBridgeGeneration,
+} from "./browser-research-bridge-host.js";
+import { BrowserResearchHost } from "./browser-research-host.js";
+import {
+  ElectronResearchBrowserPageFactory,
+  type ElectronResearchSessionLike,
+  type ElectronResearchWebContentsLike,
+} from "./electron-browser-research-page.js";
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { HistoryUtilityClient } from "./history-utility-client.js";
@@ -172,6 +184,10 @@ import {
   createCredentialBridgeCommand,
   type CredentialBridgeMessagePort,
 } from "../shared/provider-credential-bridge.js";
+import {
+  createBrowserResearchBridgeCommand,
+  type BrowserResearchMessagePort,
+} from "../shared/browser-research-bridge.js";
 import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
 import { NativeFsGuardClient } from "../native-fs-guard/client.js";
 import {
@@ -243,6 +259,9 @@ const logger = createLogger(
 
 interface DesktopOwnership {
   agentUtility: AgentUtilityClient | undefined;
+  browserResearchBridgeDisposedSubscription: (() => void) | undefined;
+  browserResearchBridgeHost: BrowserResearchBridgeHost | undefined;
+  browserResearchBridgeReadySubscription: (() => void) | undefined;
   credentialBridgeDisposedSubscription: (() => void) | undefined;
   credentialBridgeHost: ProviderCredentialBridgeHost | undefined;
   credentialBridgeReadySubscription: (() => void) | undefined;
@@ -266,6 +285,9 @@ interface DesktopOwnership {
 
 const ownership: DesktopOwnership = {
   agentUtility: undefined,
+  browserResearchBridgeDisposedSubscription: undefined,
+  browserResearchBridgeHost: undefined,
+  browserResearchBridgeReadySubscription: undefined,
   credentialBridgeDisposedSubscription: undefined,
   credentialBridgeHost: undefined,
   credentialBridgeReadySubscription: undefined,
@@ -718,6 +740,67 @@ async function bootstrap(): Promise<void> {
     supervisor.onGenerationDisposed(() => {
       const host = ownership.credentialBridgeHost;
       ownership.credentialBridgeHost = undefined;
+      host?.dispose();
+    });
+  const browserResearchPages = new ElectronResearchBrowserPageFactory({
+    createView: (options) => new WebContentsView(
+      options as ConstructorParameters<typeof WebContentsView>[0],
+    ) as unknown as { readonly webContents: ElectronResearchWebContentsLike },
+    sessionFromPartition: (partition, options) => session.fromPartition(
+      partition,
+      options,
+    ) as unknown as ElectronResearchSessionLike,
+  });
+  ownership.browserResearchBridgeReadySubscription =
+    supervisor.onGenerationReady(() => {
+      const browser = new BrowserResearchHost({
+        clock: { now: () => new Date() },
+        ids: {
+          nextPageId: () => `page_${randomUUID().replaceAll("-", "")}`,
+          nextPartitionId: () =>
+            `onepix-research-${randomUUID().replaceAll("-", "")}`,
+        },
+        pages: browserResearchPages,
+        resolver: {
+          async resolve(hostname) {
+            const answers = await resolveResearchHostname(hostname, {
+              all: true,
+              verbatim: true,
+            });
+            return answers.map(({ address, family }) => {
+              if (family !== 4 && family !== 6) {
+                throw new Error("Browser research address family is invalid");
+              }
+              return { address, family };
+            });
+          },
+        },
+      });
+      const host = openBrowserResearchBridgeGeneration({
+        browser,
+        command: createBrowserResearchBridgeCommand(
+          `browser_bridge_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+          { now: () => new Date() },
+        ),
+        createChannel: () => {
+          const channel = new MessageChannelMain();
+          return {
+            port1: channel.port1 as unknown as BrowserResearchMessagePort,
+            port2: channel.port2,
+          };
+        },
+        transfer: (command, port) => {
+          supervisor.transferBrowserResearchPort(command, port);
+        },
+      });
+      const previousHost = ownership.browserResearchBridgeHost;
+      ownership.browserResearchBridgeHost = host;
+      previousHost?.dispose();
+    });
+  ownership.browserResearchBridgeDisposedSubscription =
+    supervisor.onGenerationDisposed(() => {
+      const host = ownership.browserResearchBridgeHost;
+      ownership.browserResearchBridgeHost = undefined;
       host?.dispose();
     });
   const providerUtility = new ProviderUtilityClient({
@@ -1396,6 +1479,26 @@ async function shutdownDesktop(): Promise<void> {
     credentialBridgeHost?.dispose();
   } catch {
     logger.error("credential.bridge_cleanup_failed");
+  }
+
+  const browserResearchBridgeReadySubscription =
+    ownership.browserResearchBridgeReadySubscription;
+  ownership.browserResearchBridgeReadySubscription = undefined;
+  const browserResearchBridgeDisposedSubscription =
+    ownership.browserResearchBridgeDisposedSubscription;
+  ownership.browserResearchBridgeDisposedSubscription = undefined;
+  try {
+    browserResearchBridgeReadySubscription?.();
+    browserResearchBridgeDisposedSubscription?.();
+  } catch {
+    logger.error("browser.research_bridge_subscription_cleanup_failed");
+  }
+  const browserResearchBridgeHost = ownership.browserResearchBridgeHost;
+  ownership.browserResearchBridgeHost = undefined;
+  try {
+    browserResearchBridgeHost?.dispose();
+  } catch {
+    logger.error("browser.research_bridge_cleanup_failed");
   }
 
   const supervisor = ownership.supervisor;

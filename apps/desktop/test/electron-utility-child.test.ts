@@ -152,6 +152,30 @@ describe("forkElectronUtilityChild", () => {
     expect(JSON.stringify(process.posted.at(-1))).not.toContain("secret");
   });
 
+  it("transfers exactly one strict browser research bridge port out-of-band", () => {
+    const process = new FakeUtilityProcess();
+    const child = forkElectronUtilityChild(
+      appRoot,
+      userDataRoot,
+      resourcesRoot,
+      nativeFsGuardResourcesRoot,
+      false,
+      { fork: () => process },
+    );
+    const port = Object.freeze({});
+    child.transferBrowserResearchPort({
+      request_id: `browser_bridge_${"a".repeat(26)}`,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "browser.research.bridge",
+    }, port);
+    expect(process.posted.at(-1)).toMatchObject({
+      request_id: `browser_bridge_${"a".repeat(26)}`,
+      type: "browser.research.bridge",
+    });
+    expect(process.transfers.at(-1)).toEqual([port]);
+  });
+
   it("preserves a failed Electron kill result", () => {
     const process = new FakeUtilityProcess();
     process.killResult = false;

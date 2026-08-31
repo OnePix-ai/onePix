@@ -9,9 +9,14 @@ import {
 } from "@onepix/contracts";
 
 import { credentialBridgeCommandSchema } from "../shared/provider-credential-bridge.js";
+import { browserResearchBridgeCommandSchema } from "../shared/browser-research-bridge.js";
 
 export interface UtilityChild {
   postMessage(message: UtilityCommand): void;
+  transferBrowserResearchPort(
+    command: BrowserResearchBridgeCommand,
+    port: UtilityTransferPort,
+  ): void;
   transferCredentialPort(
     command: CredentialBridgeCommand,
     port: UtilityTransferPort,
@@ -30,6 +35,11 @@ export interface UtilityTransferPort {}
 export type CredentialBridgeCommand = Extract<
   UtilityCommand,
   { type: "credential.bridge" }
+>;
+
+export type BrowserResearchBridgeCommand = Extract<
+  UtilityCommand,
+  { type: "browser.research.bridge" }
 >;
 
 export type RenderBridgeCommand = Extract<
@@ -152,7 +162,8 @@ export class UtilitySupervisor {
     }
     if (
       parsed.type === "render.bridge" ||
-      parsed.type === "credential.bridge"
+      parsed.type === "credential.bridge" ||
+      parsed.type === "browser.research.bridge"
     ) {
       throw new Error(`Use a transfer method for ${parsed.type}`);
     }
@@ -218,6 +229,29 @@ export class UtilitySupervisor {
       throw new Error("Utility process is not running");
     }
     child.transferRenderPort(parsed, port);
+  }
+
+  transferBrowserResearchPort(
+    command: UtilityCommand,
+    port: UtilityTransferPort,
+  ): void {
+    const parsed = browserResearchBridgeCommandSchema.parse(command);
+    const child = this.#child;
+    if (
+      this.#state !== "running" ||
+      !this.#ready ||
+      child === undefined
+    ) {
+      throw new Error("Utility process is not ready");
+    }
+    child.transferBrowserResearchPort(parsed, port);
+    if (
+      this.#state !== "running" ||
+      !this.#ready ||
+      this.#child !== child
+    ) {
+      throw new Error("Utility generation changed during browser research transfer");
+    }
   }
 
   transferCredentialPort(

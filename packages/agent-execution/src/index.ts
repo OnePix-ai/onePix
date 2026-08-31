@@ -94,6 +94,9 @@ export {
 } from "./pipeline-command.js";
 export { createWebSearchCommandDefinition } from "./web-search-command.js";
 export {
+  createBrowserResearchCommandDefinitions,
+} from "./browser-research-commands.js";
+export {
   ManagedAgentExecutionStartPort,
   type ManagedAgentExecutionDelegatePort,
   type ManagedAgentExecutionStartDependencies,

@@ -1171,6 +1171,41 @@ describe("createUtilityRuntime", () => {
     expect(disposed).toBe(1);
   });
 
+  it("attaches exactly one browser research port and disposes its client with runtime ownership", () => {
+    const port = new FakeUtilityPort();
+    const attached: Array<{ command: unknown; port: UtilityBridgeMessagePort }> = [];
+    let disposed = 0;
+    const runtime = createUtilityRuntime(port, clock, {
+      browserResearch: {
+        attach(command, bridgePort) {
+          attached.push({ command, port: bridgePort });
+        },
+        dispose() {
+          disposed += 1;
+        },
+      },
+    });
+    const browserPort: UtilityBridgeMessagePort = {
+      close() {},
+      off() {},
+      on() {},
+      start() {},
+    };
+    port.emit({
+      request_id: `browser_bridge_${"a".repeat(26)}`,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "browser.research.bridge",
+    }, [browserPort]);
+    expect(attached).toEqual([{
+      command: expect.objectContaining({ type: "browser.research.bridge" }),
+      port: browserPort,
+    }]);
+    runtime.dispose();
+    runtime.dispose();
+    expect(disposed).toBe(1);
+  });
+
   it("closes duplicate or unavailable credential bridge attachments", () => {
     const port = new FakeUtilityPort();
     let closes = 0;

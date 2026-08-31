@@ -13,6 +13,7 @@ import {
 } from "../src/main/utility-supervisor.js";
 
 class FakeChild implements UtilityChild {
+  readonly browserResearchTransfers: Array<{ command: UtilityCommand; port: object }> = [];
   readonly credentialTransfers: Array<{ command: UtilityCommand; port: object }> = [];
   readonly messages: UtilityCommand[] = [];
   readonly renderTransfers: Array<{ command: UtilityCommand; port: object }> = [];
@@ -103,6 +104,10 @@ class FakeChild implements UtilityChild {
 
   transferRenderPort(command: UtilityCommand, port: object): void {
     this.renderTransfers.push({ command, port });
+  }
+
+  transferBrowserResearchPort(command: UtilityCommand, port: object): void {
+    this.browserResearchTransfers.push({ command, port });
   }
 
   transferCredentialPort(command: UtilityCommand, port: object): void {
@@ -471,6 +476,30 @@ describe("UtilitySupervisor", () => {
         {},
       ),
     ).toThrow(/render\.bridge/iu);
+  });
+
+  it("transfers only a strict browser research bridge after readiness", () => {
+    const { children, supervisor } = createHarness();
+    supervisor.start();
+    const command = utilityCommandSchema.parse({
+      request_id: `browser_bridge_${"a".repeat(26)}`,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "browser.research.bridge",
+    });
+    expect(() => supervisor.transferBrowserResearchPort(command, {})).toThrow(
+      "Utility process is not ready",
+    );
+    children[0]?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.ready",
+    });
+    const port = {};
+    supervisor.transferBrowserResearchPort(command, port);
+    expect(children[0]?.browserResearchTransfers).toEqual([{ command, port }]);
+    expect(() => supervisor.request(command)).toThrow("Use a transfer method");
   });
 
   it("sends a strict health probe after listeners attach for every child generation", () => {

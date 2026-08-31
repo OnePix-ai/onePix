@@ -110,6 +110,7 @@ import type {
   UtilityAudioTranscriptionTaskServiceFactory,
 } from "./transcription/services.js";
 import type { CredentialBridgeMessagePort } from "../shared/provider-credential-bridge.js";
+import type { BrowserResearchMessagePort } from "../shared/browser-research-bridge.js";
 import type {
   UtilityBatchProgressObserver,
   UtilityBatchService,
@@ -149,6 +150,10 @@ export interface UtilityRuntimeOptions {
     initialize(): Promise<unknown>;
   };
   batchService?: UtilityBatchService;
+  browserResearch?: {
+    attach(command: UtilityCommand, port: BrowserResearchMessagePort): void;
+    dispose(): void;
+  };
   coordinator?: TaskCoordinator;
   credentialBridge?: {
     attach(command: UtilityCommand, port: CredentialBridgeMessagePort): void;
@@ -1076,6 +1081,7 @@ export function createUtilityRuntime(
       }
       activePreviews.clear();
       options.agentBatches?.dispose?.();
+      options.browserResearch?.dispose();
       options.credentialBridge?.dispose();
       options.agentService?.dispose();
       options.providerRemovals?.dispose();
@@ -2245,6 +2251,7 @@ export function createUtilityRuntime(
     }
     if (
       result.data.type !== "credential.bridge" &&
+      result.data.type !== "browser.research.bridge" &&
       result.data.type !== "render.bridge" &&
       ports.length > 0
     ) {
@@ -2284,6 +2291,22 @@ export function createUtilityRuntime(
           options.credentialBridge.attach(
             result.data,
             ports[0]! as CredentialBridgeMessagePort,
+          );
+        } catch {
+          closeTransferredPorts(ports);
+          postInvalidCommand();
+        }
+        return;
+      case "browser.research.bridge":
+        if (options.browserResearch === undefined || ports.length !== 1) {
+          closeTransferredPorts(ports);
+          postInvalidCommand();
+          return;
+        }
+        try {
+          options.browserResearch.attach(
+            result.data,
+            ports[0]! as BrowserResearchMessagePort,
           );
         } catch {
           closeTransferredPorts(ports);
