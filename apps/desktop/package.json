@@ -35,6 +35,7 @@
     "@onepix/pipelines": "workspace:*",
     "@onepix/provider-adapters": "workspace:*",
     "@onepix/resources": "workspace:*",
+    "@onepix/research": "workspace:*",
     "@onepix/retrieval": "workspace:*",
     "@onepix/skills": "workspace:*",
     "@onepix/tools": "workspace:*",

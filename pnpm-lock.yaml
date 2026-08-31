@@ -200,6 +200,9 @@ importers:
       '@onepix/provider-adapters':
         specifier: workspace:*
         version: link:../../packages/provider-adapters
+      '@onepix/research':
+        specifier: workspace:*
+        version: link:../../packages/research
       '@onepix/resources':
         specifier: workspace:*
         version: link:../../packages/resources
@@ -354,6 +357,9 @@ importers:
       '@onepix/model-ports':
         specifier: workspace:*
         version: link:../model-ports
+      '@onepix/research':
+        specifier: workspace:*
+        version: link:../research
       zod:
         specifier: 4.4.3
         version: 4.4.3

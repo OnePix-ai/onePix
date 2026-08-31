@@ -20,6 +20,7 @@
     "@onepix/library-management": "workspace:*",
     "@onepix/media": "workspace:*",
     "@onepix/model-ports": "workspace:*",
+    "@onepix/research": "workspace:*",
     "zod": "4.4.3"
   }
 }

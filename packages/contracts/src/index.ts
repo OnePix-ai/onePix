@@ -1,5 +1,15 @@
 export { productIdentity, type ProductIdentity } from "./brand.js";
 export {
+  browserResearchBridgeCancelSchema,
+  browserResearchBridgeMessageSchema,
+  browserResearchBridgeRequestSchema,
+  browserResearchBridgeResponseSchema,
+  browserResearchRequestIdSchema,
+  type BrowserResearchBridgeMessageV1,
+  type BrowserResearchBridgeRequestV1,
+  type BrowserResearchBridgeResponseV1,
+} from "./browser-research.js";
+export {
   providerVoiceCatalogResultSchema,
   type ProviderVoiceCatalogResult,
 } from "./provider-voice-catalog.js";
