@@ -97,7 +97,11 @@ describe("Desktop Agent planning default templates", () => {
     expect(entries.find((entry) => entry.id === ASSET_DEFAULT_TEMPLATE.id))
       .toMatchObject({ hidden: true });
     const resolveDefaultTemplate =
-      createDesktopAgentPlanningDefaultTemplateResolver(productionTemplateCatalog);
+      createDesktopAgentPlanningDefaultTemplateResolver({
+        async list() {
+          return entries;
+        },
+      });
 
     const resolved = await resolveDefaultTemplate("asset-based");
 
