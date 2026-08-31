@@ -15,6 +15,7 @@ import {
 class FakeChild implements UtilityChild {
   readonly browserResearchTransfers: Array<{ command: UtilityCommand; port: object }> = [];
   readonly credentialTransfers: Array<{ command: UtilityCommand; port: object }> = [];
+  readonly externalSearchTransfers: Array<{ command: UtilityCommand; port: object }> = [];
   readonly messages: UtilityCommand[] = [];
   readonly renderTransfers: Array<{ command: UtilityCommand; port: object }> = [];
   exitOnPostMessage = false;
@@ -115,6 +116,10 @@ class FakeChild implements UtilityChild {
     if (this.throwOnCredentialTransfer !== undefined) {
       throw this.throwOnCredentialTransfer;
     }
+  }
+
+  transferExternalSearchPort(command: UtilityCommand, port: object): void {
+    this.externalSearchTransfers.push({ command, port });
   }
 }
 

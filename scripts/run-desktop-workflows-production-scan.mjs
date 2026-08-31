@@ -286,7 +286,8 @@ function assertApiMethods(
 function assertBrowserWindowCount(files) {
   const count = files.reduce((total, file) =>
     total + (file.source.match(/\bnew\s+BrowserWindow\s*\(/gu) ?? []).length, 0);
-  if (count !== 2) {
+  // Main window, isolated render window, and the task-scoped visible research login window.
+  if (count !== 3) {
     throw new Error("Desktop Workflows production BrowserWindow construction changed");
   }
 }

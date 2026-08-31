@@ -10,12 +10,14 @@ import type { UtilityChild } from "./utility-supervisor.js";
 import type {
   BrowserResearchBridgeCommand,
   CredentialBridgeCommand,
+  ExternalSearchBridgeCommand,
   RenderBridgeCommand,
   UtilityTransferPort,
 } from "./utility-supervisor.js";
 import type { UtilityExecutionMode } from "../utility-execution-mode.js";
 import { credentialBridgeCommandSchema } from "../shared/provider-credential-bridge.js";
 import { browserResearchBridgeCommandSchema } from "../shared/browser-research-bridge.js";
+import { externalSearchBridgeCommandSchema } from "../shared/external-search-bridge.js";
 import {
   createOnePixUserDataLayoutFromRoot,
   onePixPathFlavorForPlatform,
@@ -127,6 +129,14 @@ export function forkElectronUtilityChild(
       assertTransferPort(port, "credential");
       process.postMessage(parsed, [port]);
     },
+    transferExternalSearchPort(
+      command: ExternalSearchBridgeCommand,
+      port: UtilityTransferPort,
+    ): void {
+      const parsed = externalSearchBridgeCommandSchema.parse(command);
+      assertTransferPort(port, "external search");
+      process.postMessage(parsed, [port]);
+    },
     transferRenderPort(
       command: RenderBridgeCommand,
       port: UtilityTransferPort,
@@ -143,7 +153,7 @@ export function forkElectronUtilityChild(
 
 function assertTransferPort(
   port: UtilityTransferPort,
-  purpose: "browser research" | "credential" | "render",
+  purpose: "browser research" | "credential" | "external search" | "render",
 ): void {
   if (port === null || typeof port !== "object" || Array.isArray(port)) {
     throw new Error(`Invalid ${purpose} bridge port`);

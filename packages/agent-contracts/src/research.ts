@@ -119,6 +119,7 @@ export const planningResearchTurnSchema = z.object({
   phase: planningResearchPhaseSchema,
   schema_version: z.literal(1),
   sources: z.array(researchSourceSchema).max(256),
+  task_id: z.string().regex(/^agtask_[a-f0-9]{32}$/u),
   turn: z.number().int().min(1).max(64),
 }).strict();
 

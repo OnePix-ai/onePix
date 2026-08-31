@@ -28,24 +28,43 @@ const maximumPages = 8;
 const maximumRawLinks = 512;
 const maximumTextBytes = 220 * 1_024;
 
+export const RESEARCH_USER_ACTION_DETECTION_SOURCE = `
+  const onePixVisibleLoginElement = (element) => {
+    if (!element || element.disabled || element.getAttribute('aria-hidden') === 'true') return false;
+    const style = getComputedStyle(element);
+    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0' && element.getClientRects().length > 0;
+  };
+  const onePixRequiresUserAction = () => {
+    const password = [...document.querySelectorAll('input[type="password"], input[autocomplete="current-password"], input[autocomplete="new-password"]')].find(onePixVisibleLoginElement);
+    const identity = [...document.querySelectorAll('input[autocomplete="username"], input[type="email"]')].find(onePixVisibleLoginElement);
+    const loginPath = /(?:^|\\/)(?:login|signin|sign-in|auth|oauth|sso)(?:\\/|$)/i.test(location.pathname);
+    const identityForm = identity?.closest('form');
+    const loginForm = onePixVisibleLoginElement(identityForm) ? identityForm : [...document.querySelectorAll('form[action*="login" i], form[action*="signin" i], form[action*="auth" i]')].find(onePixVisibleLoginElement);
+    return Boolean(password || (loginPath && loginForm));
+  };`;
+
 export const RESEARCH_EXTRACTION_SCRIPT = `(() => {
+  ${RESEARCH_USER_ACTION_DETECTION_SOURCE}
   const visible = document.body?.innerText ?? "";
   const canonical = document.querySelector('link[rel="canonical"]')?.href || location.href;
   const links = Array.from(document.querySelectorAll('a[href]'), (element) => ({
     href: element.href,
     text: element.innerText || element.getAttribute('aria-label') || ""
   }));
-  return { canonical_url: canonical, links, text: visible, title: document.title || "" };
+  const requiresUserAction = onePixRequiresUserAction();
+  return { canonical_url: canonical, links, requires_user_action: requiresUserAction, text: visible, title: document.title || "" };
 })()`;
 
 export interface ResearchBrowserRawSnapshot {
   readonly canonical_url: unknown;
   readonly links: unknown;
+  readonly requires_user_action?: unknown;
   readonly text: unknown;
   readonly title: unknown;
 }
 
 export interface ResearchBrowserPage {
+  awaitUserAction(signal: AbortSignal): Promise<void>;
   close(): void;
   extract(script: string): Promise<ResearchBrowserRawSnapshot>;
   load(url: string, signal: AbortSignal): Promise<void>;
@@ -220,7 +239,15 @@ export class BrowserResearchHost implements BrowserResearchPort {
     signal: AbortSignal,
   ): Promise<BrowserPageSnapshotV1> {
     signal.throwIfAborted();
-    const raw = await page.extract(RESEARCH_EXTRACTION_SCRIPT);
+    let raw = await page.extract(RESEARCH_EXTRACTION_SCRIPT);
+    if (raw.requires_user_action === true) {
+      await page.awaitUserAction(signal);
+      signal.throwIfAborted();
+      raw = await page.extract(RESEARCH_EXTRACTION_SCRIPT);
+      if (raw.requires_user_action === true) {
+        throw new Error("Browser research user action is incomplete");
+      }
+    }
     signal.throwIfAborted();
     if (
       typeof raw.canonical_url !== "string" ||

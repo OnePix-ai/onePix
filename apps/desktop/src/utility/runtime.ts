@@ -111,6 +111,7 @@ import type {
 } from "./transcription/services.js";
 import type { CredentialBridgeMessagePort } from "../shared/provider-credential-bridge.js";
 import type { BrowserResearchMessagePort } from "../shared/browser-research-bridge.js";
+import type { ExternalSearchMessagePort } from "../shared/external-search-bridge.js";
 import type {
   UtilityBatchProgressObserver,
   UtilityBatchService,
@@ -157,6 +158,10 @@ export interface UtilityRuntimeOptions {
   coordinator?: TaskCoordinator;
   credentialBridge?: {
     attach(command: UtilityCommand, port: CredentialBridgeMessagePort): void;
+    dispose(): void;
+  };
+  externalSearch?: {
+    attach(command: UtilityCommand, port: ExternalSearchMessagePort): void;
     dispose(): void;
   };
   configurationService?: UtilityConfigurationService;
@@ -1083,6 +1088,7 @@ export function createUtilityRuntime(
       options.agentBatches?.dispose?.();
       options.browserResearch?.dispose();
       options.credentialBridge?.dispose();
+      options.externalSearch?.dispose();
       options.agentService?.dispose();
       options.providerRemovals?.dispose();
       options.providerHost?.dispose?.();
@@ -2252,6 +2258,7 @@ export function createUtilityRuntime(
     if (
       result.data.type !== "credential.bridge" &&
       result.data.type !== "browser.research.bridge" &&
+      result.data.type !== "external.search.bridge" &&
       result.data.type !== "render.bridge" &&
       ports.length > 0
     ) {
@@ -2307,6 +2314,22 @@ export function createUtilityRuntime(
           options.browserResearch.attach(
             result.data,
             ports[0]! as BrowserResearchMessagePort,
+          );
+        } catch {
+          closeTransferredPorts(ports);
+          postInvalidCommand();
+        }
+        return;
+      case "external.search.bridge":
+        if (options.externalSearch === undefined || ports.length !== 1) {
+          closeTransferredPorts(ports);
+          postInvalidCommand();
+          return;
+        }
+        try {
+          options.externalSearch.attach(
+            result.data,
+            ports[0]! as ExternalSearchMessagePort,
           );
         } catch {
           closeTransferredPorts(ports);

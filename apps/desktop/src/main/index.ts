@@ -32,7 +32,6 @@ import {
 import {
   BrowserWindow,
   MessageChannelMain,
-  WebContentsView,
   app,
   dialog,
   ipcMain,
@@ -42,6 +41,7 @@ import {
   shell,
   utilityProcess,
   webFrameMain,
+  type WebPreferences,
 } from "electron";
 import {
   CompositeTemplateBundleLoader,
@@ -129,6 +129,9 @@ import {
   trustedAppUrl,
 } from "./security-policy.js";
 import { PersistentSettingsService } from "./settings-service.js";
+import { SearchConnectorSettingsService } from "./search-connector-settings-service.js";
+import { ExternalSearchService } from "./external-search-service.js";
+import { ExternalSearchFetchTransport } from "./external-search-fetch-transport.js";
 import { PersistentProviderCredentialService } from "./provider-credential-service.js";
 import { ProviderConfigurationCoordinator } from
   "./provider-configuration-coordinator.js";
@@ -142,6 +145,10 @@ import {
   BrowserResearchBridgeHost,
   openBrowserResearchBridgeGeneration,
 } from "./browser-research-bridge-host.js";
+import {
+  ExternalSearchBridgeHost,
+  openExternalSearchBridgeGeneration,
+} from "./external-search-bridge-host.js";
 import { BrowserResearchHost } from "./browser-research-host.js";
 import {
   ElectronResearchBrowserPageFactory,
@@ -189,6 +196,10 @@ import {
   createBrowserResearchBridgeCommand,
   type BrowserResearchMessagePort,
 } from "../shared/browser-research-bridge.js";
+import {
+  createExternalSearchBridgeCommand,
+  type ExternalSearchMessagePort,
+} from "../shared/external-search-bridge.js";
 import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
 import { NativeFsGuardClient } from "../native-fs-guard/client.js";
 import {
@@ -266,6 +277,9 @@ interface DesktopOwnership {
   credentialBridgeDisposedSubscription: (() => void) | undefined;
   credentialBridgeHost: ProviderCredentialBridgeHost | undefined;
   credentialBridgeReadySubscription: (() => void) | undefined;
+  externalSearchBridgeDisposedSubscription: (() => void) | undefined;
+  externalSearchBridgeHost: ExternalSearchBridgeHost | undefined;
+  externalSearchBridgeReadySubscription: (() => void) | undefined;
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
   historyMediaAccess: HistoryMediaAccessController | undefined;
   historyUtility: HistoryUtilityClient | undefined;
@@ -292,6 +306,9 @@ const ownership: DesktopOwnership = {
   credentialBridgeDisposedSubscription: undefined,
   credentialBridgeHost: undefined,
   credentialBridgeReadySubscription: undefined,
+  externalSearchBridgeDisposedSubscription: undefined,
+  externalSearchBridgeHost: undefined,
+  externalSearchBridgeReadySubscription: undefined,
   ipc: undefined,
   historyMediaAccess: undefined,
   historyUtility: undefined,
@@ -679,6 +696,23 @@ async function bootstrap(): Promise<void> {
   });
   await settingsFile.writeNewAtomic(new TextEncoder().encode("{}"));
   const ordinarySettings = new PersistentSettingsService(settingsFile);
+  const searchConnectors = new SearchConnectorSettingsService({
+    credentials: new CredentialService(
+      safeStorageAdapter,
+      createAtomicFileAdapter(layout.configRoot, "search-credentials.bin"),
+    ),
+    settingsFile: createAtomicFileAdapter(layout.configRoot, "search-connectors.json", {
+      previous: {
+        fileName: "search-connectors.json.previous",
+        root: layout.backupsRoot,
+      },
+    }),
+  });
+  const externalSearch = new ExternalSearchService({
+    clock: { now: () => new Date() },
+    settings: searchConnectors,
+    transport: new ExternalSearchFetchTransport(),
+  });
   const providerSettings = await PersistentProviderSettingsService.create({
     createSnapshot: createProviderConfigSnapshot,
     credentials: providerCredentials,
@@ -747,10 +781,49 @@ async function bootstrap(): Promise<void> {
       ownership.credentialBridgeHost = undefined;
       host?.dispose();
     });
+  ownership.externalSearchBridgeReadySubscription =
+    supervisor.onGenerationReady(() => {
+      const host = openExternalSearchBridgeGeneration({
+        command: createExternalSearchBridgeCommand(
+          `search_bridge_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+          { now: () => new Date() },
+        ),
+        createChannel: () => {
+          const channel = new MessageChannelMain();
+          return {
+            port1: channel.port1 as unknown as ExternalSearchMessagePort,
+            port2: channel.port2,
+          };
+        },
+        search: externalSearch,
+        transfer: (command, port) => {
+          supervisor.transferExternalSearchPort(command, port);
+        },
+      });
+      const previousHost = ownership.externalSearchBridgeHost;
+      ownership.externalSearchBridgeHost = host;
+      previousHost?.dispose();
+    });
+  ownership.externalSearchBridgeDisposedSubscription =
+    supervisor.onGenerationDisposed(() => {
+      const host = ownership.externalSearchBridgeHost;
+      ownership.externalSearchBridgeHost = undefined;
+      host?.dispose();
+    });
   const browserResearchPages = new ElectronResearchBrowserPageFactory({
-    createView: (options) => new WebContentsView(
-      options as ConstructorParameters<typeof WebContentsView>[0],
-    ) as unknown as { readonly webContents: ElectronResearchWebContentsLike },
+    createView: (options) => new BrowserWindow({
+      height: 760,
+      show: false,
+      title: "onePix · 网页调研",
+      webPreferences: options.webPreferences as unknown as WebPreferences,
+      width: 1_160,
+    }) as unknown as {
+      hide(): void;
+      isDestroyed(): boolean;
+      setTitle(title: string): void;
+      show(): void;
+      readonly webContents: ElectronResearchWebContentsLike;
+    },
     sessionFromPartition: (partition, options) => session.fromPartition(
       partition,
       options,
@@ -1192,6 +1265,14 @@ async function bootstrap(): Promise<void> {
     providerSettings,
     providerUtility,
     resourceImport,
+    searchConnectors: {
+      get: () => searchConnectors.get(),
+      removeCredential: (id) => searchConnectors.removeCredential(id),
+      setCredential: (id, secret) => searchConnectors.setCredential(id, secret),
+      setEnabled: (id, enabled) => searchConnectors.setEnabled(id, enabled),
+      setPrimary: (id) => searchConnectors.setPrimary(id),
+      test: (id) => externalSearch.test(id),
+    },
     senderLifecycle: createElectronSenderLifecycleAdapter(),
     settingsService: ordinarySettings,
     templateCatalog,
@@ -1482,6 +1563,26 @@ async function shutdownDesktop(): Promise<void> {
     browserResearchBridgeHost?.dispose();
   } catch {
     logger.error("browser.research_bridge_cleanup_failed");
+  }
+
+  const externalSearchBridgeReadySubscription =
+    ownership.externalSearchBridgeReadySubscription;
+  ownership.externalSearchBridgeReadySubscription = undefined;
+  const externalSearchBridgeDisposedSubscription =
+    ownership.externalSearchBridgeDisposedSubscription;
+  ownership.externalSearchBridgeDisposedSubscription = undefined;
+  try {
+    externalSearchBridgeReadySubscription?.();
+    externalSearchBridgeDisposedSubscription?.();
+  } catch {
+    logger.error("external.search_bridge_subscription_cleanup_failed");
+  }
+  const externalSearchBridgeHost = ownership.externalSearchBridgeHost;
+  ownership.externalSearchBridgeHost = undefined;
+  try {
+    externalSearchBridgeHost?.dispose();
+  } catch {
+    logger.error("external.search_bridge_cleanup_failed");
   }
 
   const supervisor = ownership.supervisor;

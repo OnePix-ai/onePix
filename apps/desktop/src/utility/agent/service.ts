@@ -52,6 +52,7 @@ import {
   type TaskWorkspaceSelectionV1,
   type UtilityCommand,
   type UtilityEvent,
+  type SearchConnectorId,
 } from "@onepix/contracts";
 import {
   pipelineReferenceSchema,
@@ -69,6 +70,7 @@ import {
   recoverAgentSessions,
   type AgentRecoveryResult,
 } from "./recovery.js";
+import { appendPlanningResearchContextItems } from "./planning-research.js";
 import type {
   AgentRuntimeFactory,
 } from "./runtime-factory.js";
@@ -478,6 +480,9 @@ export interface DesktopAgentPlanningPreparerDependencies {
   };
   readonly runtime: Pick<AgentRuntimeFactory, "selection"> &
     Partial<Pick<AgentRuntimeFactory, "beginPlanning">>;
+  readonly searchConnectors?: {
+    available(): Promise<readonly SearchConnectorId[]>;
+  } | undefined;
   readonly toolMetadata: readonly AgentToolMetadataV1[];
 }
 
@@ -504,12 +509,18 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     if (legacy && session.goal_request.model_overrides !== undefined) {
       throw new Error("agent_legacy_model_overrides_invalid");
     }
-    return (await this.#prepare(
+    const prepared = await this.#prepare(
       session.goal_request,
       session.agent_session_id,
       legacy,
       false,
-    )).validation;
+    );
+    if (session.bundle.research_context_items === undefined) return prepared.validation;
+    const context = await appendPlanningResearchContextItems(
+      prepared.context,
+      session.bundle.research_context_items,
+    );
+    return { ...prepared.validation, context };
   }
 
   async #prepare(
@@ -530,6 +541,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     let pipelines;
     let pipeline;
     let selectedSkills;
+    let admittedSearchConnectors: readonly SearchConnectorId[] = [];
     let unresolvedRequest;
     try {
       pipelines = this.#dependencies.pipelines.map((candidate) =>
@@ -544,7 +556,12 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
       ) {
         throw invalidPlanningInputFailure();
       }
-      selectedSkills = selectedSkillsForGoal(goal, pipeline.id);
+      try {
+        admittedSearchConnectors = await this.#dependencies.searchConnectors?.available() ?? [];
+      } catch {
+        admittedSearchConnectors = [];
+      }
+      selectedSkills = selectedSkillsForGoal(goal, pipeline.id, admittedSearchConnectors);
       unresolvedRequest = agentPlanRequestV2Schema.parse({
         agent_session_id: agentSessionId,
         budget: goal.budget,
@@ -750,6 +767,15 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
           ? {}
           : {
               release: planningAttempt.release,
+              ...(planningAttempt.researchDecisions === undefined ||
+                  !selectedSkills.some(({ id }) =>
+                    id === "exa-search-connector" || id === "tavily-search-connector"
+                  )
+                ? {}
+                : {
+                    research_decisions: planningAttempt.researchDecisions(request),
+                    research_connectors: admittedSearchConnectors,
+                  }),
               runtime: planningAttempt.runtime,
             }),
         request,
@@ -1220,16 +1246,20 @@ function skillsForGoal(goal: InternalAgentGoalRequestV1, pipelineId: string): re
 function selectedSkillsForGoal(
   goal: InternalAgentGoalRequestV1,
   pipelineId: string,
+  searchConnectors: readonly SearchConnectorId[] = [],
 ): AgentSkillReferenceV1[] {
   const selected: AgentSkillReferenceV1[] = skillsForGoal(goal, pipelineId).map((id) => ({
     id,
     version: goal.skill_set_version,
   }));
   const identities = new Set(selected.map(({ id, version }) => `${id}@${version}`));
-  const automatic = goal.managed_tools?.tools.includes("web_search") === true
+  const researchRequested = goal.managed_tools?.tools.includes("web_search") === true ||
+    shouldUseExternalResearch(goal, searchConnectors);
+  const automatic = researchRequested
     ? [
         "workspace-authoring",
         "web-research",
+        ...searchConnectors.map((id) => `${id}-search-connector`),
         "browser-research",
         "research-synthesis",
         "screenplay-writing",
@@ -1246,7 +1276,14 @@ function selectedSkillsForGoal(
   const additional = [...(goal.selected_skills ?? [])].sort((left, right) =>
     `${left.id}@${left.version}`.localeCompare(`${right.id}@${right.version}`)
   );
+  const availableConnectorSkills = new Set(
+    searchConnectors.map((id) => `${id}-search-connector`),
+  );
   for (const skill of additional) {
+    if (
+      connectorSkillId(skill.id) &&
+      !availableConnectorSkills.has(skill.id)
+    ) throw invalidPlanningInputFailure();
     const identity = `${skill.id}@${skill.version}`;
     if (identities.has(identity)) continue;
     identities.add(identity);
@@ -1256,6 +1293,26 @@ function selectedSkillsForGoal(
     throw invalidPlanningInputFailure();
   }
   return selected;
+}
+
+function connectorSkillId(id: string): boolean {
+  return id === "exa-search-connector" || id === "tavily-search-connector";
+}
+
+function shouldUseExternalResearch(
+  goal: InternalAgentGoalRequestV1,
+  searchConnectors: readonly SearchConnectorId[],
+): boolean {
+  if (searchConnectors.length === 0) return false;
+  if (goal.capability_requirements.some((capability) =>
+    capability.startsWith("research.") || capability === "web.search"
+  )) return true;
+  if (goal.selected_skills?.some(({ id }) =>
+    id === "web-research" || id === "browser-research" ||
+    id === "exa-search-connector" || id === "tavily-search-connector"
+  ) === true) return true;
+  return /(?:search|research|current|latest|news|source|fact|compare|benchmark|搜索|检索|调研|资料|当前|最新|新闻|来源|事实|对比|比较)/iu
+    .test(goal.goal);
 }
 
 function artifactExtension(kind: string): string {

@@ -11,10 +11,13 @@ import {
 class FakePage implements ResearchBrowserPage {
   url = "https://example.com/article";
   closed = false;
+  requiresUserAction = false;
+  readonly awaitUserAction = vi.fn(async () => { this.requiresUserAction = false; });
   readonly load = vi.fn(async (url: string) => { this.url = url; });
   readonly extract = vi.fn(async () => ({
     canonical_url: this.url,
     links: [{ href: "https://example.com/source", text: "Source" }],
+    requires_user_action: this.requiresUserAction,
     text: "Visible evidence.",
     title: "Example",
   }));
@@ -104,4 +107,69 @@ describe("BrowserResearchHost", () => {
       schema_version: 1,
     }, new AbortController().signal)).rejects.toThrow("not found");
   });
+
+  it("pauses extraction for visible user login and resumes the same page", async () => {
+    const fixture = host();
+    fixture.factory.page.requiresUserAction = true;
+
+    await expect(fixture.host.open(
+      { schema_version: 1, url: "https://example.com/article" },
+      new AbortController().signal,
+    )).resolves.toMatchObject({ canonical_url: "https://example.com/article" });
+
+    expect(fixture.factory.page.awaitUserAction).toHaveBeenCalledOnce();
+    expect(fixture.factory.page.extract).toHaveBeenCalledTimes(2);
+  });
+
+  it("continues after a SPA hides but does not unmount its login form", async () => {
+    let hidden = false;
+    const page: ResearchBrowserPage = {
+      async awaitUserAction() { hidden = true; },
+      close() {},
+      async extract(script) {
+        expect(script).toBe(RESEARCH_EXTRACTION_SCRIPT);
+        return evaluateExtractionScript(hidden);
+      },
+      async load() {},
+    };
+    const browser = new BrowserResearchHost({
+      clock: { now: () => new Date("2026-08-30T00:00:00.000Z") },
+      ids: {
+        nextPageId: () => `page_${"a".repeat(32)}`,
+        nextPartitionId: () => "onepix-research-spa-fixture",
+      },
+      pages: { async create() { return page; } },
+      resolver: { resolve: async () => [{ address: "93.184.216.34", family: 4 }] },
+    });
+
+    await expect(browser.open(
+      { schema_version: 1, url: "https://example.com/login" },
+      new AbortController().signal,
+    )).resolves.toMatchObject({ canonical_url: "https://example.com/login" });
+    expect(hidden).toBe(true);
+  });
 });
+
+function evaluateExtractionScript(hidden: boolean) {
+  const element = {
+    closest: () => element,
+    disabled: false,
+    getAttribute: () => null,
+    getClientRects: () => hidden ? [] : [{}],
+  };
+  return new Function(
+    "document",
+    "location",
+    "getComputedStyle",
+    `return ${RESEARCH_EXTRACTION_SCRIPT}`,
+  )(
+    {
+      body: { innerText: "Authenticated evidence." },
+      querySelector: () => undefined,
+      querySelectorAll: (selector: string) => selector === "a[href]" ? [] : [element],
+      title: "Authenticated page",
+    },
+    { href: "https://example.com/login", pathname: "/login" },
+    () => ({ display: "block", opacity: "1", visibility: "visible" }),
+  );
+}

@@ -278,6 +278,26 @@ export interface OnePixApi {
       taskId: IpcRequest<typeof ipcChannels.resourceSelectImages>["task_id"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.resourceSelectImages>>;
   };
+  searchConnectors?: {
+    get(): Promise<IpcSuccessValue<typeof ipcChannels.searchConnectorGet>>;
+    removeCredential(
+      connectorId: IpcRequest<typeof ipcChannels.searchConnectorRemoveCredential>["connector_id"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.searchConnectorRemoveCredential>>;
+    setCredential(
+      connectorId: IpcRequest<typeof ipcChannels.searchConnectorSetCredential>["connector_id"],
+      secret: string,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.searchConnectorSetCredential>>;
+    setEnabled(
+      connectorId: IpcRequest<typeof ipcChannels.searchConnectorSetEnabled>["connector_id"],
+      enabled: boolean,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.searchConnectorSetEnabled>>;
+    setPrimary(
+      connectorId: IpcRequest<typeof ipcChannels.searchConnectorSetPrimary>["connector_id"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.searchConnectorSetPrimary>>;
+    test(
+      connectorId: IpcRequest<typeof ipcChannels.searchConnectorTest>["connector_id"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.searchConnectorTest>>;
+  };
   settings: {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.settingsGet>["settings"]>;
     update(
@@ -961,6 +981,48 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       selectImages: (
         taskId: IpcRequest<typeof ipcChannels.resourceSelectImages>["task_id"],
       ) => invoke(ipcChannels.resourceSelectImages, { task_id: taskId }),
+    }),
+    searchConnectors: Object.freeze({
+      get: () => invoke(ipcChannels.searchConnectorGet, {}),
+      removeCredential: (
+        connectorId: IpcRequest<
+          typeof ipcChannels.searchConnectorRemoveCredential
+        >["connector_id"],
+      ) => invoke(ipcChannels.searchConnectorRemoveCredential, {
+        connector_id: connectorId,
+      }),
+      setCredential: (
+        connectorId: IpcRequest<
+          typeof ipcChannels.searchConnectorSetCredential
+        >["connector_id"],
+        secret: string,
+      ) => invoke(ipcChannels.searchConnectorSetCredential, {
+        connector_id: connectorId,
+        secret,
+      }),
+      setEnabled: (
+        connectorId: IpcRequest<
+          typeof ipcChannels.searchConnectorSetEnabled
+        >["connector_id"],
+        enabled: boolean,
+      ) => invoke(ipcChannels.searchConnectorSetEnabled, {
+        connector_id: connectorId,
+        enabled,
+      }),
+      setPrimary: (
+        connectorId: IpcRequest<
+          typeof ipcChannels.searchConnectorSetPrimary
+        >["connector_id"],
+      ) => invoke(ipcChannels.searchConnectorSetPrimary, {
+        connector_id: connectorId,
+      }),
+      test: (
+        connectorId: IpcRequest<
+          typeof ipcChannels.searchConnectorTest
+        >["connector_id"],
+      ) => invoke(ipcChannels.searchConnectorTest, {
+        connector_id: connectorId,
+      }),
     }),
     settings: Object.freeze({
       get: async () =>

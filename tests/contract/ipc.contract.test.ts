@@ -79,6 +79,7 @@ describe("desktop IPC contract exports", () => {
       | "renderStyles"
       | "providers"
       | "resource"
+      | "searchConnectors"
       | "settings"
       | "storage"
       | "task"

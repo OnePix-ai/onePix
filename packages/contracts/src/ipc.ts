@@ -40,6 +40,13 @@ import {
 } from "@onepix/model-ports";
 
 import { providerVoiceCatalogResultSchema } from "./provider-voice-catalog.js";
+import {
+  searchConnectorCredentialRequestSchema,
+  searchConnectorEnabledRequestSchema,
+  searchConnectorIdRequestSchema,
+  searchConnectorSettingsViewSchema,
+  searchConnectorTestResultSchema,
+} from "./search-connectors.js";
 
 import { taskActivitySchema } from "./task-activity.js";
 import { actionTransferCapabilityEntrySchema } from "./action-transfer.js";
@@ -164,6 +171,12 @@ export const ipcChannels = {
   resourceSelect: "resource:select",
   resourceSelectAssets: "resource:select-assets",
   resourceSelectImages: "resource:select-images",
+  searchConnectorGet: "search-connector:get",
+  searchConnectorRemoveCredential: "search-connector:remove-credential",
+  searchConnectorSetCredential: "search-connector:set-credential",
+  searchConnectorSetEnabled: "search-connector:set-enabled",
+  searchConnectorSetPrimary: "search-connector:set-primary",
+  searchConnectorTest: "search-connector:test",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
   storageCacheClear: "storage:cache-clear",
@@ -1127,6 +1140,30 @@ export const ipcContract = {
   [ipcChannels.resourceSelectImages]: {
     request: taskRequestSchema,
     response: responseSchema(resourceSelectImagesValueSchema),
+  },
+  [ipcChannels.searchConnectorGet]: {
+    request: emptyRequestSchema,
+    response: responseSchema(searchConnectorSettingsViewSchema),
+  },
+  [ipcChannels.searchConnectorRemoveCredential]: {
+    request: searchConnectorIdRequestSchema,
+    response: responseSchema(searchConnectorSettingsViewSchema),
+  },
+  [ipcChannels.searchConnectorSetCredential]: {
+    request: searchConnectorCredentialRequestSchema,
+    response: responseSchema(searchConnectorSettingsViewSchema),
+  },
+  [ipcChannels.searchConnectorSetEnabled]: {
+    request: searchConnectorEnabledRequestSchema,
+    response: responseSchema(searchConnectorSettingsViewSchema),
+  },
+  [ipcChannels.searchConnectorSetPrimary]: {
+    request: searchConnectorIdRequestSchema,
+    response: responseSchema(searchConnectorSettingsViewSchema),
+  },
+  [ipcChannels.searchConnectorTest]: {
+    request: searchConnectorIdRequestSchema,
+    response: responseSchema(searchConnectorTestResultSchema),
   },
   [ipcChannels.settingsGet]: {
     request: emptyRequestSchema,

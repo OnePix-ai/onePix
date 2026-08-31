@@ -1038,6 +1038,7 @@ describe("createOnePixApi", () => {
       "project",
       "providers",
       "resource",
+      "searchConnectors",
       "settings",
       "storage",
       "renderStyles",

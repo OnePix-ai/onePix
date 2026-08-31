@@ -1,5 +1,28 @@
 export { productIdentity, type ProductIdentity } from "./brand.js";
 export {
+  externalSearchBridgeCancelSchema,
+  externalSearchBridgeMessageSchema,
+  externalSearchBridgeRequestSchema,
+  externalSearchBridgeResponseSchema,
+  externalSearchRequestIdSchema,
+  type ExternalSearchBridgeRequestV1,
+  type ExternalSearchBridgeResponseV1,
+} from "./external-search.js";
+export {
+  searchConnectorCredentialRequestSchema,
+  searchConnectorEnabledRequestSchema,
+  searchConnectorFailureCodeSchema,
+  searchConnectorIdRequestSchema,
+  searchConnectorIdSchema,
+  searchConnectorSettingsEntrySchema,
+  searchConnectorSettingsViewSchema,
+  searchConnectorTestResultSchema,
+  type SearchConnectorFailureCode,
+  type SearchConnectorId,
+  type SearchConnectorSettingsViewV1,
+  type SearchConnectorTestResultV1,
+} from "./search-connectors.js";
+export {
   browserResearchBridgeCancelSchema,
   browserResearchBridgeMessageSchema,
   browserResearchBridgeRequestSchema,

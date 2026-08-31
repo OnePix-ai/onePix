@@ -404,6 +404,39 @@ describe("Agent PlanValidator", () => {
     await expect(validator.revalidateBundle(first, validation)).resolves.toEqual(first);
   });
 
+  test("persists external research context in the approval bundle for exact replay", async () => {
+    const { candidate, validation } = await fixture();
+    const content = JSON.stringify({ schema_version: 1, type: "external-research-source" });
+    const contentDigest = await sha256Utf8(content);
+    const researchItem = {
+      content,
+      content_digest: contentDigest,
+      scope: { id: "external-research", kind: "episodic" as const },
+      stable_id: `research.source.source_${"a".repeat(16)}`,
+      truncated: false,
+    };
+    const { context_digest: _previousDigest, ...baseContext } = validation.context;
+    const contextWithoutDigest = {
+      ...baseContext,
+      context_items: [...baseContext.context_items, researchItem].sort((left, right) =>
+        left.stable_id.localeCompare(right.stable_id)
+      ),
+    };
+    const researchValidation = {
+      ...validation,
+      context: agentContextV2Schema.parse({
+        ...contextWithoutDigest,
+        context_digest: await canonicalSha256(contextWithoutDigest),
+      }),
+    };
+    const validator = new PlanValidator();
+
+    const bundle = await validator.validate(candidate, researchValidation);
+
+    expect(bundle.research_context_items).toEqual([researchItem]);
+    await expect(validator.revalidateBundle(bundle, researchValidation)).resolves.toEqual(bundle);
+  });
+
   test("rejects exact selection, capability, and workflow mismatches", async () => {
     const { candidate, validation } = await fixture();
     const validator = new PlanValidator();

@@ -223,6 +223,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     .strict(),
   z.object({ ...utilityEnvelope, type: z.literal("credential.bridge") }).strict(),
   z.object({ ...utilityEnvelope, type: z.literal("browser.research.bridge") }).strict(),
+  z.object({ ...utilityEnvelope, type: z.literal("external.search.bridge") }).strict(),
   historyListCommandSchema,
   historyGetCommandSchema,
   historyImportCommandSchema,

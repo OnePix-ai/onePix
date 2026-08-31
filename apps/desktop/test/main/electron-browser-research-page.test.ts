@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   ElectronResearchBrowserPageFactory,
+  RESEARCH_USER_ACTION_CHECK_SCRIPT,
   type ElectronResearchSessionLike,
   type ElectronResearchWebContentsLike,
 } from "../../src/main/electron-browser-research-page.js";
@@ -30,17 +31,22 @@ class FakeWebContents implements ElectronResearchWebContentsLike {
   listeners = new Map<string, Listener>();
   popupHandler: (() => { action: "deny" }) | undefined;
   readonly close = vi.fn();
-  readonly executeJavaScript = vi.fn(async () => ({
+  readonly executeJavaScript = vi.fn<
+    (script: string, userGesture: boolean) => Promise<unknown>
+  >(async () => ({
     canonical_url: "https://example.com/",
     links: [],
     text: "Evidence",
     title: "Example",
   }));
+  readonly getURL = vi.fn(() => "https://accounts.example.com/login");
   readonly isDestroyed = vi.fn(() => false);
   readonly loadURL = vi.fn<(url: string) => Promise<void>>(async () => undefined);
   readonly stop = vi.fn();
-  on(event: "will-navigate", listener: Listener): void { this.listeners.set(event, listener); }
-  removeListener(event: "will-navigate", listener: Listener): void {
+  on(event: "will-navigate" | "did-navigate" | "page-title-updated", listener: Listener): void {
+    this.listeners.set(event, listener);
+  }
+  removeListener(event: "will-navigate" | "did-navigate" | "page-title-updated", listener: Listener): void {
     if (this.listeners.get(event) === listener) this.listeners.delete(event);
   }
   setWindowOpenHandler(handler: () => { action: "deny" }): void { this.popupHandler = handler; }
@@ -49,13 +55,20 @@ class FakeWebContents implements ElectronResearchWebContentsLike {
 function fixture() {
   const session = new FakeSession();
   const webContents = new FakeWebContents();
-  const createView = vi.fn(() => ({ webContents }));
+  const view = {
+    hide: vi.fn(),
+    isDestroyed: vi.fn(() => false),
+    setTitle: vi.fn(),
+    show: vi.fn(),
+    webContents,
+  };
+  const createView = vi.fn(() => view);
   const sessionFromPartition = vi.fn(() => session);
   const factory = new ElectronResearchBrowserPageFactory({
     createView,
     sessionFromPartition,
   });
-  return { createView, factory, session, sessionFromPartition, webContents };
+  return { createView, factory, session, sessionFromPartition, view, webContents };
 }
 
 const secureOptions = {
@@ -73,6 +86,40 @@ const secureOptions = {
 };
 
 describe("ElectronResearchBrowserPageFactory", () => {
+  it("recognizes password and staged identity login pages without reading field values", () => {
+    expect(RESEARCH_USER_ACTION_CHECK_SCRIPT).toContain("autocomplete=\"username\"");
+    expect(RESEARCH_USER_ACTION_CHECK_SCRIPT).toContain("location.pathname");
+    expect(RESEARCH_USER_ACTION_CHECK_SCRIPT).not.toMatch(/\.value|FormData|document\.cookie/u);
+  });
+
+  it("ignores a hidden SPA login form that remains mounted after authentication", () => {
+    const hidden = {
+      closest: () => hidden,
+      disabled: false,
+      getAttribute: () => null,
+      getClientRects: () => [],
+    };
+    const visible = {
+      closest: () => visible,
+      disabled: false,
+      getAttribute: () => null,
+      getClientRects: () => [{}],
+    };
+    const evaluate = (element: typeof hidden | typeof visible): unknown => new Function(
+      "document",
+      "location",
+      "getComputedStyle",
+      `return ${RESEARCH_USER_ACTION_CHECK_SCRIPT}`,
+    )(
+      { querySelectorAll: () => [element] },
+      { pathname: "/login" },
+      () => ({ display: "block", opacity: "1", visibility: "visible" }),
+    );
+
+    expect(evaluate(hidden)).toBe(false);
+    expect(evaluate(visible)).toBe(true);
+  });
+
   it("creates a memory-only page with deny-by-default Electron policies", async () => {
     const f = fixture();
     const page = await f.factory.create(secureOptions);
@@ -141,5 +188,33 @@ describe("ElectronResearchBrowserPageFactory", () => {
     expect(f.webContents.close).toHaveBeenCalledWith({ waitForBeforeUnload: false });
     expect(f.session.clearStorageData).toHaveBeenCalledOnce();
     expect(f.session.beforeRequest).toBeUndefined();
+  });
+
+  it("shows a visible login handoff and hides it after authentication", async () => {
+    const f = fixture();
+    f.webContents.executeJavaScript.mockImplementation(async (script) => {
+      if (script === RESEARCH_USER_ACTION_CHECK_SCRIPT) return false;
+      return {
+        canonical_url: "https://example.com/",
+        links: [],
+        requires_user_action: false,
+        text: "Evidence",
+        title: "Example",
+      };
+    });
+    const page = await f.factory.create(secureOptions);
+
+    await page.awaitUserAction(new AbortController().signal);
+
+    f.webContents.listeners.get("did-navigate")?.({}, "https://accounts.example.com/login");
+    const titleEvent = { preventDefault: vi.fn() };
+    f.webContents.listeners.get("page-title-updated")?.(titleEvent);
+
+    expect(f.view.setTitle).toHaveBeenCalledWith(
+      "onePix · 临时登录会话 · accounts.example.com · 完成后任务自动继续",
+    );
+    expect(titleEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(f.view.show).toHaveBeenCalledOnce();
+    expect(f.view.hide).toHaveBeenCalledOnce();
   });
 });

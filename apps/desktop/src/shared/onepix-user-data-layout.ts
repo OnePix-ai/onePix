@@ -17,6 +17,9 @@ export interface OnePixUserDataLayout {
   readonly providersFile: string;
   readonly renderStylesRoot: string;
   readonly root: string;
+  readonly searchConnectorsBackupFile: string;
+  readonly searchConnectorsFile: string;
+  readonly searchCredentialsFile: string;
   readonly settingsBackupFile: string;
   readonly settingsFile: string;
   readonly tasksRoot: string;
@@ -77,6 +80,9 @@ function projectLayout(
     providersFile: paths.join(configRoot, "providers.json"),
     renderStylesRoot: paths.join(dataRoot, "render-styles"),
     root,
+    searchConnectorsBackupFile: paths.join(backupsRoot, "search-connectors.json.previous"),
+    searchConnectorsFile: paths.join(configRoot, "search-connectors.json"),
+    searchCredentialsFile: paths.join(configRoot, "search-credentials.bin"),
     settingsBackupFile: paths.join(backupsRoot, "settings.json.previous"),
     settingsFile: paths.join(configRoot, "settings.json"),
     tasksRoot: paths.join(dataRoot, "tasks"),

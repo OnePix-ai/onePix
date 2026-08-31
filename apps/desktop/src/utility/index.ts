@@ -113,6 +113,8 @@ import {
 } from "../shared/onepix-user-data-layout.js";
 import { createRenderStyleAgentPlanner } from "./agent/render-style-planner.js";
 import { BrowserResearchBridgeClient } from "./agent/browser-research-client.js";
+import { ExternalSearchBridgeClient } from "./agent/external-search-client.js";
+import { DesktopPlanningResearchPort } from "./agent/planning-research.js";
 import { loadCompiledAgentSkills } from "./agent/compiled-skills.js";
 import {
   createDesktopAgentPlanningDefaultTemplateResolver,
@@ -435,6 +437,14 @@ const credentialBridge = new ProviderCredentialBridgeClient({
 const browserResearch = new BrowserResearchBridgeClient({
   nextRequestId: () => `browser_${randomBytes(16).toString("hex")}`,
   timeoutMs: 30_000,
+  timer: {
+    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
+});
+const externalSearch = new ExternalSearchBridgeClient({
+  nextRequestId: () => `search_${randomBytes(16).toString("hex")}`,
+  timeoutMs: 25_000,
   timer: {
     clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
@@ -1266,7 +1276,12 @@ const agentPreparer = new DesktopAgentPlanningPreparer({
   }),
   resourceUsage: agentTaskResourceUsageRecorder,
   runtime: agentRuntime,
+  searchConnectors: externalSearch,
   toolMetadata: agentToolMetadata,
+});
+const agentPlanningResearch = new DesktopPlanningResearchPort({
+  browser: browserResearch,
+  search: externalSearch,
 });
 const agentWorkspaceBindings = new AgentWorkspaceBindingStore({
   clock: { now: () => clock.now().toISOString() },
@@ -1324,6 +1339,7 @@ const agentCoordinator = new AgentPlanningCoordinator({
   normalizer: agentNormalizer,
   onTransition: (session) => agentServiceRef?.publishTransition(session),
   preparer: agentPreparer,
+  research: agentPlanningResearch,
   runtime: agentRuntime.runtime,
   sessions: agentSessions,
   start: managedAgentStart,
@@ -1370,6 +1386,7 @@ createUtilityRuntime(utilityPort, clock, {
   },
   coordinator,
   credentialBridge,
+  externalSearch,
   historyService,
   libraryService: requireLibraryManagementService(libraryManagementService),
   mediaRecovery,

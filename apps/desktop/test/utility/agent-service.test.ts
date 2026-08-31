@@ -3585,6 +3585,92 @@ describe("DesktopAgentPlanningPreparer", () => {
     ]);
   });
 
+  it("selects an enabled external-search Skill without relying on model-managed tools", async () => {
+    let resolvedSkills: unknown;
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble(input) {
+          resolvedSkills = input.selected_skills;
+          return {
+            context: { agent_session_id: SESSION_ID } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: {
+        async selection() {
+          return {
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+            model_digest: "d".repeat(64),
+            model_id: "agent-model",
+            planning_model_digest: "d".repeat(64),
+            profile_id: "provider_profile_01j00000000000000000000000",
+            provider_id: "openai-compatible",
+            resolved_model_policy: {
+              execution: {},
+              planning: {
+                model_id: "agent-model",
+                profile_id: "provider_profile_01j00000000000000000000000",
+                provider_id: "openai-compatible",
+              },
+              schema_version: 1,
+            },
+            snapshot_id: "provider_snapshot_fixture",
+          };
+        },
+      },
+      searchConnectors: { async available() { return ["tavily"] as const; } },
+      toolMetadata: [],
+    });
+
+    await preparer.prepare(agentGoalRequestSchema.parse({
+      ...GOAL,
+      goal: "请搜索并调研当前行业资料，为视频脚本提供有来源的事实。",
+    }), SESSION_ID);
+
+    expect(resolvedSkills).toEqual([
+      { id: "script-to-video", version: "1.0.0" },
+      { id: "batch", version: "1.0.0" },
+      { id: "workspace-authoring", version: "1.0.0" },
+      { id: "web-research", version: "1.0.0" },
+      { id: "tavily-search-connector", version: "1.0.0" },
+      { id: "browser-research", version: "1.0.0" },
+      { id: "research-synthesis", version: "1.0.0" },
+      { id: "screenplay-writing", version: "1.0.0" },
+      { id: "video-production-planning", version: "1.0.0" },
+    ]);
+  });
+
+  it("rejects an explicitly selected connector Skill when that connector is unavailable", async () => {
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble() {
+          throw new Error("context assembly must not run for an unavailable connector");
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: {
+        async selection() {
+          throw new Error("model selection must not run for an unavailable connector");
+        },
+      },
+      searchConnectors: { async available() { return ["tavily"] as const; } },
+      toolMetadata: [],
+    });
+
+    await expect(preparer.prepare(agentGoalRequestSchema.parse({
+      ...GOAL,
+      goal: "Search current public sources.",
+      selected_skills: [{ id: "exa-search-connector", version: "1.0.0" }],
+    }), SESSION_ID)).rejects.toMatchObject({
+      diagnostic: { reason: "invalid_planning_input" },
+    });
+  });
+
   it("rejects a policy-less persisted bundle carrying new model overrides", async () => {
     const assemblyRequests: unknown[] = [];
     const planningUsage: string[] = [];

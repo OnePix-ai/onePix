@@ -3,6 +3,8 @@ import type {
   AgentGoalRequestV1,
   AgentPlanCandidateV2,
   AgentPlanRequestV2,
+  PlanningResearchTurnV1,
+  PlanningWorkerDecisionV1,
   AgentRuntimePortV2,
   AgentSessionV1,
   AgentTraceLinkV1,
@@ -37,9 +39,20 @@ export interface PreparedAgentPlanningContext {
   /** Releases any provider snapshot retained for this planning attempt. */
   readonly release?: (() => void) | undefined;
   readonly request: AgentPlanRequestV2;
+  /** Decision port bound to the retained planning-model snapshot. */
+  readonly research_decisions?: AgentPlanningResearchDecisionPort | undefined;
+  /** Connector order admitted when this planning context was assembled. */
+  readonly research_connectors?: readonly ("exa" | "tavily")[] | undefined;
   /** Runtime bound to the same provider snapshot used while preparing context. */
   readonly runtime?: AgentRuntimePortV2 | undefined;
   readonly validation: PlanValidationContext;
+}
+
+export interface AgentPlanningResearchDecisionPort {
+  decide(
+    turn: PlanningResearchTurnV1,
+    options: { readonly signal: AbortSignal },
+  ): Promise<PlanningWorkerDecisionV1>;
 }
 
 export interface AgentPlanningPreparerPort {

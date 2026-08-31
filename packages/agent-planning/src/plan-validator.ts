@@ -374,6 +374,15 @@ export class PlanValidator {
       plan: candidate.plan,
       plan_id: planId,
       prompt_digest: validation.context.prompt_digest,
+      ...(() => {
+        const researchContextItems = validation.context.context_items.filter((item) =>
+          item.scope.kind === "episodic" && item.scope.id === "external-research" &&
+          item.stable_id.startsWith("research.")
+        );
+        return researchContextItems.length === 0
+          ? {}
+          : { research_context_items: researchContextItems };
+      })(),
       registry_digest: validation.context.registry_digest,
       ...(validation.context.resolved_model_policy === undefined
         ? {}

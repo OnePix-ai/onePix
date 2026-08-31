@@ -3,6 +3,7 @@ import { Settings } from "lucide-react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { LanguagePreference } from "./LanguagePreference.js";
 import { ProviderSettings } from "./ProviderSettings.js";
+import { SearchConnectorSettings } from "./SearchConnectorSettings.js";
 import { ThemePreference } from "./ThemePreference.js";
 import { UpdateStatus } from "./UpdateStatus.js";
 
@@ -29,6 +30,9 @@ export function SettingsPanel({
         <ThemePreference />
         <LanguagePreference />
         <UpdateStatus api={api.updates} />
+        {api.searchConnectors === undefined
+          ? null
+          : <SearchConnectorSettings api={api.searchConnectors} />}
         <ProviderSettings
           api={api}
           onWorkflowCatalogChanged={onWorkflowCatalogChanged}

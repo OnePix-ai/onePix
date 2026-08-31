@@ -50,6 +50,9 @@ import {
   type RendererLibraryPageV1,
   type RendererPendingLibraryApprovalV1,
   type RenderStyleCatalogV2,
+  type SearchConnectorId,
+  type SearchConnectorSettingsViewV1,
+  type SearchConnectorTestResultV1,
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
   type ProviderModelCatalogRefresh,
@@ -408,6 +411,14 @@ export interface IpcHandlerDependencies {
       readonly displayName: string;
       readonly resource: ResourceRef;
     }[] | undefined>;
+  };
+  searchConnectors: {
+    get(): Promise<SearchConnectorSettingsViewV1>;
+    removeCredential(id: SearchConnectorId): Promise<SearchConnectorSettingsViewV1>;
+    setCredential(id: SearchConnectorId, secret: string): Promise<SearchConnectorSettingsViewV1>;
+    setEnabled(id: SearchConnectorId, enabled: boolean): Promise<SearchConnectorSettingsViewV1>;
+    setPrimary(id: SearchConnectorId): Promise<SearchConnectorSettingsViewV1>;
+    test(id: SearchConnectorId): Promise<SearchConnectorTestResultV1>;
   };
   senderLifecycle: SenderLifecycleAdapter;
   settingsService: {
@@ -1606,6 +1617,54 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.searchConnectorGet:
+        this.#requireSearchConnectors();
+        return this.#dependencies.searchConnectors.get();
+      case ipcChannels.searchConnectorRemoveCredential: {
+        this.#requireSearchConnectors();
+        const connectorRequest = request as IpcRequest<
+          typeof ipcChannels.searchConnectorRemoveCredential
+        >;
+        return this.#dependencies.searchConnectors.removeCredential(
+          connectorRequest.connector_id,
+        );
+      }
+      case ipcChannels.searchConnectorSetCredential: {
+        this.#requireSearchConnectors();
+        const connectorRequest = request as IpcRequest<
+          typeof ipcChannels.searchConnectorSetCredential
+        >;
+        return this.#dependencies.searchConnectors.setCredential(
+          connectorRequest.connector_id,
+          connectorRequest.secret,
+        );
+      }
+      case ipcChannels.searchConnectorSetEnabled: {
+        this.#requireSearchConnectors();
+        const connectorRequest = request as IpcRequest<
+          typeof ipcChannels.searchConnectorSetEnabled
+        >;
+        return this.#dependencies.searchConnectors.setEnabled(
+          connectorRequest.connector_id,
+          connectorRequest.enabled,
+        );
+      }
+      case ipcChannels.searchConnectorSetPrimary: {
+        this.#requireSearchConnectors();
+        const connectorRequest = request as IpcRequest<
+          typeof ipcChannels.searchConnectorSetPrimary
+        >;
+        return this.#dependencies.searchConnectors.setPrimary(
+          connectorRequest.connector_id,
+        );
+      }
+      case ipcChannels.searchConnectorTest: {
+        this.#requireSearchConnectors();
+        const connectorRequest = request as IpcRequest<
+          typeof ipcChannels.searchConnectorTest
+        >;
+        return this.#dependencies.searchConnectors.test(connectorRequest.connector_id);
+      }
       case ipcChannels.settingsGet:
         this.#requireActive();
         return {
@@ -3311,6 +3370,10 @@ class HandlerRegistration implements Registration {
     if (!this.#active) {
       throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
     }
+  }
+
+  #requireSearchConnectors(): void {
+    this.#requireActive();
   }
 
   #requireUtilityReady(): void {

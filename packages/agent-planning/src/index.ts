@@ -63,6 +63,7 @@ export type {
   AgentIdGenerator,
   AgentPlanningCoordinatorDependencies,
   AgentPlanningPreparerPort,
+  AgentPlanningResearchDecisionPort,
   AgentPlanningResearchOutcomeV1,
   AgentPlanningResearchPort,
   AgentPlanValidatorPort,

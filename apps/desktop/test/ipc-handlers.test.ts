@@ -29,6 +29,7 @@ import {
   type UtilityEvent,
   type HistoryMediaDescriptorV1,
   type TaskResourceUsageV1,
+  type SearchConnectorSettingsViewV1,
 } from "@onepix/contracts";
 import {
   defaultRenderStyleIntent,
@@ -69,6 +70,16 @@ import {
   type IpcSender,
   type SenderLifecycleAdapter,
 } from "../src/main/ipc-handlers.js";
+
+function dependenciesSearchConnectorView(): SearchConnectorSettingsViewV1 {
+  return {
+    connectors: [
+      { configured: false, enabled: false, id: "exa" as const, primary: false },
+      { configured: false, enabled: false, id: "tavily" as const, primary: false },
+    ],
+    schema_version: 1 as const,
+  };
+}
 import { ProjectService } from "../src/main/project-service.js";
 import { resolveHistoryVideoSaveSelection } from
   "../src/main/history-video-save-selection.js";
@@ -1755,6 +1766,19 @@ function createHarness(options: {
           },
         ];
       },
+    },
+    searchConnectors: {
+      get: async () => dependenciesSearchConnectorView(),
+      removeCredential: async () => dependenciesSearchConnectorView(),
+      setCredential: async () => dependenciesSearchConnectorView(),
+      setEnabled: async () => dependenciesSearchConnectorView(),
+      setPrimary: async () => dependenciesSearchConnectorView(),
+      test: async (id) => ({
+        connector_id: id,
+        error_code: "unavailable",
+        schema_version: 1,
+        status: "failed",
+      }),
     },
     senderLifecycle,
     settingsService: {

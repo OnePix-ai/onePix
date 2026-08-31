@@ -47,7 +47,11 @@ export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
   "packages/provider-adapters/src/openai-compatible/schemas.ts",
   "packages/provider-adapters/src/openai-compatible/text-adapter.ts",
   "packages/provider-adapters/src/research/index.ts",
+  "packages/provider-adapters/src/research/exa-search-adapter.ts",
+  "packages/provider-adapters/src/research/external-search-common.ts",
   "packages/provider-adapters/src/research/managed-web-search-adapter.ts",
+  "packages/provider-adapters/src/research/search-dispatcher.ts",
+  "packages/provider-adapters/src/research/tavily-search-adapter.ts",
 ]);
 const sensitiveProperties = new Set([
   "authorization",

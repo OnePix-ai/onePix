@@ -113,6 +113,7 @@ export class ManagedPlanningResearchRunner {
         phase: "research",
         schema_version: 1,
         sources,
+        task_id: request.task.id,
         turn: turnNumber,
       });
       const decision = planningWorkerDecisionSchema.parse(

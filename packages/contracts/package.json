@@ -11,6 +11,7 @@
     "./batch": "./src/batch.ts",
     "./history": "./src/history.ts",
     "./provider-voice-catalog": "./src/provider-voice-catalog.ts",
+    "./search-connectors": "./src/search-connectors.ts",
     "./settings": "./src/settings.ts",
     "./task-creation": "./src/task-creation.ts"
   },

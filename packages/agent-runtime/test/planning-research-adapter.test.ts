@@ -54,6 +54,7 @@ const turn: PlanningResearchTurnV1 = {
   phase: "research",
   schema_version: 1,
   sources: [],
+  task_id: `agtask_${"b".repeat(32)}`,
   turn: 2,
 };
 
@@ -103,5 +104,37 @@ describe("OpenAiPlanningResearchAdapter", () => {
       input: "[USER_GOAL]\nResearch a current fact for a video.",
       options: { maxTurns: 1, signal },
     })]);
+  });
+
+  it("replaces the model-supplied artifact digest with a deterministic digest", async () => {
+    sdk.finalOutput = {
+      artifact: {
+        artifact_id: "research.main",
+        content: { claims: [{ text: "Verified fact" }] },
+        digest: "0".repeat(64),
+        kind: "research-dossier",
+        source_ids: [],
+      },
+      schema_version: 1,
+      type: "artifact",
+    };
+    const modelProvider = createOnePixAgentsModelProvider({
+      max_output_tokens: 2_048,
+      model_id: "fixture-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "fixture-provider",
+      text_generation: new NetworkProbe(),
+    });
+    const adapter = new OpenAiPlanningResearchAdapter({
+      model_id: "fixture-model",
+      model_provider: modelProvider,
+    });
+
+    const decision = await adapter.decide(turn, { signal: new AbortController().signal });
+
+    expect(decision).toMatchObject({
+      artifact: { digest: "3b8143fbd93f9cfd558d4972e253cf5f393ad10776335b3c508a603310b9613c" },
+      type: "artifact",
+    });
   });
 });

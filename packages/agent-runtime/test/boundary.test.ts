@@ -49,6 +49,7 @@ describe("@onepix/agent-runtime package boundary", () => {
       "OpenAiAgentsConfigurationPlanningAdapter",
       "OpenAiAgentsPlanningAdapter",
       "OpenAiAgentsRenderStyleAdapter",
+      "OpenAiPlanningResearchAdapter",
       "RenderStyleAgentAdapterError",
       "createOnePixAgentsModelProvider",
       "portableJsonSchemaFromZod",

@@ -10,6 +10,7 @@ import {
 
 import { credentialBridgeCommandSchema } from "../shared/provider-credential-bridge.js";
 import { browserResearchBridgeCommandSchema } from "../shared/browser-research-bridge.js";
+import { externalSearchBridgeCommandSchema } from "../shared/external-search-bridge.js";
 
 export interface UtilityChild {
   postMessage(message: UtilityCommand): void;
@@ -19,6 +20,10 @@ export interface UtilityChild {
   ): void;
   transferCredentialPort(
     command: CredentialBridgeCommand,
+    port: UtilityTransferPort,
+  ): void;
+  transferExternalSearchPort(
+    command: ExternalSearchBridgeCommand,
     port: UtilityTransferPort,
   ): void;
   transferRenderPort(
@@ -40,6 +45,10 @@ export type CredentialBridgeCommand = Extract<
 export type BrowserResearchBridgeCommand = Extract<
   UtilityCommand,
   { type: "browser.research.bridge" }
+>;
+export type ExternalSearchBridgeCommand = Extract<
+  UtilityCommand,
+  { type: "external.search.bridge" }
 >;
 
 export type RenderBridgeCommand = Extract<
@@ -163,7 +172,8 @@ export class UtilitySupervisor {
     if (
       parsed.type === "render.bridge" ||
       parsed.type === "credential.bridge" ||
-      parsed.type === "browser.research.bridge"
+      parsed.type === "browser.research.bridge" ||
+      parsed.type === "external.search.bridge"
     ) {
       throw new Error(`Use a transfer method for ${parsed.type}`);
     }
@@ -281,6 +291,21 @@ export class UtilitySupervisor {
       this.#child !== child
     ) {
       throw new Error("Utility generation changed during credential transfer");
+    }
+  }
+
+  transferExternalSearchPort(
+    command: UtilityCommand,
+    port: UtilityTransferPort,
+  ): void {
+    const parsed = externalSearchBridgeCommandSchema.parse(command);
+    const child = this.#child;
+    if (this.#state !== "running" || !this.#ready || child === undefined) {
+      throw new Error("Utility process is not ready");
+    }
+    child.transferExternalSearchPort(parsed, port);
+    if (this.#state !== "running" || !this.#ready || this.#child !== child) {
+      throw new Error("Utility generation changed during external search transfer");
     }
   }
 

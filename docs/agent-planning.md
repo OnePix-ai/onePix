@@ -33,7 +33,8 @@ decomposition does not require a second execution architecture.
 
 ## Skills, commands, and configuration
 
-The eight built-in Skills are bounded executable policies:
+Built-in Skills are bounded executable policies. Core creation and
+configuration Skills include:
 
 - `script-to-video@1.0.0`
 - `asset-based@1.0.0`
@@ -57,6 +58,32 @@ The eleven-command catalog is deliberately bounded:
 | `workspace.write-text@1.0.0` | Local write | Atomically writes bounded UTF-8 text to a preallocated path |
 | `render-style.list/create/update/remove@1.0.0` | V2 semantic style read/write (`spec` + `intent`) | Utility-owned render-style service |
 | `library.read/draft-upsert/change-request@1.0.0` | Bounded library read/draft/proposal | Utility-owned Library service |
+
+## External web research
+
+Research-dependent goals can select the reviewed `web-research`,
+`browser-research`, `research-synthesis`, `exa-search-connector`, and
+`tavily-search-connector` Skill Bundle V2 policies. The model requests only the
+provider-neutral `web.search@1.0.0` command; the enabled Exa/Tavily order is
+captured for that planning run and executed through a onePix-owned bridge. This
+works even when the planning model Provider has no managed web-search tool.
+
+Users configure their own connector keys under **Settings → Search services**.
+Keys are encrypted with Electron `safeStorage`, are never readable back by the
+Renderer, and never enter Skill text, Agent context, bridge messages, activities,
+or logs. Search results are normalized to bounded source IDs, canonical HTTPS
+URLs, snippets, dates, and content digests before the research worker can use
+them. Only enabled, configured connectors are admitted; changing settings does
+not broaden an in-flight planning run.
+
+When a selected source requires authentication, onePix shows the same isolated,
+task-scoped research page in a visible window with a login prompt. The user alone
+interacts with credential fields. After the login affordance disappears, the
+window hides, onePix captures a sanitized snapshot, and the same live planning
+task continues automatically. Downloads, permissions, popups, Node access, and
+non-public network targets remain denied; the ephemeral browser storage is
+cleared when the page closes or the task is cancelled. Authenticated state is
+not restored across an app or Utility restart.
 
 The configuration resource families are render styles, Memory, Knowledge, and
 Skills. Task templates are intentionally absent: history can derive a typed,

@@ -27,6 +27,7 @@ import {
   createOnePixAgentsModelProvider,
   OpenAiAgentsConfigurationPlanningAdapter,
   OpenAiAgentsPlanningAdapter,
+  OpenAiPlanningResearchAdapter,
   type AgentConfigurationPlanningPort,
   type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
@@ -34,6 +35,7 @@ import {
   type ConfigurationPlanningInputDefinition,
 } from "@onepix/agent-runtime";
 import type { AgentAvailabilityV1 } from "@onepix/contracts";
+import type { AgentPlanningResearchDecisionPort } from "@onepix/agent-planning";
 import type {
   ManagedTextGenerationPort,
   ProviderRegistryLease,
@@ -92,6 +94,9 @@ export interface AgentRuntimeSelectionV1 {
 
 export interface AgentRuntimePlanningAttemptV1 extends AgentRuntimeSelectionV1 {
   release(): void;
+  researchDecisions?(
+    request: AgentPlanRequestV2,
+  ): AgentPlanningResearchDecisionPort;
   readonly runtime: AgentRuntimePortV2;
 }
 
@@ -418,10 +423,40 @@ export function createAgentRuntimeFactory(
           return planWithLease(retainedLease, request, context, runOptions, trace);
         },
       });
+      const researchDecisions = (
+        request: AgentPlanRequestV2,
+      ): AgentPlanningResearchDecisionPort => {
+        if (released) throw new Error("agent_provider_snapshot_released");
+        const planning = resolvePlanningSelectionFromLease(
+          retainedLease,
+          effectivePlanningSelection(request),
+        );
+        if (planning === undefined) throw new Error("Agent research model is unavailable");
+        const rawText = retainedLease.resolveText({
+          model_id: planning.model_id,
+          profile_id: planning.profile_id,
+          provider_id: planning.provider_id,
+        });
+        const text = options.resourceUsage?.wrapText(
+          request.agent_session_id,
+          rawText,
+        ) ?? rawText;
+        return new OpenAiPlanningResearchAdapter({
+          model_id: planning.model_id,
+          model_provider: createOnePixAgentsModelProvider({
+            max_output_tokens: 16_384,
+            model_id: planning.model_id,
+            profile_id: planning.profile_id,
+            provider_id: planning.provider_id,
+            text_generation: text,
+          }),
+        });
+      };
       lease = undefined;
       return Object.freeze({
         ...selected,
         release,
+        researchDecisions,
         runtime: boundRuntime,
       });
     } catch {
