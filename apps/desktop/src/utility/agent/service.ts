@@ -17,12 +17,15 @@ import {
   type AgentPublicErrorV1,
   type AgentSkillReferenceV1,
   type AgentManagedToolsV1,
-  type AgentModelOverridesV1,
+  type AgentModelOverrides,
+  type AgentResolvedModelPolicy,
+  type AgentResolvedModelPolicyV1,
   type AgentToolMetadataV1,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
 import {
   agentActivityId,
+  canonicalJson,
   parseAgentExecutionRequest,
   projectAgentActivityLabel,
   projectAgentExecutionCapabilities,
@@ -35,6 +38,7 @@ import type {
   AgentPlanningCoordinator,
   AgentPlanningPreparerPort,
   ContextAssembler,
+  PlanValidationContext,
   PreparedAgentPlanningContext,
 } from "@onepix/agent-planning";
 import {
@@ -108,7 +112,7 @@ export interface AgentUtilityServiceDependencies {
   readonly runtime: {
     availability(): Promise<AgentAvailabilityV1>;
     managedToolDefaults?(
-      overrides?: AgentModelOverridesV1,
+      overrides?: AgentModelOverrides,
     ): Promise<AgentManagedToolsV1 | undefined>;
   };
   readonly renderStyles?: {
@@ -466,6 +470,48 @@ function preparationActivityFailure(
     : fallback;
 }
 
+function v1PolicyMatchesCurrent(
+  persisted: AgentResolvedModelPolicyV1,
+  validation: PlanValidationContext,
+): boolean {
+  return [
+    validation.request.resolved_model_policy,
+    validation.context.resolved_model_policy,
+  ].every((current) => policiesEquivalentToV1(persisted, current));
+}
+
+function policiesEquivalentToV1(
+  persisted: AgentResolvedModelPolicyV1,
+  current: AgentResolvedModelPolicy | undefined,
+): boolean {
+  if (current === undefined) return false;
+  if (current.schema_version === 1) {
+    return canonicalJson(current) === canonicalJson(persisted);
+  }
+  return canonicalJson({
+    execution: current.execution,
+    planning: current.planning,
+    schema_version: 1,
+  }) === canonicalJson(persisted);
+}
+
+function validationWithPersistedV1Policy(
+  validation: PlanValidationContext,
+  policy: AgentResolvedModelPolicyV1,
+): PlanValidationContext {
+  return Object.freeze({
+    ...validation,
+    context: Object.freeze({
+      ...validation.context,
+      resolved_model_policy: policy,
+    }),
+    request: Object.freeze({
+      ...validation.request,
+      resolved_model_policy: policy,
+    }),
+  });
+}
+
 export interface DesktopAgentPlanningPreparerDependencies {
   readonly activities?: AgentActivitySink | undefined;
   readonly context: Pick<ContextAssembler, "assemble">;
@@ -515,12 +561,17 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
       legacy,
       false,
     );
-    if (session.bundle.research_context_items === undefined) return prepared.validation;
+    const persistedPolicy = session.bundle.resolved_model_policy;
+    const validation = persistedPolicy?.schema_version === 1 &&
+        v1PolicyMatchesCurrent(persistedPolicy, prepared.validation)
+      ? validationWithPersistedV1Policy(prepared.validation, persistedPolicy)
+      : prepared.validation;
+    if (session.bundle.research_context_items === undefined) return validation;
     const context = await appendPlanningResearchContextItems(
-      prepared.context,
+      validation.context,
       session.bundle.research_context_items,
     );
-    return { ...prepared.validation, context };
+    return { ...validation, context };
   }
 
   async #prepare(
@@ -626,7 +677,8 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     });
     try {
       const selectionOverrides = legacy
-        ? (goal.model_overrides?.planning === undefined
+        ? (goal.model_overrides?.planning === undefined ||
+            goal.model_overrides.planning === null
             ? undefined
             : {
                 planning: goal.model_overrides.planning,

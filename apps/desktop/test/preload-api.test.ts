@@ -313,6 +313,10 @@ const PROVIDER_PROFILE = {
   template_id: "openai-compatible",
   template_version: 1,
 };
+const PROVIDER_GLOBAL_MODEL_SETTINGS = {
+  agent_defaults: {},
+  defaults: {},
+} as const;
 const PROVIDER_TEMPLATE = {
   capabilities: ["text" as const],
   display_name: "OpenAI-compatible Text",
@@ -595,7 +599,13 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
         },
       };
     case ipcChannels.providerList:
-      return { ok: true, value: { profiles: [PROVIDER_PROFILE] } };
+      return {
+        ok: true,
+        value: {
+          global_model_settings: PROVIDER_GLOBAL_MODEL_SETTINGS,
+          profiles: [PROVIDER_PROFILE],
+        },
+      };
     case ipcChannels.providerRemove:
       return { ok: true, value: { profile_id: PROVIDER_PROFILE_ID } };
     case ipcChannels.providerAgentDefaultSet:
@@ -607,6 +617,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
           provider_id: "openai-compatible",
         },
       };
+    case ipcChannels.providerGlobalModelSettingsSet:
+      return { ok: true, value: request };
     case ipcChannels.providerTest:
       return {
         ok: true,
@@ -1087,12 +1099,14 @@ describe("createOnePixApi", () => {
       "create",
       "i2vCatalog",
       "list",
+      "settings",
       "refreshModels",
       "refreshVoices",
       "remove",
       "setCredential",
       "setDefault",
       "setAgentDefault",
+      "setGlobalModelSettings",
       "templates",
       "test",
       "update",
@@ -1172,12 +1186,14 @@ describe("createOnePixApi", () => {
       "create",
       "i2vCatalog",
       "list",
+      "settings",
       "refreshModels",
       "refreshVoices",
       "remove",
       "setCredential",
       "setDefault",
       "setAgentDefault",
+      "setGlobalModelSettings",
       "templates",
       "test",
       "update",
@@ -1211,8 +1227,9 @@ describe("createOnePixApi", () => {
       model_id: "gpt-4.1-mini",
       profile_id: PROVIDER_PROFILE_ID,
     });
+    await api.providers.setGlobalModelSettings(PROVIDER_GLOBAL_MODEL_SETTINGS);
     await api.providers.remove({ profile_id: PROVIDER_PROFILE_ID });
-    expect(port.invocations.slice(-6)).toEqual([
+    expect(port.invocations.slice(-7)).toEqual([
       {
         channel: ipcChannels.providerCreate,
         request: { template_id: "openai-compatible" },
@@ -1240,6 +1257,10 @@ describe("createOnePixApi", () => {
           model_id: "gpt-4.1-mini",
           profile_id: PROVIDER_PROFILE_ID,
         },
+      },
+      {
+        channel: ipcChannels.providerGlobalModelSettingsSet,
+        request: PROVIDER_GLOBAL_MODEL_SETTINGS,
       },
       {
         channel: ipcChannels.providerRemove,
@@ -1293,6 +1314,10 @@ describe("createOnePixApi", () => {
     await expect(api.providers.capabilityCatalog()).resolves.toEqual(CAPABILITY_CATALOG);
     await expect(api.providers.i2vCatalog()).resolves.toEqual(I2V_CATALOG);
     await expect(api.providers.list()).resolves.toEqual([PROVIDER_PROFILE]);
+    await expect(api.providers.settings()).resolves.toEqual({
+      global_model_settings: PROVIDER_GLOBAL_MODEL_SETTINGS,
+      profiles: [PROVIDER_PROFILE],
+    });
     await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, {
       kind: "bearer",
       secret: "provider-secret",
@@ -1384,6 +1409,7 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.providerCatalog, request: {} },
       { channel: ipcChannels.providerCapabilityCatalog, request: {} },
       { channel: ipcChannels.providerI2vCatalog, request: {} },
+      { channel: ipcChannels.providerList, request: {} },
       { channel: ipcChannels.providerList, request: {} },
       {
         channel: ipcChannels.providerCredentialSet,

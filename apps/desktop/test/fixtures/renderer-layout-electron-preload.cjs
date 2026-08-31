@@ -1268,6 +1268,9 @@ contextBridge.exposeInMainWorld("onePix", {
     list: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "list",
     }),
+    settings: async () => ipcRenderer.invoke(providerFixtureChannel, {
+      operation: "settings",
+    }),
     refreshModels: async (profileId) =>
       ipcRenderer.invoke(providerFixtureChannel, {
         operation: "refreshModels",
@@ -1297,6 +1300,10 @@ contextBridge.exposeInMainWorld("onePix", {
     setDefault: async (command) => ipcRenderer.invoke(providerFixtureChannel, {
       command,
       operation: "setDefault",
+    }),
+    setGlobalModelSettings: async (command) => ipcRenderer.invoke(providerFixtureChannel, {
+      command,
+      operation: "setGlobalModelSettings",
     }),
     templates: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "templates",

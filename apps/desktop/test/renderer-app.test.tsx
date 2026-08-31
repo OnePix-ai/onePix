@@ -898,6 +898,10 @@ function createApiHarness(
       }),
       i2vCatalog,
       list: providerList,
+      settings: async () => ({
+        global_model_settings: { agent_defaults: {}, defaults: {} },
+        profiles: await providerList(),
+      }),
       refreshModels: providerRefreshModels,
       refreshVoices: async () => ({
         catalog: null,
@@ -914,6 +918,7 @@ function createApiHarness(
         ...command,
         provider_id: "openai-compatible",
       }),
+      setGlobalModelSettings: async (command) => command,
       templates: async () => [...PROVIDER_TEMPLATES],
       test: providerTest,
       update: providerUpsert,

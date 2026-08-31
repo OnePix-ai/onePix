@@ -36,11 +36,13 @@ import {
 import {
   providerAgentDefaultSetCommandSchema,
   providerDefaultSetCommandSchema,
+  providerGlobalModelSettingsSchema,
   providerProfileCreateCommandSchema,
   providerProfileRemoveCommandSchema,
   providerProfileUpdateCommandSchema,
   type ProviderAgentDefaultSetCommand,
   type ProviderDefaultSetCommand,
+  type ProviderGlobalModelSettings,
   type ProviderProfileCreateCommand,
   type ProviderProfileRemoveCommand,
   type ProviderProfileUpdateCommand,
@@ -91,6 +93,9 @@ export interface PersistentProviderSettingsServiceContract {
   prepareSetAgentDefault?(
     command: ProviderAgentDefaultSetCommand,
   ): Promise<PreparedProviderSettingsUpdate>;
+  prepareSetGlobalModelSettings?(
+    command: ProviderGlobalModelSettings,
+  ): Promise<PreparedProviderSettingsUpdate>;
   prepareUpdate?(
     command: ProviderProfileUpdateCommand,
   ): Promise<PreparedProviderSettingsUpdate>;
@@ -104,7 +109,7 @@ export interface PersistentProviderSettingsServiceContract {
   restoreSnapshot?(snapshot: ProviderConfigSnapshot): Promise<void>;
 }
 
-type PreparedMutationKind = "agent-defaults" | "attach-credential" | "create" | "defaults" | "model-refresh" |
+type PreparedMutationKind = "agent-defaults" | "attach-credential" | "create" | "defaults" | "global-model-settings" | "model-refresh" |
   "remove" | "update" | "upsert";
 
 interface StoredPreparedProviderSettingsUpdate {
@@ -284,6 +289,12 @@ implements PersistentProviderSettingsServiceContract {
     return this.#enqueue(() => this.#performPrepareSetAgentDefault(command));
   }
 
+  prepareSetGlobalModelSettings(
+    command: ProviderGlobalModelSettings,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(() => this.#performPrepareSetGlobalModelSettings(command));
+  }
+
   prepareRemove(
     command: ProviderProfileRemoveCommand,
   ): Promise<PreparedProviderSettingsUpdate> {
@@ -388,7 +399,7 @@ implements PersistentProviderSettingsServiceContract {
       }
       return this.#prepareCandidate(profile, {
         agent_defaults: updateAgentDefaults(this.#current.agent_defaults, profile),
-        defaults: updateDefaults(this.#current.defaults, profile),
+        defaults: reconcileDefaults(this.#current.defaults, profile),
         profiles,
         revision: this.#current.revision + 1,
         schema_version: 6,
@@ -439,7 +450,7 @@ implements PersistentProviderSettingsServiceContract {
       });
       return this.#prepareCandidate(profile, {
         agent_defaults: updateAgentDefaults(this.#current.agent_defaults, profile),
-        defaults: this.#current.defaults,
+        defaults: reconcileDefaults(this.#current.defaults, profile),
         profiles: [...this.#current.profiles, profile],
         revision: this.#current.revision + 1,
         schema_version: 6,
@@ -482,7 +493,7 @@ implements PersistentProviderSettingsServiceContract {
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
         agent_defaults: updateAgentDefaults(this.#current.agent_defaults, profile),
-        defaults: this.#current.defaults,
+        defaults: reconcileDefaults(this.#current.defaults, profile),
         profiles,
         revision: this.#current.revision + 1,
         schema_version: 6,
@@ -527,7 +538,7 @@ implements PersistentProviderSettingsServiceContract {
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
         agent_defaults: updateAgentDefaults(this.#current.agent_defaults, profile),
-        defaults: this.#current.defaults,
+        defaults: reconcileDefaults(this.#current.defaults, profile),
         profiles,
         revision: this.#current.revision + 1,
         schema_version: 6,
@@ -701,6 +712,46 @@ implements PersistentProviderSettingsServiceContract {
       throw new ProviderSettingsServiceError(
         "PROVIDER_AGENT_DEFAULT_INVALID",
         "Provider Agent default selection is invalid",
+      );
+    }
+  }
+
+  async #performPrepareSetGlobalModelSettings(
+    commandValue: ProviderGlobalModelSettings,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    try {
+      const command = providerGlobalModelSettingsSchema.parse(commandValue);
+      assertGlobalModelSettingScopes(command, this.#current.profiles, this.#templateById);
+      const anchorSelection = command.agent_defaults.planning ??
+        Object.values(command.defaults).find((selection) => selection !== undefined);
+      const profile = anchorSelection === undefined
+        ? this.#current.profiles[0]
+        : this.#current.profiles.find(
+            ({ profile_id }) => profile_id === anchorSelection.profile_id,
+          );
+      if (profile === undefined) {
+        throw new ProviderSettingsServiceError(
+          "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID",
+          "Provider global model settings require an existing profile",
+        );
+      }
+      return this.#prepareCandidate(profile, {
+        agent_defaults: command.agent_defaults,
+        defaults: command.defaults,
+        profiles: this.#current.profiles,
+        revision: this.#current.revision + 1,
+        schema_version: 6,
+      }, "global-model-settings");
+    } catch (error) {
+      if (
+        error instanceof ProviderSettingsServiceError &&
+        error.code === "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID"
+      ) {
+        throw error;
+      }
+      throw new ProviderSettingsServiceError(
+        "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID",
+        "Provider global model settings are invalid",
       );
     }
   }
@@ -1216,7 +1267,7 @@ function profileNotFound(): ProviderSettingsServiceError {
   );
 }
 
-function updateDefaults(
+function reconcileDefaults(
   current: ProviderConfigSnapshotBody["defaults"],
   profile: SafeProviderProfileV4,
 ): ProviderConfigSnapshotBody["defaults"] {
@@ -1234,22 +1285,52 @@ function updateDefaults(
     "vision",
   ] as const;
   for (const capability of capabilities) {
-    if (defaults[capability]?.profile_id === profile.profile_id) {
-      delete defaults[capability];
-    }
-    if (!profile.enabled) continue;
-    const model = profile.models.find((candidate) =>
-      candidate.verified && candidate.capabilities.includes(capability)
+    const selection = defaults[capability];
+    if (selection?.profile_id !== profile.profile_id) continue;
+    const remainsValid = profile.enabled && profile.models.some((candidate) =>
+      candidate.model_id === selection.model_id &&
+      candidate.provider_id === selection.provider_id &&
+      candidate.verified &&
+      candidate.capabilities.includes(capability)
     );
-    if (model !== undefined) {
-      defaults[capability] = {
-        model_id: model.model_id,
-        profile_id: profile.profile_id,
-        provider_id: model.provider_id,
-      };
-    }
+    if (!remainsValid) delete defaults[capability];
   }
   return defaults;
+}
+
+function assertGlobalModelSettingScopes(
+  settings: ProviderGlobalModelSettings,
+  profiles: readonly SafeProviderProfileV4[],
+  templateById: (templateId: string) => ProviderTemplate,
+): void {
+  for (const selection of Object.values(settings.defaults)) {
+    if (selection === undefined) continue;
+    const profile = profiles.find(({ profile_id }) =>
+      profile_id === selection.profile_id
+    );
+    if (
+      profile === undefined ||
+      !templateById(profile.template_id).invocation_scopes.includes("direct")
+    ) {
+      throw new ProviderSettingsServiceError(
+        "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID",
+        "Global execution defaults require Direct provider scope",
+      );
+    }
+  }
+  const planning = settings.agent_defaults.planning;
+  if (planning === undefined) return;
+  const profile = profiles.find(({ profile_id }) => profile_id === planning.profile_id);
+  if (
+    planning.workflow_id !== undefined ||
+    profile === undefined ||
+    !templateById(profile.template_id).invocation_scopes.includes("agent-interactive")
+  ) {
+    throw new ProviderSettingsServiceError(
+      "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID",
+      "Global Agent planning defaults require Agent-interactive provider scope",
+    );
+  }
 }
 
 function updateAgentDefaults(

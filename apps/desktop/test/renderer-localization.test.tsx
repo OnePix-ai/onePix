@@ -132,6 +132,10 @@ function localizedApi(settings: OnePixApi["settings"] = {
       create: async () => { throw new Error("No provider"); },
       i2vCatalog: async () => [],
       list: async () => [],
+      settings: async () => ({
+        global_model_settings: { agent_defaults: {}, defaults: {} },
+        profiles: [],
+      }),
       refreshModels: async () => {
         throw new Error("No provider");
       },
@@ -145,6 +149,7 @@ function localizedApi(settings: OnePixApi["settings"] = {
       setCredential: async () => ({ credential_configured: true }),
       setAgentDefault: async () => { throw new Error("No provider"); },
       setDefault: async () => { throw new Error("No provider"); },
+      setGlobalModelSettings: async () => { throw new Error("No provider"); },
       templates: async () => [],
       test: async () => {
         throw new Error("No provider");

@@ -570,6 +570,7 @@ function buildPlanningInstructions(
     "You have no executable Tools, handoffs, sessions, MCP servers, sandbox, or external authority.",
     "Use only registered Pipelines, Skills, Tools, citations, budgets, and target artifacts from the trusted snapshots.",
     "Copy every consumed capability selection exactly from capability_catalog, including profile_id, provider_id, model_id, and workflow identity when present.",
+    "For capabilities listed in resolved_model_policy.automatic_execution, choose a matching capability_catalog entry; every other resolved execution selection is locked and must be copied exactly.",
     `For ${executionKind}, each step.stage must be selected from this exact ordered sequence: ${allowedStages.join(", ")}. Preserve that order when using a subset.`,
     "Every step.tools array must contain at least one registered Tool.",
     "Reference each registered Tool at most once across the entire plan; the step count cannot exceed the number of unique Tools used.",

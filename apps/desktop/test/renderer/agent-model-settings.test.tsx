@@ -122,12 +122,20 @@ describe("AgentModelSettings", () => {
     const chips = container.querySelectorAll(".agent-model-settings__chips span");
     expect([...chips].map((chip) => chip.textContent)).toEqual([
       "Planning · Planning model",
+      "Text · Automatic",
+      "Vision · Automatic",
       "Image · Image model · Portrait workflow",
+      "Video · Automatic",
+      "Speech · Automatic",
+      "Transcription · Automatic",
     ]);
 
     await userEvent.click(summary);
     const planning = screen.getByRole("combobox", { name: /Planning/ });
     expect(planning.querySelector("optgroup")?.label).toBe("Studio");
+    for (const select of screen.getAllByRole("combobox")) {
+      expect(within(select).getByRole("option", { name: "Automatic" })).toBeDefined();
+    }
     expect(within(planning).queryByRole("option", { name: /Settings default/ }))
       .toBeNull();
     expect(planning).toHaveProperty("value", encodeAgentModelSelection({
@@ -138,6 +146,97 @@ describe("AgentModelSettings", () => {
     expect(screen.getByRole("option", { name: "Image model · Portrait workflow" }))
       .toBeDefined();
     expect(screen.getAllByRole("combobox")).toHaveLength(7);
+  });
+
+  it("serializes explicit Automatic as V2 and restores inheritance on the exact default", async () => {
+    const availability = agentAvailabilitySchema.parse({
+      available: true,
+      capability_catalog: catalog,
+      capability_defaults: {},
+      planning_default: {
+        model_id: "planning-model", profile_id: PROFILE_ID, provider_id: "studio-provider",
+      },
+    });
+    if (!availability.available) throw new Error("Expected available Agent");
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    const view = render(
+      <AgentModelSettings availability={availability} onChange={onChange} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Model settings" }));
+    const planning = screen.getByRole("combobox", { name: "Planning" });
+    expect(planning).toHaveProperty("value", encodeAgentModelSelection({
+      model_id: "planning-model",
+      profile_id: PROFILE_ID,
+      provider_id: "studio-provider",
+    }));
+    await user.selectOptions(planning, "__automatic__");
+    expect(onChange).toHaveBeenLastCalledWith({ planning: null, schema_version: 2 });
+
+    view.rerender(
+      <AgentModelSettings
+        availability={availability}
+        modelOverrides={onChange.mock.calls.at(-1)![0]}
+        onChange={onChange}
+      />,
+    );
+    expect([...view.container.querySelectorAll(".agent-model-settings__chips span")]
+      .map((chip) => chip.textContent)).toContain("Planning · Automatic");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Planning" }),
+      encodeAgentModelSelection({
+        model_id: "planning-model",
+        profile_id: PROFILE_ID,
+        provider_id: "studio-provider",
+      }),
+    );
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("stores an execution capability as explicit Automatic instead of inheriting its default", async () => {
+    const imageDefault = {
+      model_id: "image-model",
+      profile_id: PROFILE_ID,
+      provider_id: "media-provider",
+      workflow_id: "portrait-workflow",
+    };
+    const availability = agentAvailabilitySchema.parse({
+      available: true,
+      capability_catalog: catalog,
+      capability_defaults: { image: imageDefault },
+      planning_default: {
+        model_id: "planning-model", profile_id: PROFILE_ID, provider_id: "studio-provider",
+      },
+    });
+    if (!availability.available) throw new Error("Expected available Agent");
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    const view = render(
+      <AgentModelSettings availability={availability} onChange={onChange} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Model settings" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Image" }), "__automatic__");
+    expect(onChange).toHaveBeenLastCalledWith({
+      execution: { image: null },
+      schema_version: 2,
+    });
+
+    view.rerender(
+      <AgentModelSettings
+        availability={availability}
+        modelOverrides={onChange.mock.calls.at(-1)![0]}
+        onChange={onChange}
+      />,
+    );
+    expect([...view.container.querySelectorAll(".agent-model-settings__chips span")]
+      .map((chip) => chip.textContent)).toContain("Image · Automatic");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Image" }),
+      encodeAgentModelSelection(imageDefault),
+    );
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
   });
 
   it("keeps a stale explicit value visible and reports it invalid", async () => {
@@ -172,7 +271,7 @@ describe("AgentModelSettings", () => {
     expect(screen.getByRole("alert").textContent).toContain("Selected model is unavailable");
   });
 
-  it("marks planning invalid until an explicit model is chosen when no default exists", async () => {
+  it("treats Automatic planning as valid when the trusted catalog has an eligible model", async () => {
     const availability = agentAvailabilitySchema.parse({
       available: true,
       capability_catalog: catalog,
@@ -187,8 +286,9 @@ describe("AgentModelSettings", () => {
 
     await user.click(screen.getByRole("button", { name: "Model settings" }));
     const planning = screen.getByRole("combobox", { name: /Planning/ });
-    expect(planning.getAttribute("aria-invalid")).toBe("true");
-    expect(screen.getByRole("alert").textContent).toContain("Choose a planning model");
+    expect(planning).toHaveProperty("value", "__automatic__");
+    expect(planning.getAttribute("aria-invalid")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
 
     await user.selectOptions(
       planning,
@@ -200,7 +300,7 @@ describe("AgentModelSettings", () => {
         profile_id: PROFILE_ID,
         provider_id: "studio-provider",
       },
-      schema_version: 1,
+      schema_version: 2,
     });
 
     view.rerender(

@@ -359,6 +359,10 @@ function normalizeProviderProfile(profile) {
   };
 }
 providerProfiles = providerProfiles.map(normalizeProviderProfile);
+let providerGlobalModelSettings = Object.freeze({
+  agent_defaults: Object.freeze({}),
+  defaults: Object.freeze({}),
+});
 const namedOpenAiTemplate = Object.freeze({
   capabilities: ["text"],
   display_name: "OpenAI",
@@ -1014,6 +1018,11 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
       return providerTemplates;
     case "list":
       return providerProfiles;
+    case "settings":
+      return Object.freeze({
+        global_model_settings: providerGlobalModelSettings,
+        profiles: providerProfiles,
+      });
     case "workflowCatalog":
       return [];
     case "voices":
@@ -1231,6 +1240,12 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
       providerDefaultSets += 1;
       return { ...request.command, provider_id: profile.provider_id };
     }
+    case "setGlobalModelSettings":
+      providerGlobalModelSettings = Object.freeze({
+        agent_defaults: Object.freeze({ ...request.command.agent_defaults }),
+        defaults: Object.freeze({ ...request.command.defaults }),
+      });
+      return providerGlobalModelSettings;
     case "remove": {
       const index = providerProfiles.findIndex(({ profile_id }) =>
         profile_id === request.command?.profile_id

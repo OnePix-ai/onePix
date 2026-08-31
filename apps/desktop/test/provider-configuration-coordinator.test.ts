@@ -233,6 +233,14 @@ function createHarness(removalLeaseOptions?: {
         snapshot: newSnapshot,
       };
     },
+    async prepareSetGlobalModelSettings() {
+      events.push("settings.prepare-global-model-settings");
+      return {
+        prepared_settings_id: "settings-candidate",
+        profile: PROFILE,
+        snapshot: newSnapshot,
+      };
+    },
     async prepareUpdate() {
       events.push("settings.prepare-update");
       return {
@@ -716,6 +724,47 @@ describe("ProviderConfigurationCoordinator", () => {
       "settings.commit",
       "utility.activate",
     ]);
+  });
+
+  it("runs global model settings through one atomic activation sequence", async () => {
+    const harness = createHarness();
+    const settings = {
+      agent_defaults: {},
+      defaults: harness.newSnapshot.defaults,
+    } as const;
+
+    await expect(harness.coordinator.setGlobalModelSettings(settings))
+      .resolves.toEqual(settings);
+    expect(harness.events).toEqual([
+      "settings.prepare-global-model-settings",
+      "utility.prepare",
+      "settings.commit",
+      "utility.activate",
+    ]);
+  });
+
+  it("restores the previous global model settings when Utility activation fails", async () => {
+    const harness = createHarness();
+    harness.utility.activateFailure = new Error("activation failed");
+    const settings = {
+      agent_defaults: {},
+      defaults: harness.newSnapshot.defaults,
+    } as const;
+
+    await expect(harness.coordinator.setGlobalModelSettings(settings))
+      .rejects.toMatchObject({ code: "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID" });
+
+    expect(harness.events).toEqual([
+      "settings.prepare-global-model-settings",
+      "utility.prepare",
+      "settings.commit",
+      "utility.activate",
+      "settings.restore",
+      "utility.restart",
+    ]);
+    expect(harness.settings.current().snapshot_id).toBe(OLD_SNAPSHOT_ID);
+    expect(harness.utility.activeSnapshotId()).toBe(OLD_SNAPSHOT_ID);
+    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
   });
 
   it("discards both candidates before persistence when Utility prepares a mismatched snapshot", async () => {

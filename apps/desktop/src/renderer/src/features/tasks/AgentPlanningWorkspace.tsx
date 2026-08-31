@@ -13,7 +13,7 @@ import {
   type TaskCreationDraftV1,
 } from "@onepix/domain";
 import type {
-  AgentModelOverridesV1,
+  AgentModelOverrides,
   AgentSkillReferenceV1,
 } from "@onepix/agent-contracts";
 import { LoaderCircle, Paperclip, Play, Square, Trash2 } from "lucide-react";
@@ -126,7 +126,7 @@ export function AgentPlanningWorkspace({
     (initialDraft ?? defaultTaskCreationDraft("agent")).goal,
   );
   const [turns, setTurns] = useState<readonly AgentConversationTurn[]>([]);
-  const [modelOverrides, setModelOverrides] = useState<AgentModelOverridesV1>();
+  const [modelOverrides, setModelOverrides] = useState<AgentModelOverrides>();
   const [selectedSkills, setSelectedSkills] = useState<readonly AgentSkillReferenceV1[]>([]);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
   const editedSession = useRef<string | undefined>(undefined);

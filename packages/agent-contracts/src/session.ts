@@ -298,11 +298,62 @@ const agentModelOverridesV1ParsedSchema = z.object({
   schema_version: z.literal(1),
 }).strict();
 
+const agentAutomaticExecutionModelSelectionsParsedSchema = z.object({
+  image: agentExactModelSelectionParsedSchema.nullable().optional(),
+  speech: agentExactModelSelectionParsedSchema.nullable().optional(),
+  text: agentExactModelSelectionParsedSchema.nullable().optional(),
+  transcription: agentExactModelSelectionParsedSchema.nullable().optional(),
+  video: agentExactModelSelectionParsedSchema.nullable().optional(),
+  vision: agentExactModelSelectionParsedSchema.nullable().optional(),
+}).strict();
+
+const agentModelOverridesV2ParsedSchema = z.object({
+  execution: agentAutomaticExecutionModelSelectionsParsedSchema.optional(),
+  planning: agentExactModelSelectionParsedSchema.nullable().optional(),
+  schema_version: z.literal(2),
+}).strict();
+
+const agentModelOverridesParsedSchema = z.discriminatedUnion("schema_version", [
+  agentModelOverridesV1ParsedSchema,
+  agentModelOverridesV2ParsedSchema,
+]);
+
 const agentResolvedModelPolicyV1ParsedSchema = z.object({
   execution: agentExecutionModelSelectionsParsedSchema,
   planning: agentExactModelSelectionParsedSchema,
   schema_version: z.literal(1),
 }).strict();
+
+const agentResolvedModelPolicyV2ParsedSchema = z.object({
+  automatic_execution: z.array(agentExecutionModelCapabilitySchema).max(6),
+  execution: agentExecutionModelSelectionsParsedSchema,
+  planning: agentExactModelSelectionParsedSchema,
+  schema_version: z.literal(2),
+}).strict().superRefine((policy, context) => {
+  const seen = new Set<AgentCapability>();
+  for (const [index, capability] of policy.automatic_execution.entries()) {
+    if (seen.has(capability)) {
+      context.addIssue({
+        code: "custom",
+        message: "Automatic execution capabilities must be unique",
+        path: ["automatic_execution", index],
+      });
+    }
+    seen.add(capability);
+    if (policy.execution[capability] !== undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "An execution capability cannot be both exact and automatic",
+        path: ["automatic_execution", index],
+      });
+    }
+  }
+});
+
+const agentResolvedModelPolicyParsedSchema = z.discriminatedUnion("schema_version", [
+  agentResolvedModelPolicyV1ParsedSchema,
+  agentResolvedModelPolicyV2ParsedSchema,
+]);
 
 export const agentExactModelSelectionSchema = safeSnapshotSchema(
   agentExactModelSelectionParsedSchema,
@@ -316,8 +367,24 @@ export const agentModelOverridesV1Schema = safeSnapshotSchema(
   agentModelOverridesV1ParsedSchema,
   16 * 1_024,
 );
+export const agentModelOverridesV2Schema = safeSnapshotSchema(
+  agentModelOverridesV2ParsedSchema,
+  16 * 1_024,
+);
+export const agentModelOverridesSchema = safeSnapshotSchema(
+  agentModelOverridesParsedSchema,
+  16 * 1_024,
+);
 export const agentResolvedModelPolicyV1Schema = safeSnapshotSchema(
   agentResolvedModelPolicyV1ParsedSchema,
+  16 * 1_024,
+);
+export const agentResolvedModelPolicyV2Schema = safeSnapshotSchema(
+  agentResolvedModelPolicyV2ParsedSchema,
+  16 * 1_024,
+);
+export const agentResolvedModelPolicySchema = safeSnapshotSchema(
+  agentResolvedModelPolicyParsedSchema,
   16 * 1_024,
 );
 
@@ -361,7 +428,7 @@ const agentGoalRequestParsedSchema = z
       .max(MAX_AGENT_ARTIFACT_KINDS),
     goal: boundedSecretText(MAX_AGENT_GOAL_BYTES, "Agent goal"),
     managed_tools: agentManagedToolsSchema.optional(),
-    model_overrides: agentModelOverridesV1ParsedSchema.optional(),
+    model_overrides: agentModelOverridesParsedSchema.optional(),
     preferred_pipeline: agentPipelineReferenceSchema.optional(),
     prompt_version: contractVersionSchema,
     schema_version: z.literal(1),
@@ -410,12 +477,12 @@ const agentPlanRequestV2ParsedSchema = z
     context_scopes: z.array(agentContextScopeSchema).max(MAX_AGENT_CONTEXT_SCOPES),
     goal: boundedSecretText(MAX_AGENT_GOAL_BYTES, "Agent goal"),
     managed_tools: agentManagedToolsSchema.optional(),
-    model_overrides: agentModelOverridesV1ParsedSchema.optional(),
+    model_overrides: agentModelOverridesParsedSchema.optional(),
     pipeline: agentPipelineReferenceSchema,
     prompt_version: contractVersionSchema,
     schema_version: z.literal(2),
     skill_set_version: contractVersionSchema,
-    resolved_model_policy: agentResolvedModelPolicyV1ParsedSchema.optional(),
+    resolved_model_policy: agentResolvedModelPolicyParsedSchema.optional(),
     target_artifacts: z.array(targetArtifactSchema).min(1).max(MAX_AGENT_ARTIFACT_KINDS),
   })
   .strict()
@@ -555,7 +622,7 @@ const agentContextV2ParsedSchema = z
     context_items: z.array(agentContextItemSchema).max(MAX_AGENT_CONTEXT_ITEMS),
     prompt_digest: sha256Schema,
     registry_digest: sha256Schema,
-    resolved_model_policy: agentResolvedModelPolicyV1ParsedSchema.optional(),
+    resolved_model_policy: agentResolvedModelPolicyParsedSchema.optional(),
     schema_version: z.literal(2),
     skill_manifests: z.array(agentSkillMetadataSchema).max(MAX_AGENT_SKILLS),
     skill_set_digest: sha256Schema,
@@ -687,7 +754,7 @@ const agentPlanBundleParsedSchema = z
     prompt_digest: sha256Schema,
     research_context_items: z.array(agentContextItemSchema).max(16).optional(),
     registry_digest: sha256Schema,
-    resolved_model_policy: agentResolvedModelPolicyV1ParsedSchema.optional(),
+    resolved_model_policy: agentResolvedModelPolicyParsedSchema.optional(),
     schema_version: z.literal(1),
     skill: agentSkillReferenceSchema,
     skill_set_digest: sha256Schema,
@@ -850,6 +917,8 @@ export type AgentExecutionModelCapability = z.infer<typeof agentExecutionModelCa
 export type AgentExecutionModelSelectionsV1 = z.infer<typeof agentExecutionModelSelectionsSchema>;
 export type AgentGoalRequestV1 = z.infer<typeof agentGoalRequestSchema>;
 export type AgentModelOverridesV1 = z.infer<typeof agentModelOverridesV1Schema>;
+export type AgentModelOverridesV2 = z.infer<typeof agentModelOverridesV2Schema>;
+export type AgentModelOverrides = z.infer<typeof agentModelOverridesSchema>;
 export type AgentPlanRequestV2 = z.infer<typeof agentPlanRequestV2Schema>;
 export type AgentCitationV1 = z.infer<typeof agentCitationSchema>;
 export type AgentToolMetadataV1 = z.infer<typeof agentToolMetadataSchema>;
@@ -863,6 +932,8 @@ export type AgentPlanBundleV1 = z.infer<typeof agentPlanBundleSchema>;
 export type AgentApprovalDecisionV1 = z.infer<typeof agentApprovalDecisionV1Schema>;
 export type AgentPublicErrorV1 = z.infer<typeof agentPublicErrorSchema>;
 export type AgentResolvedModelPolicyV1 = z.infer<typeof agentResolvedModelPolicyV1Schema>;
+export type AgentResolvedModelPolicyV2 = z.infer<typeof agentResolvedModelPolicyV2Schema>;
+export type AgentResolvedModelPolicy = z.infer<typeof agentResolvedModelPolicySchema>;
 export type AgentSessionStatus = z.infer<typeof agentSessionStatusSchema>;
 export type AgentSessionV1 = z.infer<typeof agentSessionSchema>;
 export type AgentTraceLinkV1 = z.infer<typeof agentTraceLinkSchema>;

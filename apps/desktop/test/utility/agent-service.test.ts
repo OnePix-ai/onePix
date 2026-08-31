@@ -664,6 +664,56 @@ describe("Agent runtime factory", () => {
       .resolves.toMatchObject(explicit);
   });
 
+  it("resolves V2 Automatic planning deterministically and records automatic execution", async () => {
+    const inheritedPlanning = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "reviewed-provider",
+    } as const;
+    const automaticPlanning = {
+      ...inheritedPlanning,
+      profile_id: "provider_profile_01j00000000000000000000000",
+    } as const;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
+          return {
+            ...lease,
+            snapshot: {
+              ...lease.snapshot,
+              agent_defaults: { planning: inheritedPlanning },
+            },
+          } as never;
+        },
+      },
+    });
+
+    await expect(factory.selection({ schema_version: 2 })).resolves.toMatchObject({
+      ...inheritedPlanning,
+      resolved_model_policy: {
+        automatic_execution: ["image", "speech", "transcription", "video", "vision"],
+        execution: { text: automaticPlanning },
+        planning: inheritedPlanning,
+        schema_version: 2,
+      },
+    });
+    await expect(factory.selection({
+      execution: { image: null },
+      planning: null,
+      schema_version: 2,
+    })).resolves.toMatchObject({
+      ...automaticPlanning,
+      resolved_model_policy: {
+        automatic_execution: ["image", "speech", "transcription", "video", "vision"],
+        execution: { text: automaticPlanning },
+        planning: automaticPlanning,
+        schema_version: 2,
+      },
+    });
+  });
+
   it("binds the resolved execution policy into a stable snapshot model digest", async () => {
     const production = {
       model_id: "shared-model",
@@ -942,6 +992,10 @@ describe("Agent runtime factory", () => {
         provider_id: "reviewed-provider",
       },
       schema_version: 1,
+    })).resolves.toBeUndefined();
+    await expect(factory.managedToolDefaults({
+      planning: null,
+      schema_version: 2,
     })).resolves.toBeUndefined();
     expect(releases).toBe(2);
   });
@@ -3928,9 +3982,10 @@ describe("DesktopAgentPlanningPreparer", () => {
     const second = await preparer.prepare(goal, SESSION_ID);
 
     expect(first.request.resolved_model_policy).toEqual({
+      automatic_execution: [],
       execution,
       planning: production,
-      schema_version: 1,
+      schema_version: 2,
     });
     expect(first.request.resolved_model_policy?.execution.text)
       .toEqual(first.request.resolved_model_policy?.execution.vision);
@@ -3941,6 +3996,70 @@ describe("DesktopAgentPlanningPreparer", () => {
     expect(releases).toBe(2);
     expect(retainedProviders.map(({ defaults, snapshot }) => JSON.stringify({ defaults, snapshot })))
       .toEqual(retainedProviders.map(({ before }) => before));
+  });
+
+  it("preserves a persisted V1 resolved policy during current validation", async () => {
+    const selection = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "reviewed-provider",
+    } as const;
+    const execution = {
+      image: selection,
+      speech: selection,
+      text: selection,
+      transcription: selection,
+      video: selection,
+      vision: selection,
+    } as const;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          return providerLeaseWithAllExecutionCapabilities(() => undefined);
+        },
+      },
+    });
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble(input) {
+          return {
+            context: {
+              agent_session_id: input.request.agent_session_id,
+              resolved_model_policy: input.request.resolved_model_policy,
+            } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "1".repeat(64),
+      runtime: factory,
+      toolMetadata: [],
+    });
+    const goal = agentGoalRequestSchema.parse({
+      ...GOAL,
+      model_overrides: { execution, planning: selection, schema_version: 1 },
+    });
+    const initial = await preparer.prepare(goal, SESSION_ID);
+    const reviewed = reviewedSession("shared-model");
+    const v1Policy = { execution, planning: selection, schema_version: 1 as const };
+    const session = agentSessionSchema.parse({
+      ...reviewed,
+      bundle: {
+        ...reviewed.bundle!,
+        model_digest: initial.expected_model_digest,
+        resolved_model_policy: v1Policy,
+      },
+      goal_request: goal,
+    });
+
+    const validation = await preparer.current(session);
+
+    expect(validation.request.resolved_model_policy).toEqual(v1Policy);
+    expect(validation.context.resolved_model_policy).toEqual(v1Policy);
+    expect(validation.expected_model_digest).toBe(initial.expected_model_digest);
   });
 
   it.each([
@@ -4120,6 +4239,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     expect(runtimeRequests).toEqual([expect.objectContaining({
       model_overrides: { planning: explicitPlanning, schema_version: 1 },
       resolved_model_policy: {
+        automatic_execution: ["image", "speech", "transcription", "video", "vision"],
         execution: {
           text: {
             model_id: "shared-model",
@@ -4128,11 +4248,12 @@ describe("DesktopAgentPlanningPreparer", () => {
           },
         },
         planning: explicitPlanning,
-        schema_version: 1,
+        schema_version: 2,
       },
     })]);
     expect(runtimeContexts).toEqual([expect.objectContaining({
       resolved_model_policy: {
+        automatic_execution: ["image", "speech", "transcription", "video", "vision"],
         execution: {
           text: {
             model_id: "shared-model",
@@ -4141,7 +4262,7 @@ describe("DesktopAgentPlanningPreparer", () => {
           },
         },
         planning: explicitPlanning,
-        schema_version: 1,
+        schema_version: 2,
       },
     })]);
     expect(resolvedSelections).toEqual([explicitPlanning]);

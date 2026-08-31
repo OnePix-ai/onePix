@@ -32,9 +32,6 @@ type WorkflowAvailability = Awaited<
 >["workflow_availability"];
 type ModelCatalogRefresh = Awaited<ReturnType<Api["providers"]["refreshModels"]>>;
 type VoiceCatalogResult = Awaited<ReturnType<Api["providers"]["voices"]>>;
-type ManagedToolName = NonNullable<
-  RendererProviderProfile["models"][number]["managed_tools"]
->[number];
 
 const CREDENTIAL_MASK = "••••••••••••";
 
@@ -160,16 +157,6 @@ export function ProviderProfileCard({
   const [voiceCatalogError, setVoiceCatalogError] = useState(false);
   const [voiceCatalogLoading, setVoiceCatalogLoading] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
-  const [selectedDefaults, setSelectedDefaults] = useState<Readonly<Record<string, string>>>({});
-  const [selectedAgentModel, setSelectedAgentModel] = useState(
-    profile.agent_default?.model_id ?? "",
-  );
-  const [selectedAgentTools, setSelectedAgentTools] = useState<
-    readonly ManagedToolName[]
-  >(profile.agent_default?.managed_tools?.tools ?? []);
-  const [selectedAgentToolBudget, setSelectedAgentToolBudget] = useState(
-    profile.agent_default?.managed_tools?.max_calls ?? 1,
-  );
   const mounted = useRef(true);
   const accessKeyRevision = useRef(0);
   const secretRevision = useRef(0);
@@ -201,9 +188,6 @@ export function ProviderProfileCard({
       ]),
     ));
     setCredentialConfigured(profile.credential_configured);
-    setSelectedAgentModel(profile.agent_default?.model_id ?? "");
-    setSelectedAgentTools(profile.agent_default?.managed_tools?.tools ?? []);
-    setSelectedAgentToolBudget(profile.agent_default?.managed_tools?.max_calls ?? 1);
   }, [profile, template]);
 
   const busy = operation !== undefined;
@@ -554,56 +538,6 @@ export function ProviderProfileCard({
     });
   };
 
-  const setDefault = async (capability: string, selectedModelId: string): Promise<void> => {
-    if (busy || capability === "workflow") return;
-    await run("default", "providers.settingDefault", async (token) => {
-      try {
-        await api.providers.setDefault({
-          capability: capability as Parameters<Api["providers"]["setDefault"]>[0]["capability"],
-          model_id: selectedModelId,
-          profile_id: profile.profile_id,
-        });
-        if (mounted.current && isOperationCurrent(token)) {
-          setStatus({ kind: "success", message: "providers.defaultSet" });
-        }
-      } catch (error) {
-        if (mounted.current && isOperationCurrent(token)) {
-          setStatus({ kind: "error", message: errorMessage(error, "providers.defaultFailed") });
-        }
-      }
-    });
-  };
-
-  const setAgentDefault = async (selectedModelId: string): Promise<void> => {
-    if (busy) return;
-    await run("default", "providers.settingAgentDefault", async (token) => {
-      try {
-        await api.providers.setAgentDefault({
-          ...(selectedAgentTools.length === 0
-            ? {}
-            : {
-                managed_tools: {
-                  max_calls: selectedAgentToolBudget,
-                  tools: selectedAgentTools,
-                },
-              }),
-          model_id: selectedModelId,
-          profile_id: profile.profile_id,
-        });
-        if (mounted.current && isOperationCurrent(token)) {
-          setStatus({ kind: "success", message: "providers.agentDefaultSet" });
-        }
-      } catch (error) {
-        if (mounted.current && isOperationCurrent(token)) {
-          setStatus({
-            kind: "error",
-            message: errorMessage(error, "providers.agentDefaultFailed"),
-          });
-        }
-      }
-    });
-  };
-
   const remove = async (): Promise<void> => {
     if (!confirmingRemove) {
       setConfirmingRemove(true);
@@ -637,39 +571,6 @@ export function ProviderProfileCard({
   ))].sort((left, right) =>
     capabilityOrder.indexOf(left) - capabilityOrder.indexOf(right)
   );
-  const directEnabled = template?.invocation_scopes.includes("direct") ?? true;
-  const agentEnabled = template?.invocation_scopes.includes("agent-interactive") ?? false;
-  const defaults = directEnabled ? capabilities
-    .filter((capability) => capability !== "workflow")
-    .map((capability) => ({
-      capability,
-      models: availableModels.filter((model) =>
-        model.verified && model.capabilities.includes(capability)
-      ),
-    }))
-    .filter(({ models }) => models.length > 0) : [];
-  const agentPlanningModels = agentEnabled ? availableModels.filter((model) =>
-    model.verified && model.capabilities.includes("text")
-  ) : [];
-  const toggleAgentManagedTool = (
-    tool: ManagedToolName,
-    availableTools: readonly ManagedToolName[],
-  ): void => {
-    setSelectedAgentTools((current) => {
-      const selected = new Set(current);
-      if (selected.has(tool)) {
-        selected.delete(tool);
-        if (tool === "web_search") selected.delete("web_extractor");
-      } else {
-        selected.add(tool);
-        if (
-          tool === "web_extractor" &&
-          availableTools.includes("web_search")
-        ) selected.add("web_search");
-      }
-      return availableTools.filter((candidate) => selected.has(candidate));
-    });
-  };
   const triggerName = profile.alias === profile.display_name
     ? profile.alias
     : `${profile.alias} ${profile.display_name}`;
@@ -948,121 +849,6 @@ export function ProviderProfileCard({
             >
               {t(profile.enabled ? "providers.disable" : "providers.enable")}
             </button>
-            {defaults.map(({ capability, models }) => {
-              const selectedModelId = models.some(({ model_id }) =>
-                model_id === selectedDefaults[capability]
-              ) ? selectedDefaults[capability]! : models[0]!.model_id;
-              return (
-                <div className="provider-default-control" key={capability}>
-                  <select
-                    aria-label={t("providers.defaultModelSelector", { capability })}
-                    disabled={busy || !profile.enabled}
-                    onChange={(event) => setSelectedDefaults((current) => ({
-                      ...current,
-                      [capability]: event.currentTarget.value,
-                    }))}
-                    value={selectedModelId}
-                  >
-                    {models.map(({ model_id }) => (
-                      <option key={model_id} value={model_id}>{model_id}</option>
-                    ))}
-                  </select>
-                  <button
-                    aria-label={t("providers.setDefaultNamed", {
-                      capability,
-                      model: selectedModelId,
-                      provider: profile.alias,
-                    })}
-                    className="secondary-button"
-                    disabled={busy || !profile.enabled}
-                    onClick={() => void setDefault(capability, selectedModelId)}
-                    type="button"
-                  >
-                    {t("providers.setDefault", { capability })}
-                  </button>
-                </div>
-              );
-            })}
-            {agentPlanningModels.length === 0 ? null : (() => {
-              const selectedModelId = agentPlanningModels.some(({ model_id }) =>
-                model_id === selectedAgentModel
-              ) ? selectedAgentModel : agentPlanningModels[0]!.model_id;
-              const selectedModel = agentPlanningModels.find(({ model_id }) =>
-                model_id === selectedModelId
-              )!;
-              const availableManagedTools = selectedModel.managed_tools ?? [];
-              return (
-                <div className="provider-default-control provider-default-control--agent">
-                  <div className="provider-default-control__selection">
-                    <select
-                      aria-label={t("providers.agentModelSelector")}
-                      disabled={busy || !profile.enabled}
-                      onChange={(event) => {
-                        setSelectedAgentModel(event.currentTarget.value);
-                        setSelectedAgentTools([]);
-                        setSelectedAgentToolBudget(1);
-                      }}
-                      value={selectedModelId}
-                    >
-                      {agentPlanningModels.map(({ model_id }) => (
-                        <option key={model_id} value={model_id}>{model_id}</option>
-                      ))}
-                    </select>
-                    <button
-                      aria-label={t("providers.setAgentDefaultNamed", {
-                        model: selectedModelId,
-                        provider: profile.alias,
-                      })}
-                      className="secondary-button"
-                      disabled={busy || !profile.enabled}
-                      onClick={() => void setAgentDefault(selectedModelId)}
-                      type="button"
-                    >
-                      {t("providers.setAgentDefault")}
-                    </button>
-                  </div>
-                  {availableManagedTools.length === 0 ? null : (
-                    <fieldset
-                      aria-label={t("agent.managedTools.group")}
-                      className="provider-managed-tools"
-                      disabled={busy || !profile.enabled}
-                    >
-                      <legend>{t("agent.managedTools.group")}</legend>
-                      <p className="quiet-text">{t("agent.managedTools.notice")}</p>
-                      <div className="provider-managed-tools__choices">
-                        {availableManagedTools.map((tool) => (
-                          <label key={tool}>
-                            <input
-                              checked={selectedAgentTools.includes(tool)}
-                              onChange={() => toggleAgentManagedTool(
-                                tool,
-                                availableManagedTools,
-                              )}
-                              type="checkbox"
-                            />
-                            <span>{t(`agent.managedTools.${tool}`)}</span>
-                          </label>
-                        ))}
-                      </div>
-                      <label className="field-label">
-                        <span>{t("agent.managedTools.budget")}</span>
-                        <select
-                          disabled={selectedAgentTools.length === 0}
-                          onChange={(event) => setSelectedAgentToolBudget(
-                            Number(event.currentTarget.value),
-                          )}
-                          value={selectedAgentToolBudget}
-                        >
-                          {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => (
-                            <option key={value} value={value}>{value}</option>
-                          ))}
-                        </select>
-                      </label>
-                    </fieldset>
-                  )}
-                </div>
-              );
-            })()}
             <button
               aria-label={t(confirmingRemove ? "providers.confirmRemoveNamed" : "providers.removeNamed", { provider: profile.alias })}
               className="secondary-button provider-remove-button"

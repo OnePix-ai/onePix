@@ -354,7 +354,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       name: "Edge Speech",
     });
     await edgeRow.click();
-    await assertProviderLayout(page, 38, { actionCount: 5, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
     await expect(page.getByLabel("Service")).toHaveValue("Microsoft Edge Speech");
     await expect(page.getByLabel("Service")).toHaveAttribute("readonly", "");
     await expect(page.getByRole("button", { name: "Enable Edge Speech" })).toBeEnabled();
@@ -392,7 +392,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     })).toBeEnabled();
 
     await page.getByRole("button", { name: "DashScope Direct Media" }).click();
-    await assertProviderLayout(page, 38, { actionCount: 7, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
     await expect(page.locator("[data-provider-models] li")).toHaveCount(9);
     await expect(page.locator("[data-provider-models] li").filter({
       hasText: "wan2.7-t2v-2026-06-12",
@@ -495,13 +495,13 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       name: "Edge Speech",
     }).click();
     await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
-    await assertProviderLayout(page, 38, { actionCount: 5, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
     const desktopScreenshot = testInfo.outputPath("provider-settings-1280x800.png");
     await page.screenshot({ path: desktopScreenshot, scale: "css" });
     await expectScreenshot(desktopScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
     await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
-    await assertProviderLayout(page, 44, { actionCount: 5, modelControl: false });
+    await assertProviderLayout(page, 44, { actionCount: 4, modelControl: false });
     const mobileScreenshot = testInfo.outputPath("provider-settings-390x844.png");
     await page.screenshot({ path: mobileScreenshot, scale: "css" });
     await expectScreenshot(mobileScreenshot, 390, 844);

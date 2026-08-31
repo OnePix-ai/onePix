@@ -489,6 +489,51 @@ describe("Agent PlanValidator", () => {
     );
   });
 
+  test("accepts only trusted catalog selections for an automatic execution capability", async () => {
+    const { candidate, validation } = await fixture();
+    const lockedExecution = { ...validation.request.resolved_model_policy!.execution };
+    delete lockedExecution.image;
+    delete lockedExecution.video;
+    const nextRequest = agentPlanRequestV2Schema.parse({
+      ...validation.request,
+      resolved_model_policy: {
+        automatic_execution: ["image", "video"],
+        execution: lockedExecution,
+        planning: exactSelection,
+        schema_version: 2,
+      },
+    });
+    const context = await contextWithPolicy(validation.context, nextRequest);
+    const automaticVisual = {
+      ...exactSelection,
+      profile_id: stagingProfile,
+    } as const;
+
+    await expect(new PlanValidator().validate({
+      ...candidate,
+      execution_request: {
+        input: { ...standardInput, visual: automaticVisual },
+        kind: "standard",
+      },
+    }, {
+      ...validation,
+      context,
+      request: nextRequest,
+    })).resolves.toMatchObject({ status: "awaiting_approval" });
+
+    await expect(new PlanValidator().validate({
+      ...candidate,
+      execution_request: {
+        input: { ...standardInput, visual: alternateTextSelection },
+        kind: "standard",
+      },
+    }, {
+      ...validation,
+      context,
+      request: nextRequest,
+    })).rejects.toThrow(/image|video/i);
+  });
+
   test("rejects a used capability with no effective policy selection", async () => {
     const { candidate, validation } = await fixture();
     const nextRequest = agentPlanRequestV2Schema.parse({

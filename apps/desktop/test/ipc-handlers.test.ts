@@ -1642,6 +1642,10 @@ function createHarness(options: {
         effects.providerMutations.push({ command, type: "set-default" });
         return { ...command, provider_id: currentProviderProfile.provider_id };
       },
+      setGlobalModelSettings: async (command) => {
+        effects.providerMutations.push({ command, type: "global-model-settings" });
+        return command;
+      },
       update: async (command) => {
         effects.providerMutations.push({ command, type: "update" });
         return {
@@ -2614,15 +2618,18 @@ describe("registerIpcHandlers", () => {
     expect(listed).toEqual({
       ok: true,
       value: {
-        profiles: [{
-          ...PROVIDER_RENDERER_PROFILE,
-          agent_default: {
+        global_model_settings: {
+          agent_defaults: {
             managed_tools: { max_calls: 2, tools: ["web_search"] },
-            model_id: "gpt-4.1-mini",
-            profile_id: current.profiles[0]!.profile_id,
-            provider_id: current.profiles[0]!.provider_id,
+            planning: {
+              model_id: "gpt-4.1-mini",
+              profile_id: current.profiles[0]!.profile_id,
+              provider_id: current.profiles[0]!.provider_id,
+            },
           },
-        }],
+          defaults: current.defaults,
+        },
+        profiles: [PROVIDER_RENDERER_PROFILE],
       },
     });
     expect(catalog).toEqual({
@@ -2974,6 +2981,24 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
     expect(harness.effects.providerMutations).toHaveLength(1);
+  });
+
+  it("routes one strict global model settings mutation", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+    const request = {
+      agent_defaults: {},
+      defaults: {},
+    } as const;
+
+    await expect(handlerFor(harness, ipcChannels.providerGlobalModelSettingsSet)(
+      harness.event,
+      request,
+    )).resolves.toEqual({ ok: true, value: request });
+    expect(harness.effects.providerMutations).toEqual([{
+      command: request,
+      type: "global-model-settings",
+    }]);
   });
 
   it("preserves only normalized provider mutation codes across IPC", async () => {
