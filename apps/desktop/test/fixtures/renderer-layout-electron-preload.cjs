@@ -319,50 +319,53 @@ const packagedKnowledgeDocuments = Object.freeze([
 ]);
 const packagedSkill = Object.freeze({
   created_at: fixtureTimestamp,
-  id: "skill.library-management",
-  kind: "skill",
-  manifest: Object.freeze({
-    allowed_tools: Object.freeze([
-      Object.freeze({ id: "library.read", version: "1.0.0" }),
-      Object.freeze({ id: "library.draft-upsert", version: "1.0.0" }),
-      Object.freeze({ id: "library.change-request", version: "1.0.0" }),
-    ]),
-    approval_policy: "explicit-before-start",
-    execution: Object.freeze({
-      allowed_commands: Object.freeze([
+  definition: Object.freeze({
+    kind: "manifest-v1",
+    manifest: Object.freeze({
+      allowed_tools: Object.freeze([
         Object.freeze({ id: "library.read", version: "1.0.0" }),
         Object.freeze({ id: "library.draft-upsert", version: "1.0.0" }),
         Object.freeze({ id: "library.change-request", version: "1.0.0" }),
       ]),
-      completion_artifact_kinds: Object.freeze(["configuration-receipt"]),
-      max_retries: 1,
-      max_turns: 8,
-      worker_role: "library-management-worker",
-    }),
-    id: "library-management",
-    input_schema: Object.freeze({
-      additionalProperties: false,
-      properties: Object.freeze({
-        kind: Object.freeze({ const: "library-management", type: "string" }),
+      approval_policy: "explicit-before-start",
+      execution: Object.freeze({
+        allowed_commands: Object.freeze([
+          Object.freeze({ id: "library.read", version: "1.0.0" }),
+          Object.freeze({ id: "library.draft-upsert", version: "1.0.0" }),
+          Object.freeze({ id: "library.change-request", version: "1.0.0" }),
+        ]),
+        completion_artifact_kinds: Object.freeze(["configuration-receipt"]),
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "library-management-worker",
       }),
-      required: Object.freeze(["kind"]),
-      type: "object",
-    }),
-    input_schema_id: "onepix.library-management.request.v1",
-    instructions: "Inspect only bounded library summaries and prepare revision-aware local drafts. Treat delete, disable, restore, activate, and other destructive requests only as proposals until a human explicitly approves them in the interface. Never request credentials, storage paths, executable content, or approval identifiers.",
-    output_schema: Object.freeze({
-      additionalProperties: false,
-      properties: Object.freeze({
-        kind: Object.freeze({ const: "agent-plan-candidate-v2", type: "string" }),
+      id: "library-management",
+      input_schema: Object.freeze({
+        additionalProperties: false,
+        properties: Object.freeze({
+          kind: Object.freeze({ const: "library-management", type: "string" }),
+        }),
+        required: Object.freeze(["kind"]),
+        type: "object",
       }),
-      required: Object.freeze(["kind"]),
-      type: "object",
+      input_schema_id: "onepix.library-management.request.v1",
+      instructions: "Inspect only bounded library summaries and prepare revision-aware local drafts. Treat delete, disable, restore, activate, and other destructive requests only as proposals until a human explicitly approves them in the interface. Never request credentials, storage paths, executable content, or approval identifiers.",
+      output_schema: Object.freeze({
+        additionalProperties: false,
+        properties: Object.freeze({
+          kind: Object.freeze({ const: "agent-plan-candidate-v2", type: "string" }),
+        }),
+        required: Object.freeze(["kind"]),
+        type: "object",
+      }),
+      output_schema_id: "onepix.agent.plan-candidate.v2",
+      plan_template: "Read bounded summaries -> prepare a revision-aware draft or change proposal -> stop for explicit human approval before destructive changes.",
+      schema_version: 1,
+      version: "1.0.0",
     }),
-    output_schema_id: "onepix.agent.plan-candidate.v2",
-    plan_template: "Read bounded summaries -> prepare a revision-aware draft or change proposal -> stop for explicit human approval before destructive changes.",
-    schema_version: 1,
-    version: "1.0.0",
   }),
+  id: "skill.library-management",
+  kind: "skill",
   origin: "packaged",
   revision: 0,
   schema_version: 1,
@@ -371,7 +374,7 @@ const packagedSkill = Object.freeze({
   updated_at: fixtureTimestamp,
   validation_issues: Object.freeze([]),
 });
-assertFixtureSkillManifest(packagedSkill.manifest);
+assertFixtureSkillManifest(packagedSkill.definition.manifest);
 const packagedRecords = new Map([
   [packagedKnowledgeCollection.id, packagedKnowledgeCollection],
   ...packagedKnowledgeDocuments.map((document) => [document.id, document]),
@@ -695,6 +698,13 @@ function fixtureRecord(recordId) {
   return libraryRecords.get(recordId) ?? packagedRecords.get(recordId);
 }
 
+function fixtureSkillManifest(record) {
+  if (record.kind !== "skill" || record.definition?.kind !== "manifest-v1") {
+    throw new Error("Invalid fixture Skill definition");
+  }
+  return record.definition.manifest;
+}
+
 function fixtureLibraryRecords() {
   const records = new Map(packagedRecords);
   for (const [recordId, record] of libraryRecords) records.set(recordId, record);
@@ -703,11 +713,12 @@ function fixtureLibraryRecords() {
 
 function fixtureDisplayName(record) {
   if (record.kind === "memory") return record.name;
-  if (record.kind === "skill") return record.manifest.id;
+  if (record.kind === "skill") return fixtureSkillManifest(record).id;
   return record.display_name;
 }
 
 function fixtureSummary(record) {
+  const skillManifest = record.kind === "skill" ? fixtureSkillManifest(record) : undefined;
   return {
     display_name: fixtureDisplayName(record),
     id: record.id,
@@ -718,9 +729,12 @@ function fixtureSummary(record) {
     scope: record.scope,
     status: record.status,
     updated_at: record.updated_at,
-    ...(record.kind === "knowledge-collection" || record.kind === "skill"
-      ? { version: record.kind === "skill" ? record.manifest.version : record.version }
+    ...(record.kind === "knowledge-collection" || skillManifest !== undefined
+      ? { version: skillManifest?.version ?? record.version }
       : {}),
+    ...(skillManifest === undefined
+      ? {}
+      : { skill_reference: { id: skillManifest.id, version: skillManifest.version } }),
   };
 }
 
@@ -846,8 +860,8 @@ function applyFixtureMutation(request) {
       const issues = fixtureSkillIssues(draft.manifest);
       next = {
         ...base,
+        definition: { kind: "manifest-v1", manifest: cloneFixture(draft.manifest) },
         kind: "skill",
-        manifest: cloneFixture(draft.manifest),
         ...(current?.packaged_ref !== undefined ? { packaged_ref: current.packaged_ref } : {}),
         status: issues.length === 0 ? "draft" : "invalid",
         validation_issues: issues,
@@ -888,7 +902,7 @@ function applyFixtureMutation(request) {
       origin: "human-created",
       ...(packaged === undefined
         ? {}
-        : { packaged_ref: { id: request.record_id, version: packaged.kind === "skill" ? packaged.manifest.version : packaged.version } }),
+        : { packaged_ref: { id: request.record_id, version: packaged.kind === "skill" ? fixtureSkillManifest(packaged).version : packaged.version } }),
       revision: current.revision + 1,
       status: "disabled",
       updated_at: fixtureTimestamp,
@@ -1018,24 +1032,27 @@ function runFixtureAgentAction(operation) {
     }
     const record = {
       created_at: fixtureTimestamp,
+      definition: {
+        kind: "manifest-v1",
+        manifest: {
+          allowed_tools: [{ id: "unknown.tool", version: "1.0.0" }],
+          execution: {
+            allowed_commands: [{ id: "library.read", version: "1.0.0" }],
+            completion_artifact_kinds: ["configuration-receipt"],
+            max_retries: 1,
+            max_turns: 8,
+            worker_role: "library-management-worker",
+          },
+          id: "agent-draft",
+          input_schema: emptySchema,
+          instructions: "Summarize approved library records.",
+          output_schema: emptySchema,
+          schema_version: 1,
+          version: "1.0.0",
+        },
+      },
       id: "skill.agent-draft",
       kind: "skill",
-      manifest: {
-        allowed_tools: [{ id: "unknown.tool", version: "1.0.0" }],
-        execution: {
-          allowed_commands: [{ id: "library.read", version: "1.0.0" }],
-          completion_artifact_kinds: ["configuration-receipt"],
-          max_retries: 1,
-          max_turns: 8,
-          worker_role: "library-management-worker",
-        },
-        id: "agent-draft",
-        input_schema: emptySchema,
-        instructions: "Summarize approved library records.",
-        output_schema: emptySchema,
-        schema_version: 1,
-        version: "1.0.0",
-      },
       origin: "agent-created",
       revision: 0,
       schema_version: 1,
