@@ -4426,20 +4426,20 @@ h3 {
     border-radius: 8px;
   }
 
-  .new-task-settings-summary {
+  .agent-model-settings__summary {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .new-task-settings-heading {
+  .agent-model-settings__heading {
     grid-column: 1;
   }
 
-  .new-task-settings-chips {
+  .agent-model-settings__chips {
     grid-column: 1 / -1;
     grid-row: 2;
   }
 
-  .new-task-settings-chevron {
+  .agent-model-settings__chevron {
     grid-column: 2;
     grid-row: 1;
   }
