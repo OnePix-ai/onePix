@@ -396,6 +396,22 @@ describe("SkillRegistry", () => {
     )).toThrow("Duplicate Skill registration");
   });
 
+  test("rejects a native V2 Skill whose declared Skill dependency is absent", async () => {
+    const compiled = await compileSkillBundleV2(nativeBundleSource({
+      dependencies: {
+        commands: [{ id: "text.generate", version: "1.0.0" }],
+        skills: [{ id: "missing-research", version: "1.0.0" }],
+      },
+    }), digests);
+
+    expect(() => new SkillRegistry(
+      toolRegistry(),
+      [],
+      [{ id: "text.generate", version: "1.0.0" }],
+      [compiled],
+    )).toThrow("Unknown Skill dependency");
+  });
+
   test("rejects an unverified clone of an exact compiled V1 projection", async () => {
     const v1Manifest = skillManifestSchema.parse(manifest({ id: "script-to-video" }));
     const compiledV1 = await compileSkillBundleV2(projectSkillManifestV1(v1Manifest), digests);

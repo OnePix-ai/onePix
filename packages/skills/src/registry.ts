@@ -38,6 +38,13 @@ class UnknownAgentCommandError extends Error {
   }
 }
 
+class UnknownSkillDependencyError extends Error {
+  constructor() {
+    super("Unknown Skill dependency");
+    this.name = "UnknownSkillDependencyError";
+  }
+}
+
 export interface ResolvedSkillV2 {
   readonly bundle_digest: string;
   readonly files: CompiledSkillBundleV2["files"];
@@ -124,10 +131,19 @@ export class SkillRegistry {
       }
       this.#runtime = runtime;
       this.#runtimeBundles = verifiedBundles;
+      const availableSkills = new Set([...registered.keys(), ...runtime.keys()]);
+      for (const bundle of runtime.values()) {
+        if (bundle.manifest.dependencies.skills.some((dependency) =>
+          !availableSkills.has(skillKey(dependency))
+        )) {
+          throw new UnknownSkillDependencyError();
+        }
+      }
       Object.freeze(this);
     } catch (error) {
       if (
         error instanceof DuplicateSkillError ||
+        error instanceof UnknownSkillDependencyError ||
         error instanceof UnknownAgentCommandError ||
         error instanceof UnknownToolError
       ) {
@@ -177,6 +193,7 @@ export class SkillRegistry {
     } catch (error) {
       if (
         error instanceof DuplicateSkillError ||
+        error instanceof UnknownSkillDependencyError ||
         error instanceof UnknownAgentCommandError ||
         error instanceof UnknownToolError
       ) {

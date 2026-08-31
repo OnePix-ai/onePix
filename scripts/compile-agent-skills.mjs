@@ -235,11 +235,12 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
     async removeRenderStyle() { return Object.freeze({ removed: true }); },
     async updateRenderStyle() { throw new Error("validation-only"); },
   });
-  new SkillRegistry(new ToolRegistry([
+  const validationTools = new ToolRegistry([
     ...createMediaToolDefinitions(),
     ...createConfigurationToolDefinitions(validationOnlyConfigurationPort),
     ...createLibraryToolDefinitions(validationOnlyLibraryPort),
-  ]), manifests, [
+  ]);
+  const validationCommands = [
     ...reviewedSkills["configuration-management"].tools.map((id) => ({ id, version: "1.0.0" })),
     { id: "pipeline.execute", version: "1.0.0" },
     { id: "workspace.list", version: "1.0.0" },
@@ -254,13 +255,20 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
     { id: "browser.find", version: "1.0.0" },
     { id: "browser.follow", version: "1.0.0" },
     { id: "browser.close", version: "1.0.0" },
-  ]);
+  ];
+  new SkillRegistry(validationTools, manifests, validationCommands);
 
   const v1Bundles = await Promise.all(manifests.map(async (manifest) => Object.freeze({
     bundle: await compileSkillBundleV2(projectSkillManifestV1(manifest), sha256),
     source: "manifest-v1",
   })));
   const v2Bundles = await compileV2SourceDirectories(repositoryRoot);
+  new SkillRegistry(
+    validationTools,
+    manifests,
+    validationCommands,
+    v2Bundles.map(({ bundle }) => bundle),
+  );
   const compiled = await compileReviewedInventory([...v1Bundles, ...v2Bundles]);
 
   if (mode === "write") {
