@@ -3682,36 +3682,6 @@ h3 {
   flex: 0 0 auto;
 }
 
-.provider-default-control {
-  align-items: center;
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-}
-
-.provider-default-control select {
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  color: var(--color-text);
-  max-width: 260px;
-  min-height: 38px;
-  min-width: 140px;
-  padding: 0 30px 0 10px;
-}
-
-.provider-default-control--agent {
-  align-items: stretch;
-  flex: 1 1 100%;
-  flex-direction: column;
-}
-
-.provider-default-control__selection {
-  align-items: center;
-  display: flex;
-  gap: 6px;
-}
-
 .provider-managed-tools {
   border: 1px solid var(--color-border);
   border-radius: 8px;
@@ -4727,15 +4697,17 @@ h3 {
     min-height: 44px;
   }
 
-  .provider-default-control {
+  .global-model-settings__heading {
     align-items: stretch;
-    flex: 1 1 100%;
+    flex-direction: column;
   }
 
-  .provider-default-control select {
-    flex: 1 1 auto;
-    max-width: none;
-    min-height: 44px;
+  .global-model-settings__heading button {
+    width: 100%;
+  }
+
+  .global-model-settings__grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .provider-editor .secret-field {
