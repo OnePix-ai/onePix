@@ -218,7 +218,7 @@ export function GlobalModelSettings({
         </div>
         <button
           className="action-button"
-          disabled={saving}
+          disabled={saving || profiles.length === 0}
           onClick={() => void save()}
           type="button"
         >

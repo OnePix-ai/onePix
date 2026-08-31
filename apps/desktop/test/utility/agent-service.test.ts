@@ -3900,6 +3900,70 @@ describe("DesktopAgentPlanningPreparer", () => {
       .toEqual(retainedProviders.map(({ before }) => before));
   });
 
+  it("preserves a persisted V1 resolved policy during current validation", async () => {
+    const selection = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "reviewed-provider",
+    } as const;
+    const execution = {
+      image: selection,
+      speech: selection,
+      text: selection,
+      transcription: selection,
+      video: selection,
+      vision: selection,
+    } as const;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          return providerLeaseWithAllExecutionCapabilities(() => undefined);
+        },
+      },
+    });
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble(input) {
+          return {
+            context: {
+              agent_session_id: input.request.agent_session_id,
+              resolved_model_policy: input.request.resolved_model_policy,
+            } as never,
+            report: EMPTY_ASSEMBLY_REPORT,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "1".repeat(64),
+      runtime: factory,
+      toolMetadata: [],
+    });
+    const goal = agentGoalRequestSchema.parse({
+      ...GOAL,
+      model_overrides: { execution, planning: selection, schema_version: 1 },
+    });
+    const initial = await preparer.prepare(goal, SESSION_ID);
+    const reviewed = reviewedSession("shared-model");
+    const v1Policy = { execution, planning: selection, schema_version: 1 as const };
+    const session = agentSessionSchema.parse({
+      ...reviewed,
+      bundle: {
+        ...reviewed.bundle!,
+        model_digest: initial.expected_model_digest,
+        resolved_model_policy: v1Policy,
+      },
+      goal_request: goal,
+    });
+
+    const validation = await preparer.current(session);
+
+    expect(validation.request.resolved_model_policy).toEqual(v1Policy);
+    expect(validation.context.resolved_model_policy).toEqual(v1Policy);
+    expect(validation.expected_model_digest).toBe(initial.expected_model_digest);
+  });
+
   it.each([
     {
       capability: "image",

@@ -309,6 +309,18 @@ function harness(
 } {
   const storedProfiles = [...profiles];
   let storedGlobalModelSettings = initialGlobalModelSettings;
+  const clearGlobalSelectionsForProfile = (profileId: string): void => {
+    const defaults = Object.fromEntries(Object.entries(
+      storedGlobalModelSettings.defaults,
+    ).filter(([, selection]) => selection?.profile_id !== profileId));
+    storedGlobalModelSettings = {
+      agent_defaults:
+        storedGlobalModelSettings.agent_defaults.planning?.profile_id === profileId
+          ? {}
+          : storedGlobalModelSettings.agent_defaults,
+      defaults,
+    };
+  };
   const setCredential = vi.fn<OnePixApi["providers"]["setCredential"]>()
     .mockResolvedValue({ credential_configured: true });
   const test = vi.fn<OnePixApi["providers"]["test"]>()
@@ -353,6 +365,7 @@ function harness(
         },
       });
       storedProfiles[index] = committed;
+      if (!committed.enabled) clearGlobalSelectionsForProfile(committed.profile_id);
       return committed;
     });
   const create = vi.fn<OnePixApi["providers"]["create"]>()
@@ -407,7 +420,10 @@ function harness(
       const index = storedProfiles.findIndex((candidate) =>
         candidate.profile_id === profile_id
       );
-      if (index >= 0) storedProfiles.splice(index, 1);
+      if (index >= 0) {
+        storedProfiles.splice(index, 1);
+        clearGlobalSelectionsForProfile(profile_id);
+      }
       return { profile_id };
     });
   const setDefault = vi.fn<OnePixApi["providers"]["setDefault"]>()
@@ -754,6 +770,14 @@ describe("ProviderSettings Token Plan Personal", () => {
     });
   });
 
+  it("disables the global settings save action until a provider exists", async () => {
+    const fixture = harness([], []);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    expect(await screen.findByRole("button", { name: "Save global settings" }))
+      .toHaveProperty("disabled", true);
+  });
+
   it("hydrates the persisted global Agent Harness settings when settings reopen", async () => {
     const fixture = harness(
       [TOKEN_PLAN_PROFILE],
@@ -796,6 +820,44 @@ describe("ProviderSettings Token Plan Personal", () => {
       .toHaveProperty("checked", true);
     expect(within(tools).getByRole("combobox", { name: "Managed tool call limit" }))
       .toHaveProperty("value", "3");
+  });
+
+  it("reloads canonical global settings when disabling a referenced provider clears defaults", async () => {
+    const selection = {
+      model_id: "qwen3.8-max",
+      profile_id: TOKEN_PLAN_PROFILE.profile_id,
+      provider_id: TOKEN_PLAN_PROFILE.provider_id,
+    } as const;
+    const fixture = harness(
+      [TOKEN_PLAN_PROFILE],
+      [TOKEN_PLAN_TEMPLATE],
+      {
+        agent_defaults: {
+          managed_tools: { max_calls: 2, tools: ["web_search"] },
+          planning: selection,
+        },
+        defaults: { text: selection },
+      },
+    );
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    expect((await screen.findByLabelText("Agent planning model") as HTMLSelectElement)
+      .selectedOptions[0]?.textContent).toMatch(/qwen3\.8-max/u);
+    await userEvent.click(screen.getByRole("button", { name: /^My Token Plan/u }));
+    await userEvent.click(screen.getByRole("button", { name: "Disable My Token Plan" }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Agent planning model")).toHaveProperty("value", "");
+      expect(screen.getByLabelText("Text model")).toHaveProperty("value", "");
+    });
+    expect(screen.queryByRole("group", { name: "Provider-managed Harness tools" }))
+      .toBeNull();
+    fixture.setGlobalModelSettings.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Save global settings" }));
+    expect(fixture.setGlobalModelSettings).toHaveBeenCalledWith({
+      agent_defaults: {},
+      defaults: {},
+    });
   });
 
   it("keeps provider saves independent from global model defaults", async () => {

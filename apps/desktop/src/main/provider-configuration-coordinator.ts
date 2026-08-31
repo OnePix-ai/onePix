@@ -225,12 +225,16 @@ export class ProviderConfigurationCoordinator {
     command: ProviderGlobalModelSettings,
   ): Promise<ProviderGlobalModelSettings> {
     return this.#enqueue(async () => {
+      const previousSnapshot = this.#settings.current();
       const prepared = await this.#performMutation(
         () => this.#settings.prepareSetGlobalModelSettings?.(command) ??
           Promise.reject(new ProviderProfileMutationError(
             "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID",
           )),
         "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID",
+        undefined,
+        undefined,
+        { rollbackSnapshot: previousSnapshot },
       );
       return Object.freeze({
         agent_defaults: prepared.snapshot.agent_defaults,
@@ -590,6 +594,9 @@ export class ProviderConfigurationCoordinator {
       readonly signal: AbortSignal;
     },
     validate?: (candidate: PreparedProviderSettingsUpdate) => void,
+    recovery?: {
+      readonly rollbackSnapshot: ProviderConfigSnapshot;
+    },
   ): Promise<PreparedProviderSettingsUpdate> {
     let settingsCandidate: PreparedProviderSettingsUpdate | undefined;
     let utilityCandidate: PreparedProviderRegistry | undefined;
@@ -650,6 +657,8 @@ export class ProviderConfigurationCoordinator {
             settingsCandidate,
             utilityCandidate,
           );
+        } else if (recovery !== undefined) {
+          await this.#rollbackPersistedSnapshot(recovery.rollbackSnapshot);
         } else {
           await this.#recoverPersistedSnapshot();
         }
@@ -811,6 +820,20 @@ export class ProviderConfigurationCoordinator {
       const persistedSnapshot = this.#settings.current();
       const restored = await this.#utility.restartAndApply(persistedSnapshot);
       this.#assertMatching(persistedSnapshot.snapshot_id, restored);
+      this.#readySnapshotId = restored.snapshot_id;
+    } catch {
+      this.#readySnapshotId = null;
+    }
+  }
+
+  async #rollbackPersistedSnapshot(snapshot: ProviderConfigSnapshot): Promise<void> {
+    this.#readySnapshotId = null;
+    try {
+      const restoreSettings = this.#settings.restoreSnapshot;
+      if (restoreSettings === undefined) throw providerConfigurationFailure();
+      await restoreSettings.call(this.#settings, snapshot);
+      const restored = await this.#utility.restartAndApply(snapshot);
+      this.#assertMatching(snapshot.snapshot_id, restored);
       this.#readySnapshotId = restored.snapshot_id;
     } catch {
       this.#readySnapshotId = null;

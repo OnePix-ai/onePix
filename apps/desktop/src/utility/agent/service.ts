@@ -18,11 +18,14 @@ import {
   type AgentSkillReferenceV1,
   type AgentManagedToolsV1,
   type AgentModelOverrides,
+  type AgentResolvedModelPolicy,
+  type AgentResolvedModelPolicyV1,
   type AgentToolMetadataV1,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
 import {
   agentActivityId,
+  canonicalJson,
   parseAgentExecutionRequest,
   projectAgentActivityLabel,
   projectAgentExecutionCapabilities,
@@ -35,6 +38,7 @@ import type {
   AgentPlanningCoordinator,
   AgentPlanningPreparerPort,
   ContextAssembler,
+  PlanValidationContext,
   PreparedAgentPlanningContext,
 } from "@onepix/agent-planning";
 import {
@@ -464,6 +468,48 @@ function preparationActivityFailure(
     : fallback;
 }
 
+function v1PolicyMatchesCurrent(
+  persisted: AgentResolvedModelPolicyV1,
+  validation: PlanValidationContext,
+): boolean {
+  return [
+    validation.request.resolved_model_policy,
+    validation.context.resolved_model_policy,
+  ].every((current) => policiesEquivalentToV1(persisted, current));
+}
+
+function policiesEquivalentToV1(
+  persisted: AgentResolvedModelPolicyV1,
+  current: AgentResolvedModelPolicy | undefined,
+): boolean {
+  if (current === undefined) return false;
+  if (current.schema_version === 1) {
+    return canonicalJson(current) === canonicalJson(persisted);
+  }
+  return canonicalJson({
+    execution: current.execution,
+    planning: current.planning,
+    schema_version: 1,
+  }) === canonicalJson(persisted);
+}
+
+function validationWithPersistedV1Policy(
+  validation: PlanValidationContext,
+  policy: AgentResolvedModelPolicyV1,
+): PlanValidationContext {
+  return Object.freeze({
+    ...validation,
+    context: Object.freeze({
+      ...validation.context,
+      resolved_model_policy: policy,
+    }),
+    request: Object.freeze({
+      ...validation.request,
+      resolved_model_policy: policy,
+    }),
+  });
+}
+
 export interface DesktopAgentPlanningPreparerDependencies {
   readonly activities?: AgentActivitySink | undefined;
   readonly context: Pick<ContextAssembler, "assemble">;
@@ -504,12 +550,17 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     if (legacy && session.goal_request.model_overrides !== undefined) {
       throw new Error("agent_legacy_model_overrides_invalid");
     }
-    return (await this.#prepare(
+    const validation = (await this.#prepare(
       session.goal_request,
       session.agent_session_id,
       legacy,
       false,
     )).validation;
+    const persistedPolicy = session.bundle.resolved_model_policy;
+    return persistedPolicy?.schema_version === 1 &&
+        v1PolicyMatchesCurrent(persistedPolicy, validation)
+      ? validationWithPersistedV1Policy(validation, persistedPolicy)
+      : validation;
   }
 
   async #prepare(

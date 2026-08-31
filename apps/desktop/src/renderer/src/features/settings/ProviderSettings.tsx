@@ -160,6 +160,7 @@ export function ProviderSettings({
                 setProfiles((current) => current.map((candidate) =>
                   candidate.profile_id === committed.profile_id ? committed : candidate
                 ));
+                void load();
                 onWorkflowCatalogChanged();
               }}
               onRemoved={(profileId, token) => {
@@ -168,6 +169,7 @@ export function ProviderSettings({
                   profile_id !== profileId
                 ));
                 setExpandedId(null);
+                void load();
                 onWorkflowCatalogChanged();
               }}
               onToggle={() => {
