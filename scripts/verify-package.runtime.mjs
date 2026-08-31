@@ -15,7 +15,7 @@ import {
 import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { extractFile, getRawHeader, listPackage } from "@electron/asar";
 import { parse as parseJavaScript } from "@babel/parser";
@@ -179,6 +179,7 @@ const sourceResourcesRoot = join(repositoryRoot, "resources");
 const {
   computeTemplateBundleDigest,
   parseTemplateManifest,
+  verifyCompiledSkillBundleV2,
 } = await loadResourceValidators();
 const REQUIRED_FFMPEG_EVIDENCE_FILES = Object.freeze([
   "GPL-3.0.txt",
@@ -204,10 +205,14 @@ async function loadResourceValidators() {
       contents: [
         'export { computeTemplateBundleDigest } from "./packages/resources/src/template-bundle/digest.ts";',
         'export { parseTemplateManifest } from "./packages/resources/src/template-bundle/schema.ts";',
+        'export { verifyCompiledSkillBundleV2 } from "./packages/skills/src/compiler.ts";',
       ].join("\n"),
       loader: "ts",
       resolveDir: repositoryRoot,
       sourcefile: "onepix-package-resource-validators.ts",
+    },
+    banner: {
+      js: `import { createRequire } from "node:module"; const require = createRequire(${JSON.stringify(pathToFileURL(join(repositoryRoot, "package.json")).href)});`,
     },
     target: "node24",
     write: false,
@@ -221,7 +226,8 @@ async function loadResourceValidators() {
   );
   if (
     typeof module.computeTemplateBundleDigest !== "function" ||
-    typeof module.parseTemplateManifest !== "function"
+    typeof module.parseTemplateManifest !== "function" ||
+    typeof module.verifyCompiledSkillBundleV2 !== "function"
   ) {
     throw new Error("Bundled package resource validators have invalid exports");
   }
@@ -347,7 +353,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "ffmpeg",
     "licenses",
     "native",
-    "skills",
+    "compiled-skills",
     "templates",
     "third-party",
     "workflows",
@@ -357,7 +363,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "ffmpeg",
     "licenses",
     "native",
-    "skills",
+    "compiled-skills",
     "templates",
     "third-party",
     "workflows",
@@ -5058,7 +5064,7 @@ async function verifyPackagedMediaResources(packagedResourcesRoot, target) {
   if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
     throw new Error(`Unsupported packaged FFmpeg target: ${String(target)}`);
   }
-  await compareAgentSkillResourceTrees(
+  await compareCompiledAgentSkillInventory(
     repositoryRoot,
     packagedResourcesRoot,
   );
@@ -5754,6 +5760,117 @@ async function assertOpenAgentSkillFileUnchanged(snapshot) {
     !sameAgentSkillFileIdentity(snapshot.identity, current)
   ) {
     throw new Error("agent skill resource snapshot changed");
+  }
+}
+
+function canonicalCompiledSkillInventoryJson(value) {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new TypeError("Compiled Skill inventory contains an invalid number");
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalCompiledSkillInventoryJson).join(",")}]`;
+  if (typeof value !== "object") throw new TypeError("Compiled Skill inventory contains an invalid value");
+  return `{${Object.keys(value).sort(compareUtf8).map((key) =>
+    `${JSON.stringify(key)}:${canonicalCompiledSkillInventoryJson(value[key])}`
+  ).join(",")}}`;
+}
+
+function isCompiledSkillDigest(value) {
+  return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+}
+
+function parseCompiledSkillInventory(raw) {
+  if (
+    raw === null ||
+    typeof raw !== "object" ||
+    Array.isArray(raw) ||
+    Object.keys(raw).length !== 3 ||
+    raw.schema_version !== 2 ||
+    !Array.isArray(raw.entries) ||
+    !isCompiledSkillDigest(raw.inventory_digest)
+  ) throw new Error("Compiled Skill inventory is invalid");
+  const expectedDigest = createHash("sha256")
+    .update(canonicalCompiledSkillInventoryJson({ entries: raw.entries, schema_version: 2 }))
+    .digest("hex");
+  if (raw.inventory_digest !== expectedDigest) throw new Error("Compiled Skill inventory digest is invalid");
+  const identities = new Set();
+  const paths = new Set();
+  for (const entry of raw.entries) {
+    if (
+      entry === null ||
+      typeof entry !== "object" ||
+      Array.isArray(entry) ||
+      Object.keys(entry).length !== 5 ||
+      !isCompiledSkillDigest(entry.bundle_digest) ||
+      typeof entry.id !== "string" ||
+      typeof entry.version !== "string" ||
+      (entry.source !== "manifest-v1" && entry.source !== "bundle-v2") ||
+      entry.path !== `${entry.bundle_digest}.v2.json`
+    ) throw new Error("Compiled Skill inventory entry is invalid");
+    const identity = `${entry.id}@${entry.version}`;
+    if (identities.has(identity) || paths.has(entry.path)) {
+      throw new Error("Compiled Skill inventory contains duplicate entries");
+    }
+    identities.add(identity);
+    paths.add(entry.path);
+  }
+  return Object.freeze({ entries: raw.entries, inventory_digest: raw.inventory_digest, schema_version: 2 });
+}
+
+async function readCompiledSkillInventory(root) {
+  const bytes = await readFile(join(root, "index.v2.json"));
+  let inventory;
+  try {
+    inventory = parseCompiledSkillInventory(JSON.parse(bytes.toString("utf8")));
+  } catch (error) {
+    throw new Error(`Compiled Skill inventory is invalid: ${errorMessage(error)}`);
+  }
+  return Object.freeze({ bytes, inventory });
+}
+
+export async function compareCompiledAgentSkillInventory(sourceRepositoryRoot, packagedResourcesRoot) {
+  const sourceRoot = join(sourceRepositoryRoot, "resources", "compiled-skills");
+  const packagedRoot = join(packagedResourcesRoot, "compiled-skills");
+  const [source, packaged] = await Promise.all([
+    readCompiledSkillInventory(sourceRoot),
+    readCompiledSkillInventory(packagedRoot),
+  ]);
+  if (!source.bytes.equals(packaged.bytes)) {
+    throw new Error("Packaged compiled Skill index differs from reviewed inventory");
+  }
+  const expectedFiles = ["index.v2.json", ...source.inventory.entries.map((entry) => entry.path)];
+  await Promise.all([
+    assertExactRegularFileSet(sourceRoot, expectedFiles, "reviewed compiled Skill inventory"),
+    assertExactRegularFileSet(packagedRoot, expectedFiles, "packaged compiled Skill inventory"),
+  ]);
+  const digests = Object.freeze({
+    async digest(bytes) {
+      return createHash("sha256").update(bytes).digest("hex");
+    },
+  });
+  for (const entry of source.inventory.entries) {
+    const [sourceBytes, packagedBytes] = await Promise.all([
+      readFile(join(sourceRoot, entry.path)),
+      readFile(join(packagedRoot, entry.path)),
+    ]);
+    if (!sourceBytes.equals(packagedBytes)) {
+      throw new Error(`Packaged compiled Skill bundle differs from reviewed inventory: ${entry.path}`);
+    }
+    let bundle;
+    try {
+      bundle = JSON.parse(sourceBytes.toString("utf8"));
+      await verifyCompiledSkillBundleV2(bundle, digests);
+    } catch (error) {
+      throw new Error(`Compiled Skill bundle is invalid: ${entry.path}: ${errorMessage(error)}`);
+    }
+    if (
+      bundle.bundle_digest !== entry.bundle_digest ||
+      bundle.manifest.id !== entry.id ||
+      bundle.manifest.version !== entry.version
+    ) throw new Error(`Compiled Skill bundle differs from reviewed inventory: ${entry.path}`);
   }
 }
 

@@ -17,10 +17,8 @@ files:
   - "!node_modules/**"
 
 extraResources:
-  - from: ../../resources/skills
-    to: skills
-    filter:
-      - "*.v1.json"
+  - from: ../../resources/compiled-skills
+    to: compiled-skills
   - from: ../../resources/third-party/release
     to: licenses
     filter:

@@ -1,4 +1,4 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -85,6 +85,82 @@ const expectedExecution = {
 } as const;
 
 describe("reviewed built-in Agent Skills", () => {
+  test("compiles V1 manifests and V2 directories into one exact reviewed inventory", async () => {
+    const repositoryRoot = resolve(import.meta.dirname, "../..");
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-agent-skills-v2-"));
+    await cp(join(repositoryRoot, "resources"), join(temporaryRoot, "resources"), { recursive: true });
+    const bundleRoot = join(temporaryRoot, "resources", "skills-v2", "web-research");
+    await mkdir(bundleRoot, { recursive: true });
+    await writeFile(join(bundleRoot, "SKILL.md"), [
+      "---",
+      "name: web-research",
+      "description: Research public sources.",
+      "---",
+      "# Research",
+      "",
+    ].join("\n"), "utf8");
+    await writeFile(join(bundleRoot, "skill.json"), `${JSON.stringify({
+      capabilities: ["research.web"],
+      dependencies: { commands: [{ id: "web.search", version: "1.0.0" }], skills: [] },
+      description: "Research public sources.",
+      execution: {
+        completion_artifact_kinds: ["research-dossier"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "web-research-worker",
+      },
+      id: "web-research",
+      permissions: {
+        browser: false,
+        credential_slots: [],
+        network_hosts: [],
+        scripts: false,
+        workspace_prefixes: ["research/"],
+      },
+      schema_version: 2,
+      version: "1.0.0",
+    })}\n`, "utf8");
+
+    try {
+      const result = await compileAgentSkills({
+        acceptReviewedOutput: true,
+        mode: "write",
+        repositoryRoot: temporaryRoot,
+      });
+
+      expect(result.index.entries.map(({ id, source }) => [id, source])).toEqual([
+        ["action-transfer", "manifest-v1"],
+        ["asset-based", "manifest-v1"],
+        ["audio-transcription", "manifest-v1"],
+        ["batch", "manifest-v1"],
+        ["configuration-management", "manifest-v1"],
+        ["digital-human", "manifest-v1"],
+        ["image-to-video", "manifest-v1"],
+        ["library-management", "manifest-v1"],
+        ["script-to-video", "manifest-v1"],
+        ["web-research", "bundle-v2"],
+      ]);
+      expect(result.index.inventory_digest).toMatch(/^[a-f0-9]{64}$/u);
+
+      const bundle = result.index.entries.find(({ id }) => id === "web-research");
+      expect(bundle).toBeDefined();
+      await writeFile(join(temporaryRoot, "resources", "compiled-skills", bundle!.path), "{}\n", "utf8");
+      await expect(compileAgentSkills({ mode: "check", repositoryRoot: temporaryRoot }))
+        .rejects.toThrow(/compiled|digest|inventory/iu);
+
+      await compileAgentSkills({
+        acceptReviewedOutput: true,
+        mode: "write",
+        repositoryRoot: temporaryRoot,
+      });
+      await writeFile(join(temporaryRoot, "resources", "compiled-skills", "unexpected.json"), "{}\n", "utf8");
+      await expect(compileAgentSkills({ mode: "check", repositoryRoot: temporaryRoot }))
+        .rejects.toThrow(/compiled|inventory|unexpected/iu);
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
   test("compiles the exact canonical declarative catalog", async () => {
     const result = await compileAgentSkills({
       mode: "check",

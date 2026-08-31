@@ -318,7 +318,7 @@ describe("SkillRegistry", () => {
 
     expect(projectSkillManifestV1(parsed)).toEqual({
       files: [{
-        content: "---\nname: script-to-video\ndescription: Turn a prompt into a concise storyboard.\n---\nTurn a prompt into a concise storyboard.\n",
+        content: "---\nname: script-to-video\ndescription: \"Turn a prompt into a concise storyboard.\"\n---\nTurn a prompt into a concise storyboard.\n",
         encoding: "utf8",
         media_type: "text/markdown",
         path: "SKILL.md",

@@ -1,9 +1,15 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, readdir, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, normalize, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { skillManifestSchema, SkillRegistry } from "@onepix/skills";
+import {
+  compileSkillBundleV2,
+  projectSkillManifestV1,
+  skillManifestSchema,
+  SkillRegistry,
+} from "@onepix/skills";
 import {
   createConfigurationToolDefinitions,
   createLibraryToolDefinitions,
@@ -135,6 +141,28 @@ const expectedFiles = Object.freeze(
 );
 const retrievalScopes = Object.freeze(["run", "project", "user", "episodic"]);
 const executableSyntax = /(?:=>|\b(?:eval|function|require)\s*\(|\b(?:import|export)\s+|(?:javascript|node):)/iu;
+const compiledIndexFile = "index.v2.json";
+const sourceKinds = Object.freeze({
+  manifestV1: "resources/skills",
+  bundleV2: "resources/skills-v2",
+});
+const compiledSkillsPath = "resources/compiled-skills";
+const maximumSourceBundleFileBytes = 1_024 * 1_024;
+const textExtensions = new Map([
+  [".css", "text/css"],
+  [".json", "application/json"],
+  [".md", "text/markdown"],
+  [".mjs", "application/javascript"],
+  [".txt", "text/plain"],
+  [".yaml", "application/yaml"],
+  [".yml", "application/yaml"],
+]);
+
+const sha256 = Object.freeze({
+  async digest(bytes) {
+    return createHash("sha256").update(bytes).digest("hex");
+  },
+});
 
 export async function compileAgentSkills({ acceptReviewedOutput, mode, repositoryRoot }) {
   if (
@@ -148,7 +176,7 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
     }
     throw new TypeError("Invalid Agent Skill compiler input");
   }
-  const skillsRoot = join(repositoryRoot, "resources/skills");
+  const skillsRoot = join(repositoryRoot, sourceKinds.manifestV1);
   const rootMetadata = await lstat(skillsRoot);
   if (rootMetadata.isSymbolicLink() || !rootMetadata.isDirectory()) {
     throw new TypeError("Agent Skill root is invalid");
@@ -164,7 +192,7 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
   }
 
   const manifests = [];
-  const outputs = new Map();
+  const manifestOutputs = new Map();
   for (const fileName of expectedFiles) {
     const path = join(skillsRoot, fileName);
     const source = await readPinnedFile(path);
@@ -182,7 +210,7 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
     }
     validateReviewedManifest(fileName, manifest);
     const bytes = Buffer.from(`${canonicalJson(manifest)}\n`, "utf8");
-    outputs.set(fileName, bytes);
+    manifestOutputs.set(fileName, bytes);
     if (mode === "check" && !source.equals(bytes)) {
       throw new TypeError(`Agent Skill is not canonical: ${fileName}`);
     }
@@ -219,15 +247,187 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
     { id: "workspace.write-text", version: "1.0.0" },
   ]);
 
+  const v1Bundles = await Promise.all(manifests.map(async (manifest) => Object.freeze({
+    bundle: await compileSkillBundleV2(projectSkillManifestV1(manifest), sha256),
+    source: "manifest-v1",
+  })));
+  const v2Bundles = await compileV2SourceDirectories(repositoryRoot);
+  const compiled = await compileReviewedInventory([...v1Bundles, ...v2Bundles]);
+
   if (mode === "write") {
-    for (const [fileName, bytes] of outputs) {
+    for (const [fileName, bytes] of manifestOutputs) {
       const target = join(skillsRoot, fileName);
       const temporary = join(skillsRoot, `.${fileName}.${process.pid}.tmp`);
       await writeFile(temporary, bytes, { flag: "wx", mode: 0o644 });
       await rename(temporary, target);
     }
+    await writeCompiledInventory(repositoryRoot, compiled.outputs);
+  } else {
+    await assertCompiledInventory(repositoryRoot, compiled.outputs);
   }
-  return Object.freeze({ manifests: Object.freeze(manifests) });
+  return Object.freeze({ index: compiled.index, manifests: Object.freeze(manifests) });
+}
+
+async function compileV2SourceDirectories(repositoryRoot) {
+  const root = join(repositoryRoot, sourceKinds.bundleV2);
+  const metadata = await lstat(root);
+  if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+    throw new TypeError("Agent Skill V2 source root is invalid");
+  }
+  const directories = [];
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    const path = join(root, entry.name);
+    if (entry.name === ".gitkeep" && entry.isFile() && !entry.isSymbolicLink()) {
+      if (!(await readPinnedSourceFile(path)).equals(Buffer.alloc(0))) {
+        throw new TypeError("Agent Skill V2 source placeholder is invalid");
+      }
+      continue;
+    }
+    if (!isCanonicalPathSegment(entry.name) || !entry.isDirectory() || entry.isSymbolicLink()) {
+      throw new TypeError("Agent Skill V2 source set differs from the reviewed catalog");
+    }
+    directories.push(entry.name);
+  }
+  const results = [];
+  for (const name of directories.sort(compareText)) {
+    results.push(await compileV2SourceDirectory(join(root, name)));
+  }
+  return results;
+}
+
+async function compileV2SourceDirectory(root) {
+  const files = [];
+  let rawManifest;
+  async function visit(directory, segments) {
+    const metadata = await lstat(directory);
+    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+      throw new TypeError("Agent Skill V2 source path is invalid");
+    }
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (!isCanonicalPathSegment(entry.name) || entry.isSymbolicLink()) {
+        throw new TypeError("Agent Skill V2 source path is invalid");
+      }
+      const path = join(directory, entry.name);
+      const childSegments = [...segments, entry.name];
+      if (entry.isDirectory()) {
+        await visit(path, childSegments);
+        continue;
+      }
+      if (!entry.isFile()) throw new TypeError("Agent Skill V2 source entry is invalid");
+      const relativePath = childSegments.join("/");
+      const bytes = await readPinnedSourceFile(path);
+      if (relativePath === "skill.json") {
+        if (segments.length !== 0) throw new TypeError("Agent Skill V2 manifest path is invalid");
+        try {
+          rawManifest = parseWithoutDuplicateKeys(new TextDecoder("utf-8", { fatal: true }).decode(bytes), false);
+        } catch {
+          throw new TypeError("Agent Skill V2 manifest is invalid");
+        }
+        continue;
+      }
+      files.push(bundleSourceFile(relativePath, bytes));
+    }
+  }
+  await visit(root, []);
+  if (rawManifest === undefined) throw new TypeError("Agent Skill V2 bundle requires skill.json");
+  const bundle = await compileSkillBundleV2({
+    files,
+    manifest: rawManifest,
+    schema_version: 2,
+  }, sha256);
+  return Object.freeze({ bundle, source: "bundle-v2" });
+}
+
+function bundleSourceFile(path, bytes) {
+  const extension = path.includes(".") ? `.${path.split(".").at(-1).toLowerCase()}` : "";
+  const mediaType = path === "SKILL.md" ? "text/markdown" : textExtensions.get(extension);
+  if (mediaType === undefined) {
+    return Object.freeze({
+      content: bytes.toString("base64"),
+      encoding: "base64",
+      media_type: "application/octet-stream",
+      path,
+    });
+  }
+  try {
+    return Object.freeze({
+      content: new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      encoding: "utf8",
+      media_type: mediaType,
+      path,
+    });
+  } catch {
+    throw new TypeError(`Agent Skill V2 text source is invalid: ${path}`);
+  }
+}
+
+async function compileReviewedInventory(compiledBundles) {
+  const seen = new Set();
+  const entries = compiledBundles.map(({ bundle, source }) => {
+    const identity = `${bundle.manifest.id}@${bundle.manifest.version}`;
+    if (seen.has(identity)) throw new TypeError(`Duplicate reviewed Agent Skill: ${identity}`);
+    seen.add(identity);
+    return Object.freeze({
+      bundle_digest: bundle.bundle_digest,
+      id: bundle.manifest.id,
+      path: `${bundle.bundle_digest}.v2.json`,
+      source,
+      version: bundle.manifest.version,
+    });
+  }).sort((left, right) => compareText(`${left.id}@${left.version}`, `${right.id}@${right.version}`));
+  const inventoryDigest = await sha256.digest(Buffer.from(canonicalJson({ entries, schema_version: 2 }), "utf8"));
+  const index = Object.freeze({
+    entries: Object.freeze(entries),
+    inventory_digest: inventoryDigest,
+    schema_version: 2,
+  });
+  const outputs = new Map([[compiledIndexFile, Buffer.from(`${canonicalJson(index)}\n`, "utf8")]]);
+  for (const { bundle, source } of compiledBundles) {
+    const entry = entries.find((candidate) =>
+      candidate.bundle_digest === bundle.bundle_digest && candidate.source === source);
+    outputs.set(entry.path, Buffer.from(`${canonicalJson(bundle)}\n`, "utf8"));
+  }
+  return Object.freeze({ index, outputs });
+}
+
+async function assertCompiledInventory(repositoryRoot, outputs) {
+  const root = join(repositoryRoot, compiledSkillsPath);
+  const metadata = await lstat(root).catch(() => undefined);
+  if (metadata === undefined || metadata.isSymbolicLink() || !metadata.isDirectory()) {
+    throw new TypeError("Compiled Agent Skill inventory is invalid");
+  }
+  const entries = await readdir(root, { withFileTypes: true });
+  const actual = entries.map((entry) => entry.name).sort(compareText);
+  const expected = [...outputs.keys()].sort(compareText);
+  if (
+    entries.some((entry) => !entry.isFile() || entry.isSymbolicLink()) ||
+    actual.length !== expected.length ||
+    actual.some((name, index) => name !== expected[index])
+  ) {
+    throw new TypeError("Compiled Agent Skill inventory has unexpected entries");
+  }
+  for (const [fileName, expectedBytes] of outputs) {
+    const actualBytes = await readPinnedSourceFile(join(root, fileName));
+    if (!actualBytes.equals(expectedBytes)) {
+      throw new TypeError(`Compiled Agent Skill inventory differs: ${fileName}`);
+    }
+  }
+}
+
+async function writeCompiledInventory(repositoryRoot, outputs) {
+  const root = join(repositoryRoot, compiledSkillsPath);
+  const metadata = await lstat(root).catch(() => undefined);
+  if (metadata?.isSymbolicLink() || (metadata !== undefined && !metadata.isDirectory())) {
+    throw new TypeError("Compiled Agent Skill inventory root is invalid");
+  }
+  await rm(root, { force: true, recursive: true });
+  await mkdir(root, { recursive: true, mode: 0o755 });
+  for (const [fileName, bytes] of outputs) {
+    const target = join(root, fileName);
+    const temporary = join(root, `.${fileName}.${process.pid}.tmp`);
+    await writeFile(temporary, bytes, { flag: "wx", mode: 0o644 });
+    await rename(temporary, target);
+  }
 }
 
 export function scanExecutableSyntax(value) {
@@ -333,6 +533,51 @@ async function readPinnedFile(path) {
   } finally {
     await handle.close().catch(() => undefined);
   }
+}
+
+async function readPinnedSourceFile(path) {
+  const before = await lstat(path);
+  if (
+    before.isSymbolicLink() ||
+    !before.isFile() ||
+    before.nlink !== 1 ||
+    before.size > maximumSourceBundleFileBytes
+  ) {
+    throw new TypeError("Agent Skill V2 source file is invalid");
+  }
+  const handle = await open(
+    path,
+    constants.O_RDONLY |
+      (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0),
+  );
+  try {
+    const bytes = await handle.readFile();
+    const [opened, current] = await Promise.all([handle.stat(), lstat(path)]);
+    if (
+      bytes.byteLength > maximumSourceBundleFileBytes ||
+      !opened.isFile() ||
+      !current.isFile() ||
+      current.isSymbolicLink() ||
+      opened.nlink !== 1 ||
+      current.nlink !== 1 ||
+      opened.dev !== before.dev ||
+      opened.ino !== before.ino ||
+      current.dev !== before.dev ||
+      current.ino !== before.ino
+    ) {
+      throw new TypeError("Agent Skill V2 source file identity changed");
+    }
+    return bytes;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+function isCanonicalPathSegment(segment) {
+  return typeof segment === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(segment) &&
+    segment !== "." &&
+    segment !== "..";
 }
 
 function validRoot(value) {

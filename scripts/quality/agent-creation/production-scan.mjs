@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +26,8 @@ const AGENT_AUTHORITY_PATTERNS = [
 const EXECUTABLE_SKILL_KEYS = ["code", "function", "handler", "execute", "script", "entry"];
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
+const COMPILED_SKILL_INDEX_FILE = "index.v2.json";
+const SHA256 = /^[a-f0-9]{64}$/u;
 
 async function readSourceFiles(dir, readText, acc = []) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -95,7 +98,92 @@ export async function scanAgentCreationProductionSources(repositoryRoot, options
     }
   }
 
+  if (!await hasExactCompiledSkillInventory(root)) {
+    violations.push("compiled_skill_inventory_invalid");
+  }
+
   return Object.freeze([...new Set(violations)].sort());
+}
+
+async function hasExactCompiledSkillInventory(repositoryRoot) {
+  const root = join(repositoryRoot, "resources", "compiled-skills");
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+    if (entries.some((entry) => !entry.isFile() || entry.isSymbolicLink())) return false;
+    const indexBytes = await readFile(join(root, COMPILED_SKILL_INDEX_FILE));
+    const index = JSON.parse(indexBytes.toString("utf8"));
+    if (!validInventory(index)) return false;
+    const expected = [
+      COMPILED_SKILL_INDEX_FILE,
+      ...index.entries.map((entry) => entry.path),
+    ].sort();
+    const actual = entries.map((entry) => entry.name).sort();
+    if (
+      actual.length !== expected.length ||
+      actual.some((name, index) => name !== expected[index])
+    ) return false;
+    for (const entry of index.entries) {
+      const rawBundle = JSON.parse(await readFile(join(root, entry.path), "utf8"));
+      if (
+        rawBundle === null ||
+        typeof rawBundle !== "object" ||
+        Array.isArray(rawBundle) ||
+        rawBundle.schema_version !== 2 ||
+        rawBundle.bundle_digest !== entry.bundle_digest ||
+        rawBundle.manifest?.id !== entry.id ||
+        rawBundle.manifest?.version !== entry.version
+      ) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function validInventory(value) {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    value.schema_version !== 2 ||
+    !Array.isArray(value.entries) ||
+    !SHA256.test(value.inventory_digest) ||
+    Object.keys(value).length !== 3 ||
+    !Object.hasOwn(value, "entries") ||
+    !Object.hasOwn(value, "inventory_digest") ||
+    !Object.hasOwn(value, "schema_version")
+  ) return false;
+  const expectedDigest = createHash("sha256")
+    .update(canonicalJson({ entries: value.entries, schema_version: 2 }))
+    .digest("hex");
+  if (expectedDigest !== value.inventory_digest) return false;
+  const identities = new Set();
+  return value.entries.every((entry) => {
+    if (
+      entry === null ||
+      typeof entry !== "object" ||
+      Array.isArray(entry) ||
+      Object.keys(entry).length !== 5 ||
+      !SHA256.test(entry.bundle_digest) ||
+      typeof entry.id !== "string" ||
+      typeof entry.version !== "string" ||
+      (entry.source !== "manifest-v1" && entry.source !== "bundle-v2") ||
+      entry.path !== `${entry.bundle_digest}.v2.json`
+    ) return false;
+    const identity = `${entry.id}@${entry.version}`;
+    if (identities.has(identity)) return false;
+    identities.add(identity);
+    return true;
+  });
+}
+
+function canonicalJson(value) {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : (() => { throw new TypeError("Invalid JSON number"); })();
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (typeof value !== "object") throw new TypeError("Invalid JSON value");
+  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
 }
 
 export async function runAgentCreationProductionScan(options = {}) {

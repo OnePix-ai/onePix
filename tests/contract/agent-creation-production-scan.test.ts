@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -26,6 +26,11 @@ async function fixtureTree(): Promise<string> {
   await mkdir(join(root, "apps", "desktop", "src", "main"), { recursive: true });
   await mkdir(join(root, "apps", "desktop", "src", "utility", "agent"), { recursive: true });
   await mkdir(join(root, "resources", "skills"), { recursive: true });
+  await cp(
+    join(resolve(import.meta.dirname, "../.."), "resources", "compiled-skills"),
+    join(root, "resources", "compiled-skills"),
+    { recursive: true },
+  );
   await writeFile(join(root, "packages", "agent-runtime", "src", "adapter.ts"),
     `export const x = 1;\n`);
   await writeFile(join(root, "packages", "contracts", "src", "agent.ts"),
@@ -143,6 +148,14 @@ describe("agent-creation production scan", () => {
       }),
     );
     expect(await scanAgentCreationProductionSources(root)).toContain("executable_skill_manifest");
+  });
+
+  it("rejects an unexpected compiled Skill inventory entry", async () => {
+    const root = await fixtureTree();
+    await writeFile(join(root, "resources", "compiled-skills", "unreviewed.v2.json"), "{}\n", "utf8");
+
+    expect(await scanAgentCreationProductionSources(root))
+      .toContain("compiled_skill_inventory_invalid");
   });
 
   it("fails closed when required roots or source reads fail", async () => {

@@ -495,8 +495,8 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
   }
   const packagedRoot = packagedResourcesRoot(packageRoot);
   await cp(
-    join(repositoryRoot, "resources", "skills"),
-    join(packagedRoot, "skills"),
+    join(repositoryRoot, "resources", "compiled-skills"),
+    join(packagedRoot, "compiled-skills"),
     { recursive: true },
   );
   await cp(join(repositoryRoot, ".cache", "ffmpeg", target), join(packagedRoot, "ffmpeg"), {
@@ -653,11 +653,11 @@ describe("desktop package configuration", () => {
       }
     }, 60_000);
 
-    it("rejects a missing skills resource root", async () => {
+    it("rejects a missing compiled-Skill resource root", async () => {
       const fixture = await createArchiveFixture();
       try {
         await installPackagedResources(fixture.fixtureRoot);
-        await rm(join(packagedResourcesRoot(fixture.fixtureRoot), "skills"), {
+        await rm(join(packagedResourcesRoot(fixture.fixtureRoot), "compiled-skills"), {
           force: true,
           recursive: true,
         });
@@ -665,22 +665,22 @@ describe("desktop package configuration", () => {
         await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
           cwd: repositoryRoot,
         })).rejects.toMatchObject({
-          stderr: expect.stringContaining("skills: missing package resource root"),
+          stderr: expect.stringContaining("compiled-skills: missing package resource root"),
         });
       } finally {
         await removeArchiveFixture(fixture);
       }
     }, 60_000);
 
-    it("rejects an extra packaged skill", async () => {
+    it("rejects an extra packaged compiled Skill", async () => {
       const fixture = await createArchiveFixture();
       try {
         await installPackagedResources(fixture.fixtureRoot);
         await writeFile(
           join(
             packagedResourcesRoot(fixture.fixtureRoot),
-            "skills",
-            "unreviewed.v1.json",
+            "compiled-skills",
+            "unreviewed.v2.json",
           ),
           "{}\n",
           "utf8",
@@ -690,7 +690,7 @@ describe("desktop package configuration", () => {
           cwd: repositoryRoot,
         })).rejects.toMatchObject({
           stderr: expect.stringContaining(
-            "Packaged agent skills file set differs from source",
+            "packaged compiled Skill inventory has an unexpected file set",
           ),
         });
       } finally {
@@ -698,47 +698,51 @@ describe("desktop package configuration", () => {
       }
     }, 60_000);
 
-    it("rejects a missing packaged skill", async () => {
+    it("rejects a missing packaged compiled Skill", async () => {
       const fixture = await createArchiveFixture();
       try {
         await installPackagedResources(fixture.fixtureRoot);
-        await rm(join(
+        const index = JSON.parse(await readFile(join(
+          repositoryRoot,
+          "resources",
+          "compiled-skills",
+          "index.v2.json",
+        ), "utf8")) as { entries: Array<{ path: string }> };
+        await rm(join(packagedResourcesRoot(fixture.fixtureRoot), "compiled-skills", index.entries[0]!.path));
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).rejects.toMatchObject({
+          stderr: expect.stringContaining(
+            "packaged compiled Skill inventory has an unexpected file set",
+          ),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it("rejects packaged compiled Skill byte drift", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        const index = JSON.parse(await readFile(join(
+          repositoryRoot,
+          "resources",
+          "compiled-skills",
+          "index.v2.json",
+        ), "utf8")) as { entries: Array<{ path: string }> };
+        await appendFile(join(
           packagedResourcesRoot(fixture.fixtureRoot),
-          "skills",
-          "action-transfer.v1.json",
-        ));
+          "compiled-skills",
+          index.entries[0]!.path,
+        ), "\n", "utf8");
 
         await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
           cwd: repositoryRoot,
         })).rejects.toMatchObject({
           stderr: expect.stringContaining(
-            "Packaged agent skills file set differs from source",
-          ),
-        });
-      } finally {
-        await removeArchiveFixture(fixture);
-      }
-    }, 60_000);
-
-    it("rejects packaged skill byte drift", async () => {
-      const fixture = await createArchiveFixture();
-      try {
-        await installPackagedResources(fixture.fixtureRoot);
-        await appendFile(
-          join(
-            packagedResourcesRoot(fixture.fixtureRoot),
-            "skills",
-            "action-transfer.v1.json",
-          ),
-          "\n",
-          "utf8",
-        );
-
-        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
-          cwd: repositoryRoot,
-        })).rejects.toMatchObject({
-          stderr: expect.stringContaining(
-            "Packaged agent skills file differs from source: action-transfer.v1.json",
+            "Packaged compiled Skill bundle differs from reviewed inventory",
           ),
         });
       } finally {
@@ -1280,9 +1284,8 @@ describe("desktop package configuration", () => {
     });
     expect(config.extraResources).toEqual([
       {
-        filter: ["*.v1.json"],
-        from: "../../resources/skills",
-        to: "skills",
+        from: "../../resources/compiled-skills",
+        to: "compiled-skills",
       },
       {
         filter: ["THIRD_PARTY_NOTICES.md", "third-party.cdx.json"],
