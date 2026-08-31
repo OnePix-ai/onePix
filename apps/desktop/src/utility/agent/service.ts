@@ -17,7 +17,7 @@ import {
   type AgentPublicErrorV1,
   type AgentSkillReferenceV1,
   type AgentManagedToolsV1,
-  type AgentModelOverridesV1,
+  type AgentModelOverrides,
   type AgentToolMetadataV1,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
@@ -106,7 +106,7 @@ export interface AgentUtilityServiceDependencies {
   readonly runtime: {
     availability(): Promise<AgentAvailabilityV1>;
     managedToolDefaults?(
-      overrides?: AgentModelOverridesV1,
+      overrides?: AgentModelOverrides,
     ): Promise<AgentManagedToolsV1 | undefined>;
   };
   readonly renderStyles?: {

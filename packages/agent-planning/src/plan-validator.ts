@@ -155,18 +155,20 @@ function assertCapabilityPolicy(
   const configured = [...catalogCapabilities].filter((capability) =>
     policy?.[capability] !== undefined
   );
-  if (configured.length === 0) {
-    throw new AgentExecutionModelUnavailableError(
-      unavailableCapability(use, context, catalogCapabilities),
-    );
-  }
-  if (!configured.some((capability) =>
+  if (configured.some((capability) =>
     sameExactSelection(use.selection, policy![capability]!)
   )) {
-    throw new AgentExecutionModelUnavailableError(
-      unavailableCapability(use, context, catalogCapabilities),
-    );
+    return;
   }
+  const automatic = context.resolved_model_policy?.schema_version === 2
+    ? new Set(context.resolved_model_policy.automatic_execution)
+    : new Set<AgentExecutionModelCapability>();
+  if ([...catalogCapabilities].some((capability) => automatic.has(capability))) {
+    return;
+  }
+  throw new AgentExecutionModelUnavailableError(
+    unavailableCapability(use, context, catalogCapabilities),
+  );
 }
 
 function assertExecutionSelectionsMatchPolicy(

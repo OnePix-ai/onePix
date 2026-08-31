@@ -279,6 +279,9 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(instructions).toContain('"profile_id":"provider_profile_01j00000000000000000000000"');
     expect(instructions).toContain("Copy every consumed capability selection exactly");
     expect(instructions).toContain(
+      "capabilities listed in resolved_model_policy.automatic_execution",
+    );
+    expect(instructions).toContain(
       "setup_environment, generate_content, determine_title, plan_visuals",
     );
     expect(instructions).toContain("Every step.tools array must contain at least one");

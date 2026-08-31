@@ -5,7 +5,7 @@ import {
   agentConfigurationPlanningRequestSchema,
   agentManagedToolsSchema,
   agentPlanCandidateV2Schema,
-  agentResolvedModelPolicyV1Schema,
+  agentResolvedModelPolicyV2Schema,
   type AgentCapability,
   type AgentCapabilityCatalogV1,
   type AgentExactModelSelectionV1,
@@ -13,8 +13,8 @@ import {
   type AgentExecutionModelSelectionsV1,
   type AgentManagedToolName,
   type AgentManagedToolsV1,
-  type AgentModelOverridesV1,
-  type AgentResolvedModelPolicyV1,
+  type AgentModelOverrides,
+  type AgentResolvedModelPolicy,
   type AgentContextV2,
   type AgentPlanCandidateV2Result,
   type AgentPlanRequestV2,
@@ -86,7 +86,7 @@ export interface AgentRuntimeSelectionV1 {
   readonly managed_tools?: readonly AgentManagedToolName[] | undefined;
   readonly profile_id: string;
   readonly provider_id: string;
-  readonly resolved_model_policy: AgentResolvedModelPolicyV1;
+  readonly resolved_model_policy: AgentResolvedModelPolicy;
   readonly snapshot_id: string;
 }
 
@@ -122,17 +122,17 @@ export interface AgentRuntimeFactory {
   readonly runtime: AgentRuntimePortV2;
   availability(): Promise<AgentAvailabilityV1>;
   beginPlanning(
-    overrides?: AgentModelOverridesV1,
+    overrides?: AgentModelOverrides,
     trace?: AgentPlanningRuntimeTracePort,
   ): Promise<AgentRuntimePlanningAttemptV1 | undefined>;
   configurationPlanning(
     commands: readonly ConfigurationPlanningInputDefinition[],
   ): AgentConfigurationPlanningPort;
   managedToolDefaults(
-    overrides?: AgentModelOverridesV1,
+    overrides?: AgentModelOverrides,
   ): Promise<AgentManagedToolsV1 | undefined>;
   selection(
-    overrides?: AgentModelOverridesV1,
+    overrides?: AgentModelOverrides,
   ): Promise<AgentRuntimeSelectionV1 | undefined>;
 }
 
@@ -169,7 +169,7 @@ export function createAgentRuntimeFactory(
     defaultConfigurationPlanningBuilder;
 
   const fixtureSelection = (
-    overrides?: AgentModelOverridesV1,
+    overrides?: AgentModelOverrides,
   ): AgentRuntimeSelectionV1 | undefined => {
     const planning = overrides?.planning ?? {
       model_id: "fixture",
@@ -182,16 +182,16 @@ export function createAgentRuntimeFactory(
       planning.profile_id !== fixtureProfileId ||
       planning.provider_id !== "deterministic"
     ) return undefined;
-    const execution = resolveExecutionSelections(
+    const executionPolicy = resolveExecutionPolicy(
       fixtureCapabilityCatalog,
       fixtureCapabilityDefaults,
       overrides?.execution,
     );
-    if (execution === undefined) return undefined;
-    const resolvedModelPolicy = deepFreeze(agentResolvedModelPolicyV1Schema.parse({
-      execution,
+    if (executionPolicy === undefined) return undefined;
+    const resolvedModelPolicy = deepFreeze(agentResolvedModelPolicyV2Schema.parse({
+      ...executionPolicy,
       planning,
-      schema_version: 1,
+      schema_version: 2,
     }));
     return Object.freeze({
       capability_catalog: fixtureCapabilityCatalog,
@@ -200,7 +200,7 @@ export function createAgentRuntimeFactory(
         "deterministic",
         "fixture",
         "fixture",
-        execution,
+        executionPolicy.execution,
       ),
       model_id: "fixture",
       planning_model_digest: digestSelection(
@@ -217,7 +217,7 @@ export function createAgentRuntimeFactory(
   };
 
   const selection = async (
-    overrides?: AgentModelOverridesV1,
+    overrides?: AgentModelOverrides,
   ): Promise<AgentRuntimeSelectionV1 | undefined> => {
     if (fixtureEnabled) {
       return fixtureSelection(overrides);
@@ -234,15 +234,18 @@ export function createAgentRuntimeFactory(
   };
 
   const managedToolDefaults = async (
-    overrides?: AgentModelOverridesV1,
+    overrides?: AgentModelOverrides,
   ): Promise<AgentManagedToolsV1 | undefined> => {
     if (fixtureEnabled) return undefined;
+    if (overrides?.schema_version === 2 && overrides.planning === null) {
+      return undefined;
+    }
     let lease: ProviderRegistryLease | undefined;
     try {
       lease = options.providerHost.retainAgentCurrent();
       const selected = resolvePlanningSelectionFromLease(
         lease,
-        overrides?.planning,
+        planningResolution(overrides),
       );
       const centralPlanning = lease.snapshot.agent_defaults.planning;
       const centralTools = lease.snapshot.agent_defaults.managed_tools;
@@ -274,7 +277,7 @@ export function createAgentRuntimeFactory(
   ): Promise<AgentPlanCandidateV2Result> => {
     const selected = resolvePlanningSelectionFromLease(
       lease,
-      effectivePlanningSelection(request),
+      planningResolutionForRequest(request),
     );
     if (selected === undefined) {
       return { reason: "agent_disabled", status: "disabled" };
@@ -380,7 +383,7 @@ export function createAgentRuntimeFactory(
   });
 
   const beginPlanning = async (
-    overrides?: AgentModelOverridesV1,
+    overrides?: AgentModelOverrides,
     trace?: AgentPlanningRuntimeTracePort,
   ): Promise<AgentRuntimePlanningAttemptV1 | undefined> => {
     if (fixtureEnabled) {
@@ -592,10 +595,12 @@ function fixtureExecutionDefaults(
 
 function resolvePlanningSelectionFromLease(
   lease: ProviderRegistryLease,
-  explicit?: AgentExactModelSelectionV1,
+  resolution: PlanningResolution = { skip_global: false },
   capabilityCatalog: AgentCapabilityCatalogV1 = capabilityCatalogFromLease(lease),
 ): Omit<AgentRuntimeSelectionV1, "resolved_model_policy"> | undefined {
-  const selected = explicit ?? lease.snapshot.agent_defaults.planning;
+  const selected = resolution.explicit ??
+    (resolution.skip_global ? undefined : lease.snapshot.agent_defaults.planning) ??
+    firstAutomaticPlanningSelection(capabilityCatalog);
   if (selected === undefined || selected.workflow_id !== undefined) return undefined;
   const model = capabilityCatalog.find((candidate) =>
     candidate.profile_id === selected.profile_id &&
@@ -631,29 +636,29 @@ function resolvePlanningSelectionFromLease(
 
 function resolveRuntimeSelectionFromLease(
   lease: ProviderRegistryLease,
-  overrides?: AgentModelOverridesV1,
+  overrides?: AgentModelOverrides,
 ): AgentRuntimeSelectionV1 | undefined {
   const capabilityCatalog = capabilityCatalogFromLease(lease);
   const planning = resolvePlanningSelectionFromLease(
     lease,
-    overrides?.planning,
+    planningResolution(overrides),
     capabilityCatalog,
   );
   if (planning === undefined) return undefined;
-  const execution = resolveExecutionSelections(
+  const executionPolicy = resolveExecutionPolicy(
     capabilityCatalog,
     lease.defaults,
     overrides?.execution,
   );
-  if (execution === undefined) return undefined;
-  const resolvedModelPolicy = deepFreeze(agentResolvedModelPolicyV1Schema.parse({
-    execution,
+  if (executionPolicy === undefined) return undefined;
+  const resolvedModelPolicy = deepFreeze(agentResolvedModelPolicyV2Schema.parse({
+    ...executionPolicy,
     planning: {
       model_id: planning.model_id,
       profile_id: planning.profile_id,
       provider_id: planning.provider_id,
     },
-    schema_version: 1,
+    schema_version: 2,
   }));
   return deepFreeze({
     ...planning,
@@ -662,34 +667,85 @@ function resolveRuntimeSelectionFromLease(
       planning.provider_id,
       planning.model_id,
       planning.snapshot_id,
-      execution,
+      executionPolicy.execution,
     ),
     resolved_model_policy: resolvedModelPolicy,
   });
 }
 
-function resolveExecutionSelections(
+function resolveExecutionPolicy(
   capabilityCatalog: AgentCapabilityCatalogV1,
   defaults: Readonly<{
     readonly [Capability in AgentExecutionModelCapability]?:
       AgentExactModelSelectionV1 | undefined;
   }>,
-  explicit: AgentExecutionModelSelectionsV1 | undefined,
-): AgentExecutionModelSelectionsV1 | undefined {
+  explicit: Partial<Record<AgentExecutionModelCapability, AgentExactModelSelectionV1 | null>> | undefined,
+): Readonly<{
+  automatic_execution: readonly AgentExecutionModelCapability[];
+  execution: AgentExecutionModelSelectionsV1;
+}> | undefined {
   const resolved: Partial<
     Record<AgentExecutionModelCapability, AgentExactModelSelectionV1>
   > = {};
+  const automatic: AgentExecutionModelCapability[] = [];
   for (const capability of agentExecutionModelCapabilities) {
+    const hasExplicit = explicit !== undefined &&
+      Object.prototype.hasOwnProperty.call(explicit, capability);
     const requested = explicit?.[capability];
+    if (hasExplicit && requested === null) {
+      automatic.push(capability);
+      continue;
+    }
     const selected = exactCatalogSelection(
       capabilityCatalog,
       requested ?? defaults[capability],
       capability,
     );
-    if (requested !== undefined && selected === undefined) return undefined;
-    if (selected !== undefined) resolved[capability] = selected;
+    if (hasExplicit && requested !== undefined && selected === undefined) return undefined;
+    if (selected === undefined) automatic.push(capability);
+    else resolved[capability] = selected;
   }
-  return deepFreeze(resolved) as AgentExecutionModelSelectionsV1;
+  return deepFreeze({
+    automatic_execution: automatic,
+    execution: resolved as AgentExecutionModelSelectionsV1,
+  });
+}
+
+interface PlanningResolution {
+  readonly explicit?: AgentExactModelSelectionV1 | undefined;
+  readonly skip_global: boolean;
+}
+
+function planningResolution(overrides?: AgentModelOverrides): PlanningResolution {
+  if (overrides?.schema_version === 2 && overrides.planning === null) {
+    return { skip_global: true };
+  }
+  return {
+    ...(overrides?.planning === undefined ? {} : { explicit: overrides.planning }),
+    skip_global: false,
+  };
+}
+
+function planningResolutionForRequest(request: AgentPlanRequestV2): PlanningResolution {
+  if (request.resolved_model_policy !== undefined) {
+    return { explicit: request.resolved_model_policy.planning, skip_global: true };
+  }
+  return planningResolution(request.model_overrides);
+}
+
+function firstAutomaticPlanningSelection(
+  capabilityCatalog: AgentCapabilityCatalogV1,
+): AgentExactModelSelectionV1 | undefined {
+  const entry = capabilityCatalog.find((candidate) =>
+    candidate.workflow === undefined && candidate.capabilities.includes("text")
+  );
+  return entry === undefined
+    ? undefined
+    : Object.freeze({
+        model_id: entry.model_id,
+        profile_id: entry.profile_id,
+        provider_id: entry.provider_id,
+      });
 }
 
 function samePlanningSelection(
@@ -705,7 +761,8 @@ function samePlanningSelection(
 function effectivePlanningSelection(
   request: AgentPlanRequestV2,
 ): AgentExactModelSelectionV1 | undefined {
-  return request.resolved_model_policy?.planning ?? request.model_overrides?.planning;
+  const selection = request.resolved_model_policy?.planning ?? request.model_overrides?.planning;
+  return selection ?? undefined;
 }
 
 function capabilityDefaultsFromLease(
