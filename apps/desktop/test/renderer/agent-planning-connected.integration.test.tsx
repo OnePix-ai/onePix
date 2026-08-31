@@ -125,6 +125,7 @@ describe("connected Renderer to Utility Agent creation", () => {
 
     expect(harness.runtimePlans).toHaveLength(1);
     expect(harness.runtimePlans[0]?.request.resolved_model_policy).toEqual({
+      automatic_execution: [],
       execution: {
         image: productionSelection,
         speech: productionSelection,
@@ -134,7 +135,7 @@ describe("connected Renderer to Utility Agent creation", () => {
         vision: productionSelection,
       },
       planning: stagingSelection,
-      schema_version: 1,
+      schema_version: 2,
     });
     expect(harness.runtimePlans[0]?.context.resolved_model_policy)
       .toEqual(harness.runtimePlans[0]?.request.resolved_model_policy);
@@ -149,7 +150,7 @@ describe("connected Renderer to Utility Agent creation", () => {
     expect(planCommand.request.request.model_overrides).toEqual({
       execution: { video: stagingSelection },
       planning: stagingSelection,
-      schema_version: 1,
+      schema_version: 2,
     });
     expect(planCommand.request.request).not.toHaveProperty("resolved_model_policy");
 

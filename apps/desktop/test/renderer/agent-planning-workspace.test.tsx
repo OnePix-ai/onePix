@@ -2204,7 +2204,7 @@ describe("inline Agent planning workspace", () => {
       .not.toHaveProperty("managed_tools");
   });
 
-  it("requires an explicit planning override when no planning default exists", async () => {
+  it("allows Automatic planning when no planning default exists", async () => {
     const harness = createWorkspaceApi();
     harness.agent.current.mockResolvedValue({
       availability: {
@@ -2243,7 +2243,8 @@ describe("inline Agent planning workspace", () => {
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
-    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
+    expect(planning).toHaveProperty("value", "__automatic__");
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false);
     const explicit = within(planning).getByRole("option", { name: "Explicit planning model" });
     await user.selectOptions(planning, explicit.getAttribute("value")!);
     expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false);
@@ -2258,7 +2259,7 @@ describe("inline Agent planning workspace", () => {
             profile_id: PROFILE_ID,
             provider_id: "explicit-planning-provider",
           },
-          schema_version: 1,
+          schema_version: 2,
         },
       }),
     }));
@@ -2280,7 +2281,7 @@ describe("inline Agent planning workspace", () => {
             profile_id: PROFILE_ID,
             provider_id: "explicit-planning-provider",
           },
-          schema_version: 1,
+          schema_version: 2,
         },
       }),
     }));
