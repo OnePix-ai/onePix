@@ -159,6 +159,9 @@ export function AgentPlanReview({
           <dd>{plan.estimates.approval_points}</dd>
         </div>
       </dl>
+      <p className="quiet-text agent-plan-estimate-note">
+        {t("agent.review.estimateNote")}
+      </p>
 
       {plan.citations.length > 0 ? (
         <div className="agent-review-section">

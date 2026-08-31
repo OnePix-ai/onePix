@@ -1012,6 +1012,44 @@ describe("inline Agent planning workspace", () => {
     expect(screen.getByRole("alert").textContent).not.toContain("Agent planning failed");
   });
 
+  it("labels plan cost and time as estimates in Simplified Chinese", async () => {
+    const estimated = agentSessionViewSchema.parse({
+      ...AWAITING,
+      plan: {
+        ...AWAITING.plan!,
+        estimates: {
+          ...AWAITING.plan!.estimates,
+          cost_microunits: 5_000_000,
+          time_ms: 300_000,
+        },
+      },
+    });
+    render(
+      <LocaleProvider
+        settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async (value) => value }}
+        systemLanguages={["zh-CN"]}
+      >
+        <AgentConversationTimeline
+          busy={false}
+          capabilityCatalog={CAPABILITY_CATALOG}
+          currentSession={estimated}
+          onApprove={vi.fn()}
+          onReject={vi.fn()}
+          onRevise={vi.fn()}
+          turns={[{ goal: "创建发布视频。", key: "turn:estimate", session: estimated }]}
+        />
+      </LocaleProvider>,
+    );
+
+    const estimates = await screen.findByLabelText("计划预估");
+    expect(within(estimates).getByText("预计成本（微单位）")).toBeDefined();
+    expect(within(estimates).getByText("5,000,000")).toBeDefined();
+    expect(within(estimates).getByText("预计耗时")).toBeDefined();
+    expect(within(estimates).getByText("300 秒")).toBeDefined();
+    expect(screen.getByText(/实际费用以服务商账单为准.*实际耗时以任务执行为准/u))
+      .toBeDefined();
+  });
+
   it("renders a failed retained plan as a failure reply without review success semantics", () => {
     const view = render(
       <AgentConversationTimeline
