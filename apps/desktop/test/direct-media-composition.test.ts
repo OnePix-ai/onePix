@@ -353,7 +353,7 @@ function providerSnapshot(
     profiles: [profile],
     revision,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 

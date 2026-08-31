@@ -122,7 +122,9 @@ function define(input: DefinitionInput): ProductionTemplateDefinition {
     accent: input.accent,
     canvas: input.canvas,
     category: input.category,
-    compatibleInputs: Object.freeze([]),
+    compatibleInputs: Object.freeze(
+      input.category === "image" ? ["image" as const] : [],
+    ),
     compatibilityParameters,
     composition: input.composition,
     displayNames: Object.freeze({

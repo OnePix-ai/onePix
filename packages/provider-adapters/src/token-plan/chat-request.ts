@@ -13,6 +13,7 @@ import type {
   ProviderHttpLimits,
   ProviderHttpRequestInput,
 } from "../http/contracts.js";
+import { composeProviderRequestTarget } from "../http/request-target.js";
 import {
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_ORIGIN,
@@ -166,8 +167,10 @@ export function buildTokenPlanChatRequest(
       operation: "non-idempotent-submit",
       proxy: null,
       redirectPolicy: "reject",
-      target: new URL(
-        `${TOKEN_PLAN_ORIGIN}${TOKEN_PLAN_CHAT_BASE_PATH}/chat/completions`,
+      target: composeProviderRequestTarget(
+        TOKEN_PLAN_ORIGIN,
+        TOKEN_PLAN_CHAT_BASE_PATH,
+        "/chat/completions",
       ),
     };
     return Object.freeze(request);

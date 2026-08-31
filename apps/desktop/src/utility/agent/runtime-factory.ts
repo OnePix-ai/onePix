@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   agentCapabilityCatalogSchema,
   agentConfigurationPlanningRequestSchema,
+  agentManagedToolsSchema,
   agentPlanCandidateV2Schema,
   agentResolvedModelPolicyV1Schema,
   type AgentCapability,
@@ -11,6 +12,7 @@ import {
   type AgentExecutionModelCapability,
   type AgentExecutionModelSelectionsV1,
   type AgentManagedToolName,
+  type AgentManagedToolsV1,
   type AgentModelOverridesV1,
   type AgentResolvedModelPolicyV1,
   type AgentContextV2,
@@ -26,6 +28,7 @@ import {
   OpenAiAgentsConfigurationPlanningAdapter,
   OpenAiAgentsPlanningAdapter,
   type AgentConfigurationPlanningPort,
+  type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
   type AgentPlanningRuntimeTracePort,
   type ConfigurationPlanningInputDefinition,
@@ -39,7 +42,10 @@ import type {
 import { taskIdSchema, type TaskId } from "@onepix/domain";
 
 import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
-import { desktopAgentPlanningExecutionSchemas } from "./planning-schemas.js";
+import {
+  desktopAgentPlanningExecutionSchemas,
+  validateDesktopAgentPlanningExecutionRequest,
+} from "./planning-schemas.js";
 
 const fixtureProfileId = "provider_profile_00000000000000000000000000";
 const fixtureDriftProfileId = "provider_profile_00000000000000000000000005";
@@ -98,6 +104,10 @@ export interface AgentRuntimeBuilderInput extends Omit<
   readonly prompt_version: string;
   readonly text_generation: TextGenerationPort;
   readonly trace?: AgentPlanningRuntimeTracePort | undefined;
+  readonly validate_execution_request: (
+    kind: AgentPlanningExecutionKind,
+    input: unknown,
+  ) => boolean;
 }
 
 export interface AgentConfigurationPlanningBuilderInput {
@@ -118,6 +128,9 @@ export interface AgentRuntimeFactory {
   configurationPlanning(
     commands: readonly ConfigurationPlanningInputDefinition[],
   ): AgentConfigurationPlanningPort;
+  managedToolDefaults(
+    overrides?: AgentModelOverridesV1,
+  ): Promise<AgentManagedToolsV1 | undefined>;
   selection(
     overrides?: AgentModelOverridesV1,
   ): Promise<AgentRuntimeSelectionV1 | undefined>;
@@ -220,6 +233,38 @@ export function createAgentRuntimeFactory(
     }
   };
 
+  const managedToolDefaults = async (
+    overrides?: AgentModelOverridesV1,
+  ): Promise<AgentManagedToolsV1 | undefined> => {
+    if (fixtureEnabled) return undefined;
+    let lease: ProviderRegistryLease | undefined;
+    try {
+      lease = options.providerHost.retainAgentCurrent();
+      const selected = resolvePlanningSelectionFromLease(
+        lease,
+        overrides?.planning,
+      );
+      const centralPlanning = lease.snapshot.agent_defaults.planning;
+      const centralTools = lease.snapshot.agent_defaults.managed_tools;
+      if (
+        selected === undefined ||
+        centralPlanning === undefined ||
+        centralTools === undefined ||
+        centralPlanning.workflow_id !== undefined ||
+        selected.model_id !== centralPlanning.model_id ||
+        selected.profile_id !== centralPlanning.profile_id ||
+        selected.provider_id !== centralPlanning.provider_id ||
+        selected.managed_tools === undefined ||
+        centralTools.tools.some((tool) => !selected.managed_tools!.includes(tool))
+      ) return undefined;
+      return deepFreeze(agentManagedToolsSchema.parse(centralTools));
+    } catch {
+      return undefined;
+    } finally {
+      lease?.release();
+    }
+  };
+
   const planWithLease = async (
     lease: ProviderRegistryLease,
     request: AgentPlanRequestV2,
@@ -280,6 +325,7 @@ export function createAgentRuntimeFactory(
       model_digest: modelDigest,
       prompt_version: request.prompt_version,
       text_generation: text,
+      validate_execution_request: validateDesktopAgentPlanningExecutionRequest,
       ...(trace === undefined ? {} : { trace }),
     });
     const result = await adapter.plan(request, context, runOptions);
@@ -521,6 +567,7 @@ export function createAgentRuntimeFactory(
       });
     },
     beginPlanning,
+    managedToolDefaults,
     runtime,
     selection,
   });
@@ -836,6 +883,7 @@ function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePor
     model_id: input.model_id,
     model_provider: modelProvider,
     prompt_version: input.prompt_version,
+    validate_execution_request: input.validate_execution_request,
     ...(input.trace === undefined ? {} : { trace: input.trace }),
   });
 }

@@ -12,7 +12,7 @@ const BODY = {
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 5,
+  schema_version: 6,
 } as const;
 
 function profileWithJson(
@@ -64,12 +64,12 @@ describe("provider configuration snapshots", () => {
       profiles: [...BODY.profiles],
       defaults: { ...BODY.defaults },
       revision: BODY.revision,
-      schema_version: 5,
+      schema_version: 6,
     });
 
     expect(first).toEqual(second);
     expect(first.snapshot_id).toBe(
-      "provider_snapshot_d3dbbcff6815e34d72a054822be395c373154fd757b5d751fdb3c5c200a1576d",
+      "provider_snapshot_b68c1ac7798fddd5a3716dac3f1ca7e4ccb189f050892ac5319a0905445c54b9",
     );
     expect(first.snapshot_id).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
     expect(Object.isFrozen(first.defaults)).toBe(true);

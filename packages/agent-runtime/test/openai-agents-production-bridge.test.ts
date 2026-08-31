@@ -144,6 +144,9 @@ describe("OpenAI Agents production bridge", () => {
       },
       retryable: true,
     });
-    expect(port.calls).toHaveLength(1);
+    expect(port.calls).toHaveLength(3);
+    expect(port.calls.slice(1).every((call) =>
+      call.prompt.includes("previous candidate failed strict schema validation")
+    )).toBe(true);
   });
 });

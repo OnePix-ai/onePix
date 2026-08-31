@@ -39,6 +39,7 @@ class FakeWorkspace implements MediaWorkspace {
   readonly temporary: string;
   readonly work: string;
   candidate: MediaCandidate | undefined;
+  readonly candidates: MediaCandidate[] = [];
   cleanupCalls = 0;
   cleanupError: Error | undefined;
   preserveCalls = 0;
@@ -68,13 +69,15 @@ class FakeWorkspace implements MediaWorkspace {
   }
 
   async createCandidate(extension: string): Promise<MediaCandidate> {
-    const root = join(this.root, "candidate-fixture");
+    const root = join(this.root, `candidate-fixture-${this.candidates.length}`);
     await mkdir(root, { mode: 0o700 });
-    this.candidate = Object.freeze({
+    const candidate = Object.freeze({
       path: join(root, `output.${extension}`),
       root,
     });
-    return this.candidate;
+    this.candidates.push(candidate);
+    this.candidate ??= candidate;
+    return candidate;
   }
 
   async preserveForDeferredRecovery(): Promise<void> {
@@ -87,6 +90,7 @@ class FakeRunner implements MediaProcessRunner {
   originalInput: Uint8Array | undefined;
   outputBytes = WAV_BYTES;
   processFailure: MediaProcessResult | undefined;
+  probeFailure: MediaProcessResult | undefined;
   probe: unknown = rawProbe("wav", "pcm_s16le", 1.25);
   measuredDuration = 1.25;
   symlinkCandidate = false;
@@ -124,7 +128,7 @@ class FakeRunner implements MediaProcessRunner {
       }
       return success();
     }
-    return { ...success(), stdout: JSON.stringify(this.probe) };
+    return this.probeFailure ?? { ...success(), stdout: JSON.stringify(this.probe) };
   }
 }
 
@@ -246,9 +250,17 @@ describe("VerifiedSpeechAudioProcessor", () => {
       executable: "ffmpeg",
     });
     expect(runner.calls[2]).toMatchObject({
-      binaryInput: { bytes: expectedBytes, maxBytes: 1_024 },
+      argv: [
+        "-v", "error", "-show_entries",
+        "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration",
+        "-of", "json", workspace.candidate!.path,
+      ],
+      candidatePaths: [workspace.candidates[1]!.path],
+      candidateRoot: workspace.candidates[1]!.root,
       executable: "ffprobe",
     });
+    expect(runner.calls[2]?.binaryInput).toBeUndefined();
+    expect(workspace.candidates).toHaveLength(2);
     expect(runner.sourceWasCopied).toBe(true);
     expect(result).toEqual({
       bytes: expectedBytes,
@@ -353,14 +365,14 @@ describe("VerifiedSpeechAudioProcessor", () => {
   });
 
   it.each([
-    ["empty candidate", new Uint8Array(), rawProbe("wav", "pcm_s16le", 1)],
-    ["wrong magic", new Uint8Array([1, 2, 3, 4]), rawProbe("wav", "pcm_s16le", 1)],
-    ["wrong codec", WAV_BYTES, rawProbe("wav", "mp3", 1)],
-    ["wrong channels", WAV_BYTES, rawProbe("wav", "pcm_s16le", 1, { channels: 2 })],
-    ["wrong sample rate", WAV_BYTES, rawProbe("wav", "pcm_s16le", 1, { sample_rate: "48000" })],
-    ["duration overflow", WAV_BYTES, rawProbe("wav", "pcm_s16le", 2.001)],
-    ["malformed probe", WAV_BYTES, { path: "/private/output.wav", token: "secret" }],
-  ])("rejects %s as a safe output failure", async (_name, bytes, probe) => {
+    ["empty candidate", new Uint8Array(), rawProbe("wav", "pcm_s16le", 1), "candidate"],
+    ["wrong magic", new Uint8Array([1, 2, 3, 4]), rawProbe("wav", "pcm_s16le", 1), "candidate"],
+    ["wrong codec", WAV_BYTES, rawProbe("wav", "mp3", 1), "spec"],
+    ["wrong channels", WAV_BYTES, rawProbe("wav", "pcm_s16le", 1, { channels: 2 }), "spec"],
+    ["wrong sample rate", WAV_BYTES, rawProbe("wav", "pcm_s16le", 1, { sample_rate: "48000" }), "spec"],
+    ["duration overflow", WAV_BYTES, rawProbe("wav", "pcm_s16le", 2.001), "duration"],
+    ["malformed probe", WAV_BYTES, { path: "/private/output.wav", token: "secret" }, "probe-output"],
+  ])("rejects %s as a safe output failure", async (_name, bytes, probe, failureClass) => {
     const { processor, runner, workspace } = await fixture();
     runner.outputBytes = bytes;
     runner.probe = probe;
@@ -369,11 +381,46 @@ describe("VerifiedSpeechAudioProcessor", () => {
       .rejects.toMatchObject({
         diagnostic: {
           code: "MEDIA_OUTPUT_INVALID",
-          detail: "Speech audio output is invalid",
+          detail: `Speech audio output is invalid:${failureClass}`,
           stage: "speech",
         },
       });
     expect(workspace.cleanupCalls).toBe(1);
+  });
+
+  it("classifies invalid FFmpeg duration progress", async () => {
+    const { processor, runner } = await fixture();
+    runner.measuredDuration = Number.NaN;
+
+    await expect(processor.process(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        diagnostic: {
+          code: "MEDIA_OUTPUT_INVALID",
+          detail: "Speech audio output is invalid:duration",
+        },
+      });
+  });
+
+  it("classifies an FFprobe process failure", async () => {
+    const { processor, runner } = await fixture();
+    runner.probeFailure = {
+      diagnostic: {
+        code: "MEDIA_PROCESS_FAILED",
+        correlation_id: CORRELATION_ID,
+        detail: "Media process failed",
+        retryable: false,
+        stage: "media",
+      },
+      ok: false,
+    };
+
+    await expect(processor.process(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        diagnostic: {
+          code: "MEDIA_OUTPUT_INVALID",
+          detail: "Speech audio output is invalid:probe-process",
+        },
+      });
   });
 
   it("rejects oversized and symlinked candidates", async () => {

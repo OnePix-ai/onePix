@@ -54,6 +54,7 @@ import {
   type RunningHubWorkflowBundle,
   type DirectMediaTaskRecovery,
   type DirectSpeechAudioFinalizerPort,
+  type DirectSpeechAudioRetrieverPort,
   type DirectTtsHttpTransport,
   type WorkflowResourceResolver,
   type WorkflowResultMaterializer,
@@ -87,6 +88,9 @@ export interface UtilityProviderHostDependencies {
   readonly directMedia?: UtilityDirectMediaHostDependencies;
   readonly directRealtime?: TokenPlanRealtimeAdapterDependencies;
   readonly directSpeech?: {
+    readonly createRetriever?: (
+      profile: SafeProviderProfileV4,
+    ) => DirectSpeechAudioRetrieverPort;
     readonly finalizer: DirectSpeechAudioFinalizerPort;
     readonly http: DirectTtsHttpTransport;
   };
@@ -131,6 +135,7 @@ export interface UtilityDirectMediaRegistrationInput {
   readonly speech?: {
     readonly finalizer: DirectSpeechAudioFinalizerPort;
     readonly http: DirectTtsHttpTransport;
+    readonly retriever?: DirectSpeechAudioRetrieverPort;
   };
 }
 
@@ -889,9 +894,20 @@ function buildRegistry(
       const realtimeEnabled = tokenPlan && profile.enabled && profile.models.some(
         ({ capabilities }) => capabilities.includes("realtime-speech"),
       );
-      const directSpeech = speechEnabled
+      const directSpeechDependencies = speechEnabled
         ? dependencies.directSpeech
         : undefined;
+      const directSpeech = directSpeechDependencies === undefined
+        ? undefined
+        : {
+            finalizer: directSpeechDependencies.finalizer,
+            http: directSpeechDependencies.http,
+            ...(directSpeechDependencies.createRetriever === undefined
+              ? {}
+              : {
+                  retriever: directSpeechDependencies.createRetriever(profile),
+                }),
+          };
       const directRealtime = realtimeEnabled
         ? dependencies.directRealtime
         : undefined;
@@ -1237,7 +1253,7 @@ function emptySnapshot(): ProviderConfigSnapshot {
     profiles: [],
     revision: 0,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 

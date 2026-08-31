@@ -33,6 +33,7 @@ const PROFILE_ID = "provider_profile_01ji0000000000000000000000" as const;
 const TASK_ID = "task_01ji0000000000000000000000" as const;
 const CREDENTIAL_REF = "credential_01ji0000000000000000000000" as const;
 const VERSION = "2026-08-23";
+const materializationRequests: DirectMediaMaterializationRequest[] = [];
 
 class Clock implements ProviderSemaphoreClock {
   now(): number { return 0; }
@@ -46,10 +47,37 @@ class Clock implements ProviderSemaphoreClock {
 
 class Http implements ProviderMediaHttpTransport {
   readonly requests: ProviderMediaHttpRequest[] = [];
+  readonly #qwen: boolean;
+
+  constructor(qwen: boolean) {
+    this.#qwen = qwen;
+  }
+
   async request(input: ProviderMediaHttpRequest): Promise<ProviderHttpResponse> {
     this.requests.push(input);
     return {
-      body: new TextEncoder().encode(JSON.stringify({
+      body: new TextEncoder().encode(JSON.stringify(this.#qwen ? {
+        output: {
+          choices: [{
+            finish_reason: "stop",
+            message: {
+              content: [{
+                image: "http://result-tokenplan.oss-cn-beijing.aliyuncs.com/image.png",
+              }],
+              role: "assistant",
+            },
+          }],
+        },
+        request_id: "request-token-plan-qwen-image",
+        usage: {
+          input_image_count: 0,
+          input_image_type: "qima_input_1k",
+          output_height: 1024,
+          output_image_count: 1,
+          output_image_type: "qima_output_1k",
+          output_width: 1024,
+        },
+      } : {
         output: {
           choices: [{
             finish_reason: "stop",
@@ -134,7 +162,7 @@ function snapshot(selected: SafeProviderProfileV4): ProviderConfigSnapshot {
     defaults: {},
     profiles: [selected],
     revision: 1,
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 
@@ -159,6 +187,7 @@ const resources: DirectMediaResourceResolver = {
 };
 const materializer: DirectMediaResultMaterializer = {
   async materialize(input: DirectMediaMaterializationRequest) {
+    materializationRequests.push(input);
     return directMediaMaterializedResultSchema.parse({
       artifact: {
         digest: "d".repeat(64),
@@ -185,9 +214,9 @@ const store = {
 function adapterFor(selectedModel: ModelDescriptor) {
   const selectedProfile = profile(selectedModel);
   const clock = new Clock();
-  const http = new Http();
   const parameters = tokenPlanImageParameterValidator(selectedModel.model_id);
   const qwen = selectedModel.model_id === "qwen-image-3.0-pro";
+  const http = new Http(qwen);
   const binding = createDirectMediaModelBinding({
     model: selectedModel,
     parameters,
@@ -253,6 +282,10 @@ describe("Token Plan Image adapter", () => {
 
     await expect(adapter.generate(request, new AbortController().signal))
       .resolves.toMatchObject({ task_id: TASK_ID, width: 1024 });
+    expect(materializationRequests.at(-1)?.source).toEqual({
+      kind: "url",
+      url: "https://result-tokenplan.oss-cn-beijing.aliyuncs.com/image.png",
+    });
     expect(http.requests[0]).toMatchObject({
       origin: "https://token-plan.cn-beijing.maas.aliyuncs.com",
       path: "/api/v1/services/aigc/multimodal-generation/generation",

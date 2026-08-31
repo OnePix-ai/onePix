@@ -3,6 +3,7 @@ import { isProxy } from "node:util/types";
 import type { ArtifactStore } from "@onepix/application";
 import {
   MAX_SPEECH_AUDIO_BYTES,
+  MediaExecutionError,
   type VerifiedSpeechAudio,
   type VerifiedSpeechAudioProcessor,
 } from "@onepix/media/node";
@@ -10,7 +11,11 @@ import {
   speechBudgetSchema,
   speechFormatSchema,
 } from "@onepix/model-ports";
-import type { DirectSpeechAudioFinalizerPort } from "@onepix/provider-adapters";
+import {
+  DirectSpeechAudioFinalizationError,
+  type DirectSpeechAudioFinalizationFailureKind,
+  type DirectSpeechAudioFinalizerPort,
+} from "@onepix/provider-adapters";
 
 import type { UtilityStandardIds } from "../standard/services.js";
 import { createUtilitySpeechArtifactWriter } from "./artifacts.js";
@@ -62,10 +67,12 @@ export function createUtilityDirectSpeechFinalizer(
       let source: Uint8Array | undefined;
       let normalized: Uint8Array | undefined;
       let processorOwned: Uint8Array | undefined;
+      let failureKind: DirectSpeechAudioFinalizationFailureKind = "input-invalid";
       try {
         throwIfAborted(signal);
         const input = snapshotInput(untrustedInput);
         source = input.bytes;
+        failureKind = "process-failed";
         const verified = await Reflect.apply(process, processor, [{
           budget: {
             max_bytes: MAX_SPEECH_AUDIO_BYTES,
@@ -78,9 +85,11 @@ export function createUtilityDirectSpeechFinalizer(
           task_id: input.task_id,
         }, signal]);
         throwIfAborted(signal);
+        failureKind = "output-invalid";
         const output = snapshotVerified(verified, input);
         processorOwned = output.source_bytes;
         normalized = output.bytes;
+        failureKind = "storage-failed";
         const artifact = await writer.write({
           bytes: normalized,
           format: output.format,
@@ -95,11 +104,13 @@ export function createUtilityDirectSpeechFinalizer(
           format: output.format,
           sample_rate: output.sample_rate,
         });
-      } catch {
+      } catch (error) {
         if (signal instanceof AbortSignal && signal.aborted) {
           throw signal.reason ?? new DOMException("Cancelled", "AbortError");
         }
-        throw new TypeError(FINALIZATION_FAILED);
+        throw new DirectSpeechAudioFinalizationError(
+          mediaFinalizationFailureKind(error, failureKind),
+        );
       } finally {
         source?.fill(0);
         normalized?.fill(0);
@@ -107,6 +118,29 @@ export function createUtilityDirectSpeechFinalizer(
       }
     },
   });
+}
+
+function mediaFinalizationFailureKind(
+  error: unknown,
+  fallback: DirectSpeechAudioFinalizationFailureKind,
+): DirectSpeechAudioFinalizationFailureKind {
+  if (!(error instanceof MediaExecutionError)) return fallback;
+  const outputClass =
+    /^Speech audio output is invalid:(candidate|duration|integrity|probe-output|probe-process|spec)$/u
+      .exec(error.diagnostic.detail)?.[1];
+  if (outputClass !== undefined) {
+    return `output-${outputClass}-invalid` as DirectSpeechAudioFinalizationFailureKind;
+  }
+  switch (error.diagnostic.code) {
+    case "MEDIA_INPUT_INVALID":
+      return "input-invalid";
+    case "MEDIA_OUTPUT_INVALID":
+      return "output-invalid";
+    case "MEDIA_TIMEOUT":
+      return "timeout";
+    default:
+      return "process-failed";
+  }
 }
 
 function snapshotInput(

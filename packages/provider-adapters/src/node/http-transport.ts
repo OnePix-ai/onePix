@@ -1113,14 +1113,24 @@ async function resolveCredentialLease(
   signal: AbortSignal,
 ) {
   if (signal.aborted) throw new RequestAbortedError();
-  return raceWithSignalAbort(
-    resolver.resolve(
-      credential.credential_ref,
-      credential.purpose,
+  try {
+    return await raceWithSignalAbort(
+      resolver.resolve(
+        credential.credential_ref,
+        credential.purpose,
+        signal,
+      ),
       signal,
-    ),
-    signal,
-  );
+    );
+  } catch (error) {
+    if (
+      error instanceof ProviderOperationError ||
+      error instanceof RequestAbortedError
+    ) {
+      throw error;
+    }
+    throw configInvalid();
+  }
 }
 
 async function raceWithSignalAbort<T>(

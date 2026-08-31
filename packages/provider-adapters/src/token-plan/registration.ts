@@ -77,7 +77,7 @@ export interface CreateTokenPlanRegistrationInput
   >;
   readonly speech?: Pick<
     DirectTtsAdapterDependencies,
-    "finalizer" | "http"
+    "finalizer" | "http" | "retriever"
   >;
   readonly vision: Pick<
     TokenPlanVisionAdapterDependencies,
@@ -362,6 +362,9 @@ export function createTokenPlanRegistration(
             concurrency: dependencies.concurrency,
             finalizer: input.speech.finalizer,
             http: input.speech.http,
+            ...(input.speech.retriever === undefined
+              ? {}
+              : { retriever: input.speech.retriever }),
             snapshot_id: dependencies.snapshot_id,
           },
         );

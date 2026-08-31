@@ -193,7 +193,7 @@ function fixtureLease(): ProviderRegistryLease {
       defaults: {},
       profiles: [fixtureProfile()],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
       snapshot_id: fixtureSnapshotId,
     }),
   );

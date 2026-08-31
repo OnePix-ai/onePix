@@ -25,7 +25,6 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 import {
-  resourceRefSchema,
   type ArtifactRef,
   type PlaybackRef,
   type PreviewRef,
@@ -50,6 +49,7 @@ import {
 } from "@onepix/resources/node";
 import {
   FileDocumentStore,
+  FsArtifactStore,
   FsProjectRepository,
   FsRenderStyleRepository,
   FsTaskResourceUsageStore,
@@ -160,6 +160,7 @@ import {
 } from "./agent-document-import-service.js";
 import { ProjectFileService } from "./project-file-service.js";
 import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
+import { createRenderContentReader } from "./render-content-reader.js";
 import { ProjectService } from "./project-service.js";
 import { ProjectInformationService } from
   "./project-information-service.js";
@@ -423,6 +424,10 @@ async function bootstrap(): Promise<void> {
   const globalWorkspaceRoot = layout.workspaceRoot;
   const projectLeaseRoot = layout.projectLeasesRoot;
   const taskResourceStore = new TaskResourceStore(tasksRoot);
+  const renderContentReader = createRenderContentReader({
+    artifacts: new FsArtifactStore(tasksRoot, { now: () => new Date() }),
+    resources: taskResourceStore,
+  });
   const taskResourceUsage = new FsTaskResourceUsageStore(tasksRoot);
   const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
   const projects = new FsProjectRepository(layout.projectsRoot);
@@ -982,29 +987,7 @@ async function bootstrap(): Promise<void> {
     createChannel: createElectronRenderBridgeChannel,
     pool: new RenderWindowPool(
       createRenderWindowExecutor({
-        content: {
-          async read(target, expected, ownerTaskId) {
-            const reference = resourceRefSchema.parse({
-              digest: expected.sha256,
-              id: target,
-              schema_version: 1,
-              task_id: ownerTaskId,
-            });
-            const resolution = await taskResourceStore.resolve(reference);
-            if (
-              resolution.size !== expected.size ||
-              resolution.size > expected.maxBytes
-            ) {
-              throw new TypeError("Task resource is unavailable");
-            }
-            return {
-              bytes: resolution.bytes,
-              close: async () => undefined,
-              mediaType: resolution.mediaType,
-              sha256: resolution.reference.digest,
-            };
-          },
-        },
+        content: renderContentReader,
         createBootstrap: createVerifiedRenderBootstrapFactory({
           loader: templateLoader,
           registry: renderGrantRegistry,

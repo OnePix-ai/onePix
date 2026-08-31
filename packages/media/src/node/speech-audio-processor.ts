@@ -9,7 +9,11 @@ import type { TaskId } from "@onepix/domain";
 import type { MediaDiagnostic, MediaDiagnosticCode } from "../contracts/diagnostic.js";
 import type { NormalizedProbe } from "../contracts/probe.js";
 import { MediaExecutionError } from "./media-executor.js";
-import { FfmpegProbeAdapter, type MediaProcessRunner } from "./probe-adapter.js";
+import {
+  FfmpegProbeAdapter,
+  isMediaProbeExecutionError,
+  type MediaProcessRunner,
+} from "./probe-adapter.js";
 import { MediaProcessSupervisor } from "./process-supervisor.js";
 import type { VerifiedFfmpegRuntime } from "./runtime-verifier.js";
 import {
@@ -91,6 +95,14 @@ interface CandidateCapture {
   readonly identity: CandidateIdentity;
   readonly storage: Uint8Array;
 }
+
+type SpeechAudioOutputFailureClass =
+  | "candidate"
+  | "duration"
+  | "integrity"
+  | "probe-output"
+  | "probe-process"
+  | "spec";
 
 export class VerifiedSpeechAudioProcessor {
   readonly #resolveRuntime: VerifiedSpeechAudioProcessorOptions["resolveRuntime"];
@@ -263,12 +275,13 @@ async function verifyCandidate(
   let first: CandidateCapture | undefined;
   let second: CandidateCapture | undefined;
   let durationBytes: Uint8Array | undefined;
-  let probeBytes: Uint8Array | undefined;
+  let failureClass: SpeechAudioOutputFailureClass = "candidate";
   try {
     first = await readCandidate(candidate, request.budget.max_bytes);
     if (!matchesMagic(first.bytes, request.format)) {
-      throw outputError(request.correlation_id);
+      throw outputError(request.correlation_id, "candidate");
     }
+    failureClass = "duration";
     durationBytes = new Uint8Array(first.bytes);
     const duration = await measureSpeechDuration(
       runner,
@@ -277,45 +290,55 @@ async function verifyCandidate(
       request,
       signal,
     );
-    probeBytes = new Uint8Array(first.bytes);
+    failureClass = "probe-output";
+    const probeCandidate = await workspace.createCandidate("probe");
+    await validateCandidate(probeCandidate, workspace, "probe");
     let probe: NormalizedProbe;
     try {
-      probe = await new FfmpegProbeAdapter(runner).probe("pipe:0", {
-        binaryInput: {
-          bytes: probeBytes,
-          maxBytes: request.budget.max_bytes,
-        },
+      probe = await new FfmpegProbeAdapter(runner).probe(candidate.path, {
+        candidatePath: probeCandidate.path,
+        candidateRoot: probeCandidate.root,
         correlationId: request.correlation_id,
         cwd: workspace.work,
         durationFallbackSeconds: duration,
         signal,
       });
-    } catch {
+    } catch (error) {
       assertLive(signal, request.correlation_id);
-      throw outputError(request.correlation_id);
+      throw outputError(
+        request.correlation_id,
+        isMediaProbeExecutionError(error) && error.probeFailureKind === "process"
+          ? "probe-process"
+          : "probe-output",
+      );
     }
     assertLive(signal, request.correlation_id);
     const stream = probe.streams[0];
     const codec = request.format === "wav" ? "pcm_s16le" : "mp3";
     if (
       probe.format.format_name !== request.format ||
-      !Number.isFinite(probe.format.duration) ||
-      probe.format.duration <= 0 ||
-      probe.format.duration > request.budget.max_duration_seconds ||
       probe.streams.length !== 1 ||
       stream?.codec_type !== "audio" ||
       stream.codec_name !== codec ||
       stream.channels !== 1 ||
       stream.sample_rate !== 24_000
     ) {
-      throw outputError(request.correlation_id);
+      throw outputError(request.correlation_id, "spec");
     }
+    if (
+      !Number.isFinite(probe.format.duration) ||
+      probe.format.duration <= 0 ||
+      probe.format.duration > request.budget.max_duration_seconds
+    ) {
+      throw outputError(request.correlation_id, "duration");
+    }
+    failureClass = "integrity";
     second = await readCandidate(candidate, request.budget.max_bytes);
     if (
       !sameIdentity(first.identity, second.identity) ||
       first.digest !== second.digest
     ) {
-      throw outputError(request.correlation_id);
+      throw outputError(request.correlation_id, "integrity");
     }
     return Object.freeze({
       bytes: new Uint8Array(second.bytes),
@@ -326,10 +349,9 @@ async function verifyCandidate(
     });
   } catch (error) {
     if (error instanceof MediaExecutionError) throw error;
-    throw outputError(request.correlation_id);
+    throw outputError(request.correlation_id, failureClass);
   } finally {
     if (durationBytes !== undefined) zero(durationBytes);
-    if (probeBytes !== undefined) zero(probeBytes);
     if (first !== undefined) zero(first.storage);
     if (second !== undefined) zero(second.storage);
   }
@@ -359,10 +381,10 @@ async function measureSpeechDuration(
     signal,
     timeoutMs: PROCESS_TIMEOUT_MS,
   });
-  if (!result.ok) throw outputError(request.correlation_id);
+  if (!result.ok) throw outputError(request.correlation_id, "duration");
   const duration = parseSpeechDurationProgress(result.stdout);
   if (duration > request.budget.max_duration_seconds) {
-    throw outputError(request.correlation_id);
+    throw outputError(request.correlation_id, "duration");
   }
   return duration;
 }
@@ -537,7 +559,7 @@ async function validateWorkspace(
 async function validateCandidate(
   candidate: MediaCandidate,
   workspace: MediaWorkspace,
-  extension: "mp3" | "wav",
+  extension: "mp3" | "probe" | "wav",
 ): Promise<void> {
   if (
     candidate === null ||
@@ -744,11 +766,14 @@ function normalizeFailure(
   );
 }
 
-function outputError(correlationId: string): MediaExecutionError {
+function outputError(
+  correlationId: string,
+  failureClass: SpeechAudioOutputFailureClass,
+): MediaExecutionError {
   return processingError(
     correlationId,
     "MEDIA_OUTPUT_INVALID",
-    "Speech audio output is invalid",
+    `Speech audio output is invalid:${failureClass}`,
   );
 }
 

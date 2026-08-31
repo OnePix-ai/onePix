@@ -28,6 +28,7 @@ import {
   modelDescriptorSchema,
   modelIdSchema,
   providerEditableFieldNameSchema,
+  providerManagedToolsSchema,
   providerProfileConfigSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
@@ -397,6 +398,12 @@ function refineRendererProviderProfile(
 
 export const rendererProviderProfileSchema = z.object({
   ...providerProfileFields,
+  agent_default: z.object({
+    managed_tools: providerManagedToolsSchema.optional(),
+    model_id: modelIdSchema,
+    profile_id: providerProfileIdSchema,
+    provider_id: providerIdSchema,
+  }).strict().optional(),
   connection_mode: z.enum(["local-validation", "remote-safe"]).optional(),
   credential_configured: z.boolean(),
   editable_config: rendererEditableConfigSchema,
@@ -505,6 +512,7 @@ const providerSetDefaultValueSchema = providerSetDefaultRequestSchema.extend({
   provider_id: providerIdSchema,
 }).strict();
 const providerAgentDefaultSetRequestSchema = z.object({
+  managed_tools: providerManagedToolsSchema.optional(),
   model_id: z.string().min(1).max(128),
   profile_id: providerProfileIdSchema,
 }).strict();

@@ -176,7 +176,7 @@ describe("provider contracts", () => {
       defaults: { "realtime-speech": selection },
       profiles: [realtimeProfile],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
     } as const;
 
     expect(providerConfigSnapshotBodySchema.parse(body)).toMatchObject(body);
@@ -202,19 +202,32 @@ describe("provider contracts", () => {
     })).toThrow();
   });
 
-  it("advances canonical snapshots to V5 with separate Agent planning defaults", () => {
-    const profile = enabledTextProfile();
+  it("advances canonical snapshots to V6 with compatible Agent Harness defaults", () => {
+    const managedModel = {
+      ...textModel,
+      managed_tools: ["web_search", "web_extractor"],
+    } as const;
+    const profile = safeProviderProfileV4Schema.parse({
+      ...enabledTextProfile(),
+      models: [managedModel],
+    });
     const selection = {
-      model_id: textModel.model_id,
+      model_id: managedModel.model_id,
       profile_id: profile.profile_id,
       provider_id: profile.provider_id,
     };
     const body = {
-      agent_defaults: { planning: selection },
+      agent_defaults: {
+        managed_tools: {
+          max_calls: 2,
+          tools: ["web_search", "web_extractor"],
+        },
+        planning: selection,
+      },
       defaults: { text: selection },
       profiles: [profile],
       revision: 4,
-      schema_version: 5,
+      schema_version: 6,
     } as const;
 
     expect(providerConfigSnapshotBodySchema.parse(body)).toEqual(body);
@@ -230,6 +243,81 @@ describe("provider contracts", () => {
         planning: { ...selection, model_id: "missing-model" },
       },
     })).toThrow();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      agent_defaults: { managed_tools: body.agent_defaults.managed_tools },
+    })).toThrow();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      agent_defaults: {
+        ...body.agent_defaults,
+        managed_tools: { max_calls: 9, tools: ["web_search"] },
+      },
+    })).toThrow();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      agent_defaults: {
+        ...body.agent_defaults,
+        managed_tools: {
+          max_calls: 2,
+          tools: ["web_search", "web_search"],
+        },
+      },
+    })).toThrow();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      agent_defaults: {
+        ...body.agent_defaults,
+        managed_tools: { max_calls: 1, tools: ["web_extractor"] },
+      },
+    })).toThrow();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      agent_defaults: {
+        ...body.agent_defaults,
+        managed_tools: { max_calls: 1, tools: ["code_interpreter"] },
+      },
+    })).toThrow();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      profiles: [{
+        ...profile,
+        models: [{ ...managedModel, verified: false }],
+      }],
+    })).toThrow();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      profiles: [{
+        ...profile,
+        models: [{
+          ...managedModel,
+          capabilities: ["image"],
+          input_modalities: ["text"],
+          output_modalities: ["image"],
+        }],
+      }],
+    })).toThrow();
+  });
+
+  it("migrates V5 snapshots to V6 without enabling Harness tools", () => {
+    const profile = enabledTextProfile();
+    const selection = {
+      model_id: textModel.model_id,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    };
+    const legacy = {
+      agent_defaults: { planning: selection },
+      defaults: { text: selection },
+      profiles: [profile],
+      revision: 5,
+      schema_version: 5,
+    } as const;
+
+    const migrated = migrateProviderSnapshotBody(legacy);
+
+    expect(migrated).toEqual({ ...legacy, schema_version: 6 });
+    expect(migrated.agent_defaults).not.toHaveProperty("managed_tools");
   });
 
   it("migrates a V4 body once without a legacy catalog", () => {
@@ -251,7 +339,7 @@ describe("provider contracts", () => {
       defaults,
       profiles: [profile],
       revision: 4,
-      schema_version: 5,
+      schema_version: 6,
     });
   });
 
@@ -403,7 +491,7 @@ describe("provider contracts", () => {
 
     const migrated = migrateProviderSnapshotBody(body, TEST_MIGRATION_CATALOG);
 
-    expect(migrated.schema_version).toBe(5);
+    expect(migrated.schema_version).toBe(6);
     expect(migrated.agent_defaults.planning).toEqual(migrated.defaults.text);
     expect(migrated.profiles.map(({ alias }) => alias)).toEqual([
       "OpenAI-compatible Text",
@@ -637,7 +725,7 @@ describe("provider contracts", () => {
         template_version: 1,
       }],
       revision: 7,
-      schema_version: 5,
+      schema_version: 6,
     });
   });
 
@@ -682,7 +770,7 @@ describe("provider contracts", () => {
         credential_kind: "none",
         result_origins: [],
       }],
-      schema_version: 5,
+      schema_version: 6,
     });
     expect(migrated.profiles[1]).not.toHaveProperty("credential_ref");
   });
@@ -1285,7 +1373,7 @@ describe("provider contracts", () => {
       },
       profiles: [profile],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
     }).profiles).toHaveLength(1);
     expect(() => safeProviderProfileV4Schema.parse({
       ...profile,
@@ -1302,7 +1390,7 @@ describe("provider contracts", () => {
       },
       profiles: [profile],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
     })).toThrow();
   });
 
@@ -1343,7 +1431,7 @@ describe("provider contracts", () => {
       },
       profiles: [disabledProfile],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
     })).toThrow();
   });
 
@@ -1409,7 +1497,7 @@ describe("provider contracts", () => {
       },
       profiles,
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
     }).profiles).toHaveLength(2);
   });
 
@@ -1458,7 +1546,7 @@ describe("provider contracts", () => {
       },
       profiles: [firstProfile, secondProfile],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
     }).defaults.text?.profile_id).toBe(firstProfile.profile_id);
     expect(() => providerConfigSnapshotBodySchema.parse({
       agent_defaults: {},
@@ -1471,7 +1559,7 @@ describe("provider contracts", () => {
       },
       profiles: [firstProfile, secondProfile],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
     })).toThrow();
   });
 
@@ -1505,7 +1593,7 @@ describe("provider contracts", () => {
       defaults: {},
       profiles: [profile, { ...profile, display_name: "Duplicate Text" }],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
     })).toThrow();
   });
 
@@ -1569,7 +1657,7 @@ describe("provider contracts", () => {
       },
       profiles: [profile],
       revision: 1,
-      schema_version: 5,
+      schema_version: 6,
       snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
     }).snapshot_id).toHaveLength("provider_snapshot_".length + 64);
   });

@@ -415,7 +415,10 @@ function createAssets(
       assertOutput(request.output, request.task_id, "video");
       if (request.video_fps !== 30) throw planningFailure;
       let visual = request.visual;
-      if (request.template.compatible_resource_fields.includes("visual")) {
+      if (
+        request.visual.kind === "image" &&
+        request.template.compatible_resource_fields.includes("visual")
+      ) {
         const rendered = await standard.assets.render({
           budget: {
             max_bytes: mediaLimits.maxPngBytes,
@@ -433,7 +436,7 @@ function createAssets(
           resource_grants: { visual: request.visual },
           task_id: request.task_id,
         }, signal);
-        if (request.visual.kind === "image") visual = rendered.artifact;
+        visual = rendered.artifact;
       }
       return dependencies.media.segment(planSegment({
         duration: request.duration_ms / 1_000,

@@ -153,6 +153,26 @@ describe("Alibaba Token Plan Responses codec", () => {
     );
   });
 
+  it("decodes an exact JSON code fence from managed model output", () => {
+    const result = decodeAlibabaResponsesResponse(model(), request(), {
+      model: "qwen3.8-max",
+      object: "response",
+      output: [{
+        content: [{
+          annotations: [],
+          text: "```json\n{\"answer\":\"verified\"}\n```",
+          type: "output_text",
+        }],
+        role: "assistant",
+        status: "completed",
+        type: "message",
+      }],
+      status: "completed",
+    }, 37);
+
+    expect(result.response).toEqual({ answer: "verified" });
+  });
+
   it("sanitizes image-search results and rejects unrequested or malformed output", () => {
     const imageRequest = managedTextGenerationRequestSchema.parse({
       ...request(),

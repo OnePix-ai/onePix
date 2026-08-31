@@ -52,6 +52,7 @@ const webp = Buffer.from(
   "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89",
   "base64",
 );
+const mp3 = Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00]);
 
 const roots: string[] = [];
 const httpServers: Server[] = [];
@@ -423,6 +424,31 @@ describe("VerifiedDownloadAdapter policy and transport", () => {
       automaticRedirects: false,
       requestTarget: "/provider-output.png?signature=private",
     });
+    expect(setup.artifacts.puts).toEqual([]);
+    expect(await readdir(setup.root)).toEqual([]);
+  });
+
+  it("retrieves bounded provider audio bytes without publishing an artifact", async () => {
+    const setup = await fixture({
+      http: {
+        async request() {
+          return response([mp3], {
+            rawHeaders: [
+              ["content-length", String(mp3.byteLength)],
+              ["content-type", "audio/mpeg"],
+            ],
+          });
+        },
+      },
+    });
+
+    const retrieved = await setup.adapter.retrieveOutput({
+      mediaKind: "audio",
+      source: "https://media.example.test/provider-output.mp3?signature=private",
+    });
+
+    expect(retrieved).toMatchObject({ mimeType: "audio/mpeg" });
+    expect(Buffer.from(retrieved.bytes)).toEqual(mp3);
     expect(setup.artifacts.puts).toEqual([]);
     expect(await readdir(setup.root)).toEqual([]);
   });

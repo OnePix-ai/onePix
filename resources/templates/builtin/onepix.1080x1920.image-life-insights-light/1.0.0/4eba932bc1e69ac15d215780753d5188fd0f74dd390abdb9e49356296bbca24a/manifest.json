@@ -1,0 +1,132 @@
+{
+  "agentMetadata": {
+    "compatibleInputs": [
+      "image"
+    ],
+    "summary": "明亮生活洞察 / A cascading light layout for reflective everyday notes.",
+    "tags": [
+      "onepix",
+      "production",
+      "image",
+      "insight-light"
+    ],
+    "visualTraits": [
+      "composition:light-insight-cascade",
+      "accent:#139978",
+      "light",
+      "reflection",
+      "cascade"
+    ]
+  },
+  "assets": [
+    {
+      "path": "assets/editorial.webp",
+      "role": "decoration"
+    }
+  ],
+  "capabilities": {
+    "inputs": [
+      "image"
+    ],
+    "media": [
+      "image"
+    ]
+  },
+  "canvas": {
+    "dpr": 1,
+    "height": 1920,
+    "width": 1080
+  },
+  "category": "image",
+  "displayName": "明亮洞察",
+  "entry": "index.html",
+  "files": [
+    {
+      "license": "Project-owned",
+      "mediaType": "image/webp",
+      "path": "assets/editorial.webp",
+      "sha256": "294a65e94ce29361be5ad72049604093902adc40eee6183fb272e79c85eb8dae",
+      "size": 145516
+    },
+    {
+      "license": "OFL-1.1",
+      "mediaType": "font/woff2",
+      "path": "fonts/NotoSans.woff2",
+      "sha256": "086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add",
+      "size": 35840
+    },
+    {
+      "license": "OFL-1.1",
+      "mediaType": "font/woff2",
+      "path": "fonts/NotoSansSC.woff2",
+      "sha256": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
+      "size": 7779480
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/html",
+      "path": "index.html",
+      "sha256": "28f63db68f2ebb6efc3b8aec09c859334dea9a85f0466eb01acedd111be221c6",
+      "size": 1224
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/css",
+      "path": "styles/base.css",
+      "sha256": "87385b389c3e2b2faae010122d6f3ba93b8ccb8163965f617af551a71ab9ccd2",
+      "size": 2138
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/css",
+      "path": "styles/variant.css",
+      "sha256": "b3b73b53641bd8f8e6bf339cec95ea5c15ae31bdfe00892e93b8b15046f327d9",
+      "size": 337
+    }
+  ],
+  "fonts": [
+    {
+      "family": "onePix Sans",
+      "path": "fonts/NotoSans.woff2",
+      "style": "normal",
+      "weight": 400
+    },
+    {
+      "family": "onePix Sans SC",
+      "path": "fonts/NotoSansSC.woff2",
+      "style": "normal",
+      "weight": 400
+    }
+  ],
+  "hidden": false,
+  "id": "onepix.1080x1920.image-life-insights-light",
+  "parameters": {
+    "author": {
+      "default": "@onePix",
+      "type": "string"
+    },
+    "brand": {
+      "default": "onePix",
+      "type": "string"
+    },
+    "describe": {
+      "default": "Agent-ready visual storytelling",
+      "type": "string"
+    },
+    "index": {
+      "default": "01",
+      "type": "string"
+    },
+    "text": {
+      "default": "把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。",
+      "type": "string"
+    },
+    "title": {
+      "default": "让每一帧，都有明确的表达",
+      "type": "string"
+    }
+  },
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "digest": "4eba932bc1e69ac15d215780753d5188fd0f74dd390abdb9e49356296bbca24a"
+}

@@ -1203,6 +1203,10 @@ describe("createOnePixApi", () => {
       profile_id: PROVIDER_PROFILE_ID,
     });
     await api.providers.setAgentDefault({
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_search", "web_extractor"],
+      },
       model_id: "gpt-4.1-mini",
       profile_id: PROVIDER_PROFILE_ID,
     });
@@ -1228,6 +1232,10 @@ describe("createOnePixApi", () => {
       {
         channel: ipcChannels.providerAgentDefaultSet,
         request: {
+          managed_tools: {
+            max_calls: 2,
+            tools: ["web_search", "web_extractor"],
+          },
           model_id: "gpt-4.1-mini",
           profile_id: PROVIDER_PROFILE_ID,
         },

@@ -31,12 +31,12 @@ import {
 const REPORTED_GOAL =
   "根据苏轼的《赤壁赋》，给我生成一段视频，表达其中最著名核心的部分句子的意境。";
 const DEFAULT_TEMPLATE = templateBundleRefSchema.parse({
-  digest: "0aaf9ed1a4406d1962dff8b3804719dfe052ca9a373c3728ef52dbda6cfe52d7",
+  digest: "732df21df6937ce2aa063cbbc99c2081750a3ee85658f24adeb9b11b99c33b5e",
   id: "onepix.1080x1920.image-default",
   version: "1.0.0",
 });
 const ASSET_DEFAULT_TEMPLATE = templateBundleRefSchema.parse({
-  digest: "539cb0be2af7e78ec3339bcc855c1ac9bea7e328bd18cf31c7ed700d3f5f7a20",
+  digest: "5d1ca69fa60b1f3394edcedf59a8966fb9d9a82ac3dbab405a5157084ed74a90",
   id: "onepix.1080x1920.asset-default",
   version: "1.0.0",
 });
@@ -180,6 +180,9 @@ describe("Desktop Agent planning production bridge", () => {
     const normalizer = new DeterministicAgentExecutionRequestNormalizer({
       resolveDefaultTemplate:
         createDesktopAgentPlanningDefaultTemplateResolver(productionTemplateCatalog),
+      async resolveSpeechVoiceId(_selection, requestedVoiceId) {
+        return requestedVoiceId ?? "zh-CN-YunjianNeural";
+      },
     });
     const validation = {
       context: reviewed.context,
@@ -206,7 +209,7 @@ describe("Desktop Agent planning production bridge", () => {
       narration_min_words: 5,
       speech: {
         reference_audio: null,
-        speed: 1.2,
+        speed: 1,
         voice_id: "zh-CN-YunjianNeural",
       },
       template: DEFAULT_TEMPLATE,

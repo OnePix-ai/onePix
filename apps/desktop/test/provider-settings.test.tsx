@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -631,6 +631,11 @@ describe("ProviderSettings Token Plan Personal", () => {
     await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
     expect(fixture.create).toHaveBeenCalledWith({
       alias: "Alibaba Cloud Model Studio Token Plan Personal",
+      limits: {
+        first_byte_timeout_ms: 120_000,
+        idle_timeout_ms: 120_000,
+        total_timeout_ms: 180_000,
+      },
       template_id: "aliyun-token-plan-personal",
     });
   });
@@ -646,7 +651,7 @@ describe("ProviderSettings Token Plan Personal", () => {
     expect(credential).toHaveProperty("placeholder", CREDENTIAL_MASK);
   });
 
-  it("shows every callable category and sets an Agent planning default", async () => {
+  it("configures the exact Agent planning model and Harness default atomically", async () => {
     const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
@@ -667,14 +672,104 @@ describe("ProviderSettings Token Plan Personal", () => {
       screen.getByLabelText("Agent planning model"),
       "qwen3.8-max",
     );
+    let harnessTools = await screen.findByRole("group", {
+      name: "Provider-managed Harness tools",
+    });
+    expect(harnessTools.closest(".provider-default-control")).not.toBeNull();
+    await userEvent.click(within(harnessTools).getByRole("checkbox", {
+      name: "Web extractor",
+    }));
+    expect(within(harnessTools).getByRole("checkbox", { name: "Web search" }))
+      .toHaveProperty("checked", true);
+    await userEvent.selectOptions(
+      within(harnessTools).getByRole("combobox", {
+        name: "Managed tool call limit",
+      }),
+      "2",
+    );
+
+    await userEvent.selectOptions(
+      screen.getByLabelText("Agent planning model"),
+      "qwen3.7-max",
+    );
+    harnessTools = await screen.findByRole("group", {
+      name: "Provider-managed Harness tools",
+    });
+    expect(within(harnessTools).getByRole("checkbox", { name: "Web extractor" }))
+      .toHaveProperty("checked", false);
+    expect(within(harnessTools).getByRole("checkbox", { name: "Web search" }))
+      .toHaveProperty("checked", false);
+    expect(within(harnessTools).getByRole("combobox", {
+      name: "Managed tool call limit",
+    })).toHaveProperty("value", "1");
+
+    await userEvent.click(within(harnessTools).getByRole("checkbox", {
+      name: "Web extractor",
+    }));
+    await userEvent.selectOptions(
+      within(harnessTools).getByRole("combobox", {
+        name: "Managed tool call limit",
+      }),
+      "2",
+    );
     await userEvent.click(screen.getByRole("button", {
-      name: "Set My Token Plan / qwen3.8-max as the Agent planning model",
+      name: "Set My Token Plan / qwen3.7-max as the Agent planning model",
     }));
     expect(fixture.setAgentDefault).toHaveBeenCalledWith({
-      model_id: "qwen3.8-max",
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_extractor", "web_search"],
+      },
+      model_id: "qwen3.7-max",
+      profile_id: TOKEN_PLAN_PROFILE.profile_id,
+    });
+
+    fixture.setAgentDefault.mockClear();
+    await userEvent.selectOptions(
+      screen.getByLabelText("Agent planning model"),
+      "qwen3.6-flash",
+    );
+    expect(screen.queryByRole("group", {
+      name: "Provider-managed Harness tools",
+    })).toBeNull();
+    await userEvent.click(screen.getByRole("button", {
+      name: "Set My Token Plan / qwen3.6-flash as the Agent planning model",
+    }));
+    expect(fixture.setAgentDefault).toHaveBeenCalledWith({
+      model_id: "qwen3.6-flash",
       profile_id: TOKEN_PLAN_PROFILE.profile_id,
     });
     expect(fixture.setDefault).not.toHaveBeenCalled();
+  });
+
+  it("hydrates the persisted exact Agent Harness default when settings reopen", async () => {
+    const profile = {
+      ...TOKEN_PLAN_PROFILE,
+      agent_default: {
+        managed_tools: {
+          max_calls: 3,
+          tools: ["web_search", "web_extractor"] as const,
+        },
+        model_id: "qwen3.8-max",
+        profile_id: TOKEN_PLAN_PROFILE.profile_id,
+        provider_id: TOKEN_PLAN_PROFILE.provider_id,
+      },
+    };
+    const fixture = harness([profile], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    expect(screen.getByLabelText("Agent planning model")).toHaveProperty(
+      "value",
+      "qwen3.8-max",
+    );
+    const tools = screen.getByRole("group", { name: "Provider-managed Harness tools" });
+    expect(within(tools).getByRole("checkbox", { name: "Web search" }))
+      .toHaveProperty("checked", true);
+    expect(within(tools).getByRole("checkbox", { name: "Web extractor" }))
+      .toHaveProperty("checked", true);
+    expect(within(tools).getByRole("combobox", { name: "Managed tool call limit" }))
+      .toHaveProperty("value", "3");
   });
 
   it("uses Test to authenticate and replace the pending catalog without generation", async () => {

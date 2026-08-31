@@ -29,7 +29,7 @@ describe("loadProviderSettingsCatalog", () => {
         template_id: "openai-compatible",
       })],
       revision: 7,
-      schema_version: 5,
+      schema_version: 6,
     } as const;
 
     const loaded = loadProviderSettingsCatalog(body);
@@ -56,7 +56,7 @@ describe("loadProviderSettingsCatalog", () => {
       defaults: {},
       profiles: [profile],
       revision: 7,
-      schema_version: 5,
+      schema_version: 6,
     });
     expect(Object.isFrozen(loaded)).toBe(true);
   });

@@ -177,7 +177,7 @@ describe("PersistentProviderSettingsService", () => {
     });
   }
 
-  it("creates and reopens a strict empty version-5 snapshot", async () => {
+  it("creates and reopens a strict empty version-6 snapshot", async () => {
     const credentials = new CredentialIndex();
     const file = createAtomicFileAdapter(root, "providers.json");
     let profileSequence = 0;
@@ -194,7 +194,7 @@ describe("PersistentProviderSettingsService", () => {
       defaults: {},
       profiles: [],
       revision: 0,
-      schema_version: 5,
+      schema_version: 6,
     });
     expect(profileSequence).toBe(0);
     expect(credentials.checks).toEqual([]);
@@ -228,20 +228,44 @@ describe("PersistentProviderSettingsService", () => {
     const service = await createService(new CredentialIndex(), file);
 
     expect(service.current().revision).toBe(9);
-    expect(service.current()).toMatchObject({ agent_defaults: {}, schema_version: 5 });
+    expect(service.current()).toMatchObject({ agent_defaults: {}, schema_version: 6 });
     expect(file.writes).toHaveLength(1);
     expect(JSON.parse(new TextDecoder().decode(file.writes[0]))).toMatchObject({
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
   });
 
-  it("rereads an exclusively initialized winner instead of overwriting it", async () => {
+  it("migrates version-5 bytes once during startup", async () => {
+    const file = new GateFile();
+    file.value = new TextEncoder().encode(JSON.stringify({
+      agent_defaults: {},
+      defaults: {},
+      profiles: [],
+      revision: 10,
+      schema_version: 5,
+    }));
+
+    const service = await createService(new CredentialIndex(), file);
+
+    expect(service.current().revision).toBe(10);
+    expect(service.current()).toMatchObject({ agent_defaults: {}, schema_version: 6 });
+    expect(file.writes).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(file.writes[0]))).toMatchObject({
+      agent_defaults: {},
+      schema_version: 6,
+    });
+  });
+
+  it.each([4, 5] as const)(
+    "rereads and migrates an exclusively initialized v%s winner",
+    async (schemaVersion) => {
     const winner = new TextEncoder().encode(JSON.stringify({
+      ...(schemaVersion === 5 ? { agent_defaults: {} } : {}),
       defaults: {},
       profiles: [],
       revision: 11,
-      schema_version: 4,
+      schema_version: schemaVersion,
     }));
     let reads = 0;
     let ordinaryWrites = 0;
@@ -261,6 +285,7 @@ describe("PersistentProviderSettingsService", () => {
     const service = await createService(new CredentialIndex(), file);
 
     expect(service.current().revision).toBe(11);
+    expect(service.current().schema_version).toBe(6);
     expect(reads).toBe(2);
     expect(ordinaryWrites).toBe(1);
   });
@@ -567,7 +592,7 @@ describe("PersistentProviderSettingsService", () => {
         defaults: {},
         profiles: [prepared.profile, ...dormantProfiles],
         revision: 1,
-        schema_version: 5,
+        schema_version: 6,
       }),
     );
   });
@@ -1449,6 +1474,86 @@ describe("PersistentProviderSettingsService", () => {
     });
     expect(removed.snapshot.agent_defaults).toEqual({});
     expect(removed.snapshot.defaults).toEqual({});
+  });
+
+  it("atomically saves only Harness tools supported by the exact Agent planning model", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({
+      alias: "Token Plan",
+      template_id: "aliyun-token-plan-personal",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const credentialed = await service.prepareAttachCredential(
+      created.profile.profile_id,
+      CREDENTIAL_REF,
+    );
+    await service.commitPrepared(credentialed.prepared_settings_id);
+    const refreshed = await service.prepareModelRefresh(
+      created.profile.profile_id,
+      listTokenPlanReviewedModelDescriptors(),
+    );
+    await service.commitPrepared(refreshed.prepared_settings_id);
+    const enabled = await service.prepareUpdate({
+      enabled: true,
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(enabled.prepared_settings_id);
+
+    const selected = await service.prepareSetAgentDefault({
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_search", "web_extractor"],
+      },
+      model_id: "qwen3.8-max",
+      profile_id: created.profile.profile_id,
+    });
+
+    expect(selected.snapshot.agent_defaults).toEqual({
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_search", "web_extractor"],
+      },
+      planning: {
+        model_id: "qwen3.8-max",
+        profile_id: created.profile.profile_id,
+        provider_id: "aliyun-token-plan",
+      },
+    });
+    expect(selected.snapshot.revision).toBe(service.current().revision + 1);
+    await service.commitPrepared(selected.prepared_settings_id);
+
+    const disabled = await service.prepareUpdate({
+      enabled: false,
+      profile_id: created.profile.profile_id,
+    });
+    expect(disabled.snapshot.agent_defaults).toEqual({});
+    await service.discardPrepared(disabled.prepared_settings_id);
+
+    const removed = await service.prepareRemove({
+      profile_id: created.profile.profile_id,
+    });
+    expect(removed.snapshot.agent_defaults).toEqual({});
+    await service.discardPrepared(removed.prepared_settings_id);
+
+    const reducedTools = listTokenPlanReviewedModelDescriptors().map((model) =>
+      model.model_id === "qwen3.8-max"
+        ? { ...model, managed_tools: ["web_search"] as Array<"web_search"> }
+        : model
+    );
+    const reconciled = await service.prepareModelRefresh(
+      created.profile.profile_id,
+      reducedTools,
+    );
+    expect(reconciled.snapshot.agent_defaults).toEqual({
+      planning: selected.snapshot.agent_defaults.planning,
+    });
+    await service.discardPrepared(reconciled.prepared_settings_id);
+
+    await expect(service.prepareSetAgentDefault({
+      managed_tools: { max_calls: 1, tools: ["image_search"] },
+      model_id: "qwen3.7-max",
+      profile_id: created.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_AGENT_DEFAULT_INVALID" });
   });
 
   it("rejects Agent planning selection when template scope is Direct-only", async () => {

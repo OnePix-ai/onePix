@@ -5,13 +5,17 @@ import type { ArtifactStore } from "@onepix/application";
 import {
   directMediaMaterializationRequestSchema,
   directMediaResourceResolutionRequestSchema,
+  DirectMediaMaterializationError,
+  DirectSpeechAudioRetrievalError,
   verifyDirectMediaMaterializedResult,
   type DirectMediaMaterializationRequest,
+  type DirectMediaMaterializationFailureKind,
   type DirectMediaResultMaterializer,
   type DirectMediaResourceKind,
   type DirectMediaResourceResolver,
   type DirectMediaResourceResolutionRequest,
   type DirectMediaResolvedResource,
+  type DirectSpeechAudioRetrieverPort,
 } from "@onepix/provider-adapters";
 import {
   MAX_PROVIDER_MEDIA_AUDIO_BYTES,
@@ -32,6 +36,8 @@ import { intendedArtifactSchema } from "@onepix/media";
 import {
   MAX_DIRECT_MEDIA_IMAGE_BYTES,
   MAX_DIRECT_MEDIA_VIDEO_BYTES,
+  DownloadExecutionError,
+  VerifiedLocalMediaOutputError,
   VerifiedLocalMediaOutputMaterializer,
   type MediaProcessRunner,
   type MediaWorkspace,
@@ -72,8 +78,25 @@ export interface UtilityDirectMediaResultMaterializerOptions {
   ) => Promise<MediaWorkspace>;
 }
 
+export function selectUtilityDirectMediaResultMaterializerIds(
+  source: unknown,
+): UtilityDirectMediaResultMaterializerOptions["ids"] {
+  if (!isObject(source) || isProxy(source)) {
+    throw new TypeError("Direct media result materializer ID authority is invalid");
+  }
+  const nextArtifactId = snapshotMethod(source, "nextArtifactId");
+  const nextCorrelationId = snapshotMethod(source, "nextCorrelationId");
+  if (typeof nextArtifactId !== "function" || typeof nextCorrelationId !== "function") {
+    throw new TypeError("Direct media result materializer ID authority is invalid");
+  }
+  return Object.freeze({
+    nextArtifactId: () => Reflect.apply(nextArtifactId, source, []),
+    nextCorrelationId: () => Reflect.apply(nextCorrelationId, source, []),
+  });
+}
+
 export interface UtilityDirectMediaOutputRetrievalRequest {
-  readonly expected_kind: "image" | "video";
+  readonly expected_kind: "audio" | "image" | "video";
   readonly source: string;
 }
 
@@ -85,7 +108,14 @@ export interface UtilityDirectMediaOutputRetrievalContext {
 
 export interface UtilityDirectMediaOutputRetrieval {
   readonly bytes: Uint8Array;
-  readonly mime_type: "image/gif" | "image/jpeg" | "image/png" | "image/webp" | "video/mp4" | "video/webm";
+  readonly mime_type:
+    | "audio/mpeg"
+    | "image/gif"
+    | "image/jpeg"
+    | "image/png"
+    | "image/webp"
+    | "video/mp4"
+    | "video/webm";
 }
 
 export interface UtilityDirectMediaOutputRetriever {
@@ -93,6 +123,91 @@ export interface UtilityDirectMediaOutputRetriever {
     request: UtilityDirectMediaOutputRetrievalRequest,
     context: UtilityDirectMediaOutputRetrievalContext,
   ): Promise<UtilityDirectMediaOutputRetrieval>;
+}
+
+export function createUtilityDirectSpeechAudioRetriever(
+  source: UtilityDirectMediaOutputRetriever,
+): DirectSpeechAudioRetrieverPort {
+  if (!isObject(source) || isProxy(source)) {
+    throw new TypeError("Direct Speech audio retriever is invalid");
+  }
+  const retrieve = snapshotMethod(source, "retrieve");
+  if (retrieve === undefined) {
+    throw new TypeError("Direct Speech audio retriever is invalid");
+  }
+  return Object.freeze({
+    async retrieve(
+      input: Parameters<DirectSpeechAudioRetrieverPort["retrieve"]>[0],
+      signal: Parameters<DirectSpeechAudioRetrieverPort["retrieve"]>[1],
+    ) {
+      const request = snapshotExactDataRecord(input, [
+        "correlation_id",
+        "source",
+        "task_id",
+      ]);
+      if (
+        typeof request.correlation_id !== "string" ||
+        typeof request.source !== "string" ||
+        typeof request.task_id !== "string" ||
+        !(signal instanceof AbortSignal)
+      ) {
+        throw new TypeError("Direct Speech audio retrieval is invalid");
+      }
+      let output: unknown;
+      try {
+        output = await Reflect.apply(retrieve as Function, source, [
+          Object.freeze({ expected_kind: "audio" as const, source: request.source }),
+          Object.freeze({
+            correlation_id: request.correlation_id,
+            signal,
+            task_id: request.task_id,
+          }),
+        ]);
+      } catch (error) {
+        if (signal.aborted) throw abortReason(signal);
+        throw new DirectSpeechAudioRetrievalError(
+          error instanceof DownloadExecutionError
+            ? speechRetrievalFailureKind(error.diagnostic.code)
+            : "input-invalid",
+          safeSpeechOutputHost(request.source),
+        );
+      }
+      const verified = verifyOutputRetrieval(output, "audio");
+      return Object.freeze({
+        bytes: verified.bytes,
+        mime_type: "audio/mpeg" as const,
+      });
+    },
+  });
+}
+
+function speechRetrievalFailureKind(
+  code: DownloadExecutionError["diagnostic"]["code"],
+): "input-invalid" | "integrity" | "policy-denied" | "timeout" {
+  switch (code) {
+    case "DOWNLOAD_INTEGRITY_FAILED":
+      return "integrity";
+    case "DOWNLOAD_POLICY_DENIED":
+      return "policy-denied";
+    case "MEDIA_TIMEOUT":
+      return "timeout";
+    default:
+      return "input-invalid";
+  }
+}
+
+function safeSpeechOutputHost(source: string): string | undefined {
+  try {
+    const hostname = new URL(source).hostname.toLowerCase();
+    return hostname.length <= 253 &&
+        hostname.includes(".oss-") &&
+        hostname.endsWith(".aliyuncs.com") &&
+        /^[a-z0-9.-]+$/u.test(hostname)
+      ? hostname
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface UtilityDirectMediaTaskResourceResolution {
@@ -199,6 +314,7 @@ export function createUtilityDirectMediaResultMaterializer(
   return Object.freeze({
     async materialize(input: DirectMediaMaterializationRequest, signal: AbortSignal) {
       let bytes: Uint8Array | undefined;
+      let failureKind: DirectMediaMaterializationFailureKind = "input-invalid";
       try {
         assertLiveSignal(signal);
         const request = snapshotMaterializationRequest(input);
@@ -215,6 +331,7 @@ export function createUtilityDirectMediaResultMaterializer(
         if (request.source.kind === "base64") {
           bytes = decodeStrictBase64(request.source.data, request.expected_kind);
         } else {
+          failureKind = "download-unavailable";
           if (
             dependencies.urlRetriever === undefined ||
             dependencies.retrieveUrl === undefined
@@ -239,6 +356,7 @@ export function createUtilityDirectMediaResultMaterializer(
             ),
             signal,
           );
+          failureKind = "output-invalid";
           const verifiedRetrieval = verifyOutputRetrieval(
             retrieved,
             request.expected_kind,
@@ -246,6 +364,7 @@ export function createUtilityDirectMediaResultMaterializer(
           bytes = verifiedRetrieval.bytes;
           expectedMime = verifiedRetrieval.mimeType;
         }
+        failureKind = "verification-failed";
         const verified = await verifier.materialize({
           bytes,
           ...(expectedMime === undefined ? {} : { expectedMime }),
@@ -272,7 +391,14 @@ export function createUtilityDirectMediaResultMaterializer(
         return verifyDirectMediaMaterializedResult(request, result);
       } catch (error) {
         if (isAbortFailure(error, signal)) throw abortReason(signal);
-        throw invalidMaterialization();
+        if (error instanceof DirectMediaMaterializationError) throw error;
+        throw new DirectMediaMaterializationError(
+          error instanceof DownloadExecutionError
+            ? directMediaDownloadFailureKind(error.diagnostic.code)
+            : error instanceof VerifiedLocalMediaOutputError
+            ? `verification-${error.kind}`
+            : failureKind,
+        );
       } finally {
         if (bytes !== undefined) zeroOwnedBytes(bytes);
       }
@@ -344,12 +470,14 @@ function snapshotMaterializerOptions(
 
 function verifyOutputRetrieval(
   value: unknown,
-  expectedKind: "image" | "video",
+  expectedKind: "audio" | "image" | "video",
 ): { readonly bytes: Uint8Array; readonly mimeType: string } {
   try {
     const record = snapshotExactDataRecord(value, ["bytes", "mime_type"]);
     const mimeType = strictMimeEssence(record.mime_type);
-    const maxBytes = expectedKind === "image"
+    const maxBytes = expectedKind === "audio"
+      ? MAX_PROVIDER_MEDIA_AUDIO_BYTES
+      : expectedKind === "image"
       ? MAX_DIRECT_MEDIA_IMAGE_BYTES
       : MAX_DIRECT_MEDIA_VIDEO_BYTES;
     if (
@@ -391,11 +519,11 @@ function awaitUrlRetrieval(
         settled = true;
         resolve(value);
       },
-      () => {
+      (error) => {
         signal.removeEventListener("abort", onAbort);
         if (settled) return;
         settled = true;
-        reject(invalidMaterialization());
+        reject(error);
       },
     );
   });
@@ -638,7 +766,11 @@ function inputMimeMatchesKind(contentType: string, kind: DirectMediaResourceKind
   return kind === "image" ? INPUT_IMAGE_MIME_TYPES.has(contentType) : VIDEO_MIME_TYPES.has(contentType);
 }
 
-function outputMimeMatchesKind(contentType: string, kind: "image" | "video"): boolean {
+function outputMimeMatchesKind(
+  contentType: string,
+  kind: "audio" | "image" | "video",
+): boolean {
+  if (kind === "audio") return contentType === "audio/mpeg";
   return kind === "image" ? OUTPUT_IMAGE_MIME_TYPES.has(contentType) : VIDEO_MIME_TYPES.has(contentType);
 }
 
@@ -703,6 +835,17 @@ function invalidResolution(): TypeError {
   return new TypeError("Direct media resource resolution is invalid");
 }
 
-function invalidMaterialization(): TypeError {
-  return new TypeError("Direct media result materialization is invalid");
+function directMediaDownloadFailureKind(
+  code: DownloadExecutionError["diagnostic"]["code"],
+): DirectMediaMaterializationFailureKind {
+  switch (code) {
+    case "DOWNLOAD_INTEGRITY_FAILED":
+      return "download-integrity";
+    case "DOWNLOAD_POLICY_DENIED":
+      return "download-policy-denied";
+    case "MEDIA_TIMEOUT":
+      return "download-timeout";
+    default:
+      return "download-unavailable";
+  }
 }

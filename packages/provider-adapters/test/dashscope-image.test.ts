@@ -141,7 +141,7 @@ function snapshot(selectedProfile: SafeProviderProfileV4): ProviderConfigSnapsho
     profiles: [selectedProfile],
     revision: 10,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 
@@ -279,13 +279,25 @@ class RecordingMaterializer implements DirectMediaResultMaterializer {
   }
 }
 
+class CrossBundleMaterializationError extends TypeError {
+  readonly kind = "download-policy-denied";
+
+  constructor() {
+    super("Direct media result materialization is invalid");
+    this.name = "DirectMediaMaterializationError";
+    Object.freeze(this);
+  }
+}
+
 class FailsOnceMaterializer extends RecordingMaterializer {
   readonly #abort: AbortController | undefined;
+  readonly #failure: Error;
   attempts = 0;
 
-  constructor(abort?: AbortController) {
+  constructor(abort?: AbortController, failure: Error = new TypeError("temporary materializer failure")) {
     super();
     this.#abort = abort;
+    this.#failure = failure;
   }
 
   override async materialize(
@@ -296,7 +308,7 @@ class FailsOnceMaterializer extends RecordingMaterializer {
     this.attempts += 1;
     if (this.attempts === 1) {
       this.#abort?.abort();
-      throw new TypeError("temporary materializer failure");
+      throw this.#failure;
     }
     return materializedImage(input);
   }
@@ -878,7 +890,9 @@ describe("DashScope Image adapter", () => {
   it("validates result URLs before invoking the materializer", async () => {
     const selectedModel = model("wan2.7-image");
     const materializer = new RecordingMaterializer();
-    const http = new ScriptedHttp(syncSuccess("http://dashscope-result.example/image.png"));
+    const http = new ScriptedHttp(syncSuccess(
+      "http://user:secret@dashscope-result.example/image.png",
+    ));
     const { adapter } = adapterFor(selectedModel, http, { materializer });
 
     await failure(adapter.generate(request(selectedModel, { height: 768, width: 768 }), new AbortController().signal), "OUTPUT_INVALID");
@@ -1041,13 +1055,20 @@ describe("DashScope Image adapter", () => {
 
   it("makes a synchronous materialization failure terminal after one generation", async () => {
     const selectedModel = model("wan2.7-image");
-    const materializer = new FailsOnceMaterializer();
+    const materializer = new FailsOnceMaterializer(
+      undefined,
+      new CrossBundleMaterializationError(),
+    );
     const http = new ScriptedHttp(syncSuccess());
     const { adapter } = adapterFor(selectedModel, http, { materializer });
 
     const error = await failure(adapter.generate(request(selectedModel, { height: 768, width: 768 }), new AbortController().signal), "UPSTREAM_UNAVAILABLE");
 
-    expect(error.failure).toMatchObject({ phase: "download", retryable: false });
+    expect(error.failure).toMatchObject({
+      detail: "DASHSCOPE_IMAGE_MATERIALIZATION_FAILED:host=dashscope-result[.]oss-cn-hangzhou[.]aliyuncs[.]com:kind=download-policy-denied",
+      phase: "download",
+      retryable: false,
+    });
     expect(http.requests).toHaveLength(1);
   });
 

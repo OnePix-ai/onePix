@@ -292,6 +292,18 @@ const directMediaOutputPolicyRuleManifestValue: DirectMediaOutputPolicyRuleManif
         host_pattern: "^result-[a-z0-9]{1,32}\\.oss-cn-beijing\\.aliyuncs\\.com$",
         port: 443,
       },
+      {
+        host_pattern: "^dashscope-result-bj\\.oss-cn-beijing\\.aliyuncs\\.com$",
+        port: 443,
+      },
+      {
+        host_pattern: "^dashscope-result-sz\\.oss-cn-shenzhen\\.aliyuncs\\.com$",
+        port: 443,
+      },
+      {
+        host_pattern: "^dashscope-[a-z0-9]{4}\\.oss-accelerate\\.aliyuncs\\.com$",
+        port: 443,
+      },
     ],
     version: 1,
   },

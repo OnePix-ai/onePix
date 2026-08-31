@@ -134,7 +134,7 @@ function registryFor(
       profiles: [PROFILE],
       revision: 1,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     }),
   });
 }
@@ -264,7 +264,7 @@ describe("Edge Speech registration", () => {
         profiles: [PROFILE],
         revision: 1,
         agent_defaults: {},
-        schema_version: 5,
+        schema_version: 6,
       }).snapshot_id,
     };
 

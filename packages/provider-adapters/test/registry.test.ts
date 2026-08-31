@@ -151,7 +151,7 @@ function snapshot(
     agent_defaults: agentDefault === undefined
       ? {}
       : { planning: selection(agentDefault) },
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 
@@ -482,7 +482,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       })),
       revision: 1,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     const textA = {} as TextGenerationPort;
     const textB = {} as TextGenerationPort;
@@ -544,7 +544,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       }],
       revision: 1,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     const registry = build(config, [{
       ...registration(configured),

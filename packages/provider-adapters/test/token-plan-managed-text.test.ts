@@ -15,6 +15,7 @@ import {
   type DirectMediaResourceResolver,
   type ProviderSemaphoreClock,
 } from "../src/index.js";
+import { snapshotProviderHttpRequest } from "../src/node/http-transport.js";
 import type {
   ProviderHttpRequestInput,
   ProviderHttpResponse,
@@ -182,6 +183,11 @@ describe("Token Plan managed Text adapter", () => {
     expect(http.requests[0] !== undefined && "target" in http.requests[0]
       ? http.requests[0].target.href
       : undefined).toBe(`${TOKEN_PLAN_ORIGIN}/compatible-mode/v1/responses`);
+    expect(snapshotProviderHttpRequest(http.requests[0]!)).toMatchObject({
+      method: "POST",
+      origin: TOKEN_PLAN_ORIGIN,
+      path: "/compatible-mode/v1/responses",
+    });
     expect(JSON.parse(new TextDecoder().decode(http.requests[0]?.body))).toEqual({
       input: REQUEST.prompt,
       max_output_tokens: 256,

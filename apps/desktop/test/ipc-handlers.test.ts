@@ -1686,7 +1686,7 @@ function createHarness(options: {
         },
         profiles: [currentProviderProfile],
         revision: 1,
-        schema_version: 5 as const,
+        schema_version: 6 as const,
         snapshot_id: `provider_snapshot_${"a".repeat(64)}` as const,
       }),
       list: () => [currentProviderProfile],
@@ -2556,6 +2556,18 @@ describe("registerIpcHandlers", () => {
 
   it("lists only safe provider profiles and template defaults", async () => {
     const harness = createHarness({ ready: true });
+    const current = harness.dependencies.providerSettings.current();
+    harness.dependencies.providerSettings.current = () => ({
+      ...current,
+      agent_defaults: {
+        managed_tools: { max_calls: 2, tools: ["web_search"] },
+        planning: {
+          model_id: "gpt-4.1-mini",
+          profile_id: current.profiles[0]!.profile_id,
+          provider_id: current.profiles[0]!.provider_id,
+        },
+      },
+    });
     registerIpcHandlers(harness.dependencies);
 
     const listed = await handlerFor(harness, ipcChannels.providerList)(
@@ -2577,7 +2589,17 @@ describe("registerIpcHandlers", () => {
 
     expect(listed).toEqual({
       ok: true,
-      value: { profiles: [PROVIDER_RENDERER_PROFILE] },
+      value: {
+        profiles: [{
+          ...PROVIDER_RENDERER_PROFILE,
+          agent_default: {
+            managed_tools: { max_calls: 2, tools: ["web_search"] },
+            model_id: "gpt-4.1-mini",
+            profile_id: current.profiles[0]!.profile_id,
+            provider_id: current.profiles[0]!.provider_id,
+          },
+        }],
+      },
     });
     expect(catalog).toEqual({
       ok: true,
@@ -2728,7 +2750,7 @@ describe("registerIpcHandlers", () => {
       profiles: [COMFYUI_PROFILE],
       revision: 1,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     await host.applyStartupSnapshot(activeSnapshot);
     const oldLease = host.retainCurrent();
@@ -2832,7 +2854,7 @@ describe("registerIpcHandlers", () => {
         profiles: [],
         revision: 2,
         agent_defaults: {},
-        schema_version: 5,
+        schema_version: 6,
       }));
       await expect(api.providers.workflowCatalog()).resolves.toEqual([]);
       expect(harness.utility.commands.filter(({ type }) => type === "task.start"))
@@ -2897,14 +2919,18 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.providerMutations).toHaveLength(1);
   });
 
-  it("routes only profile and model identity for the Agent planning default", async () => {
+  it("routes profile, model, and bounded Harness authority for the Agent planning default", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);
 
     const request = {
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_search", "web_extractor"],
+      },
       model_id: "gpt-4.1-mini",
       profile_id: PROVIDER_PROFILE_ID,
-    };
+    } as const;
     await expect(handlerFor(harness, ipcChannels.providerAgentDefaultSet)(
       harness.event,
       request,
@@ -3489,7 +3515,7 @@ describe("registerIpcHandlers", () => {
       profiles: [disabledProfile],
       revision: 4,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
       snapshot_id: oldSnapshotId,
     };
     const newSnapshot: ProviderConfigSnapshot = {

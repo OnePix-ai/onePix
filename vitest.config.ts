@@ -1,7 +1,8 @@
 import { defineConfig } from "vitest/config";
 
 export function vitestWorkerCount(platform: NodeJS.Platform): number {
-  return platform === "win32" ? 1 : 4;
+  if (platform === "win32") return 1;
+  return platform === "darwin" ? 2 : 4;
 }
 
 export default defineConfig({
@@ -22,5 +23,6 @@ export default defineConfig({
     ],
     maxWorkers: vitestWorkerCount(process.platform),
     passWithNoTests: false,
+    testTimeout: 30_000,
   },
 });

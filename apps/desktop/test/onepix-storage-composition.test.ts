@@ -45,12 +45,12 @@ describe("onePix storage composition", () => {
     await writeFile(layout.workflowMappingsFile, "{}", { mode: 0o600 });
     await writeFile(join(layout.mediaCacheRoot, "cache-sentinel.bin"), "cache", { mode: 0o600 });
 
-    expect(providers.current()).toMatchObject({ agent_defaults: {}, schema_version: 5 });
+    expect(providers.current()).toMatchObject({ agent_defaults: {}, schema_version: 6 });
     expect(await settings.get()).toEqual({ locale: "zh-CN" });
     expect(await readdir(electronUserData)).toEqual([]);
     await rm(electronUserData, { force: true, recursive: true });
     expect(await readFile(layout.settingsFile, "utf8")).toBe('{"locale":"zh-CN"}');
-    expect(await readFile(layout.providersFile, "utf8")).toContain('"schema_version":5');
+    expect(await readFile(layout.providersFile, "utf8")).toContain('"schema_version":6');
   });
 
   it("contains no authoritative Electron userData persistence in Main or Utility", async () => {

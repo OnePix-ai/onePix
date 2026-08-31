@@ -1,6 +1,9 @@
 import {
+  actionTransferPipelineStages,
+  audioTranscriptionPipelineStages,
   contractVersionSchema,
   digitalHumanPipelineStages,
+  imageToVideoPipelineStages,
   pipelineStageSchema,
   pipelineStages,
 } from "@onepix/domain";
@@ -141,8 +144,14 @@ export const creativePlanSchema = z
     const toolReferences = new Set<string>();
     let totalToolCalls = 0;
     let previousStageIndex = -1;
-    const stageOrder: readonly string[] = plan.pipeline.id === "digital-human"
+    const stageOrder: readonly string[] = plan.pipeline.id === "action-transfer"
+      ? actionTransferPipelineStages
+      : plan.pipeline.id === "audio-transcription"
+      ? audioTranscriptionPipelineStages
+      : plan.pipeline.id === "digital-human"
       ? digitalHumanPipelineStages
+      : plan.pipeline.id === "image-to-video"
+      ? imageToVideoPipelineStages
       : pipelineStages;
     for (const [stepIndex, step] of plan.steps.entries()) {
       if (stepIds.has(step.id)) {

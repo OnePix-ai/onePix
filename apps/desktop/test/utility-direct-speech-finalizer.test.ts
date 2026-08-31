@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 
 import type { ArtifactStore } from "@onepix/application";
-import type { VerifiedSpeechAudioProcessor } from "@onepix/media/node";
+import {
+  MediaExecutionError,
+  mediaDiagnostic,
+  type VerifiedSpeechAudioProcessor,
+} from "@onepix/media/node";
 import { describe, expect, it, vi } from "vitest";
 
 import { createUtilityDirectSpeechFinalizer } from
@@ -121,6 +125,29 @@ describe("Utility direct Speech audio finalizer", () => {
     expect(process).not.toHaveBeenCalled();
     await expect(finalizer.finalize(input(), new AbortController().signal))
       .rejects.toThrow("Direct Speech audio finalization failed");
+    expect(artifactStore.put).not.toHaveBeenCalled();
+  });
+
+  it("classifies a processor output failure without exposing its detail", async () => {
+    const artifactStore = store();
+    const process = vi.fn(async () => {
+      throw new MediaExecutionError(mediaDiagnostic(
+        CORRELATION_ID,
+        "MEDIA_OUTPUT_INVALID",
+        "Speech audio output is invalid:duration",
+      ));
+    });
+    const finalizer = createUtilityDirectSpeechFinalizer({
+      artifactStore,
+      ids: { nextArtifactId: vi.fn() },
+      processor: { process } as unknown as VerifiedSpeechAudioProcessor,
+    });
+
+    await expect(finalizer.finalize(input(), new AbortController().signal))
+      .rejects.toMatchObject({
+        kind: "output-duration-invalid",
+        name: "DirectSpeechAudioFinalizationError",
+      });
     expect(artifactStore.put).not.toHaveBeenCalled();
   });
 

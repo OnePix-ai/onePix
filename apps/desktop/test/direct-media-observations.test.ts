@@ -130,7 +130,7 @@ function snapshot(selectedProfile: SafeProviderProfileV4): ProviderConfigSnapsho
     profiles: [selectedProfile],
     revision: 1,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
 }
 

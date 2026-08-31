@@ -478,6 +478,27 @@ describe("strict OpenAI chat response", () => {
     )).toThrowError(new TypeError("LLM chat response was invalid"));
   });
 
+  it("accepts one exact JSON Markdown fence in JSON mode", () => {
+    expect(parseLlmChatResponse(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      { ...TEXT_REQUEST, response_format: "json" },
+      completion("```json\n{\"city\":\"quiet\"}\n```"),
+    )).toMatchObject({
+      response: { city: "quiet" },
+      response_format: "json",
+    });
+  });
+
+  it("rejects prose around a JSON Markdown fence", () => {
+    expect(() => parseLlmChatResponse(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      { ...TEXT_REQUEST, response_format: "json" },
+      completion("Here is JSON:\n```json\n{\"city\":\"quiet\"}\n```"),
+    )).toThrowError(new TypeError("LLM chat response was invalid"));
+  });
+
   it("does not execute response accessors or disclose reflection errors", () => {
     let getterReads = 0;
     const hostile = Object.defineProperty({ headers: {}, status: 200 }, "body", {

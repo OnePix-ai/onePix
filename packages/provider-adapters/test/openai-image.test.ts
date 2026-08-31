@@ -577,7 +577,7 @@ describe("OpenAI Image registration", () => {
       profiles: [PROFILE],
       revision: 1,
       agent_defaults: {},
-      schema_version: 5,
+      schema_version: 6,
     });
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency: new ProviderConcurrencyRegistry(clock),

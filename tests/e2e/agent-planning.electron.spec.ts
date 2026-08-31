@@ -504,8 +504,12 @@ test("keeps an Agent provider configuration failure visible without blanking the
     const reply = page.getByRole("log", { name: "Agent conversation" })
       .getByRole("article", { name: "Agent" }).last();
     await expect(reply).toContainText("Model planning failed");
-    await expect(reply).toContainText("the planning provider configuration is invalid");
-    await expect(reply).toContainText("Check onePix settings and try again");
+    await expect(reply).toContainText(
+      "the planning provider or its stored API credential is not configured correctly",
+    );
+    await expect(reply).toContainText(
+      "Open Provider settings, re-save the API credential, and check the Agent model configuration",
+    );
     await expect(page.locator("#root")).not.toBeEmpty();
     expect(rendererErrors).toEqual([]);
 

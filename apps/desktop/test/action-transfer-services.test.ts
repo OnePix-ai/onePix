@@ -221,7 +221,7 @@ function createHarness(options: {
     }],
     revision: 1,
     agent_defaults: {},
-    schema_version: 5,
+    schema_version: 6,
   });
   const records: ArtifactRecord[] = [{
     created_at: "2026-08-03T00:00:00.000Z",

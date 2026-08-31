@@ -114,6 +114,8 @@ describe("bounded direct TTS response codecs", () => {
     for (const fixture of fixtures) {
       const original = fixture.response.body;
       const decoded = decodeTtsResponse(fixture.binding, fixture.response);
+      expect(decoded.kind).toBe("bytes");
+      if (decoded.kind !== "bytes") throw new TypeError("Expected inline TTS audio");
       expect([...decoded.bytes]).toEqual([1, 2, 3, 4]);
       expect(decoded.bytes).not.toBe(original);
       expect(decoded.source_audio_format).toBe(fixture.expectedFormat);

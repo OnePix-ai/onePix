@@ -19,6 +19,7 @@ import {
   type DirectMediaResourceResolver,
   type ProviderSemaphoreClock,
 } from "../src/index.js";
+import { snapshotProviderHttpRequest } from "../src/node/http-transport.js";
 import type {
   ProviderHttpRequestInput,
   ProviderHttpResponse,
@@ -245,6 +246,11 @@ describe("Token Plan Text adapter", () => {
       : undefined).toBe(
       `${TOKEN_PLAN_ORIGIN}/compatible-mode/v1/chat/completions`,
     );
+    expect(snapshotProviderHttpRequest(http.requests[0]!)).toMatchObject({
+      method: "POST",
+      origin: TOKEN_PLAN_ORIGIN,
+      path: "/compatible-mode/v1/chat/completions",
+    });
     const body = JSON.parse(new TextDecoder().decode(http.requests[0]?.body));
     expect(body).toEqual({
       max_completion_tokens: 128,

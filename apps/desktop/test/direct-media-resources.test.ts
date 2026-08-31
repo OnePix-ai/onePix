@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ArtifactPutRequest, ArtifactStore } from "@onepix/application";
+import { DirectMediaMaterializationError } from "@onepix/provider-adapters";
 import {
   createProviderMediaHttpBoundary,
 } from "@onepix/provider-adapters/node/utility-media-http-boundary";
@@ -17,12 +18,14 @@ import type {
   MediaWorkspace,
   VerifiedFfmpegRuntime,
 } from "@onepix/media/node";
-import { TaskMediaWorkspace } from "@onepix/media/node";
+import { DownloadExecutionError, TaskMediaWorkspace } from "@onepix/media/node";
 
 import {
   createUtilityDirectMediaTaskResourceStoreAdapter,
   createUtilityDirectMediaResourceResolver,
   createUtilityDirectMediaResultMaterializer,
+  createUtilityDirectSpeechAudioRetriever,
+  selectUtilityDirectMediaResultMaterializerIds,
   type UtilityDirectMediaOutputRetriever,
   type UtilityDirectMediaTaskResourceStore,
 } from "../src/utility/provider/direct-media-resources.js";
@@ -595,22 +598,42 @@ describe("direct media task resources", () => {
 });
 
 describe("direct media result materialization", () => {
+  it("narrows a shared ID authority to the exact materializer capability", () => {
+    const shared = {
+      nextArtifactId: vi.fn(() => "art_01j00000000000000000000000"),
+      nextCorrelationId: vi.fn(() => "correlation_01j00000000000000000000000"),
+      nextExternalTaskRef: vi.fn(() => "external-private"),
+      nextRenderRequestId: vi.fn(() => "render-private"),
+    };
+
+    const ids = selectUtilityDirectMediaResultMaterializerIds(shared);
+
+    expect(Object.keys(ids)).toEqual(["nextArtifactId", "nextCorrelationId"]);
+    expect(ids.nextArtifactId()).toBe("art_01j00000000000000000000000");
+    expect(ids.nextCorrelationId()).toBe("correlation_01j00000000000000000000000");
+    expect(shared.nextExternalTaskRef).not.toHaveBeenCalled();
+    expect(shared.nextRenderRequestId).not.toHaveBeenCalled();
+  });
+
   it("binds URL retrieval to the exact direct-media output policy", async () => {
     const utilityRoot = await mkdtemp(join(tmpdir(), "onepix-direct-output-retriever-"));
     const requests: Parameters<DownloadHttpPort["request"]>[0][] = [];
     const request = vi.fn<DownloadHttpPort["request"]>(async (input) => {
       requests.push(input);
+      const audio = input.requestTarget.startsWith("/speech.mp3");
       return Object.freeze({
         body: Object.freeze({
           async *[Symbol.asyncIterator]() {
-            yield new Uint8Array(Buffer.from(tinyPngBase64, "base64"));
+            yield audio
+              ? Uint8Array.of(0x49, 0x44, 0x33, 0x04)
+              : new Uint8Array(Buffer.from(tinyPngBase64, "base64"));
           },
         }),
         cancel: vi.fn(),
         connectedAddress: "93.184.216.34",
         connectedFamily: "IPv4" as const,
         rawHeaders: Object.freeze([
-          Object.freeze(["content-type", "image/png"] as const),
+          Object.freeze(["content-type", audio ? "audio/mpeg" : "image/png"] as const),
         ]),
         status: 200,
       });
@@ -650,6 +673,16 @@ describe("direct media result materialization", () => {
         requestTarget: "/result.png?signature=private",
       });
 
+      const speechRetriever = createUtilityDirectSpeechAudioRetriever(retriever);
+      const speech = await speechRetriever.retrieve({
+        correlation_id: "correlation_01j00000000000000000000000",
+        source: "https://media.example.test/speech.mp3?signature=private",
+        task_id: taskId,
+      }, new AbortController().signal);
+      expect(speech.mime_type).toBe("audio/mpeg");
+      expect(speech.bytes).toEqual(Uint8Array.of(0x49, 0x44, 0x33, 0x04));
+      speech.bytes.fill(0);
+
       await expect(retriever.retrieve({
         expected_kind: "image",
         source: "https://evil.example.test/result.png?signature=secret",
@@ -660,7 +693,7 @@ describe("direct media result materialization", () => {
       })).rejects.toMatchObject({
         diagnostic: { code: "DOWNLOAD_POLICY_DENIED" },
       });
-      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(2);
       retrieved.bytes.fill(0);
     } finally {
       await rm(utilityRoot, { force: true, recursive: true });
@@ -763,6 +796,43 @@ describe("direct media result materialization", () => {
     }
   });
 
+  it.each([
+    ["DOWNLOAD_POLICY_DENIED", "download-policy-denied"],
+    ["DOWNLOAD_INTEGRITY_FAILED", "download-integrity"],
+    ["MEDIA_TIMEOUT", "download-timeout"],
+    ["MEDIA_PROCESS_FAILED", "download-unavailable"],
+  ] as const)("preserves safe URL retrieval failure class %s", async (code, kind) => {
+    const fixture = await directMediaMaterializerFor({
+      urlRetriever: Object.freeze({
+        async retrieve() {
+          throw new DownloadExecutionError({
+            code,
+            correlation_id: "correlation_01j00000000000000000000000",
+            detail: "private retrieval detail",
+            retryable: false,
+            stage: "download",
+          });
+        },
+      }),
+    });
+    try {
+      const error = await fixture.materializer.materialize({
+        expected_kind: "image",
+        source: { kind: "url", url: "https://media.example.test/result.png?signature=private" },
+        task_id: taskId,
+      }, new AbortController().signal).catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(DirectMediaMaterializationError);
+      expect(error).toMatchObject({ kind });
+      expect(String(error)).not.toContain("private retrieval detail");
+      expect(String(error)).not.toContain("signature=private");
+      expect(fixture.executions).toEqual([]);
+      expect(fixture.puts).toEqual([]);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it("rejects URL response MIME disagreement before probing or publication", async () => {
     const sourceBytes = new Uint8Array(Buffer.from(tinyPngBase64, "base64"));
     const fixture = await directMediaMaterializerFor({
@@ -787,6 +857,35 @@ describe("direct media result materialization", () => {
       expect(fixture.executions).toEqual([]);
       expect(fixture.puts).toEqual([]);
       expect([...sourceBytes]).toEqual(new Array(sourceBytes.byteLength).fill(0));
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("preserves the safe local verification failure class", async () => {
+    const fixture = await directMediaMaterializerFor({
+      run: async () => ({
+        diagnostic: {
+          code: "MEDIA_PROCESS_FAILED",
+          correlation_id: "correlation_01j00000000000000000000000",
+          detail: "private ffmpeg output",
+          retryable: false,
+          stage: "media",
+        },
+        ok: false,
+      }),
+    });
+    try {
+      const error = await fixture.materializer.materialize({
+        expected_kind: "image",
+        source: { data: tinyPngBase64, kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal).catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(DirectMediaMaterializationError);
+      expect(error).toMatchObject({ kind: "verification-decode-failed" });
+      expect(String(error)).not.toContain("private ffmpeg output");
+      expect(fixture.puts).toEqual([]);
     } finally {
       await fixture.cleanup();
     }

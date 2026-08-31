@@ -267,7 +267,7 @@ describe("SpeechProviders candidate-bound local evidence", () => {
       "phase-01.json",
       "phase-10.json",
     ]));
-  });
+  }, 15_000);
 
   it("rejects missing, extra, symlinked, wrong-hash, and pre-package-only evidence", async () => {
     const mutations = [

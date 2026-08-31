@@ -13,6 +13,7 @@ import {
 import {
   imageGenerationRequestSchema,
   imageGenerationResultSchema,
+  ProviderOperationError,
   providerProfileIdSchema,
   videoGenerationRequestSchema,
   videoGenerationResultSchema,
@@ -43,6 +44,8 @@ import {
   workflowTaskIdentityKey,
   type WorkflowTaskIdentity,
 } from "@onepix/provider-adapters";
+
+import { mapProviderFailure } from "./content-service.js";
 
 import type {
   StandardArtifactManifestRegistry,
@@ -177,9 +180,16 @@ export class StandardVisualService {
     });
     const before = await this.#snapshot(boundRequest.task_id, signal);
     throwIfAborted(signal);
-    const result = imageGenerationResultSchema.parse(
-      await registration.image.generate(boundRequest, signal),
-    );
+    let providerResult: unknown;
+    try {
+      providerResult = await registration.image.generate(boundRequest, signal);
+    } catch (error) {
+      if (error instanceof ProviderOperationError) {
+        throw mapProviderFailure(error.failure, "Vision");
+      }
+      throw error;
+    }
+    const result = imageGenerationResultSchema.parse(providerResult);
     if (
       result.adapter.id !== registration.descriptor.adapter.id ||
       result.adapter.version !== registration.descriptor.adapter.version ||
@@ -214,9 +224,16 @@ export class StandardVisualService {
     });
     const before = await this.#snapshot(boundRequest.task_id, signal);
     throwIfAborted(signal);
-    const result = videoGenerationResultSchema.parse(
-      await registration.video.generate(boundRequest, signal),
-    );
+    let providerResult: unknown;
+    try {
+      providerResult = await registration.video.generate(boundRequest, signal);
+    } catch (error) {
+      if (error instanceof ProviderOperationError) {
+        throw mapProviderFailure(error.failure, "Video");
+      }
+      throw error;
+    }
+    const result = videoGenerationResultSchema.parse(providerResult);
     if (
       result.adapter.id !== registration.descriptor.adapter.id ||
       result.adapter.version !== registration.descriptor.adapter.version ||

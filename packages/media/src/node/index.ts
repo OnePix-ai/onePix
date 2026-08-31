@@ -58,7 +58,10 @@ export {
 } from "./redaction.js";
 export {
   FfmpegProbeAdapter,
+  isMediaProbeExecutionError,
   type MediaProbeInspection,
+  type MediaProbeExecutionError,
+  type MediaProbeFailureKind,
   type MediaProcessRunner,
   type MediaStreamTiming,
   type ProbeContext,
@@ -109,7 +112,9 @@ export {
   MAX_DIRECT_MEDIA_IMAGE_BYTES,
   MAX_DIRECT_MEDIA_VIDEO_BYTES,
   MAX_DIRECT_MEDIA_VIDEO_DURATION_SECONDS,
+  VerifiedLocalMediaOutputError,
   VerifiedLocalMediaOutputMaterializer,
+  type VerifiedLocalMediaOutputFailureKind,
   type VerifiedLocalMediaOutput,
   type VerifiedLocalMediaOutputContext,
   type VerifiedLocalMediaOutputMaterializerOptions,

@@ -159,9 +159,7 @@ export function decodeAlibabaResponsesResponse(
       diagnostics: [],
       managed_tool_trace: toolTrace,
       response: request.response_format === "json"
-        ? strictJsonValueSchema.parse(parseBoundedProviderJson(
-          new TextEncoder().encode(text),
-        ))
+        ? strictJsonValueSchema.parse(parseManagedJsonText(text))
         : text,
       response_format: request.response_format,
       ...(response.usage === undefined ? {} : { usage: response.usage }),
@@ -170,6 +168,13 @@ export function decodeAlibabaResponsesResponse(
   } catch {
     throw invalidResponse();
   }
+}
+
+function parseManagedJsonText(text: string): unknown {
+  const fenced = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu.exec(text);
+  return parseBoundedProviderJson(
+    new TextEncoder().encode(fenced?.[1] ?? text),
+  );
 }
 
 function validateAuthority(

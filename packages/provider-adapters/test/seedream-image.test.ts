@@ -361,7 +361,7 @@ describe("Seedream Image registration", () => {
         profile_id: PROFILE.profile_id,
         provider_id: PROFILE.provider_id,
       } },
-      agent_defaults: {}, profiles: [PROFILE], revision: 1, schema_version: 5,
+      agent_defaults: {}, profiles: [PROFILE], revision: 1, schema_version: 6,
     });
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency: new ProviderConcurrencyRegistry(clock), http: {} as never,

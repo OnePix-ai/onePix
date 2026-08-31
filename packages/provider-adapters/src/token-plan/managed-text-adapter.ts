@@ -25,6 +25,7 @@ import type {
   ProviderHttpRequestInput,
   ProviderHttpResponse,
 } from "../http/contracts.js";
+import { composeProviderRequestTarget } from "../http/request-target.js";
 import type { ProviderHttpTransport } from "../node/http-transport.js";
 import {
   snapshotLlmAdapterDependencies,
@@ -246,8 +247,10 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
       operation: "non-idempotent-submit",
       proxy: null,
       redirectPolicy: "reject",
-      target: new URL(
-        `${TOKEN_PLAN_ORIGIN}${TOKEN_PLAN_CHAT_BASE_PATH}/responses`,
+      target: composeProviderRequestTarget(
+        TOKEN_PLAN_ORIGIN,
+        TOKEN_PLAN_CHAT_BASE_PATH,
+        "/responses",
       ),
     };
     return Object.freeze(built);

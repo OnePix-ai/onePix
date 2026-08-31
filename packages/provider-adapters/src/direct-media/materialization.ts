@@ -60,6 +60,34 @@ export type DirectMediaMaterializationRequest = z.infer<
   typeof directMediaMaterializationRequestSchema
 >;
 
+export type DirectMediaMaterializationFailureKind =
+  | "download-integrity"
+  | "download-policy-denied"
+  | "download-timeout"
+  | "download-unavailable"
+  | "input-invalid"
+  | "output-invalid"
+  | "verification-failed"
+  | "verification-cleanup-failed"
+  | "verification-content-invalid"
+  | "verification-decode-failed"
+  | "verification-input-invalid"
+  | "verification-integrity-failed"
+  | "verification-probe-failed"
+  | "verification-runtime-failed"
+  | "verification-storage-failed"
+  | "verification-workspace-invalid";
+
+export class DirectMediaMaterializationError extends TypeError {
+  readonly kind: DirectMediaMaterializationFailureKind;
+
+  constructor(kind: DirectMediaMaterializationFailureKind) {
+    super("Direct media result materialization is invalid");
+    this.kind = kind;
+    Object.freeze(this);
+  }
+}
+
 export const directMediaResourceResolutionRequestSchema = z.object({
   expected_kind: directMediaResourceKindSchema,
   resource: generationResourceRefSchema,

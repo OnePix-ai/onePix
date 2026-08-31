@@ -888,6 +888,64 @@ describe("Agent runtime factory", () => {
     } as never)).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
   });
 
+  it("returns central Harness defaults only for the exact effective planning model", async () => {
+    let releases = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(
+            () => { releases += 1; },
+          ) as unknown as ProviderRegistryLease;
+          const planning = lease.snapshot.agent_defaults.planning!;
+          const production = lease.snapshot.profiles[0]!;
+          const managedModel = {
+            ...production.models[0]!,
+            managed_tools: ["web_search", "web_extractor"] as Array<
+              "web_search" | "web_extractor"
+            >,
+          };
+          return {
+            ...lease,
+            catalog: lease.catalog.map((entry) =>
+              entry.profile_id === planning.profile_id &&
+                entry.model.model_id === planning.model_id
+                ? { ...entry, model: managedModel }
+                : entry
+            ),
+            snapshot: {
+              ...lease.snapshot,
+              agent_defaults: {
+                managed_tools: {
+                  max_calls: 2,
+                  tools: ["web_search", "web_extractor"],
+                },
+                planning,
+              },
+              profiles: [
+                { ...production, models: [managedModel] },
+                ...lease.snapshot.profiles.slice(1),
+              ],
+            },
+          } as never;
+        },
+      },
+    });
+    await expect(factory.managedToolDefaults()).resolves.toEqual({
+      max_calls: 2,
+      tools: ["web_search", "web_extractor"],
+    });
+    await expect(factory.managedToolDefaults({
+      planning: {
+        model_id: "shared-model",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "reviewed-provider",
+      },
+      schema_version: 1,
+    })).resolves.toBeUndefined();
+    expect(releases).toBe(2);
+  });
+
   it("projects exact configured defaults for every supported Agent execution capability", async () => {
     const direct = {
       model_id: "shared-model",
@@ -2399,6 +2457,83 @@ describe("DesktopAgentExecutionStartPort", () => {
 });
 
 describe("AgentUtilityService", () => {
+  it("replaces renderer Harness input with the central default before planning persistence", async () => {
+    const plannedGoals: unknown[] = [];
+    let defaultCalls = 0;
+    const service = new AgentUtilityService({
+      clock: { now: () => NOW },
+      coordinator: {
+        async approveAndStart() { return internalSession("failed"); },
+        async cancel() { return internalSession("cancelled"); },
+        dispose() {},
+        async plan(request) {
+          plannedGoals.push(request);
+          return agentSessionSchema.parse({
+            ...internalSession(),
+            error: {
+              capability: "speech",
+              code: "execution_model_unavailable",
+              retryable: false,
+            },
+            goal_request: request,
+            revision: 3,
+            status: "failed",
+          });
+        },
+        async reject() { return internalSession("rejected"); },
+        async replay() { throw new Error("not used"); },
+      },
+      documents: { async deleteDocument() { return true; } },
+      execution: { dispose() {} },
+      nextOwnerToken: () => OWNER_TOKEN,
+      publish() {},
+      runtime: {
+        async availability() {
+          return {
+            available: true,
+            capability_defaults: {},
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+          } as const;
+        },
+        async managedToolDefaults() {
+          defaultCalls += 1;
+          return defaultCalls === 1
+            ? { max_calls: 2, tools: ["web_search"] as const }
+            : undefined;
+        },
+      },
+      sessions: {
+        async get() { return undefined; },
+        async list() { return []; },
+        async save() { return true; },
+      },
+      workspace: { capturePlan() {} },
+    });
+    const rendererGoal = agentGoalRequestSchema.parse({
+      ...GOAL,
+      managed_tools: { max_calls: 1, tools: ["code_interpreter"] },
+    });
+    const command = (requestId: string) => utilityCommandSchema.parse({
+      request: {
+        request: rendererGoal,
+        workspace: { display_title: "新任务", output_policy: "global" },
+      },
+      request_id: requestId,
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.plan",
+    });
+
+    await service.handle(command("agent_request_central_harness"));
+    await service.handle(command("agent_request_no_harness"));
+
+    expect(plannedGoals[0]).toEqual({
+      ...GOAL,
+      managed_tools: { max_calls: 2, tools: ["web_search"] },
+    });
+    expect(plannedGoals[1]).toEqual(GOAL);
+  });
+
   it("distinguishes a missing legacy activity journal from storage failure", async () => {
     const journal = new AgentActivityJournal({
       clock: { now: () => NOW },

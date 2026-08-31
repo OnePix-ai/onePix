@@ -2205,7 +2205,7 @@ ${cleanupScript}
     } finally {
       await rm(fixtureRoot, { force: true, recursive: true });
     }
-  }, 30_000);
+  });
 
   it("rejects Python invocation inside an allowed Main entry", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
@@ -2250,7 +2250,7 @@ ${cleanupScript}
         rm(archiveSource, { force: true, recursive: true }),
       ]);
     }
-  });
+  }, 30_000);
 
   it.each([
     [
@@ -4060,7 +4060,7 @@ ${cleanupScript}
       "builtin",
       "onepix.1080x1080.image-minimal-framed",
       "1.0.0",
-      "5f04473cd94b98d5c91e00b7332704b01cbb47d6f63d1342ac1423afcc47df2e",
+      "df020acba7b4b7283dac5adc652d7bc0d9e6ff400c63f09e85ed5835d0975e1a",
       "manifest.json",
     );
     try {

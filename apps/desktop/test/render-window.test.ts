@@ -647,6 +647,7 @@ describe("verified RenderWindow bootstrap", () => {
 
     expect(content.mediaType).toBe("application/json");
     expect(descriptor).toMatchObject({
+      allowVisualFallback: true,
       canvas: { height: 180, width: 320 },
       entry: "index.html",
       fonts: [

@@ -163,7 +163,8 @@ implements PersistentProviderSettingsServiceContract {
         const parsed: unknown = JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(encoded),
         );
-        const requiresMigrationWrite = hasSnapshotSchemaVersion(parsed, 4);
+        const requiresMigrationWrite = hasSnapshotSchemaVersion(parsed, 4) ||
+          hasSnapshotSchemaVersion(parsed, 5);
         const templateById = options.templateById ?? providerTemplateById;
         const body = loadProviderSettingsCatalog(parsed, (profile) =>
           assertProfileMatchesProviderTemplate(
@@ -191,7 +192,7 @@ implements PersistentProviderSettingsServiceContract {
       defaults: {},
       profiles: [],
       revision: 0,
-      schema_version: 5,
+      schema_version: 6,
     };
     try {
       const initial = deepFreeze(options.createSnapshot(initialBody));
@@ -208,7 +209,8 @@ implements PersistentProviderSettingsServiceContract {
       const parsed: unknown = JSON.parse(
         new TextDecoder("utf-8", { fatal: true }).decode(winner),
       );
-      const requiresMigrationWrite = hasSnapshotSchemaVersion(parsed, 4);
+      const requiresMigrationWrite = hasSnapshotSchemaVersion(parsed, 4) ||
+        hasSnapshotSchemaVersion(parsed, 5);
       const templateById = options.templateById ?? providerTemplateById;
       const body = loadProviderSettingsCatalog(parsed, (profile) =>
         assertProfileMatchesProviderTemplate(profile, templateById(profile.template_id))
@@ -389,7 +391,7 @@ implements PersistentProviderSettingsServiceContract {
         defaults: updateDefaults(this.#current.defaults, profile),
         profiles,
         revision: this.#current.revision + 1,
-        schema_version: 5,
+        schema_version: 6,
       }, "upsert");
     } catch {
       throw invalidSettings();
@@ -440,7 +442,7 @@ implements PersistentProviderSettingsServiceContract {
         defaults: this.#current.defaults,
         profiles: [...this.#current.profiles, profile],
         revision: this.#current.revision + 1,
-        schema_version: 5,
+        schema_version: 6,
       }, "create");
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
@@ -483,7 +485,7 @@ implements PersistentProviderSettingsServiceContract {
         defaults: this.#current.defaults,
         profiles,
         revision: this.#current.revision + 1,
-        schema_version: 5,
+        schema_version: 6,
       }, "attach-credential");
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
@@ -528,7 +530,7 @@ implements PersistentProviderSettingsServiceContract {
         defaults: this.#current.defaults,
         profiles,
         revision: this.#current.revision + 1,
-        schema_version: 5,
+        schema_version: 6,
       }, "update");
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
@@ -565,15 +567,10 @@ implements PersistentProviderSettingsServiceContract {
             model.capabilities.some((candidate) => candidate === capability)
           ),
       ));
-      const planning = this.#current.agent_defaults.planning;
-      const planningRemoved =
-        planning?.profile_id === profileId &&
-        !models.some((model) =>
-          model.model_id === planning.model_id &&
-          model.verified &&
-          model.capabilities.includes("text")
-        );
-      const agentDefaults = planningRemoved ? {} : this.#current.agent_defaults;
+      const agentDefaults = updateAgentDefaults(
+        this.#current.agent_defaults,
+        profile,
+      );
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
@@ -581,7 +578,7 @@ implements PersistentProviderSettingsServiceContract {
         defaults,
         profiles,
         revision: this.#current.revision + 1,
-        schema_version: 5,
+        schema_version: 6,
       }, "model-refresh");
     } catch (error) {
       if (
@@ -640,7 +637,7 @@ implements PersistentProviderSettingsServiceContract {
         },
         profiles: this.#current.profiles,
         revision: this.#current.revision + 1,
-        schema_version: 5,
+        schema_version: 6,
       }, "defaults");
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
@@ -671,12 +668,18 @@ implements PersistentProviderSettingsServiceContract {
         model === undefined ||
         !profile.enabled ||
         !model.verified ||
-        !model.capabilities.includes("text")
+        !model.capabilities.includes("text") ||
+        command.managed_tools?.tools.some((tool) =>
+          !model.managed_tools?.includes(tool)
+        ) === true
       ) {
         throw invalidSettings();
       }
       return this.#prepareCandidate(profile, {
         agent_defaults: {
+          ...(command.managed_tools === undefined
+            ? {}
+            : { managed_tools: command.managed_tools }),
           planning: {
             model_id: model.model_id,
             profile_id: profile.profile_id,
@@ -686,7 +689,7 @@ implements PersistentProviderSettingsServiceContract {
         defaults: this.#current.defaults,
         profiles: this.#current.profiles,
         revision: this.#current.revision + 1,
-        schema_version: 5,
+        schema_version: 6,
       }, "agent-defaults");
     } catch (error) {
       if (
@@ -729,7 +732,7 @@ implements PersistentProviderSettingsServiceContract {
           ({ profile_id }) => profile_id !== profile.profile_id,
         ),
         revision: this.#current.revision + 1,
-        schema_version: 5,
+        schema_version: 6,
       }, "remove");
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
@@ -1255,12 +1258,17 @@ function updateAgentDefaults(
 ): ProviderAgentDefaults {
   const planning = current.planning;
   if (planning?.profile_id !== profile.profile_id) return current;
-  const remainsEligible = profile.enabled && profile.models.some((model) =>
+  const model = profile.enabled ? profile.models.find((model) =>
     model.model_id === planning.model_id &&
     model.verified &&
     model.capabilities.includes("text")
-  );
-  return remainsEligible ? current : {};
+  ) : undefined;
+  if (model === undefined) return {};
+  if (
+    current.managed_tools === undefined ||
+    current.managed_tools.tools.every((tool) => model.managed_tools?.includes(tool))
+  ) return current;
+  return { planning };
 }
 
 function clearAgentDefaultsForProfile(
@@ -1282,7 +1290,7 @@ function snapshotBody(
     defaults: snapshot.defaults,
     profiles: snapshot.profiles,
     revision: snapshot.revision,
-    schema_version: 5,
+    schema_version: 6,
   };
 }
 
