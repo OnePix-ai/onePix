@@ -3,6 +3,7 @@ import { build, type Plugin } from "esbuild";
 export const WORKFLOW_PROVIDER_RENDERER_EXTERNAL_IMPORTS = Object.freeze([
   "lucide-react",
   "react",
+  "react-dom",
   "react/jsx-runtime",
   "zod",
 ]);

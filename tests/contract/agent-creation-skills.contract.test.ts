@@ -133,12 +133,17 @@ describe("reviewed built-in Agent Skills", () => {
         ["asset-based", "manifest-v1"],
         ["audio-transcription", "manifest-v1"],
         ["batch", "manifest-v1"],
+        ["browser-research", "bundle-v2"],
         ["configuration-management", "manifest-v1"],
         ["digital-human", "manifest-v1"],
         ["image-to-video", "manifest-v1"],
         ["library-management", "manifest-v1"],
+        ["research-synthesis", "bundle-v2"],
+        ["screenplay-writing", "bundle-v2"],
         ["script-to-video", "manifest-v1"],
+        ["video-production-planning", "bundle-v2"],
         ["web-research", "bundle-v2"],
+        ["workspace-authoring", "bundle-v2"],
       ]);
       expect(result.index.inventory_digest).toMatch(/^[a-f0-9]{64}$/u);
 

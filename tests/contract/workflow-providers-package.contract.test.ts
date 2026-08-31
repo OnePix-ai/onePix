@@ -51,6 +51,7 @@ describe("Workflow providers production package policy", () => {
     expect(externalImports).toEqual([
       "lucide-react",
       "react",
+      "react-dom",
       "react/jsx-runtime",
       "zod",
     ]);

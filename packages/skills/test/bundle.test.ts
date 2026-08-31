@@ -140,6 +140,25 @@ describe("Skill Bundle V2 ingress", () => {
     });
   });
 
+  it("parses quoted scalar frontmatter without enabling general YAML features", () => {
+    expect(parseSkillMarkdownV1("---\nname: 'research'\ndescription: \"Find \\u0073ources.\"\n---\n# Steps\n")).toEqual({
+      body: "# Steps\n",
+      description: "Find sources.",
+      name: "research",
+    });
+  });
+
+  it.each([
+    "name: &skill research\ndescription: Find sources.",
+    "name: *skill\ndescription: Find sources.",
+    "name: research\ndescription: !custom Find sources.",
+    "name: research\ndescription: |\n  Find sources.",
+    "name: research\nname: duplicate\ndescription: Find sources.",
+  ])("rejects non-scalar or duplicate frontmatter: %s", (frontmatter) => {
+    expect(() => parseSkillMarkdownV1(`---\n${frontmatter}\n---\n# Steps\n`))
+      .toThrow("Invalid SKILL.md frontmatter");
+  });
+
   it("rejects frontmatter directives", () => {
     expect(() => parseSkillMarkdownV1("---\n%TAG !e! tag:example.com,2026:\n---\nname: research\ndescription: Find sources.\n---\n# Steps\n"))
       .toThrow("Invalid SKILL.md frontmatter");

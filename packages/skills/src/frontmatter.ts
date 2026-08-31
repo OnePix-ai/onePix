@@ -1,11 +1,3 @@
-import {
-  isAlias,
-  isMap,
-  isScalar,
-  parseDocument,
-  type Node,
-} from "yaml";
-
 export interface SkillMarkdownV1 {
   readonly body: string;
   readonly description: string;
@@ -16,11 +8,35 @@ function invalidFrontmatter(): never {
   throw new Error("Invalid SKILL.md frontmatter");
 }
 
-function assertPlainString(node: Node | null | undefined): string {
-  if (isAlias(node) || !isScalar(node) || typeof node.value !== "string" || node.tag !== undefined || "anchor" in node) {
+function parseDoubleQuotedScalar(source: string): string {
+  try {
+    const value: unknown = JSON.parse(source);
+    return typeof value === "string" ? value : invalidFrontmatter();
+  } catch {
     return invalidFrontmatter();
   }
-  return node.value;
+}
+
+function parseSingleQuotedScalar(source: string): string {
+  if (!source.endsWith("'")) return invalidFrontmatter();
+  const inner = source.slice(1, -1);
+  if (/(^|[^'])'(?!')/u.test(inner)) return invalidFrontmatter();
+  return inner.replaceAll("''", "'");
+}
+
+function parseScalar(source: string): string {
+  if (source.length === 0 || source !== source.trim() || /[\0-\x1f\x7f-\x9f]/u.test(source)) {
+    return invalidFrontmatter();
+  }
+  const value = source.startsWith("\"")
+    ? parseDoubleQuotedScalar(source)
+    : source.startsWith("'")
+      ? parseSingleQuotedScalar(source)
+      : /^[!&*{}[\],#|>@`]/u.test(source) || /\s+#/u.test(source)
+        ? invalidFrontmatter()
+        : source;
+  if (value.length === 0 || value.length > 4_096) return invalidFrontmatter();
+  return value;
 }
 
 export function parseSkillMarkdownV1(markdown: string): SkillMarkdownV1 {
@@ -31,15 +47,16 @@ export function parseSkillMarkdownV1(markdown: string): SkillMarkdownV1 {
   const frontmatterEnd = openingLength + closing.index;
   const bodyStart = openingLength + closing.index + closing[0].length;
   const source = markdown.slice(openingLength, frontmatterEnd);
-  const document = parseDocument(source, { maxAliasCount: 0, uniqueKeys: true } as never);
-  if (document.errors.length > 0 || document.warnings.length > 0 || document.directives.yaml.explicit || !isMap(document.contents)) {
-    return invalidFrontmatter();
-  }
   const values: Record<string, string> = Object.create(null) as Record<string, string>;
-  for (const pair of document.contents.items) {
-    const key = assertPlainString(pair.key);
+  const lines = source.split(/\r?\n/u);
+  if (lines.at(-1) === "") lines.pop();
+  for (const line of lines) {
+    const separator = line.indexOf(":");
+    if (separator <= 0) return invalidFrontmatter();
+    const key = line.slice(0, separator);
     if ((key !== "name" && key !== "description") || Object.hasOwn(values, key)) return invalidFrontmatter();
-    values[key] = assertPlainString(pair.value);
+    if (line[separator + 1] !== " ") return invalidFrontmatter();
+    values[key] = parseScalar(line.slice(separator + 2));
   }
   if (values.name === undefined || values.description === undefined) return invalidFrontmatter();
   return Object.freeze({ body: markdown.slice(bodyStart), description: values.description, name: values.name });
