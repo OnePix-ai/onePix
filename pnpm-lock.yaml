@@ -499,6 +499,12 @@ importers:
         specifier: 4.4.3
         version: 4.4.3
 
+  packages/research:
+    dependencies:
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
   packages/resources:
     dependencies:
       '@onepix/application':
