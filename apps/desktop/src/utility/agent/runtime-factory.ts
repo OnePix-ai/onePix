@@ -432,7 +432,7 @@ export function createAgentRuntimeFactory(
         if (released) throw new Error("agent_provider_snapshot_released");
         const planning = resolvePlanningSelectionFromLease(
           retainedLease,
-          effectivePlanningSelection(request),
+          planningResolutionForRequest(request),
         );
         if (planning === undefined) throw new Error("Agent research model is unavailable");
         const rawText = retainedLease.resolveText({
