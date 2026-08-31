@@ -1439,6 +1439,9 @@ describe("desktop package configuration", () => {
     expect(imported.default.main.build.externalizeDeps.exclude).toContain(
       "@onepix/provider-adapters",
     );
+    expect(imported.default.main.build.externalizeDeps.exclude).toContain(
+      "@onepix/research",
+    );
     expect(imported.default.main.build.externalizeDeps.exclude).toContain("undici");
     expect(imported.default.main.build.externalizeDeps.exclude).toContain("yazl");
     expect(imported.default.main.build.externalizeDeps.exclude).not.toContain(

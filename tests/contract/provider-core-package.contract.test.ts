@@ -628,6 +628,7 @@ describe("PROVIDER_CORE production package contract", () => {
 
     expect(mainExternalizeExclude).toContain("@onepix/model-ports");
     expect(mainExternalizeExclude).toContain("@onepix/provider-adapters");
+    expect(mainExternalizeExclude).toContain("@onepix/research");
     expect(mainExternalizeExclude).toContain("json-dup-key-validator");
     expect(mainExternalizeExclude).toContain("undici");
     expect(mainExternalizeExclude).not.toContain("@onepix/testing");
