@@ -824,7 +824,7 @@ export async function writeAtomicCanonicalJsonIfAbsent(
       const encoded = Buffer.from(`${serialized}\n`, "utf8");
       if (encoded.byteLength > byteLimit) throw new StorageFailure();
 
-      await guard.assertStable();
+      await guard.assertStable(true);
       for (let slot = 0; slot < CREATE_ONLY_TEMP_SLOTS; slot += 1) {
         const candidate = join(
           directory,
@@ -850,16 +850,16 @@ export async function writeAtomicCanonicalJsonIfAbsent(
       const opened = await handle.stat();
       if (!opened.isFile() || opened.nlink !== 1) throw new StorageFailure();
       temporaryIdentity = { dev: opened.dev, ino: opened.ino };
-      await guard.assertStable();
+      await guard.assertStable(true);
       await assertOpenRegularFile(temporary, handle, temporaryIdentity);
       await handle.writeFile(encoded);
-      await guard.assertStable();
+      await guard.assertStable(true);
       await assertOpenRegularFile(temporary, handle, temporaryIdentity);
       await handle.sync();
       await assertOpenRegularFile(temporary, handle, temporaryIdentity);
       await handle.close();
       handle = undefined;
-      await guard.assertStable();
+      await guard.assertStable(true);
 
       let linked = false;
       try {
