@@ -9,13 +9,17 @@ import {
   agentExactModelSelectionSchema,
   agentExecutionModelCapabilitySchema,
   agentGoalRequestSchema,
+  agentModelOverridesSchema,
   agentModelOverridesV1Schema,
+  agentModelOverridesV2Schema,
   agentPlanBundleSchema,
   agentPlanCandidateV2Schema,
   agentPlanRequestSchema,
   agentPlanRequestV2Schema,
   agentPublicErrorSchema,
+  agentResolvedModelPolicySchema,
   agentResolvedModelPolicyV1Schema,
+  agentResolvedModelPolicyV2Schema,
   agentSessionSchema,
   NullAgentRuntime,
   NullAgentRuntimeV2,
@@ -46,6 +50,22 @@ const resolvedModelPolicy = {
   execution: { video: exactVideoWorkflowSelection },
   planning: exactModelSelection,
   schema_version: 1,
+} as const;
+
+const automaticModelOverrides = {
+  execution: {
+    image: null,
+    video: exactVideoWorkflowSelection,
+  },
+  planning: null,
+  schema_version: 2,
+} as const;
+
+const automaticResolvedModelPolicy = {
+  automatic_execution: ["image", "speech"],
+  execution: { video: exactVideoWorkflowSelection },
+  planning: exactModelSelection,
+  schema_version: 2,
 } as const;
 
 const capabilityCatalog = [{
@@ -408,12 +428,50 @@ describe("Agent session-oriented V2 contracts", () => {
         ...modelOverrides,
         planning: { ...exactModelSelection, model_id: "Authorization: Bearer secret-value" },
       },
-      { ...modelOverrides, schema_version: 2 },
+      { ...modelOverrides, schema_version: 3 },
     ]) {
       expect(() => agentGoalRequestSchema.parse({
         ...validGoal,
         model_overrides: invalidOverrides,
       })).toThrow();
+    }
+  });
+
+  test("accepts versioned automatic overrides without weakening V1", () => {
+    expect(agentModelOverridesSchema.parse(automaticModelOverrides))
+      .toEqual(automaticModelOverrides);
+    expect(agentModelOverridesV2Schema.parse(automaticModelOverrides))
+      .toEqual(automaticModelOverrides);
+    expect(agentModelOverridesV1Schema.parse(modelOverrides)).toEqual(modelOverrides);
+    expect(() => agentModelOverridesV1Schema.parse({
+      execution: { image: null },
+      planning: null,
+      schema_version: 1,
+    })).toThrow();
+    expect(agentGoalRequestSchema.parse({
+      ...validGoal,
+      model_overrides: automaticModelOverrides,
+    })).toMatchObject({ model_overrides: automaticModelOverrides });
+  });
+
+  test("accepts only non-overlapping automatic execution capabilities", () => {
+    expect(agentResolvedModelPolicySchema.parse(automaticResolvedModelPolicy))
+      .toEqual(automaticResolvedModelPolicy);
+    expect(agentResolvedModelPolicyV2Schema.parse(automaticResolvedModelPolicy))
+      .toEqual(automaticResolvedModelPolicy);
+    expect(agentResolvedModelPolicyV1Schema.parse(resolvedModelPolicy))
+      .toEqual(resolvedModelPolicy);
+
+    for (const invalidPolicy of [
+      { ...automaticResolvedModelPolicy, automatic_execution: ["image", "image"] },
+      { ...automaticResolvedModelPolicy, automatic_execution: ["music"] },
+      { ...automaticResolvedModelPolicy, planning: null },
+      {
+        ...automaticResolvedModelPolicy,
+        automatic_execution: ["video"],
+      },
+    ]) {
+      expect(() => agentResolvedModelPolicySchema.parse(invalidPolicy)).toThrow();
     }
   });
 
