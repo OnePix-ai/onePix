@@ -222,6 +222,11 @@ const previewTest = test.extend({
       join(resourcesPath, "skills"),
       { recursive: true },
     );
+    await cp(
+      join(repositoryRoot, "resources", "compiled-skills"),
+      join(resourcesPath, "compiled-skills"),
+      { recursive: true },
+    );
     await writePreviewBundle(resourcesPath);
     await use(resourcesPath);
   },

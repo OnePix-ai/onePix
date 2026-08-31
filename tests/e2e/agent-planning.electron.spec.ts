@@ -114,9 +114,10 @@ test("routes an Agent-created Batch through Batch progress to completion", async
     await enterAgent(page);
 
     await page.getByRole("button", { name: "Add skill" }).click();
-    await page.getByRole("checkbox", { name: /batch/i }).click();
-    await page.getByRole("button", { name: "Add skill" }).click();
-    await expect(page.getByRole("dialog", { name: "Skill picker" })).toHaveCount(0);
+    const skillPicker = page.getByRole("dialog", { name: "Skill picker" });
+    await skillPicker.getByRole("checkbox", { name: /batch/i }).click();
+    await skillPicker.getByRole("button", { name: "Close" }).click();
+    await expect(skillPicker).toHaveCount(0);
     await plan(page, "[onepix-agent-fixture-batch] Create a deterministic launch series.");
     await waitForReview(page);
     await page.getByRole("button", { name: "Approve and run" }).click();
@@ -565,11 +566,11 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       contained: true,
       opensAbove: true,
       positioned: true,
-      sharesPickerRoot: true,
+      sharesPickerRoot: false,
     });
     await skillPicker.getByRole("checkbox", { name: /digital-human/iu }).click();
     await skillPicker.getByRole("checkbox", { name: /script-to-video/iu }).click();
-    await page.getByRole("button", { name: "Add skill" }).click();
+    await skillPicker.getByRole("button", { name: "Close" }).click();
     await expect(skillPicker).toHaveCount(0);
     const selectedSkill = page.getByText(/script-to-video · 1\.0\.0/iu);
     await expect(selectedSkill).toBeVisible();
@@ -595,7 +596,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       contained: true,
       opensAbove: true,
       positioned: true,
-      sharesPickerRoot: true,
+      sharesPickerRoot: false,
     });
     await skillPicker.getByRole("button", { name: "Close" }).click();
     await expect(skillPicker).toHaveCount(0);
