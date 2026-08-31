@@ -108,6 +108,7 @@ describe("desktop toolchain", () => {
       "@onepix/persistence",
       "@onepix/pipelines",
       "@onepix/resources",
+      "@onepix/research",
       "@onepix/retrieval",
       "@onepix/skills",
       "@onepix/tools",
