@@ -39,13 +39,22 @@ describe("renderer layout runtime", () => {
         openRepository(): Promise<void>;
       };
       readonly library: {
-        get(recordId: string): Promise<{ readonly record: { readonly manifest: Record<string, unknown> } }>;
+        get(recordId: string): Promise<{
+          readonly record: {
+            readonly definition: {
+              readonly kind: "manifest-v1";
+              readonly manifest: Record<string, unknown>;
+            };
+          };
+        }>;
         mutate(request: unknown): Promise<unknown>;
       };
     };
     await expect(api.app.openRepository()).resolves.toBeUndefined();
     const packaged = await api.library.get("skill.library-management");
-    expect(JSON.parse(JSON.stringify(packaged.record.manifest.execution))).toEqual({
+    expect(packaged.record.definition.kind).toBe("manifest-v1");
+    const packagedManifest = packaged.record.definition.manifest;
+    expect(JSON.parse(JSON.stringify(packagedManifest.execution))).toEqual({
       allowed_commands: [
         { id: "library.read", version: "1.0.0" },
         { id: "library.draft-upsert", version: "1.0.0" },
@@ -57,7 +66,7 @@ describe("renderer layout runtime", () => {
       worker_role: "library-management-worker",
     });
 
-    const validExecution = packaged.record.manifest.execution as Record<string, unknown>;
+    const validExecution = packagedManifest.execution as Record<string, unknown>;
     const invalidExecutions = [
       undefined,
       { ...validExecution, shell: true },
@@ -79,7 +88,7 @@ describe("renderer layout runtime", () => {
     ];
     for (const [index, execution] of invalidExecutions.entries()) {
       const manifest: Record<string, unknown> = {
-        ...packaged.record.manifest,
+        ...packagedManifest,
         allowed_tools: [],
         id: `invalid-${index}`,
       };
