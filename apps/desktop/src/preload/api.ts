@@ -194,6 +194,7 @@ export interface OnePixApi {
     list(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerList>["profiles"]
     >;
+    settings(): Promise<IpcSuccessValue<typeof ipcChannels.providerList>>;
     refreshModels(
       profileId: IpcRequest<
         typeof ipcChannels.providerModelRefresh
@@ -224,6 +225,9 @@ export interface OnePixApi {
     setAgentDefault(
       command: IpcRequest<typeof ipcChannels.providerAgentDefaultSet>,
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerAgentDefaultSet>>;
+    setGlobalModelSettings(
+      command: IpcRequest<typeof ipcChannels.providerGlobalModelSettingsSet>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerGlobalModelSettingsSet>>;
     templates(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerTemplateList>["templates"]
     >;
@@ -851,6 +855,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       i2vCatalog: async () =>
         (await invoke(ipcChannels.providerI2vCatalog, {})).capabilities,
       list: async () => (await invoke(ipcChannels.providerList, {})).profiles,
+      settings: () => invoke(ipcChannels.providerList, {}),
       refreshModels: async (
         profileId: IpcRequest<
           typeof ipcChannels.providerModelRefresh
@@ -906,6 +911,9 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       setAgentDefault: (
         command: IpcRequest<typeof ipcChannels.providerAgentDefaultSet>,
       ) => invoke(ipcChannels.providerAgentDefaultSet, command),
+      setGlobalModelSettings: (
+        command: IpcRequest<typeof ipcChannels.providerGlobalModelSettingsSet>,
+      ) => invoke(ipcChannels.providerGlobalModelSettingsSet, command),
       templates: async () =>
         (await invoke(ipcChannels.providerTemplateList, {})).templates,
       test: (

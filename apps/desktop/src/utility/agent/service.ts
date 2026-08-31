@@ -609,7 +609,8 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     });
     try {
       const selectionOverrides = legacy
-        ? (goal.model_overrides?.planning === undefined
+        ? (goal.model_overrides?.planning === undefined ||
+            goal.model_overrides.planning === null
             ? undefined
             : {
                 planning: goal.model_overrides.planning,

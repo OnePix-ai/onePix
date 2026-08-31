@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { capabilitySelectionSchema } from "@onepix/application";
+
 import {
   providerAliasSchema,
   providerCapabilitySchema,
@@ -12,6 +14,8 @@ import {
   type ProviderAlias,
   type ProviderCapability,
   type ProviderManagedTools,
+  type ExactProviderCapabilityDefaults,
+  type ProviderAgentDefaults,
   type ProviderProfileId,
   type ProviderTemplateId,
   type StrictJsonRecord,
@@ -121,6 +125,42 @@ export const providerAgentDefaultSetCommandSchema: z.ZodType<
   managed_tools: providerManagedToolsSchema.optional(),
   model_id: modelIdSchema,
   profile_id: providerProfileIdSchema,
+}).strict();
+
+const providerGlobalDefaultsSchema: z.ZodType<ExactProviderCapabilityDefaults> = z.object({
+  image: capabilitySelectionSchema.optional(),
+  "realtime-speech": capabilitySelectionSchema.optional(),
+  speech: capabilitySelectionSchema.optional(),
+  text: capabilitySelectionSchema.optional(),
+  transcription: capabilitySelectionSchema.optional(),
+  video: capabilitySelectionSchema.optional(),
+  vision: capabilitySelectionSchema.optional(),
+  workflow: capabilitySelectionSchema.optional(),
+}).strict();
+
+const providerGlobalAgentDefaultsSchema: z.ZodType<ProviderAgentDefaults> = z.object({
+  managed_tools: providerManagedToolsSchema.optional(),
+  planning: capabilitySelectionSchema.optional(),
+}).strict().superRefine((value, context) => {
+  if (value.managed_tools !== undefined && value.planning === undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Managed tools require an exact Agent planning model",
+      path: ["managed_tools"],
+    });
+  }
+});
+
+export interface ProviderGlobalModelSettings {
+  readonly agent_defaults: ProviderAgentDefaults;
+  readonly defaults: ExactProviderCapabilityDefaults;
+}
+
+export const providerGlobalModelSettingsSchema: z.ZodType<
+  ProviderGlobalModelSettings
+> = z.object({
+  agent_defaults: providerGlobalAgentDefaultsSchema,
+  defaults: providerGlobalDefaultsSchema,
 }).strict();
 
 export interface ProviderProfileRemoveCommand {

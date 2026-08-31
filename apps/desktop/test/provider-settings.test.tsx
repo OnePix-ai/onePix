@@ -494,6 +494,10 @@ function harness(
         create,
         i2vCatalog: async () => [],
         list: async () => storedProfiles,
+        settings: async () => ({
+          global_model_settings: { agent_defaults: {}, defaults: {} },
+          profiles: storedProfiles,
+        }),
         refreshModels,
         refreshVoices,
         remove,
@@ -509,6 +513,7 @@ function harness(
         setCredential,
         setAgentDefault,
         setDefault,
+        setGlobalModelSettings: async (command) => command,
         templates: async () => [...templates],
         test,
         update,

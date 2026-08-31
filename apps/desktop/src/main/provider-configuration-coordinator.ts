@@ -32,6 +32,7 @@ import {
   type ProviderAgentDefaultSetResult,
   type ProviderDefaultSetCommand,
   type ProviderDefaultSetResult,
+  type ProviderGlobalModelSettings,
   type ProviderProfileCreateCommand,
   type ProviderProfileMutationResult,
   type ProviderProfileRemoveCommand,
@@ -216,6 +217,24 @@ export class ProviderConfigurationCoordinator {
       return Object.freeze({
         ...command,
         provider_id: prepared.profile.provider_id,
+      });
+    });
+  }
+
+  setGlobalModelSettings(
+    command: ProviderGlobalModelSettings,
+  ): Promise<ProviderGlobalModelSettings> {
+    return this.#enqueue(async () => {
+      const prepared = await this.#performMutation(
+        () => this.#settings.prepareSetGlobalModelSettings?.(command) ??
+          Promise.reject(new ProviderProfileMutationError(
+            "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID",
+          )),
+        "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID",
+      );
+      return Object.freeze({
+        agent_defaults: prepared.snapshot.agent_defaults,
+        defaults: prepared.snapshot.defaults,
       });
     });
   }

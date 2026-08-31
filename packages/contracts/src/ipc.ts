@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { capabilitySelectionSchema } from "@onepix/application";
 import {
   pipelineRequestSchema,
   previewRefSchema,
@@ -149,6 +150,7 @@ export const ipcChannels = {
   providerCatalog: "provider:catalog",
   providerCreate: "provider:create",
   providerCredentialSet: "provider:credential-set",
+  providerGlobalModelSettingsSet: "provider:global-model-settings-set",
   providerI2vCatalog: "provider:i2v-catalog",
   providerList: "provider:list",
   providerModelRefresh: "provider:model-refresh",
@@ -518,6 +520,30 @@ const providerAgentDefaultSetRequestSchema = z.object({
 }).strict();
 const providerAgentDefaultSetValueSchema = providerAgentDefaultSetRequestSchema.extend({
   provider_id: providerIdSchema,
+}).strict();
+const providerGlobalModelSettingsSchema = z.object({
+  agent_defaults: z.object({
+    managed_tools: providerManagedToolsSchema.optional(),
+    planning: capabilitySelectionSchema.optional(),
+  }).strict().superRefine((value, context) => {
+    if (value.managed_tools !== undefined && value.planning === undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "Managed tools require an exact Agent planning model",
+        path: ["managed_tools"],
+      });
+    }
+  }),
+  defaults: z.object({
+    image: capabilitySelectionSchema.optional(),
+    "realtime-speech": capabilitySelectionSchema.optional(),
+    speech: capabilitySelectionSchema.optional(),
+    text: capabilitySelectionSchema.optional(),
+    transcription: capabilitySelectionSchema.optional(),
+    video: capabilitySelectionSchema.optional(),
+    vision: capabilitySelectionSchema.optional(),
+    workflow: capabilitySelectionSchema.optional(),
+  }).strict(),
 }).strict();
 const providerCredentialInputSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -1058,6 +1084,10 @@ export const ipcContract = {
       z.object({ credential_configured: z.literal(true) }).strict(),
     ),
   },
+  [ipcChannels.providerGlobalModelSettingsSet]: {
+    request: providerGlobalModelSettingsSchema,
+    response: responseSchema(providerGlobalModelSettingsSchema),
+  },
   [ipcChannels.providerI2vCatalog]: {
     request: emptyRequestSchema,
     response: responseSchema(
@@ -1069,7 +1099,10 @@ export const ipcContract = {
   [ipcChannels.providerList]: {
     request: emptyRequestSchema,
     response: responseSchema(
-      z.object({ profiles: z.array(rendererProviderProfileSchema) }).strict(),
+      z.object({
+        global_model_settings: providerGlobalModelSettingsSchema,
+        profiles: z.array(rendererProviderProfileSchema),
+      }).strict(),
     ),
   },
   [ipcChannels.providerModelRefresh]: {
@@ -1231,6 +1264,9 @@ export type RendererCapabilityCatalog = z.infer<
 >;
 export type ProviderCredentialInput = z.infer<
   typeof providerCredentialInputSchema
+>;
+export type ProviderGlobalModelSettings = z.infer<
+  typeof providerGlobalModelSettingsSchema
 >;
 export type WorkflowAvailabilitySummary = z.infer<
   typeof workflowAvailabilitySummarySchema

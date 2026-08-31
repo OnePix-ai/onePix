@@ -116,6 +116,7 @@ import type {
   ProviderAgentDefaultSetResult,
   ProviderDefaultSetCommand,
   ProviderDefaultSetResult,
+  ProviderGlobalModelSettings,
   ProviderProfileCreateCommand,
   ProviderProfileMutationResult,
   ProviderProfileRemoveCommand,
@@ -364,6 +365,9 @@ export interface IpcHandlerDependencies {
       command: ProviderAgentDefaultSetCommand,
     ): Promise<ProviderAgentDefaultSetResult>;
     setDefault(command: ProviderDefaultSetCommand): Promise<ProviderDefaultSetResult>;
+    setGlobalModelSettings(
+      command: ProviderGlobalModelSettings,
+    ): Promise<ProviderGlobalModelSettings>;
     update(command: ProviderProfileUpdateCommand): Promise<ProviderProfileMutationResult>;
   };
   providerCredentials: {
@@ -1460,10 +1464,13 @@ class HandlerRegistration implements Registration {
       case ipcChannels.providerList:
         this.#requireActive();
         const connectionModes = await this.#connectionModes();
-        const agentDefaults = this.#dependencies.providerSettings.current().agent_defaults;
         const templates = new Map((await this.#dependencies.providerTemplateCatalog.list())
           .map((template) => [template.template_id, template] as const));
         return {
+          global_model_settings: {
+            agent_defaults: this.#dependencies.providerSettings.current().agent_defaults,
+            defaults: this.#dependencies.providerSettings.current().defaults,
+          },
           profiles: this.#dependencies.providerSettings.list().map(
             (profile) => {
               const template = templates.get(profile.template_id);
@@ -1473,30 +1480,20 @@ class HandlerRegistration implements Registration {
                   "Invalid response",
                 );
               }
-              const safeProfile = sanitizeProviderProfileForRenderer(
+              return sanitizeProviderProfileForRenderer(
                 profile,
                 template,
                 connectionModes.get(profile.profile_id),
               );
-              const planning = agentDefaults.planning;
-              return planning?.workflow_id === undefined &&
-                  planning?.profile_id === profile.profile_id &&
-                  planning.provider_id === profile.provider_id
-                ? {
-                    ...safeProfile,
-                    agent_default: {
-                      ...(agentDefaults.managed_tools === undefined
-                        ? {}
-                        : { managed_tools: agentDefaults.managed_tools }),
-                      model_id: planning.model_id,
-                      profile_id: planning.profile_id,
-                      provider_id: planning.provider_id,
-                    },
-                  }
-                : safeProfile;
             },
           ),
         };
+      case ipcChannels.providerGlobalModelSettingsSet:
+        return this.#serializeProviderWrite(() =>
+          this.#dependencies.providerConfiguration.setGlobalModelSettings(
+            request as IpcRequest<typeof ipcChannels.providerGlobalModelSettingsSet>,
+          )
+        );
       case ipcChannels.providerCreate:
         return this.#serializeProviderWrite(() =>
           this.#dependencies.providerConfiguration.create(

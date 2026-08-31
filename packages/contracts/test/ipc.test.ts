@@ -303,6 +303,10 @@ describe("ipcContract", () => {
     credential_configured: _credentialConfigured,
     ...draft
   }) => draft)(providerProfile);
+  const emptyGlobalModelSettings = {
+    agent_defaults: {},
+    defaults: {},
+  } as const;
   const rendererTemplate = (parameterSchema: Record<string, unknown>) => ({
     capabilities: ["text"],
     display_name: "OpenAI-compatible Text",
@@ -597,6 +601,7 @@ describe("ipcContract", () => {
       providerCatalog: "provider:catalog",
       providerCreate: "provider:create",
       providerCredentialSet: "provider:credential-set",
+      providerGlobalModelSettingsSet: "provider:global-model-settings-set",
       providerI2vCatalog: "provider:i2v-catalog",
       providerList: "provider:list",
       providerModelRefresh: "provider:model-refresh",
@@ -849,6 +854,9 @@ describe("ipcContract", () => {
 
   it("defines strict provider setup channels without credential references", () => {
     expect(ipcChannels.providerList).toBe("provider:list");
+    expect(ipcChannels.providerGlobalModelSettingsSet).toBe(
+      "provider:global-model-settings-set",
+    );
     expect(ipcChannels.providerModelRefresh).toBe("provider:model-refresh");
     expect(ipcChannels.providerUpdate).toBe("provider:update");
     expect(ipcChannels.providerCredentialSet).toBe("provider:credential-set");
@@ -873,7 +881,10 @@ describe("ipcContract", () => {
       .toBe(true);
     expect(ipcContract[ipcChannels.providerList].response.safeParse({
       ok: true,
-      value: { profiles: [providerProfile] },
+      value: {
+        global_model_settings: { agent_defaults: {}, defaults: {} },
+        profiles: [providerProfile],
+      },
     }).success).toBe(true);
     expect(ipcContract[ipcChannels.providerModelRefresh].request.safeParse({
       profile_id: providerProfile.profile_id,
@@ -1022,6 +1033,36 @@ describe("ipcContract", () => {
       model_id: "gpt-4.1-mini",
       profile_id: providerProfile.profile_id,
       provider_id: providerProfile.provider_id,
+    }).success).toBe(false);
+    const globalSettings = {
+      agent_defaults: {
+        managed_tools: { max_calls: 3, tools: ["web_search", "web_extractor"] },
+        planning: {
+          model_id: "gpt-4.1-mini",
+          profile_id: providerProfile.profile_id,
+          provider_id: providerProfile.provider_id,
+        },
+      },
+      defaults: {
+        text: {
+          model_id: "gpt-4.1-mini",
+          profile_id: providerProfile.profile_id,
+          provider_id: providerProfile.provider_id,
+        },
+      },
+    } as const;
+    expect(ipcContract[ipcChannels.providerGlobalModelSettingsSet].request.parse(
+      globalSettings,
+    )).toEqual(globalSettings);
+    expect(ipcContract[ipcChannels.providerGlobalModelSettingsSet].request.parse({
+      agent_defaults: {},
+      defaults: {},
+    })).toEqual({ agent_defaults: {}, defaults: {} });
+    expect(ipcContract[ipcChannels.providerGlobalModelSettingsSet].request.safeParse({
+      agent_defaults: {
+        managed_tools: { max_calls: 1, tools: ["web_search"] },
+      },
+      defaults: {},
     }).success).toBe(false);
     expect(ipcContract[ipcChannels.providerRemove].request.safeParse({
       profile_id: providerProfile.profile_id,
@@ -1334,17 +1375,19 @@ describe("ipcContract", () => {
 
     expect(response.safeParse({
       ok: true,
-      value: { profiles: [edgeSpeechProfile] },
+      value: { global_model_settings: emptyGlobalModelSettings, profiles: [edgeSpeechProfile] },
     }).success).toBe(true);
     expect(response.safeParse({
       ok: true,
       value: {
+        global_model_settings: emptyGlobalModelSettings,
         profiles: [{ ...edgeSpeechProfile, credential_configured: true }],
       },
     }).success).toBe(false);
     expect(response.safeParse({
       ok: true,
       value: {
+        global_model_settings: emptyGlobalModelSettings,
         profiles: [{ ...providerProfile, credential_configured: false }],
       },
     }).success).toBe(false);
@@ -1380,11 +1423,15 @@ describe("ipcContract", () => {
 
     expect(response.safeParse({
       ok: true,
-      value: { profiles: [localHttpProfile, apiKeyProfile] },
+      value: {
+        global_model_settings: emptyGlobalModelSettings,
+        profiles: [localHttpProfile, apiKeyProfile],
+      },
     }).success).toBe(true);
     expect(response.safeParse({
       ok: true,
       value: {
+        global_model_settings: emptyGlobalModelSettings,
         profiles: [{
           ...localHttpProfile,
           credential_kind: "bearer",
@@ -1396,6 +1443,7 @@ describe("ipcContract", () => {
     expect(response.safeParse({
       ok: true,
       value: {
+        global_model_settings: emptyGlobalModelSettings,
         profiles: [{
           ...localHttpProfile,
           credential_kind: "bearer",
@@ -1406,6 +1454,7 @@ describe("ipcContract", () => {
     expect(response.safeParse({
       ok: true,
       value: {
+        global_model_settings: emptyGlobalModelSettings,
         profiles: [{
           ...localHttpProfile,
           credential_kind: "api-key",
@@ -1416,6 +1465,7 @@ describe("ipcContract", () => {
     expect(response.safeParse({
       ok: true,
       value: {
+        global_model_settings: emptyGlobalModelSettings,
         profiles: [{
           ...localHttpProfile,
           editable_config: { authorization_token: "renderer-secret" },
@@ -1601,7 +1651,10 @@ describe("ipcContract", () => {
         schema: ipcContract[ipcChannels.providerList].response,
         value: {
           ok: true,
-          value: { profiles: [{ ...providerProfile, credential_ref: credentialRef }] },
+          value: {
+            global_model_settings: emptyGlobalModelSettings,
+            profiles: [{ ...providerProfile, credential_ref: credentialRef }],
+          },
         },
       },
       {

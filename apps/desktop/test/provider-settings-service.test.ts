@@ -350,7 +350,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(prepared.snapshot.profiles).toEqual([prepared.profile]);
   });
 
-  it("selects and clears deterministic direct-media defaults when a profile is toggled", async () => {
+  it("does not assign global defaults when a provider profile is toggled", async () => {
     const service = await createService();
     const dashScope = createProfileFromTemplate({
       alias: "Production",
@@ -362,23 +362,7 @@ describe("PersistentProviderSettingsService", () => {
       credential_ref: CREDENTIAL_REF,
       enabled: true,
     }));
-    expect(enabled.snapshot.defaults).toEqual({
-      image: {
-        model_id: "wan2.6-t2i",
-        profile_id: PROFILE_ID,
-        provider_id: "dashscope",
-      },
-      video: {
-        model_id: "wan2.6-i2v",
-        profile_id: PROFILE_ID,
-        provider_id: "dashscope",
-      },
-      vision: {
-        model_id: "qwen3.5-plus-2026-02-15",
-        profile_id: PROFILE_ID,
-        provider_id: "dashscope",
-      },
-    });
+    expect(enabled.snapshot.defaults).toEqual({});
     await service.commitPrepared(enabled.prepared_settings_id);
 
     const disabled = await service.prepareUpsert(legacyDraft(enabled.profile, {
@@ -387,7 +371,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(disabled.snapshot.defaults).toEqual({});
   });
 
-  it("keeps exact transcription and realtime speech defaults through profile lifecycle changes", async () => {
+  it("keeps explicit transcription and realtime speech defaults only while valid", async () => {
     const service = await createService();
     const created = await service.prepareCreate({
       alias: "Token Plan",
@@ -407,18 +391,7 @@ describe("PersistentProviderSettingsService", () => {
       service.current().profiles[0]!,
       { enabled: true },
     ));
-    expect(enabled.snapshot.defaults).toMatchObject({
-      "realtime-speech": {
-        model_id: "qwen-audio-3.0-realtime-plus",
-        profile_id: created.profile.profile_id,
-        provider_id: "aliyun-token-plan",
-      },
-      transcription: {
-        model_id: "qwen-audio-3.0-asr-flash",
-        profile_id: created.profile.profile_id,
-        provider_id: "aliyun-token-plan",
-      },
-    });
+    expect(enabled.snapshot.defaults).toEqual({});
     await service.commitPrepared(enabled.prepared_settings_id);
 
     const selected = await service.prepareSetDefault({
@@ -434,6 +407,13 @@ describe("PersistentProviderSettingsService", () => {
       },
     });
     await service.commitPrepared(selected.prepared_settings_id);
+
+    const transcribed = await service.prepareSetDefault({
+      capability: "transcription",
+      model_id: "qwen-audio-3.0-asr-flash",
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(transcribed.prepared_settings_id);
 
     const refreshedAgain = await service.prepareModelRefresh(
       created.profile.profile_id,
@@ -465,27 +445,9 @@ describe("PersistentProviderSettingsService", () => {
       disabled.profile,
       { enabled: true },
     ));
-    expect(reenabled.snapshot.defaults).toMatchObject({
-      "realtime-speech": {
-        model_id: "qwen-audio-3.0-realtime-plus",
-        profile_id: created.profile.profile_id,
-        provider_id: "aliyun-token-plan",
-      },
-      transcription: {
-        model_id: "qwen-audio-3.0-asr-flash",
-        profile_id: created.profile.profile_id,
-        provider_id: "aliyun-token-plan",
-      },
-    });
+    expect(reenabled.snapshot.defaults).toEqual({});
     await service.commitPrepared(reenabled.prepared_settings_id);
 
-    await expect(service.prepareRemove({ profile_id: created.profile.profile_id }))
-      .rejects.toMatchObject({ code: "PROVIDER_PROFILE_DEFAULT" });
-    const disabledForRemoval = await service.prepareUpsert(legacyDraft(
-      reenabled.profile,
-      { enabled: false },
-    ));
-    await service.commitPrepared(disabledForRemoval.prepared_settings_id);
     const removed = await service.prepareRemove({ profile_id: created.profile.profile_id });
     expect(removed.snapshot.defaults).toEqual({});
   });
@@ -1476,6 +1438,79 @@ describe("PersistentProviderSettingsService", () => {
     expect(removed.snapshot.defaults).toEqual({});
   });
 
+  it("atomically replaces global defaults and preserves Automatic across provider saves", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({
+      alias: "Token Plan",
+      template_id: "aliyun-token-plan-personal",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const credentialed = await service.prepareAttachCredential(
+      created.profile.profile_id,
+      CREDENTIAL_REF,
+    );
+    await service.commitPrepared(credentialed.prepared_settings_id);
+    const refreshed = await service.prepareModelRefresh(
+      created.profile.profile_id,
+      listTokenPlanReviewedModelDescriptors(),
+    );
+    await service.commitPrepared(refreshed.prepared_settings_id);
+    const enabled = await service.prepareUpdate({
+      enabled: true,
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(enabled.prepared_settings_id);
+    const planning = {
+      model_id: "qwen3.8-max",
+      profile_id: created.profile.profile_id,
+      provider_id: "aliyun-token-plan",
+    } as const;
+    const exact = {
+      agent_defaults: {
+        managed_tools: {
+          max_calls: 3,
+          tools: ["web_search", "web_extractor"],
+        },
+        planning,
+      },
+      defaults: { text: planning },
+    } as const;
+
+    const selected = await service.prepareSetGlobalModelSettings(exact);
+    expect(selected.snapshot).toMatchObject(exact);
+    await service.commitPrepared(selected.prepared_settings_id);
+
+    for (const invalid of [
+      {
+        agent_defaults: {
+          managed_tools: { max_calls: 1, tools: ["web_search"] },
+        },
+        defaults: {},
+      },
+      {
+        agent_defaults: { planning: { ...planning, profile_id: PROFILE_IDS[7] } },
+        defaults: {},
+      },
+      {
+        agent_defaults: {},
+        defaults: { image: planning },
+      },
+    ]) {
+      await expect(service.prepareSetGlobalModelSettings(invalid as never))
+        .rejects.toMatchObject({ code: "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID" });
+    }
+
+    const automatic = await service.prepareSetGlobalModelSettings({
+      agent_defaults: {},
+      defaults: {},
+    });
+    expect(automatic.snapshot).toMatchObject({ agent_defaults: {}, defaults: {} });
+    await service.commitPrepared(automatic.prepared_settings_id);
+
+    const savedProvider = await service.prepareUpsert(legacyDraft(enabled.profile));
+    expect(savedProvider.snapshot).toMatchObject({ agent_defaults: {}, defaults: {} });
+  });
+
   it("atomically saves only Harness tools supported by the exact Agent planning model", async () => {
     const service = await createService();
     const created = await service.prepareCreate({
@@ -1631,7 +1666,7 @@ describe("PersistentProviderSettingsService", () => {
     })).rejects.toMatchObject({ code: "PROVIDER_DEFAULT_INVALID" });
   });
 
-  it("leaves defaults unchanged for narrow updates and credential attachment", async () => {
+  it("reconciles invalid defaults and preserves valid defaults for narrow changes", async () => {
     const credentials = new CredentialIndex();
     credentials.configuredRefs.add(SECOND_CREDENTIAL_REF);
     const service = await createService(credentials);
@@ -1652,10 +1687,12 @@ describe("PersistentProviderSettingsService", () => {
     });
     await service.commitPrepared(selected.prepared_settings_id);
 
-    await expect(service.prepareUpdate({
+    const disabled = await service.prepareUpdate({
       enabled: false,
       profile_id: created.profile.profile_id,
-    })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+    });
+    expect(disabled.snapshot.defaults).toEqual({});
+    await service.discardPrepared(disabled.prepared_settings_id);
     expect(service.current().defaults).toEqual(selected.snapshot.defaults);
 
     const attached = await service.prepareAttachCredential(

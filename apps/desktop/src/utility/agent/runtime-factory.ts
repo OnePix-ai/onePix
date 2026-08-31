@@ -679,7 +679,10 @@ function resolveExecutionPolicy(
     readonly [Capability in AgentExecutionModelCapability]?:
       AgentExactModelSelectionV1 | undefined;
   }>,
-  explicit: Partial<Record<AgentExecutionModelCapability, AgentExactModelSelectionV1 | null>> | undefined,
+  explicit: Partial<Record<
+    AgentExecutionModelCapability,
+    AgentExactModelSelectionV1 | null | undefined
+  >> | undefined,
 ): Readonly<{
   automatic_execution: readonly AgentExecutionModelCapability[];
   execution: AgentExecutionModelSelectionsV1;
@@ -720,8 +723,9 @@ function planningResolution(overrides?: AgentModelOverrides): PlanningResolution
   if (overrides?.schema_version === 2 && overrides.planning === null) {
     return { skip_global: true };
   }
+  const explicit = overrides?.planning;
   return {
-    ...(overrides?.planning === undefined ? {} : { explicit: overrides.planning }),
+    ...(explicit === undefined || explicit === null ? {} : { explicit }),
     skip_global: false,
   };
 }

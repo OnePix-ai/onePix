@@ -233,6 +233,14 @@ function createHarness(removalLeaseOptions?: {
         snapshot: newSnapshot,
       };
     },
+    async prepareSetGlobalModelSettings() {
+      events.push("settings.prepare-global-model-settings");
+      return {
+        prepared_settings_id: "settings-candidate",
+        profile: PROFILE,
+        snapshot: newSnapshot,
+      };
+    },
     async prepareUpdate() {
       events.push("settings.prepare-update");
       return {
@@ -712,6 +720,23 @@ describe("ProviderConfigurationCoordinator", () => {
     });
     expect(harness.events).toEqual([
       "settings.prepare-agent-default",
+      "utility.prepare",
+      "settings.commit",
+      "utility.activate",
+    ]);
+  });
+
+  it("runs global model settings through one atomic activation sequence", async () => {
+    const harness = createHarness();
+    const settings = {
+      agent_defaults: {},
+      defaults: harness.newSnapshot.defaults,
+    } as const;
+
+    await expect(harness.coordinator.setGlobalModelSettings(settings))
+      .resolves.toEqual(settings);
+    expect(harness.events).toEqual([
+      "settings.prepare-global-model-settings",
       "utility.prepare",
       "settings.commit",
       "utility.activate",
