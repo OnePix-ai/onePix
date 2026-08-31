@@ -20,6 +20,8 @@ type RendererProviderProfile =
   Awaited<ReturnType<OnePixApi["providers"]["list"]>>[number];
 type RendererProviderTemplate =
   Awaited<ReturnType<OnePixApi["providers"]["templates"]>>[number];
+type RendererGlobalModelSettings =
+  Awaited<ReturnType<OnePixApi["providers"]["settings"]>>["global_model_settings"];
 
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 const CREDENTIAL_MASK = "••••••••••••";
@@ -285,6 +287,10 @@ const LOCAL_HTTP_TEMPLATE: RendererProviderTemplate = {
 function harness(
   profiles: RendererProviderProfile[] = PROFILES,
   templates: readonly RendererProviderTemplate[] = PROVIDER_TEMPLATES,
+  initialGlobalModelSettings: RendererGlobalModelSettings = {
+    agent_defaults: {},
+    defaults: {},
+  },
 ): {
   api: OnePixApi;
   create: ReturnType<typeof vi.fn<OnePixApi["providers"]["create"]>>;
@@ -294,11 +300,15 @@ function harness(
   setCredential: ReturnType<typeof vi.fn<OnePixApi["providers"]["setCredential"]>>;
   setAgentDefault: ReturnType<typeof vi.fn<OnePixApi["providers"]["setAgentDefault"]>>;
   setDefault: ReturnType<typeof vi.fn<OnePixApi["providers"]["setDefault"]>>;
+  setGlobalModelSettings: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["setGlobalModelSettings"]>
+  >;
   test: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
   update: ReturnType<typeof vi.fn<OnePixApi["providers"]["update"]>>;
   voices: ReturnType<typeof vi.fn<OnePixApi["providers"]["voices"]>>;
 } {
   const storedProfiles = [...profiles];
+  let storedGlobalModelSettings = initialGlobalModelSettings;
   const setCredential = vi.fn<OnePixApi["providers"]["setCredential"]>()
     .mockResolvedValue({ credential_configured: true });
   const test = vi.fn<OnePixApi["providers"]["test"]>()
@@ -414,6 +424,12 @@ function harness(
         profile_id === command.profile_id
       )?.provider_id ?? "openai-compatible",
     }));
+  const setGlobalModelSettings = vi.fn<
+    OnePixApi["providers"]["setGlobalModelSettings"]
+  >().mockImplementation(async (command) => {
+    storedGlobalModelSettings = command;
+    return command;
+  });
   const refreshModels = vi.fn<OnePixApi["providers"]["refreshModels"]>()
     .mockImplementation(async (profileId) => {
       const index = storedProfiles.findIndex(({ profile_id }) => profile_id === profileId);
@@ -495,7 +511,7 @@ function harness(
         i2vCatalog: async () => [],
         list: async () => storedProfiles,
         settings: async () => ({
-          global_model_settings: { agent_defaults: {}, defaults: {} },
+          global_model_settings: storedGlobalModelSettings,
           profiles: storedProfiles,
         }),
         refreshModels,
@@ -513,7 +529,7 @@ function harness(
         setCredential,
         setAgentDefault,
         setDefault,
-        setGlobalModelSettings: async (command) => command,
+        setGlobalModelSettings,
         templates: async () => [...templates],
         test,
         update,
@@ -574,6 +590,7 @@ function harness(
     setCredential,
     setAgentDefault,
     setDefault,
+    setGlobalModelSettings,
     test,
     update,
     voices,
@@ -656,31 +673,37 @@ describe("ProviderSettings Token Plan Personal", () => {
     expect(credential).toHaveProperty("placeholder", CREDENTIAL_MASK);
   });
 
-  it("configures the exact Agent planning model and Harness default atomically", async () => {
+  it("configures global defaults and Harness settings atomically above providers", async () => {
     const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
-    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
-    expect(screen.getAllByText(
-      /text, vision, image, video, speech, transcription, realtime-speech/u,
-    )).toHaveLength(1);
-    expect(screen.getAllByText("qwen-audio-3.0-realtime-plus").length)
-      .toBeGreaterThan(0);
-    expect(screen.queryByText(/protocol verification required/iu)).toBeNull();
+    const heading = await screen.findByRole("heading", { name: "Global model settings" });
+    const addProvider = screen.getByRole("button", { name: "Add provider" });
+    expect(heading.compareDocumentPosition(addProvider) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .not.toBe(0);
+    for (const label of [
+      "Agent planning model",
+      "Text model",
+      "Vision model",
+      "Image model",
+      "Video model",
+      "Speech model",
+      "Transcription model",
+      "Realtime speech model",
+    ]) {
+      expect(within(screen.getByLabelText(label)).getByRole("option", {
+        name: "Automatic",
+      })).toBeDefined();
+    }
 
-    expect(screen.getAllByText("Set default: text", { selector: "button" }))
-      .toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: /Agent planning model/u }))
-      .toHaveLength(1);
-
-    await userEvent.selectOptions(
-      screen.getByLabelText("Agent planning model"),
-      "qwen3.8-max",
-    );
+    const planning = screen.getByLabelText("Agent planning model") as HTMLSelectElement;
+    const qwen38 = within(planning).getByRole("option", {
+      name: /My Token Plan.*qwen3\.8-max/u,
+    }) as HTMLOptionElement;
+    await userEvent.selectOptions(planning, qwen38.value);
     let harnessTools = await screen.findByRole("group", {
       name: "Provider-managed Harness tools",
     });
-    expect(harnessTools.closest(".provider-default-control")).not.toBeNull();
     await userEvent.click(within(harnessTools).getByRole("checkbox", {
       name: "Web extractor",
     }));
@@ -690,84 +713,82 @@ describe("ProviderSettings Token Plan Personal", () => {
       within(harnessTools).getByRole("combobox", {
         name: "Managed tool call limit",
       }),
-      "2",
+      "3",
     );
+    await userEvent.click(screen.getByRole("button", { name: "Save global settings" }));
+    expect(fixture.setGlobalModelSettings).toHaveBeenCalledWith({
+      agent_defaults: {
+        planning: {
+          model_id: "qwen3.8-max",
+          profile_id: TOKEN_PLAN_PROFILE.profile_id,
+          provider_id: TOKEN_PLAN_PROFILE.provider_id,
+        },
+        managed_tools: {
+          max_calls: 3,
+          tools: ["web_extractor", "web_search"],
+        },
+      },
+      defaults: {},
+    });
+    expect(await screen.findByText("Global model settings saved")).toBeDefined();
 
-    await userEvent.selectOptions(
-      screen.getByLabelText("Agent planning model"),
-      "qwen3.7-max",
-    );
-    harnessTools = await screen.findByRole("group", {
+    harnessTools = screen.getByRole("group", {
       name: "Provider-managed Harness tools",
     });
     expect(within(harnessTools).getByRole("checkbox", { name: "Web extractor" }))
-      .toHaveProperty("checked", false);
+      .toHaveProperty("checked", true);
     expect(within(harnessTools).getByRole("checkbox", { name: "Web search" }))
-      .toHaveProperty("checked", false);
+      .toHaveProperty("checked", true);
     expect(within(harnessTools).getByRole("combobox", {
       name: "Managed tool call limit",
-    })).toHaveProperty("value", "1");
+    })).toHaveProperty("value", "3");
 
-    await userEvent.click(within(harnessTools).getByRole("checkbox", {
-      name: "Web extractor",
-    }));
-    await userEvent.selectOptions(
-      within(harnessTools).getByRole("combobox", {
-        name: "Managed tool call limit",
-      }),
-      "2",
-    );
-    await userEvent.click(screen.getByRole("button", {
-      name: "Set My Token Plan / qwen3.7-max as the Agent planning model",
-    }));
-    expect(fixture.setAgentDefault).toHaveBeenCalledWith({
-      managed_tools: {
-        max_calls: 2,
-        tools: ["web_extractor", "web_search"],
-      },
-      model_id: "qwen3.7-max",
-      profile_id: TOKEN_PLAN_PROFILE.profile_id,
-    });
-
-    fixture.setAgentDefault.mockClear();
-    await userEvent.selectOptions(
-      screen.getByLabelText("Agent planning model"),
-      "qwen3.6-flash",
-    );
+    await userEvent.selectOptions(planning, "");
     expect(screen.queryByRole("group", {
       name: "Provider-managed Harness tools",
     })).toBeNull();
-    await userEvent.click(screen.getByRole("button", {
-      name: "Set My Token Plan / qwen3.6-flash as the Agent planning model",
-    }));
-    expect(fixture.setAgentDefault).toHaveBeenCalledWith({
-      model_id: "qwen3.6-flash",
-      profile_id: TOKEN_PLAN_PROFILE.profile_id,
+    await userEvent.click(screen.getByRole("button", { name: "Save global settings" }));
+    expect(fixture.setGlobalModelSettings).toHaveBeenLastCalledWith({
+      agent_defaults: {},
+      defaults: {},
     });
-    expect(fixture.setDefault).not.toHaveBeenCalled();
   });
 
-  it("hydrates the persisted exact Agent Harness default when settings reopen", async () => {
-    const profile = {
-      ...TOKEN_PLAN_PROFILE,
-      agent_default: {
-        managed_tools: {
-          max_calls: 3,
-          tools: ["web_search", "web_extractor"] as const,
+  it("hydrates the persisted global Agent Harness settings when settings reopen", async () => {
+    const fixture = harness(
+      [TOKEN_PLAN_PROFILE],
+      [TOKEN_PLAN_TEMPLATE],
+      {
+        agent_defaults: {
+          managed_tools: {
+            max_calls: 3,
+            tools: ["web_search", "web_extractor"],
+          },
+          planning: {
+            model_id: "qwen3.8-max",
+            profile_id: TOKEN_PLAN_PROFILE.profile_id,
+            provider_id: TOKEN_PLAN_PROFILE.provider_id,
+          },
         },
-        model_id: "qwen3.8-max",
-        profile_id: TOKEN_PLAN_PROFILE.profile_id,
-        provider_id: TOKEN_PLAN_PROFILE.provider_id,
+        defaults: {
+          text: {
+            model_id: "deepseek-v4-flash-0731",
+            profile_id: TOKEN_PLAN_PROFILE.profile_id,
+            provider_id: TOKEN_PLAN_PROFILE.provider_id,
+          },
+        },
       },
-    };
-    const fixture = harness([profile], [TOKEN_PLAN_TEMPLATE]);
+    );
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
-    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
-    expect(screen.getByLabelText("Agent planning model")).toHaveProperty(
-      "value",
-      "qwen3.8-max",
+    const planning = await screen.findByLabelText("Agent planning model");
+    expect((planning as HTMLSelectElement).selectedOptions[0]?.textContent).toMatch(
+      /My Token Plan.*qwen3\.8-max/u,
     );
+    expect((screen.getByLabelText("Text model") as HTMLSelectElement)
+      .selectedOptions[0]?.textContent).toMatch(
+        /My Token Plan.*deepseek-v4-flash-0731/u,
+      );
     const tools = screen.getByRole("group", { name: "Provider-managed Harness tools" });
     expect(within(tools).getByRole("checkbox", { name: "Web search" }))
       .toHaveProperty("checked", true);
@@ -775,6 +796,44 @@ describe("ProviderSettings Token Plan Personal", () => {
       .toHaveProperty("checked", true);
     expect(within(tools).getByRole("combobox", { name: "Managed tool call limit" }))
       .toHaveProperty("value", "3");
+  });
+
+  it("keeps provider saves independent from global model defaults", async () => {
+    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    expect(screen.queryByRole("button", { name: /Set default/u })).toBeNull();
+    expect(screen.queryByLabelText("Agent planning model", {
+      selector: ".provider-row select",
+    })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Provider-managed Harness tools" }))
+      .toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect(fixture.update).toHaveBeenCalled();
+    expect(fixture.setGlobalModelSettings).not.toHaveBeenCalled();
+    expect(fixture.setAgentDefault).not.toHaveBeenCalled();
+    expect(fixture.setDefault).not.toHaveBeenCalled();
+  });
+
+  it("keeps legacy Agent default mutations available only through the IPC facade", async () => {
+    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+    await fixture.api.providers.setAgentDefault({
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_extractor", "web_search"],
+      },
+      model_id: "qwen3.8-max",
+      profile_id: TOKEN_PLAN_PROFILE.profile_id,
+    });
+    expect(fixture.setAgentDefault).toHaveBeenCalledWith({
+      managed_tools: {
+        max_calls: 2,
+        tools: ["web_extractor", "web_search"],
+      },
+      model_id: "qwen3.8-max",
+      profile_id: TOKEN_PLAN_PROFILE.profile_id,
+    });
   });
 
   it("uses Test to authenticate and replace the pending catalog without generation", async () => {
@@ -1594,7 +1653,7 @@ describe("ProviderSettings aliased profiles", () => {
     }));
   });
 
-  it("shows alias first, changes enablement explicitly, and sets an exact default", async () => {
+  it("shows alias first and changes enablement explicitly", async () => {
     const production = {
       ...PROFILES[0]!,
       alias: "Production",
@@ -1612,14 +1671,8 @@ describe("ProviderSettings aliased profiles", () => {
       enabled: true,
       profile_id: production.profile_id,
     });
-    await userEvent.click(screen.getByRole("button", {
-      name: "Set Production / gpt-4.1-mini as default for text",
-    }));
-    expect(fixture.setDefault).toHaveBeenCalledWith({
-      capability: "text",
-      model_id: "gpt-4.1-mini",
-      profile_id: production.profile_id,
-    });
+    expect(screen.queryByRole("button", { name: /Set Production.*as default/u }))
+      .toBeNull();
   });
 
   it("guards removal inline and localizes a referenced-profile rejection without leakage", async () => {

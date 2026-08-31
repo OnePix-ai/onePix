@@ -3,8 +3,11 @@ import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { GlobalModelSettings } from "./GlobalModelSettings.js";
 import { ProviderAddForm } from "./ProviderAddForm.js";
 import { ProviderProfileCard } from "./ProviderProfileCard.js";
+import type { GlobalModelSettings as GlobalModelSettingsValue } from
+  "./global-model-settings.js";
 import type {
   ProviderOperationAction,
   ProviderOperationMap,
@@ -29,6 +32,9 @@ export function ProviderSettings({
   const [error, setError] = useState(false);
   const [expandedId, setExpandedId] = useState<ProviderProfileId | null>(null);
   const [loading, setLoading] = useState(true);
+  const [globalModelSettings, setGlobalModelSettings] = useState<
+    GlobalModelSettingsValue
+  >();
   const [profiles, setProfiles] = useState<readonly RendererProviderProfile[]>([]);
   const [templates, setTemplates] = useState<readonly RendererProviderTemplate[]>([]);
   const [providerOperations, setProviderOperations] = useState<ProviderOperationMap>(
@@ -41,12 +47,13 @@ export function ProviderSettings({
   const load = async (): Promise<void> => {
     const generation = ++loadGeneration.current;
     try {
-      const [loadedProfiles, loadedTemplates] = await Promise.all([
-        api.providers.list(),
+      const [loadedSettings, loadedTemplates] = await Promise.all([
+        api.providers.settings(),
         api.providers.templates(),
       ]);
       if (generation !== loadGeneration.current) return;
-      setProfiles(loadedProfiles);
+      setGlobalModelSettings(loadedSettings.global_model_settings);
+      setProfiles(loadedSettings.profiles);
       setTemplates(loadedTemplates);
       setError(false);
     } catch {
@@ -96,6 +103,15 @@ export function ProviderSettings({
       <h3 className="visually-hidden" id="provider-settings-title">
         {t("providers.profileHeading")}
       </h3>
+      {!loading && !error && globalModelSettings !== undefined ? (
+        <GlobalModelSettings
+          api={api}
+          onSaved={setGlobalModelSettings}
+          profiles={profiles}
+          settings={globalModelSettings}
+          templates={templates}
+        />
+      ) : null}
       <div className="provider-settings__toolbar">
         <button
           aria-expanded={addOpen}
