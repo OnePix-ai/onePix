@@ -84,11 +84,26 @@ const expectedExecution = {
   "script-to-video": { ...mediaExecution, worker_role: "script-to-video-worker" },
 } as const;
 
+async function copySkillCompilerResources(
+  repositoryRoot: string,
+  temporaryRoot: string,
+): Promise<void> {
+  const resourcesRoot = join(temporaryRoot, "resources");
+  await mkdir(resourcesRoot, { recursive: true });
+  await Promise.all(["skills", "skills-v2", "compiled-skills"].map(async (directory) => {
+    await cp(
+      join(repositoryRoot, "resources", directory),
+      join(resourcesRoot, directory),
+      { recursive: true },
+    );
+  }));
+}
+
 describe("reviewed built-in Agent Skills", () => {
   test("compiles V1 manifests and V2 directories into one exact reviewed inventory", async () => {
     const repositoryRoot = resolve(import.meta.dirname, "../..");
     const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-agent-skills-v2-"));
-    await cp(join(repositoryRoot, "resources"), join(temporaryRoot, "resources"), { recursive: true });
+    await copySkillCompilerResources(repositoryRoot, temporaryRoot);
     const bundleRoot = join(temporaryRoot, "resources", "skills-v2", "web-research");
     await mkdir(bundleRoot, { recursive: true });
     await writeFile(join(bundleRoot, "SKILL.md"), [
@@ -263,7 +278,7 @@ describe("reviewed built-in Agent Skills", () => {
   test("rejects every reviewed execution-policy deviation", async () => {
     const repositoryRoot = resolve(import.meta.dirname, "../..");
     const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-agent-skills-"));
-    await cp(join(repositoryRoot, "resources"), join(temporaryRoot, "resources"), { recursive: true });
+    await copySkillCompilerResources(repositoryRoot, temporaryRoot);
 
     try {
       const target = join(temporaryRoot, "resources/skills/library-management.v1.json");
