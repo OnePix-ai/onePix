@@ -1,0 +1,39 @@
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { loadCompiledAgentSkills } from "../../src/utility/agent/compiled-skills.js";
+
+const temporaryRoots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+});
+
+describe("compiled built-in Agent Skills", () => {
+  it("restores V1 compatibility manifests and verified V2 runtime bundles", async () => {
+    const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
+
+    expect(loaded.manifests).toHaveLength(9);
+    expect(loaded.bundles).toHaveLength(10);
+    expect(loaded.bundles.find(({ manifest }) => manifest.id === "web-research"))
+      .toMatchObject({ manifest: { schema_version: 2, version: "1.0.0" } });
+  });
+
+  it("rejects bundle byte drift before registration", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-compiled-skills-"));
+    temporaryRoots.push(root);
+    await cp(join(process.cwd(), "resources", "compiled-skills"), join(root, "compiled-skills"), {
+      recursive: true,
+    });
+    const index = JSON.parse(await readFile(join(root, "compiled-skills", "index.v2.json"), "utf8")) as {
+      entries: Array<{ path: string }>;
+    };
+    const path = join(root, "compiled-skills", index.entries[0]!.path);
+    await writeFile(path, `${await readFile(path, "utf8")}\n`, "utf8");
+
+    await expect(loadCompiledAgentSkills(root)).rejects.toThrow("invalid");
+  });
+});

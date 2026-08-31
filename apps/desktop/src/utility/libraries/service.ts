@@ -82,8 +82,16 @@ export interface UtilitySkillCatalogDependencies {
 }
 
 export interface UtilityPackagedSkillDefinition {
-  readonly manifest: unknown;
+  readonly bundle?: VerifiedCompiledSkillBundleV2;
+  readonly manifest?: unknown;
   readonly record_id: string;
+}
+
+interface CapturedPackagedSkillDefinition {
+  readonly bundle?: VerifiedCompiledSkillBundleV2;
+  readonly manifest: SkillManifestV1 | SkillBundleManifestV2;
+  readonly manifestV1?: SkillManifestV1;
+  readonly recordId: string;
 }
 
 function referenceKey(reference: { readonly id: string; readonly version: string }): string {
@@ -149,8 +157,9 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
     readonly id: string;
     readonly version: ContractVersion;
   }[];
-  readonly #packaged: readonly SkillManifestV1[];
-  readonly #packagedByReference: ReadonlyMap<string, SkillManifestV1>;
+  readonly #packagedBundles: readonly VerifiedCompiledSkillBundleV2[];
+  readonly #packagedByReference: ReadonlyMap<string, CapturedPackagedSkillDefinition>;
+  readonly #packagedManifests: readonly SkillManifestV1[];
   readonly #pipelineKeys: ReadonlySet<string>;
   readonly #records: Pick<LibraryRecordRepository, "list">;
   readonly #tools: ToolRegistry;
@@ -180,19 +189,45 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
         throw new Error("invalid Agent command catalog");
       }
       const capturedCommands = Object.freeze(commands);
-      const packagedDefinitions = dependencies.packaged.map((definition) => {
+      const packagedDefinitions: readonly CapturedPackagedSkillDefinition[] = dependencies.packaged.map((definition) => {
         const recordId = recordIdSchema.parse(definition.record_id);
-        const manifest = skillManifestSchema.parse(definition.manifest);
-        return Object.freeze({ manifest, recordId });
+        const manifestV1 = definition.manifest === undefined
+          ? undefined
+          : skillManifestSchema.parse(definition.manifest);
+        const bundle = definition.bundle;
+        if (manifestV1 === undefined && bundle === undefined) {
+          throw new Error("missing packaged Skill definition");
+        }
+        const manifest = manifestV1 ?? bundle!.manifest;
+        if (
+          bundle !== undefined &&
+          (bundle.manifest.id !== manifest.id || bundle.manifest.version !== manifest.version)
+        ) {
+          throw new Error("mismatched packaged Skill definition");
+        }
+        return Object.freeze({
+          ...(bundle === undefined ? {} : { bundle }),
+          manifest,
+          ...(manifestV1 === undefined ? {} : { manifestV1 }),
+          recordId,
+        });
       });
-      const packaged = packagedDefinitions.map(({ manifest }) => manifest);
-      new SkillRegistry(dependencies.tools, packaged, capturedCommands);
+      const packagedManifests = packagedDefinitions.flatMap(({ manifestV1 }) =>
+        manifestV1 === undefined ? [] : [manifestV1]);
+      const packagedBundles = packagedDefinitions.flatMap(({ bundle }) =>
+        bundle === undefined ? [] : [bundle]);
+      new SkillRegistry(
+        dependencies.tools,
+        packagedManifests,
+        capturedCommands,
+        packagedBundles,
+      );
       const pipelines = dependencies.pipelines.map((pipeline) => pipelineReferenceSchema.parse(pipeline));
       const pipelineKeys = new Set(pipelines.map(referenceKey));
       if (pipelineKeys.size !== pipelines.length) {
         throw new Error("duplicate Pipeline");
       }
-      if (packaged.some((manifest) =>
+      if (packagedManifests.some((manifest) =>
         manifestValidationIssues(
           manifest,
           dependencies.tools,
@@ -202,15 +237,17 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
       )) {
         throw new Error("invalid packaged Skill semantics");
       }
-      const packagedByReference = new Map<string, SkillManifestV1>();
-      for (const { manifest, recordId } of packagedDefinitions) {
+      const packagedByReference = new Map<string, CapturedPackagedSkillDefinition>();
+      for (const definition of packagedDefinitions) {
+        const { manifest, recordId } = definition;
         const key = referenceKey({ id: recordId, version: manifest.version });
         if (packagedByReference.has(key)) throw new Error("duplicate packaged Skill record");
-        packagedByReference.set(key, manifest);
+        packagedByReference.set(key, definition);
       }
       this.#catalog = dependencies.catalog;
       this.#commands = capturedCommands;
-      this.#packaged = Object.freeze(packaged);
+      this.#packagedBundles = Object.freeze(packagedBundles);
+      this.#packagedManifests = Object.freeze(packagedManifests);
       this.#packagedByReference = packagedByReference;
       this.#pipelineKeys = pipelineKeys;
       this.#records = dependencies.records;
@@ -250,7 +287,7 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
       const packaged = this.#packagedByReference.get(referenceKey(record.packaged_ref));
       if (
         packaged === undefined ||
-        manifest.id !== packaged.id
+        manifest.id !== packaged.manifest.id
       ) {
         issues.push(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
       }
@@ -280,8 +317,10 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
     if (!Array.isArray(records)) {
       throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
     }
-    const manifests = new Map(this.#packaged.map((manifest) => [skillKey(manifest), manifest]));
-    const runtimeBundles = new Map<string, VerifiedCompiledSkillBundleV2>();
+    const manifests = new Map(this.#packagedManifests.map((manifest) => [skillKey(manifest), manifest]));
+    const runtimeBundles = new Map(
+      this.#packagedBundles.map((bundle) => [skillKey(bundle.manifest), bundle]),
+    );
     const activeLocalIdentities = new Set<string>();
     const localRecords = new Map<string, ManagedSkillRecordV2>();
     for (const record of await this.#records.list()) {
@@ -305,7 +344,7 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
         if (record.packaged_ref !== undefined && packaged === undefined) {
           throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
         }
-        const replacedKey = packaged === undefined ? key : skillKey(packaged);
+        const replacedKey = packaged === undefined ? key : skillKey(packaged.manifest);
         manifests.delete(replacedKey);
         runtimeBundles.delete(replacedKey);
         continue;
@@ -322,8 +361,8 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
         if (packaged === undefined) {
           throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
         }
-        manifests.delete(skillKey(packaged));
-        runtimeBundles.delete(skillKey(packaged));
+        manifests.delete(skillKey(packaged.manifest));
+        runtimeBundles.delete(skillKey(packaged.manifest));
       }
       if (record.definition.kind === "manifest-v1") {
         runtimeBundles.delete(key);

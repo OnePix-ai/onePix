@@ -105,15 +105,14 @@ import {
 import { DeterministicTokenRetriever } from "@onepix/retrieval";
 import {
   DynamicSkillCatalog,
-  skillManifestSchema,
   SkillRegistry,
-  type SkillManifestV1,
 } from "@onepix/skills";
 import {
   createOnePixUserDataLayoutFromRoot,
   onePixPathFlavorForPlatform,
 } from "../shared/onepix-user-data-layout.js";
 import { createRenderStyleAgentPlanner } from "./agent/render-style-planner.js";
+import { loadCompiledAgentSkills } from "./agent/compiled-skills.js";
 import {
   createDesktopAgentPlanningDefaultTemplateResolver,
 } from "./agent/planning-defaults.js";
@@ -122,8 +121,6 @@ import {
   ToolRegistry,
   type AnyToolDefinition,
 } from "@onepix/tools";
-import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
-
 import {
   PreviewService,
   UtilityRenderBridgeClient,
@@ -1038,13 +1035,29 @@ const libraryMaterialization = new UtilityLibraryMaterializationService({
   packaged: packagedKnowledge,
 });
 await libraryMaterialization.materializeManagedRecords(await libraryRecords.list());
-const builtinAgentSkills = loadBuiltinAgentSkills(resourcesRoot);
-const packagedSkillRecords = Object.freeze(builtinAgentSkills.map((manifest) =>
-  managedSkillRecordSchema.parse({
+const compiledAgentSkills = await loadCompiledAgentSkills(resourcesRoot);
+const builtinAgentSkills = compiledAgentSkills.manifests;
+const builtinManifestByIdentity = new Map(builtinAgentSkills.map((manifest) => [
+  `${manifest.id}@${manifest.version}`,
+  manifest,
+]));
+const packagedSkillDefinitions = Object.freeze(compiledAgentSkills.bundles.map((bundle) => {
+  const manifest = builtinManifestByIdentity.get(`${bundle.manifest.id}@${bundle.manifest.version}`);
+  return Object.freeze({
+    bundle,
+    ...(manifest === undefined ? {} : { manifest }),
+    record_id: `skill.${bundle.manifest.id}`,
+  });
+}));
+const packagedSkillRecords = Object.freeze(packagedSkillDefinitions.map((definition) => {
+  const manifest = definition.manifest ?? definition.bundle.manifest;
+  return managedSkillRecordSchema.parse({
     created_at: "2026-08-12T00:00:00.000Z",
     id: `skill.${manifest.id}`,
     kind: "skill",
-    definition: { kind: "manifest-v1", manifest },
+    definition: definition.manifest === undefined
+      ? { bundle: definition.bundle, kind: "bundle-v2" }
+      : { kind: "manifest-v1", manifest: definition.manifest },
     origin: "packaged",
     revision: 0,
     schema_version: 1,
@@ -1052,8 +1065,8 @@ const packagedSkillRecords = Object.freeze(builtinAgentSkills.map((manifest) =>
     status: "active",
     updated_at: "2026-08-12T00:00:00.000Z",
     validation_issues: [],
-  })
-));
+  });
+}));
 const packagedLibraryRecords = Object.freeze([
   ...packagedKnowledge.list(),
   ...packagedSkillRecords,
@@ -1111,11 +1124,13 @@ const registeredExecutionCommands = Object.freeze([
   { id: "workspace.list", version: "1.0.0" as const },
   { id: "workspace.read-text", version: "1.0.0" as const },
   { id: "workspace.write-text", version: "1.0.0" as const },
+  { id: "web.search", version: "1.0.0" as const },
 ]);
 const agentSkills = new DynamicSkillCatalog(new SkillRegistry(
   agentTools,
   builtinAgentSkills,
   registeredExecutionCommands,
+  compiledAgentSkills.bundles,
 ));
 const agentPipelines = Object.freeze([
   { id: "action-transfer", version: "1.0.0" },
@@ -1128,12 +1143,7 @@ const agentPipelines = Object.freeze([
 const librarySkills = new UtilitySkillCatalogService({
   catalog: agentSkills,
   commands: registeredExecutionCommands,
-  packaged: packagedSkillRecords.map((record) => {
-    if (record.definition.kind !== "manifest-v1") {
-      throw new Error("Invalid packaged Skill definition");
-    }
-    return Object.freeze({ manifest: record.definition.manifest, record_id: record.id });
-  }),
+  packaged: packagedSkillDefinitions,
   pipelines: agentPipelines,
   records: libraryRecords,
   tools: agentTools,
@@ -1332,24 +1342,6 @@ createUtilityRuntime(utilityPort, clock, {
   providerReferences,
   renderBridge,
 });
-
-function loadBuiltinAgentSkills(root: string): readonly SkillManifestV1[] {
-  const files = [
-    "action-transfer.v1.json",
-    "asset-based.v1.json",
-    "audio-transcription.v1.json",
-    "batch.v1.json",
-    "configuration-management.v1.json",
-    "digital-human.v1.json",
-    "image-to-video.v1.json",
-    "library-management.v1.json",
-    "script-to-video.v1.json",
-  ] as const;
-  return Object.freeze(files.map((file) => {
-    const source = readFileSync(join(root, "skills", file), "utf8");
-    return skillManifestSchema.parse(parseWithoutDuplicateKeys(source, false));
-  }));
-}
 
 async function createAgentToolMetadata(
   definitions: readonly AnyToolDefinition[],

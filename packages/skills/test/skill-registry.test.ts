@@ -317,12 +317,20 @@ describe("SkillRegistry", () => {
     const parsed = skillManifestSchema.parse(manifest({ id: "script-to-video" }));
 
     expect(projectSkillManifestV1(parsed)).toEqual({
-      files: [{
-        content: "---\nname: script-to-video\ndescription: \"Turn a prompt into a concise storyboard.\"\n---\nTurn a prompt into a concise storyboard.\n",
-        encoding: "utf8",
-        media_type: "text/markdown",
-        path: "SKILL.md",
-      }],
+      files: [
+        {
+          content: "---\nname: script-to-video\ndescription: \"Turn a prompt into a concise storyboard.\"\n---\nTurn a prompt into a concise storyboard.\n",
+          encoding: "utf8",
+          media_type: "text/markdown",
+          path: "SKILL.md",
+        },
+        {
+          content: `${JSON.stringify(parsed)}\n`,
+          encoding: "utf8",
+          media_type: "application/json",
+          path: "references/manifest-v1.json",
+        },
+      ],
       manifest: {
         capabilities: ["script-to-video"],
         dependencies: {

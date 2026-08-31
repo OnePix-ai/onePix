@@ -92,6 +92,7 @@ export {
   createPipelineCommandDefinition,
   type ApprovedPipelineExecutionPort,
 } from "./pipeline-command.js";
+export { createWebSearchCommandDefinition } from "./web-search-command.js";
 export {
   ManagedAgentExecutionStartPort,
   type ManagedAgentExecutionDelegatePort,

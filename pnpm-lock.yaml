@@ -270,6 +270,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      '@onepix/research':
+        specifier: workspace:*
+        version: link:../research
       '@onepix/tools':
         specifier: workspace:*
         version: link:../tools

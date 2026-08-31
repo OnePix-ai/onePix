@@ -49,5 +49,17 @@ function buildDeterministicV1Projection(
 export function projectSkillManifestV1(rawManifest: SkillManifestV1): SkillBundleSourceV2 {
   const manifest = skillManifestSchema.parse(rawManifest);
   const instructions = `---\nname: ${manifest.id}\ndescription: ${JSON.stringify(manifest.instructions.slice(0, 256))}\n---\n${manifest.instructions}\n`;
-  return skillBundleSourceV2Schema.parse(buildDeterministicV1Projection(manifest, instructions));
+  const projection = buildDeterministicV1Projection(manifest, instructions);
+  return skillBundleSourceV2Schema.parse({
+    ...projection,
+    files: [
+      ...projection.files,
+      {
+        content: `${JSON.stringify(manifest)}\n`,
+        encoding: "utf8",
+        media_type: "application/json",
+        path: "references/manifest-v1.json",
+      },
+    ],
+  });
 }
