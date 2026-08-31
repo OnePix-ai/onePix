@@ -12,6 +12,11 @@ export interface AgentCliIo {
 
 const capabilityCatalog = Object.freeze({
   commands: Object.freeze([
+    "browser.close@1.0.0",
+    "browser.find@1.0.0",
+    "browser.follow@1.0.0",
+    "browser.open@1.0.0",
+    "browser.read@1.0.0",
     "library.change-request@1.0.0",
     "library.draft-upsert@1.0.0",
     "library.read@1.0.0",
@@ -20,8 +25,12 @@ const capabilityCatalog = Object.freeze({
     "render-style.list@1.0.0",
     "render-style.remove@1.0.0",
     "render-style.update@1.0.0",
+    "web.search@1.0.0",
+    "workspace.create-directory@1.0.0",
     "workspace.list@1.0.0",
+    "workspace.move@1.0.0",
     "workspace.read-text@1.0.0",
+    "workspace.remove@1.0.0",
     "workspace.write-text@1.0.0",
   ]),
   schema_version: 1 as const,
@@ -30,11 +39,17 @@ const capabilityCatalog = Object.freeze({
     "audio-transcription@1.0.0",
     "asset-based@1.0.0",
     "batch@1.0.0",
+    "browser-research@1.0.0",
     "configuration-management@1.0.0",
     "digital-human@1.0.0",
     "image-to-video@1.0.0",
     "library-management@1.0.0",
+    "research-synthesis@1.0.0",
+    "screenplay-writing@1.0.0",
     "script-to-video@1.0.0",
+    "video-production-planning@1.0.0",
+    "web-research@1.0.0",
+    "workspace-authoring@1.0.0",
   ]),
 });
 

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "target_duration_seconds": 0,
+  "continuity": {
+    "aspect_ratio": "",
+    "characters": [],
+    "locations": [],
+    "visual_rules": []
+  },
+  "shots": [
+    {
+      "shot_id": "shot-001",
+      "scene_id": "scene-001",
+      "duration_seconds": 0,
+      "framing": "",
+      "camera": "",
+      "subject_action": "",
+      "environment": "",
+      "audio": "",
+      "source_ids": [],
+      "required_assets": [],
+      "pipeline_capability": "",
+      "fallback": ""
+    }
+  ]
+}

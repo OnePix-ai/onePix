@@ -103,4 +103,49 @@ describe("Node Agent run workspace", () => {
     )).rejects.toThrow("byte limit");
     expect(await readdir(root)).toEqual([]);
   });
+
+  it("creates, moves, and removes files or directory trees below its root", async () => {
+    const root = await temporaryRoot("mutations");
+    const workspace = new NodeAgentWorkspace(root);
+    const signal = new AbortController().signal;
+
+    await expect(workspace.createDirectory("drafts/scenes", signal)).resolves.toEqual({
+      created: true,
+      path: "drafts/scenes",
+    });
+    await workspace.writeText("drafts/scenes/one.md", "Scene one", signal);
+    await expect(workspace.move(
+      "drafts/scenes/one.md",
+      "archive/one.md",
+      signal,
+    )).resolves.toEqual({
+      from: "drafts/scenes/one.md",
+      moved: true,
+      to: "archive/one.md",
+    });
+    expect(await readFile(join(root, "archive/one.md"), "utf8")).toBe("Scene one");
+    await expect(workspace.remove("archive/one.md", false, signal)).resolves.toEqual({
+      removed: true,
+    });
+    await expect(workspace.remove("drafts", true, signal)).resolves.toEqual({
+      removed: true,
+    });
+    expect(await readdir(root)).toEqual(["archive"]);
+  });
+
+  it("rejects mutation traversal, symlink trees, and non-recursive non-empty deletion", async () => {
+    const root = await temporaryRoot("mutation-safety");
+    const outside = await temporaryRoot("mutation-outside");
+    await mkdir(join(root, "drafts"));
+    await writeFile(join(root, "drafts/script.md"), "script", "utf8");
+    await symlink(outside, join(root, "drafts/escape"));
+    const workspace = new NodeAgentWorkspace(root);
+    const signal = new AbortController().signal;
+
+    await expect(workspace.remove("../outside", true, signal)).rejects.toThrow("path");
+    await expect(workspace.remove("drafts", true, signal)).rejects.toThrow("symlink");
+    await expect(workspace.move("drafts", "archive", signal)).rejects.toThrow("symlink");
+    await expect(workspace.remove("drafts", false, signal)).rejects.toThrow();
+    expect(await readFile(join(root, "drafts/script.md"), "utf8")).toBe("script");
+  });
 });

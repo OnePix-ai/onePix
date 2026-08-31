@@ -32,7 +32,11 @@ import {
   type RetrievalResultV1,
   type Retriever,
 } from "@onepix/retrieval";
-import type { SkillCatalogPort } from "@onepix/skills";
+import type {
+  ResolvedSkillV2,
+  SkillCatalogPort,
+  SkillManifestV1,
+} from "@onepix/skills";
 import type { ToolRegistry } from "@onepix/tools";
 import { z } from "zod";
 
@@ -418,27 +422,84 @@ export class ContextAssembler {
   }
 
   async #skillMetadata(input: ContextAssemblyInput): Promise<readonly AgentSkillMetadataV1[]> {
-    const resolved = input.selected_skills.map((reference) => {
-      const manifest = this.#dependencies.skills.resolve(reference);
-      if (manifest === undefined) {
-        throw new Error(`Selected Skill is absent from the registry: ${referenceKey(reference)}`);
+    const resolved: Array<{
+      readonly manifest: SkillManifestV1 | ResolvedSkillV2;
+      readonly source: "v1" | "v2";
+    }> = [];
+    const pending = [...input.selected_skills];
+    const seen = new Set<string>();
+    while (pending.length > 0) {
+      const reference = pending.shift()!;
+      const key = referenceKey(reference);
+      if (seen.has(key)) continue;
+      if (seen.size >= 64) throw new Error("Selected Skill dependency closure exceeds the limit");
+      const v1 = this.#dependencies.skills.resolve(reference);
+      if (v1 !== undefined) {
+        seen.add(key);
+        resolved.push({ manifest: v1, source: "v1" });
+        continue;
       }
-      return { manifest, reference };
-    });
+      const v2 = this.#dependencies.skills.resolveRuntime?.(reference);
+      if (v2 === undefined) {
+        throw new Error(`Selected Skill is absent from the registry: ${key}`);
+      }
+      seen.add(key);
+      resolved.push({ manifest: v2, source: "v2" });
+      pending.push(...v2.manifest.dependencies.skills);
+    }
     const manifests: AgentSkillMetadataV1[] = [];
-    for (const { manifest } of resolved) {
+    for (const entry of resolved) {
+      if (entry.source === "v1") {
+        const manifest = entry.manifest as SkillManifestV1;
+        manifests.push(agentSkillMetadataSchema.parse({
+          allowed_tools: manifest.allowed_tools,
+          ...(manifest.execution === undefined ? {} : { execution: manifest.execution }),
+          id: manifest.id,
+          input_schema_digest: await canonicalSha256(manifest.input_schema),
+          instructions: manifest.instructions,
+          output_schema_digest: await canonicalSha256(manifest.output_schema),
+          ...(manifest.plan_template === undefined || manifest.plan_template.length === 0
+            ? {}
+            : { plan_template: manifest.plan_template }),
+          retrieval_scopes: manifest.retrieval_scopes ?? [],
+          version: manifest.version,
+        }));
+        continue;
+      }
+      const runtime = entry.manifest as ResolvedSkillV2;
+      const skillMarkdown = runtime.files.find(({ path }) => path === "SKILL.md");
+      if (skillMarkdown === undefined || skillMarkdown.encoding !== "utf8") {
+        throw new Error(`Selected Skill instructions are unavailable: ${runtime.manifest.id}`);
+      }
+      const commands = runtime.manifest.dependencies.commands;
       manifests.push(agentSkillMetadataSchema.parse({
-        allowed_tools: manifest.allowed_tools,
-        ...(manifest.execution === undefined ? {} : { execution: manifest.execution }),
-        id: manifest.id,
-        input_schema_digest: await canonicalSha256(manifest.input_schema),
-        instructions: manifest.instructions,
-        output_schema_digest: await canonicalSha256(manifest.output_schema),
-        ...(manifest.plan_template === undefined || manifest.plan_template.length === 0
+        allowed_tools: [],
+        ...(commands.length === 0
           ? {}
-          : { plan_template: manifest.plan_template }),
-        retrieval_scopes: manifest.retrieval_scopes ?? [],
-        version: manifest.version,
+          : {
+              execution: {
+                allowed_commands: commands,
+                completion_artifact_kinds:
+                  runtime.manifest.execution.completion_artifact_kinds,
+                max_retries: runtime.manifest.execution.max_retries,
+                max_turns: runtime.manifest.execution.max_turns,
+                worker_role: runtime.manifest.execution.worker_role,
+              },
+            }),
+        id: runtime.manifest.id,
+        input_schema_digest: await canonicalSha256({
+          capabilities: runtime.manifest.capabilities,
+          permissions: runtime.manifest.permissions,
+          schema_version: 2,
+        }),
+        instructions: skillMarkdown.content,
+        output_schema_digest: await canonicalSha256({
+          completion_artifact_kinds:
+            runtime.manifest.execution.completion_artifact_kinds,
+          schema_version: 2,
+        }),
+        retrieval_scopes: [],
+        version: runtime.manifest.version,
       }));
     }
     return deepFreeze(manifests.sort((left, right) => compareText(referenceKey(left), referenceKey(right))));

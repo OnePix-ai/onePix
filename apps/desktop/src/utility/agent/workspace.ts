@@ -7,6 +7,8 @@ import {
   readdir,
   realpath,
   rename,
+  rm,
+  rmdir,
   unlink,
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, resolve, sep } from "node:path";
@@ -29,6 +31,18 @@ export class NodeAgentWorkspace implements AgentWorkspacePort {
       throw new Error("Agent workspace root is invalid");
     }
     this.#root = resolve(root);
+  }
+
+  async createDirectory(
+    path: string,
+    signal: AbortSignal,
+  ): Promise<{ readonly created: true; readonly path: string }> {
+    signal.throwIfAborted();
+    const relative = parseRelativePath(path);
+    await ensureConfinedDirectory(this.#root, relative);
+    await this.#assertConfinedExisting(join(this.#root, relative), relative, "directory");
+    signal.throwIfAborted();
+    return Object.freeze({ created: true as const, path: relative });
   }
 
   async list(path: string | undefined, signal: AbortSignal): Promise<readonly AgentWorkspaceEntryV1[]> {
@@ -91,6 +105,52 @@ export class NodeAgentWorkspace implements AgentWorkspacePort {
     }
   }
 
+  async move(
+    source: string,
+    destination: string,
+    signal: AbortSignal,
+  ): Promise<{
+    readonly from: string;
+    readonly moved: true;
+    readonly to: string;
+  }> {
+    signal.throwIfAborted();
+    const from = parseRelativePath(source);
+    const to = parseRelativePath(destination);
+    if (from === to) throw new Error("Agent workspace move paths must differ");
+    const sourceTarget = join(this.#root, from);
+    const destinationTarget = join(this.#root, to);
+    await this.#assertConfinedExistingNode(sourceTarget, from);
+    await assertTreeHasNoSymlink(sourceTarget);
+    await ensureConfinedDirectory(this.#root, dirnameRelative(to));
+    await assertMissing(destinationTarget);
+    signal.throwIfAborted();
+    await rename(sourceTarget, destinationTarget);
+    signal.throwIfAborted();
+    return Object.freeze({ from, moved: true as const, to });
+  }
+
+  async remove(
+    path: string,
+    recursive: boolean,
+    signal: AbortSignal,
+  ): Promise<{ readonly removed: true }> {
+    signal.throwIfAborted();
+    const relative = parseRelativePath(path);
+    const target = join(this.#root, relative);
+    const metadata = await this.#assertConfinedExistingNode(target, relative);
+    await assertTreeHasNoSymlink(target);
+    signal.throwIfAborted();
+    if (metadata.isDirectory()) {
+      if (recursive) await rm(target, { force: false, recursive: true });
+      else await rmdir(target);
+    } else {
+      await unlink(target);
+    }
+    signal.throwIfAborted();
+    return Object.freeze({ removed: true as const });
+  }
+
   async writeText(
     path: string,
     content: string,
@@ -144,6 +204,16 @@ export class NodeAgentWorkspace implements AgentWorkspacePort {
     relative: string | undefined,
     kind: "directory" | "file",
   ): Promise<void> {
+    const metadata = await this.#assertConfinedExistingNode(target, relative);
+    if (kind === "directory" ? !metadata.isDirectory() : !metadata.isFile()) {
+      throw new Error(`Agent workspace path is not a ${kind}`);
+    }
+  }
+
+  async #assertConfinedExistingNode(
+    target: string,
+    relative: string | undefined,
+  ): Promise<Awaited<ReturnType<typeof lstat>>> {
     const rootMetadata = await lstat(this.#root);
     if (!rootMetadata.isDirectory() || rootMetadata.isSymbolicLink()) {
       throw new Error("Agent workspace root must be a real directory");
@@ -153,9 +223,10 @@ export class NodeAgentWorkspace implements AgentWorkspacePort {
     if (!isBelow(rootReal, targetReal)) throw new Error("Agent workspace path escaped its root");
     const metadata = await lstat(target);
     if (metadata.isSymbolicLink()) throw new Error("Agent workspace symlink paths are not allowed");
-    if (kind === "directory" ? !metadata.isDirectory() : !metadata.isFile()) {
-      throw new Error(`Agent workspace path is not a ${kind}`);
+    if (!metadata.isDirectory() && !metadata.isFile()) {
+      throw new Error("Agent workspace path has an unsupported kind");
     }
+    return metadata;
   }
 }
 
@@ -188,6 +259,37 @@ async function assertNotSymlink(target: string): Promise<void> {
     if (!metadata.isFile()) throw new Error("Agent workspace write target is not a file");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+async function assertMissing(target: string): Promise<void> {
+  try {
+    await lstat(target);
+    throw new Error("Agent workspace destination already exists");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+async function assertTreeHasNoSymlink(root: string): Promise<void> {
+  const pending = [root];
+  let visited = 0;
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    visited += 1;
+    if (visited > 4_096) throw new Error("Agent workspace tree exceeds the mutation limit");
+    const metadata = await lstat(current);
+    if (metadata.isSymbolicLink()) {
+      throw new Error("Agent workspace symlink trees are not allowed");
+    }
+    if (!metadata.isDirectory()) continue;
+    const entries = await readdir(current, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        throw new Error("Agent workspace symlink trees are not allowed");
+      }
+      pending.push(join(current, entry.name));
+    }
   }
 }
 

@@ -1133,7 +1133,15 @@ const registeredExecutionCommands = Object.freeze([
   { id: "workspace.list", version: "1.0.0" as const },
   { id: "workspace.read-text", version: "1.0.0" as const },
   { id: "workspace.write-text", version: "1.0.0" as const },
+  { id: "workspace.create-directory", version: "1.0.0" as const },
+  { id: "workspace.move", version: "1.0.0" as const },
+  { id: "workspace.remove", version: "1.0.0" as const },
   { id: "web.search", version: "1.0.0" as const },
+  { id: "browser.open", version: "1.0.0" as const },
+  { id: "browser.read", version: "1.0.0" as const },
+  { id: "browser.find", version: "1.0.0" as const },
+  { id: "browser.follow", version: "1.0.0" as const },
+  { id: "browser.close", version: "1.0.0" as const },
 ]);
 const agentSkills = new DynamicSkillCatalog(new SkillRegistry(
   agentTools,

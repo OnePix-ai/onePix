@@ -1208,6 +1208,23 @@ function selectedSkillsForGoal(
     version: goal.skill_set_version,
   }));
   const identities = new Set(selected.map(({ id, version }) => `${id}@${version}`));
+  const automatic = goal.managed_tools?.tools.includes("web_search") === true
+    ? [
+        "workspace-authoring",
+        "web-research",
+        "browser-research",
+        "research-synthesis",
+        "screenplay-writing",
+        "video-production-planning",
+      ]
+    : [];
+  for (const id of automatic) {
+    const skill = { id, version: goal.skill_set_version };
+    const identity = `${skill.id}@${skill.version}`;
+    if (identities.has(identity)) continue;
+    identities.add(identity);
+    selected.push(skill);
+  }
   const additional = [...(goal.selected_skills ?? [])].sort((left, right) =>
     `${left.id}@${left.version}`.localeCompare(`${right.id}@${right.version}`)
   );

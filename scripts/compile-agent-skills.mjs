@@ -245,6 +245,15 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
     { id: "workspace.list", version: "1.0.0" },
     { id: "workspace.read-text", version: "1.0.0" },
     { id: "workspace.write-text", version: "1.0.0" },
+    { id: "workspace.create-directory", version: "1.0.0" },
+    { id: "workspace.move", version: "1.0.0" },
+    { id: "workspace.remove", version: "1.0.0" },
+    { id: "web.search", version: "1.0.0" },
+    { id: "browser.open", version: "1.0.0" },
+    { id: "browser.read", version: "1.0.0" },
+    { id: "browser.find", version: "1.0.0" },
+    { id: "browser.follow", version: "1.0.0" },
+    { id: "browser.close", version: "1.0.0" },
   ]);
 
   const v1Bundles = await Promise.all(manifests.map(async (manifest) => Object.freeze({

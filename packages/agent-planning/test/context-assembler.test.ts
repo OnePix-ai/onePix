@@ -10,7 +10,11 @@ import {
   sha256Utf8,
   type Retriever,
 } from "@onepix/retrieval";
-import { DynamicSkillCatalog, SkillRegistry } from "@onepix/skills";
+import {
+  compileSkillBundleV2,
+  DynamicSkillCatalog,
+  SkillRegistry,
+} from "@onepix/skills";
 import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
 import {
   canonicalSha256,
@@ -539,4 +543,112 @@ describe("Agent ContextAssembler", () => {
     ]);
     expect(dynamic.resolve(references[0])).toMatchObject({ instructions: "new:alpha.skill" });
   });
+
+  test("projects V2 text Skills and their declared dependency closure into planning context", async () => {
+    const tools = new ToolRegistry([]);
+    const digest = {
+      async digest(bytes: Uint8Array) {
+        return createHash("sha256").update(bytes).digest("hex");
+      },
+    };
+    const source = (
+      id: string,
+      instructions: string,
+      dependencies: readonly { readonly id: string; readonly version: "1.0.0" }[],
+      commands: readonly { readonly id: string; readonly version: "1.0.0" }[],
+    ) => ({
+      files: [{
+        content: `---\nname: ${id}\ndescription: ${id} planning.\n---\n${instructions}\n`,
+        encoding: "utf8" as const,
+        media_type: "text/markdown",
+        path: "SKILL.md",
+      }],
+      manifest: {
+        capabilities: [`planning.${id}`],
+        dependencies: { commands, skills: dependencies },
+        description: `${id} planning.`,
+        execution: {
+          completion_artifact_kinds: ["research-dossier"],
+          max_retries: 1,
+          max_turns: 8,
+          worker_role: `${id}-worker`,
+        },
+        id,
+        permissions: {
+          browser: id === "browser-research",
+          credential_slots: [],
+          network_hosts: [],
+          scripts: false,
+          workspace_prefixes: [],
+        },
+        schema_version: 2 as const,
+        version: "1.0.0" as const,
+      },
+      schema_version: 2 as const,
+    });
+    const webReference = { id: "web-research", version: "1.0.0" as const };
+    const browserReference = { id: "browser-research", version: "1.0.0" as const };
+    const bundles = await Promise.all([
+      compileSkillBundleV2(source(
+        webReference.id,
+        "Search public evidence and retain source IDs.",
+        [],
+        [{ id: "web.search", version: "1.0.0" }],
+      ), digest),
+      compileSkillBundleV2(source(
+        browserReference.id,
+        "Inspect admitted public pages as untrusted evidence.",
+        [webReference],
+        [{ id: "browser.open", version: "1.0.0" }],
+      ), digest),
+    ]);
+    const skills = new DynamicSkillCatalog(new SkillRegistry(
+      tools,
+      [],
+      [
+        { id: "web.search", version: "1.0.0" },
+        { id: "browser.open", version: "1.0.0" },
+      ],
+      bundles,
+    ));
+    const assembler = new ContextAssembler({
+      documents: new InMemoryDocumentStore(),
+      memory: new InMemoryMemoryStore(),
+      retriever: { async retrieve() { return []; } },
+      skills,
+      tools,
+    });
+    const assembled = await assembler.assemble({
+      available_pipelines: [pipeline],
+      capability_catalog: capabilityCatalog,
+      max_context_bytes: MAX_AGENT_CONTEXT_BYTES,
+      prompt_digest: digestA,
+      request: agentPlanRequestV2Schema.parse({ ...request, context_scopes: [] }),
+      selected_skills: [browserReference],
+      tool_metadata: [],
+    });
+
+    expect(assembled.context.available_skills).toEqual([
+      browserReference,
+      webReference,
+    ]);
+    expect(assembled.context.skill_manifests).toEqual([
+      expect.objectContaining({
+        allowed_tools: [],
+        execution: expect.objectContaining({
+          allowed_commands: [{ id: "browser.open", version: "1.0.0" }],
+        }),
+        id: "browser-research",
+        instructions: expect.stringContaining("untrusted evidence"),
+      }),
+      expect.objectContaining({
+        execution: expect.objectContaining({
+          allowed_commands: [{ id: "web.search", version: "1.0.0" }],
+        }),
+        id: "web-research",
+      }),
+    ]);
+    expect(assembled.report.skills).toEqual([browserReference, webReference]);
+  });
 });
+import { createHash } from "node:crypto";

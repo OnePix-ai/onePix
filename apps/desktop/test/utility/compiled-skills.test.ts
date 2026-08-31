@@ -17,9 +17,21 @@ describe("compiled built-in Agent Skills", () => {
     const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
 
     expect(loaded.manifests).toHaveLength(9);
-    expect(loaded.bundles).toHaveLength(10);
+    expect(loaded.bundles).toHaveLength(15);
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "web-research"))
       .toMatchObject({ manifest: { schema_version: 2, version: "1.0.0" } });
+    expect(loaded.bundles.find(({ manifest }) => manifest.id === "browser-research"))
+      .toMatchObject({
+        manifest: {
+          dependencies: {
+            commands: expect.arrayContaining([
+              { id: "browser.open", version: "1.0.0" },
+              { id: "browser.follow", version: "1.0.0" },
+            ]),
+          },
+          permissions: { browser: true },
+        },
+      });
   });
 
   it("rejects bundle byte drift before registration", async () => {

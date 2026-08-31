@@ -250,4 +250,88 @@ describe("Agent workspace command boundary", () => {
     }, context())).rejects.toThrow("byte limit");
     expect(harness.calls).toEqual([]);
   });
+
+  it("exposes approved directory, move, and removal mutations only when the port supports them", async () => {
+    const calls: string[] = [];
+    const base = workspace().port;
+    const extended: AgentWorkspacePort = {
+      ...base,
+      async createDirectory(path, signal) {
+        signal.throwIfAborted();
+        calls.push(`mkdir:${path}`);
+        return { created: true, path };
+      },
+      async move(source, destination, signal) {
+        signal.throwIfAborted();
+        calls.push(`move:${source}:${destination}`);
+        return { from: source, moved: true, to: destination };
+      },
+      async remove(path, recursive, signal) {
+        signal.throwIfAborted();
+        calls.push(`remove:${path}:${recursive}`);
+        return { removed: true };
+      },
+    };
+    const registry = new AgentCommandRegistry(createWorkspaceCommandDefinitions(extended));
+    expect(registry.snapshot().map(({ id }) => id)).toEqual([
+      "workspace.create-directory",
+      "workspace.list",
+      "workspace.move",
+      "workspace.read-text",
+      "workspace.remove",
+      "workspace.write-text",
+    ]);
+    const allowed = {
+      ...task([
+        "workspace.create-directory",
+        "workspace.move",
+        "workspace.remove",
+      ]),
+      allocated_write_paths: ["drafts", "drafts/script.md", "archive/script.md"],
+    };
+    const approved = {
+      ...context(allowed),
+      approval: {
+        ...approval,
+        approved_commands: allowed.allowed_commands,
+      },
+    };
+    await expect(registry.execute({
+      command: { id: "workspace.create-directory", version: "1.0.0" },
+      command_id: `cmd_${"1".repeat(32)}`,
+      idempotency_key: "1".repeat(64),
+      input: { path: "drafts" },
+      schema_version: 1,
+      task_id: TASK_ID,
+    }, approved)).resolves.toEqual({ created: true, path: "drafts" });
+    await expect(registry.execute({
+      command: { id: "workspace.move", version: "1.0.0" },
+      command_id: `cmd_${"2".repeat(32)}`,
+      idempotency_key: "2".repeat(64),
+      input: { from: "drafts/script.md", to: "archive/script.md" },
+      schema_version: 1,
+      task_id: TASK_ID,
+    }, approved)).resolves.toMatchObject({ moved: true });
+    await expect(registry.execute({
+      command: { id: "workspace.remove", version: "1.0.0" },
+      command_id: `cmd_${"3".repeat(32)}`,
+      idempotency_key: "3".repeat(64),
+      input: { path: "archive/script.md", recursive: false },
+      schema_version: 1,
+      task_id: TASK_ID,
+    }, approved)).resolves.toEqual({ removed: true });
+    await expect(registry.execute({
+      command: { id: "workspace.remove", version: "1.0.0" },
+      command_id: `cmd_${"4".repeat(32)}`,
+      idempotency_key: "4".repeat(64),
+      input: { path: "unallocated", recursive: true },
+      schema_version: 1,
+      task_id: TASK_ID,
+    }, approved)).rejects.toThrow("allocated");
+    expect(calls).toEqual([
+      "mkdir:drafts",
+      "move:drafts/script.md:archive/script.md",
+      "remove:archive/script.md:false",
+    ]);
+  });
 });

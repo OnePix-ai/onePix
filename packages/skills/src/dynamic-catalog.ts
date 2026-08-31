@@ -9,6 +9,10 @@ export interface SkillCatalogPort {
     readonly id: string;
     readonly version: ContractVersion;
   }): SkillManifestV1 | undefined;
+  resolveRuntime?(reference: {
+    readonly id: string;
+    readonly version: ContractVersion;
+  }): ResolvedSkillV2 | undefined;
 }
 
 export class DynamicSkillCatalog implements SkillCatalogPort {

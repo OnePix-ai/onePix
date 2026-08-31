@@ -40,6 +40,34 @@ const workspaceWriteOutputSchema = z.object({
   path: relativeWorkspacePathSchema,
 }).strict();
 
+const workspacePathMutationInputSchema = z.object({
+  path: relativeWorkspacePathSchema,
+}).strict();
+
+const workspaceCreateDirectoryOutputSchema = z.object({
+  created: z.literal(true),
+  path: relativeWorkspacePathSchema,
+}).strict();
+
+const workspaceMoveInputSchema = z.object({
+  from: relativeWorkspacePathSchema,
+  to: relativeWorkspacePathSchema,
+}).strict().refine((value) => value.from !== value.to, {
+  message: "Workspace move source and destination must differ",
+});
+
+const workspaceMoveOutputSchema = z.object({
+  from: relativeWorkspacePathSchema,
+  moved: z.literal(true),
+  to: relativeWorkspacePathSchema,
+}).strict();
+
+const workspaceRemoveInputSchema = workspacePathMutationInputSchema.extend({
+  recursive: z.boolean(),
+}).strict();
+
+const workspaceRemoveOutputSchema = z.object({ removed: z.literal(true) }).strict();
+
 export interface AgentWorkspaceEntryV1 {
   readonly kind: "directory" | "file";
   readonly path: string;
@@ -59,9 +87,34 @@ export interface AgentWorkspaceWriteResultV1 {
   readonly path: string;
 }
 
+export interface AgentWorkspaceCreateDirectoryResultV1 {
+  readonly created: true;
+  readonly path: string;
+}
+
+export interface AgentWorkspaceMoveResultV1 {
+  readonly from: string;
+  readonly moved: true;
+  readonly to: string;
+}
+
 export interface AgentWorkspacePort {
+  createDirectory?(
+    path: string,
+    signal: AbortSignal,
+  ): Promise<AgentWorkspaceCreateDirectoryResultV1>;
   list(path: string | undefined, signal: AbortSignal): Promise<readonly AgentWorkspaceEntryV1[]>;
+  move?(
+    source: string,
+    destination: string,
+    signal: AbortSignal,
+  ): Promise<AgentWorkspaceMoveResultV1>;
   readText(path: string, maxBytes: number, signal: AbortSignal): Promise<AgentWorkspaceReadResultV1>;
+  remove?(
+    path: string,
+    recursive: boolean,
+    signal: AbortSignal,
+  ): Promise<{ readonly removed: true }>;
   writeText(path: string, content: string, signal: AbortSignal): Promise<AgentWorkspaceWriteResultV1>;
 }
 
@@ -113,5 +166,64 @@ export function createWorkspaceCommandDefinitions(
     sideEffect: "local-write",
     version: "1.0.0",
   };
-  return Object.freeze([list, read, write]);
+  const mutations: AgentCommandDefinition<unknown, unknown>[] = [];
+  if (workspace.createDirectory !== undefined) {
+    mutations.push({
+      approval: "conditional",
+      description: "Create an allocated directory path in the current Agent run workspace.",
+      async execute(input, context) {
+        const parsed = workspacePathMutationInputSchema.parse(input);
+        assertAllocatedPath(parsed.path, context.task.allocated_write_paths);
+        return workspace.createDirectory!(parsed.path, context.signal);
+      },
+      id: "workspace.create-directory",
+      idempotency: "keyed",
+      inputSchema: workspacePathMutationInputSchema,
+      outputSchema: workspaceCreateDirectoryOutputSchema,
+      sideEffect: "local-write",
+      version: "1.0.0",
+    });
+  }
+  if (workspace.move !== undefined) {
+    mutations.push({
+      approval: "conditional",
+      description: "Move or rename one allocated path inside the current Agent run workspace.",
+      async execute(input, context) {
+        const parsed = workspaceMoveInputSchema.parse(input);
+        assertAllocatedPath(parsed.from, context.task.allocated_write_paths);
+        assertAllocatedPath(parsed.to, context.task.allocated_write_paths);
+        return workspace.move!(parsed.from, parsed.to, context.signal);
+      },
+      id: "workspace.move",
+      idempotency: "keyed",
+      inputSchema: workspaceMoveInputSchema,
+      outputSchema: workspaceMoveOutputSchema,
+      sideEffect: "local-write",
+      version: "1.0.0",
+    });
+  }
+  if (workspace.remove !== undefined) {
+    mutations.push({
+      approval: "conditional",
+      description: "Remove one allocated file or directory from the current Agent run workspace.",
+      async execute(input, context) {
+        const parsed = workspaceRemoveInputSchema.parse(input);
+        assertAllocatedPath(parsed.path, context.task.allocated_write_paths);
+        return workspace.remove!(parsed.path, parsed.recursive, context.signal);
+      },
+      id: "workspace.remove",
+      idempotency: "keyed",
+      inputSchema: workspaceRemoveInputSchema,
+      outputSchema: workspaceRemoveOutputSchema,
+      sideEffect: "local-write",
+      version: "1.0.0",
+    });
+  }
+  return Object.freeze([list, read, write, ...mutations]);
+}
+
+function assertAllocatedPath(path: string, allocated: readonly string[]): void {
+  if (!allocated.includes(path)) {
+    throw new Error("Agent workspace mutation path was not allocated to the worker");
+  }
 }

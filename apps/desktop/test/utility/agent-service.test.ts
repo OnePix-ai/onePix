@@ -3340,6 +3340,7 @@ describe("DesktopAgentPlanningPreparer", () => {
   it("projects only actual managed Tool trace entries into safe activities", async () => {
     const activities: unknown[] = [];
     let trace: { record(value: unknown): Promise<void> | void } | undefined;
+    let resolvedSkills: unknown;
     const selection = {
       capability_catalog: FIXTURE_CAPABILITY_CATALOG,
       model_digest: "d".repeat(64),
@@ -3359,7 +3360,8 @@ describe("DesktopAgentPlanningPreparer", () => {
         async record(activity) { activities.push(activity); },
       },
       context: {
-        async assemble() {
+        async assemble(input) {
+          resolvedSkills = input.selected_skills;
           return {
             context: { agent_session_id: SESSION_ID } as never,
             report: EMPTY_ASSEMBLY_REPORT,
@@ -3389,6 +3391,16 @@ describe("DesktopAgentPlanningPreparer", () => {
       ...GOAL,
       managed_tools: { max_calls: 2, tools: ["web_search"] },
     }), SESSION_ID);
+    expect(resolvedSkills).toEqual([
+      { id: "script-to-video", version: "1.0.0" },
+      { id: "batch", version: "1.0.0" },
+      { id: "workspace-authoring", version: "1.0.0" },
+      { id: "web-research", version: "1.0.0" },
+      { id: "browser-research", version: "1.0.0" },
+      { id: "research-synthesis", version: "1.0.0" },
+      { id: "screenplay-writing", version: "1.0.0" },
+      { id: "video-production-planning", version: "1.0.0" },
+    ]);
     const beforeTrace = activities.length;
     await trace?.record({
       duration_ms: 50,

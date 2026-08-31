@@ -45,6 +45,8 @@ export {
 export {
   createWorkspaceCommandDefinitions,
   type AgentWorkspaceEntryV1,
+  type AgentWorkspaceCreateDirectoryResultV1,
+  type AgentWorkspaceMoveResultV1,
   type AgentWorkspacePort,
   type AgentWorkspaceReadResultV1,
   type AgentWorkspaceWriteResultV1,
