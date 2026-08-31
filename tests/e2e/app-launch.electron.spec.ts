@@ -275,6 +275,7 @@ async function expectSecureLaunch(
       "providers",
       "renderStyles",
       "resource",
+      "searchConnectors",
       "settings",
       "storage",
       "task",
@@ -660,7 +661,7 @@ test("persists provider settings and encrypted credentials without echo", async 
   await expectSecureLaunch(electronApp, page);
   await page.getByRole("button", { name: /^Persistent custom provider/u }).click();
   await expect(page.getByLabel("Base URL")).toHaveValue(providerUrl);
-  await expect(page.getByLabel("API key")).toHaveValue("");
+  await expect(page.getByLabel("API key", { exact: true })).toHaveValue("");
   expect(await page.locator("body").textContent()).not.toContain(secret);
   const loaded = await page.evaluate(() => window.onePix.providers.list());
   expect(loaded).toEqual(expect.arrayContaining([

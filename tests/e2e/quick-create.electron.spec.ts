@@ -438,6 +438,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "providers",
       "renderStyles",
       "resource",
+      "searchConnectors",
       "settings",
       "storage",
       "task",
