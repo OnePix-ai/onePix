@@ -647,6 +647,14 @@ describe("ProviderSettings localization", () => {
       name: "验证 OpenAI-compatible Text",
     })).toBeDefined();
     expect(screen.getByRole("button", { name: "保存服务商" })).toBeDefined();
+    const automatic = within(screen.getByLabelText("Agent 规划模型")).getByRole(
+      "option",
+      { name: "自动" },
+    );
+    expect(automatic.textContent).toBe("自动");
+    expect(screen.queryByRole("option", { name: "【自动】" })).toBeNull();
+    expect(screen.getByText("设置整个 App 的默认模型；选择自动时，由 Agent 从可用模型中决定。"))
+      .toBeDefined();
   });
 });
 
@@ -713,9 +721,12 @@ describe("ProviderSettings Token Plan Personal", () => {
     }
 
     const planning = screen.getByLabelText("Agent planning model") as HTMLSelectElement;
-    const qwen38 = within(planning).getByRole("option", {
-      name: /My Token Plan.*qwen3\.8-max/u,
+    const tokenPlanGroup = planning.querySelector('optgroup[label="My Token Plan"]');
+    expect(tokenPlanGroup).not.toBeNull();
+    const qwen38 = within(tokenPlanGroup as HTMLOptGroupElement).getByRole("option", {
+      name: "qwen3.8-max",
     }) as HTMLOptionElement;
+    expect(qwen38.textContent).toBe("qwen3.8-max");
     await userEvent.selectOptions(planning, qwen38.value);
     let harnessTools = await screen.findByRole("group", {
       name: "Provider-managed Harness tools",
@@ -806,13 +817,10 @@ describe("ProviderSettings Token Plan Personal", () => {
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
     const planning = await screen.findByLabelText("Agent planning model");
-    expect((planning as HTMLSelectElement).selectedOptions[0]?.textContent).toMatch(
-      /My Token Plan.*qwen3\.8-max/u,
-    );
+    expect((planning as HTMLSelectElement).selectedOptions[0]?.textContent)
+      .toBe("qwen3.8-max");
     expect((screen.getByLabelText("Text model") as HTMLSelectElement)
-      .selectedOptions[0]?.textContent).toMatch(
-        /My Token Plan.*deepseek-v4-flash-0731/u,
-      );
+      .selectedOptions[0]?.textContent).toBe("deepseek-v4-flash-0731");
     const tools = screen.getByRole("group", { name: "Provider-managed Harness tools" });
     expect(within(tools).getByRole("checkbox", { name: "Web search" }))
       .toHaveProperty("checked", true);

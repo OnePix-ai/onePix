@@ -3400,19 +3400,42 @@ h3 {
 
 .search-connector-settings__heading p {
   color: var(--color-text-muted);
-  margin: 4px 0 14px;
+  margin: 4px 0 0;
+}
+
+.search-connector-settings__heading {
+  align-items: flex-start;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.search-connector-settings__heading h3 {
+  margin: 0;
+}
+
+.search-connector-settings__heading > button {
+  flex: 0 0 auto;
+}
+
+.search-connector-add-form {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  margin-bottom: 12px;
 }
 
 .search-connector-list {
   border-top: 1px solid var(--color-border);
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 .search-connector-row {
-  border-bottom: 1px solid var(--color-border);
-  padding: 14px 0;
+  min-width: 0;
 }
 
-.search-connector-row__title,
 .search-connector-row__key,
 .search-connector-row__actions {
   align-items: center;
@@ -3421,32 +3444,22 @@ h3 {
   gap: 10px;
 }
 
-.search-connector-row__title {
-  justify-content: space-between;
-}
-
-.search-connector-row__title div {
-  display: grid;
-  gap: 2px;
-}
-
-.search-connector-row__title span,
-.search-connector-row__key label {
-  color: var(--color-text-muted);
-  font-size: 12px;
-}
-
 .search-connector-row__key {
-  margin-top: 10px;
+  align-items: end;
 }
 
-.search-connector-row__key input {
+.search-connector-row__key .field-label {
   flex: 1 1 260px;
   min-width: 160px;
 }
 
-.search-connector-row__actions {
-  margin-top: 10px;
+.search-connector-row__editor {
+  display: grid;
+  gap: 12px;
+}
+
+.search-connector-empty {
+  margin: 0;
 }
 
 .success-text {

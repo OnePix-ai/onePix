@@ -76,7 +76,7 @@ export function globalModelChoices(
         return {
           alias: profile.alias,
           key: globalModelSelectionKey(selection),
-          label: `${profile.alias} / ${model.model_id}`,
+          label: model.model_id,
           managed_tools: capability === "planning" ? model.managed_tools ?? [] : [],
           selection,
         };

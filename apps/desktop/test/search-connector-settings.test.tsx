@@ -11,27 +11,80 @@ import { SearchConnectorSettings } from
 import { LocaleProvider } from "../src/renderer/src/localization/LocaleProvider.js";
 
 type SearchApi = NonNullable<OnePixApi["searchConnectors"]>;
+const CREDENTIAL_MASK = "••••••••••••";
 
 afterEach(cleanup);
 
 describe("SearchConnectorSettings", () => {
-  it("saves a user key without rendering it and enables the connector", async () => {
+  it("lists only added services and requires a key before adding a remaining service", async () => {
+    const api = searchApi();
+    renderSettings(api);
+    expect(await screen.findByTestId("search-connector-exa")).toBeTruthy();
+    expect(screen.queryByTestId("search-connector-tavily")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Add search service" }));
+    const form = screen.getByRole("form", { name: "Add search service" });
+    const service = within(form).getByRole("combobox", { name: "Search service" });
+    expect(within(service).queryByRole("option", { name: "Exa" })).toBeNull();
+    expect(within(service).getByRole("option", { name: "Tavily" })).toBeTruthy();
+    const add = within(form).getByRole("button", { name: "Add search service" });
+    expect(add).toHaveProperty("disabled", true);
+
+    await userEvent.type(within(form).getByLabelText("Tavily API key"), "tavily-user-secret");
+    expect(add).toHaveProperty("disabled", false);
+    await userEvent.click(add);
+
+    await waitFor(() => expect(api.setCredential).toHaveBeenCalledWith(
+      "tavily",
+      "tavily-user-secret",
+    ));
+    expect(await screen.findByTestId("search-connector-tavily")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("tavily-user-secret");
+  });
+
+  it("renders a saved key as the fixed credential mask and clears a successful replacement", async () => {
     const api = searchApi();
     renderSettings(api);
     const exa = await screen.findByTestId("search-connector-exa");
+    await userEvent.click(within(exa).getByRole("button", { name: "Exa" }));
+    const input = within(exa).getByLabelText("Exa API key") as HTMLInputElement;
 
-    await userEvent.type(within(exa).getByLabelText("Exa API key"), "exa-user-secret");
+    expect(input.type).toBe("password");
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe(CREDENTIAL_MASK);
+
+    await userEvent.type(input, "exa-user-secret");
     await userEvent.click(within(exa).getByRole("button", { name: "Save key" }));
 
     await waitFor(() => expect(api.setCredential).toHaveBeenCalledWith("exa", "exa-user-secret"));
     expect(document.body.textContent).not.toContain("exa-user-secret");
-    expect((within(exa).getByLabelText("Exa API key") as HTMLInputElement).value).toBe("");
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe(CREDENTIAL_MASK);
+  });
+
+  it("enables an added service only through its explicit action", async () => {
+    const api = searchApi({
+      connectors: [
+        { configured: true, enabled: false, id: "exa", primary: false },
+        { configured: false, enabled: false, id: "tavily", primary: false },
+      ],
+      schema_version: 1,
+    });
+    renderSettings(api);
+    const exa = await screen.findByTestId("search-connector-exa");
+
+    await userEvent.click(within(exa).getByRole("button", { name: "Exa" }));
+    await userEvent.click(within(exa).getByRole("button", { name: "Enable Exa" }));
+
+    await waitFor(() => expect(api.setEnabled).toHaveBeenCalledWith("exa", true));
+    expect(within(exa).getByText("Enabled")).toBeTruthy();
   });
 
   it("tests one connector and shows a bounded result", async () => {
     const api = searchApi();
     renderSettings(api);
     const exa = await screen.findByTestId("search-connector-exa");
+    await userEvent.click(within(exa).getByRole("button", { name: "Exa" }));
     await userEvent.click(within(exa).getByRole("button", { name: "Test connection" }));
     expect(await within(exa).findByText("Connection succeeded")).toBeTruthy();
     expect(api.test).toHaveBeenCalledWith("exa");
@@ -42,6 +95,7 @@ describe("SearchConnectorSettings", () => {
     api.setCredential = vi.fn(async () => { throw new Error("save failed"); });
     renderSettings(api);
     const exa = await screen.findByTestId("search-connector-exa");
+    await userEvent.click(within(exa).getByRole("button", { name: "Exa" }));
     const input = within(exa).getByLabelText("Exa API key") as HTMLInputElement;
 
     await userEvent.type(input, "exa-retry-secret");
@@ -52,20 +106,49 @@ describe("SearchConnectorSettings", () => {
   });
 });
 
-function searchApi(): SearchApi {
-  const configured: SearchConnectorSettingsViewV1 = {
+function searchApi(initial: SearchConnectorSettingsViewV1 = {
     connectors: [
       { configured: true, enabled: true, id: "exa" as const, primary: true },
       { configured: false, enabled: false, id: "tavily" as const, primary: false },
     ],
     schema_version: 1 as const,
+  }): SearchApi {
+  let current = initial;
+  const update = (
+    id: "exa" | "tavily",
+    values: Partial<Pick<
+      SearchConnectorSettingsViewV1["connectors"][number],
+      "configured" | "enabled" | "primary"
+    >>,
+  ): SearchConnectorSettingsViewV1 => {
+    current = {
+      ...current,
+      connectors: [
+        id === "exa" ? { ...current.connectors[0], ...values } : current.connectors[0],
+        id === "tavily" ? { ...current.connectors[1], ...values } : current.connectors[1],
+      ],
+    };
+    return current;
   };
   return {
-    get: vi.fn(async () => configured),
-    removeCredential: vi.fn(async () => configured),
-    setCredential: vi.fn(async () => configured),
-    setEnabled: vi.fn(async () => configured),
-    setPrimary: vi.fn(async () => configured),
+    get: vi.fn(async () => current),
+    removeCredential: vi.fn(async (id) => update(id, {
+      configured: false,
+      enabled: false,
+      primary: false,
+    })),
+    setCredential: vi.fn(async (id) => update(id, { configured: true })),
+    setEnabled: vi.fn(async (id, enabled) => update(id, { enabled })),
+    setPrimary: vi.fn(async (id) => {
+      current = {
+        ...current,
+        connectors: [
+          { ...current.connectors[0], primary: id === "exa" },
+          { ...current.connectors[1], primary: id === "tavily" },
+        ],
+      };
+      return current;
+    }),
     test: vi.fn(async (connectorId) => ({
       connector_id: connectorId,
       schema_version: 1 as const,
