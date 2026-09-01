@@ -173,7 +173,6 @@ function Workbench(): React.JSX.Element {
   }, [workflowActive]);
 
   const navigate = useCallback((destination: WorkspaceDestination) => {
-    if (workflowActive && destination.kind !== "new-task") return;
     dispatchWorkspace({ destination, type: "destination.navigate" });
     switch (destination.kind) {
       case "new-task":
@@ -188,7 +187,7 @@ function Workbench(): React.JSX.Element {
         window.location.hash = "history";
         break;
     }
-  }, [workflowActive]);
+  }, []);
 
   const resetNewTask = useCallback(() => {
     setCreationPreset(undefined);

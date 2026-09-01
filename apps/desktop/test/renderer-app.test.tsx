@@ -3021,7 +3021,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("propagates provider catalog revisions only to idle Quick Create requests", async () => {
+  it("keeps the submitted capability snapshot while navigating to provider settings", async () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
     harness.providerUpsert.mockResolvedValueOnce(RUNNINGHUB_PROFILE);
@@ -3079,8 +3079,7 @@ describe("Standard Quick Create", () => {
     });
 
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(screen.getByRole("heading", { name: "Quick Create" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Providers" })).toBeDefined();
     expect(harness.capabilityCatalog).toHaveBeenCalledTimes(2);
     workbench.unmount();
   });
@@ -3181,7 +3180,56 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("shows progress, cancel, eligible resume, stable diagnostics, warnings, and playback", async () => {
+  it("allows navigation while a direct task continues in the background", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Script" }),
+      "Keep this task running in the background.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByRole("progressbar", { name: "Task progress" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    expect(await screen.findByRole("heading", { name: "Providers" })).toBeDefined();
+    expect(workbench.harness.cancel).not.toHaveBeenCalled();
+    expect(workbench.harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "New task" }))
+      .not.toHaveProperty("disabled", true);
+    workbench.unmount();
+  });
+
+  it("forces accepted task cancellation to a local terminal state", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Script" }),
+      "Cancel this task without waiting forever.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByRole("progressbar", { name: "Task progress" });
+    const subscription = workbench.harness.subscriptions[0]!;
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+
+    expect(workbench.harness.cancel).toHaveBeenCalledWith("task_quick_a");
+    expect(await screen.findByText("Cancelled")).toBeDefined();
+    expect(subscription.dispose).toHaveBeenCalledTimes(1);
+    act(() => subscription.listener({
+      action: "Late completion",
+      event_type: "completed",
+      output: {},
+      progress: 1,
+    }));
+    expect(screen.queryByText("Late completion")).toBeNull();
+    expect(screen.getByText("Cancelled")).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(await screen.findByRole("heading", { name: "Providers" })).toBeDefined();
+    workbench.unmount();
+  });
+
+  it("shows progress, eligible resume, stable diagnostics, warnings, and playback", async () => {
     const workbench = renderWorkbench();
     await readyForm();
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "A task with activity.");
@@ -3199,8 +3247,6 @@ describe("Standard Quick Create", () => {
     });
     expect(screen.getByText("Rendering frames")).toBeDefined();
     expect(screen.getByRole("progressbar", { name: "Task progress" })).toHaveProperty("value", 42);
-    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
-    expect(workbench.harness.cancel).toHaveBeenCalledWith("task_quick_a");
 
     emit(workbench.harness, {
       action: "Pipeline failed",

@@ -153,6 +153,7 @@ export function TaskWorkspace({
   const catalogGeneration = useRef(0);
   const controlInFlight = useRef(false);
   const mounted = useRef(false);
+  const onActiveChangeRef = useRef(onActiveChange);
   const ownerRef = useRef<SubscriptionOwner | undefined>(undefined);
   const taskGeneration = useRef(0);
   const fileTargetGeneration = useRef(0);
@@ -443,6 +444,19 @@ export function TaskWorkspace({
     replaceActivity({ ...current, action: "Cancelling task", phase: "cancelling" });
     try {
       await api.task.cancel(owner.taskId);
+      if (
+        mounted.current &&
+        generation === controlGeneration.current &&
+        ownerRef.current === owner
+      ) {
+        replaceActivity({
+          ...activityRef.current!,
+          action: "Task cancelled",
+          error: { message: "Task cancelled", retryable: false },
+          phase: "cancelled",
+        });
+        releaseIntoFreshDocument(owner);
+      }
     } catch {
       if (mounted.current && generation === controlGeneration.current && ownerRef.current === owner) {
         replaceActivity({
@@ -457,7 +471,7 @@ export function TaskWorkspace({
         controlInFlight.current = false;
       }
     }
-  }, [api, replaceActivity]);
+  }, [api, releaseIntoFreshDocument, replaceActivity]);
 
   const resume = useCallback(async () => {
     const owner = ownerRef.current;
@@ -632,6 +646,12 @@ export function TaskWorkspace({
   useEffect(() => {
     onActiveChange?.(active);
   }, [active, onActiveChange]);
+
+  useEffect(() => {
+    onActiveChangeRef.current = onActiveChange;
+  }, [onActiveChange]);
+
+  useEffect(() => () => onActiveChangeRef.current?.(false), []);
 
   useEffect(() => {
     if (templateEntry === undefined) {

@@ -82,6 +82,12 @@ const executionError = Object.freeze(onePixErrorRecordSchema.parse({
   retryable: false,
 }));
 
+const cancellationError = Object.freeze(onePixErrorRecordSchema.parse({
+  code: "TASK_CANCELLED",
+  message: "Task cancelled",
+  retryable: false,
+}));
+
 interface ObserverState {
   durableTerminal: "pipeline.cancelled" | "pipeline.completed" | "pipeline.failed" | undefined;
   nextPipelineSequence: number;
@@ -89,8 +95,15 @@ interface ObserverState {
   rejectedTerminalSequence: boolean;
 }
 
+interface ActiveExecution {
+  readonly observer: PipelineExecutionObserver;
+  readonly running: TaskRunV1;
+  readonly state: ObserverState;
+}
+
 export class DefaultTaskCoordinator implements TaskCoordinator {
   readonly #active = new Set<TaskId>();
+  readonly #activeExecutions = new Map<TaskId, ActiveExecution>();
   readonly #clock: Clock;
   readonly #completion: TaskCompletionPort | undefined;
   readonly #eventJournal: EventJournalPort;
@@ -171,7 +184,26 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
   }
 
   async cancel(taskId: TaskId): Promise<void> {
-    await this.#execution.cancel(parseTaskId(taskId));
+    const parsedTaskId = parseTaskId(taskId);
+    void this.#execution.cancel(parsedTaskId).catch(() => undefined);
+    const active = this.#activeExecutions.get(parsedTaskId);
+    if (active !== undefined) {
+      await this.#forceCancelled(active.running, active.observer, active.state);
+      return;
+    }
+    const persisted = await this.#taskStore.loadRun(parsedTaskId);
+    if (
+      persisted === undefined ||
+      (persisted.status !== "running" && persisted.status !== "interrupted")
+    ) {
+      return;
+    }
+    const state = await this.#observerStateFromJournal(parsedTaskId);
+    await this.#forceCancelled(
+      persisted,
+      this.#createObserver(parsedTaskId, state),
+      state,
+    );
   }
 
   async resume(taskId: TaskId): Promise<void> {
@@ -228,92 +260,101 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       rejectedTerminalSequence: false,
     };
     const observer = this.#createObserver(running.task_id, state);
-    let outcome: PipelineExecutionOutcome;
+    const activeExecution = Object.freeze({ observer, running, state });
+    this.#activeExecutions.set(running.task_id, activeExecution);
     try {
-      outcome = normalizeOutcome(await execute(observer));
-    } catch {
-      outcome = { error: executionError, status: "failed" };
-      state.pendingCompleted = undefined;
-    }
-
-    if (state.durableTerminal !== undefined) {
-      state.pendingCompleted = undefined;
-      const durableStatus = state.durableTerminal === "pipeline.cancelled"
-        ? "cancelled"
-        : state.durableTerminal === "pipeline.failed"
-          ? "failed"
-          : "completed";
-      const terminal = parseRun({
-        ...running,
-        ...(durableStatus === "completed" ? {} : {
-          error: durableStatus === "cancelled"
-            ? { code: "TASK_CANCELLED", message: "Task cancelled", retryable: false }
-            : executionError,
-        }),
-        status: durableStatus,
-        updated_at: this.#clock.now().toISOString(),
-      });
-      await this.#taskStore.saveRun(terminal);
-      return;
-    }
-
-    if (state.pendingCompleted !== undefined && outcome.status !== "completed") {
-      outcome = { error: executionError, status: "failed" };
-      state.pendingCompleted = undefined;
-    }
-
-    if (state.rejectedTerminalSequence || (
-      outcome.status === "completed" && state.pendingCompleted === undefined
-    )) {
-      outcome = { error: executionError, status: "failed" };
-      state.pendingCompleted = undefined;
-    }
-
-    if (outcome.status === "completed") {
+      let outcome: PipelineExecutionOutcome;
       try {
-        await this.#completion?.complete(running.task_id);
+        outcome = normalizeOutcome(await execute(observer));
       } catch {
         outcome = { error: executionError, status: "failed" };
         state.pendingCompleted = undefined;
       }
-      if (outcome.status === "completed") {
-        const completed = parseRun({
+
+      if (state.durableTerminal !== undefined) {
+        state.pendingCompleted = undefined;
+        const durableStatus = state.durableTerminal === "pipeline.cancelled"
+          ? "cancelled"
+          : state.durableTerminal === "pipeline.failed"
+            ? "failed"
+            : "completed";
+        const terminal = parseRun({
           ...running,
-          status: "completed",
+          ...(durableStatus === "completed" ? {} : {
+            error: durableStatus === "cancelled"
+              ? cancellationError
+              : executionError,
+          }),
+          status: durableStatus,
           updated_at: this.#clock.now().toISOString(),
         });
-        await this.#taskStore.saveRun(completed);
-        if (state.pendingCompleted !== undefined) {
-          await this.#appendAndPublish(running.task_id, state.pendingCompleted, state);
-        }
+        await this.#taskStore.saveRun(terminal);
         return;
       }
-    }
 
-    const terminal = parseRun({
-      ...running,
-      error: outcome.error,
-      status: outcome.status,
-      updated_at: this.#clock.now().toISOString(),
-    });
-    await this.#taskStore.saveRun(terminal);
-    if (state.durableTerminal === undefined) {
-      await observer.onEvent({
-        event: {
-          error: outcome.error,
-          schema_version: 1,
-          sequence: state.nextPipelineSequence,
-          timestamp: this.#clock.now().toISOString(),
-          type: outcome.status === "cancelled" ? "pipeline.cancelled" : "pipeline.failed",
-        },
-        kind: "pipeline",
+      if (state.pendingCompleted !== undefined && outcome.status !== "completed") {
+        outcome = { error: executionError, status: "failed" };
+        state.pendingCompleted = undefined;
+      }
+
+      if (state.rejectedTerminalSequence || (
+        outcome.status === "completed" && state.pendingCompleted === undefined
+      )) {
+        outcome = { error: executionError, status: "failed" };
+        state.pendingCompleted = undefined;
+      }
+
+      if (outcome.status === "completed") {
+        try {
+          await this.#completion?.complete(running.task_id);
+        } catch {
+          outcome = { error: executionError, status: "failed" };
+          state.pendingCompleted = undefined;
+        }
+        if (outcome.status === "completed") {
+          const completed = parseRun({
+            ...running,
+            status: "completed",
+            updated_at: this.#clock.now().toISOString(),
+          });
+          await this.#taskStore.saveRun(completed);
+          if (state.pendingCompleted !== undefined) {
+            await this.#appendAndPublish(running.task_id, state.pendingCompleted, state);
+          }
+          return;
+        }
+      }
+
+      const terminal = parseRun({
+        ...running,
+        error: outcome.error,
+        status: outcome.status,
+        updated_at: this.#clock.now().toISOString(),
       });
+      await this.#taskStore.saveRun(terminal);
+      if (state.durableTerminal === undefined) {
+        await observer.onEvent({
+          event: {
+            error: outcome.error,
+            schema_version: 1,
+            sequence: state.nextPipelineSequence,
+            timestamp: this.#clock.now().toISOString(),
+            type: outcome.status === "cancelled" ? "pipeline.cancelled" : "pipeline.failed",
+          },
+          kind: "pipeline",
+        });
+      }
+    } finally {
+      if (this.#activeExecutions.get(running.task_id) === activeExecution) {
+        this.#activeExecutions.delete(running.task_id);
+      }
     }
   }
 
   #createObserver(taskId: TaskId, state: ObserverState): PipelineExecutionObserver {
     return {
       onEvent: async (payload) => {
+        if (state.durableTerminal !== undefined) return;
         if (payload.kind === "pipeline") {
           state.nextPipelineSequence = Math.max(
             state.nextPipelineSequence,
@@ -337,6 +378,54 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
         }
         await this.#appendAndPublish(taskId, payload, state);
       },
+    };
+  }
+
+  async #forceCancelled(
+    running: TaskRunV1,
+    observer: PipelineExecutionObserver,
+    state: ObserverState,
+  ): Promise<void> {
+    if (state.durableTerminal !== undefined) return;
+    state.pendingCompleted = undefined;
+    state.rejectedTerminalSequence = false;
+    let deliveryFailure: unknown;
+    try {
+      await observer.onEvent({
+        event: {
+          error: cancellationError,
+          schema_version: 1,
+          sequence: state.nextPipelineSequence,
+          timestamp: this.#clock.now().toISOString(),
+          type: "pipeline.cancelled",
+        },
+        kind: "pipeline",
+      });
+    } catch (error) {
+      deliveryFailure = error;
+    }
+    if (state.durableTerminal === "pipeline.cancelled") {
+      await this.#taskStore.saveRun(parseRun({
+        ...running,
+        error: cancellationError,
+        status: "cancelled",
+        updated_at: this.#clock.now().toISOString(),
+      }));
+    }
+    if (deliveryFailure !== undefined) throw deliveryFailure;
+  }
+
+  async #observerStateFromJournal(taskId: TaskId): Promise<ObserverState> {
+    const records = await this.#eventJournal.read(taskId);
+    const nextPipelineSequence = records.reduce((next, record) =>
+      record.kind === "pipeline"
+        ? Math.max(next, record.event.sequence + 1)
+        : next, 0);
+    return {
+      durableTerminal: undefined,
+      nextPipelineSequence,
+      pendingCompleted: undefined,
+      rejectedTerminalSequence: false,
     };
   }
 

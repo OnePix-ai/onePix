@@ -560,6 +560,92 @@ describe("DefaultTaskCoordinator", () => {
     expect(harness.execution.cancelled).toEqual(["task_alpha"]);
   });
 
+  test("force-cancels an interrupted orphan with a durable terminal event", async () => {
+    const harness = createHarness();
+    harness.taskStore.runs.set(TASK_ID, {
+      created_at: NOW,
+      pipeline_id: REQUEST.pipeline_id,
+      pipeline_version: REQUEST.pipeline_version,
+      provider_invocation_scope: "agent-interactive",
+      schema_version: 1,
+      status: "interrupted",
+      task_id: TASK_ID,
+      updated_at: NOW,
+    });
+
+    await harness.coordinator.cancel(TASK_ID);
+
+    expect(harness.execution.cancelled).toEqual([TASK_ID]);
+    expect(harness.taskStore.saved.at(-1)).toMatchObject({
+      error: { code: "TASK_CANCELLED", retryable: false },
+      status: "cancelled",
+      task_id: TASK_ID,
+    });
+    expect(harness.published.at(-1)).toMatchObject({
+      event: {
+        error: { code: "TASK_CANCELLED", retryable: false },
+        type: "pipeline.cancelled",
+      },
+      kind: "pipeline",
+      task_id: TASK_ID,
+    });
+  });
+
+  test("keeps forced active cancellation terminal when completion arrives late", async () => {
+    const harness = createHarness();
+    const outcome = deferred<PipelineExecutionOutcome>();
+    harness.execution.startImplementation = () => outcome.promise;
+    const operation = harness.coordinator.startWithAcceptance(TASK_ID, REQUEST);
+    await operation.accepted;
+    const observer = harness.execution.starts[0]!.observer;
+
+    await harness.coordinator.cancel(TASK_ID);
+
+    expect(harness.taskStore.saved.at(-1)?.status).toBe("cancelled");
+    expect(harness.published.map((record) =>
+      record.kind === "pipeline" ? record.event.type : "trace"
+    )).toEqual(["pipeline.cancelled"]);
+
+    await expect(observer.onEvent(pipelinePayload("pipeline.completed")))
+      .resolves.toBeUndefined();
+    outcome.resolve({ output: null, status: "completed" });
+    await operation.completion;
+
+    expect(harness.taskStore.saved.at(-1)?.status).toBe("cancelled");
+    expect(harness.published.map((record) =>
+      record.kind === "pipeline" ? record.event.type : "trace"
+    )).toEqual(["pipeline.cancelled"]);
+  });
+
+  test("force-cancels completion that was reported but is not yet durable", async () => {
+    const harness = createHarness();
+    const completionReported = deferred<void>();
+    const outcome = deferred<PipelineExecutionOutcome>();
+    harness.execution.startImplementation = async (
+      _taskId,
+      _request,
+      _providerInvocationScope,
+      observer,
+    ) => {
+      await observer.onEvent(pipelinePayload("pipeline.completed"));
+      completionReported.resolve(undefined);
+      return outcome.promise;
+    };
+    const operation = harness.coordinator.startWithAcceptance(TASK_ID, REQUEST);
+    await operation.accepted;
+    await completionReported.promise;
+
+    await harness.coordinator.cancel(TASK_ID);
+
+    expect(harness.taskStore.saved.at(-1)?.status).toBe("cancelled");
+    expect(harness.published.map((record) =>
+      record.kind === "pipeline" ? record.event.type : "trace"
+    )).toEqual(["pipeline.cancelled"]);
+    outcome.resolve({ output: null, status: "completed" });
+    await operation.completion;
+    expect(harness.taskStore.saved.at(-1)?.status).toBe("cancelled");
+  });
+
   test("resumes only failed or interrupted persisted runs and saves terminal state", async () => {
     const harness = createHarness();
     harness.taskStore.runs.set(TASK_ID, {
