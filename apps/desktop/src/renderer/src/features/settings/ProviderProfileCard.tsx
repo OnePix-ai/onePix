@@ -9,6 +9,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { CREDENTIAL_MASK } from "./credential-mask.js";
 import type { MessageKey } from "../../localization/core.js";
 import { ProviderEditableFields } from "./ProviderEditableFields.js";
 import {
@@ -32,8 +33,6 @@ type WorkflowAvailability = Awaited<
 >["workflow_availability"];
 type ModelCatalogRefresh = Awaited<ReturnType<Api["providers"]["refreshModels"]>>;
 type VoiceCatalogResult = Awaited<ReturnType<Api["providers"]["voices"]>>;
-
-const CREDENTIAL_MASK = "••••••••••••";
 
 interface ProviderProfileCardProps {
   api: Api;

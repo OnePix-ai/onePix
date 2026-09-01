@@ -38,7 +38,9 @@ describe("SearchConnectorSettings", () => {
       "tavily",
       "tavily-user-secret",
     ));
-    expect(await screen.findByTestId("search-connector-tavily")).toBeTruthy();
+    const tavily = await screen.findByTestId("search-connector-tavily");
+    expect(within(tavily).getByText("Disabled")).toBeTruthy();
+    expect(api.setEnabled).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain("tavily-user-secret");
   });
 
@@ -77,7 +79,7 @@ describe("SearchConnectorSettings", () => {
     await userEvent.click(within(exa).getByRole("button", { name: "Enable Exa" }));
 
     await waitFor(() => expect(api.setEnabled).toHaveBeenCalledWith("exa", true));
-    expect(within(exa).getByText("Enabled")).toBeTruthy();
+    expect(within(exa).getByText(/Enabled/)).toBeTruthy();
   });
 
   it("tests one connector and shows a bounded result", async () => {
@@ -130,15 +132,29 @@ function searchApi(initial: SearchConnectorSettingsViewV1 = {
     };
     return current;
   };
+  const selectPrimary = (): SearchConnectorSettingsViewV1 => {
+    const selected = current.connectors.find(({ enabled, primary }) => enabled && primary)?.id ??
+      current.connectors.find(({ enabled }) => enabled)?.id;
+    current = {
+      ...current,
+      connectors: [
+        { ...current.connectors[0], primary: selected === "exa" },
+        { ...current.connectors[1], primary: selected === "tavily" },
+      ],
+    };
+    return current;
+  };
   return {
     get: vi.fn(async () => current),
-    removeCredential: vi.fn(async (id) => update(id, {
-      configured: false,
-      enabled: false,
-      primary: false,
-    })),
+    removeCredential: vi.fn(async (id) => {
+      update(id, { configured: false, enabled: false, primary: false });
+      return selectPrimary();
+    }),
     setCredential: vi.fn(async (id) => update(id, { configured: true })),
-    setEnabled: vi.fn(async (id, enabled) => update(id, { enabled })),
+    setEnabled: vi.fn(async (id, enabled) => {
+      update(id, { enabled, ...(enabled ? {} : { primary: false }) });
+      return selectPrimary();
+    }),
     setPrimary: vi.fn(async (id) => {
       current = {
         ...current,

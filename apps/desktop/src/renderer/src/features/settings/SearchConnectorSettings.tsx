@@ -4,11 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import type { SearchConnectorId, SearchConnectorSettingsViewV1 } from "@onepix/contracts";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { CREDENTIAL_MASK } from "./credential-mask.js";
 
 type SearchApi = NonNullable<OnePixApi["searchConnectors"]>;
 type ConnectorStatus = "connected" | "failed" | undefined;
-
-const CREDENTIAL_MASK = "••••••••••••";
 
 function connectorName(id: SearchConnectorId): string {
   return id === "exa" ? "Exa" : "Tavily";
