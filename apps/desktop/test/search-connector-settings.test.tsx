@@ -4,7 +4,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { SearchConnectorSettingsViewV1 } from "@onepix/contracts";
+import type { SearchConnectorId, SearchConnectorSettingsViewV1 } from "@onepix/contracts";
 import type { OnePixApi } from "../src/preload/api.js";
 import { SearchConnectorSettings } from
   "../src/renderer/src/features/settings/SearchConnectorSettings.js";
@@ -79,17 +79,60 @@ describe("SearchConnectorSettings", () => {
     await userEvent.click(within(exa).getByRole("button", { name: "Enable Exa" }));
 
     await waitFor(() => expect(api.setEnabled).toHaveBeenCalledWith("exa", true));
-    expect(within(exa).getByText(/Enabled/)).toBeTruthy();
+    expect(within(exa).getByText("Enabled · Primary")).toBeTruthy();
   });
 
-  it("tests one connector and shows a bounded result", async () => {
+  it("announces a successful connector test as status", async () => {
     const api = searchApi();
     renderSettings(api);
     const exa = await screen.findByTestId("search-connector-exa");
     await userEvent.click(within(exa).getByRole("button", { name: "Exa" }));
     await userEvent.click(within(exa).getByRole("button", { name: "Test connection" }));
-    expect(await within(exa).findByText("Connection succeeded")).toBeTruthy();
+    expect((await within(exa).findByRole("status")).textContent).toBe("Connection succeeded");
     expect(api.test).toHaveBeenCalledWith("exa");
+  });
+
+  it("announces a failed connector test as an alert", async () => {
+    const api = searchApi();
+    api.test = vi.fn(async (connectorId: SearchConnectorId) => ({
+      connector_id: connectorId,
+      error_code: "invalid_credential" as const,
+      schema_version: 1 as const,
+      status: "failed" as const,
+    }));
+    renderSettings(api);
+    const exa = await screen.findByTestId("search-connector-exa");
+    await userEvent.click(within(exa).getByRole("button", { name: "Exa" }));
+    await userEvent.click(within(exa).getByRole("button", { name: "Test connection" }));
+
+    expect((await within(exa).findByRole("alert")).textContent).toBe(
+      "Connection failed. Check the key and service quota.",
+    );
+  });
+
+  it("makes a service primary, disables it, and removes it through explicit actions", async () => {
+    const api = searchApi({
+      connectors: [
+        { configured: true, enabled: true, id: "exa", primary: true },
+        { configured: true, enabled: true, id: "tavily", primary: false },
+      ],
+      schema_version: 1,
+    });
+    renderSettings(api);
+    const tavily = await screen.findByTestId("search-connector-tavily");
+    await userEvent.click(within(tavily).getByRole("button", { name: "Tavily" }));
+
+    await userEvent.click(within(tavily).getByRole("button", { name: "Make primary" }));
+    await waitFor(() => expect(api.setPrimary).toHaveBeenCalledWith("tavily"));
+    expect(within(tavily).getByText("Enabled · Primary")).toBeTruthy();
+
+    await userEvent.click(within(tavily).getByRole("button", { name: "Disable Tavily" }));
+    await waitFor(() => expect(api.setEnabled).toHaveBeenCalledWith("tavily", false));
+    expect(within(tavily).getByText("Disabled")).toBeTruthy();
+
+    await userEvent.click(within(tavily).getByRole("button", { name: "Remove Tavily" }));
+    await waitFor(() => expect(api.removeCredential).toHaveBeenCalledWith("tavily"));
+    expect(screen.queryByTestId("search-connector-tavily")).toBeNull();
   });
 
   it("keeps a replacement key in the field when saving fails", async () => {

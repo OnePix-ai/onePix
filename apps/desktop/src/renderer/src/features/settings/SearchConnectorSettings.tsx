@@ -280,9 +280,9 @@ export function SearchConnectorSettings({ api }: { readonly api: SearchApi }): R
                             type="button"
                           >{t("settings.search.remove")}</button>
                           {status[connector.id] === "connected"
-                            ? <span className="success-text">{t("settings.search.connected")}</span>
+                            ? <span className="success-text" role="status">{t("settings.search.connected")}</span>
                             : status[connector.id] === "failed"
-                            ? <span className="error-text">{t("settings.search.connectionFailed")}</span>
+                            ? <span className="error-text" role="alert">{t("settings.search.connectionFailed")}</span>
                             : null}
                         </div>
                       </div>
