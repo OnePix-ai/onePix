@@ -45,6 +45,7 @@ describe("@onepix/agent-runtime package boundary", () => {
     expect(source).not.toMatch(/export\s+(?:type\s+)?\{[^}]*\}\s+from\s+["']@openai\/agents["']/su);
     expect(Object.keys(publicEntry).sort()).toEqual([
       "AGENT_RUNTIME_ADAPTER_IDENTITY",
+      "AgentConversationJsonStreamDecoder",
       "OnePixAgentsModelProvider",
       "OpenAiAgentsConfigurationPlanningAdapter",
       "OpenAiAgentsConversationAdapter",

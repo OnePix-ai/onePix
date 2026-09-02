@@ -9,6 +9,7 @@ import {
   type TextGenerationPort,
   type TextGenerationRequest,
   type TextGenerationResult,
+  type TextGenerationStreamEvent,
 } from "@onepix/model-ports";
 import {
   createOnePixAgentsModelProvider,
@@ -47,6 +48,32 @@ class FixtureManagedTextGenerationPort extends FixtureTextGenerationPort impleme
     this.managedCalls.push(request);
     this.signals.push(signal);
     return this.managedResult;
+  }
+}
+
+class FixtureStreamingTextGenerationPort extends FixtureTextGenerationPort {
+  readonly streamCalls: TextGenerationRequest[] = [];
+  readonly streamEvents: readonly TextGenerationStreamEvent[];
+
+  constructor(result: TextGenerationResult, deltas: readonly string[]) {
+    super(result);
+    this.streamEvents = [
+      ...deltas.map((text, sequence) => ({
+        sequence,
+        text,
+        type: "text.delta" as const,
+      })),
+      { result, type: "response.completed" as const },
+    ];
+  }
+
+  async *stream(
+    request: TextGenerationRequest,
+    signal: AbortSignal,
+  ): AsyncIterable<TextGenerationStreamEvent> {
+    this.streamCalls.push(request);
+    this.signals.push(signal);
+    for (const event of this.streamEvents) yield event;
   }
 }
 
@@ -215,7 +242,7 @@ describe("OnePix Agents model bridge", () => {
     })).toThrow("agent_managed_tools_unavailable");
   });
 
-  test("honours pre-cancellation and rejects streaming", async () => {
+  test("honours pre-cancellation and falls back to one immediate final response", async () => {
     const { provider, textPort } = fixture();
     const model = provider.getModel();
     const controller = new AbortController();
@@ -224,11 +251,56 @@ describe("OnePix Agents model bridge", () => {
     await expect(model.getResponse(request({ signal: controller.signal })))
       .rejects.toMatchObject({ name: "AbortError" });
     expect(textPort.calls).toHaveLength(0);
-    await expect(async () => {
-      for await (const _event of model.getStreamedResponse(request())) {
-        // The bridge deliberately has no streaming surface.
-      }
-    }).rejects.toThrow("agent_streaming_unsupported");
+    const events = [];
+    for await (const event of model.getStreamedResponse(request())) events.push(event);
+    expect(events.map(({ type }) => type)).toEqual(["response_started", "response_done"]);
+    expect(textPort.calls).toHaveLength(1);
+  });
+
+  test("maps ordered model-port deltas into SDK stream events and one final response", async () => {
+    const result: TextGenerationResult = {
+      adapter: { id: "fixture-text", version: "1.0.0" },
+      diagnostics: [],
+      response: { answer: "approved" },
+      response_format: "json",
+      usage: { input_tokens: 12, output_tokens: 5, total_tokens: 17 },
+    };
+    const textPort = new FixtureStreamingTextGenerationPort(
+      result,
+      ['{"answer":', '"approved"}'],
+    );
+    const provider = createOnePixAgentsModelProvider({
+      max_output_tokens: 4_096,
+      model_id: "explicit-model-id",
+      profile_id: PROFILE_ID,
+      provider_id: "fixture-provider",
+      text_generation: textPort,
+    });
+    const events = [];
+    for await (const event of provider.getModel().getStreamedResponse(request())) {
+      events.push(event);
+    }
+
+    expect(events.map(({ type }) => type)).toEqual([
+      "response_started",
+      "output_text_delta",
+      "output_text_delta",
+      "response_done",
+    ]);
+    expect(events.filter((event) => event.type === "output_text_delta"))
+      .toEqual([
+        { delta: '{"answer":', type: "output_text_delta" },
+        { delta: '"approved"}', type: "output_text_delta" },
+      ]);
+    expect(events.at(-1)).toMatchObject({
+      response: {
+        output: [{ content: [{ text: '{"answer":"approved"}' }] }],
+        usage: { inputTokens: 12, outputTokens: 5, totalTokens: 17 },
+      },
+      type: "response_done",
+    });
+    expect(textPort.streamCalls).toHaveLength(1);
+    expect(textPort.calls).toHaveLength(0);
   });
 
   test("rejects an oversized UTF-8 prompt before calling the Provider", async () => {
