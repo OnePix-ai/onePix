@@ -2,8 +2,10 @@ import type {
   AgentPlanRequestIpcV1,
   RendererProjectSummaryV1,
   TaskCreationPresetV1,
+  TaskSessionDetailViewV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
+import type { ManualTaskCreationDraftV1, TaskSessionId } from "@onepix/domain";
 import { ChevronDown, Folder, Globe2, Settings2 } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -13,17 +15,21 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import type { TemplateEntryRequest } from "../templates/template-entry.js";
 import type { WorkspaceState } from "../workspace/workspace-state.js";
 import { TaskWorkspace } from "./TaskWorkspace.js";
+import { NewAgentTaskComposer } from "./NewAgentTaskComposer.js";
+import { newTaskSessionId, newTaskSessionOperationId } from "./task-session-identities.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 import type { TaskFileReferenceTarget } from "./task-file-reference.js";
 
 interface NewTaskWorkspaceProps {
   readonly api: OnePixApi;
   readonly creationPreset?: TaskCreationPresetV1;
+  readonly existingManualSession?: TaskSessionDetailViewV1;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onFileReferenceTargetChange?: ((
     target: TaskFileReferenceTarget | undefined,
   ) => void) | undefined;
   readonly onOpenTemplates?: (() => void) | undefined;
+  readonly onTaskSessionCreated?: (taskSessionId: TaskSessionId) => void;
   readonly onOutputSelected: (output: "global" | "project") => void;
   readonly onProjectCleared: () => void;
   readonly onProjectSelected: (projectId: RendererProjectSummaryV1["project_id"]) => void;
@@ -39,9 +45,11 @@ interface NewTaskWorkspaceProps {
 export function NewTaskWorkspace({
   api,
   creationPreset,
+  existingManualSession,
   onActiveChange,
   onFileReferenceTargetChange,
   onOpenTemplates,
+  onTaskSessionCreated,
   onOutputSelected,
   onProjectCleared,
   onProjectSelected,
@@ -70,15 +78,38 @@ export function NewTaskWorkspace({
     ...(selection.project_id === undefined ? {} : { project_id: selection.project_id }),
   }), [selection.display_title, selection.output_policy, selection.project_id]);
   const workspaceRef = useRef(workspace);
+  const manualDraftRef = useRef<ManualTaskCreationDraftV1 | undefined>(
+    existingManualSession?.manual_draft,
+  );
+  const pendingManualSessionRef = useRef<TaskSessionId | undefined>(
+    existingManualSession?.task_session_id,
+  );
+  const durableTasksEnabled = onTaskSessionCreated !== undefined;
   useLayoutEffect(() => {
     workspaceRef.current = workspace;
   }, [workspace]);
   const apiForWorkspace = useMemo(
-    () => scopedOnePixApi(api, () => workspaceRef.current),
-    [api],
+    () => scopedOnePixApi(
+      api,
+      () => workspaceRef.current,
+      durableTasksEnabled ? {
+        draft: () => manualDraftRef.current,
+        ...(existingManualSession === undefined ? {} : { existing: existingManualSession }),
+        persisted: (taskSessionId) => {
+          pendingManualSessionRef.current = taskSessionId;
+        },
+      } : undefined,
+    ),
+    [api, durableTasksEnabled, existingManualSession],
   );
   const creationReady = utilityReady && !projectUnavailable &&
     !selection.reconfirmOutput && selection.display_title.trim().length > 0;
+  const openPersistedManualTask = (): void => {
+    const taskSessionId = pendingManualSessionRef.current;
+    if (taskSessionId === undefined) return;
+    pendingManualSessionRef.current = undefined;
+    onTaskSessionCreated?.(taskSessionId);
+  };
 
   const contextControls = (
     <div className="new-task-settings collapsible-settings">
@@ -211,12 +242,28 @@ export function NewTaskWorkspace({
         {...(creationPreset === undefined ? {} : { creationPreset })}
         contextControls={contextControls}
         defaultCreationSurface="agent"
+        {...(existingManualSession?.manual_draft === undefined
+          ? {}
+          : { initialManualDraft: existingManualSession.manual_draft })}
+        {...(onTaskSessionCreated === undefined ? {} : { durableAgentComposer: (
+          <NewAgentTaskComposer
+            api={api}
+            contextControls={contextControls}
+            onCreated={onTaskSessionCreated}
+            utilityReady={creationReady}
+            workspace={workspace}
+          />
+        ) })}
         onActiveChange={(active) => {
           if (active && !selection.locked) onWorkspaceLocked();
           onActiveChange?.(active);
         }}
+        onDirectStarted={openPersistedManualTask}
         onFileReferenceTargetChange={onFileReferenceTargetChange}
         onOpenTemplates={onOpenTemplates}
+        onPlanningDraftChange={(draft) => {
+          manualDraftRef.current = draft;
+        }}
         {...(selection.project_id === undefined ? {} : { projectId: selection.project_id })}
         recoverAgentSession={selection.draftRevision === 0}
         {...(templateEntry === undefined ? {} : { templateEntry })}
@@ -231,6 +278,11 @@ export function NewTaskWorkspace({
 export function scopedOnePixApi(
   api: OnePixApi,
   workspace: TaskWorkspaceSelectionV1 | (() => TaskWorkspaceSelectionV1),
+  manual?: {
+    readonly draft: () => ManualTaskCreationDraftV1 | undefined;
+    readonly existing?: TaskSessionDetailViewV1;
+    readonly persisted: (taskSessionId: TaskSessionId) => void;
+  },
 ): WorkspaceScopedOnePixApi {
   const currentWorkspace = typeof workspace === "function"
     ? (): TaskWorkspaceSelectionV1 => Object.freeze({ ...workspace() })
@@ -238,6 +290,47 @@ export function scopedOnePixApi(
       const immutableWorkspace = Object.freeze({ ...workspace });
       return (): TaskWorkspaceSelectionV1 => immutableWorkspace;
     })();
+  let manualSession: Awaited<ReturnType<OnePixApi["taskSession"]["createManual"]>> | undefined =
+    manual?.existing;
+  const ensureManualSession = async () => {
+    const draft = manual?.draft();
+    if (manual === undefined || draft === undefined) return undefined;
+    if (manualSession === undefined) {
+      const selection = currentWorkspace();
+      manualSession = await api.taskSession.createManual({
+        display_title: selection.display_title,
+        draft,
+        idempotency_key: newTaskSessionOperationId(),
+        output_policy: selection.output_policy,
+        ...(selection.project_id === undefined ? {} : { project_id: selection.project_id }),
+        schema_version: 1,
+        task_session_id: newTaskSessionId(),
+      });
+      manual.persisted(manualSession.task_session_id);
+      return manualSession;
+    }
+    if (JSON.stringify(manualSession.manual_draft) !== JSON.stringify(draft)) {
+      manualSession = await api.taskSession.update({
+        draft,
+        expected_revision: manualSession.revision,
+        idempotency_key: newTaskSessionOperationId(),
+        schema_version: 1,
+        task_session_id: manualSession.task_session_id,
+      });
+    }
+    return manualSession;
+  };
+  const linkRun = async (taskId: Parameters<OnePixApi["task"]["cancel"]>[0]) => {
+    const session = manualSession;
+    if (session === undefined) return;
+    manualSession = await api.taskSession.update({
+      expected_revision: session.revision,
+      idempotency_key: newTaskSessionOperationId(),
+      run_task_id: taskId,
+      schema_version: 1,
+      task_session_id: session.task_session_id,
+    });
+  };
   return {
     ...api,
     agent: {
@@ -249,15 +342,33 @@ export function scopedOnePixApi(
     },
     batch: {
       ...api.batch,
-      start: (input) => api.batch.start(input, currentWorkspace()),
+      start: async (input) => {
+        if (manual === undefined) return api.batch.start(input, currentWorkspace());
+        await ensureManualSession();
+        const started = await api.batch.start(input, currentWorkspace());
+        try {
+          await linkRun(started.batch_id);
+          return started;
+        } catch (error) {
+          await api.batch.cancel(started.batch_id).catch(() => undefined);
+          throw error;
+        }
+      },
     },
     task: {
       ...api.task,
-      start: (taskId, input) => api.task.start(
-        taskId,
-        input,
-        currentWorkspace(),
-      ),
+      start: async (taskId, input) => {
+        if (manual === undefined) return api.task.start(taskId, input, currentWorkspace());
+        await ensureManualSession();
+        const started = await api.task.start(taskId, input, currentWorkspace());
+        try {
+          await linkRun(started.task_id);
+          return started;
+        } catch (error) {
+          await api.task.cancel(started.task_id).catch(() => undefined);
+          throw error;
+        }
+      },
     },
   };
 }

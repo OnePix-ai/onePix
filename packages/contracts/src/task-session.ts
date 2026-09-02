@@ -113,8 +113,10 @@ export const taskSessionUpdateRequestSchema = z.object({
   idempotency_key: taskSessionOperationIdSchema,
   schema_version: z.literal(1),
   task_session_id: taskSessionIdSchema,
+  run_task_id: taskIdSchema.optional(),
 }).strict().refine(
-  (request) => request.display_title !== undefined || request.draft !== undefined,
+  (request) => request.display_title !== undefined || request.draft !== undefined ||
+    request.run_task_id !== undefined,
   "Task session update requires a replacement field",
 );
 

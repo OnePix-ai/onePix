@@ -60,13 +60,13 @@ export function createTaskSessionApi(port: IpcRendererPort): TaskSessionApi {
   ): Promise<unknown> => {
     const parsedRequest = ipcContract[channel].request.safeParse(request);
     if (!parsedRequest.success) throw new TaskSessionApiError("invalid_request", false);
-    let rawResponse: unknown;
+    let reply: unknown;
     try {
-      rawResponse = await port.invoke(channel, parsedRequest.data);
+      reply = await port.invoke(channel, parsedRequest.data);
     } catch {
       throw new TaskSessionApiError("unavailable", true);
     }
-    const parsedResponse = ipcContract[channel].response.safeParse(rawResponse);
+    const parsedResponse = ipcContract[channel].response.safeParse(reply);
     if (!parsedResponse.success) {
       throw new TaskSessionApiError("invalid_response", false);
     }

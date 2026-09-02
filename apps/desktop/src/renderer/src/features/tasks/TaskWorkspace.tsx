@@ -10,6 +10,7 @@ import type {
 import type { AgentDocumentViewV1 } from "@onepix/contracts";
 import type { AgentPlanSummaryV1 } from "@onepix/contracts";
 import type { TaskId } from "@onepix/domain";
+import type { ManualTaskCreationDraftV1 } from "@onepix/domain";
 import {
   Blend,
   Clapperboard,
@@ -57,11 +58,16 @@ interface TaskWorkspaceProps {
   readonly contextControls?: React.ReactNode;
   readonly creationPreset?: TaskCreationPresetV1;
   readonly defaultCreationSurface?: "agent" | "direct";
+  readonly durableAgentComposer?: React.ReactNode;
+  readonly initialManualDraft?: ManualTaskCreationDraftV1;
   readonly onActiveChange?: (active: boolean) => void;
+  readonly onDirectStartFailed?: () => void;
+  readonly onDirectStarted?: () => void;
   readonly onFileReferenceTargetChange?: ((
     target: TaskFileReferenceTarget | undefined,
   ) => void) | undefined;
   readonly onOpenTemplates?: (() => void) | undefined;
+  readonly onPlanningDraftChange?: (draft: ManualTaskCreationDraftV1 | undefined) => void;
   readonly projectId?: string;
   readonly recoverAgentSession?: boolean;
   readonly agentSessionRecoveryScope?: AgentSessionRecoveryScope;
@@ -95,9 +101,14 @@ export function TaskWorkspace({
   contextControls,
   creationPreset,
   defaultCreationSurface = "direct",
+  durableAgentComposer,
+  initialManualDraft,
   onActiveChange,
+  onDirectStartFailed,
+  onDirectStarted,
   onFileReferenceTargetChange,
   onOpenTemplates,
+  onPlanningDraftChange,
   projectId,
   recoverAgentSession = true,
   agentSessionRecoveryScope,
@@ -106,15 +117,15 @@ export function TaskWorkspace({
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
-  const initialTaskDraft = creationPreset?.draft;
-  const initialCreationSurface = creationPreset === undefined
+  const initialTaskDraft = initialManualDraft ?? creationPreset?.draft;
+  const initialCreationSurface = initialTaskDraft === undefined
     ? defaultCreationSurface
     : "direct";
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
   const [agentActive, setAgentActive] = useState(false);
   const [agentInitializing, setAgentInitializing] = useState(
-    initialCreationSurface === "agent" && utilityReady,
+    durableAgentComposer === undefined && initialCreationSurface === "agent" && utilityReady,
   );
   const [capabilityCatalog, setCapabilityCatalog] =
     useState<RendererCapabilityCatalog>({ defaults: {}, entries: [] });
@@ -168,6 +179,13 @@ export function TaskWorkspace({
     setTaskCreationDefaults(undefined);
     setCreationKind(kind);
   }, []);
+
+  const planningDefaultsChanged = useCallback((
+    defaults: TaskCreationDefaultsV1 | undefined,
+  ): void => {
+    setTaskCreationDefaults(defaults);
+    onPlanningDraftChange?.(defaults?.draft);
+  }, [onPlanningDraftChange]);
 
   const replaceActivity = useCallback((next: TaskActivityState | undefined) => {
     activityRef.current = next;
@@ -310,6 +328,7 @@ export function TaskWorkspace({
         warnings: [],
       });
     }
+    onDirectStarted?.();
   }, [
     api,
     receiveTask,
@@ -317,6 +336,7 @@ export function TaskWorkspace({
     releaseOwner,
     replaceActivity,
     replaceBatchActivity,
+    onDirectStarted,
     tryDispose,
   ]);
 
@@ -366,7 +386,8 @@ export function TaskWorkspace({
       phase: "failed",
       topics: input.topics,
     });
-  }, [releaseOwner, replaceBatchActivity]);
+    onDirectStartFailed?.();
+  }, [onDirectStartFailed, releaseOwner, replaceBatchActivity]);
 
   const subscribeBatch = useCallback((
     batchId: string,
@@ -416,7 +437,10 @@ export function TaskWorkspace({
   const onBatchStarted = useCallback((
     batchId: string,
     input: DesktopBatchCreateInputV2,
-  ) => subscribeBatch(batchId, input.topics), [subscribeBatch]);
+  ) => {
+    subscribeBatch(batchId, input.topics);
+    onDirectStarted?.();
+  }, [onDirectStarted, subscribeBatch]);
 
   const onAgentExecutionStarted = useCallback((
     taskId: string,
@@ -568,7 +592,8 @@ export function TaskWorkspace({
       progress: 0,
       warnings: [],
     });
-  }, [replaceActivity, replaceBatchActivity]);
+    onDirectStartFailed?.();
+  }, [onDirectStartFailed, replaceActivity, replaceBatchActivity]);
 
   const taskActive = activity?.phase === "starting" || (
     ownerRef.current?.kind === "task" && activity !== undefined && ![
@@ -821,7 +846,9 @@ export function TaskWorkspace({
             </div>
           </>
         ) : null}
-        {creationSurface === "agent" ? (
+        {creationSurface === "agent" && durableAgentComposer !== undefined
+          ? durableAgentComposer
+          : creationSurface === "agent" ? (
           <AgentPlanningWorkspace
             api={api.agent}
             executionActive={agentExecutionActive}
@@ -859,7 +886,7 @@ export function TaskWorkspace({
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             omittedSelections={omittedSelections}
-            onPlanningDefaultsChange={setTaskCreationDefaults}
+            onPlanningDefaultsChange={planningDefaultsChanged}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -882,7 +909,7 @@ export function TaskWorkspace({
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             omittedSelections={omittedSelections}
-            onPlanningDefaultsChange={setTaskCreationDefaults}
+            onPlanningDefaultsChange={planningDefaultsChanged}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -904,7 +931,7 @@ export function TaskWorkspace({
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             omittedSelections={omittedSelections}
-            onPlanningDefaultsChange={setTaskCreationDefaults}
+            onPlanningDefaultsChange={planningDefaultsChanged}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -926,7 +953,7 @@ export function TaskWorkspace({
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             omittedSelections={omittedSelections}
-            onPlanningDefaultsChange={setTaskCreationDefaults}
+            onPlanningDefaultsChange={planningDefaultsChanged}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -949,7 +976,7 @@ export function TaskWorkspace({
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             omittedSelections={omittedSelections}
-            onPlanningDefaultsChange={setTaskCreationDefaults}
+            onPlanningDefaultsChange={planningDefaultsChanged}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -968,7 +995,7 @@ export function TaskWorkspace({
               : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
-            onPlanningDefaultsChange={setTaskCreationDefaults}
+            onPlanningDefaultsChange={planningDefaultsChanged}
             onStartFailed={onBatchStartFailed}
             onStarted={onBatchStarted}
             onStarting={onBatchStarting}

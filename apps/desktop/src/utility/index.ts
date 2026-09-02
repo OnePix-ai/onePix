@@ -981,12 +981,30 @@ const execution = new UtilityPipelineExecutionAdapter({
   services: standard.services,
   taskRuns: taskStore,
 });
+let taskSessionServiceRef: UtilityTaskSessionService | undefined;
+const taskEventPublisher = createUtilityTaskEventPublisher(utilityPort, clock);
 const coordinator = new DefaultTaskCoordinator({
   clock,
   completion: projectOutputPublisher,
   eventJournal,
   execution,
-  publisher: createUtilityTaskEventPublisher(utilityPort, clock),
+  publisher: {
+    async publish(record) {
+      await taskEventPublisher.publish(record);
+      const outcome = record.kind !== "pipeline"
+        ? undefined
+        : record.event.type === "pipeline.completed"
+        ? "completed" as const
+        : record.event.type === "pipeline.failed"
+        ? "failed" as const
+        : record.event.type === "pipeline.cancelled"
+        ? "cancelled" as const
+        : undefined;
+      if (outcome !== undefined) {
+        await taskSessionServiceRef?.observeRunOutcome(record.task_id, outcome);
+      }
+    },
+  },
   taskStore,
 });
 const defaultBatchTemplateCandidate = (await templateCatalog.list()).find(
@@ -1386,6 +1404,11 @@ const taskSessionService = new UtilityTaskSessionService({
   },
   conversation: agentRuntime.conversation(),
   conversations: taskConversations,
+  histories: {
+    async delete(taskId, signal) {
+      await historyService.deleteTask(taskId, signal);
+    },
+  },
   planner: {
     async approve(agentSessionId, signal) {
       signal?.throwIfAborted();
@@ -1406,6 +1429,19 @@ const taskSessionService = new UtilityTaskSessionService({
     async reject(agentSessionId, _reason, signal) {
       signal?.throwIfAborted();
       return agentService.rejectForTask(agentSessionId);
+    },
+  },
+  runs: {
+    async cancel(taskId) {
+      await coordinator.cancel(taskId);
+    },
+    async status(taskId) {
+      const run = await taskStore.loadRun(taskId);
+      return run?.status === "interrupted"
+        ? "failed"
+        : run?.status === "pending"
+        ? "running"
+        : run?.status;
     },
   },
   reconcile: async () => {
@@ -1445,6 +1481,7 @@ const taskSessionService = new UtilityTaskSessionService({
   },
   sessions: taskSessions,
 });
+taskSessionServiceRef = taskSessionService;
 const taskSessionHost = new UtilityTaskSessionHost({
   clock,
   post: (event) => utilityPort.postMessage(utilityEventSchema.parse(event)),

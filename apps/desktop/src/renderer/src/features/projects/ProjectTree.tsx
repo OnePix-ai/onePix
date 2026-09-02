@@ -3,8 +3,9 @@ import type {
   HistoryTaskSummaryV1,
   RendererProjectSummaryV1,
   TaskCreationPresetV1,
+  TaskSessionSummaryViewV1,
 } from "@onepix/contracts";
-import type { ProjectId, TaskId } from "@onepix/domain";
+import type { ProjectId, TaskId, TaskSessionId } from "@onepix/domain";
 import {
   ChevronDown,
   ChevronRight,
@@ -19,6 +20,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { listAllTaskSessions } from "../tasks/task-session-pages.js";
 import type { WorkspaceDestination } from "../workspace/workspace-state.js";
 import { RowActionMenu } from "./RowActionMenu.js";
 
@@ -30,7 +32,8 @@ const FIRST_GROUP_PAGE = Object.freeze({
 } as const);
 
 interface ProjectTreeProps {
-  readonly api: Pick<OnePixApi, "history" | "project">;
+  readonly api: Pick<OnePixApi, "history" | "project"> &
+    Partial<Pick<OnePixApi, "taskSession">>;
   readonly destination: WorkspaceDestination;
   readonly historyRefreshKey: string;
   readonly newTaskDisabled: boolean;
@@ -195,16 +198,9 @@ function ProjectGroup({
             saveLabel={t("workspace.project.saveName")}
           />
         ) : (
-          <button
-            className="project-row-label"
-            onClick={() => onNavigate({
-              kind: "project",
-              project_id: project.project_id,
-            })}
-            type="button"
-          >
+          <span className="project-row-label project-row-label--static">
             <span>{project.display_name}</span>
-          </button>
+          </span>
         )}
         {renaming ? null : (
           <>
@@ -321,13 +317,9 @@ function OtherGroup({
             ? <ChevronDown aria-hidden="true" size={15} />
             : <ChevronRight aria-hidden="true" size={15} />}
         </button>
-        <button
-          className="project-row-label"
-          onClick={() => onNavigate({ kind: "other" })}
-          type="button"
-        >
+        <span className="project-row-label project-row-label--static">
           <span>{name}</span>
-        </button>
+        </span>
       </div>
       {expanded ? (
         <GroupTasks
@@ -345,6 +337,43 @@ function OtherGroup({
 }
 
 function GroupTasks({
+  api,
+  destination,
+  group,
+  historyRefreshKey,
+  onNavigate,
+  onCreateSimilar,
+  similarDisabled,
+}: Pick<
+  ProjectTreeProps,
+  "api" | "destination" | "historyRefreshKey" | "onCreateSimilar" |
+    "onNavigate"
+> & {
+  readonly group: NonNullable<HistoryListQueryV1["group"]>;
+  readonly similarDisabled: boolean;
+}): React.JSX.Element {
+  return typeof api.taskSession?.list !== "function" ? (
+    <LegacyGroupTasks
+      api={api}
+      destination={destination}
+      group={group}
+      historyRefreshKey={historyRefreshKey}
+      onNavigate={onNavigate}
+      {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
+      similarDisabled={similarDisabled}
+    />
+  ) : (
+    <TaskSessionGroupTasks
+      api={api.taskSession}
+      destination={destination}
+      group={group}
+      historyRefreshKey={historyRefreshKey}
+      onNavigate={onNavigate}
+    />
+  );
+}
+
+function LegacyGroupTasks({
   api,
   destination,
   group,
@@ -434,6 +463,204 @@ function GroupTasks({
       ))}
     </ul>
   );
+}
+
+function TaskSessionGroupTasks({
+  api,
+  destination,
+  group,
+  historyRefreshKey,
+  onNavigate,
+}: {
+  readonly api: OnePixApi["taskSession"];
+  readonly destination: WorkspaceDestination;
+  readonly group: NonNullable<HistoryListQueryV1["group"]>;
+  readonly historyRefreshKey: string;
+  readonly onNavigate: (destination: WorkspaceDestination) => void;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  const [tasks, setTasks] = useState<readonly TaskSessionSummaryViewV1[]>();
+  const [failed, setFailed] = useState(false);
+  const generation = useRef(0);
+  const load = (): void => {
+    const request = ++generation.current;
+    setFailed(false);
+    void listAllTaskSessions(api, {
+      page_size: 100,
+      project_id: group.kind === "project" ? group.project_id : null,
+      schema_version: 1,
+    }).then(
+      (items) => {
+        if (generation.current === request) setTasks(items);
+      },
+      () => {
+        if (generation.current === request) setFailed(true);
+      },
+    );
+  };
+  useEffect(() => {
+    load();
+    return () => { generation.current += 1; };
+  }, [api, group.kind, group.kind === "project" ? group.project_id : "other", historyRefreshKey]);
+
+  if (failed) {
+    return (
+      <div className="project-task-state" role="alert">
+        <span>{t("workspace.project.tasksFailed")}</span>
+        <button className="icon-button" onClick={load} title={t("common.retry")} type="button">
+          <RotateCcw aria-hidden="true" size={14} />
+        </button>
+      </div>
+    );
+  }
+  if (tasks === undefined) {
+    return <div className="project-task-state" role="status">{t("workspace.project.tasksLoading")}</div>;
+  }
+  if (tasks.length === 0) {
+    return <div className="project-task-state">{t("workspace.project.tasksEmpty")}</div>;
+  }
+  return (
+    <ul className="project-task-list">
+      {tasks.map((task) => (
+        <TaskSessionRow
+          api={api}
+          key={task.task_session_id}
+          onDeleted={(id) => {
+            setTasks((current) => current?.filter((item) => item.task_session_id !== id));
+            if (destination.kind === "task-session" && destination.task_session_id === id) {
+              onNavigate({ kind: "new-task" });
+            }
+          }}
+          onNavigate={onNavigate}
+          onRenamed={(id, title, revision) => setTasks((current) => current?.map((item) =>
+            item.task_session_id === id
+              ? { ...item, display_title: title, revision }
+              : item
+          ))}
+          selected={destination.kind === "task-session" &&
+            destination.task_session_id === task.task_session_id}
+          task={task}
+        />
+      ))}
+    </ul>
+  );
+}
+
+function TaskSessionRow({
+  api,
+  onDeleted,
+  onNavigate,
+  onRenamed,
+  selected,
+  task,
+}: {
+  readonly api: OnePixApi["taskSession"];
+  readonly onDeleted: (taskSessionId: TaskSessionId) => void;
+  readonly onNavigate: (destination: WorkspaceDestination) => void;
+  readonly onRenamed: (taskSessionId: TaskSessionId, title: string, revision: number) => void;
+  readonly selected: boolean;
+  readonly task: TaskSessionSummaryViewV1;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  const [renaming, setRenaming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const active = ["planning", "running"].includes(task.phase);
+  return (
+    <li className="project-task-item" data-task-session-id={task.task_session_id}>
+      <div aria-current={selected ? "page" : undefined} className="project-task-row">
+        {renaming ? (
+          <InlineRename
+            cancelLabel={t("workspace.task.cancelRename")}
+            initialValue={task.display_title}
+            inputLabel={t("workspace.task.renameInput", { name: task.display_title })}
+            onCancel={() => setRenaming(false)}
+            onSave={async (title) => {
+              setBusy(true);
+              try {
+                const updated = await api.update({
+                  display_title: title,
+                  expected_revision: task.revision,
+                  idempotency_key: taskSessionOperationId(),
+                  schema_version: 1,
+                  task_session_id: task.task_session_id,
+                });
+                onRenamed(task.task_session_id, updated.display_title, updated.revision);
+                setRenaming(false);
+                setError(undefined);
+                return true;
+              } catch {
+                setError(t("workspace.task.operationFailed"));
+                return false;
+              } finally {
+                setBusy(false);
+              }
+            }}
+            saveLabel={t("workspace.task.saveName")}
+          />
+        ) : (
+          <button
+            className="project-task-label"
+            onClick={() => onNavigate({
+              kind: "task-session",
+              task_session_id: task.task_session_id,
+            })}
+            type="button"
+          >
+            {task.display_title}
+          </button>
+        )}
+        {renaming ? null : (
+          <RowActionMenu
+            actions={[
+              {
+                danger: false,
+                icon: <Pencil aria-hidden="true" size={14} />,
+                label: t("workspace.task.rename"),
+                run: () => setRenaming(true),
+              },
+              {
+                danger: true,
+                disabled: active,
+                icon: <Trash2 aria-hidden="true" size={14} />,
+                label: t("workspace.task.delete"),
+                run: () => setDeleting(true),
+              },
+            ]}
+            menuLabel={t("workspace.project.menu", { name: task.display_title })}
+            triggerLabel={t("workspace.project.more", { name: task.display_title })}
+            triggerRef={menuTrigger}
+          />
+        )}
+      </div>
+      {error === undefined ? null : <p className="inline-error" role="alert">{error}</p>}
+      {deleting ? (
+        <ConfirmationDialog
+          busy={busy}
+          confirmLabel={t("workspace.task.delete")}
+          copy={t("workspace.task.deleteCopy")}
+          onCancel={() => setDeleting(false)}
+          onConfirm={() => {
+            setBusy(true);
+            void api.delete({
+              expected_revision: task.revision,
+              schema_version: 1,
+              task_session_id: task.task_session_id,
+            }).then(() => onDeleted(task.task_session_id), () => {
+              setError(t("workspace.task.operationFailed"));
+            }).finally(() => setBusy(false));
+          }}
+          title={t("workspace.task.deleteTitle", { name: task.display_title })}
+        />
+      ) : null}
+    </li>
+  );
+}
+
+function taskSessionOperationId(): `task_session_operation_${string}` {
+  return `task_session_operation_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
 }
 
 function TaskRow({

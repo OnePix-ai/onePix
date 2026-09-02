@@ -172,6 +172,12 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
     type: z.literal("run.linked"),
   }).strict(),
   z.object({
+    item_count: z.number().int().safe().nonnegative(),
+    kind: z.enum(["decision", "knowledge", "memory", "skills"]),
+    status: z.enum(["completed", "failed", "running"]),
+    type: z.literal("process.activity"),
+  }).strict(),
+  z.object({
     notice: z.enum([
       "conversation_interrupted",
       "planning_interrupted",

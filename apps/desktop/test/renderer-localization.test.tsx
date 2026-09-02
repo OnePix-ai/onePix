@@ -218,7 +218,7 @@ afterEach(() => {
 });
 
 describe("Renderer task localization", () => {
-  it("renders the shell, system, styles, and history in Simplified Chinese", async () => {
+  it("renders the shell, system, styles, and task navigation in Simplified Chinese", async () => {
     const openRepository = vi.fn(async () => undefined);
     Object.defineProperty(window, "onePix", {
       configurable: true,
@@ -240,12 +240,9 @@ describe("Renderer task localization", () => {
     expect(screen.getByRole("button", { name: "使用Editorial" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "使用Editorial" }));
-    await userEvent.click(screen.getByRole("button", { name: "其他" }));
-    expect(await screen.findByRole("heading", { name: "历史" })).toBeDefined();
-    expect(await screen.findByLabelText("搜索历史")).toBeDefined();
-    expect(await screen.findByText("还没有历史任务")).toBeDefined();
-    expect(screen.getAllByRole("button", { name: "导入旧版历史" }).length)
-      .toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "其他" })).toBeNull();
+    expect(screen.getByText("其他")).toBeDefined();
+    expect(screen.getByRole("searchbox", { name: "搜索任务" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "设置" }));
     expect(await screen.findByRole("heading", { name: "服务商" })).toBeDefined();

@@ -98,6 +98,15 @@ function harness() {
   const plan = vi.fn(async () => ({
     agent_session_id: `agt_${"c".repeat(32)}`,
   }));
+  const approve = vi.fn(async () => ({
+    agent_session_id: `agt_${"c".repeat(32)}`,
+    pipeline_task_id: "task_rabbit_run",
+  }));
+  const cancel = vi.fn(async () => ({
+    agent_session_id: `agt_${"c".repeat(32)}`,
+  }));
+  const cancelRun = vi.fn(async () => undefined);
+  const deleteHistory = vi.fn(async () => undefined);
   return {
     conversations,
     decide,
@@ -119,15 +128,20 @@ function harness() {
       },
       conversation: { decide },
       conversations,
+      histories: { delete: deleteHistory },
       planner: {
-        approve: vi.fn(),
-        cancel: vi.fn(),
+        approve,
+        cancel,
         get: vi.fn(async () => undefined),
         plan,
         reject: vi.fn(),
       },
+      runs: { cancel: cancelRun },
       sessions,
     }),
+    approve,
+    cancelRun,
+    deleteHistory,
     sessions,
   };
 }
@@ -151,7 +165,24 @@ describe("UtilityTaskSessionService", () => {
       planning_intent: "auto",
     }), expect.anything());
     expect(conversations.values.get(taskSessionId)?.map(({ payload }) => payload.type))
-      .toEqual(["user.message", "assistant.reply"]);
+      .toEqual([
+        "user.message",
+        "process.activity",
+        "process.activity",
+        "process.activity",
+        "process.activity",
+        "assistant.reply",
+      ]);
+    expect(conversations.values.get(taskSessionId)?.filter(({ payload }) =>
+      payload.type === "process.activity"
+    ).map(({ payload }) => payload.type === "process.activity"
+      ? [payload.kind, payload.item_count]
+      : null)).toEqual([
+        ["memory", 1],
+        ["knowledge", 0],
+        ["skills", 1],
+        ["decision", 1],
+      ]);
   });
 
   it("uses the explicit Generate intent, plans once, and restores awaiting approval", async () => {
@@ -218,5 +249,108 @@ describe("UtilityTaskSessionService", () => {
     })).rejects.toThrow("provider failed");
     expect(await sessions.get(taskSessionId)).toBeDefined();
     expect(conversations.values.get(taskSessionId)?.at(0)?.payload.type).toBe("user.message");
+  });
+
+  it("cancels the linked Pipeline run after an approved Agent task starts", async () => {
+    const { cancelRun, decide, service } = harness();
+    await service.createAgent(createRequest());
+    await service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "做成卡通风格",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    decide.mockResolvedValueOnce({
+      assistant_message: "方案已准备好。",
+      decision: "plan",
+      rolling_summary: "生成卡通兔子短片。",
+      schema_version: 1,
+    });
+    const planned = await service.generate({
+      expected_revision: 1,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    const running = await service.approve({
+      expected_revision: planned.revision,
+      idempotency_key: `task_session_operation_${"1".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await service.cancel({
+      expected_revision: running.revision,
+      idempotency_key: `task_session_operation_${"2".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    expect(cancelRun).toHaveBeenCalledWith("task_rabbit_run");
+  });
+
+  it("projects a linked run terminal outcome back onto its stable task", async () => {
+    const { service } = harness();
+    const manualId = `task_session_${"9".repeat(26)}` as TaskSessionId;
+    const created = await service.createManual({
+      display_title: "手动兔子短片",
+      draft: {
+        kind: "motion",
+        prompt: "兔子跳舞",
+      },
+      idempotency_key: `task_session_operation_${"8".repeat(26)}`,
+      output_policy: "global",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    const running = await service.update({
+      expected_revision: created.revision,
+      idempotency_key: `task_session_operation_${"7".repeat(26)}`,
+      run_task_id: "task_manual_run",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    expect(running.phase).toBe("running");
+    await service.observeRunOutcome("task_manual_run", "completed");
+    await expect(service.get({ schema_version: 1, task_session_id: manualId }))
+      .resolves.toMatchObject({
+        last_outcome: "completed",
+        phase: "idle",
+        runs: [expect.objectContaining({
+          artifact_available: true,
+          status: "completed",
+          task_id: "task_manual_run",
+        })],
+      });
+  });
+
+  it("retains a persistence warning when linked run deletion only partially succeeds", async () => {
+    const { deleteHistory, service } = harness();
+    const manualId = `task_session_${"6".repeat(26)}` as TaskSessionId;
+    const created = await service.createManual({
+      display_title: "可删除任务",
+      draft: { kind: "motion", prompt: "兔子跳舞" },
+      idempotency_key: `task_session_operation_${"5".repeat(26)}`,
+      output_policy: "global",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    const running = await service.update({
+      expected_revision: created.revision,
+      idempotency_key: `task_session_operation_${"4".repeat(26)}`,
+      run_task_id: "task_delete_run",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    await service.observeRunOutcome("task_delete_run", "failed");
+    const terminal = await service.get({ schema_version: 1, task_session_id: manualId });
+    expect(terminal.revision).toBeGreaterThan(running.revision);
+    deleteHistory.mockRejectedValueOnce(new Error("disk busy"));
+    await expect(service.delete({
+      expected_revision: terminal.revision,
+      schema_version: 1,
+      task_session_id: manualId,
+    })).rejects.toThrow("disk busy");
+    await expect(service.get({ schema_version: 1, task_session_id: manualId }))
+      .resolves.toMatchObject({ persistence_warning: true });
   });
 });

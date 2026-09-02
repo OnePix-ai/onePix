@@ -1381,7 +1381,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("routes New Task, Styles, grouped History, and Settings through one adaptive workspace", async () => {
+  it("routes New Task, Styles, and Settings while group labels stay non-navigable", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
     const workbench = renderWorkbench();
     await readyForm();
@@ -1412,9 +1412,11 @@ describe("Standard Quick Create", () => {
     expect(await within(main).findByRole("heading", { name: "Quick Create" }))
       .toBeDefined();
 
-    await userEvent.click(screen.getByRole("button", { name: "Other" }));
-    expect(await within(main).findByRole("heading", { name: "History" })).toBeDefined();
-    expect(within(main).queryByRole("heading", { name: "Quick Create" })).toBeNull();
+    expect(screen.getByText("Other")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Other" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Collapse Other" }));
+    expect(within(main).getByRole("heading", { name: "Quick Create" })).toBeDefined();
+    expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(await within(main).findByRole("heading", { name: "Providers" }))
@@ -1659,7 +1661,12 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench(harness);
     const sidebar = await screen.findByTestId("project-sidebar");
 
-    await userEvent.click(within(sidebar).getByRole("button", { name: "Spring launch" }));
+    await userEvent.click(within(sidebar).getByRole("button", {
+      name: "Expand Spring launch",
+    }));
+    await userEvent.click(await within(sidebar).findByRole("button", {
+      name: "Campaign status",
+    }));
     const main = screen.getByRole("main", { name: "onePix workbench" });
     await userEvent.click(await within(main).findByRole("button", {
       name: "Create a similar task from Campaign status",
@@ -4370,10 +4377,12 @@ describe("Standard Quick Create", () => {
       "settings",
       "storage",
       "task",
+      "taskSession",
       "templates",
       "updates",
     ]);
-    expect(screen.getByRole("button", { name: "Other" })).toBeDefined();
+    expect(screen.getByText("Other")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Other" })).toBeNull();
     expect(screen.getByRole("button", { name: "Settings" })).toBeDefined();
     const tasks = document.querySelector("#tasks");
     const templates = document.querySelector("#templates");

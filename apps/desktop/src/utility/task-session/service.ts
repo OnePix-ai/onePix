@@ -83,8 +83,13 @@ export interface UtilityTaskSessionServiceDependencies {
   readonly context: TaskSessionConversationContextPort;
   readonly conversation: AgentConversationDecisionPort;
   readonly conversations: TaskConversationStore;
+  readonly histories?: { delete(taskId: TaskId, signal: AbortSignal): Promise<void> } | undefined;
   readonly planner: TaskSessionPlannerPort;
   readonly reconcile?: (() => Promise<void>) | undefined;
+  readonly runs?: {
+    cancel(taskId: TaskId): Promise<void>;
+    status?(taskId: TaskId): Promise<"cancelled" | "completed" | "failed" | "running" | undefined>;
+  } | undefined;
   readonly sessions: TaskSessionStore;
 }
 
@@ -233,11 +238,12 @@ export class UtilityTaskSessionService {
   ): Promise<TaskSessionDetailViewV1> {
     const request = taskSessionUpdateRequestSchema.parse(rawRequest);
     signal?.throwIfAborted();
-    const current = await this.#required(request.task_session_id);
+    let current = await this.#required(request.task_session_id);
     if (current.revision !== request.expected_revision) {
       const matches =
         (request.display_title === undefined || current.display_title === request.display_title) &&
-        (request.draft === undefined || JSON.stringify(current.manual_draft) === JSON.stringify(request.draft));
+        (request.draft === undefined || JSON.stringify(current.manual_draft) === JSON.stringify(request.draft)) &&
+        (request.run_task_id === undefined || current.run_task_ids.includes(request.run_task_id));
       if (matches) return this.#detail(current, {}, signal);
       throw conflictError();
     }
@@ -248,6 +254,12 @@ export class UtilityTaskSessionService {
       ...current,
       ...(request.display_title === undefined ? {} : { display_title: request.display_title }),
       ...(request.draft === undefined ? {} : { manual_draft: request.draft }),
+      ...(request.run_task_id === undefined ? {} : {
+        phase: "running" as const,
+        run_task_ids: current.run_task_ids.includes(request.run_task_id)
+          ? current.run_task_ids
+          : [...current.run_task_ids, request.run_task_id],
+      }),
       revision: current.revision + 1,
       updated_at: this.#dependencies.clock.now().toISOString(),
     });
@@ -278,6 +290,30 @@ export class UtilityTaskSessionService {
     signal?: AbortSignal,
   ): Promise<TaskSessionDetailViewV1> {
     const request = taskSessionCancelRequestSchema.parse(rawRequest);
+    let current = await this.#required(request.task_session_id);
+    if (current.kind === "manual") {
+      if (current.revision !== request.expected_revision) throw conflictError();
+      const taskId = current.run_task_ids.at(-1);
+      if (current.phase !== "running" || taskId === undefined || this.#dependencies.runs === undefined) {
+        throw new Error("task_session_run_unavailable");
+      }
+      await this.#dependencies.runs.cancel(taskId);
+      current = await this.#required(request.task_session_id);
+      if (current.last_outcome === "cancelled" && current.phase === "idle") {
+        return this.#detail(current, {}, signal);
+      }
+      const next = taskSessionSchema.parse({
+        ...current,
+        last_outcome: "cancelled",
+        phase: "idle",
+        revision: current.revision + 1,
+        updated_at: this.#dependencies.clock.now().toISOString(),
+      });
+      if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
+      const detail = await this.#detail(next, {}, signal);
+      this.#publish(detail);
+      return detail;
+    }
     return this.#agentMutation(request, "cancel", undefined, signal);
   }
 
@@ -287,12 +323,66 @@ export class UtilityTaskSessionService {
   ): Promise<TaskSessionDeleteResultV1> {
     const request = taskSessionDeleteRequestSchema.parse(rawRequest);
     signal?.throwIfAborted();
+    let current = await this.#required(request.task_session_id);
+    if (["planning", "running"].includes(current.phase)) {
+      throw Object.assign(new Error("task_session_active"), { code: "TASK_ACTIVE" });
+    }
+    if (current.revision !== request.expected_revision) throw conflictError();
+    try {
+      for (const taskId of [...current.run_task_ids].reverse()) {
+        await this.#dependencies.histories?.delete(
+          taskId,
+          signal ?? new AbortController().signal,
+        );
+      }
+    } catch (error) {
+      const warning = taskSessionSchema.parse({
+        ...current,
+        persistence_warning: true,
+        revision: current.revision + 1,
+        updated_at: this.#dependencies.clock.now().toISOString(),
+      });
+      if (await this.#dependencies.sessions.save(warning, current.revision)) {
+        this.#publish(await this.#detail(warning, {}, signal));
+      }
+      throw error;
+    }
     if (!(await this.#dependencies.sessions.remove(
       request.task_session_id,
-      request.expected_revision,
+      current.revision,
     ))) throw conflictError();
     await this.#dependencies.conversations.remove(request.task_session_id);
     return { removed: true, task_session_id: request.task_session_id };
+  }
+
+  async observeRunOutcome(
+    taskId: TaskId,
+    outcome: "cancelled" | "completed" | "failed",
+  ): Promise<void> {
+    let cursor: TaskSessionId | undefined;
+    do {
+      const page = await this.#dependencies.sessions.list({
+        ...(cursor === undefined ? {} : { cursor }),
+        limit: 100,
+      });
+      const linked = page.items.find((session) => session.run_task_ids.includes(taskId));
+      if (linked !== undefined) {
+        if (linked.run_task_ids.at(-1) !== taskId) return;
+        const next = taskSessionSchema.parse({
+          ...linked,
+          last_outcome: outcome,
+          phase: "idle",
+          revision: linked.revision + 1,
+          updated_at: this.#dependencies.clock.now().toISOString(),
+        });
+        if (await this.#dependencies.sessions.save(next, linked.revision)) {
+          const detail = await this.#detail(next, {});
+          this.#publish(detail);
+        }
+        return;
+      }
+      cursor = page.next_cursor;
+    } while (cursor !== undefined);
   }
 
   async #converse(
@@ -348,20 +438,71 @@ export class UtilityTaskSessionService {
       latestUserMessage = latest.payload.message;
     }
     signal?.throwIfAborted();
-    const loaded = await this.#dependencies.context.load(initialSession, signal);
-    const conversationRequest: AgentConversationRequestV1 = {
-      context: [...loaded.context],
-      latest_user_message: latestUserMessage,
-      planning_intent: planningIntent,
-      recent_turns: recentTurns(events),
-      ...latestRollingSummary(events),
-      schema_version: 1,
-      skills: [...loaded.skills],
-      task_session_id: initialSession.task_session_id,
-    };
-    const decision = await this.#dependencies.conversation.decide(
-      conversationRequest,
-      { signal: signal ?? new AbortController().signal },
+    this.#publish(await this.#detail(
+      await this.#required(initialSession.task_session_id),
+      {},
+      signal,
+    ));
+    let loaded: Awaited<ReturnType<TaskSessionConversationContextPort["load"]>>;
+    let decision: AgentConversationDecisionV1;
+    try {
+      loaded = await this.#dependencies.context.load(initialSession, signal);
+      for (const [kind, itemCount] of [
+        ["memory", loaded.context.filter((item) => item.kind === "memory").length],
+        ["knowledge", loaded.context.filter((item) => item.kind === "knowledge").length],
+        ["skills", loaded.skills.length],
+      ] as const) {
+        events = await this.#appendProcessActivity(
+          initialSession.task_session_id,
+          request.idempotency_key,
+          kind,
+          itemCount,
+          events,
+        );
+      }
+      const conversationRequest: AgentConversationRequestV1 = {
+        context: [...loaded.context],
+        latest_user_message: latestUserMessage,
+        planning_intent: planningIntent,
+        recent_turns: recentTurns(events),
+        ...latestRollingSummary(events),
+        schema_version: 1,
+        skills: [...loaded.skills],
+        task_session_id: initialSession.task_session_id,
+      };
+      decision = await this.#dependencies.conversation.decide(
+        conversationRequest,
+        { signal: signal ?? new AbortController().signal },
+      );
+    } catch (error) {
+      const eventId = derivedEventId(request.idempotency_key, "process-unavailable");
+      if (!events.some((event) => event.event_id === eventId)) {
+        const appended = await this.#dependencies.conversations.append(
+          taskConversationEventSchema.parse({
+            event_id: eventId,
+            payload: { notice: "process_unavailable", type: "system.notice" },
+            schema_version: 1,
+            sequence: nextSequence(events),
+            task_session_id: initialSession.task_session_id,
+            timestamp: this.#dependencies.clock.now().toISOString(),
+          }),
+          lastSequence(events),
+        );
+        if (appended.appended) events = [...events, appended.event];
+      }
+      this.#publish(await this.#detail(
+        await this.#required(initialSession.task_session_id),
+        {},
+        signal,
+      ));
+      throw error;
+    }
+    events = await this.#appendProcessActivity(
+      initialSession.task_session_id,
+      request.idempotency_key,
+      "decision",
+      1,
+      events,
     );
     const assistant = await this.#dependencies.conversations.append(
       assistantEvent(initialSession.task_session_id, assistantEventId, events, decision, this.#dependencies.clock.now()),
@@ -429,10 +570,21 @@ export class UtilityTaskSessionService {
     reason: string | undefined,
     signal?: AbortSignal,
   ): Promise<TaskSessionDetailViewV1> {
-    const current = await this.#required(request.task_session_id);
+    let current = await this.#required(request.task_session_id);
     if (current.revision !== request.expected_revision) throw conflictError();
     const agentSessionId = current.current_agent_session_id;
     if (agentSessionId === undefined) throw new Error("task_session_agent_missing");
+    if (operation === "cancel" && current.phase === "running") {
+      const taskId = current.run_task_ids.at(-1);
+      if (taskId === undefined || this.#dependencies.runs === undefined) {
+        throw new Error("task_session_run_unavailable");
+      }
+      await this.#dependencies.runs.cancel(taskId);
+      current = await this.#required(request.task_session_id);
+      if (current.last_outcome === "cancelled" && current.phase === "idle") {
+        return this.#detail(current, {}, signal);
+      }
+    }
     const result = operation === "approve"
       ? await this.#dependencies.planner.approve(agentSessionId, signal)
       : operation === "cancel"
@@ -453,9 +605,44 @@ export class UtilityTaskSessionService {
         : {}),
     });
     if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
+    if (operation === "approve" && result.pipeline_task_id !== undefined) {
+      const status = await this.#dependencies.runs?.status?.(result.pipeline_task_id);
+      if (status !== undefined && status !== "running") {
+        await this.observeRunOutcome(result.pipeline_task_id, status);
+        return this.#detail(await this.#required(current.task_session_id), {}, signal, result.plan);
+      }
+    }
     const detail = await this.#detail(next, {}, signal, result.plan);
     this.#publish(detail);
     return detail;
+  }
+
+  async #appendProcessActivity(
+    taskSessionId: TaskSessionId,
+    operationId: string,
+    kind: "decision" | "knowledge" | "memory" | "skills",
+    itemCount: number,
+    events: readonly TaskConversationEventV1[],
+  ): Promise<TaskConversationEventV1[]> {
+    const eventId = derivedEventId(operationId, `process-${kind}`);
+    if (events.some((event) => event.event_id === eventId)) return [...events];
+    const appended = await this.#dependencies.conversations.append(
+      taskConversationEventSchema.parse({
+        event_id: eventId,
+        payload: {
+          item_count: itemCount,
+          kind,
+          status: "completed",
+          type: "process.activity",
+        },
+        schema_version: 1,
+        sequence: nextSequence(events),
+        task_session_id: taskSessionId,
+        timestamp: this.#dependencies.clock.now().toISOString(),
+      }),
+      lastSequence(events),
+    );
+    return appended.appended ? [...events, appended.event] : [...events];
   }
 
   async #detail(
