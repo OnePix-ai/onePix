@@ -114,6 +114,9 @@ test("runs the production History Workbench offline without leaking native paths
   await mkdir(profilePath, { recursive: true });
   await mkdir(exportRoot, { recursive: true });
   await mkdir(saveRoot, { recursive: true });
+  await mkdir(join(profilePath, "home", ".onepix", "data", "tasks"), {
+    recursive: true,
+  });
   await prepareLegacySource(sourceRoot);
   await new LegacyHistoryImporter(
     join(profilePath, "home", ".onepix", "data", "tasks"),
@@ -148,7 +151,7 @@ test("runs the production History Workbench offline without leaking native paths
     await useEnglish(page);
     const initial = await diagnostics(electronApp);
 
-    await page.getByRole("button", { name: "Other" }).click();
+    await page.getByRole("button", { exact: true, name: "Other" }).click();
     await expect(page.getByText("1 tasks")).toBeVisible();
 
     await page.getByLabel("Search history").fill("missing task");

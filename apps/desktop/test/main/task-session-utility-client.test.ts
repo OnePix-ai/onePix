@@ -131,6 +131,29 @@ describe("TaskSessionUtilityClient", () => {
         task_session_id: taskSessionId,
       }),
     ]);
+
+    const firstChangedEvent = taskSessionSubscriptionEventSchema.parse({
+      detail: { ...detail, phase: "idle", revision: 2 },
+      schema_version: 1,
+      sequence: 1,
+      task_session_id: taskSessionId,
+      timestamp: "2026-09-02T00:00:03.000Z",
+    });
+    supervisor.emit(utilityEventSchema.parse({
+      event: firstChangedEvent,
+      request_id: "task_session_subscription_after_restart",
+      schema_version: 1,
+      timestamp: "2026-09-02T00:00:03.000Z",
+      type: "task-session.changed",
+    }));
+
+    expect(received).toEqual([
+      expect.objectContaining({
+        detail: expect.objectContaining({ phase: "idle", revision: 1 }),
+        task_session_id: taskSessionId,
+      }),
+      firstChangedEvent,
+    ]);
   });
 
   it("forwards reply deltas once and drops duplicate or older subscription sequences", () => {

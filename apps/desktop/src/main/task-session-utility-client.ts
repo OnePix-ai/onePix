@@ -314,15 +314,15 @@ export class TaskSessionUtilityClient {
   async #refreshSubscriptions(): Promise<void> {
     for (const taskSessionId of [...this.#subscriptions.keys()]) {
       if (this.#disposed || !this.#ready) return;
+      const sequenceBeforeRefresh = this.#subscriptionSequences.get(taskSessionId);
       try {
         const detail = await this.get({ schema_version: 1, task_session_id: taskSessionId });
         if (this.#disposed || !this.#ready) return;
-        const sequence = (this.#subscriptionSequences.get(taskSessionId) ?? 0) + 1;
-        this.#subscriptionSequences.set(taskSessionId, sequence);
+        if (this.#subscriptionSequences.get(taskSessionId) !== sequenceBeforeRefresh) continue;
         const event: TaskSessionSubscriptionEventV1 = {
           detail,
           schema_version: 1,
-          sequence,
+          sequence: sequenceBeforeRefresh ?? 0,
           task_session_id: taskSessionId,
           timestamp: this.#dependencies.clock.now().toISOString(),
         };

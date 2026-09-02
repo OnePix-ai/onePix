@@ -1217,6 +1217,32 @@ describe("Agent runtime factory", () => {
     expect(fixtureCalls).toHaveLength(0);
   });
 
+  it("lets the deterministic conversation fixture plan from the one-control composer", async () => {
+    const factory = createAgentRuntimeFactory({
+      executionMode: "development",
+      fixtureRuntime: {
+        async plan() { return { reason: "agent_disabled", status: "disabled" }; },
+      },
+      providerHost: unavailableProviderHost(),
+      useFixture: true,
+    });
+
+    await expect(factory.conversation().decide({
+      context: [],
+      latest_user_message: "Create a deterministic launch video.",
+      planning_intent: "auto",
+      recent_turns: [],
+      schema_version: 1,
+      skills: [],
+      task_session_id: `task_session_${"a".repeat(26)}`,
+    }, {
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({
+      assistant_message: "方案已准备好，请确认后执行。",
+      decision: "plan",
+    });
+  });
+
   it("fails the development fixture closed for a mismatched explicit planning model", async () => {
     let fixtureCalls = 0;
     const factory = createAgentRuntimeFactory({

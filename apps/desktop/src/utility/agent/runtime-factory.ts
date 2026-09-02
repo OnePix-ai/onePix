@@ -619,10 +619,8 @@ export function createAgentRuntimeFactory(
           ): Promise<AgentConversationDecisionV1> {
             runOptions.signal.throwIfAborted();
             return {
-              assistant_message: request.planning_intent === "user_requested"
-                ? "方案已准备好，请确认后执行。"
-                : "我已记录这些要求。你可以继续补充，或点击生成方案。",
-              decision: request.planning_intent === "user_requested" ? "plan" : "continue",
+              assistant_message: "方案已准备好，请确认后执行。",
+              decision: "plan",
               rolling_summary: request.rolling_summary ?? request.latest_user_message,
               schema_version: 1,
             };
