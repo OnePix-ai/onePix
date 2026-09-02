@@ -10,7 +10,8 @@ export type TaskSessionOperation =
   | "generating"
   | "loading"
   | "rejecting"
-  | "sending";
+  | "sending"
+  | "updating";
 
 export interface TaskSessionState {
   readonly detail: TaskSessionDetailViewV1 | undefined;
@@ -95,7 +96,10 @@ export function useTaskSession(
     invoke: (current: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>,
   ): Promise<TaskSessionDetailViewV1 | undefined> => {
     const current = detailRef.current;
-    if (current === undefined || operation !== undefined) return undefined;
+    if (
+      current === undefined ||
+      (operation !== undefined && nextOperation !== "cancelling")
+    ) return undefined;
     const lifecycle = generation.current;
     const request = ++operationGeneration.current;
     setOperation(nextOperation);

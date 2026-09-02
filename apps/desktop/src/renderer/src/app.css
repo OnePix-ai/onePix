@@ -767,11 +767,28 @@ button:disabled {
   padding: 18px;
 }
 
+.task-session-conversation {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
 .task-session-timeline {
   display: grid;
   gap: 12px;
   max-height: min(52vh, 620px);
   overflow: auto;
+}
+
+.task-session-turn {
+  display: grid;
+  gap: 12px;
+}
+
+.task-session-assistant-bubble {
+  display: grid;
+  gap: 12px;
+  min-width: min(720px, calc(100% - 48px));
 }
 
 .task-session-operation {
@@ -802,8 +819,28 @@ button:disabled {
 
 .task-session-process li {
   align-items: center;
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.task-session-turn-failure {
+  background: color-mix(in srgb, var(--color-danger) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-danger) 45%, var(--color-border));
+  border-radius: 8px;
+  color: var(--color-danger);
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+}
+
+.task-session-turn-failure p,
+.task-session-turn-failure strong {
+  margin: 0;
+}
+
+.task-session-turn-failure code {
+  color: inherit;
 }
 
 .task-session-composer,
@@ -827,6 +864,10 @@ button:disabled {
   flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
+}
+
+.task-session-composer.agent-composer {
+  max-height: none;
 }
 
 .task-session-plan {

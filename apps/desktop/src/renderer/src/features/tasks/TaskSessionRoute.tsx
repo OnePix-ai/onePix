@@ -53,6 +53,9 @@ export function TaskSessionRoute({
     );
   }
   const detail = state.detail;
+  const latestConversationEvent = detail.conversation.at(-1);
+  const failureOwnedByConversation = detail.kind === "agent" &&
+    latestConversationEvent?.payload.type === "assistant.failure";
   return (
     <section className="task-session-route" data-task-session-id={taskSessionId}>
       <header className="task-session-header">
@@ -64,7 +67,7 @@ export function TaskSessionRoute({
           {t(`taskSession.phase.${detail.phase}`)}
         </span>
       </header>
-      {state.error === undefined ? null : (
+      {state.error === undefined || failureOwnedByConversation ? null : (
         <p className="inline-error" role="alert">
           {t("taskSession.error.operation")} ({state.error.code})
         </p>
@@ -78,6 +81,7 @@ export function TaskSessionRoute({
           detail={detail}
           {...(state.operation === undefined ? {} : { operation: state.operation })}
           run={state.run}
+          utilityReady={utilityReady}
         />
       ) : (
         <ManualTaskEditor

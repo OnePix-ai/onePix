@@ -1395,9 +1395,32 @@ const taskConversations = new FileTaskConversationStore(agentRoot);
 const taskSessionService = new UtilityTaskSessionService({
   clock,
   context: {
-    async load(taskSession) {
+    async load(taskSession, signal) {
+      signal?.throwIfAborted();
       const records = await requireLibraryManagementService(libraryManagementService).list();
-      return taskSessionConversationContext(records, taskSession.project_id);
+      const selectedDocumentIds = new Set(
+        taskSession.agent_composition?.context_documents.map(({ document_id }) => document_id) ?? [],
+      );
+      const documents = selectedDocumentIds.size === 0 ? [] : (
+        await agentDocuments.list({
+          limit: 100,
+          scopes: [
+            "user:global",
+            ...(taskSession.project_id === undefined
+              ? []
+              : [`project:${taskSession.project_id}` as const]),
+          ],
+        })
+      ).filter(({ document_id }) =>
+        document_id !== undefined && selectedDocumentIds.has(document_id)
+      );
+      signal?.throwIfAborted();
+      return taskSessionConversationContext(
+        records,
+        taskSession.project_id,
+        taskSession.agent_composition?.selected_skills ?? [],
+        documents,
+      );
     },
   },
   conversation: agentRuntime.conversation(),
@@ -1523,12 +1546,32 @@ createUtilityRuntime(utilityPort, clock, {
 function taskSessionConversationContext(
   records: readonly ManagedLibraryRecordV1[],
   projectId: string | undefined,
+  selectedSkills: readonly { readonly id: string; readonly version: string }[] = [],
+  selectedDocuments: readonly {
+    readonly content: string;
+    readonly content_sha256: string;
+    readonly display_label?: string;
+    readonly document_id?: string;
+    readonly id: string;
+  }[] = [],
 ): {
   readonly context: readonly AgentConversationContextItemV1[];
   readonly skills: readonly AgentConversationSkillV1[];
 } {
   const context: AgentConversationContextItemV1[] = [];
   const skills: AgentConversationSkillV1[] = [];
+  const selectedSkillIdentities = new Set(
+    selectedSkills.map(({ id, version }) => `${id}@${version}`),
+  );
+  for (const document of selectedDocuments) {
+    const parsed = agentConversationContextItemSchema.safeParse({
+      content: boundedConversationText(document.content, 8_000),
+      content_digest: document.content_sha256,
+      kind: "knowledge",
+      label: document.display_label ?? document.document_id ?? document.id,
+    });
+    if (parsed.success && context.length < 32) context.push(parsed.data);
+  }
   const eligible = records.filter((record) =>
     record.status === "active" &&
     (record.scope.kind === "global" || record.scope.project_id === projectId)
@@ -1538,6 +1581,10 @@ function taskSessionConversationContext(
       const manifest = record.definition.kind === "manifest-v1"
         ? record.definition.manifest
         : record.definition.bundle.manifest;
+      if (
+        selectedSkillIdentities.size > 0 &&
+        !selectedSkillIdentities.has(`${manifest.id}@${manifest.version}`)
+      ) continue;
       const parsed = agentConversationSkillSchema.safeParse({
         id: manifest.id,
         summary: boundedConversationText(

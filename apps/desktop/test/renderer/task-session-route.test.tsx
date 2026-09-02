@@ -71,12 +71,17 @@ function renderRoute(onChanged = vi.fn()) {
     return current;
   });
   const generate = vi.fn(async () => current);
+  const cancel = vi.fn(async () => ({ ...current, last_outcome: "cancelled" as const }));
   const api = {
+    agent: availableAgentApi(),
+    library: emptyLibraryApi(),
     taskSession: {
+      cancel,
       generate,
       get: vi.fn(async () => current),
       send,
       subscribe: vi.fn(() => () => undefined),
+      update: vi.fn(async () => current),
     },
   } as unknown as OnePixApi;
   render(
@@ -95,7 +100,7 @@ function renderRoute(onChanged = vi.fn()) {
       />
     </LocaleProvider>,
   );
-  return { api, generate, onChanged, send };
+  return { api, cancel, generate, onChanged, send };
 }
 
 afterEach(() => cleanup());
@@ -277,7 +282,7 @@ describe("TaskSessionRoute", () => {
     expect(screen.queryByRole("heading", { name: "2 of 2 complete" })).toBeNull();
   });
 
-  it("restores persisted conversation, folds safe process details, and keeps Send separate from Generate", async () => {
+  it("restores persisted turns, folds process details in the reply, and uses one Start control", async () => {
     const { generate, onChanged, send } = renderRoute();
     expect(await screen.findByText("你希望画风偏卡通还是写实？")).toBeDefined();
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(1));
@@ -286,18 +291,81 @@ describe("TaskSessionRoute", () => {
     await userEvent.click(screen.getByText("任务过程 · 1 步"));
     expect(within(process!).getByText("已加载记忆")).toBeDefined();
     expect(within(process!).getByText("2")).toBeDefined();
+    expect(process?.closest(".agent-message-bubble")?.textContent)
+      .toContain("你希望画风偏卡通还是写实？");
 
     const composer = screen.getByRole("textbox", { name: "对话消息" });
     await userEvent.type(composer, "卡通风格");
-    await userEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "生成方案" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "开始" }));
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({
       message: "卡通风格",
       task_session_id: ID,
     })));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(2));
     expect(generate).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "生成方案" }));
-    await waitFor(() => expect(generate).toHaveBeenCalledTimes(1));
+  });
+
+  it("renders a conversation failure inside the owning assistant bubble without a global duplicate", async () => {
+    const failed = {
+      ...detail(),
+      conversation: [
+        ...detail().conversation.slice(0, 1),
+        {
+          event_id: `task_session_event_${"f".repeat(26)}`,
+          payload: {
+            code: "PROVIDER_TRANSIENT" as const,
+            reason: "provider_timeout",
+            retryable: true,
+            stage: "conversation" as const,
+            type: "assistant.failure" as const,
+          },
+          schema_version: 1 as const,
+          sequence: 1,
+          task_session_id: ID,
+          timestamp: "2026-09-02T00:00:01.000Z",
+        },
+      ],
+    };
+    const api = {
+      agent: availableAgentApi(),
+      library: emptyLibraryApi(),
+      taskSession: {
+        get: vi.fn(async () => failed),
+        subscribe: vi.fn(() => () => undefined),
+      },
+    } as unknown as OnePixApi;
+    render(
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "zh-CN" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["zh-CN"]}
+      >
+        <TaskSessionRoute api={api} taskSessionId={ID} utilityReady />
+      </LocaleProvider>,
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.closest(".agent-message-bubble")?.textContent).toContain("PROVIDER_TRANSIENT");
+    expect(document.querySelector(".task-session-route > .inline-error")).toBeNull();
+  });
+
+  it("can supersede a pending send with cancellation from the same run control", async () => {
+    let resolveSend!: (value: TaskSessionDetailViewV1) => void;
+    const pendingSend = new Promise<TaskSessionDetailViewV1>((resolve) => {
+      resolveSend = resolve;
+    });
+    const { cancel, send } = renderRoute();
+    send.mockImplementationOnce(async () => pendingSend);
+    const composer = await screen.findByRole("textbox", { name: "对话消息" });
+    await userEvent.type(composer, "开始生成");
+    await userEvent.click(screen.getByRole("button", { name: "开始" }));
+    await userEvent.click(await screen.findByRole("button", { name: "取消任务" }));
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+    resolveSend(detail(2));
   });
 
   it("restores every persisted conversation page", async () => {
@@ -319,7 +387,9 @@ describe("TaskSessionRoute", () => {
         : {}),
     }));
     const api = {
+      agent: availableAgentApi(),
       history: {},
+      library: emptyLibraryApi(),
       taskSession: {
         get,
         subscribe: vi.fn(() => () => undefined),
@@ -342,3 +412,39 @@ describe("TaskSessionRoute", () => {
     }));
   });
 });
+
+function availableAgentApi(): OnePixApi["agent"] {
+  const profileId = `provider_profile_${"a".repeat(26)}`;
+  return {
+    current: vi.fn(async () => ({
+      availability: {
+        available: true,
+        capability_catalog: [{
+          alias: "Studio",
+          capabilities: ["text"],
+          model_display_name: "Planning model",
+          model_id: "planning-model",
+          profile_id: profileId,
+          provider_display_name: "Studio",
+          provider_id: "studio",
+        }],
+        capability_defaults: {},
+        planning_default: {
+          model_id: "planning-model",
+          profile_id: profileId,
+          provider_id: "studio",
+        },
+      },
+      schema_version: 1,
+    })),
+    importDocument: vi.fn(),
+    removeDocument: vi.fn(),
+    subscribe: vi.fn(() => () => undefined),
+  } as unknown as OnePixApi["agent"];
+}
+
+function emptyLibraryApi(): OnePixApi["library"] {
+  return {
+    list: vi.fn(async () => ({ items: [], limit: 100, offset: 0, total: 0 })),
+  } as unknown as OnePixApi["library"];
+}
