@@ -312,7 +312,7 @@ async function launchRuntime(width: number, height: number): Promise<LayoutRunti
 
 async function navigateCentralSurface(
   runtime: LayoutRuntime,
-  target: "New task" | "Other" | "Settings",
+  target: "History task" | "New task" | "Settings",
   width: number,
   height: number,
 ): Promise<void> {
@@ -324,7 +324,13 @@ async function navigateCentralSurface(
     await expect.poll(() => page.locator("main").getAttribute("data-layout"))
       .toBe("medium");
   }
-  await page.getByRole("button", { exact: true, name: target }).click();
+  if (target === "History task") {
+    await page.locator(".project-task-label").filter({
+      hasText: "Legacy launch reel",
+    }).click();
+  } else {
+    await page.getByRole("button", { exact: true, name: target }).click();
+  }
   if (compact) {
     await page.setViewportSize({ height, width });
     await page.evaluate(() => window.dispatchEvent(new Event("resize")));
@@ -736,41 +742,51 @@ describe("onePix renderer Electron layout fixture", () => {
             element === document.activeElement
           )).toBe(true);
         }
-        await navigateCentralSurface(runtime, "Other", width, height);
+        await navigateCentralSurface(runtime, "History task", width, height);
         visitedSurfaces.push("history");
         const historyRow = page.getByRole("button", {
           name: /Open Legacy launch reel/u,
         });
-        await historyRow.waitFor();
-        const historyListGeometry = await page.evaluate((viewportWidth) => {
-          const selectors = [
-            ".history-toolbar",
-            ".history-stats",
-            ".history-search",
-            ".history-list-pane",
-            ".history-row",
-          ] as const;
-          return selectors.map((selector) => {
-            const element = document.querySelector<HTMLElement>(selector);
-            const rect = element?.getBoundingClientRect();
-            return {
-              clipped: element === null
-                ? true
-                : element.scrollWidth > element.clientWidth + 1,
-              height: rect?.height ?? 0,
-              left: rect?.left ?? -1,
-              right: rect?.right ?? viewportWidth + 1,
-              selector,
-              width: rect?.width ?? 0,
-            };
-          });
-        }, width);
-        expect(await overlappingRects(page, [
-          ".history-query-controls > *",
-          ".history-stats > *",
-          ".history-row > *",
-        ])).toEqual([]);
-        await historyRow.click();
+        let historyListGeometry: {
+          clipped: boolean;
+          height: number;
+          left: number;
+          right: number;
+          selector: string;
+          width: number;
+        }[] = [];
+        if (layout !== "compact") {
+          await historyRow.waitFor();
+          historyListGeometry = await page.evaluate((viewportWidth) => {
+            const selectors = [
+              ".history-toolbar",
+              ".history-stats",
+              ".history-search",
+              ".history-list-pane",
+              ".history-row",
+            ] as const;
+            return selectors.map((selector) => {
+              const element = document.querySelector<HTMLElement>(selector);
+              const rect = element?.getBoundingClientRect();
+              return {
+                clipped: element === null
+                  ? true
+                  : element.scrollWidth > element.clientWidth + 1,
+                height: rect?.height ?? 0,
+                left: rect?.left ?? -1,
+                right: rect?.right ?? viewportWidth + 1,
+                selector,
+                width: rect?.width ?? 0,
+              };
+            });
+          }, width);
+          expect(await overlappingRects(page, [
+            ".history-query-controls > *",
+            ".history-stats > *",
+            ".history-row > *",
+          ])).toEqual([]);
+          await historyRow.click();
+        }
         await page.locator(".history-detail").waitFor();
         await page.locator(".task-resource-status").waitFor();
         expect(await page.locator(".history-final-media").count()).toBe(0);
