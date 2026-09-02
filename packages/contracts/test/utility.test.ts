@@ -776,3 +776,53 @@ describe("history Utility contracts", () => {
     }).success).toBe(false);
   });
 });
+
+describe("task session Utility contracts", () => {
+  it("carries a strict turn-scoped assistant failure in durable detail", () => {
+    const taskSessionId = `task_session_${"a".repeat(26)}`;
+    const failure = {
+      event_id: `task_session_event_${"b".repeat(26)}`,
+      payload: {
+        code: "PROVIDER_TRANSIENT",
+        reason: "provider_timeout",
+        retryable: true,
+        stage: "conversation",
+        type: "assistant.failure",
+      },
+      schema_version: 1,
+      sequence: 1,
+      task_session_id: taskSessionId,
+      timestamp: ENVELOPE.timestamp,
+    };
+    const detail = {
+      agent_attempt_ids: [],
+      conversation: [failure],
+      created_at: ENVELOPE.timestamp,
+      display_title: "兔子短片",
+      kind: "agent",
+      output_policy: "global",
+      phase: "conversing",
+      revision: 1,
+      runs: [],
+      schema_version: 1,
+      task_session_id: taskSessionId,
+      updated_at: ENVELOPE.timestamp,
+    };
+    expect(utilityEventSchema.safeParse({
+      ...ENVELOPE,
+      detail,
+      type: "task-session.detail",
+    }).success).toBe(true);
+    expect(utilityEventSchema.safeParse({
+      ...ENVELOPE,
+      detail: {
+        ...detail,
+        conversation: [{
+          ...failure,
+          payload: { ...failure.payload, message: "provider leaked detail" },
+        }],
+      },
+      type: "task-session.detail",
+    }).success).toBe(false);
+  });
+});

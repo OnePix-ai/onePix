@@ -1,18 +1,112 @@
 import { z } from "zod";
 
-import { isoDateTimeSchema, taskIdSchema } from "./ids.js";
+import {
+  isoDateTimeSchema,
+  providerProfileIdSchema,
+  taskIdSchema,
+} from "./ids.js";
+import { onePixErrorCodeSchema } from "./errors.js";
 import {
   projectIdSchema,
   taskDisplayTitleSchema,
   taskOutputPolicySchema,
 } from "./project-workspace.js";
 import { manualTaskCreationDraftSchema } from "./task-creation-draft.js";
+import { skillReferenceSchema } from "./pipeline.js";
 
 const MAX_CONVERSATION_TEXT_BYTES = 64 * 1_024;
 const MAX_AGENT_SESSIONS = 128;
 const MAX_RUNS = 256;
 
 const textEncoder = new TextEncoder();
+
+const taskAgentDocumentSchema = z.object({
+  display_label: z.string().min(1).refine(
+    (value) => textEncoder.encode(value).byteLength <= 192,
+    "Document labels must not exceed 192 UTF-8 bytes",
+  ).refine(
+    (value) => !/[\\/\u0000\u000b\u000c\u000e-\u001f\u007f]/u.test(value),
+    "Document labels must not contain paths or control characters",
+  ),
+  document_id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u),
+}).strict();
+
+const taskAgentModelIdSchema = z.string().min(1).max(128).refine(
+  (value) => !/[\p{Cc}\p{Cf}]/u.test(value) &&
+    !/[a-z]:[\\/]/iu.test(value) &&
+    !/(?:^|\s)\/(?!\/)/u.test(value),
+  "Agent model ID is unsafe",
+);
+const taskAgentProviderIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
+const taskAgentWorkflowIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,127}$/u);
+const taskAgentExactModelSelectionSchema = z.object({
+  model_id: taskAgentModelIdSchema,
+  profile_id: providerProfileIdSchema,
+  provider_id: taskAgentProviderIdSchema,
+  workflow_id: taskAgentWorkflowIdSchema.optional(),
+}).strict();
+const executionCapabilities = [
+  "image",
+  "speech",
+  "text",
+  "transcription",
+  "video",
+  "vision",
+] as const;
+const taskAgentExecutionModelsV1Schema = z.object(
+  Object.fromEntries(executionCapabilities.map((capability) => [
+    capability,
+    taskAgentExactModelSelectionSchema.optional(),
+  ])) as Record<(typeof executionCapabilities)[number], z.ZodOptional<typeof taskAgentExactModelSelectionSchema>>,
+).strict();
+const taskAgentExecutionModelsV2Schema = z.object(
+  Object.fromEntries(executionCapabilities.map((capability) => [
+    capability,
+    taskAgentExactModelSelectionSchema.nullable().optional(),
+  ])) as Record<(typeof executionCapabilities)[number], z.ZodOptional<z.ZodNullable<typeof taskAgentExactModelSelectionSchema>>>,
+).strict();
+const taskAgentModelOverridesSchema = z.discriminatedUnion("schema_version", [
+  z.object({
+    execution: taskAgentExecutionModelsV1Schema.optional(),
+    planning: taskAgentExactModelSelectionSchema.optional(),
+    schema_version: z.literal(1),
+  }).strict(),
+  z.object({
+    execution: taskAgentExecutionModelsV2Schema.optional(),
+    planning: taskAgentExactModelSelectionSchema.nullable().optional(),
+    schema_version: z.literal(2),
+  }).strict(),
+]);
+
+export const taskAgentCompositionSchema = z.object({
+  context_documents: z.array(taskAgentDocumentSchema).max(32),
+  model_overrides: taskAgentModelOverridesSchema.optional(),
+  selected_skills: z.array(skillReferenceSchema).max(64),
+}).strict().superRefine((composition, context) => {
+  const documentIds = new Set<string>();
+  for (const [index, document] of composition.context_documents.entries()) {
+    if (documentIds.has(document.document_id)) {
+      context.addIssue({
+        code: "custom",
+        message: "Agent context documents must be unique",
+        path: ["context_documents", index, "document_id"],
+      });
+    }
+    documentIds.add(document.document_id);
+  }
+  const skillIds = new Set<string>();
+  for (const [index, skill] of composition.selected_skills.entries()) {
+    const identity = `${skill.id}@${skill.version}`;
+    if (skillIds.has(identity)) {
+      context.addIssue({
+        code: "custom",
+        message: "Agent Skills must be unique",
+        path: ["selected_skills", index],
+      });
+    }
+    skillIds.add(identity);
+  }
+});
 
 export const taskSessionIdSchema = z.string()
   .regex(/^task_session_[a-z0-9]{26}$/u);
@@ -52,6 +146,7 @@ const conversationTextSchema = z.string().min(1).max(MAX_CONVERSATION_TEXT_BYTES
   });
 
 const taskSessionBaseSchema = z.object({
+  agent_composition: taskAgentCompositionSchema.optional(),
   agent_session_ids: z.array(taskSessionAgentSessionIdSchema).max(MAX_AGENT_SESSIONS),
   created_at: isoDateTimeSchema,
   current_agent_session_id: taskSessionAgentSessionIdSchema.optional(),
@@ -76,6 +171,13 @@ export const taskSessionSchema = taskSessionBaseSchema.superRefine((task, contex
       code: "custom",
       message: "Agent task cannot contain a manual draft",
       path: ["manual_draft"],
+    });
+  }
+  if (task.kind === "manual" && task.agent_composition !== undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Manual task cannot contain Agent composition",
+      path: ["agent_composition"],
     });
   }
   if (
@@ -151,6 +253,13 @@ export const taskSessionSchema = taskSessionBaseSchema.superRefine((task, contex
 
 const taskConversationPayloadSchema = z.discriminatedUnion("type", [
   z.object({
+    code: onePixErrorCodeSchema,
+    reason: z.string().regex(/^[a-z0-9_]{1,64}$/u).optional(),
+    retryable: z.boolean(),
+    stage: z.enum(["context", "conversation", "planning", "cancellation"]),
+    type: z.literal("assistant.failure"),
+  }).strict(),
+  z.object({
     message: conversationTextSchema,
     type: z.literal("user.message"),
   }).strict(),
@@ -203,4 +312,5 @@ export type TaskSessionId = z.infer<typeof taskSessionIdSchema>;
 export type TaskSessionPhase = z.infer<typeof taskSessionPhaseSchema>;
 export type TaskSessionOutcome = z.infer<typeof taskSessionOutcomeSchema>;
 export type TaskSessionV1 = z.infer<typeof taskSessionSchema>;
+export type TaskAgentCompositionV1 = z.infer<typeof taskAgentCompositionSchema>;
 export type TaskConversationEventV1 = z.infer<typeof taskConversationEventSchema>;

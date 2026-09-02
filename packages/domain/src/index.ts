@@ -132,12 +132,14 @@ export {
 } from "./task-creation-draft.js";
 export {
   taskConversationEventSchema,
+  taskAgentCompositionSchema,
   taskSessionEventIdSchema,
   taskSessionIdSchema,
   taskSessionOutcomeSchema,
   taskSessionPhaseSchema,
   taskSessionSchema,
   type TaskConversationEventV1,
+  type TaskAgentCompositionV1,
   type TaskSessionId,
   type TaskSessionOutcome,
   type TaskSessionPhase,
