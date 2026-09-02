@@ -88,6 +88,24 @@ import {
   configurationUtilityEventSchema,
 } from "./configuration-utility.js";
 import type { ProviderVoiceCatalogResult } from "./provider-voice-catalog.js";
+import {
+  taskSessionApproveRequestSchema,
+  taskSessionCancelRequestSchema,
+  taskSessionCreateAgentRequestSchema,
+  taskSessionCreateManualRequestSchema,
+  taskSessionDeleteRequestSchema,
+  taskSessionDeleteResultSchema,
+  taskSessionDesktopErrorSchema,
+  taskSessionDetailViewSchema,
+  taskSessionGenerateRequestSchema,
+  taskSessionGetRequestSchema,
+  taskSessionListRequestSchema,
+  taskSessionPageViewSchema,
+  taskSessionRejectRequestSchema,
+  taskSessionSendRequestSchema,
+  taskSessionSubscriptionEventSchema,
+  taskSessionUpdateRequestSchema,
+} from "./task-session.js";
 
 export const utilityStartupRequestId = "utility_startup";
 export const preparedProviderRegistryIdSchema = z.string().regex(
@@ -345,6 +363,61 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z.object({ ...utilityEnvelope, type: z.literal("utility.shutdown") }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionApproveRequestSchema,
+    type: z.literal("task-session.approve"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionCancelRequestSchema,
+    type: z.literal("task-session.cancel"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionCreateAgentRequestSchema,
+    type: z.literal("task-session.create-agent"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionCreateManualRequestSchema,
+    type: z.literal("task-session.create-manual"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionDeleteRequestSchema,
+    type: z.literal("task-session.delete"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionGenerateRequestSchema,
+    type: z.literal("task-session.generate"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionGetRequestSchema,
+    type: z.literal("task-session.get"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionListRequestSchema,
+    type: z.literal("task-session.list"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionRejectRequestSchema,
+    type: z.literal("task-session.reject"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionSendRequestSchema,
+    type: z.literal("task-session.send"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionUpdateRequestSchema,
+    type: z.literal("task-session.update"),
+  }).strict(),
 ]);
 
 export const utilityEventSchema = z.discriminatedUnion("type", [
@@ -431,6 +504,31 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
     }
   }),
   z.object({ ...utilityEnvelope, type: z.literal("health.pong") }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    detail: taskSessionDetailViewSchema,
+    type: z.literal("task-session.detail"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    event: taskSessionSubscriptionEventSchema,
+    type: z.literal("task-session.changed"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    page: taskSessionPageViewSchema,
+    type: z.literal("task-session.listed"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    result: taskSessionDeleteResultSchema,
+    type: z.literal("task-session.deleted"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    error: taskSessionDesktopErrorSchema,
+    type: z.literal("task-session.failed"),
+  }).strict(),
   z
     .object({
       ...utilityEnvelope,

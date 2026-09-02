@@ -80,6 +80,7 @@ function localizedApi(settings: OnePixApi["settings"] = {
       removeDocument: async () => undefined,
       subscribe: () => () => undefined,
     },
+    taskSession: {} as OnePixApi["taskSession"],
     app,
     batch: {
       cancel: async (batchId) => ({ batch_id: batchId }),
