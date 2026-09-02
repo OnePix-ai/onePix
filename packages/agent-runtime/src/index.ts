@@ -21,6 +21,11 @@ export {
   type ModelBridgeConfig,
 } from "./model-bridge.js";
 export {
+  OpenAiAgentsConversationAdapter,
+  type AgentConversationDecisionPort,
+  type OpenAiAgentsConversationAdapterConfig,
+} from "./conversation-adapter.js";
+export {
   OpenAiAgentsPlanningAdapter,
   type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
