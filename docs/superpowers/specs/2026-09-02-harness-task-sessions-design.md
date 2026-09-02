@@ -125,6 +125,7 @@ interface TaskSessionV1 {
   readonly display_title: TaskDisplayTitle;
   readonly project_id?: ProjectId;
   readonly output_policy: "global" | "project";
+  readonly persistence_warning?: boolean;
   readonly phase:
     | "draft"
     | "conversing"
@@ -147,6 +148,8 @@ The schema enforces these invariants:
 
 - an Agent task cannot contain `manual_draft`;
 - a manual task cannot contain Agent session IDs;
+- a reconciled manual history may omit `manual_draft` when no safe editable
+  creation draft can be recovered;
 - the current Agent session must appear in the historical Agent session list;
 - run IDs and Agent session IDs are unique and append-ordered;
 - project output requires an available project binding at mutation time;

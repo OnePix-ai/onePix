@@ -130,3 +130,16 @@ export {
   type TaskCreationDraftV1,
   type TaskCreationKind,
 } from "./task-creation-draft.js";
+export {
+  taskConversationEventSchema,
+  taskSessionEventIdSchema,
+  taskSessionIdSchema,
+  taskSessionOutcomeSchema,
+  taskSessionPhaseSchema,
+  taskSessionSchema,
+  type TaskConversationEventV1,
+  type TaskSessionId,
+  type TaskSessionOutcome,
+  type TaskSessionPhase,
+  type TaskSessionV1,
+} from "./task-session.js";
