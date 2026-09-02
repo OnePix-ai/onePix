@@ -1489,6 +1489,33 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("keeps Updates inside the About drawer at 390px", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 900 });
+    const workbench = renderWorkbench();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    fireEvent(window, new Event("resize"));
+    const main = screen.getByRole("main", { name: "onePix workbench" });
+    await waitFor(() => expect(main.getAttribute("data-layout")).toBe("compact"));
+    expect(within(main).queryByRole("heading", { name: "Updates" })).toBeNull();
+
+    const trigger = screen.getByRole("button", { name: "Open Utility" });
+    await user.click(trigger);
+    const drawer = screen.getByRole("dialog", { name: "Utility" });
+    const about = within(drawer).getByRole("region", { name: "About onePix" });
+    expect(within(about).getByRole("heading", { name: "Updates" })).toBeDefined();
+    expect(within(about).getByText("Current version 0.1.0")).toBeDefined();
+    expect(within(about).getByRole("button", { name: "Check for updates" }))
+      .toBeDefined();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Utility" })).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+    workbench.unmount();
+  });
+
   it("integrates the real project sidebar and project-aware New Task without replacing the resizable shell", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
     const harness = createApiHarness();
