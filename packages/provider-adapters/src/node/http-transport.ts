@@ -28,6 +28,7 @@ import type {
   ProviderHttpRequest,
   ProviderHttpRequestInput,
   ProviderHttpResponse,
+  ProviderHttpStreamResponse,
 } from "../http/contracts.js";
 import { ProviderEndpointPolicy } from "../http/endpoint-policy.js";
 import {
@@ -118,6 +119,20 @@ export class ProviderHttpTransport {
       (secret) => encodedRequestBody(snapshot, secret),
     );
   }
+
+  async consumeStream<T>(
+    input: ProviderHttpRequestInput,
+    signal: AbortSignal,
+    consumer: (response: ProviderHttpStreamResponse) => Promise<T>,
+  ): Promise<T> {
+    const snapshot = snapshotProviderHttpRequest(input);
+    return await this.#runtime.consumeStream(
+      snapshot,
+      signal,
+      (secret) => encodedRequestBody(snapshot, secret),
+      consumer,
+    );
+  }
 }
 
 export class ProviderHttpTransportRuntime {
@@ -194,6 +209,74 @@ export class ProviderHttpTransportRuntime {
         }
       };
       let result: ProviderHttpResponse;
+      if (input.credential === undefined) {
+        result = await send();
+      } else {
+        const lease = await resolveCredentialLease(
+          this.#credentialResolver,
+          input.credential,
+          scope.signal,
+        );
+        if (scope.signal.aborted) throw new RequestAbortedError();
+        result = await lease.use(send);
+      }
+      throwIfStopped(scope);
+      return result;
+    } catch (value) {
+      throw mapTransportError(value, scope);
+    } finally {
+      scope.close();
+    }
+  }
+
+  async consumeStream<T>(
+    input: ProviderHttpRequest,
+    signal: AbortSignal,
+    bodyFactory: ProviderHttpRequestBodyFactory,
+    consumer: (response: ProviderHttpStreamResponse) => Promise<T>,
+  ): Promise<T> {
+    const scope = createRequestScope(signal, input.limits.total_timeout_ms);
+    try {
+      const issuedAtSeconds = hasKlingPlacement(input.credential)
+        ? assertSafeKlingJwtClock(this.#clock.now())
+        : undefined;
+      const route = await this.#authorizeRoute(input, scope.signal);
+      const send = async (secret?: Uint8Array): Promise<T> => {
+        const encoded = bodyFactory(secret, scope.signal);
+        try {
+          if (issuedAtSeconds !== undefined) {
+            if (secret === undefined) throw configInvalid();
+            return await withKlingJwtAuthorization(
+              secret,
+              issuedAtSeconds,
+              (authorization) => this.#sendStream(
+                input,
+                route,
+                scope.signal,
+                consumer,
+                encoded.body,
+                encoded.headers,
+                authorization,
+              ),
+            );
+          }
+          const injection = credentialInjection(input, secret);
+          return await this.#sendStream(
+            input,
+            route,
+            scope.signal,
+            consumer,
+            encoded.body,
+            encoded.headers,
+            injection.authorization,
+            injection.headers,
+            injection.query,
+          );
+        } finally {
+          await encoded.cleanup?.();
+        }
+      };
+      let result: T;
       if (input.credential === undefined) {
         result = await send();
       } else {
@@ -309,6 +392,75 @@ export class ProviderHttpTransportRuntime {
       if (redirected) {
         route = await this.#authorizeRoute(input, signal);
       }
+    }
+  }
+
+  async #sendStream<T>(
+    input: ProviderHttpRequest,
+    route: AuthorizedRoute,
+    signal: AbortSignal,
+    consumer: (response: ProviderHttpStreamResponse) => Promise<T>,
+    requestBody?: ProviderHttpRequestBody,
+    requestHeaders: Readonly<Record<string, string>> = {},
+    authorization?: string,
+    credentialHeaders: Readonly<Record<string, string>> = {},
+    credentialQuery?: Readonly<Record<string, string>>,
+  ): Promise<T> {
+    const dispatcher = dispatcherFor(
+      route.target,
+      route.proxy,
+      input.limits.connect_timeout_ms,
+      this.#testObserver,
+    );
+    const dispatchedBody = requestBody === undefined || requestBody instanceof Uint8Array
+      ? requestBody
+      : Readable.from(requestBody, { highWaterMark: 0 });
+    try {
+      const headers = headersWithCredentials({
+        ...input.headers,
+        ...requestHeaders,
+        ...credentialHeaders,
+      }, authorization);
+      const requestOptions = {
+        ...(dispatchedBody === undefined ? {} : { body: dispatchedBody }),
+        bodyTimeout: input.limits.idle_timeout_ms,
+        dispatcher,
+        headers,
+        headersTimeout: input.limits.first_byte_timeout_ms,
+        idempotent: false,
+        maxRedirections: 0 as const,
+        method: input.method,
+        signal,
+      };
+      observeProviderHttpTransportRequest(this.#requestObserver, {
+        idempotent: false,
+        method: input.method,
+      });
+      const response = await this.#requestExecutor(
+        `${route.target.origin}${providerRequestTarget(input, credentialQuery)}`,
+        requestOptions,
+      );
+      if (response.statusCode >= 300 && response.statusCode < 400) {
+        await consumeBounded(response.body, this.#maxResponseBodyBytes);
+        throw new RedirectRejectedError();
+      }
+      return await consumer(Object.freeze({
+        body: boundedResponseStream(
+          response.body,
+          this.#maxResponseBodyBytes,
+          signal,
+        ),
+        headers: freezeResponseHeaders(response.headers),
+        status: response.statusCode,
+      }));
+    } finally {
+      if (dispatchedBody instanceof Readable && !dispatchedBody.destroyed) {
+        dispatchedBody.destroy();
+      }
+      if (dispatchedBody instanceof Readable) {
+        await finished(dispatchedBody).catch(() => undefined);
+      }
+      await dispatcher.destroy();
     }
   }
 
@@ -1027,6 +1179,22 @@ async function consumeBounded(
     chunks.push(chunk);
   }
   return new Uint8Array(Buffer.concat(chunks, bytes));
+}
+
+async function* boundedResponseStream(
+  body: AsyncIterable<Uint8Array>,
+  maxBytes: number,
+  signal: AbortSignal,
+): AsyncIterable<Uint8Array> {
+  let bytes = 0;
+  for await (const chunk of body) {
+    if (signal.aborted) throw new RequestAbortedError();
+    if (!(chunk instanceof Uint8Array)) throw new ResponseLimitError();
+    bytes += chunk.byteLength;
+    if (bytes > maxBytes) throw new ResponseLimitError();
+    yield chunk;
+  }
+  if (signal.aborted) throw new RequestAbortedError();
 }
 
 function freezeResponseHeaders(

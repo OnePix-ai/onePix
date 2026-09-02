@@ -14,6 +14,7 @@ export {
 } from "./adapter.js";
 export {
   buildLlmChatRequest,
+  buildLlmChatStreamRequest,
   type LlmRequestDeadline,
 } from "./request.js";
 export {
@@ -24,6 +25,10 @@ export {
   parseBoundedProviderJson,
   parseLlmChatResponse,
 } from "./response.js";
+export {
+  decodeOpenAiChatCompletionSse,
+  type OpenAiChatSseEvent,
+} from "./sse.js";
 export {
   codecFor,
   llmProviderCodecIds,

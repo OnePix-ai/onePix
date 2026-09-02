@@ -40,6 +40,37 @@ export function buildLlmChatRequest(
   requestValue: TextGenerationRequest,
   deadlineValue: LlmRequestDeadline,
 ): ProviderHttpRequestInput {
+  return buildLlmChatRequestWithMode(
+    bindingValue,
+    profileValue,
+    requestValue,
+    deadlineValue,
+    false,
+  );
+}
+
+export function buildLlmChatStreamRequest(
+  bindingValue: LlmProtocolBinding,
+  profileValue: SafeProviderProfileV4,
+  requestValue: TextGenerationRequest,
+  deadlineValue: LlmRequestDeadline,
+): ProviderHttpRequestInput {
+  return buildLlmChatRequestWithMode(
+    bindingValue,
+    profileValue,
+    requestValue,
+    deadlineValue,
+    true,
+  );
+}
+
+function buildLlmChatRequestWithMode(
+  bindingValue: LlmProtocolBinding,
+  profileValue: SafeProviderProfileV4,
+  requestValue: TextGenerationRequest,
+  deadlineValue: LlmRequestDeadline,
+  stream: boolean,
+): ProviderHttpRequestInput {
   try {
     const authority = validateLlmRequestAuthority(
       bindingValue,
@@ -56,14 +87,14 @@ export function buildLlmChatRequest(
       ...(authority.request.response_format === "json"
         ? { response_format: { type: "json_object" } }
         : {}),
-      stream: false,
+      stream,
       temperature: authority.request.temperature,
     }));
     return Object.freeze({
       ...common,
       body,
       headers: Object.freeze({
-        accept: "application/json",
+        accept: stream ? "text/event-stream" : "application/json",
         "content-type": "application/json",
       }),
       method: "POST" as const,
