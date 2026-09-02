@@ -798,6 +798,28 @@ button:disabled {
   gap: 8px;
 }
 
+.task-session-streaming-reply::after {
+  animation: task-session-stream-caret 0.9s steps(1, end) infinite;
+  border-right: 2px solid currentColor;
+  content: "";
+  margin-left: 3px;
+}
+
+.task-session-streaming-reply--incomplete::after {
+  content: none;
+}
+
+.task-session-streaming-reply small {
+  color: var(--color-text-muted);
+  display: block;
+  font-size: 0.78em;
+  margin-top: 5px;
+}
+
+@keyframes task-session-stream-caret {
+  50% { opacity: 0; }
+}
+
 .task-session-process {
   background: var(--color-surface-subtle);
   border-radius: 8px;

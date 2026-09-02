@@ -537,6 +537,7 @@ describe("TaskSessionRoute", () => {
     const alert = await screen.findByRole("alert");
     const bubble = alert.closest(".agent-message-bubble");
     expect(bubble?.textContent).toContain("已完成一部分，");
+    expect(bubble?.textContent).toContain("未完成的回复");
     expect(bubble?.textContent).toContain("PROVIDER_TRANSIENT");
     expect(bubble?.textContent).not.toContain("迟到内容");
     expect(document.querySelector(".task-session-route > .inline-error")).toBeNull();

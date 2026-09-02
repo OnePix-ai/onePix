@@ -180,7 +180,14 @@ export function AgentTaskConversation({
                     <TurnProcessDisclosure activities={turn.activities} live={latest && active} />
                     {turn.reply === undefined ? null : <p>{turn.reply.message}</p>}
                     {turn.reply !== undefined || transientReply === undefined ? null : (
-                      <p className="task-session-streaming-reply">{transientReply.text}</p>
+                      <p className={`task-session-streaming-reply${turn.failure === undefined
+                        ? ""
+                        : " task-session-streaming-reply--incomplete"}`}>
+                        {transientReply.text}
+                        {turn.failure === undefined ? null : (
+                          <small>{t("taskSession.reply.incomplete")}</small>
+                        )}
+                      </p>
                     )}
                     {turn.failure === undefined ? null : <TurnFailure failure={turn.failure} />}
                     {turn.notices.map((notice, noticeIndex) => (
