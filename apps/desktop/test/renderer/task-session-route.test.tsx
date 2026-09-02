@@ -67,8 +67,11 @@ function detail(revision = 1): TaskSessionDetailViewV1 {
   };
 }
 
-function renderRoute(onChanged = vi.fn()) {
-  let current = detail();
+function renderRoute(
+  onChanged = vi.fn(),
+  initialDetail: TaskSessionDetailViewV1 = detail(),
+) {
+  let current = initialDetail;
   const send = vi.fn(async () => {
     current = detail(current.revision + 1);
     return current;
@@ -595,6 +598,14 @@ describe("TaskSessionRoute", () => {
     await userEvent.click(await screen.findByRole("button", { name: "取消任务" }));
     await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
     resolveSend(detail(2));
+  });
+
+  it("restores the cancel control from a persisted planning phase", async () => {
+    const { cancel } = renderRoute(vi.fn(), { ...detail(), phase: "planning" });
+
+    await userEvent.click(await screen.findByRole("button", { name: "取消任务" }));
+
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
   });
 
   it("restores every persisted conversation page", async () => {

@@ -1,8 +1,10 @@
 export {
   llmBindingKey,
   llmProtocolBindingSchema,
+  llmStreamingDialect,
   type LlmCredentialPlacement,
   type LlmProtocolBinding,
+  type LlmStreamingDialect,
 } from "./binding.js";
 export {
   listLlmProtocolBindings,

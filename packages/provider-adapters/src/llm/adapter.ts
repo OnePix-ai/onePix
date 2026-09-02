@@ -26,7 +26,10 @@ import type {
   ProviderHttpStreamResponse,
 } from "../http/contracts.js";
 import type { ProviderHttpTransport } from "../node/http-transport.js";
-import type { LlmProtocolBinding } from "./binding.js";
+import {
+  llmStreamingDialect,
+  type LlmProtocolBinding,
+} from "./binding.js";
 import {
   assertBindingMatchesAdapterProfile,
   buildLlmChatRequest,
@@ -215,14 +218,15 @@ export class LlmTextAdapter implements TextGenerationPort {
         false,
       );
     }
-    if (this.#dependencies.http.consumeStream === undefined) {
-      throw this.#failure(
-        "CAPABILITY_UNAVAILABLE",
-        request.correlation_id,
-        request.selection.model_id,
-        "configure",
-        false,
-      );
+    if (
+      llmStreamingDialect(this.#binding) === undefined ||
+      this.#dependencies.http.consumeStream === undefined
+    ) {
+      yield {
+        result: await this.generate(request, signal),
+        type: "response.completed",
+      };
+      return;
     }
 
     const controller = new AbortController();

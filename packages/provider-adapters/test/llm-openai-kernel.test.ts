@@ -13,6 +13,7 @@ import {
   createLlmRegistration,
   createProviderFailure,
   LlmTextAdapter,
+  llmStreamingDialect,
   listLlmProtocolBindings,
   parseLlmChatResponse,
   providerTemplateById,
@@ -309,6 +310,38 @@ describe("binding-driven OpenAI chat request", () => {
     expect(new TextDecoder().decode(http.streamRequests[0]!.body)).toContain(
       '"stream":true',
     );
+  });
+
+  it("falls back to one buffered completion when streaming transport is unavailable", async () => {
+    const http = new ScriptedHttp(completion());
+    const { adapter } = adapterFor(http);
+    const events = [];
+
+    for await (const event of adapter.stream(
+      TEXT_REQUEST,
+      new AbortController().signal,
+    )) events.push(event);
+
+    expect(events).toEqual([{
+      result: {
+        adapter: OPENAI_PROFILE.adapter,
+        diagnostics: [],
+        response: "Quiet city",
+        response_format: "text",
+        usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
+      },
+      type: "response.completed",
+    }]);
+    expect(http.requests).toHaveLength(1);
+    expect(new TextDecoder().decode(http.requests[0]!.body)).toContain('"stream":false');
+  });
+
+  it("admits SSE only for the explicit OpenAI chat dialect", () => {
+    expect(llmStreamingDialect(OPENAI_BINDING)).toBe("openai-chat-completions-sse");
+    expect(llmStreamingDialect(bindingFor("alibaba-qwen")))
+      .toBe("openai-chat-completions-sse");
+    expect(llmStreamingDialect(bindingFor("azure-openai"))).toBeUndefined();
+    expect(llmStreamingDialect(bindingFor("cloudflare-workers-ai"))).toBeUndefined();
   });
 
   it("isolates target/body state from later caller mutations", () => {

@@ -204,13 +204,10 @@ export const taskSessionSchema = taskSessionBaseSchema.superRefine((task, contex
       path: ["current_agent_session_id"],
     });
   }
-  if (
-    ["planning", "awaiting_approval"].includes(task.phase) &&
-    task.current_agent_session_id === undefined
-  ) {
+  if (task.phase === "awaiting_approval" && task.current_agent_session_id === undefined) {
     context.addIssue({
       code: "custom",
-      message: "Planning phase requires a current Agent session",
+      message: "Approval phase requires a current Agent session",
       path: ["phase"],
     });
   }
@@ -282,7 +279,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     item_count: z.number().int().safe().nonnegative(),
-    kind: z.enum(["decision", "knowledge", "memory", "skills"]),
+    kind: z.enum(["decision", "knowledge", "memory", "planning", "skills"]),
     status: z.enum(["completed", "failed", "running"]),
     type: z.literal("process.activity"),
   }).strict(),

@@ -4,6 +4,7 @@ import {
   agentConversationRequestSchema,
   type AgentConversationDecisionV1,
   type AgentConversationRequestV1,
+  type AgentModelOverrides,
 } from "@onepix/agent-contracts";
 
 import { OnePixAgentsModelProvider } from "./model-bridge.js";
@@ -22,6 +23,7 @@ export interface AgentConversationDecisionPort {
 }
 
 export interface AgentConversationDecisionOptions {
+  readonly modelOverrides?: AgentModelOverrides;
   readonly onAssistantDelta?: (delta: string) => void | Promise<void>;
   readonly signal: AbortSignal;
 }

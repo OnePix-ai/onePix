@@ -115,6 +115,14 @@ export interface LlmProtocolBinding {
   readonly template_version: 1;
 }
 
+export type LlmStreamingDialect = "openai-chat-completions-sse";
+
+export function llmStreamingDialect(
+  binding: Pick<LlmProtocolBinding, "codec">,
+): LlmStreamingDialect | undefined {
+  return binding.codec === "openai-chat" ? "openai-chat-completions-sse" : undefined;
+}
+
 export const llmProtocolBindingSchema: z.ZodType<LlmProtocolBinding> = z.preprocess(
   snapshotBindingInput,
   llmProtocolBindingObjectSchema.transform((binding) => deepFreeze(binding)),

@@ -33,6 +33,7 @@ import {
   OpenAiPlanningResearchAdapter,
   type AgentConfigurationPlanningPort,
   type AgentConversationDecisionPort,
+  type AgentConversationDecisionOptions,
   type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
   type AgentPlanningRuntimeTracePort,
@@ -614,7 +615,7 @@ export function createAgentRuntimeFactory(
         return Object.freeze({
           async decide(
             request: AgentConversationRequestV1,
-            runOptions: { readonly signal: AbortSignal },
+            runOptions: AgentConversationDecisionOptions,
           ): Promise<AgentConversationDecisionV1> {
             runOptions.signal.throwIfAborted();
             return {
@@ -631,12 +632,15 @@ export function createAgentRuntimeFactory(
       return Object.freeze({
         async decide(
           request: AgentConversationRequestV1,
-          runOptions: { readonly signal: AbortSignal },
+          runOptions: AgentConversationDecisionOptions,
         ): Promise<AgentConversationDecisionV1> {
           let lease: ProviderRegistryLease | undefined;
           try {
             lease = options.providerHost.retainAgentCurrent();
-            const selected = resolvePlanningSelectionFromLease(lease);
+            const selected = resolvePlanningSelectionFromLease(
+              lease,
+              planningResolution(runOptions.modelOverrides),
+            );
             if (selected === undefined) {
               throw new Error("Agent conversation model is unavailable");
             }

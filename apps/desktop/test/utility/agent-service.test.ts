@@ -317,6 +317,60 @@ async function configurationPlan(request: AgentConfigurationPlanningRequestV1) {
 }
 
 describe("Agent runtime factory", () => {
+  it("uses the task conversation planning override instead of the global default", async () => {
+    const explicit = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "reviewed-provider",
+    } as const;
+    const resolvedSelections: unknown[] = [];
+    const result = {
+      adapter: { id: "fixture-text", version: "1.0.0" },
+      diagnostics: [],
+      response: {
+        assistant_message: "请补充视频时长。",
+        decision: "continue",
+        rolling_summary: "用户要生成视频。",
+        schema_version: 1,
+      },
+      response_format: "json",
+    } as const;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
+          return {
+            ...lease,
+            resolveText(selection: unknown) {
+              resolvedSelections.push(selection);
+              return {
+                async generate() { return result; },
+                async *stream() {
+                  yield { result, type: "response.completed" as const };
+                },
+              };
+            },
+          } as never;
+        },
+      },
+    });
+
+    await expect(factory.conversation().decide({
+      context: [],
+      latest_user_message: "生成视频",
+      planning_intent: "auto",
+      recent_turns: [],
+      schema_version: 1,
+      skills: [],
+      task_session_id: `task_session_${"a".repeat(26)}`,
+    }, {
+      modelOverrides: { planning: explicit, schema_version: 1 },
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({ assistant_message: "请补充视频时长。" });
+    expect(resolvedSelections).toEqual([explicit]);
+  });
+
   it("publishes the exact trusted desktop planning schema catalog", () => {
     expect(
       Object.keys(desktopAgentPlanningExecutionSchemas).sort(),

@@ -112,10 +112,14 @@ describe("TaskSessionV1", () => {
   });
 
   test("requires operation phases to have their authoritative attempt identity", () => {
-    expect(() => taskSessionSchema.parse({
+    expect(taskSessionSchema.parse({
       ...agentTask,
       phase: "planning",
-    })).toThrow(/planning phase/i);
+    })).toMatchObject({ phase: "planning" });
+    expect(() => taskSessionSchema.parse({
+      ...agentTask,
+      phase: "awaiting_approval",
+    })).toThrow(/approval phase/i);
     expect(() => taskSessionSchema.parse({
       ...agentTask,
       phase: "running",
