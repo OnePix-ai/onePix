@@ -1,7 +1,7 @@
 # Harness Task Sessions Design
 
-**Date:** 2026-09-02  
-**Status:** Approved in chat; written-spec review pending  
+**Date:** 2026-09-02
+**Status:** Approved in chat and written-spec review
 **Product:** onePix (`一素`)
 
 ## 1. Outcome
