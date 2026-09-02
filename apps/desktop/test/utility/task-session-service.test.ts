@@ -472,6 +472,10 @@ describe("UtilityTaskSessionService", () => {
       stage: "cancellation",
       type: "assistant.failure",
     });
+    const latestActivities = new Map(conversations.values.get(taskSessionId)?.flatMap(({ payload }) =>
+      payload.type === "process.activity" ? [[payload.kind, payload.status] as const] : []
+    ));
+    expect([...latestActivities.values()]).not.toContain("running");
   });
 
   it("treats repeated cancellation without active work as an idempotent read", async () => {
@@ -670,6 +674,10 @@ describe("UtilityTaskSessionService", () => {
 
   it("persists planning exceptions inside the owning assistant turn", async () => {
     const { conversations, decide, plan, service } = harness();
+    const published: TaskSessionDetailViewV1[] = [];
+    service.subscribe((event) => {
+      if ("detail" in event) published.push(event.detail);
+    });
     await service.createAgent(createRequest());
     decide.mockResolvedValueOnce({
       assistant_message: "正在制定方案。",
@@ -696,11 +704,16 @@ describe("UtilityTaskSessionService", () => {
       stage: "planning",
       type: "assistant.failure",
     });
+    expect(published.at(-1)).toMatchObject({ phase: "conversing" });
   });
 
   it("persists the planning phase and activity while plan generation is pending", async () => {
     const { conversations, decide, plan, service } = harness();
     await service.createAgent(createRequest());
+    const published: TaskSessionDetailViewV1[] = [];
+    service.subscribe((event) => {
+      if ("detail" in event) published.push(event.detail);
+    });
     decide.mockResolvedValueOnce({
       assistant_message: "正在制定方案。",
       decision: "plan",
@@ -725,6 +738,7 @@ describe("UtilityTaskSessionService", () => {
 
     await expect(service.get({ schema_version: 1, task_session_id: taskSessionId }))
       .resolves.toMatchObject({ phase: "planning" });
+    expect(published.at(-1)).toMatchObject({ phase: "planning", revision: 1 });
     expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toEqual({
       item_count: 0,
       kind: "planning",
@@ -778,8 +792,79 @@ describe("UtilityTaskSessionService", () => {
       stage: "cancellation",
       type: "assistant.failure",
     });
+    const latestActivities = new Map(conversations.values.get(taskSessionId)?.flatMap(({ payload }) =>
+      payload.type === "process.activity" ? [[payload.kind, payload.status] as const] : []
+    ));
+    expect(latestActivities.get("planning")).toBe("failed");
     releasePlan.resolve({ agent_session_id: `agt_${"c".repeat(32)}` });
     await expect(sending).rejects.toMatchObject({ code: "TASK_CANCELLED" });
+  });
+
+  it("seals a recovered planning activity when no local operation survives", async () => {
+    const { conversations, service, sessions } = harness();
+    await service.createAgent(createRequest());
+    sessions.values.set(taskSessionId, taskSessionSchema.parse({
+      ...(await sessions.get(taskSessionId)),
+      phase: "planning",
+      revision: 1,
+    }));
+    await conversations.append(taskConversationEventSchema.parse({
+      event_id: `task_session_event_${"1".repeat(26)}`,
+      payload: { message: "生成视频", type: "user.message" },
+      schema_version: 1,
+      sequence: 0,
+      task_session_id: taskSessionId,
+      timestamp: "2026-09-02T00:00:00.000Z",
+    }), null);
+    await conversations.append(taskConversationEventSchema.parse({
+      event_id: `task_session_event_${"2".repeat(26)}`,
+      payload: {
+        item_count: 0,
+        kind: "planning",
+        status: "running",
+        type: "process.activity",
+      },
+      schema_version: 1,
+      sequence: 1,
+      task_session_id: taskSessionId,
+      timestamp: "2026-09-02T00:00:00.000Z",
+    }), 0);
+
+    await expect(service.cancel({
+      expected_revision: 1,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    })).resolves.toMatchObject({ last_outcome: "cancelled", phase: "conversing" });
+
+    const latestActivities = new Map(conversations.values.get(taskSessionId)?.flatMap(({ payload }) =>
+      payload.type === "process.activity" ? [[payload.kind, payload.status] as const] : []
+    ));
+    expect(latestActivities.get("planning")).toBe("failed");
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload)
+      .toMatchObject({ stage: "cancellation", type: "assistant.failure" });
+  });
+
+  it("treats repeated manual cancellation after settlement as an idempotent read", async () => {
+    const { service } = harness();
+    const manualId = `task_session_${"9".repeat(26)}` as TaskSessionId;
+    const created = await service.createManual({
+      display_title: "手动兔子短片",
+      draft: { kind: "motion", prompt: "兔子跳舞" },
+      idempotency_key: `task_session_operation_${"8".repeat(26)}`,
+      output_policy: "global",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    const request = {
+      expected_revision: created.revision,
+      idempotency_key: `task_session_operation_${"7".repeat(26)}`,
+      schema_version: 1 as const,
+      task_session_id: manualId,
+    };
+
+    await expect(service.cancel(request)).resolves.toEqual(created);
+    await expect(service.cancel(request)).resolves.toEqual(created);
   });
 
   it("cancels the linked Pipeline run after an approved Agent task starts", async () => {

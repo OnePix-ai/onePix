@@ -337,8 +337,9 @@ export class UtilityTaskSessionService {
     let current = await this.#required(request.task_session_id);
     if (current.kind === "manual") {
       if (current.revision !== request.expected_revision) throw conflictError();
+      if (current.phase !== "running") return this.#detail(current, {}, signal);
       const taskId = current.run_task_ids.at(-1);
-      if (current.phase !== "running" || taskId === undefined || this.#dependencies.runs === undefined) {
+      if (taskId === undefined || this.#dependencies.runs === undefined) {
         throw new Error("task_session_run_unavailable");
       }
       await this.#dependencies.runs.cancel(taskId);
@@ -366,6 +367,10 @@ export class UtilityTaskSessionService {
       if (active.turnSequence === undefined) {
         return this.#detail(current, {}, signal);
       }
+      const events = await this.#failRunningActivities(
+        current.task_session_id,
+        active.operationId,
+      );
       await this.#appendAssistantFailure(
         current.task_session_id,
         active.operationId,
@@ -375,6 +380,7 @@ export class UtilityTaskSessionService {
           reason: "user_cancelled",
           retryable: true,
         },
+        events,
       );
       current = await this.#settleCancelledConversation(request.task_session_id);
       const detail = await this.#detail(current, {}, signal);
@@ -387,6 +393,10 @@ export class UtilityTaskSessionService {
     }
     if (current.phase === "planning") {
       if (current.revision !== request.expected_revision) throw conflictError();
+      const events = await this.#failRunningActivities(
+        current.task_session_id,
+        request.idempotency_key,
+      );
       await this.#appendAssistantFailure(
         current.task_session_id,
         request.idempotency_key,
@@ -396,6 +406,7 @@ export class UtilityTaskSessionService {
           reason: "user_cancelled",
           retryable: true,
         },
+        events,
       );
       current = await this.#settleCancelledConversation(request.task_session_id);
       return this.#detail(current, {}, signal);
@@ -724,7 +735,6 @@ export class UtilityTaskSessionService {
         this.#assertActive(initialSession.task_session_id, active);
         const next = await this.#saveConversationPhase(initialSession);
         const detail = await this.#detail(next, {}, signal);
-        this.#publish(detail);
         return detail;
       }
       stage = "planning";
@@ -811,12 +821,17 @@ export class UtilityTaskSessionService {
       return detail;
     } catch (error) {
       if (signal.aborted) {
+        events = await this.#failRunningActivities(
+          initialSession.task_session_id,
+          request.idempotency_key,
+        );
         if (!active.cancelledByUser) {
           await this.#appendAssistantFailure(
             initialSession.task_session_id,
             request.idempotency_key,
             "cancellation",
             { code: "TASK_CANCELLED", retryable: true },
+            events,
           );
           await this.#settleCancelledConversation(initialSession.task_session_id);
         }
@@ -883,6 +898,7 @@ export class UtilityTaskSessionService {
       updated_at: this.#dependencies.clock.now().toISOString(),
     });
     if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
+    this.#publish(await this.#detail(next, {}));
     return next;
   }
 
@@ -1068,6 +1084,34 @@ export class UtilityTaskSessionService {
       this.#publish(await this.#detail(await this.#required(taskSessionId), {}));
     }
     return nextEvents;
+  }
+
+  async #failRunningActivities(
+    taskSessionId: TaskSessionId,
+    operationId: string,
+  ): Promise<TaskConversationEventV1[]> {
+    let events = await this.#allEvents(taskSessionId);
+    const latest = new Map<
+      "decision" | "knowledge" | "memory" | "planning" | "skills",
+      "completed" | "failed" | "running"
+    >();
+    for (const event of events) {
+      if (event.payload.type === "process.activity") {
+        latest.set(event.payload.kind, event.payload.status);
+      }
+    }
+    for (const [kind, status] of latest) {
+      if (status !== "running") continue;
+      events = await this.#appendProcessActivity(
+        taskSessionId,
+        operationId,
+        kind,
+        "failed",
+        0,
+        events,
+      );
+    }
+    return events;
   }
 
   async #detail(
