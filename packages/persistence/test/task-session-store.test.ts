@@ -1,0 +1,106 @@
+import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  taskSessionSchema,
+  type TaskSessionId,
+  type TaskSessionV1,
+} from "@onepix/domain";
+import {
+  FileTaskConversationStore,
+  FileTaskSessionStore,
+} from "@onepix/persistence";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+let root: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "onepix-task-sessions-"));
+});
+
+afterEach(async () => {
+  await chmod(root, 0o700).catch(() => undefined);
+  await rm(root, { force: true, recursive: true });
+});
+
+function session(
+  suffix: string,
+  title: string,
+  updatedAt: string,
+): TaskSessionV1 {
+  return taskSessionSchema.parse({
+    agent_session_ids: [],
+    created_at: "2026-09-02T00:00:00.000Z",
+    display_title: title,
+    kind: "agent",
+    output_policy: "global",
+    phase: "draft",
+    revision: 0,
+    run_task_ids: [],
+    schema_version: 1,
+    task_session_id: `task_session_${suffix.repeat(26)}`,
+    updated_at: updatedAt,
+  });
+}
+
+describe("FileTaskSessionStore", () => {
+  it("enforces compare-and-swap across store instances", async () => {
+    const first = new FileTaskSessionStore(root);
+    const second = new FileTaskSessionStore(root);
+    const initial = session("a", "兔子短片", "2026-09-02T00:00:00.000Z");
+    const updated = taskSessionSchema.parse({
+      ...initial,
+      display_title: "兔子短片 v2",
+      revision: 1,
+      updated_at: "2026-09-02T00:00:01.000Z",
+    });
+
+    await expect(first.save(initial, null)).resolves.toBe(true);
+    await expect(Promise.all([
+      first.save(updated, 0),
+      second.save(updated, 0),
+    ])).resolves.toEqual(expect.arrayContaining([true, false]));
+    await expect(second.get(initial.task_session_id)).resolves.toEqual(updated);
+  });
+
+  it("filters the complete search projection before cursor pagination", async () => {
+    const sessions = new FileTaskSessionStore(root);
+    const conversations = new FileTaskConversationStore(root);
+    const oldest = session("a", "普通任务", "2026-09-02T00:00:01.000Z");
+    const newest = session("b", "海报", "2026-09-02T00:00:03.000Z");
+    const middle = session("c", "兔子短片", "2026-09-02T00:00:02.000Z");
+    await sessions.save(oldest, null);
+    await sessions.save(newest, null);
+    await sessions.save(middle, null);
+    await conversations.append({
+      event_id: `task_session_event_${"d".repeat(26)}`,
+      payload: { message: "再做一版兔子动画", type: "user.message" },
+      schema_version: 1,
+      sequence: 0,
+      task_session_id: oldest.task_session_id,
+      timestamp: "2026-09-02T00:00:04.000Z",
+    }, null);
+
+    await expect(sessions.list({ limit: 1, search: "兔子" })).resolves.toEqual({
+      items: [middle],
+      next_cursor: middle.task_session_id,
+    });
+    await expect(sessions.list({
+      cursor: middle.task_session_id,
+      limit: 1,
+      search: "兔子",
+    })).resolves.toEqual({ items: [oldest] });
+  });
+
+  it("rejects stale saves and invalid identifiers without mutating storage", async () => {
+    const store = new FileTaskSessionStore(root);
+    const initial = session("a", "兔子短片", "2026-09-02T00:00:00.000Z");
+    await store.save(initial, null);
+
+    await expect(store.save({ ...initial, revision: 1 }, 4)).resolves.toBe(false);
+    await expect(store.get("../../escape" as TaskSessionId)).rejects.toThrow(
+      "invalid_identifier",
+    );
+  });
+});
