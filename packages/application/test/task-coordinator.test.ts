@@ -192,6 +192,7 @@ function createHarness(options: {
   const taskStore = new FakeTaskStore(effects);
   const execution = new FakeExecution(effects);
   const published: TaskEventRecordV1[] = [];
+  const publishedRunStatuses: Array<TaskRunV1["status"] | undefined> = [];
   let nextSequence = 0;
   const eventJournal: EventJournalPort = {
     append: async (taskId, payload) => {
@@ -203,6 +204,7 @@ function createHarness(options: {
   const publisher: TaskEventPublisherPort = {
     publish: async (record) => {
       effects.push(`publish:${record.kind}`);
+      publishedRunStatuses.push((await taskStore.loadRun(record.task_id))?.status);
       published.push(record);
     },
   };
@@ -214,7 +216,15 @@ function createHarness(options: {
     publisher,
     taskStore,
   });
-  return { coordinator, effects, eventJournal, execution, published, taskStore };
+  return {
+    coordinator,
+    effects,
+    eventJournal,
+    execution,
+    published,
+    publishedRunStatuses,
+    taskStore,
+  };
 }
 
 describe("DefaultTaskCoordinator", () => {
@@ -370,6 +380,7 @@ describe("DefaultTaskCoordinator", () => {
       error: providerFailure,
       status: "failed",
     });
+    expect(harness.publishedRunStatuses).toEqual(["failed"]);
   });
 
   test("never finalizes failed or cancelled execution", async () => {
