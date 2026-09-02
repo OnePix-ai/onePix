@@ -197,6 +197,11 @@ export function ProjectSidebar({
     setProjectHistoryRevision((revision) => revision + 1);
     onProjectRemoved(projectId);
   };
+  const searchGroups = groupTaskSearchResults(
+    searchResults ?? [],
+    projects ?? [],
+    t("workspace.project.other"),
+  );
 
   return (
     <section className="project-sidebar" data-testid="project-sidebar">
@@ -209,6 +214,17 @@ export function ProjectSidebar({
         <Plus aria-hidden="true" size={16} />
         {t("workspace.newTask")}
       </button>
+      <label className="task-search-field">
+        <span className="sr-only">{t("workspace.task.search")}</span>
+        <Search aria-hidden="true" size={15} />
+        <input
+          aria-label={t("workspace.task.search")}
+          onChange={(event) => setSearch(event.currentTarget.value)}
+          placeholder={t("workspace.task.search")}
+          type="search"
+          value={search}
+        />
+      </label>
       <div className="project-section-heading">
         <span>{t("workspace.projects")}</span>
         <button
@@ -226,17 +242,6 @@ export function ProjectSidebar({
         className="project-scroll-region"
         data-testid="project-scroll-region"
       >
-        <label className="task-search-field">
-          <span className="sr-only">{t("workspace.task.search")}</span>
-          <Search aria-hidden="true" size={15} />
-          <input
-            aria-label={t("workspace.task.search")}
-            onChange={(event) => setSearch(event.currentTarget.value)}
-            placeholder={t("workspace.task.search")}
-            type="search"
-            value={search}
-          />
-        </label>
         {search.trim().length === 0 ? null : (
           <div className="task-search-results" role="region" aria-label={t("workspace.task.searchResults")}>
             {searchFailed ? (
@@ -246,23 +251,28 @@ export function ProjectSidebar({
             ) : searchResults.length === 0 ? (
               <p>{t("workspace.task.searchEmpty")}</p>
             ) : (
-              <ul>
-                {searchResults.map((task) => (
-                  <li key={task.task_session_id}>
-                    <button
-                      aria-current={destination.kind === "task-session" &&
-                        destination.task_session_id === task.task_session_id ? "page" : undefined}
-                      onClick={() => onNavigate({
-                        kind: "task-session",
-                        task_session_id: task.task_session_id,
-                      })}
-                      type="button"
-                    >
-                      {task.display_title}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              searchGroups.map((group) => (
+                <section className="task-search-group" key={group.key}>
+                  <h3>{group.label}</h3>
+                  <ul>
+                    {group.tasks.map((task) => (
+                      <li key={task.task_session_id}>
+                        <button
+                          aria-current={destination.kind === "task-session" &&
+                            destination.task_session_id === task.task_session_id ? "page" : undefined}
+                          onClick={() => onNavigate({
+                            kind: "task-session",
+                            task_session_id: task.task_session_id,
+                          })}
+                          type="button"
+                        >
+                          {task.display_title}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))
             )}
           </div>
         )}
@@ -340,6 +350,44 @@ export function ProjectSidebar({
       ) : null}
     </section>
   );
+}
+
+function groupTaskSearchResults(
+  tasks: readonly TaskSessionSummaryViewV1[],
+  projects: readonly RendererProjectSummaryV1[],
+  otherLabel: string,
+): readonly {
+  readonly key: string;
+  readonly label: string;
+  readonly tasks: readonly TaskSessionSummaryViewV1[];
+}[] {
+  const byProject = new Map<string, TaskSessionSummaryViewV1[]>();
+  const knownProjectIds = new Set(projects.map(({ project_id }) => project_id));
+  const other: TaskSessionSummaryViewV1[] = [];
+  for (const task of tasks) {
+    if (task.project_id === undefined || !knownProjectIds.has(task.project_id)) {
+      other.push(task);
+      continue;
+    }
+    const grouped = byProject.get(task.project_id) ?? [];
+    grouped.push(task);
+    byProject.set(task.project_id, grouped);
+  }
+  return Object.freeze([
+    ...projects.flatMap((project) => {
+      const grouped = byProject.get(project.project_id);
+      return grouped === undefined ? [] : [{
+        key: project.project_id,
+        label: project.display_name,
+        tasks: Object.freeze(grouped),
+      }];
+    }),
+    ...(other.length === 0 ? [] : [{
+      key: "other",
+      label: otherLabel,
+      tasks: Object.freeze(other),
+    }]),
+  ]);
 }
 
 function configurationEntries(

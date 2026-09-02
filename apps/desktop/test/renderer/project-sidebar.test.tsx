@@ -236,6 +236,7 @@ describe("ProjectSidebar", () => {
         kind: "agent" as const,
         output_policy: "global" as const,
         phase: "conversing" as const,
+        project_id: PROJECT_A,
         revision: 1,
         run_count: 0,
         schema_version: 1 as const,
@@ -262,8 +263,13 @@ describe("ProjectSidebar", () => {
     expect(await screen.findByText("春季新品")).toBeDefined();
     expect(screen.queryByRole("button", { name: "春季新品" })).toBeNull();
     await userEvent.type(screen.getByRole("searchbox", { name: "搜索任务" }), "兔子");
-    expect(await screen.findByRole("button", { name: "兔子短片" })).toBeDefined();
-    expect(await screen.findByRole("button", { name: "兔子短片续集" })).toBeDefined();
+    const results = await screen.findByRole("region", { name: "任务搜索结果" });
+    expect(await within(results).findByText("春季新品")).toBeDefined();
+    expect(within(results).queryByRole("button", { name: "春季新品" })).toBeNull();
+    expect(within(results).getByText("其他")).toBeDefined();
+    expect(within(results).queryByRole("button", { name: "其他" })).toBeNull();
+    expect(within(results).getByRole("button", { name: "兔子短片" })).toBeDefined();
+    expect(within(results).getByRole("button", { name: "兔子短片续集" })).toBeDefined();
     expect(list).toHaveBeenCalledWith(expect.objectContaining({
       cursor: firstId,
       search: "兔子",
@@ -273,6 +279,18 @@ describe("ProjectSidebar", () => {
       kind: "task-session",
       task_session_id: firstId,
     });
+  });
+
+  it("places task search directly between New Task and the project heading", async () => {
+    const { api } = harness();
+    renderSidebar(api);
+
+    const sidebar = await screen.findByTestId("project-sidebar");
+    expect([...sidebar.children].slice(0, 3).map((element) => element.className)).toEqual([
+      "new-task-button",
+      "task-search-field",
+      "project-section-heading",
+    ]);
   });
 
   it("disables global and project quick creation while a task workflow is active", async () => {
@@ -302,8 +320,8 @@ describe("ProjectSidebar", () => {
     expect([...configuration.querySelectorAll("button")].map(({ textContent }) => textContent))
       .toEqual(["样式", "记忆", "知识", "技能", "设置"]);
     expect(within(sidebar).queryByText("配置")).toBeNull();
-    expect(sidebar.children[2]?.classList.contains("project-scroll-region")).toBe(true);
-    expect(sidebar.children[3]).toBe(configuration);
+    expect(sidebar.children[3]?.classList.contains("project-scroll-region")).toBe(true);
+    expect(sidebar.children[4]).toBe(configuration);
     expect(api.project.list).toHaveBeenCalledTimes(1);
   });
 
