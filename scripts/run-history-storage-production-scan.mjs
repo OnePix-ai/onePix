@@ -51,8 +51,6 @@ function assertHistoryFixtureGuard(source) {
   if (
     !/const\s+historyFixtureCapabilities\s*=\s*e2eMode\s*&&\s*readUtilityFixtureCapabilitySetting\([\s\S]*?app\.isPackaged\s*\?\s*["']packaged["']\s*:\s*["']development["'][\s\S]*?ONEPIX_HISTORY_STORAGE_FIXTURES/u
       .test(source) ||
-    !/const\s+historyImportRoot\s*=\s*historyFixtureCapabilities\s*\?/u
-      .test(source) ||
     !/const\s+historyExportRoot\s*=\s*historyFixtureCapabilities\s*\?/u
       .test(source)
   ) {
@@ -73,12 +71,12 @@ function assertRendererBoundary(source) {
   ) {
     throw new Error("History Storage raw path, dialog, or filesystem authority reached Preload");
   }
-  if (
-    !/history:\s*\{[\s\S]*?importLegacy\(\):\s*Promise/u.test(source) ||
-    !/history:\s*Object\.freeze\(\{[\s\S]*?importLegacy:\s*\(\)\s*=>\s*invoke\(ipcChannels\.historyImportLegacy,\s*\{\}\)/u
-      .test(source)
-  ) {
+  if (!/history:\s*\{[\s\S]*?exportTask\([\s\S]*?saveVideo\(/u.test(source) ||
+    !/history:\s*Object\.freeze\(\{[\s\S]*?exportTask:[\s\S]*?saveVideo:/u.test(source)) {
     throw new Error("History Storage strict Renderer history API is missing");
+  }
+  if (/\bimportLegacy\b|\bhistoryImportLegacy\b/u.test(source)) {
+    throw new Error("History Storage legacy import authority reached Preload");
   }
 }
 

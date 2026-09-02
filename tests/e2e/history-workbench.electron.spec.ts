@@ -148,7 +148,7 @@ test("runs the production History Workbench offline without leaking native paths
     await useEnglish(page);
     const initial = await diagnostics(electronApp);
 
-    await page.getByRole("button", { name: "Open Other history" }).click();
+    await page.getByRole("button", { name: "Other" }).click();
     await expect(page.getByText("1 tasks")).toBeVisible();
 
     await page.getByLabel("Search history").fill("missing task");

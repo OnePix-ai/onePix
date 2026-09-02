@@ -8,7 +8,6 @@ const HISTORY_METHODS = Object.freeze([
   "deleteTask",
   "exportTask",
   "get",
-  "importLegacy",
   "list",
   "resourceUsage",
   "saveVideo",
