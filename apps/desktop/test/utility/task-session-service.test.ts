@@ -2,6 +2,7 @@ import {
   taskConversationEventSchema,
   taskSessionSchema,
   type TaskConversationEventV1,
+  type TaskId,
   type TaskSessionId,
   type TaskSessionV1,
 } from "@onepix/domain";
@@ -17,7 +18,10 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import type { AgentConversationDecisionPort } from "@onepix/agent-runtime";
 
-import { UtilityTaskSessionService } from "../../src/utility/task-session/service.js";
+import {
+  UtilityTaskSessionService,
+  type TaskSessionPlanningResult,
+} from "../../src/utility/task-session/service.js";
 
 const taskSessionId = `task_session_${"a".repeat(26)}` as TaskSessionId;
 const operationId = `task_session_operation_${"b".repeat(26)}`;
@@ -95,7 +99,7 @@ function harness() {
     rolling_summary: "用户希望制作兔子短片，画风未确定。",
     schema_version: 1 as const,
   }));
-  const plan = vi.fn(async () => ({
+  const plan = vi.fn<() => Promise<TaskSessionPlanningResult>>(async () => ({
     agent_session_id: `agt_${"c".repeat(32)}`,
   }));
   const approve = vi.fn(async () => ({
@@ -106,6 +110,12 @@ function harness() {
     agent_session_id: `agt_${"c".repeat(32)}`,
   }));
   const cancelRun = vi.fn(async () => undefined);
+  const statusRun = vi.fn<(_: TaskId) => Promise<
+    | "cancelled"
+    | "completed"
+    | "failed"
+    | "running"
+    | undefined>>(async () => undefined);
   const deleteHistory = vi.fn(async () => undefined);
   return {
     conversations,
@@ -136,17 +146,54 @@ function harness() {
         plan,
         reject: vi.fn(),
       },
-      runs: { cancel: cancelRun },
+      runs: { cancel: cancelRun, status: statusRun },
       sessions,
     }),
     approve,
     cancelRun,
     deleteHistory,
     sessions,
+    statusRun,
   };
 }
 
 describe("UtilityTaskSessionService", () => {
+  it("retries an initial durable message without duplicating it after inference fails", async () => {
+    const { conversations, decide, service } = harness();
+    decide.mockRejectedValueOnce(new Error("provider failed"));
+    const request = createRequest("先做卡通风格");
+
+    await expect(service.createAgent(request)).rejects.toThrow("provider failed");
+    const recovered = await service.createAgent(request);
+
+    expect(recovered.phase).toBe("conversing");
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(conversations.values.get(taskSessionId)?.filter(({ payload }) =>
+      payload.type === "user.message"
+    )).toHaveLength(1);
+    expect(conversations.values.get(taskSessionId)?.some(({ payload }) =>
+      payload.type === "system.notice" && payload.notice === "process_unavailable"
+    )).toBe(true);
+  });
+
+  it("continues the initial message when a concurrent creator wins the session save", async () => {
+    const { conversations, decide, service, sessions } = harness();
+    const originalSave = sessions.save.bind(sessions);
+    vi.spyOn(sessions, "save").mockImplementationOnce(async (value, revision) => {
+      expect(revision).toBeNull();
+      await originalSave(value, revision);
+      return false;
+    });
+
+    const recovered = await service.createAgent(createRequest("先做卡通风格"));
+
+    expect(recovered.phase).toBe("conversing");
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(conversations.values.get(taskSessionId)?.filter(({ payload }) =>
+      payload.type === "user.message"
+    )).toHaveLength(1);
+  });
+
   it("persists an ordinary message and continues conversation without planning", async () => {
     const { conversations, decide, plan, service } = harness();
     await service.createAgent(createRequest());
@@ -219,6 +266,38 @@ describe("UtilityTaskSessionService", () => {
     });
     await expect(service.get({ schema_version: 1, task_session_id: taskSessionId }))
       .resolves.toMatchObject({ phase: "awaiting_approval" });
+  });
+
+  it("keeps a failed planning attempt retryable and exposes its safe diagnostic", async () => {
+    const { conversations, decide, plan, service } = harness();
+    decide.mockResolvedValueOnce({
+      assistant_message: "方案已准备好，请确认后执行。",
+      decision: "plan",
+      rolling_summary: "用户要求生成诊断视频。",
+      schema_version: 1,
+    });
+    plan.mockResolvedValueOnce({
+      agent_session_id: `agt_${"d".repeat(32)}`,
+      failure_code: "provider_configuration_invalid",
+      status: "failed",
+    });
+    await service.createAgent(createRequest());
+
+    const result = await service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"g".repeat(26)}`,
+      message: "生成诊断视频",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+
+    expect(result.phase).toBe("conversing");
+    expect(result.plan).toBeUndefined();
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toEqual({
+      code: "provider_configuration_invalid",
+      notice: "planning_failed",
+      type: "system.notice",
+    });
   });
 
   it("does not invoke the model twice for the same persisted send idempotency key", async () => {
@@ -321,6 +400,198 @@ describe("UtilityTaskSessionService", () => {
           task_id: "task_manual_run",
         })],
       });
+  });
+
+  it("retries terminal projection after a concurrent draft update wins the revision", async () => {
+    const { service, sessions } = harness();
+    const manualId = `task_session_${"4".repeat(26)}` as TaskSessionId;
+    const created = await service.createManual({
+      display_title: "并发保存任务",
+      draft: { kind: "motion", prompt: "兔子跳舞" },
+      idempotency_key: `task_session_operation_${"3".repeat(26)}`,
+      output_policy: "global",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    const running = await service.update({
+      expected_revision: created.revision,
+      idempotency_key: `task_session_operation_${"4".repeat(26)}`,
+      run_task_id: "task_concurrent_save",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    const originalSave = sessions.save.bind(sessions);
+    let releaseTerminalSave = (): void => undefined;
+    let terminalSaveStarted = (): void => undefined;
+    const started = new Promise<void>((resolve) => { terminalSaveStarted = resolve; });
+    const release = new Promise<void>((resolve) => { releaseTerminalSave = resolve; });
+    let delayed = false;
+    vi.spyOn(sessions, "save").mockImplementation(async (value, revision) => {
+      if (!delayed && value.phase === "idle" && value.last_outcome === "completed") {
+        delayed = true;
+        terminalSaveStarted();
+        await release;
+      }
+      return originalSave(value, revision);
+    });
+
+    const observing = service.observeRunOutcome("task_concurrent_save", "completed");
+    await started;
+    await service.update({
+      draft: { kind: "motion", prompt: "兔子在森林里跳舞" },
+      expected_revision: running.revision,
+      idempotency_key: `task_session_operation_${"5".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    releaseTerminalSave();
+    await observing;
+
+    await expect(service.get({ schema_version: 1, task_session_id: manualId }))
+      .resolves.toMatchObject({
+        last_outcome: "completed",
+        manual_draft: { kind: "motion", prompt: "兔子在森林里跳舞" },
+        phase: "idle",
+      });
+  });
+
+  it("reconciles a terminal outcome that arrives before a manual run is linked", async () => {
+    const { service } = harness();
+    const manualId = `task_session_${"6".repeat(26)}` as TaskSessionId;
+    const created = await service.createManual({
+      display_title: "极速完成任务",
+      draft: { kind: "motion", prompt: "兔子跳舞" },
+      idempotency_key: `task_session_operation_${"4".repeat(26)}`,
+      output_policy: "global",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+
+    await service.observeRunOutcome("task_fast_run", "completed");
+    const linked = await service.update({
+      expected_revision: created.revision,
+      idempotency_key: `task_session_operation_${"5".repeat(26)}`,
+      run_task_id: "task_fast_run",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+
+    expect(linked).toMatchObject({ last_outcome: "completed", phase: "idle" });
+    expect(linked.runs).toEqual([
+      expect.objectContaining({
+        artifact_available: true,
+        status: "completed",
+        task_id: "task_fast_run",
+      }),
+    ]);
+  });
+
+  it("rechecks a run link after an overlapping terminal scan publishes pending", async () => {
+    const { service, sessions } = harness();
+    const manualId = `task_session_${"7".repeat(26)}` as TaskSessionId;
+    const created = await service.createManual({
+      display_title: "并发完成任务",
+      draft: { kind: "motion", prompt: "兔子跳舞" },
+      idempotency_key: `task_session_operation_${"6".repeat(26)}`,
+      output_policy: "global",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    let releaseFirstScan = (): void => undefined;
+    let firstScanStarted = (): void => undefined;
+    const started = new Promise<void>((resolve) => { firstScanStarted = resolve; });
+    const release = new Promise<void>((resolve) => { releaseFirstScan = resolve; });
+    const list = vi.spyOn(sessions, "list");
+    list.mockImplementationOnce(async () => {
+      const snapshot = [...sessions.values.values()];
+      firstScanStarted();
+      await release;
+      return { items: snapshot };
+    });
+    list.mockImplementation(async () => ({ items: [...sessions.values.values()] }));
+
+    const observing = service.observeRunOutcome("task_overlapping_run", "completed");
+    await started;
+    const linked = await service.update({
+      expected_revision: created.revision,
+      idempotency_key: `task_session_operation_${"7".repeat(26)}`,
+      run_task_id: "task_overlapping_run",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    expect(linked).toMatchObject({ last_outcome: "completed", phase: "idle" });
+    releaseFirstScan();
+    await observing;
+
+    await expect(service.get({ schema_version: 1, task_session_id: manualId }))
+      .resolves.toMatchObject({ last_outcome: "completed", phase: "idle" });
+  });
+
+  it("projects each linked run from its own persisted status", async () => {
+    const { service, statusRun } = harness();
+    const manualId = `task_session_${"5".repeat(26)}` as TaskSessionId;
+    const created = await service.createManual({
+      display_title: "多版本任务",
+      draft: { kind: "motion", prompt: "兔子跳舞" },
+      idempotency_key: `task_session_operation_${"1".repeat(26)}`,
+      output_policy: "global",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    const first = await service.update({
+      expected_revision: created.revision,
+      idempotency_key: `task_session_operation_${"2".repeat(26)}`,
+      run_task_id: "task_first_run",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    await service.observeRunOutcome("task_first_run", "completed");
+    const afterFirst = await service.get({ schema_version: 1, task_session_id: manualId });
+    await service.update({
+      expected_revision: afterFirst.revision,
+      idempotency_key: `task_session_operation_${"3".repeat(26)}`,
+      run_task_id: "task_second_run",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    await service.observeRunOutcome("task_second_run", "failed");
+    statusRun.mockImplementation(async (taskId) =>
+      taskId === "task_first_run" ? "completed" : "failed"
+    );
+
+    await expect(service.get({ schema_version: 1, task_session_id: manualId }))
+      .resolves.toMatchObject({
+        runs: [
+          { artifact_available: true, status: "completed", task_id: "task_first_run" },
+          { artifact_available: false, status: "failed", task_id: "task_second_run" },
+        ],
+      });
+    expect(first.phase).toBe("running");
+  });
+
+  it("reconciles a persisted running session when its latest run is terminal", async () => {
+    const { service, sessions, statusRun } = harness();
+    const manualId = `task_session_${"4".repeat(26)}` as TaskSessionId;
+    sessions.values.set(manualId, taskSessionSchema.parse({
+      agent_session_ids: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: "中断任务",
+      kind: "manual",
+      manual_draft: { kind: "motion", prompt: "兔子跳舞" },
+      output_policy: "global",
+      phase: "running",
+      revision: 0,
+      run_task_ids: ["task_interrupted_run"],
+      schema_version: 1,
+      task_session_id: manualId,
+      updated_at: "2026-09-02T00:00:00.000Z",
+    }));
+    statusRun.mockResolvedValueOnce("failed");
+
+    await service.initialize();
+
+    await expect(service.get({ schema_version: 1, task_session_id: manualId }))
+      .resolves.toMatchObject({ last_outcome: "failed", phase: "idle" });
   });
 
   it("retains a persistence warning when linked run deletion only partially succeeds", async () => {

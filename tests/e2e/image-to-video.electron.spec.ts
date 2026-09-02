@@ -109,6 +109,8 @@ async function crashUtility(app: ElectronApplication): Promise<void> {
 }
 
 async function waitForMotion(page: Page): Promise<void> {
+  const edit = page.getByRole("button", { name: "Edit and generate again" });
+  if (await edit.isVisible().catch(() => false)) await edit.click();
   await expect.poll(() => page.evaluate(async () => {
     try {
       await window.onePix.health.get();
@@ -215,7 +217,7 @@ async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> 
 }
 
 async function playableDuration(page: Page): Promise<number> {
-  const video = page.getByLabel("Completed video");
+  const video = page.getByLabel(/^(?:Completed video|Final video)$/u);
   await expect(video).toBeVisible();
   return video.evaluate(async (element) => {
     const media = element as HTMLVideoElement;
@@ -244,6 +246,13 @@ async function playableDuration(page: Page): Promise<number> {
   });
 }
 
+async function selectGeneratedVersion(page: Page, ordinal: number): Promise<void> {
+  const versions = page.getByRole("combobox", { name: "Select generated version" });
+  await expect(versions.getByRole("option", { name: `Version ${String(ordinal)}` }))
+    .toBeAttached();
+  await versions.selectOption({ label: `Version ${String(ordinal)}` });
+}
+
 async function layoutSnapshot(page: Page): Promise<{
   readonly actionReachable: boolean;
   readonly activityBelowForm: boolean;
@@ -253,10 +262,12 @@ async function layoutSnapshot(page: Page): Promise<{
   readonly overflow: boolean;
 }> {
   return page.evaluate(() => {
-    const form = document.querySelector(".image-to-video-form")?.getBoundingClientRect();
-    const activity = document.querySelector(".task-activity-card")?.getBoundingClientRect();
+    const form = (document.querySelector(".image-to-video-form") ??
+      document.querySelector(".manual-task-editor"))?.getBoundingClientRect();
+    const activity = (document.querySelector(".task-activity-card") ??
+      document.querySelector(".task-run-panel"))?.getBoundingClientRect();
     const action = document.querySelector<HTMLButtonElement>(
-      ".image-to-video-form .action-button",
+      ".image-to-video-form .action-button, .manual-task-editor .action-button",
     );
     action?.scrollIntoView({ block: "center" });
     const actionBox = action?.getBoundingClientRect();
@@ -266,6 +277,9 @@ async function layoutSnapshot(page: Page): Promise<{
       document.querySelector(".motion-prompt-field")?.getBoundingClientRect(),
       document.querySelector(".motion-capability-field")?.getBoundingClientRect(),
       document.querySelector(".quick-create-actions")?.getBoundingClientRect(),
+      document.querySelector(".manual-task-editor textarea")?.getBoundingClientRect(),
+      document.querySelector(".manual-task-editor .task-session-composer-actions")
+        ?.getBoundingClientRect(),
     ].filter((box): box is DOMRect => box !== undefined);
     const controlsOverlap = regions.some((left, index) =>
       regions.slice(index + 1).some((right) =>
@@ -372,6 +386,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await replacePrompt(page, "[onepix-fixture-delay-once] Cancel this motion.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(2);
+    await selectGeneratedVersion(page, 2);
     const cancelledTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     const cancelledManifest = await resourceManifest(profilePath, cancelledTaskId);
     await waitForStage(profilePath, cancelledTaskId, "generate_video");
@@ -385,6 +400,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await replacePrompt(page, "[onepix-fixture-delay-once] Recover this motion.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(3);
+    await selectGeneratedVersion(page, 3);
     const resumedTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     const resumedManifest = await resourceManifest(profilePath, resumedTaskId);
     await waitForStage(profilePath, resumedTaskId, "generate_video");
@@ -396,7 +412,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
       timeout: 20_000,
     }).toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    expect(await terminalStatus(page)).toBe("Completed");
+    await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 75_000 });
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     expect(await layoutSnapshot(page)).toEqual({

@@ -11,12 +11,16 @@ import { newTaskSessionOperationId } from "./task-session-identities.js";
 export function ManualTaskEditor({
   api,
   detail,
+  onCancelLatestRun,
   onEditAndRerun,
   operation,
   run,
 }: {
   readonly api: Pick<OnePixApi, "taskSession">;
   readonly detail: TaskSessionDetailViewV1;
+  readonly onCancelLatestRun?: (
+    detail: TaskSessionDetailViewV1,
+  ) => Promise<TaskSessionDetailViewV1>;
   readonly onEditAndRerun?: (detail: TaskSessionDetailViewV1) => void | Promise<void>;
   readonly operation?: TaskSessionOperation;
   readonly run: (
@@ -47,12 +51,15 @@ export function ManualTaskEditor({
           <button
             className="secondary-button secondary-button--danger"
             disabled={operation !== undefined}
-            onClick={() => void run("cancelling", (current) => api.taskSession.cancel({
-              expected_revision: current.revision,
-              idempotency_key: newTaskSessionOperationId(),
-              schema_version: 1,
-              task_session_id: current.task_session_id,
-            }))}
+            onClick={() => void run("cancelling", (current) =>
+              onCancelLatestRun === undefined
+                ? api.taskSession.cancel({
+                expected_revision: current.revision,
+                idempotency_key: newTaskSessionOperationId(),
+                schema_version: 1,
+                task_session_id: current.task_session_id,
+              })
+                : onCancelLatestRun(current))}
             type="button"
           >
             <Square aria-hidden="true" size={15} />

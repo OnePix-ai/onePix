@@ -338,6 +338,40 @@ describe("DefaultTaskCoordinator", () => {
     expect(JSON.stringify(harness.published)).not.toContain("/private/project/secret");
   });
 
+  test("persists the safe diagnostic from an execution-emitted failed terminal", async () => {
+    const harness = createHarness();
+    const providerFailure = {
+      code: "PROVIDER_TRANSIENT" as const,
+      message: "Text provider is temporarily unavailable",
+      retryable: true,
+    };
+    harness.execution.startImplementation = async (
+      _taskId,
+      _request,
+      _providerScope,
+      observer,
+    ) => {
+      await observer.onEvent({
+        event: {
+          error: providerFailure,
+          schema_version: 1,
+          sequence: 0,
+          timestamp: NOW,
+          type: "pipeline.failed",
+        },
+        kind: "pipeline",
+      });
+      return { error: providerFailure, status: "failed" };
+    };
+
+    await harness.coordinator.start(TASK_ID, REQUEST);
+
+    expect(harness.taskStore.saved.at(-1)).toMatchObject({
+      error: providerFailure,
+      status: "failed",
+    });
+  });
+
   test("never finalizes failed or cancelled execution", async () => {
     const completionCalls: TaskId[] = [];
     for (const status of ["failed", "cancelled"] as const) {

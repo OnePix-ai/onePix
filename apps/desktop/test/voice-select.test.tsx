@@ -53,10 +53,12 @@ function Harness({
   api,
   initialVoiceId,
   initialSelection,
+  templateSelection,
 }: {
   readonly api: Pick<OnePixApi["providers"], "voices">;
   readonly initialVoiceId?: string;
   readonly initialSelection: CapabilitySelection;
+  readonly templateSelection?: CapabilitySelection;
 }): React.JSX.Element {
   const [speechSelection, setSpeechSelection] = useState(initialSelection);
   const voice = useProfileVoiceSelection(
@@ -64,6 +66,7 @@ function Harness({
     speechSelection,
     true,
     initialVoiceId,
+    templateSelection,
   );
   return (
     <>
@@ -80,6 +83,23 @@ function Harness({
 afterEach(cleanup);
 
 describe("VoiceSelect", () => {
+  it("does not apply a template voice after the speech provider changed", async () => {
+    const voices = vi.fn<OnePixApi["providers"]["voices"]>()
+      .mockResolvedValue(result(PROFILE_B, "voice-b"));
+    render(
+      <Harness
+        api={{ voices }}
+        initialSelection={selection(PROFILE_B)}
+        initialVoiceId="voice-a"
+        templateSelection={selection(PROFILE_A)}
+      />,
+    );
+
+    await screen.findByRole("option", { name: "Narrator voice-b" });
+    expect(screen.getByLabelText("Selected voice").textContent).toBe("");
+    expect(screen.getByLabelText("Voice blocked").textContent).toBe("true");
+  });
+
   it("applies an initial template voice only to the first provider profile", async () => {
     const voices = vi.fn<OnePixApi["providers"]["voices"]>()
       .mockResolvedValueOnce(result(PROFILE_A, "voice-a"))

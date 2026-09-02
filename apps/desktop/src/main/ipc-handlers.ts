@@ -1083,6 +1083,7 @@ class HandlerRegistration implements Registration {
   }
 
   #activateBatchSubscription(entry: SenderEntry, batchId: string): void {
+    const wasReady = entry.readyBatches.has(batchId);
     entry.readyBatches.add(batchId);
     const pending = entry.pendingBatchEvents.get(batchId) ?? [];
     entry.pendingBatchEvents.delete(batchId);
@@ -1093,6 +1094,10 @@ class HandlerRegistration implements Registration {
         this.#invalidateEntry(entry);
         throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
       }
+    }
+    if (wasReady && pending.length === 0) {
+      const current = this.#batchActivities.get(batchId);
+      if (current !== undefined) this.#deliverBatchActivity(entry, batchId, current);
     }
     if (this.#terminalBatches.has(batchId)) {
       this.#releaseBatchCapture(entry, batchId);

@@ -219,7 +219,9 @@ async function useEnglish(page: Page): Promise<void> {
 }
 
 async function playableDuration(page: Page): Promise<number> {
-  const video = page.getByLabel("Completed video");
+  const video = page.locator(
+    'video[aria-label="Completed video"], video[aria-label="Final video"]',
+  );
   await expect(video).toBeVisible();
   return video.evaluate(async (element) => {
     const media = element as HTMLVideoElement;
@@ -251,13 +253,19 @@ async function playableDuration(page: Page): Promise<number> {
 }
 
 async function layoutSnapshot(page: Page): Promise<LayoutSnapshot> {
-  await page.locator(".quick-create-actions .action-button")
+  await page.locator(
+    ".quick-create-actions .action-button, .task-session-composer-actions .action-button",
+  ).first()
     .scrollIntoViewIfNeeded();
   return page.evaluate(() => {
-    const form = document.querySelector(".quick-create-form")?.getBoundingClientRect();
-    const activity = document.querySelector(".task-activity-card")?.getBoundingClientRect();
+    const form = document.querySelector(
+      ".quick-create-form, .manual-task-editor",
+    )?.getBoundingClientRect();
+    const activity = document.querySelector(
+      ".task-activity-card, .task-run-panel",
+    )?.getBoundingClientRect();
     const action = document.querySelector<HTMLButtonElement>(
-      ".quick-create-actions .action-button",
+      ".quick-create-actions .action-button, .task-session-composer-actions .action-button",
     );
     const actionBox = action?.getBoundingClientRect();
     const clippedControls = [
@@ -353,6 +361,18 @@ async function terminalStatus(page: Page, timeout = 75_000): Promise<string> {
   return (await page.locator(".task-status").textContent())?.trim().toLowerCase() ?? "";
 }
 
+async function editAndGenerateAgain(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Edit and generate again" }).click();
+  await waitForReady(page);
+}
+
+async function selectGeneratedVersion(page: Page, ordinal: number): Promise<void> {
+  const versions = page.getByRole("combobox", { name: "Select generated version" });
+  await expect(versions.getByRole("option", { name: `Version ${String(ordinal)}` }))
+    .toBeAttached();
+  await versions.selectOption({ label: `Version ${String(ordinal)}` });
+}
+
 async function filesNamed(
   root: string,
   name: string,
@@ -442,6 +462,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "settings",
       "storage",
       "task",
+      "taskSession",
       "templates",
       "updates",
     ]);
@@ -463,7 +484,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     });
     expect(await terminalStatus(page)).toBe("completed");
     await expect(page.getByRole("list", { name: "Task warnings" })).toContainText(
-      "Task metadata could not be saved",
+      "Some task history could not be saved",
     );
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
@@ -479,13 +500,14 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     await page.screenshot({ path: wideScreenshot, scale: "css" });
     await expectNonblankScreenshot(wideScreenshot, 1280, 800);
 
-    await waitForReady(page);
+    await editAndGenerateAgain(page);
     await page.getByRole("button", { name: "Fixed" }).click();
     await expect(page.getByRole("combobox", { name: "Split mode" })).toBeVisible();
     await page.getByRole("textbox", { name: "Script" }).fill(
       "[onepix-fixture-fail-until-resume] Fixed failure.",
     );
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await selectGeneratedVersion(page, 2);
     await expect(page.locator(".task-status")).toHaveText("Failed", {
       timeout: 20_000,
     });
@@ -499,10 +521,11 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "Text provider is temporarily unavailable",
     );
     await page.getByRole("button", { name: "Resume task" }).click();
-    await expect(page.locator(".task-status")).toHaveText(/^(?:Resuming|Running|Completed)$/u);
-    expect(await terminalStatus(page)).toBe("completed");
+    await expect(page.locator(".task-status")).toHaveText("Completed", {
+      timeout: 75_000,
+    });
 
-    await waitForReady(page);
+    await editAndGenerateAgain(page);
     await page.getByRole("button", { name: "Generate" }).click();
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill(
@@ -518,11 +541,12 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       .poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCancel);
     await page.getByRole("button", { name: "Cancel task" }).click();
+    await selectGeneratedVersion(page, 3);
     await expect(page.locator(".task-status")).toHaveText("Cancelled", {
       timeout: 20_000,
     });
 
-    await waitForReady(page);
+    await editAndGenerateAgain(page);
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill(
       "[onepix-fixture-delay-once] Interrupt and resume.",
@@ -536,6 +560,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       .poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCrash);
     await crashUtility(app);
+    await selectGeneratedVersion(page, 4);
     await expect(page.locator(".task-status")).toHaveText("Interrupted", {
       timeout: 20_000,
     });
@@ -545,8 +570,9 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       })
       .toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    await expect(page.locator(".task-status")).toHaveText(/^(?:Resuming|Running|Completed)$/u);
-    expect(await terminalStatus(page)).toBe("completed");
+    await expect(page.locator(".task-status")).toHaveText("Completed", {
+      timeout: 75_000,
+    });
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     await page.setViewportSize({ height: 844, width: 390 });
@@ -751,6 +777,7 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
         template_id: "openai-compatible",
       });
     });
+    await editAndGenerateAgain(page);
     await waitForReady(page);
     await textProvider.selectOption(STAGING_SELECTION_KEY);
     await speechProvider.selectOption(STAGING_SELECTION_KEY);
@@ -758,6 +785,8 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
     await page.getByRole("textbox", { name: "Script" }).fill("Exact Staging selection.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(2);
+    await selectGeneratedVersion(page, 2);
+    await terminalStatus(page);
 
     const afterDrift = await diagnostics(app);
     expect(afterDrift.taskStarts[0]).toEqual(firstAtStart);
@@ -867,6 +896,10 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
     await expect(visualProvider).toHaveValue(DETERMINISTIC_SELECTION_KEY);
     const terminalStatuses: string[] = [];
     for (const expectedStarts of [1, 2]) {
+      if (expectedStarts > 1) {
+        await editAndGenerateAgain(page);
+        await waitForReady(page);
+      }
       await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
       await page.getByRole("textbox", { name: "Script" }).fill(
         `Named LLM exact selection ${String(expectedStarts)}.`,
@@ -874,6 +907,7 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
       await page.getByRole("button", { exact: true, name: "Create" }).click();
       await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
         .toBe(expectedStarts);
+      await selectGeneratedVersion(page, expectedStarts);
       const start = (await diagnostics(app)).taskStarts.at(-1)!;
       const text = start.selections.find(({ purpose }) => purpose === "text");
       expect(text).toEqual({ purpose: "text", selection });

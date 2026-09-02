@@ -146,7 +146,7 @@ test("runs the production History Workbench offline without leaking native paths
     await useEnglish(page);
     const initial = await diagnostics(electronApp);
 
-    await page.getByRole("button", { exact: true, name: "Other" }).click();
+    await page.getByRole("button", { name: "Open Other history" }).click();
     await expect(page.getByText("No history yet")).toBeVisible();
     await page.getByRole("button", { name: "Import legacy history" }).first().click();
     await expect(page.getByText(/1 imported/iu)).toBeVisible();

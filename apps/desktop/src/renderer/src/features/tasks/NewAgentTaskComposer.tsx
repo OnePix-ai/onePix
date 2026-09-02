@@ -4,6 +4,7 @@ import { Send, Sparkles } from "lucide-react";
 import { useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
+import { useAgentSession } from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import {
   newTaskSessionId,
@@ -17,7 +18,7 @@ export function NewAgentTaskComposer({
   utilityReady,
   workspace,
 }: {
-  readonly api: Pick<OnePixApi, "taskSession">;
+  readonly api: Pick<OnePixApi, "agent" | "taskSession">;
   readonly contextControls?: React.ReactNode;
   readonly onCreated: (taskSessionId: TaskSessionId) => void;
   readonly utilityReady: boolean;
@@ -27,40 +28,67 @@ export function NewAgentTaskComposer({
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [pendingAttempt, setPendingAttempt] = useState<{
+    readonly displayTitle: string;
+    readonly idempotencyKey: ReturnType<typeof newTaskSessionOperationId>;
+    readonly message: string;
+    readonly outputPolicy: TaskWorkspaceSelectionV1["output_policy"];
+    readonly projectId?: NonNullable<TaskWorkspaceSelectionV1["project_id"]>;
+    readonly taskSessionId: ReturnType<typeof newTaskSessionId>;
+  }>();
+  const agent = useAgentSession(api.agent, utilityReady, {
+    recoverExistingSession: false,
+  });
+  const agentReady = utilityReady && agent.availability?.available === true;
 
   const create = async (generate: boolean): Promise<void> => {
     const text = message.trim();
-    if (busy || !utilityReady || text.length === 0) return;
+    if (busy || !agentReady || text.length === 0) return;
     setBusy(true);
     setError(undefined);
-    const taskSessionId = newTaskSessionId();
+    const attempt = pendingAttempt ?? {
+      displayTitle: workspace.display_title,
+      idempotencyKey: newTaskSessionOperationId(),
+      message: text,
+      outputPolicy: workspace.output_policy,
+      ...(workspace.project_id === undefined ? {} : { projectId: workspace.project_id }),
+      taskSessionId: newTaskSessionId(),
+    };
+    if (pendingAttempt === undefined) setPendingAttempt(attempt);
     try {
       const created = await api.taskSession.createAgent({
-        display_title: workspace.display_title,
-        idempotency_key: newTaskSessionOperationId(),
-        output_policy: workspace.output_policy,
-        ...(workspace.project_id === undefined ? {} : { project_id: workspace.project_id }),
+        display_title: attempt.displayTitle,
+        idempotency_key: attempt.idempotencyKey,
+        initial_message: attempt.message,
+        output_policy: attempt.outputPolicy,
+        ...(attempt.projectId === undefined ? {} : { project_id: attempt.projectId }),
         schema_version: 1,
-        task_session_id: taskSessionId,
+        task_session_id: attempt.taskSessionId,
       });
-      onCreated(taskSessionId);
-      const replied = await api.taskSession.send({
-        expected_revision: created.revision,
-        idempotency_key: newTaskSessionOperationId(),
-        message: text,
-        schema_version: 1,
-        task_session_id: taskSessionId,
-      });
-      if (generate && replied.phase !== "awaiting_approval") {
+      if (generate && created.phase !== "awaiting_approval") {
         await api.taskSession.generate({
-          expected_revision: replied.revision,
+          expected_revision: created.revision,
           idempotency_key: newTaskSessionOperationId(),
           schema_version: 1,
-          task_session_id: taskSessionId,
+          task_session_id: attempt.taskSessionId,
         });
       }
+      onCreated(attempt.taskSessionId);
     } catch (candidate) {
-      setError(taskSessionError(candidate, t("taskSession.error.create")));
+      try {
+        const persisted = await api.taskSession.get({
+          schema_version: 1,
+          task_session_id: attempt.taskSessionId,
+        });
+        onCreated(persisted.task_session_id);
+      } catch (recoveryError) {
+        if (["TASK_SESSION_NOT_FOUND", "not_found", "task_session_not_found"].includes(
+          taskSessionErrorCode(recoveryError),
+        )) {
+          setPendingAttempt(undefined);
+        }
+        setError(taskSessionError(candidate, t("taskSession.error.create")));
+      }
     } finally {
       setBusy(false);
     }
@@ -77,17 +105,20 @@ export function NewAgentTaskComposer({
         <span>{t("agent.goal.label")}</span>
         <textarea
           aria-label={t("agent.goal.label")}
-          disabled={busy}
+          disabled={busy || pendingAttempt !== undefined}
           onChange={(event) => setMessage(event.currentTarget.value)}
           placeholder={t("agent.goal.placeholder")}
           value={message}
         />
       </label>
       {error === undefined ? null : <p className="inline-error" role="alert">{error}</p>}
+      {agent.availability?.available === false ? (
+        <p className="inline-status" role="status">{t("agent.status.unavailable")}</p>
+      ) : null}
       <div className="task-session-composer-actions">
         <button
           className="secondary-button"
-          disabled={busy || !utilityReady || message.trim().length === 0}
+          disabled={busy || !agentReady || message.trim().length === 0}
           onClick={() => void create(false)}
           type="button"
         >
@@ -96,7 +127,7 @@ export function NewAgentTaskComposer({
         </button>
         <button
           className="action-button"
-          disabled={busy || !utilityReady || message.trim().length === 0}
+          disabled={busy || !agentReady || message.trim().length === 0}
           onClick={() => void create(true)}
           type="button"
         >
@@ -109,9 +140,12 @@ export function NewAgentTaskComposer({
 }
 
 function taskSessionError(candidate: unknown, fallback: string): string {
-  const code = typeof candidate === "object" && candidate !== null &&
+  return `${fallback} (${taskSessionErrorCode(candidate)})`;
+}
+
+function taskSessionErrorCode(candidate: unknown): string {
+  return typeof candidate === "object" && candidate !== null &&
       "code" in candidate && typeof candidate.code === "string"
     ? candidate.code
     : "internal_error";
-  return `${fallback} (${code})`;
 }

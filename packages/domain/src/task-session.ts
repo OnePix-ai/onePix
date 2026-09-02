@@ -178,8 +178,10 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
     type: z.literal("process.activity"),
   }).strict(),
   z.object({
+    code: z.string().regex(/^[a-z0-9_]{1,64}$/u).optional(),
     notice: z.enum([
       "conversation_interrupted",
+      "planning_failed",
       "planning_interrupted",
       "process_unavailable",
       "task_cancelled",

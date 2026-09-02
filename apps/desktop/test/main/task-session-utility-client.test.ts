@@ -44,6 +44,7 @@ class FakeSupervisor {
     return () => this.ready.delete(listener);
   }
   generationReady(): void { for (const listener of this.ready) listener(); }
+  generationDisposed(): void { for (const listener of this.disposed) listener(); }
   emit(event: UtilityEvent): void { for (const listener of this.events) listener(event); }
 }
 
@@ -92,5 +93,43 @@ describe("TaskSessionUtilityClient", () => {
       type: "task-session.changed",
     }));
     expect(received).toEqual([event]);
+  });
+
+  it("refreshes subscribed task sessions after Utility restart", async () => {
+    const supervisor = new FakeSupervisor();
+    let requestNumber = 0;
+    const client = new TaskSessionUtilityClient({
+      clock: { now: () => new Date("2026-09-02T00:00:02.000Z") },
+      nextRequestId: () => `task_session_request_${String(++requestNumber).padStart(4, "0")}`,
+      requestTimeoutMs: 1_000,
+      supervisor,
+      timer: { clearTimeout() {}, setTimeout() { return 1; } },
+    });
+    supervisor.generationReady();
+    const received: unknown[] = [];
+    client.subscribe(taskSessionId, (event) => received.push(event));
+
+    supervisor.generationDisposed();
+    supervisor.generationReady();
+    const refresh = supervisor.commands.at(-1)!;
+    expect(refresh).toMatchObject({
+      request: { task_session_id: taskSessionId },
+      type: "task-session.get",
+    });
+    supervisor.emit(utilityEventSchema.parse({
+      detail: { ...detail, phase: "idle", revision: 1 },
+      request_id: refresh.request_id,
+      schema_version: 1,
+      timestamp: "2026-09-02T00:00:02.000Z",
+      type: "task-session.detail",
+    }));
+
+    await expect.poll(() => received.length).toBe(1);
+    expect(received).toEqual([
+      expect.objectContaining({
+        detail: expect.objectContaining({ phase: "idle", revision: 1 }),
+        task_session_id: taskSessionId,
+      }),
+    ]);
   });
 });

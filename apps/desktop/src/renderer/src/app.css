@@ -902,6 +902,10 @@ button:disabled {
   position: relative;
 }
 
+.project-row--project {
+  grid-template-columns: 30px minmax(0, 1fr) 30px 30px 30px;
+}
+
 .project-row[aria-current="page"],
 .project-task-row[aria-current="page"] {
   background: color-mix(in srgb, var(--color-surface) 86%, var(--color-accent) 14%);

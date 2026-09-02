@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { historyStatusLabel } from "../history/history-format.js";
 
 export function selectDefaultRun(
   runs: readonly TaskSessionRunSummaryV1[],
@@ -18,14 +19,14 @@ export function TaskRunPanel({
   api,
   runs,
 }: {
-  readonly api: Pick<OnePixApi, "history">;
+  readonly api: Pick<OnePixApi, "history" | "task">;
   readonly runs: readonly TaskSessionRunSummaryV1[];
 }): React.JSX.Element | null {
   const { t } = useI18n();
   const [details, setDetails] = useState<ReadonlyMap<TaskId, HistoryDetailV1>>(new Map());
   const [selected, setSelected] = useState<TaskId>();
   const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState<"export" | "load" | "save">();
+  const [busy, setBusy] = useState<"export" | "load" | "resume" | "save">();
   const [reloadRevision, setReloadRevision] = useState(0);
   const generation = useRef(0);
   const runKey = runs.map((run) => [
@@ -93,6 +94,20 @@ export function TaskRunPanel({
     }
   };
 
+  const resume = async (): Promise<void> => {
+    if (selected === undefined || busy !== undefined) return;
+    setBusy("resume");
+    setError(undefined);
+    try {
+      await api.task.resume(selected);
+      setReloadRevision((revision) => revision + 1);
+    } catch {
+      setError(t("tasks.activity.action.controlFailed"));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
   return (
     <section className="task-run-panel" aria-labelledby="task-run-heading">
       <div className="task-session-section-heading">
@@ -119,9 +134,20 @@ export function TaskRunPanel({
         <p>{t("taskSession.runs.unavailable")}</p>
       ) : (
         <>
-          <div className={`history-status history-status--${detail.summary.status}`}>
-            {detail.summary.status}
+          <div className={`history-status history-status--${detail.summary.status} task-status`}>
+            {historyStatusLabel(detail.summary.status, t)}
           </div>
+          {(detail.warnings ?? []).length === 0 ? null : (
+            <ul aria-label={t("tasks.activity.warnings")} className="task-warnings">
+              {(detail.warnings ?? []).map((warning) => <li key={warning}>{warning}</li>)}
+            </ul>
+          )}
+          {detail.terminal_diagnostic == null ? null : (
+            <div className="history-diagnostic" role="alert">
+              <code>{detail.terminal_diagnostic.code}</code>
+              <p>{detail.terminal_diagnostic.message}</p>
+            </div>
+          )}
           {detail.final_media === undefined ? (
             <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
           ) : (
@@ -134,6 +160,17 @@ export function TaskRunPanel({
             />
           )}
           <div className="task-run-actions">
+            {detail.summary.resumable || detail.terminal_diagnostic?.retryable === true ? (
+              <button
+                className="secondary-button"
+                disabled={busy !== undefined}
+                onClick={() => void resume()}
+                type="button"
+              >
+                <RefreshCw aria-hidden="true" size={16} />
+                {t("tasks.activity.resume")}
+              </button>
+            ) : null}
             <button
               className="secondary-button"
               disabled={busy !== undefined || detail.final_media === undefined}

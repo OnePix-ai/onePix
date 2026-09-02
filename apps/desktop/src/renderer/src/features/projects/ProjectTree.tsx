@@ -9,6 +9,7 @@ import type { ProjectId, TaskId, TaskSessionId } from "@onepix/domain";
 import {
   ChevronDown,
   ChevronRight,
+  History,
   Pencil,
   Plus,
   RotateCcw,
@@ -150,7 +151,7 @@ function ProjectGroup({
       <div
         aria-current={destination.kind === "project" &&
           destination.project_id === project.project_id ? "page" : undefined}
-        className="project-row"
+        className="project-row project-row--project"
       >
         <button
           aria-label={t(expanded ? "workspace.project.collapse" : "workspace.project.expand", {
@@ -204,6 +205,15 @@ function ProjectGroup({
         )}
         {renaming ? null : (
           <>
+            <button
+              aria-label={t("workspace.project.openHistory", { name: project.display_name })}
+              className="icon-button project-history-button"
+              onClick={() => onNavigate({ kind: "project", project_id: project.project_id })}
+              title={t("workspace.project.openHistory", { name: project.display_name })}
+              type="button"
+            >
+              <History aria-hidden="true" size={15} />
+            </button>
             <button
               aria-label={t("workspace.project.newTask", {
                 name: project.display_name,
@@ -320,6 +330,15 @@ function OtherGroup({
         <span className="project-row-label project-row-label--static">
           <span>{name}</span>
         </span>
+        <button
+          aria-label={t("workspace.project.openHistory", { name })}
+          className="icon-button project-history-button"
+          onClick={() => onNavigate({ kind: "other" })}
+          title={t("workspace.project.openHistory", { name })}
+          type="button"
+        >
+          <History aria-hidden="true" size={15} />
+        </button>
       </div>
       {expanded ? (
         <GroupTasks

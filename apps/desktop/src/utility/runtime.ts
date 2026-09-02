@@ -191,6 +191,10 @@ export interface UtilityRuntimeOptions {
     dispose(): void;
     handle(command: UtilityCommand): Promise<void>;
     initialize(): Promise<void>;
+    observeRunOutcome?(
+      taskId: TaskId,
+      outcome: "cancelled" | "completed" | "failed",
+    ): Promise<void>;
   };
 }
 
@@ -1138,6 +1142,17 @@ export function createUtilityRuntime(
   const isLiveBatch = (state: ActiveBatch): boolean =>
     !disposed && !state.terminal && activeBatch === state;
 
+  const observeBatchOutcome = async (
+    taskId: TaskId,
+    outcome: "cancelled" | "completed" | "failed",
+  ): Promise<void> => {
+    try {
+      await options.taskSessionService?.observeRunOutcome?.(taskId, outcome);
+    } catch {
+      // A task-session projection must not suppress the authoritative Batch terminal event.
+    }
+  };
+
   const postBatchActivity = (
     state: ActiveBatch,
     activity: BatchActivityV1,
@@ -1235,7 +1250,7 @@ export function createUtilityRuntime(
       childTaskIds: command.child_task_ids,
       input: command.input,
     }, state.controller.signal, observer).then(
-      (result) => {
+      async (result) => {
         if (!isLiveBatch(state)) return;
         state.summary = result;
         state.items = projectBatchSummary(state, result);
@@ -1243,12 +1258,14 @@ export function createUtilityRuntime(
           ? "cancelled" as const
           : "completed" as const;
         state.terminal = true;
+        await observeBatchOutcome(state.command.batch_id, phase);
         postBatchActivity(state, createBatchActivity(state, phase));
       },
-      (error: unknown) => {
+      async (error: unknown) => {
         if (!isLiveBatch(state)) return;
         const normalized = normalizeBatchRuntimeFailure(error);
         state.terminal = true;
+        await observeBatchOutcome(state.command.batch_id, "failed");
         postBatchActivity(
           state,
           failedBatchActivity(state, normalized),
@@ -2520,12 +2537,12 @@ export function createUtilityRuntime(
         startupController.signal.throwIfAborted();
         await options.historyService?.reconcile(startupController.signal);
         startupController.signal.throwIfAborted();
-        await options.taskSessionService?.initialize();
-        startupController.signal.throwIfAborted();
         const recovery = await options.mediaRecovery?.recover();
         const interrupted = recovery === undefined
           ? await options.coordinator?.interruptAll() ?? []
           : [];
+        startupController.signal.throwIfAborted();
+        await options.taskSessionService?.initialize();
         const taskIds = [...new Set([
           ...(recovery?.interrupted_task_ids ?? []),
           ...interrupted,

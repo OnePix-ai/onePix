@@ -1417,6 +1417,10 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Collapse Other" }));
     expect(within(main).getByRole("heading", { name: "Quick Create" })).toBeDefined();
     expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Open Other history" }));
+    expect(await within(main).findByRole("heading", { name: "History" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(await within(main).findByRole("heading", { name: "Quick Create" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(await within(main).findByRole("heading", { name: "Providers" }))

@@ -7,6 +7,7 @@ import type { OnePixApi } from "../../../../preload/api.js";
 import { useTaskSession } from "../../hooks/useTaskSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentTaskConversation } from "./AgentTaskConversation.js";
+import { BatchSessionRunPanel } from "./BatchSessionRunPanel.js";
 import { ManualTaskEditor } from "./ManualTaskEditor.js";
 import { TaskRunPanel } from "./TaskRunPanel.js";
 
@@ -82,6 +83,14 @@ export function TaskSessionRoute({
         <ManualTaskEditor
           api={api}
           detail={detail}
+          {...(detail.manual_draft?.kind !== "batch" || detail.runs.at(-1) === undefined
+            ? {}
+            : {
+              onCancelLatestRun: async (current: TaskSessionDetailViewV1) => {
+                await api.batch.cancel(detail.runs.at(-1)!.task_id);
+                return current;
+              },
+            })}
           {...(onEditManual === undefined ? {} : {
             onEditAndRerun: async (current: TaskSessionDetailViewV1) => {
               let preset: TaskCreationPresetV1 | undefined;
@@ -103,7 +112,15 @@ export function TaskSessionRoute({
           run={state.run}
         />
       )}
-      <TaskRunPanel api={api} runs={detail.runs} />
+      {detail.manual_draft?.kind === "batch" ? (
+        <BatchSessionRunPanel
+          api={api}
+          runs={detail.runs}
+          topics={detail.manual_draft.topics}
+        />
+      ) : (
+        <TaskRunPanel api={api} runs={detail.runs} />
+      )}
     </section>
   );
 }

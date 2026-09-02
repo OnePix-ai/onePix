@@ -75,7 +75,10 @@ export function AgentTaskConversation({
           <article className="agent-message agent-message--assistant" key={event.event_id}>
             <span aria-hidden="true" className="agent-message-avatar"><Bot size={18} /></span>
             <div className="agent-message-bubble">
-              <p role="alert">{t(`taskSession.notice.${event.payload.notice}`)}</p>
+              <p role="alert">
+                {t(`taskSession.notice.${event.payload.notice}`)}
+                {event.payload.code === undefined ? null : <> (<code>{event.payload.code}</code>)</>}
+              </p>
             </div>
           </article>
         ) : null)}

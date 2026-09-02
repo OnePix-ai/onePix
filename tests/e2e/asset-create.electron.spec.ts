@@ -113,6 +113,8 @@ async function capabilityOperationCount(
 }
 
 async function waitForAssetForm(page: Page): Promise<void> {
+  const edit = page.getByRole("button", { name: "Edit and generate again" });
+  if (await edit.isVisible().catch(() => false)) await edit.click();
   await expect.poll(() => page.evaluate(async () => {
     try {
       await window.onePix.health.get();
@@ -153,7 +155,7 @@ async function terminalStatus(page: Page, timeout = 120_000): Promise<string> {
 }
 
 async function playableDuration(page: Page): Promise<number> {
-  const video = page.getByLabel("Completed video");
+  const video = page.getByLabel(/^(?:Completed video|Final video)$/u);
   await expect(video).toBeVisible();
   return video.evaluate(async (element) => {
     const media = element as HTMLVideoElement;
@@ -182,10 +184,19 @@ async function playableDuration(page: Page): Promise<number> {
   });
 }
 
+async function selectGeneratedVersion(page: Page, ordinal: number): Promise<void> {
+  const versions = page.getByRole("combobox", { name: "Select generated version" });
+  await expect(versions.getByRole("option", { name: `Version ${String(ordinal)}` }))
+    .toBeAttached();
+  await versions.selectOption({ label: `Version ${String(ordinal)}` });
+}
+
 async function expectBoundedLayout(page: Page): Promise<void> {
   const snapshot = await page.evaluate(() => {
-    const form = document.querySelector(".asset-create-form")?.getBoundingClientRect();
-    const activity = document.querySelector(".task-activity-card")?.getBoundingClientRect();
+    const form = (document.querySelector(".asset-create-form") ??
+      document.querySelector(".manual-task-editor"))?.getBoundingClientRect();
+    const activity = (document.querySelector(".task-activity-card") ??
+      document.querySelector(".task-run-panel"))?.getBoundingClientRect();
     const controls = [...document.querySelectorAll<HTMLElement>(
       "button, input, select, textarea, video",
     )];
@@ -288,6 +299,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     const textCallsBeforeCancel = await capabilityOperationCount(profilePath, "text.generate");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
+    await selectGeneratedVersion(page, 2);
     await expect.poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCancel);
     await page.getByRole("button", { name: "Cancel task" }).click();
@@ -298,6 +310,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await replaceDirection(page, "[onepix-fixture-delay-once] Resume assets.");
     const textCallsBeforeCrash = await capabilityOperationCount(profilePath, "text.generate");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await selectGeneratedVersion(page, 3);
     await expect.poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCrash);
     await crashUtility(app);
@@ -308,7 +321,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
       timeout: 20_000,
     }).toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    expect(await terminalStatus(page)).toBe("Completed");
+    await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 120_000 });
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     await expectBoundedLayout(page);

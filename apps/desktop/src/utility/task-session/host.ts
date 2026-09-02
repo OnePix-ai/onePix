@@ -4,6 +4,7 @@ import {
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
+import type { TaskId } from "@onepix/domain";
 
 import type { UtilityTaskSessionService } from "./service.js";
 
@@ -37,6 +38,13 @@ export class UtilityTaskSessionHost {
         type: "task-session.changed",
       });
     });
+  }
+
+  async observeRunOutcome(
+    taskId: TaskId,
+    outcome: "cancelled" | "completed" | "failed",
+  ): Promise<void> {
+    await this.#dependencies.service.observeRunOutcome(taskId, outcome);
   }
 
   async handle(rawCommand: UtilityCommand): Promise<void> {

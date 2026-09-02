@@ -102,7 +102,8 @@ export function DigitalHumanForm({
     api.providers,
     speechSelection,
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
-    initialDraft?.voice_id,
+    initialConfiguration?.speech.voice_id ?? (initialDraft === undefined ? draft.voice_id : undefined),
+    initialConfiguration?.speech.selection,
   );
 
   const planningDefaults = useMemo<TaskCreationDefaultsV1 | undefined>(() => {

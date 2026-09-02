@@ -272,6 +272,7 @@ export function QuickCreateForm({
     speechSelection,
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
     initialConfiguration?.speech.voice_id,
+    initialConfiguration?.speech.selection,
   );
   const selectedTemplateParameters = useMemo(() => selectedTemplate === undefined
     ? undefined

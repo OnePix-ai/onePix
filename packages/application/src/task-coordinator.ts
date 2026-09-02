@@ -90,6 +90,7 @@ const cancellationError = Object.freeze(onePixErrorRecordSchema.parse({
 
 interface ObserverState {
   durableTerminal: "pipeline.cancelled" | "pipeline.completed" | "pipeline.failed" | undefined;
+  durableTerminalError: OnePixErrorRecord | undefined;
   nextPipelineSequence: number;
   pendingCompleted: TaskEventPayloadV1 | undefined;
   rejectedTerminalSequence: boolean;
@@ -255,6 +256,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
   ): Promise<void> {
     const state: ObserverState = {
       durableTerminal: undefined,
+      durableTerminalError: undefined,
       nextPipelineSequence: 0,
       pendingCompleted: undefined,
       rejectedTerminalSequence: false,
@@ -281,9 +283,9 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
         const terminal = parseRun({
           ...running,
           ...(durableStatus === "completed" ? {} : {
-            error: durableStatus === "cancelled"
-              ? cancellationError
-              : executionError,
+            error: state.durableTerminalError ?? (
+              durableStatus === "cancelled" ? cancellationError : executionError
+            ),
           }),
           status: durableStatus,
           updated_at: this.#clock.now().toISOString(),
@@ -423,6 +425,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
         : next, 0);
     return {
       durableTerminal: undefined,
+      durableTerminalError: undefined,
       nextPipelineSequence,
       pendingCompleted: undefined,
       rejectedTerminalSequence: false,
@@ -440,6 +443,15 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       ["pipeline.cancelled", "pipeline.completed", "pipeline.failed"].includes(payload.event.type)
     ) {
       state.durableTerminal = payload.event.type as ObserverState["durableTerminal"];
+      switch (payload.event.type) {
+        case "pipeline.cancelled":
+        case "pipeline.failed":
+          state.durableTerminalError = payload.event.error;
+          break;
+        case "pipeline.completed":
+          state.durableTerminalError = undefined;
+          break;
+      }
     }
     await this.#publisher.publish(record);
   }

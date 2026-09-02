@@ -135,6 +135,8 @@ async function operationCount(profilePath: string, operation: string): Promise<n
 }
 
 async function waitForAvatar(page: Page): Promise<void> {
+  const edit = page.getByRole("button", { name: "Edit and generate again" });
+  if (await edit.isVisible().catch(() => false)) await edit.click();
   await expect.poll(() => page.evaluate(async () => {
     try {
       await window.onePix.health.get();
@@ -215,7 +217,7 @@ async function waitForStage(
 }
 
 async function playableDuration(page: Page): Promise<number> {
-  const video = page.getByLabel("Completed video");
+  const video = page.getByLabel(/^(?:Completed video|Final video)$/u);
   await expect(video).toBeVisible();
   return video.evaluate(async (element) => {
     const media = element as HTMLVideoElement;
@@ -244,6 +246,13 @@ async function playableDuration(page: Page): Promise<number> {
   });
 }
 
+async function selectGeneratedVersion(page: Page, ordinal: number): Promise<void> {
+  const versions = page.getByRole("combobox", { name: "Select generated version" });
+  await expect(versions.getByRole("option", { name: `Version ${String(ordinal)}` }))
+    .toBeAttached();
+  await versions.selectOption({ label: `Version ${String(ordinal)}` });
+}
+
 async function layoutSnapshot(page: Page): Promise<{
   readonly activityBelowForm: boolean;
   readonly blankMain: boolean;
@@ -252,8 +261,10 @@ async function layoutSnapshot(page: Page): Promise<{
   readonly sourceModeOverlap: boolean;
 }> {
   return page.evaluate(() => {
-    const form = document.querySelector(".digital-human-form")?.getBoundingClientRect();
-    const activity = document.querySelector(".task-activity-card")?.getBoundingClientRect();
+    const form = (document.querySelector(".digital-human-form") ??
+      document.querySelector(".manual-task-editor"))?.getBoundingClientRect();
+    const activity = (document.querySelector(".task-activity-card") ??
+      document.querySelector(".task-run-panel"))?.getBoundingClientRect();
     const source = document.querySelector(".source-type-control")?.getBoundingClientRect();
     const mode = document.querySelector('[aria-label="Avatar mode"]')?.getBoundingClientRect();
     const main = document.querySelector("main")?.getBoundingClientRect();
@@ -361,6 +372,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await selectRole(page, "character");
     await replaceText(page, "Narration", "A custom avatar narration.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await selectGeneratedVersion(page, 2);
     expect(await terminalStatus(page)).toBe("Completed");
 
     await waitForAvatar(page);
@@ -371,6 +383,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Narration", "");
     const textCallsBeforeGeneration = await operationCount(profilePath, "text.generate");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await selectGeneratedVersion(page, 3);
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await operationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeGeneration);
@@ -445,6 +458,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
       .toBe(startsBeforeCancel + 1);
+    await selectGeneratedVersion(page, 2);
     const cancelTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     await waitForStage(profilePath, cancelTaskId, "generate_talking_video");
     await page.getByRole("button", { name: "Cancel task" }).click();
@@ -459,6 +473,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
       .toBe(startsBeforeCrash + 1);
+    await selectGeneratedVersion(page, 3);
     const crashTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     await waitForStage(profilePath, crashTaskId, "generate_talking_video");
     await crashUtility(app);
@@ -469,7 +484,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
       timeout: 20_000,
     }).toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    expect(await terminalStatus(page)).toBe("Completed");
+    await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 120_000 });
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     expect(await layoutSnapshot(page)).toEqual({
@@ -517,13 +532,11 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
       "custom",
       "custom",
     ]);
-    for (const start of snapshot.taskStarts) {
+    for (const [index, start] of snapshot.taskStarts.entries()) {
       expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
       expect(start.providerSnapshotId.slice("provider_snapshot_".length))
         .toMatch(/^[a-f0-9]{64}$/u);
-      const speechSelection = start.voiceId === "digital-human-voice"
-        ? directTts
-        : DETERMINISTIC_SELECTION;
+      const speechSelection = index === 3 ? directTts : DETERMINISTIC_SELECTION;
       expect(start).toMatchObject({
         pipelineId: "digital-human",
         pipelineVersion: "1.0.0",

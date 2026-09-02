@@ -75,6 +75,7 @@ export class TaskSessionUtilityClient {
     TaskSessionId,
     Set<(event: TaskSessionSubscriptionEventV1) => void>
   >();
+  readonly #subscriptionSequences = new Map<TaskSessionId, number>();
   #disposed = false;
   #ready = false;
 
@@ -89,7 +90,9 @@ export class TaskSessionUtilityClient {
       this.#rejectPending(new TaskSessionUtilityClientError("unavailable", true));
     });
     this.#removeReady = dependencies.supervisor.onGenerationReady(() => {
-      if (!this.#disposed) this.#ready = true;
+      if (this.#disposed || this.#ready) return;
+      this.#ready = true;
+      void this.#refreshSubscriptions();
     });
   }
 
@@ -178,6 +181,7 @@ export class TaskSessionUtilityClient {
     this.#removeReady();
     this.#rejectPending(new TaskSessionUtilityClientError("unavailable", true));
     this.#subscriptions.clear();
+    this.#subscriptionSequences.clear();
   }
 
   async #detail(
@@ -253,6 +257,13 @@ export class TaskSessionUtilityClient {
   #handleEvent(event: UtilityEvent): void {
     if (this.#disposed) return;
     if (event.type === "task-session.changed") {
+      this.#subscriptionSequences.set(
+        event.event.task_session_id,
+        Math.max(
+          this.#subscriptionSequences.get(event.event.task_session_id) ?? 0,
+          event.event.sequence,
+        ),
+      );
       for (const listener of [...(this.#subscriptions.get(event.event.task_session_id) ?? [])]) {
         try {
           Promise.resolve(listener(event.event)).catch(() => undefined);
@@ -300,6 +311,34 @@ export class TaskSessionUtilityClient {
     for (const [requestId, pending] of [...this.#pending]) {
       this.#settle(requestId);
       pending.reject(error);
+    }
+  }
+
+  async #refreshSubscriptions(): Promise<void> {
+    for (const taskSessionId of [...this.#subscriptions.keys()]) {
+      if (this.#disposed || !this.#ready) return;
+      try {
+        const detail = await this.get({ schema_version: 1, task_session_id: taskSessionId });
+        if (this.#disposed || !this.#ready) return;
+        const sequence = (this.#subscriptionSequences.get(taskSessionId) ?? 0) + 1;
+        this.#subscriptionSequences.set(taskSessionId, sequence);
+        const event: TaskSessionSubscriptionEventV1 = {
+          detail,
+          schema_version: 1,
+          sequence,
+          task_session_id: taskSessionId,
+          timestamp: this.#dependencies.clock.now().toISOString(),
+        };
+        for (const listener of [...(this.#subscriptions.get(taskSessionId) ?? [])]) {
+          try {
+            Promise.resolve(listener(event)).catch(() => undefined);
+          } catch {
+            // One observer cannot interrupt restart reconciliation.
+          }
+        }
+      } catch {
+        // A later durable event or explicit read can refresh this subscription.
+      }
     }
   }
 }

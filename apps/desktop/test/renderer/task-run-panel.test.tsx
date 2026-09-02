@@ -131,4 +131,51 @@ describe("TaskRunPanel", () => {
     }) as HTMLSelectElement).value).toBe("task_older"));
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("shows safe run diagnostics and resumes an interrupted version", async () => {
+    const interrupted = {
+      ...newer,
+      status: "failed" as const,
+      task_id: "task_interrupted",
+    };
+    const get = vi.fn(async () => ({
+      delete_eligible: false,
+      export_eligible: true,
+      facts: [],
+      final_media: undefined,
+      frames: [],
+      summary: {
+        resumable: false,
+        status: "failed",
+        task_id: interrupted.task_id,
+      },
+      terminal_diagnostic: {
+        code: "TASK_INTERRUPTED",
+        message: "The task stopped safely and can be resumed.",
+        retryable: true,
+      },
+      warnings: ["Partial output was preserved."],
+    } as unknown as HistoryDetailV1));
+    const resume = vi.fn(async () => undefined);
+    const api = {
+      history: { get },
+      task: { resume },
+    } as unknown as OnePixApi;
+    render(
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "en-US" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["en-US"]}
+      >
+        <TaskRunPanel api={api} runs={[interrupted]} />
+      </LocaleProvider>,
+    );
+
+    expect(await screen.findByText("Partial output was preserved.")).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toContain("TASK_INTERRUPTED");
+    await userEvent.click(screen.getByRole("button", { name: "Resume task" }));
+    await waitFor(() => expect(resume).toHaveBeenCalledWith("task_interrupted"));
+  });
 });

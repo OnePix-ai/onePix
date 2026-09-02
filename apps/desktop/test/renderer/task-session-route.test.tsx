@@ -101,6 +101,182 @@ function renderRoute(onChanged = vi.fn()) {
 afterEach(() => cleanup());
 
 describe("TaskSessionRoute", () => {
+  it("keeps live Batch progress visible after the durable task route opens", async () => {
+    const batchDetail: TaskSessionDetailViewV1 = {
+      ...detail(),
+      conversation: [],
+      kind: "manual",
+      manual_draft: {
+        kind: "batch",
+        max_prompt_words: 60,
+        min_prompt_words: 30,
+        n_scenes: 5,
+        narration_max_words: 24,
+        narration_min_words: 8,
+        title_prefix: "",
+        topics: "Alpha\nBeta",
+      },
+      phase: "running",
+      runs: [{
+        artifact_available: false,
+        ordinal: 1,
+        selected: true,
+        status: "running",
+        task_id: "task_batch",
+        updated_at: "2026-09-02T00:00:02.000Z",
+      }],
+    };
+    const subscribe = vi.fn((_batchId, listener) => {
+      listener({
+        active_index: null,
+        batch_id: "task_batch",
+        completed: 2,
+        items: [
+          { index: 0, status: "succeeded", task_id: "task_alpha" },
+          { index: 1, status: "failed", task_id: "task_beta", error: {
+            code: "WORKFLOW_FAILED",
+            message: "Task execution failed",
+            retryable: false,
+          } },
+        ],
+        phase: "completed",
+        schema_version: 1,
+        total: 2,
+      });
+      return () => undefined;
+    });
+    const cancel = vi.fn(async () => ({ batch_id: "task_batch" }));
+    const api = {
+      batch: { cancel, subscribe },
+      taskSession: {
+        get: vi.fn(async () => batchDetail),
+        subscribe: vi.fn(() => () => undefined),
+      },
+    } as unknown as OnePixApi;
+
+    render(
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "en-US" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["en-US"]}
+      >
+        <TaskSessionRoute api={api} taskSessionId={ID} utilityReady />
+      </LocaleProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "2 of 2 complete" })).toBeDefined();
+    expect(screen.getAllByText(/^(?:Succeeded|Failed)$/u).map(({ textContent }) => textContent))
+      .toEqual(["Succeeded", "Failed"]);
+    expect(subscribe).toHaveBeenCalledWith("task_batch", expect.any(Function));
+    expect(screen.queryByText("Run details are temporarily unavailable.")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith("task_batch"));
+  });
+
+  it("reports Batch cancellation failures through the durable task operation", async () => {
+    const batchDetail: TaskSessionDetailViewV1 = {
+      ...detail(),
+      conversation: [],
+      kind: "manual",
+      manual_draft: {
+        kind: "batch",
+        max_prompt_words: 60,
+        min_prompt_words: 30,
+        n_scenes: 5,
+        narration_max_words: 24,
+        narration_min_words: 8,
+        title_prefix: "",
+        topics: "Alpha\nBeta",
+      },
+      phase: "running",
+      runs: [{
+        artifact_available: false,
+        ordinal: 1,
+        selected: true,
+        status: "running",
+        task_id: "task_batch",
+        updated_at: "2026-09-02T00:00:02.000Z",
+      }],
+    };
+    const cancel = vi.fn(async () => {
+      throw Object.assign(new Error("unavailable"), { code: "unavailable", retryable: true });
+    });
+    const api = {
+      batch: { cancel, subscribe: vi.fn(() => () => undefined) },
+      taskSession: {
+        get: vi.fn(async () => batchDetail),
+        subscribe: vi.fn(() => () => undefined),
+      },
+    } as unknown as OnePixApi;
+    render(
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "en-US" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["en-US"]}
+      >
+        <TaskSessionRoute api={api} taskSessionId={ID} utilityReady />
+      </LocaleProvider>,
+    );
+
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("unavailable");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Cancel task" }).disabled)
+      .toBe(false);
+  });
+
+  it("does not fabricate complete Batch progress when reopened without live activity", async () => {
+    const batchDetail: TaskSessionDetailViewV1 = {
+      ...detail(),
+      conversation: [],
+      kind: "manual",
+      last_outcome: "failed",
+      manual_draft: {
+        kind: "batch",
+        max_prompt_words: 60,
+        min_prompt_words: 30,
+        n_scenes: 5,
+        narration_max_words: 24,
+        narration_min_words: 8,
+        title_prefix: "",
+        topics: "Alpha\nBeta",
+      },
+      phase: "idle",
+      runs: [{
+        artifact_available: false,
+        ordinal: 1,
+        selected: true,
+        status: "failed",
+        task_id: "task_batch",
+        updated_at: "2026-09-02T00:00:02.000Z",
+      }],
+    };
+    const api = {
+      batch: { subscribe: vi.fn(() => { throw new Error("not live"); }) },
+      taskSession: {
+        get: vi.fn(async () => batchDetail),
+        subscribe: vi.fn(() => () => undefined),
+      },
+    } as unknown as OnePixApi;
+    render(
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "en-US" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["en-US"]}
+      >
+        <TaskSessionRoute api={api} taskSessionId={ID} utilityReady />
+      </LocaleProvider>,
+    );
+
+    expect(await screen.findByText("Run details are temporarily unavailable.")).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "2 of 2 complete" })).toBeNull();
+  });
+
   it("restores persisted conversation, folds safe process details, and keeps Send separate from Generate", async () => {
     const { generate, onChanged, send } = renderRoute();
     expect(await screen.findByText("你希望画风偏卡通还是写实？")).toBeDefined();

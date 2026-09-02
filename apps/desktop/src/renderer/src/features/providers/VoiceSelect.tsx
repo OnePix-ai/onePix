@@ -44,10 +44,9 @@ export function useProfileVoiceSelection(
   selection: CapabilitySelection | undefined,
   managed: boolean,
   initialVoiceId?: string,
+  initialSelection?: CapabilitySelection,
 ): ProfileVoiceSelectionState {
-  const key = managed && selection !== undefined
-    ? selectionKey(selection)
-    : "";
+  const key = selection === undefined ? "" : selectionKey(selection);
   const generation = useRef(0);
   const initialVoiceApplied = useRef(false);
   const [loaded, setLoaded] = useState<LoadedVoiceCatalog>({
@@ -60,14 +59,16 @@ export function useProfileVoiceSelection(
     if (
       initialVoiceApplied.current ||
       initialVoiceId === undefined ||
-      selection === undefined
+      selection === undefined ||
+      (initialSelection !== undefined &&
+        selectionKey(initialSelection) !== selectionKey(selection))
     ) {
       return;
     }
     initialVoiceApplied.current = true;
     const parsed = voiceIdSchema.safeParse(initialVoiceId);
     if (parsed.success) setSelected({ key, voiceId: parsed.data });
-  }, [initialVoiceId, key, selection]);
+  }, [initialVoiceId, initialSelection, key, selection]);
 
   useEffect(() => {
     const requestGeneration = ++generation.current;

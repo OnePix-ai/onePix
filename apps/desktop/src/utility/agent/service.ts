@@ -129,6 +129,7 @@ export interface AgentUtilityServiceDependencies {
 
 export interface AgentTaskSessionPlanningResult {
   readonly agent_session_id: string;
+  readonly failure_code?: string;
   readonly pipeline_task_id?: TaskId;
   readonly plan?: NonNullable<AgentSessionViewV1["plan"]>;
   readonly status: AgentSessionV1["status"];
@@ -1334,6 +1335,9 @@ function taskSessionPlanningResult(
   );
   return Object.freeze({
     agent_session_id: session.agent_session_id,
+    ...(session.error === undefined
+      ? {}
+      : { failure_code: session.error.diagnostic?.reason ?? session.error.code }),
     ...(session.pipeline_task_id === undefined
       ? {}
       : { pipeline_task_id: session.pipeline_task_id }),

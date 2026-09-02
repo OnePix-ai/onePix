@@ -4775,12 +4775,20 @@ describe("registerIpcHandlers", () => {
       channel: ipcChannels.batchSubscribe,
       value: { activity: batchActivity(), batch_id: "task_batch" },
     }]);
+    await expect(handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
+      batch_id: "task_batch",
+    })).resolves.toMatchObject({ ok: true });
+    expect(harness.sender.sent.at(-1)).toEqual({
+      channel: ipcChannels.batchSubscribe,
+      value: { activity: batchActivity(), batch_id: "task_batch" },
+    });
+    expect(harness.sender.sent).toHaveLength(2);
 
     harness.utility.emit(utilityBatchEvent(batchActivity("completed")));
     harness.utility.emit(utilityBatchEvent(batchActivity("completed")));
     harness.utility.emit(utilityBatchEvent(batchActivity("running")));
     await settleIpc();
-    expect(harness.sender.sent).toHaveLength(2);
+    expect(harness.sender.sent).toHaveLength(3);
     expect(harness.sender.sent.at(-1)).toEqual({
       channel: ipcChannels.batchSubscribe,
       value: { activity: batchActivity("completed"), batch_id: "task_batch" },
