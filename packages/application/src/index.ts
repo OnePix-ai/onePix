@@ -133,6 +133,20 @@ export {
   type TaskStartOperation,
 } from "./task-coordinator.js";
 export type { TaskCompletionPort } from "./task-completion.js";
+export {
+  TaskSessionService,
+  TaskSessionServiceError,
+  type TaskConversationAppendResult,
+  type TaskConversationPage,
+  type TaskConversationPageQuery,
+  type TaskConversationStore,
+  type TaskSessionClock,
+  type TaskSessionListQuery,
+  type TaskSessionPage,
+  type TaskSessionServiceDependencies,
+  type TaskSessionServiceErrorCode,
+  type TaskSessionStore,
+} from "./task-session.js";
 export * from "./configuration/index.js";
 export {
   batchAdmissionAgentSourceSchema,

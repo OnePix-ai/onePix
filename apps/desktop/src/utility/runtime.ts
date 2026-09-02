@@ -187,6 +187,15 @@ export interface UtilityRuntimeOptions {
     attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
     dispose(): void;
   };
+  taskSessionService?: {
+    dispose(): void;
+    handle(command: UtilityCommand): Promise<void>;
+    initialize(): Promise<void>;
+    observeRunOutcome?(
+      taskId: TaskId,
+      outcome: "cancelled" | "completed" | "failed",
+    ): Promise<void>;
+  };
 }
 
 const MAX_ACTIVE_LIBRARY_OPERATIONS = 64;
@@ -1038,7 +1047,8 @@ export function createUtilityRuntime(
     options.configurationService === undefined &&
     options.historyService === undefined &&
     options.libraryService === undefined &&
-    options.mediaRecovery === undefined;
+    options.mediaRecovery === undefined &&
+    options.taskSessionService === undefined;
   let listenerRemoved = false;
   let removeMessageListener: (() => void) | undefined;
 
@@ -1090,6 +1100,7 @@ export function createUtilityRuntime(
       options.credentialBridge?.dispose();
       options.externalSearch?.dispose();
       options.agentService?.dispose();
+      options.taskSessionService?.dispose();
       options.providerRemovals?.dispose();
       options.providerHost?.dispose?.();
       options.renderBridge?.dispose();
@@ -1130,6 +1141,17 @@ export function createUtilityRuntime(
 
   const isLiveBatch = (state: ActiveBatch): boolean =>
     !disposed && !state.terminal && activeBatch === state;
+
+  const observeBatchOutcome = async (
+    taskId: TaskId,
+    outcome: "cancelled" | "completed" | "failed",
+  ): Promise<void> => {
+    try {
+      await options.taskSessionService?.observeRunOutcome?.(taskId, outcome);
+    } catch {
+      // A task-session projection must not suppress the authoritative Batch terminal event.
+    }
+  };
 
   const postBatchActivity = (
     state: ActiveBatch,
@@ -1228,7 +1250,7 @@ export function createUtilityRuntime(
       childTaskIds: command.child_task_ids,
       input: command.input,
     }, state.controller.signal, observer).then(
-      (result) => {
+      async (result) => {
         if (!isLiveBatch(state)) return;
         state.summary = result;
         state.items = projectBatchSummary(state, result);
@@ -1236,12 +1258,14 @@ export function createUtilityRuntime(
           ? "cancelled" as const
           : "completed" as const;
         state.terminal = true;
+        await observeBatchOutcome(state.command.batch_id, phase);
         postBatchActivity(state, createBatchActivity(state, phase));
       },
-      (error: unknown) => {
+      async (error: unknown) => {
         if (!isLiveBatch(state)) return;
         const normalized = normalizeBatchRuntimeFailure(error);
         state.terminal = true;
+        await observeBatchOutcome(state.command.batch_id, "failed");
         postBatchActivity(
           state,
           failedBatchActivity(state, normalized),
@@ -2288,6 +2312,20 @@ export function createUtilityRuntime(
           });
         });
         return;
+      case "task-session.approve":
+      case "task-session.cancel":
+      case "task-session.create-agent":
+      case "task-session.create-manual":
+      case "task-session.delete":
+      case "task-session.generate":
+      case "task-session.get":
+      case "task-session.list":
+      case "task-session.reject":
+      case "task-session.send":
+      case "task-session.update":
+        if (!initialized || options.taskSessionService === undefined) return;
+        void options.taskSessionService.handle(result.data);
+        return;
       case "credential.bridge":
         if (options.credentialBridge === undefined || ports.length !== 1) {
           closeTransferredPorts(ports);
@@ -2490,7 +2528,8 @@ export function createUtilityRuntime(
     options.coordinator !== undefined ||
     options.historyService !== undefined ||
     options.libraryService !== undefined ||
-    options.mediaRecovery !== undefined
+    options.mediaRecovery !== undefined ||
+    options.taskSessionService !== undefined
   ) {
     const initialize = async (): Promise<void> => {
       try {
@@ -2502,6 +2541,8 @@ export function createUtilityRuntime(
         const interrupted = recovery === undefined
           ? await options.coordinator?.interruptAll() ?? []
           : [];
+        startupController.signal.throwIfAborted();
+        await options.taskSessionService?.initialize();
         const taskIds = [...new Set([
           ...(recovery?.interrupted_task_ids ?? []),
           ...interrupted,

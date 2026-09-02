@@ -477,6 +477,7 @@ function harness(
         removeDocument: async () => undefined,
         subscribe: () => () => undefined,
       },
+      taskSession: {} as OnePixApi["taskSession"],
       app: {
         openRepository: async () => undefined,
       },

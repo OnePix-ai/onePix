@@ -14,6 +14,12 @@ export {
 export { FileAgentSessionStore } from "./agent-session-store.js";
 export { FileAgentActivityStore } from "./agent-activity-store.js";
 export { FileAgentTraceStore } from "./agent-trace-store.js";
+export { FileTaskSessionStore } from "./task-session-store.js";
+export {
+  FileTaskConversationStore,
+  TaskConversationStoreError,
+  type TaskConversationStoreErrorCode,
+} from "./task-conversation-store.js";
 export { FileMemoryStore } from "./file-memory-store.js";
 export {
   FileLibraryApprovalStore,

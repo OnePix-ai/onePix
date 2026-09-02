@@ -32,6 +32,20 @@ export {
   type BudgetPolicy,
 } from "./budget.js";
 export {
+  agentConversationActivitySchema,
+  agentConversationContextItemSchema,
+  agentConversationDecisionSchema,
+  agentConversationRequestSchema,
+  agentConversationSkillSchema,
+  agentConversationTurnSchema,
+  type AgentConversationActivityV1,
+  type AgentConversationContextItemV1,
+  type AgentConversationDecisionV1,
+  type AgentConversationRequestV1,
+  type AgentConversationSkillV1,
+  type AgentConversationTurnV1,
+} from "./conversation.js";
+export {
   constraintsSchema,
   creativePlanSchema,
   creativePlanStepSchema,

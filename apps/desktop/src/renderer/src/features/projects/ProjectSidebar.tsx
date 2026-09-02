@@ -2,6 +2,7 @@ import type {
   ProjectFolderSelectionV1,
   RendererProjectSummaryV1,
   TaskCreationPresetV1,
+  TaskSessionSummaryViewV1,
 } from "@onepix/contracts";
 import type { ProjectId } from "@onepix/domain";
 import {
@@ -11,6 +12,7 @@ import {
   Palette,
   Plus,
   RotateCcw,
+  Search,
   Settings,
   Sparkles,
 } from "lucide-react";
@@ -18,6 +20,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { listAllTaskSessions } from "../tasks/task-session-pages.js";
 import type {
   ConfigurationDestination,
   WorkspaceDestination,
@@ -26,7 +29,8 @@ import { CreateProjectDialog } from "./CreateProjectDialog.js";
 import { ProjectTree } from "./ProjectTree.js";
 
 interface ProjectSidebarProps {
-  readonly api: Pick<OnePixApi, "history" | "project">;
+  readonly api: Pick<OnePixApi, "history" | "project"> &
+    Partial<Pick<OnePixApi, "taskSession">>;
   readonly destination: WorkspaceDestination;
   readonly historyRefreshRevision?: number;
   readonly newTaskDisabled: boolean;
@@ -59,12 +63,45 @@ export function ProjectSidebar({
   const [createOpen, setCreateOpen] = useState(false);
   const [selectionExpired, setSelectionExpired] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [search, setSearch] = useState("");
+  const [searchResults, setSearchResults] =
+    useState<readonly TaskSessionSummaryViewV1[]>();
+  const [searchFailed, setSearchFailed] = useState(false);
   const [projectHistoryRevision, setProjectHistoryRevision] = useState(0);
   const listGeneration = useRef(0);
   const pickGeneration = useRef(0);
   const projectsRef = useRef<readonly RendererProjectSummaryV1[] | undefined>(
     undefined,
   );
+  const searchGeneration = useRef(0);
+
+  useEffect(() => {
+    const query = search.trim();
+    const generation = ++searchGeneration.current;
+    setSearchFailed(false);
+    if (query.length === 0 || typeof api.taskSession?.list !== "function") {
+      setSearchResults(undefined);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void listAllTaskSessions(api.taskSession!, {
+        page_size: 100,
+        schema_version: 1,
+        search: query,
+      }).then(
+        (items) => {
+          if (searchGeneration.current === generation) setSearchResults(items);
+        },
+        () => {
+          if (searchGeneration.current === generation) setSearchFailed(true);
+        },
+      );
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      if (searchGeneration.current === generation) searchGeneration.current += 1;
+    };
+  }, [api.taskSession, historyRefreshRevision, search]);
 
   const commitProjects = useCallback((next: readonly RendererProjectSummaryV1[]) => {
     const ordered = Object.freeze([...next].sort((left, right) =>
@@ -185,7 +222,51 @@ export function ProjectSidebar({
           <FolderPlus aria-hidden="true" size={16} />
         </button>
       </div>
-      <div className="project-scroll-region" data-testid="project-scroll-region">
+      <div
+        className="project-scroll-region"
+        data-testid="project-scroll-region"
+      >
+        <label className="task-search-field">
+          <span className="sr-only">{t("workspace.task.search")}</span>
+          <Search aria-hidden="true" size={15} />
+          <input
+            aria-label={t("workspace.task.search")}
+            onChange={(event) => setSearch(event.currentTarget.value)}
+            placeholder={t("workspace.task.search")}
+            type="search"
+            value={search}
+          />
+        </label>
+        {search.trim().length === 0 ? null : (
+          <div className="task-search-results" role="region" aria-label={t("workspace.task.searchResults")}>
+            {searchFailed ? (
+              <p role="alert">{t("workspace.project.tasksFailed")}</p>
+            ) : searchResults === undefined ? (
+              <p role="status">{t("workspace.project.tasksLoading")}</p>
+            ) : searchResults.length === 0 ? (
+              <p>{t("workspace.task.searchEmpty")}</p>
+            ) : (
+              <ul>
+                {searchResults.map((task) => (
+                  <li key={task.task_session_id}>
+                    <button
+                      aria-current={destination.kind === "task-session" &&
+                        destination.task_session_id === task.task_session_id ? "page" : undefined}
+                      onClick={() => onNavigate({
+                        kind: "task-session",
+                        task_session_id: task.task_session_id,
+                      })}
+                      type="button"
+                    >
+                      {task.display_title}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        <div hidden={search.trim().length > 0}>
         {loadFailed ? (
           <div className="project-list-state" role="alert">
             <span>{t("workspace.project.loadFailed")}</span>
@@ -218,6 +299,7 @@ export function ProjectSidebar({
           onProjectUpdated={updateProject}
           projects={projects ?? []}
         />
+        </div>
       </div>
       <nav
         aria-label={t("workspace.configuration")}
@@ -249,7 +331,7 @@ export function ProjectSidebar({
             listGeneration.current += 1;
             commitProjects([...(projectsRef.current ?? []), created]);
             closeCreate();
-            onNavigate({ kind: "project", project_id: created.project_id });
+            onNewTaskForProject(created.project_id);
             loadProjects();
           }}
           onPickAgain={() => void pickFolder()}

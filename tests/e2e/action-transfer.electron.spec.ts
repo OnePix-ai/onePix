@@ -117,6 +117,8 @@ async function crashUtility(app: ElectronApplication): Promise<void> {
 }
 
 async function waitForTransfer(page: Page): Promise<void> {
+  const edit = page.getByRole("button", { name: "Edit and generate again" });
+  if (await edit.isVisible().catch(() => false)) await edit.click();
   await expect.poll(() => page.evaluate(async () => {
     try {
       await window.onePix.health.get();
@@ -257,7 +259,7 @@ async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> 
 }
 
 async function playableDuration(page: Page): Promise<number> {
-  const video = page.getByLabel("Completed video");
+  const video = page.getByLabel(/^(?:Completed video|Final video)$/u);
   await expect(video).toBeVisible();
   return video.evaluate(async (element) => {
     const media = element as HTMLVideoElement;
@@ -286,6 +288,13 @@ async function playableDuration(page: Page): Promise<number> {
   });
 }
 
+async function selectGeneratedVersion(page: Page, ordinal: number): Promise<void> {
+  const versions = page.getByRole("combobox", { name: "Select generated version" });
+  await expect(versions.getByRole("option", { name: `Version ${String(ordinal)}` }))
+    .toBeAttached();
+  await versions.selectOption({ label: `Version ${String(ordinal)}` });
+}
+
 async function layoutSnapshot(page: Page): Promise<{
   readonly actionReachable: boolean;
   readonly activityBelowForm: boolean;
@@ -298,20 +307,24 @@ async function layoutSnapshot(page: Page): Promise<{
   readonly sourceControlClipped: boolean;
 }> {
   return page.evaluate(() => {
-    const form = document.querySelector(".action-transfer-form")?.getBoundingClientRect();
-    const activity = document.querySelector(".task-activity-card")?.getBoundingClientRect();
+    const form = (document.querySelector(".action-transfer-form") ??
+      document.querySelector(".manual-task-editor"))?.getBoundingClientRect();
+    const activity = (document.querySelector(".task-activity-card") ??
+      document.querySelector(".task-run-panel"))?.getBoundingClientRect();
     const action = document.querySelector<HTMLButtonElement>(
-      ".action-transfer-form .action-button",
+      ".action-transfer-form .action-button, .manual-task-editor .action-button",
     );
     action?.scrollIntoView({ block: "center" });
     const actionBox = action?.getBoundingClientRect();
     const main = document.querySelector("main")?.getBoundingClientRect();
-    const prompt = document.querySelector<HTMLElement>(".transfer-prompt-field");
+    const prompt = document.querySelector<HTMLElement>(
+      ".transfer-prompt-field, .manual-task-editor textarea",
+    );
     const promptBox = prompt?.getBoundingClientRect();
     const promptStyle = prompt === null || prompt === undefined
       ? undefined
       : window.getComputedStyle(prompt);
-    const sourceControl = document.querySelector(".source-type-control")
+    const sourceControl = document.querySelector(".source-type-control, .manual-task-editor")
       ?.getBoundingClientRect();
     const regions = [
       ...document.querySelectorAll<HTMLElement>(".transfer-picker"),
@@ -319,6 +332,8 @@ async function layoutSnapshot(page: Page): Promise<{
       document.querySelector<HTMLElement>(".transfer-capability-field"),
       document.querySelector<HTMLElement>(".transfer-duration-note"),
       document.querySelector<HTMLElement>(".quick-create-actions"),
+      document.querySelector<HTMLElement>(".manual-task-editor textarea"),
+      document.querySelector<HTMLElement>(".manual-task-editor .task-session-composer-actions"),
     ].filter((element): element is HTMLElement => element !== null)
       .map((element) => element.getBoundingClientRect());
     const controlsOverlap = regions.some((left, index) =>
@@ -329,7 +344,8 @@ async function layoutSnapshot(page: Page): Promise<{
     );
     const clippedControls = [...document.querySelectorAll<HTMLElement>(
       ".action-transfer-form button, .action-transfer-form select, " +
-      ".action-transfer-form textarea, .source-type-control button, video",
+      ".action-transfer-form textarea, .source-type-control button, " +
+      ".manual-task-editor button, .manual-task-editor textarea, video",
     )].flatMap((control) => {
       const box = control.getBoundingClientRect();
       return box.left < -0.5 || box.right > document.documentElement.clientWidth + 0.5
@@ -341,7 +357,7 @@ async function layoutSnapshot(page: Page): Promise<{
         actionBox !== undefined && actionBox.top >= 0 && actionBox.bottom <= window.innerHeight,
       activityBelowForm:
         form !== undefined && activity !== undefined && activity.top >= form.bottom,
-      activitySurfaces: document.querySelectorAll(".task-activity-card").length,
+      activitySurfaces: document.querySelectorAll(".task-activity-card, .task-run-panel").length,
       blankMain: main === undefined || main.width < 100 || main.height < 100,
       clippedControls,
       controlsOverlap,
@@ -436,6 +452,7 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
     await replacePrompt(page, "[onepix-fixture-delay-once] Cancel this transfer.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(2);
+    await selectGeneratedVersion(page, 2);
     const cancelledTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     const cancelledManifest = await resourceManifest(profilePath, cancelledTaskId);
     await waitForStage(profilePath, cancelledTaskId, "generate_video");
@@ -449,6 +466,7 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
     await replacePrompt(page, "[onepix-fixture-delay-once] Recover this transfer.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(3);
+    await selectGeneratedVersion(page, 3);
     const resumedTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     const resumedManifest = await resourceManifest(profilePath, resumedTaskId);
     await waitForStage(profilePath, resumedTaskId, "generate_video");
@@ -460,7 +478,7 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
       timeout: 20_000,
     }).toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    expect(await terminalStatus(page)).toBe("Completed");
+    await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 75_000 });
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     expect(await layoutSnapshot(page)).toEqual({

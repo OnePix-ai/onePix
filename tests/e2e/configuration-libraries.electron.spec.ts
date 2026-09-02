@@ -134,7 +134,8 @@ async function createProject(page: Page, name: string): Promise<void> {
   await page.getByRole("button", { exact: true, name: "Create folder project" }).click();
   await page.getByLabel("Project name").fill(name);
   await page.getByRole("button", { exact: true, name: "Create and open" }).click();
-  await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
+  await expect(page.getByTestId("project-scroll-region").getByText(name, { exact: true }))
+    .toBeVisible();
 }
 
 async function openConfiguration(page: Page, name: string): Promise<void> {

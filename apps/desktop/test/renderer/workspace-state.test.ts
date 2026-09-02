@@ -262,6 +262,35 @@ describe("workspace state", () => {
     });
   });
 
+  test("edits a persisted manual task without leaving its stable task route", () => {
+    const taskSessionId = `task_session_${"m".repeat(26)}` as const;
+    const selected = reduceWorkspaceState(
+      reduceWorkspaceState(initialWorkspaceState(), { type: "draft.locked" }),
+      {
+        destination: { kind: "task-session", task_session_id: taskSessionId },
+        type: "destination.navigate",
+      },
+    );
+    const editing = reduceWorkspaceState(selected, {
+      display_title: "手动兔子短片",
+      output_policy: "project",
+      project_id: PROJECT_A,
+      type: "manual-task.edit-started",
+    });
+
+    expect(editing.destination).toEqual({
+      kind: "task-session",
+      task_session_id: taskSessionId,
+    });
+    expect(editing.newTask).toMatchObject({
+      display_title: "手动兔子短片",
+      draftRevision: 1,
+      locked: false,
+      output_policy: "project",
+      project_id: PROJECT_A,
+    });
+  });
+
   test("does not replace a locked running draft", () => {
     const locked = reduceWorkspaceState(
       reduceWorkspaceState(initialWorkspaceState(), {

@@ -13,6 +13,7 @@ import type {
   AgentSessionViewV1,
   RendererProjectSummaryV1,
   TaskCreationPresetV1,
+  TaskSessionDetailViewV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
 import type {
@@ -216,6 +217,56 @@ async function switchToManualParameters(): Promise<HTMLButtonElement> {
 afterEach(() => cleanup());
 
 describe("NewTaskWorkspace", () => {
+  it("reopens a persisted manual task in the full form with its current draft", async () => {
+    const preset: TaskCreationPresetV1 = {
+      configuration: {
+        kind: "motion",
+        parameters: { duration: 5 },
+        selection: {
+          model_id: "motion-model",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_id: "motion-provider",
+        },
+      },
+      draft: { kind: "motion", prompt: "旧运行草稿" },
+      kind: "motion",
+      schema_version: 1,
+      source_task_id: "task_manual_previous",
+      source_display_title: "手动兔子短片",
+      warnings: ["images_omitted"],
+    };
+    const existing = {
+      agent_attempt_ids: [],
+      conversation: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: "手动兔子短片",
+      kind: "manual",
+      manual_draft: { kind: "motion", prompt: "持久化草稿" },
+      output_policy: "global",
+      phase: "idle",
+      revision: 4,
+      runs: [],
+      schema_version: 1,
+      task_session_id: `task_session_${"m".repeat(26)}`,
+      updated_at: "2026-09-02T00:03:00.000Z",
+    } as TaskSessionDetailViewV1;
+    renderWorkspace({
+      display_title: existing.display_title,
+      locked: false,
+      output_policy: "global",
+      reconfirmOutput: false,
+    }, {
+      creationPreset: preset,
+      existingManualSession: existing,
+      onTaskSessionCreated: vi.fn(),
+    });
+
+    expect((await screen.findByRole("button", { name: "图生视频" }))
+      .getAttribute("aria-pressed")).toBe("true");
+    expect((screen.getByRole("textbox", { name: "动作提示词" }) as HTMLTextAreaElement).value)
+      .toBe("持久化草稿");
+  });
+
   it("opens the matching direct form from a resource-free history preset", async () => {
     const preset: TaskCreationPresetV1 = {
       configuration: {
@@ -902,5 +953,101 @@ describe("scopedOnePixApi", () => {
       ...agentInput,
       workspace,
     });
+  });
+
+  it("persists a manual task before starting and links the returned run", async () => {
+    const harness = apiHarness();
+    const sessionId = `task_session_${"a".repeat(26)}`;
+    const createManual = vi.fn(async (request) => ({
+      agent_attempt_ids: [],
+      conversation: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: request.display_title,
+      kind: "manual" as const,
+      manual_draft: request.draft,
+      output_policy: request.output_policy,
+      phase: "draft" as const,
+      revision: 0,
+      runs: [],
+      schema_version: 1 as const,
+      task_session_id: request.task_session_id,
+      updated_at: "2026-09-02T00:00:00.000Z",
+    }));
+    const update = vi.fn(async (request) => ({
+      ...(await createManual.mock.results[0]!.value),
+      phase: "running" as const,
+      revision: 1,
+      runs: [],
+      task_session_id: request.task_session_id,
+    }));
+    Object.assign(harness.api, {
+      taskSession: { createManual, update },
+    });
+    const persisted = vi.fn();
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: "手动兔子短片",
+      output_policy: "global",
+    }, {
+      draft: () => ({ kind: "motion", prompt: "兔子跳舞" }),
+      persisted,
+    });
+
+    await scoped.task.start("task_workspace_direct", { pipeline_id: "image-to-video" } as never);
+
+    expect(createManual).toHaveBeenCalledTimes(1);
+    expect(createManual.mock.invocationCallOrder[0]).toBeLessThan(
+      harness.taskStart.mock.invocationCallOrder[0]!,
+    );
+    expect(persisted).toHaveBeenCalledWith(expect.stringMatching(/^task_session_/u));
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      run_task_id: "task_workspace_direct",
+    }));
+    expect(sessionId).toMatch(/^task_session_/u);
+  });
+
+  it("reruns through an existing manual task without creating a duplicate task", async () => {
+    const harness = apiHarness();
+    const existing = {
+      agent_attempt_ids: [],
+      conversation: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: "手动兔子短片",
+      kind: "manual" as const,
+      manual_draft: { kind: "motion" as const, prompt: "兔子再次跳舞" },
+      output_policy: "global" as const,
+      phase: "idle" as const,
+      revision: 4,
+      runs: [],
+      schema_version: 1 as const,
+      task_session_id: `task_session_${"m".repeat(26)}` as const,
+      updated_at: "2026-09-02T00:03:00.000Z",
+    };
+    const createManual = vi.fn();
+    const update = vi.fn(async (request) => ({
+      ...existing,
+      phase: "running" as const,
+      revision: 5,
+      task_session_id: request.task_session_id,
+    }));
+    Object.assign(harness.api, { taskSession: { createManual, update } });
+    const persisted = vi.fn();
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: existing.display_title,
+      output_policy: "global",
+    }, {
+      draft: () => existing.manual_draft,
+      existing,
+      persisted,
+    });
+
+    await scoped.task.start("task_workspace_rerun", { pipeline_id: "image-to-video" } as never);
+
+    expect(createManual).not.toHaveBeenCalled();
+    expect(persisted).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      expected_revision: 4,
+      run_task_id: "task_workspace_rerun",
+      task_session_id: existing.task_session_id,
+    }));
   });
 });

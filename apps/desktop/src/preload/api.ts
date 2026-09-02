@@ -42,6 +42,10 @@ import {
   createAgentApi,
   type AgentApi,
 } from "./agent-api.js";
+import {
+  createTaskSessionApi,
+  type TaskSessionApi,
+} from "./task-session-api.js";
 import type { IpcRendererPort } from "./ipc-renderer-port.js";
 import { cloneAndFreezeProviderModelCatalogRefresh } from "../shared/provider-model-refresh.js";
 
@@ -79,6 +83,7 @@ interface EventSubscription<Event> {
 
 export interface OnePixApi {
   agent: AgentApi;
+  taskSession: TaskSessionApi;
   app: {
     openRepository(): Promise<void>;
   };
@@ -722,6 +727,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
 
   return Object.freeze({
     agent: createAgentApi(port),
+    taskSession: createTaskSessionApi(port),
     app: Object.freeze({
       openRepository: async () => {
         await invoke(ipcChannels.appOpenRepository, {});

@@ -132,6 +132,13 @@ async function openBatch(page: Page): Promise<void> {
 }
 
 async function submitTopics(page: Page, topics: readonly string[]): Promise<void> {
+  const edit = page.getByRole("button", { name: "Edit and generate again" });
+  if (await edit.isVisible().catch(() => false)) {
+    await edit.click();
+    for (const name of ["Topics provider", "Speech", "Visual"] as const) {
+      await page.getByRole("combobox", { name }).selectOption(DETERMINISTIC_SELECTION_KEY);
+    }
+  }
   const field = page.getByRole("textbox", { name: "Topics" });
   await field.fill(topics.join("\n"));
   await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
@@ -254,7 +261,7 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
 
     await submitTopics(page, ["Slow first", "Never second", "Never third"]);
     await expect(page.locator(".batch-progress-status--running")).toHaveCount(1);
-    await page.getByRole("button", { name: "Cancel batch" }).click();
+    await page.getByRole("button", { name: "Cancel task" }).click();
     expect(await terminalPhase(page)).toBe("Cancelled");
     expect(await rowStatuses(page)).toEqual([
       "Cancelled",

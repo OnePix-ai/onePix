@@ -5,6 +5,7 @@ import { ipcChannels, type IpcChannel } from "@onepix/contracts";
 export type IpcEventChannel =
   | typeof ipcChannels.agentSubscribe
   | typeof ipcChannels.batchSubscribe
+  | typeof ipcChannels.taskSessionSubscribe
   | typeof ipcChannels.taskSubscribe
   | typeof ipcChannels.updatesStatus;
 

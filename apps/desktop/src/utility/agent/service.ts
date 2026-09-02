@@ -127,6 +127,14 @@ export interface AgentUtilityServiceDependencies {
   };
 }
 
+export interface AgentTaskSessionPlanningResult {
+  readonly agent_session_id: string;
+  readonly failure_code?: string;
+  readonly pipeline_task_id?: TaskId;
+  readonly plan?: NonNullable<AgentSessionViewV1["plan"]>;
+  readonly status: AgentSessionV1["status"];
+}
+
 export interface AgentActivityJournalStore {
   append(event: AgentActivityEventV1): Promise<AgentActivitySnapshotV1>;
   get(agentSessionId: string): Promise<AgentActivitySnapshotV1 | undefined>;
@@ -906,6 +914,97 @@ export class AgentUtilityService {
     return this.#dependencies.runtime.availability();
   }
 
+  async planForTask(
+    request: Extract<AgentCommand, { type: "agent.plan" }>["request"],
+  ): Promise<AgentTaskSessionPlanningResult> {
+    const availability = await this.availability();
+    if (!availability.available) throw new AgentUnavailableError();
+    const {
+      managed_tools: _rendererManagedTools,
+      ...rendererGoal
+    } = request.request;
+    const managedTools = await this.#dependencies.runtime.managedToolDefaults?.(
+      rendererGoal.model_overrides,
+    );
+    const authoritativeGoal = agentGoalRequestSchema.parse({
+      ...rendererGoal,
+      ...(managedTools === undefined ? {} : { managed_tools: managedTools }),
+    });
+    const session = await this.#dependencies.coordinator.plan(authoritativeGoal);
+    if (["cancelled", "failed", "interrupted"].includes(session.status)) {
+      this.#dependencies.resourceUsage?.discard(session.agent_session_id);
+      this.#setCurrent(session);
+      return taskSessionPlanningResult(session);
+    }
+    if (session.bundle === undefined || session.status !== "awaiting_approval") {
+      this.#dependencies.resourceUsage?.discard(session.agent_session_id);
+      throw new Error("agent_workspace_bundle_unavailable");
+    }
+    this.#dependencies.resourceUsage?.capturePlan(
+      session.agent_session_id,
+      session.bundle.bundle_digest,
+    );
+    try {
+      this.#dependencies.workspace.capturePlan(Object.freeze({
+        agent_session_id: session.agent_session_id,
+        bundle_digest: session.bundle.bundle_digest,
+        workspace: request.workspace,
+      }));
+    } catch (error) {
+      this.#dependencies.resourceUsage?.discard(session.agent_session_id);
+      throw error;
+    }
+    this.#setCurrent(session);
+    return taskSessionPlanningResult(session);
+  }
+
+  async getForTask(agentSessionId: string): Promise<AgentTaskSessionPlanningResult | undefined> {
+    const session = await this.#dependencies.sessions.get(
+      agentSessionIdSchema.parse(agentSessionId),
+    );
+    return session === undefined ? undefined : taskSessionPlanningResult(session);
+  }
+
+  async approveForTask(agentSessionId: string): Promise<AgentTaskSessionPlanningResult> {
+    const session = await this.#requiredSession(agentSessionId);
+    if (
+      session.bundle === undefined ||
+      session.status !== "awaiting_approval" ||
+      !reviewedSelectionsAreAvailable(session, await this.availability())
+    ) throw new Error("agent_approval_unavailable");
+    const approved = agentApprovalDecisionV1Schema.parse({
+      agent_session_id: session.agent_session_id,
+      approval_id: `approval-${session.bundle.plan_id}-${String(session.revision)}`,
+      budget: session.bundle.plan.budget,
+      bundle_digest: session.bundle.bundle_digest,
+      context_digest: session.bundle.context_digest,
+      decision: "approved",
+      plan_id: session.bundle.plan_id,
+      schema_version: 1,
+    });
+    const next = await this.#dependencies.coordinator.approveAndStart(approved);
+    this.#setCurrent(next);
+    return taskSessionPlanningResult(next);
+  }
+
+  async rejectForTask(agentSessionId: string): Promise<AgentTaskSessionPlanningResult> {
+    const next = await this.#dependencies.coordinator.reject(
+      agentSessionIdSchema.parse(agentSessionId),
+    );
+    this.#dependencies.resourceUsage?.discard(next.agent_session_id);
+    this.#setCurrent(next);
+    return taskSessionPlanningResult(next);
+  }
+
+  async cancelForTask(agentSessionId: string): Promise<AgentTaskSessionPlanningResult> {
+    const next = await this.#dependencies.coordinator.cancel(
+      agentSessionIdSchema.parse(agentSessionId),
+    );
+    this.#dependencies.resourceUsage?.discard(next.agent_session_id);
+    this.#setCurrent(next);
+    return taskSessionPlanningResult(next);
+  }
+
   publishTransition(session: AgentSessionV1): void {
     if (this.#disposed) return;
     if (session.status === "awaiting_approval") {
@@ -953,48 +1052,8 @@ export class AgentUtilityService {
           });
           return;
         case "agent.plan": {
-          const availability = await this.availability();
-          if (!availability.available) {
-            this.#postFailure(command.request_id, "unavailable", true);
-            return;
-          }
-          const {
-            managed_tools: _rendererManagedTools,
-            ...rendererGoal
-          } = command.request.request;
-          const managedTools = await this.#dependencies.runtime.managedToolDefaults?.(
-            rendererGoal.model_overrides,
-          );
-          const authoritativeGoal = agentGoalRequestSchema.parse({
-            ...rendererGoal,
-            ...(managedTools === undefined ? {} : { managed_tools: managedTools }),
-          });
-          const session = await this.#dependencies.coordinator.plan(authoritativeGoal);
-          if (["cancelled", "failed", "interrupted"].includes(session.status)) {
-            this.#dependencies.resourceUsage?.discard(session.agent_session_id);
-            this.#setCurrent(session);
-            this.#postStatus(command.request_id, session);
-            return;
-          }
-          if (session.bundle === undefined || session.status !== "awaiting_approval") {
-            this.#dependencies.resourceUsage?.discard(session.agent_session_id);
-            throw new Error("agent_workspace_bundle_unavailable");
-          }
-          this.#dependencies.resourceUsage?.capturePlan(
-            session.agent_session_id,
-            session.bundle.bundle_digest,
-          );
-          try {
-            this.#dependencies.workspace.capturePlan(Object.freeze({
-              agent_session_id: session.agent_session_id,
-              bundle_digest: session.bundle.bundle_digest,
-              workspace: command.request.workspace,
-            }));
-          } catch (error) {
-            this.#dependencies.resourceUsage?.discard(session.agent_session_id);
-            throw error;
-          }
-          this.#setCurrent(session);
+          const result = await this.planForTask(command.request);
+          const session = await this.#requiredSession(result.agent_session_id);
           this.#postStatus(command.request_id, session);
           return;
         }
@@ -1096,7 +1155,11 @@ export class AgentUtilityService {
     } catch (error) {
       this.#postFailure(
         command.request_id,
-        isOwnershipError(error) ? "denied" : "internal_error",
+        isOwnershipError(error)
+          ? "denied"
+          : error instanceof AgentUnavailableError
+          ? "unavailable"
+          : "internal_error",
         !isOwnershipError(error),
       );
     }
@@ -1121,6 +1184,13 @@ export class AgentUtilityService {
     return this.#currentSessionId === undefined
       ? undefined
       : this.#dependencies.sessions.get(this.#currentSessionId);
+  }
+
+  async #requiredSession(agentSessionId: string): Promise<AgentSessionV1> {
+    const id = agentSessionIdSchema.parse(agentSessionId);
+    const session = await this.#dependencies.sessions.get(id);
+    if (session === undefined) throw new Error("agent_session_missing");
+    return session;
   }
 
   #setCurrent(session: AgentSessionV1): void {
@@ -1255,6 +1325,27 @@ export function projectAgentSessionView(
   });
 }
 
+function taskSessionPlanningResult(
+  rawSession: AgentSessionV1,
+): AgentTaskSessionPlanningResult {
+  const session = agentSessionSchema.parse(rawSession);
+  const projected = projectAgentSessionView(
+    session,
+    `agt_owner_${"0".repeat(64)}`,
+  );
+  return Object.freeze({
+    agent_session_id: session.agent_session_id,
+    ...(session.error === undefined
+      ? {}
+      : { failure_code: session.error.diagnostic?.reason ?? session.error.code }),
+    ...(session.pipeline_task_id === undefined
+      ? {}
+      : { pipeline_task_id: session.pipeline_task_id }),
+    ...(projected.plan === undefined ? {} : { plan: projected.plan }),
+    status: session.status,
+  });
+}
+
 function reviewedSelectionsAreAvailable(
   rawSession: AgentSessionV1,
   availability: AgentAvailabilityV1,
@@ -1377,6 +1468,7 @@ function artifactExtension(kind: string): string {
 }
 
 class AgentOwnershipError extends Error {}
+class AgentUnavailableError extends Error {}
 
 function isOwnershipError(error: unknown): error is AgentOwnershipError {
   return error instanceof AgentOwnershipError;

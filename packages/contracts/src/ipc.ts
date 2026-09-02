@@ -104,6 +104,26 @@ import {
   rendererLibraryPageSchema,
   rendererPendingLibraryApprovalSchema,
 } from "./library.js";
+import {
+  taskSessionApproveRequestSchema,
+  taskSessionCancelRequestSchema,
+  taskSessionCreateAgentRequestSchema,
+  taskSessionCreateManualRequestSchema,
+  taskSessionDeleteRequestSchema,
+  taskSessionDeleteResultSchema,
+  taskSessionDesktopErrorSchema,
+  taskSessionDetailViewSchema,
+  taskSessionGenerateRequestSchema,
+  taskSessionGetRequestSchema,
+  taskSessionIpcChannels,
+  taskSessionListRequestSchema,
+  taskSessionPageViewSchema,
+  taskSessionRejectRequestSchema,
+  taskSessionSendRequestSchema,
+  taskSessionSubscribeRequestSchema,
+  taskSessionSubscriptionEventSchema,
+  taskSessionUpdateRequestSchema,
+} from "./task-session.js";
 
 export { taskIdSchema } from "@onepix/domain";
 
@@ -190,6 +210,18 @@ export const ipcChannels = {
   taskResume: "task:resume",
   taskStart: "task:start",
   taskSubscribe: "task:subscribe",
+  taskSessionApprove: taskSessionIpcChannels.approve,
+  taskSessionCancel: taskSessionIpcChannels.cancel,
+  taskSessionCreateAgent: taskSessionIpcChannels.createAgent,
+  taskSessionCreateManual: taskSessionIpcChannels.createManual,
+  taskSessionDelete: taskSessionIpcChannels.delete,
+  taskSessionGenerate: taskSessionIpcChannels.generate,
+  taskSessionGet: taskSessionIpcChannels.get,
+  taskSessionList: taskSessionIpcChannels.list,
+  taskSessionReject: taskSessionIpcChannels.reject,
+  taskSessionSend: taskSessionIpcChannels.send,
+  taskSessionSubscribe: taskSessionIpcChannels.subscribe,
+  taskSessionUpdate: taskSessionIpcChannels.update,
   templateList: "template:list",
   templatePreview: "template:preview",
   updatesCheck: "updates:check",
@@ -1242,6 +1274,55 @@ export const ipcContract = {
     event: taskEventSchema,
     request: taskRequestSchema,
     response: responseSchema(taskValueSchema),
+  },
+  [ipcChannels.taskSessionApprove]: {
+    request: taskSessionApproveRequestSchema,
+    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionCancel]: {
+    request: taskSessionCancelRequestSchema,
+    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionCreateAgent]: {
+    request: taskSessionCreateAgentRequestSchema,
+    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionCreateManual]: {
+    request: taskSessionCreateManualRequestSchema,
+    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionDelete]: {
+    request: taskSessionDeleteRequestSchema,
+    response: responseSchemaWithError(taskSessionDeleteResultSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionGenerate]: {
+    request: taskSessionGenerateRequestSchema,
+    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionGet]: {
+    request: taskSessionGetRequestSchema,
+    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionList]: {
+    request: taskSessionListRequestSchema,
+    response: responseSchemaWithError(taskSessionPageViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionReject]: {
+    request: taskSessionRejectRequestSchema,
+    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionSend]: {
+    request: taskSessionSendRequestSchema,
+    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionSubscribe]: {
+    event: taskSessionSubscriptionEventSchema,
+    request: taskSessionSubscribeRequestSchema,
+    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionUpdate]: {
+    request: taskSessionUpdateRequestSchema,
+    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
   },
   [ipcChannels.templateList]: {
     request: emptyRequestSchema,

@@ -225,6 +225,56 @@ function renderSidebar(
 afterEach(() => cleanup());
 
 describe("ProjectSidebar", () => {
+  it("searches the durable task index and keeps group labels non-navigable", async () => {
+    const { api } = harness();
+    const firstId = `task_session_${"e".repeat(26)}` as const;
+    const secondId = `task_session_${"f".repeat(26)}` as const;
+    const list = vi.fn<OnePixApi["taskSession"]["list"]>(async (request) => ({
+      items: [request.cursor === undefined ? {
+        created_at: "2026-09-02T00:00:00.000Z",
+        display_title: "兔子短片",
+        kind: "agent" as const,
+        output_policy: "global" as const,
+        phase: "conversing" as const,
+        revision: 1,
+        run_count: 0,
+        schema_version: 1 as const,
+        task_session_id: firstId,
+        updated_at: "2026-09-02T00:00:01.000Z",
+      } : {
+        created_at: "2026-09-02T00:00:02.000Z",
+        display_title: "兔子短片续集",
+        kind: "manual" as const,
+        output_policy: "global" as const,
+        phase: "idle" as const,
+        revision: 2,
+        run_count: 1,
+        schema_version: 1 as const,
+        task_session_id: secondId,
+        updated_at: "2026-09-02T00:00:03.000Z",
+      }],
+      ...(request.cursor === undefined ? { next_cursor: firstId } : {}),
+      schema_version: 1 as const,
+    }));
+    Object.assign(api, { taskSession: { list } });
+    const rendered = renderSidebar(api);
+
+    expect(await screen.findByText("春季新品")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "春季新品" })).toBeNull();
+    await userEvent.type(screen.getByRole("searchbox", { name: "搜索任务" }), "兔子");
+    expect(await screen.findByRole("button", { name: "兔子短片" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: "兔子短片续集" })).toBeDefined();
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({
+      cursor: firstId,
+      search: "兔子",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "兔子短片" }));
+    expect(rendered.onNavigate).toHaveBeenCalledWith({
+      kind: "task-session",
+      task_session_id: firstId,
+    });
+  });
+
   it("disables global and project quick creation while a task workflow is active", async () => {
     const { api } = harness();
     renderSidebar(api, { newTaskDisabled: true });
@@ -327,7 +377,7 @@ describe("ProjectSidebar", () => {
     expect(onCreateSimilar).toHaveBeenCalledWith(SIMILAR_PRESET);
   });
 
-  it("creates a folder project only after confirmation and selects the returned opaque project", async () => {
+  it("creates a folder project only after confirmation and opens a new task for it", async () => {
     const { api } = harness();
     const props = renderSidebar(api);
     const user = userEvent.setup();
@@ -343,10 +393,8 @@ describe("ProjectSidebar", () => {
 
     await waitFor(() => expect(api.project.create).toHaveBeenCalledTimes(1));
     expect(api.project.create).toHaveBeenCalledWith(SELECTION, "发布会项目");
-    expect(props.onNavigate).toHaveBeenCalledWith({
-      kind: "project",
-      project_id: `project_${"d".repeat(26)}`,
-    });
+    expect(props.onNewTaskForProject).toHaveBeenCalledWith(`project_${"d".repeat(26)}`);
+    expect(props.onNavigate).not.toHaveBeenCalled();
   });
 
   it("does not let a stale initial project list overwrite a newly created project", async () => {

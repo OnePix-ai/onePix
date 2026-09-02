@@ -166,7 +166,7 @@ async function expectPinnedNavigation(page: Page, compact: boolean): Promise<voi
     : page.getByRole("navigation", { name: "Project navigation" });
   const scroll = scope.getByTestId("project-scroll-region");
   const configuration = scope.getByTestId("configuration-nav");
-  await expect(scope.getByRole("button", { exact: true, name: "Fixture project 040" }))
+  await expect(scroll.getByText("Fixture project 040", { exact: true }))
     .toBeAttached();
   const before = await configuration.boundingBox();
   if (before === null) throw new Error("Configuration navigation is not measurable");

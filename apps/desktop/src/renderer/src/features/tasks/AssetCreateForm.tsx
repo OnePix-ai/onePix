@@ -109,6 +109,7 @@ export function AssetCreateForm({
     speechSelection,
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
     initialConfiguration?.speech.voice_id,
+    initialConfiguration?.speech.selection,
   );
 
   const planningDefaults = useMemo<TaskCreationDefaultsV1 | undefined>(() => {

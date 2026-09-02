@@ -2,7 +2,7 @@ import type {
   HistoryProjectGroupV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
-import type { ProjectId, TaskId } from "@onepix/domain";
+import type { ProjectId, TaskId, TaskSessionId } from "@onepix/domain";
 
 export type WorkspaceViewport = "compact" | "medium" | "wide";
 export type WorkspaceDrawer = "files" | "projects";
@@ -18,6 +18,7 @@ export type WorkspaceDestination =
   | { readonly kind: "new-task" }
   | { readonly kind: "project"; readonly project_id: ProjectId }
   | { readonly kind: "other" }
+  | { readonly kind: "task-session"; readonly task_session_id: TaskSessionId }
   | {
     readonly group: HistoryProjectGroupV1;
     readonly kind: "task";
@@ -64,6 +65,12 @@ export type WorkspaceAction =
   | { readonly type: "new-task.project-cleared" }
   | { readonly type: "new-task.project-selected"; readonly project_id: ProjectId }
   | { readonly type: "new-task.reset" }
+  | {
+    readonly display_title: string;
+    readonly output_policy: "global" | "project";
+    readonly project_id?: ProjectId;
+    readonly type: "manual-task.edit-started";
+  }
   | {
     readonly display_title: string;
     readonly project_id: ProjectId;
@@ -327,6 +334,16 @@ export function reduceWorkspaceState(
         destination: { kind: "new-task" },
         drawer: undefined,
         newTask: freshNewTask(state.newTask.draftRevision + 1),
+      };
+    case "manual-task.edit-started":
+      return {
+        ...state,
+        drawer: undefined,
+        newTask: freshNewTask(state.newTask.draftRevision + 1, {
+          display_title: action.display_title,
+          output_policy: action.output_policy,
+          ...(action.project_id === undefined ? {} : { project_id: action.project_id }),
+        }),
       };
     case "new-task.started-for-project":
       return state.newTask.locked

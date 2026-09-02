@@ -96,10 +96,12 @@ class FakeTaskStore implements TaskStore {
   readonly runs = new Map<TaskId, TaskRunV1>();
   readonly saved: TaskRunV1[] = [];
   readonly effects: string[];
+  readonly beforeSaveRun: ((run: TaskRunV1) => Promise<void>) | undefined;
   interrupted: readonly TaskId[] = [];
 
-  constructor(effects: string[]) {
+  constructor(effects: string[], beforeSaveRun?: (run: TaskRunV1) => Promise<void>) {
     this.effects = effects;
+    this.beforeSaveRun = beforeSaveRun;
   }
 
   async loadMetadata(): Promise<undefined> { return undefined; }
@@ -120,6 +122,7 @@ class FakeTaskStore implements TaskStore {
   }
 
   async saveRun(run: TaskRunV1): Promise<void> {
+    if (this.beforeSaveRun !== undefined) await this.beforeSaveRun(run);
     this.effects.push(`save:${run.status}`);
     this.saved.push(run);
     this.runs.set(run.task_id, run);
@@ -185,16 +188,20 @@ class FakeExecution implements PipelineExecutionPort {
 }
 
 function createHarness(options: {
+  readonly beforeAppend?: (payload: TaskEventPayloadV1) => Promise<void>;
+  readonly beforeSaveRun?: (run: TaskRunV1) => Promise<void>;
   readonly completion?: TaskCompletionPort;
   readonly effects?: string[];
 } = {}) {
   const effects = options.effects ?? [];
-  const taskStore = new FakeTaskStore(effects);
+  const taskStore = new FakeTaskStore(effects, options.beforeSaveRun);
   const execution = new FakeExecution(effects);
   const published: TaskEventRecordV1[] = [];
+  const publishedRunStatuses: Array<TaskRunV1["status"] | undefined> = [];
   let nextSequence = 0;
   const eventJournal: EventJournalPort = {
     append: async (taskId, payload) => {
+      await options.beforeAppend?.(payload);
       effects.push(`append:${payload.kind}`);
       return persisted(taskId, payload, nextSequence++);
     },
@@ -203,6 +210,7 @@ function createHarness(options: {
   const publisher: TaskEventPublisherPort = {
     publish: async (record) => {
       effects.push(`publish:${record.kind}`);
+      publishedRunStatuses.push((await taskStore.loadRun(record.task_id))?.status);
       published.push(record);
     },
   };
@@ -214,7 +222,15 @@ function createHarness(options: {
     publisher,
     taskStore,
   });
-  return { coordinator, effects, eventJournal, execution, published, taskStore };
+  return {
+    coordinator,
+    effects,
+    eventJournal,
+    execution,
+    published,
+    publishedRunStatuses,
+    taskStore,
+  };
 }
 
 describe("DefaultTaskCoordinator", () => {
@@ -336,6 +352,257 @@ describe("DefaultTaskCoordinator", () => {
       kind: "pipeline",
     });
     expect(JSON.stringify(harness.published)).not.toContain("/private/project/secret");
+  });
+
+  test("persists the safe diagnostic from an execution-emitted failed terminal", async () => {
+    const harness = createHarness();
+    const providerFailure = {
+      code: "PROVIDER_TRANSIENT" as const,
+      message: "Text provider is temporarily unavailable",
+      retryable: true,
+    };
+    harness.execution.startImplementation = async (
+      _taskId,
+      _request,
+      _providerScope,
+      observer,
+    ) => {
+      await observer.onEvent({
+        event: {
+          error: providerFailure,
+          schema_version: 1,
+          sequence: 0,
+          timestamp: NOW,
+          type: "pipeline.failed",
+        },
+        kind: "pipeline",
+      });
+      return { error: providerFailure, status: "failed" };
+    };
+
+    await harness.coordinator.start(TASK_ID, REQUEST);
+
+    expect(harness.taskStore.saved.at(-1)).toMatchObject({
+      error: providerFailure,
+      status: "failed",
+    });
+    expect(harness.publishedRunStatuses).toEqual(["failed"]);
+  });
+
+  test("claims a synthesized failure before its terminal save can overlap cancel", async () => {
+    const failedSaveStarted = deferred<void>();
+    const releaseFailedSave = deferred<void>();
+    const harness = createHarness({
+      beforeSaveRun: async (run) => {
+        if (run.status !== "failed") return;
+        failedSaveStarted.resolve(undefined);
+        await releaseFailedSave.promise;
+      },
+    });
+    harness.execution.startImplementation = async () => ({
+      error: {
+        code: "WORKFLOW_FAILED",
+        message: "Task execution failed",
+        retryable: false,
+      },
+      status: "failed",
+    });
+
+    const operation = harness.coordinator.startWithAcceptance(TASK_ID, REQUEST);
+    await operation.accepted;
+    await failedSaveStarted.promise;
+
+    let cancellationSettled = false;
+    const cancelling = harness.coordinator.cancel(TASK_ID).then(() => {
+      cancellationSettled = true;
+    });
+    await Promise.resolve();
+    expect(cancellationSettled).toBe(false);
+    releaseFailedSave.resolve(undefined);
+
+    await expect(cancelling).resolves.toBeUndefined();
+    await expect(operation.completion).resolves.toBeUndefined();
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual([
+      "running",
+      "failed",
+    ]);
+    expect(harness.published.flatMap((record) =>
+      record.kind === "pipeline" ? [record.event.type] : []
+    )).toEqual(["pipeline.failed"]);
+    expect(harness.publishedRunStatuses).toEqual(["failed"]);
+  });
+
+  test("retries cancellation when a concurrent synthesized failure cannot be saved", async () => {
+    const failedSaveStarted = deferred<void>();
+    const releaseFailedSave = deferred<void>();
+    const saveFailure = new Error("failed terminal save failed");
+    const harness = createHarness({
+      beforeSaveRun: async (run) => {
+        if (run.status !== "failed") return;
+        failedSaveStarted.resolve(undefined);
+        await releaseFailedSave.promise;
+        throw saveFailure;
+      },
+    });
+    harness.execution.startImplementation = async () => ({
+      error: {
+        code: "WORKFLOW_FAILED",
+        message: "Task execution failed",
+        retryable: false,
+      },
+      status: "failed",
+    });
+
+    const operation = harness.coordinator.startWithAcceptance(TASK_ID, REQUEST);
+    const completion = operation.completion.catch((error: unknown) => error);
+    await operation.accepted;
+    await failedSaveStarted.promise;
+    let cancellationSettled = false;
+    const cancelling = harness.coordinator.cancel(TASK_ID).then(() => {
+      cancellationSettled = true;
+    });
+    await Promise.resolve();
+    expect(cancellationSettled).toBe(false);
+
+    releaseFailedSave.resolve(undefined);
+
+    await expect(completion).resolves.toBe(saveFailure);
+    await expect(cancelling).resolves.toBeUndefined();
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual([
+      "running",
+      "cancelled",
+    ]);
+    expect(harness.published.flatMap((record) =>
+      record.kind === "pipeline" ? [record.event.type] : []
+    )).toEqual(["pipeline.cancelled"]);
+  });
+
+  test("keeps a synthesized failed terminal authoritative while its publication overlaps cancel", async () => {
+    const failedAppendStarted = deferred<void>();
+    const releaseFailedAppend = deferred<void>();
+    const harness = createHarness({
+      beforeAppend: async (payload) => {
+        if (payload.kind !== "pipeline" || payload.event.type !== "pipeline.failed") return;
+        failedAppendStarted.resolve(undefined);
+        await releaseFailedAppend.promise;
+      },
+      completion: {
+        async complete() {
+          throw new Error("native completion failed");
+        },
+      },
+    });
+    harness.execution.startImplementation = async (
+      _taskId,
+      _request,
+      _providerScope,
+      observer,
+    ) => {
+      await observer.onEvent(pipelinePayload("pipeline.completed"));
+      return { output: null, status: "completed" };
+    };
+
+    const starting = harness.coordinator.start(TASK_ID, REQUEST);
+    await failedAppendStarted.promise;
+    await harness.coordinator.cancel(TASK_ID);
+    releaseFailedAppend.resolve(undefined);
+    await starting;
+
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual([
+      "running",
+      "failed",
+    ]);
+    expect(harness.published.flatMap((record) =>
+      record.kind === "pipeline" ? [record.event.type] : []
+    )).toEqual(["pipeline.failed"]);
+    expect(harness.publishedRunStatuses).toEqual(["failed"]);
+  });
+
+  test("claims an execution-emitted failed terminal before a concurrent cancel can append", async () => {
+    const failedAppendStarted = deferred<void>();
+    const releaseFailedAppend = deferred<void>();
+    const harness = createHarness({
+      beforeAppend: async (payload) => {
+        if (payload.kind !== "pipeline" || payload.event.type !== "pipeline.failed") return;
+        failedAppendStarted.resolve(undefined);
+        await releaseFailedAppend.promise;
+      },
+    });
+    harness.execution.startImplementation = async (
+      _taskId,
+      _request,
+      _providerScope,
+      observer,
+    ) => {
+      const failed = pipelinePayload("pipeline.failed");
+      if (failed.kind !== "pipeline" || failed.event.type !== "pipeline.failed") {
+        throw new Error("failed fixture is invalid");
+      }
+      await observer.onEvent(failed);
+      return { error: failed.event.error, status: "failed" };
+    };
+
+    const starting = harness.coordinator.start(TASK_ID, REQUEST);
+    await failedAppendStarted.promise;
+    let cancellationSettled = false;
+    const cancelling = harness.coordinator.cancel(TASK_ID).then(() => {
+      cancellationSettled = true;
+    });
+    await Promise.resolve();
+    expect(cancellationSettled).toBe(false);
+    releaseFailedAppend.resolve(undefined);
+    await expect(cancelling).resolves.toBeUndefined();
+    await starting;
+
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual([
+      "running",
+      "failed",
+    ]);
+    expect(harness.published.flatMap((record) =>
+      record.kind === "pipeline" ? [record.event.type] : []
+    )).toEqual(["pipeline.failed"]);
+    expect(harness.publishedRunStatuses).toEqual(["failed"]);
+  });
+
+  test("waits for a claimed cancellation before synthesizing a returned failure", async () => {
+    const cancelAppendStarted = deferred<void>();
+    const releaseCancelAppend = deferred<void>();
+    const outcome = deferred<PipelineExecutionOutcome>();
+    const harness = createHarness({
+      beforeAppend: async (payload) => {
+        if (payload.kind !== "pipeline" || payload.event.type !== "pipeline.cancelled") return;
+        cancelAppendStarted.resolve(undefined);
+        await releaseCancelAppend.promise;
+      },
+    });
+    harness.execution.startImplementation = async () => outcome.promise;
+
+    const operation = harness.coordinator.startWithAcceptance(TASK_ID, REQUEST);
+    await operation.accepted;
+    const cancelling = harness.coordinator.cancel(TASK_ID);
+    await cancelAppendStarted.promise;
+    outcome.resolve({
+      error: {
+        code: "WORKFLOW_FAILED",
+        message: "Task execution failed",
+        retryable: false,
+      },
+      status: "failed",
+    });
+    await Promise.resolve();
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual(["running"]);
+    releaseCancelAppend.resolve(undefined);
+
+    await expect(cancelling).resolves.toBeUndefined();
+    await expect(operation.completion).resolves.toBeUndefined();
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual([
+      "running",
+      "cancelled",
+    ]);
+    expect(harness.published.flatMap((record) =>
+      record.kind === "pipeline" ? [record.event.type] : []
+    )).toEqual(["pipeline.cancelled"]);
+    expect(harness.publishedRunStatuses).toEqual(["cancelled"]);
   });
 
   test("never finalizes failed or cancelled execution", async () => {
@@ -644,6 +911,90 @@ describe("DefaultTaskCoordinator", () => {
     outcome.resolve({ output: null, status: "completed" });
     await operation.completion;
     expect(harness.taskStore.saved.at(-1)?.status).toBe("cancelled");
+  });
+
+  test("keeps cancellation terminal when native completion is already in progress", async () => {
+    const completionStarted = deferred<void>();
+    const releaseCompletion = deferred<void>();
+    const harness = createHarness({
+      completion: {
+        async complete() {
+          completionStarted.resolve(undefined);
+          await releaseCompletion.promise;
+        },
+      },
+    });
+    harness.execution.startImplementation = async (
+      _taskId,
+      _request,
+      _providerInvocationScope,
+      observer,
+    ) => {
+      await observer.onEvent(pipelinePayload("pipeline.completed"));
+      return { output: null, status: "completed" };
+    };
+    const operation = harness.coordinator.startWithAcceptance(TASK_ID, REQUEST);
+    await operation.accepted;
+    await completionStarted.promise;
+
+    await harness.coordinator.cancel(TASK_ID);
+    releaseCompletion.resolve(undefined);
+
+    await expect(operation.completion).resolves.toBeUndefined();
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual([
+      "running",
+      "cancelled",
+    ]);
+    expect(harness.published.flatMap((record) =>
+      record.kind === "pipeline" ? [record.event.type] : []
+    )).toEqual(["pipeline.cancelled"]);
+    expect(harness.publishedRunStatuses).toEqual(["cancelled"]);
+  });
+
+  test("retries cancellation when a concurrent completed terminal cannot be saved", async () => {
+    const completedSaveStarted = deferred<void>();
+    const releaseCompletedSave = deferred<void>();
+    const saveFailure = new Error("completed terminal save failed");
+    const harness = createHarness({
+      beforeSaveRun: async (run) => {
+        if (run.status !== "completed") return;
+        completedSaveStarted.resolve(undefined);
+        await releaseCompletedSave.promise;
+        throw saveFailure;
+      },
+    });
+    harness.execution.startImplementation = async (
+      _taskId,
+      _request,
+      _providerInvocationScope,
+      observer,
+    ) => {
+      await observer.onEvent(pipelinePayload("pipeline.completed"));
+      return { output: null, status: "completed" };
+    };
+
+    const operation = harness.coordinator.startWithAcceptance(TASK_ID, REQUEST);
+    const completion = operation.completion.catch((error: unknown) => error);
+    await operation.accepted;
+    await completedSaveStarted.promise;
+    let cancellationSettled = false;
+    const cancelling = harness.coordinator.cancel(TASK_ID).then(() => {
+      cancellationSettled = true;
+    });
+    await Promise.resolve();
+    expect(cancellationSettled).toBe(false);
+
+    releaseCompletedSave.resolve(undefined);
+
+    await expect(completion).resolves.toBe(saveFailure);
+    await expect(cancelling).resolves.toBeUndefined();
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual([
+      "running",
+      "cancelled",
+    ]);
+    expect(harness.published.flatMap((record) =>
+      record.kind === "pipeline" ? [record.event.type] : []
+    )).toEqual(["pipeline.cancelled"]);
   });
 
   test("resumes only failed or interrupted persisted runs and saves terminal state", async () => {

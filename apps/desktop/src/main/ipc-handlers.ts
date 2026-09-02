@@ -28,6 +28,7 @@ import {
   type IpcChannel,
   type IpcRequest,
   type AgentIpcChannel,
+  type TaskSessionIpcChannel,
   type AgentDocumentViewV1,
   type AgentSessionViewV1,
   type HistoryDeleteResultV1,
@@ -113,6 +114,10 @@ import {
   AgentIpcHandlers,
   type AgentIpcHandlerDependencies,
 } from "./agent-ipc-handlers.js";
+import {
+  TaskSessionIpcHandlers,
+  type TaskSessionIpcHandlerDependencies,
+} from "./task-session-ipc-handlers.js";
 import type { ProviderCredentialInput } from "./provider-credential-service.js";
 import type {
   ProviderAgentDefaultSetCommand,
@@ -182,6 +187,10 @@ export interface IpcHandlerDependencies {
   };
   agent: Omit<
     AgentIpcHandlerDependencies,
+    "appOrigin" | "frameResolver" | "senderLifecycle"
+  >;
+  taskSession?: Omit<
+    TaskSessionIpcHandlerDependencies,
     "appOrigin" | "frameResolver" | "senderLifecycle"
   >;
   appOrigin: string;
@@ -747,6 +756,7 @@ function renderStyleIpcFailure(
 
 class HandlerRegistration implements Registration {
   readonly #agentHandlers: AgentIpcHandlers;
+  readonly #taskSessionHandlers: TaskSessionIpcHandlers | undefined;
   readonly #batchActivities = new Map<string, BatchActivityV1>();
   readonly #batchOwners = new Map<string, SenderEntry>();
   readonly #batchQueues = new Map<string, Promise<void>>();
@@ -787,6 +797,14 @@ class HandlerRegistration implements Registration {
         this.#claimAgentExecution(sender, frame, session),
       senderLifecycle: dependencies.senderLifecycle,
     });
+    this.#taskSessionHandlers = dependencies.taskSession === undefined
+      ? undefined
+      : new TaskSessionIpcHandlers({
+          ...dependencies.taskSession,
+          appOrigin: dependencies.appOrigin,
+          frameResolver: dependencies.frameResolver,
+          senderLifecycle: dependencies.senderLifecycle,
+        });
     try {
       this.#utilityReadySeen = dependencies.utilityHealth.isReady();
     } catch {
@@ -794,9 +812,13 @@ class HandlerRegistration implements Registration {
     }
     for (const channel of invokeChannels) {
       const agentRoute = this.#agentHandlers.routes.get(channel as AgentIpcChannel);
+      const taskSessionRoute = this.#taskSessionHandlers?.routes.get(
+        channel as TaskSessionIpcChannel,
+      );
       this.#routes.set(
         channel,
-        agentRoute ?? ((event, request) => this.#handle(channel, event, request)),
+        agentRoute ?? taskSessionRoute ??
+          ((event, request) => this.#handle(channel, event, request)),
       );
     }
   }
@@ -830,6 +852,7 @@ class HandlerRegistration implements Registration {
   activate(): void {
     this.#active = true;
     this.#agentHandlers.activate();
+    this.#taskSessionHandlers?.activate();
     for (const channel of invokeChannels) {
       this.#ownedRoutes.add(channel);
     }
@@ -1060,6 +1083,7 @@ class HandlerRegistration implements Registration {
   }
 
   #activateBatchSubscription(entry: SenderEntry, batchId: string): void {
+    const wasReady = entry.readyBatches.has(batchId);
     entry.readyBatches.add(batchId);
     const pending = entry.pendingBatchEvents.get(batchId) ?? [];
     entry.pendingBatchEvents.delete(batchId);
@@ -1070,6 +1094,10 @@ class HandlerRegistration implements Registration {
         this.#invalidateEntry(entry);
         throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
       }
+    }
+    if (wasReady && pending.length === 0) {
+      const current = this.#batchActivities.get(batchId);
+      if (current !== undefined) this.#deliverBatchActivity(entry, batchId, current);
     }
     if (this.#terminalBatches.has(batchId)) {
       this.#releaseBatchCapture(entry, batchId);
@@ -1086,6 +1114,7 @@ class HandlerRegistration implements Registration {
 
   #deactivate(): void {
     this.#agentHandlers.dispose();
+    this.#taskSessionHandlers?.dispose();
     if (this.#active) {
       this.#active = false;
     }

@@ -443,7 +443,10 @@ class FakeIpcRendererPort implements IpcRendererPort {
   }
 
   subscribe(
-    channel: typeof ipcChannels.batchSubscribe | typeof ipcChannels.taskSubscribe,
+    channel:
+      | typeof ipcChannels.batchSubscribe
+      | typeof ipcChannels.taskSessionSubscribe
+      | typeof ipcChannels.taskSubscribe,
     listener: PortListener,
   ): () => void {
     this.subscribedChannels.push(channel);
@@ -1042,6 +1045,7 @@ describe("createOnePixApi", () => {
 
     expect(Object.keys(api)).toEqual([
       "agent",
+      "taskSession",
       "app",
       "batch",
       "health",

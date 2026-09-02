@@ -36,6 +36,9 @@ export const agentStoreNamespaces = Object.freeze([
   "managed-library-approvals",
   "managed-library-audit",
   "managed-library-document-projections",
+  "task-conversations",
+  "task-session-search",
+  "task-sessions",
 ]);
 
 const recordFilePattern = /^r[a-f0-9]{58}\.json$/u;

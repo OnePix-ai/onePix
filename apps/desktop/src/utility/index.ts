@@ -6,7 +6,11 @@ import { isAbsolute, join, normalize } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
+  agentConversationContextItemSchema,
+  agentConversationSkillSchema,
   agentToolMetadataSchema,
+  type AgentConversationContextItemV1,
+  type AgentConversationSkillV1,
   type AgentSessionV1,
   type AgentToolMetadataV1,
 } from "@onepix/agent-contracts";
@@ -66,6 +70,8 @@ import {
   FileLibraryAuditStore,
   FileLibraryRecordRepository,
   FileMemoryStore,
+  FileTaskConversationStore,
+  FileTaskSessionStore,
   FsHistoryRepository,
   FsHistoryDeletion,
   FsProjectOutputIntentStore,
@@ -257,6 +263,9 @@ import {
 } from "./task-resource-usage.js";
 import { NativeFsGuardClient } from "../native-fs-guard/client.js";
 import { nativeFsGuardTarget } from "../native-fs-guard/startup.js";
+import { UtilityTaskSessionService } from "./task-session/service.js";
+import { UtilityTaskSessionHost } from "./task-session/host.js";
+import { reconcileLegacyTaskSessions } from "./task-session/reconcile.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -972,12 +981,30 @@ const execution = new UtilityPipelineExecutionAdapter({
   services: standard.services,
   taskRuns: taskStore,
 });
+let taskSessionServiceRef: UtilityTaskSessionService | undefined;
+const taskEventPublisher = createUtilityTaskEventPublisher(utilityPort, clock);
 const coordinator = new DefaultTaskCoordinator({
   clock,
   completion: projectOutputPublisher,
   eventJournal,
   execution,
-  publisher: createUtilityTaskEventPublisher(utilityPort, clock),
+  publisher: {
+    async publish(record) {
+      await taskEventPublisher.publish(record);
+      const outcome = record.kind !== "pipeline"
+        ? undefined
+        : record.event.type === "pipeline.completed"
+        ? "completed" as const
+        : record.event.type === "pipeline.failed"
+        ? "failed" as const
+        : record.event.type === "pipeline.cancelled"
+        ? "cancelled" as const
+        : undefined;
+      if (outcome !== undefined) {
+        await taskSessionServiceRef?.observeRunOutcome(record.task_id, outcome);
+      }
+    },
+  },
   taskStore,
 });
 const defaultBatchTemplateCandidate = (await templateCatalog.list()).find(
@@ -1365,6 +1392,102 @@ const agentService = new AgentUtilityService({
 });
 agentServiceRef = agentService;
 
+const taskSessions = new FileTaskSessionStore(agentRoot);
+const taskConversations = new FileTaskConversationStore(agentRoot);
+const taskSessionService = new UtilityTaskSessionService({
+  clock,
+  context: {
+    async load(taskSession) {
+      const records = await requireLibraryManagementService(libraryManagementService).list();
+      return taskSessionConversationContext(records, taskSession.project_id);
+    },
+  },
+  conversation: agentRuntime.conversation(),
+  conversations: taskConversations,
+  histories: {
+    async delete(taskId, signal) {
+      await historyService.deleteTask(taskId, signal);
+    },
+  },
+  planner: {
+    async approve(agentSessionId, signal) {
+      signal?.throwIfAborted();
+      return agentService.approveForTask(agentSessionId);
+    },
+    async cancel(agentSessionId, signal) {
+      signal?.throwIfAborted();
+      return agentService.cancelForTask(agentSessionId);
+    },
+    async get(agentSessionId, signal) {
+      signal?.throwIfAborted();
+      return agentService.getForTask(agentSessionId);
+    },
+    async plan(request, signal) {
+      signal?.throwIfAborted();
+      return agentService.planForTask(request);
+    },
+    async reject(agentSessionId, _reason, signal) {
+      signal?.throwIfAborted();
+      return agentService.rejectForTask(agentSessionId);
+    },
+  },
+  runs: {
+    async cancel(taskId) {
+      await coordinator.cancel(taskId);
+    },
+    async status(taskId) {
+      const run = await taskStore.loadRun(taskId);
+      return run?.status === "interrupted"
+        ? "failed"
+        : run?.status === "pending"
+        ? "running"
+        : run?.status;
+    },
+  },
+  reconcile: async () => {
+    await reconcileLegacyTaskSessions({
+      histories: {
+        async list() {
+          const items = [];
+          let page = 1;
+          while (true) {
+            const result = await historyService.list({
+              page,
+              page_size: 100,
+              schema_version: 1,
+              sort: "created_desc",
+            }, new AbortController().signal);
+            items.push(...result.items.map((item) => ({
+              created_at: item.created_at,
+              display_title: item.title,
+              output_policy: item.project_id === undefined ? "global" as const : "project" as const,
+              ...(item.project_id === undefined ? {} : { project_id: item.project_id }),
+              status: item.status === "pending"
+                ? "queued" as const
+                : item.status === "interrupted"
+                ? "failed" as const
+                : item.status,
+              task_id: item.task_id,
+              updated_at: item.updated_at,
+            })));
+            if (page >= result.total_pages) break;
+            page += 1;
+          }
+          return items;
+        },
+      },
+      sessions: taskSessions,
+    });
+  },
+  sessions: taskSessions,
+});
+taskSessionServiceRef = taskSessionService;
+const taskSessionHost = new UtilityTaskSessionHost({
+  clock,
+  post: (event) => utilityPort.postMessage(utilityEventSchema.parse(event)),
+  service: taskSessionService,
+});
+
 createUtilityRuntime(utilityPort, clock, {
   agentBatches: agentBatchExecution,
   agentService,
@@ -1396,7 +1519,68 @@ createUtilityRuntime(utilityPort, clock, {
   providerRemovals,
   providerReferences,
   renderBridge,
+  taskSessionService: taskSessionHost,
 });
+
+function taskSessionConversationContext(
+  records: readonly ManagedLibraryRecordV1[],
+  projectId: string | undefined,
+): {
+  readonly context: readonly AgentConversationContextItemV1[];
+  readonly skills: readonly AgentConversationSkillV1[];
+} {
+  const context: AgentConversationContextItemV1[] = [];
+  const skills: AgentConversationSkillV1[] = [];
+  const eligible = records.filter((record) =>
+    record.status === "active" &&
+    (record.scope.kind === "global" || record.scope.project_id === projectId)
+  ).sort((left, right) => left.id.localeCompare(right.id));
+  for (const record of eligible) {
+    if (record.kind === "skill") {
+      const manifest = record.definition.kind === "manifest-v1"
+        ? record.definition.manifest
+        : record.definition.bundle.manifest;
+      const parsed = agentConversationSkillSchema.safeParse({
+        id: manifest.id,
+        summary: boundedConversationText(
+          manifest.schema_version === 1 ? manifest.instructions : manifest.description,
+          8_000,
+        ),
+        version: manifest.version,
+      });
+      if (parsed.success && skills.length < 32) skills.push(parsed.data);
+      continue;
+    }
+    const value = record.kind === "memory"
+      ? { content: record.content, kind: "memory" as const, label: record.name }
+      : record.kind === "knowledge-document"
+      ? { content: record.content, kind: "knowledge" as const, label: record.display_name }
+      : {
+          content: record.description || record.display_name,
+          kind: "knowledge" as const,
+          label: record.display_name,
+        };
+    const content = boundedConversationText(value.content, 8_000);
+    const parsed = agentConversationContextItemSchema.safeParse({
+      content,
+      content_digest: createHash("sha256").update(value.content, "utf8").digest("hex"),
+      kind: value.kind,
+      label: value.label,
+    });
+    if (parsed.success && context.length < 32) context.push(parsed.data);
+  }
+  return { context, skills };
+}
+
+function boundedConversationText(value: string, maxBytes: number): string {
+  const encoder = new TextEncoder();
+  let output = "";
+  for (const character of value) {
+    if (encoder.encode(output + character).byteLength > maxBytes) break;
+    output += character;
+  }
+  return output || "未提供摘要";
+}
 
 async function createAgentToolMetadata(
   definitions: readonly AnyToolDefinition[],

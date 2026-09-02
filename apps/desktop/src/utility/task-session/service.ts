@@ -1,0 +1,1006 @@
+import { createHash } from "node:crypto";
+
+import type {
+  AgentConversationContextItemV1,
+  AgentConversationDecisionV1,
+  AgentConversationRequestV1,
+  AgentConversationSkillV1,
+  AgentConversationTurnV1,
+} from "@onepix/agent-contracts";
+import type { AgentConversationDecisionPort } from "@onepix/agent-runtime";
+import type {
+  TaskConversationStore,
+  TaskSessionStore,
+} from "@onepix/application";
+import {
+  taskSessionApproveRequestSchema,
+  taskSessionCancelRequestSchema,
+  taskSessionCreateAgentRequestSchema,
+  taskSessionCreateManualRequestSchema,
+  taskSessionDeleteRequestSchema,
+  taskSessionGenerateRequestSchema,
+  taskSessionGetRequestSchema,
+  taskSessionListRequestSchema,
+  taskSessionRejectRequestSchema,
+  taskSessionSendRequestSchema,
+  taskSessionUpdateRequestSchema,
+  type AgentPlanRequestIpcV1,
+  type AgentPlanSummaryV1,
+  type TaskSessionApproveRequestV1,
+  type TaskSessionCancelRequestV1,
+  type TaskSessionCreateAgentRequestV1,
+  type TaskSessionCreateManualRequestV1,
+  type TaskSessionDeleteRequestV1,
+  type TaskSessionDeleteResultV1,
+  type TaskSessionDetailViewV1,
+  type TaskSessionGenerateRequestV1,
+  type TaskSessionGetRequestV1,
+  type TaskSessionListRequestV1,
+  type TaskSessionPageViewV1,
+  type TaskSessionRejectRequestV1,
+  type TaskSessionRunSummaryV1,
+  type TaskSessionSendRequestV1,
+  type TaskSessionSubscriptionEventV1,
+  type TaskSessionSummaryViewV1,
+  type TaskSessionUpdateRequestV1,
+} from "@onepix/contracts";
+import {
+  taskConversationEventSchema,
+  taskSessionSchema,
+  type TaskConversationEventV1,
+  type TaskId,
+  type TaskSessionId,
+  type TaskSessionV1,
+} from "@onepix/domain";
+
+export interface TaskSessionPlanningResult {
+  readonly agent_session_id: string;
+  readonly failure_code?: string;
+  readonly pipeline_task_id?: TaskId;
+  readonly plan?: AgentPlanSummaryV1;
+  readonly status?: string;
+}
+
+export interface TaskSessionPlannerPort {
+  approve(agentSessionId: string, signal?: AbortSignal): Promise<TaskSessionPlanningResult>;
+  cancel(agentSessionId: string, signal?: AbortSignal): Promise<TaskSessionPlanningResult>;
+  get(agentSessionId: string, signal?: AbortSignal): Promise<TaskSessionPlanningResult | undefined>;
+  plan(request: AgentPlanRequestIpcV1, signal?: AbortSignal): Promise<TaskSessionPlanningResult>;
+  reject(agentSessionId: string, reason: string, signal?: AbortSignal): Promise<TaskSessionPlanningResult>;
+}
+
+export interface TaskSessionConversationContextPort {
+  load(
+    taskSession: TaskSessionV1,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly context: readonly AgentConversationContextItemV1[];
+    readonly skills: readonly AgentConversationSkillV1[];
+  }>;
+}
+
+export interface UtilityTaskSessionServiceDependencies {
+  readonly clock: { now(): Date };
+  readonly context: TaskSessionConversationContextPort;
+  readonly conversation: AgentConversationDecisionPort;
+  readonly conversations: TaskConversationStore;
+  readonly histories?: { delete(taskId: TaskId, signal: AbortSignal): Promise<void> } | undefined;
+  readonly planner: TaskSessionPlannerPort;
+  readonly reconcile?: (() => Promise<void>) | undefined;
+  readonly runs?: {
+    cancel(taskId: TaskId): Promise<void>;
+    status?(taskId: TaskId): Promise<"cancelled" | "completed" | "failed" | "running" | undefined>;
+  } | undefined;
+  readonly sessions: TaskSessionStore;
+}
+
+export class UtilityTaskSessionService {
+  readonly #dependencies: UtilityTaskSessionServiceDependencies;
+  readonly #listeners = new Set<(event: TaskSessionSubscriptionEventV1) => void>();
+  readonly #pendingRunOutcomes = new Map<
+    TaskId,
+    "cancelled" | "completed" | "failed"
+  >();
+  readonly #sequences = new Map<TaskSessionId, number>();
+
+  constructor(dependencies: UtilityTaskSessionServiceDependencies) {
+    this.#dependencies = dependencies;
+  }
+
+  async initialize(): Promise<void> {
+    await this.#dependencies.reconcile?.();
+    await this.#reconcileRunningSessions();
+  }
+
+  subscribe(listener: (event: TaskSessionSubscriptionEventV1) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  async createAgent(
+    rawRequest: TaskSessionCreateAgentRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    const request = taskSessionCreateAgentRequestSchema.parse(rawRequest);
+    signal?.throwIfAborted();
+    const existing = await this.#dependencies.sessions.get(request.task_session_id);
+    if (existing !== undefined) {
+      if (request.initial_message === undefined) return this.#detail(existing, {}, signal);
+      return this.#resumeInitialAgentMessage(existing, request, request.initial_message, signal);
+    }
+    const timestamp = this.#dependencies.clock.now().toISOString();
+    const session = taskSessionSchema.parse({
+      agent_session_ids: [],
+      created_at: timestamp,
+      display_title: request.display_title,
+      kind: "agent",
+      output_policy: request.output_policy,
+      phase: request.initial_message === undefined ? "draft" : "conversing",
+      ...(request.project_id === undefined ? {} : { project_id: request.project_id }),
+      revision: 0,
+      run_task_ids: [],
+      schema_version: 1,
+      task_session_id: request.task_session_id,
+      updated_at: timestamp,
+    });
+    if (!(await this.#dependencies.sessions.save(session, null))) {
+      const reconciled = await this.#dependencies.sessions.get(session.task_session_id);
+      if (reconciled === undefined) throw conflictError();
+      if (request.initial_message === undefined) return this.#detail(reconciled, {}, signal);
+      return this.#resumeInitialAgentMessage(
+        reconciled,
+        request,
+        request.initial_message,
+        signal,
+      );
+    }
+    if (request.initial_message === undefined) {
+      const detail = await this.#detail(session, {}, signal);
+      this.#publish(detail);
+      return detail;
+    }
+    return this.#resumeInitialAgentMessage(session, request, request.initial_message, signal);
+  }
+
+  async createManual(
+    rawRequest: TaskSessionCreateManualRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    const request = taskSessionCreateManualRequestSchema.parse(rawRequest);
+    signal?.throwIfAborted();
+    const existing = await this.#dependencies.sessions.get(request.task_session_id);
+    if (existing !== undefined) return this.#detail(existing, {}, signal);
+    const timestamp = this.#dependencies.clock.now().toISOString();
+    const session = taskSessionSchema.parse({
+      agent_session_ids: [],
+      created_at: timestamp,
+      display_title: request.display_title,
+      kind: "manual",
+      manual_draft: request.draft,
+      output_policy: request.output_policy,
+      phase: "draft",
+      ...(request.project_id === undefined ? {} : { project_id: request.project_id }),
+      revision: 0,
+      run_task_ids: [],
+      schema_version: 1,
+      task_session_id: request.task_session_id,
+      updated_at: timestamp,
+    });
+    if (!(await this.#dependencies.sessions.save(session, null))) throw conflictError();
+    const detail = await this.#detail(session, {}, signal);
+    this.#publish(detail);
+    return detail;
+  }
+
+  async send(
+    rawRequest: TaskSessionSendRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    const request = taskSessionSendRequestSchema.parse(rawRequest);
+    const session = await this.#required(request.task_session_id);
+    if (session.kind !== "agent") throw new Error("task_session_kind_invalid");
+    return this.#converse(session, request, "auto", signal);
+  }
+
+  async generate(
+    rawRequest: TaskSessionGenerateRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    const request = taskSessionGenerateRequestSchema.parse(rawRequest);
+    const session = await this.#required(request.task_session_id);
+    if (session.kind !== "agent") throw new Error("task_session_kind_invalid");
+    return this.#converse(session, request, "user_requested", signal);
+  }
+
+  async get(
+    rawRequest: TaskSessionGetRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    const request = taskSessionGetRequestSchema.parse(rawRequest);
+    return this.#detail(await this.#required(request.task_session_id), request, signal);
+  }
+
+  async list(
+    rawRequest: TaskSessionListRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionPageViewV1> {
+    const request = taskSessionListRequestSchema.parse(rawRequest);
+    signal?.throwIfAborted();
+    const page = await this.#dependencies.sessions.list({
+      ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+      ...(request.kind === undefined ? {} : { kind: request.kind }),
+      ...(request.page_size === undefined ? {} : { limit: request.page_size }),
+      ...(request.phase === undefined ? {} : { phase: request.phase }),
+      ...(request.project_id === undefined ? {} : { project_id: request.project_id }),
+      ...(request.search === undefined ? {} : { search: request.search }),
+    });
+    return {
+      items: await Promise.all(page.items.map((session) => this.#summary(session))),
+      ...(page.next_cursor === undefined ? {} : { next_cursor: page.next_cursor }),
+      schema_version: 1,
+    };
+  }
+
+  async update(
+    rawRequest: TaskSessionUpdateRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    const request = taskSessionUpdateRequestSchema.parse(rawRequest);
+    signal?.throwIfAborted();
+    let current = await this.#required(request.task_session_id);
+    if (current.revision !== request.expected_revision) {
+      const matches =
+        (request.display_title === undefined || current.display_title === request.display_title) &&
+        (request.draft === undefined || JSON.stringify(current.manual_draft) === JSON.stringify(request.draft)) &&
+        (request.run_task_id === undefined || current.run_task_ids.includes(request.run_task_id));
+      if (matches) return this.#detail(current, {}, signal);
+      throw conflictError();
+    }
+    if (request.draft !== undefined && current.kind !== "manual") {
+      throw new Error("task_session_kind_invalid");
+    }
+    const next = taskSessionSchema.parse({
+      ...current,
+      ...(request.display_title === undefined ? {} : { display_title: request.display_title }),
+      ...(request.draft === undefined ? {} : { manual_draft: request.draft }),
+      ...(request.run_task_id === undefined ? {} : {
+        phase: "running" as const,
+        run_task_ids: current.run_task_ids.includes(request.run_task_id)
+          ? current.run_task_ids
+          : [...current.run_task_ids, request.run_task_id],
+      }),
+      revision: current.revision + 1,
+      updated_at: this.#dependencies.clock.now().toISOString(),
+    });
+    if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
+    if (request.run_task_id !== undefined) {
+      const outcome = this.#pendingRunOutcomes.get(request.run_task_id) ??
+        await this.#dependencies.runs?.status?.(request.run_task_id);
+      if (outcome === "cancelled" || outcome === "completed" || outcome === "failed") {
+        await this.observeRunOutcome(request.run_task_id, outcome);
+      }
+    }
+    const reconciled = request.run_task_id === undefined
+      ? next
+      : await this.#required(request.task_session_id);
+    const detail = await this.#detail(reconciled, {}, signal);
+    this.#publish(detail);
+    return detail;
+  }
+
+  async approve(
+    rawRequest: TaskSessionApproveRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    const request = taskSessionApproveRequestSchema.parse(rawRequest);
+    return this.#agentMutation(request, "approve", undefined, signal);
+  }
+
+  async reject(
+    rawRequest: TaskSessionRejectRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    const request = taskSessionRejectRequestSchema.parse(rawRequest);
+    return this.#agentMutation(request, "reject", request.reason, signal);
+  }
+
+  async cancel(
+    rawRequest: TaskSessionCancelRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    const request = taskSessionCancelRequestSchema.parse(rawRequest);
+    let current = await this.#required(request.task_session_id);
+    if (current.kind === "manual") {
+      if (current.revision !== request.expected_revision) throw conflictError();
+      const taskId = current.run_task_ids.at(-1);
+      if (current.phase !== "running" || taskId === undefined || this.#dependencies.runs === undefined) {
+        throw new Error("task_session_run_unavailable");
+      }
+      await this.#dependencies.runs.cancel(taskId);
+      current = await this.#required(request.task_session_id);
+      if (current.last_outcome === "cancelled" && current.phase === "idle") {
+        return this.#detail(current, {}, signal);
+      }
+      const next = taskSessionSchema.parse({
+        ...current,
+        last_outcome: "cancelled",
+        phase: "idle",
+        revision: current.revision + 1,
+        updated_at: this.#dependencies.clock.now().toISOString(),
+      });
+      if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
+      const detail = await this.#detail(next, {}, signal);
+      this.#publish(detail);
+      return detail;
+    }
+    return this.#agentMutation(request, "cancel", undefined, signal);
+  }
+
+  async delete(
+    rawRequest: TaskSessionDeleteRequestV1,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDeleteResultV1> {
+    const request = taskSessionDeleteRequestSchema.parse(rawRequest);
+    signal?.throwIfAborted();
+    let current = await this.#required(request.task_session_id);
+    if (["planning", "running"].includes(current.phase)) {
+      throw Object.assign(new Error("task_session_active"), { code: "TASK_ACTIVE" });
+    }
+    if (current.revision !== request.expected_revision) throw conflictError();
+    try {
+      for (const taskId of [...current.run_task_ids].reverse()) {
+        await this.#dependencies.histories?.delete(
+          taskId,
+          signal ?? new AbortController().signal,
+        );
+      }
+    } catch (error) {
+      const warning = taskSessionSchema.parse({
+        ...current,
+        persistence_warning: true,
+        revision: current.revision + 1,
+        updated_at: this.#dependencies.clock.now().toISOString(),
+      });
+      if (await this.#dependencies.sessions.save(warning, current.revision)) {
+        this.#publish(await this.#detail(warning, {}, signal));
+      }
+      throw error;
+    }
+    if (!(await this.#dependencies.sessions.remove(
+      request.task_session_id,
+      current.revision,
+    ))) throw conflictError();
+    await this.#dependencies.conversations.remove(request.task_session_id);
+    return { removed: true, task_session_id: request.task_session_id };
+  }
+
+  async observeRunOutcome(
+    taskId: TaskId,
+    outcome: "cancelled" | "completed" | "failed",
+  ): Promise<void> {
+    this.#rememberPendingRunOutcome(taskId, outcome);
+    let linked = await this.#linkedRunSession(taskId);
+    if (linked === undefined) {
+      linked = await this.#linkedRunSession(taskId);
+      if (linked === undefined) return;
+    }
+    for (;;) {
+      if (
+        linked.run_task_ids.at(-1) !== taskId ||
+        (linked.phase === "idle" && linked.last_outcome === outcome)
+      ) {
+        this.#pendingRunOutcomes.delete(taskId);
+        return;
+      }
+      const next = taskSessionSchema.parse({
+        ...linked,
+        last_outcome: outcome,
+        phase: "idle",
+        revision: linked.revision + 1,
+        updated_at: this.#dependencies.clock.now().toISOString(),
+      });
+      if (await this.#dependencies.sessions.save(next, linked.revision)) {
+        this.#pendingRunOutcomes.delete(taskId);
+        const detail = await this.#detail(next, {});
+        this.#publish(detail);
+        return;
+      }
+      linked = await this.#required(linked.task_session_id);
+    }
+  }
+
+  async #linkedRunSession(taskId: TaskId): Promise<TaskSessionV1 | undefined> {
+    let cursor: TaskSessionId | undefined;
+    do {
+      const page = await this.#dependencies.sessions.list({
+        ...(cursor === undefined ? {} : { cursor }),
+        limit: 100,
+      });
+      const linked = page.items.find((session) => session.run_task_ids.includes(taskId));
+      if (linked !== undefined) return linked;
+      cursor = page.next_cursor;
+    } while (cursor !== undefined);
+    return undefined;
+  }
+
+  #rememberPendingRunOutcome(
+    taskId: TaskId,
+    outcome: "cancelled" | "completed" | "failed",
+  ): void {
+    this.#pendingRunOutcomes.delete(taskId);
+    this.#pendingRunOutcomes.set(taskId, outcome);
+    while (this.#pendingRunOutcomes.size > 100) {
+      const oldest = this.#pendingRunOutcomes.keys().next().value;
+      if (oldest === undefined) break;
+      this.#pendingRunOutcomes.delete(oldest);
+    }
+  }
+
+  async #resumeInitialAgentMessage(
+    session: TaskSessionV1,
+    request: TaskSessionCreateAgentRequestV1,
+    initialMessage: string,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    return this.#converse(session, {
+      expected_revision: session.revision,
+      idempotency_key: request.idempotency_key,
+      message: initialMessage,
+      schema_version: 1,
+      task_session_id: request.task_session_id,
+    }, "auto", signal);
+  }
+
+  async #converse(
+    initialSession: TaskSessionV1,
+    request: TaskSessionSendRequestV1 | TaskSessionGenerateRequestV1,
+    planningIntent: "auto" | "user_requested",
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    signal?.throwIfAborted();
+    let events = await this.#allEvents(initialSession.task_session_id);
+    const operationSuffix = request.idempotency_key.slice("task_session_operation_".length);
+    const userEventId = `task_session_event_${operationSuffix}`;
+    const assistantEventId = derivedEventId(request.idempotency_key, "assistant");
+    const linkedEventId = derivedEventId(request.idempotency_key, "plan");
+    const priorAssistant = events.find((event) => event.event_id === assistantEventId);
+    const priorLink = events.find((event) => event.event_id === linkedEventId);
+    if (priorAssistant !== undefined && (
+      planningIntent === "auto" || priorLink !== undefined || initialSession.phase === "awaiting_approval"
+    )) {
+      return this.#detail(await this.#required(initialSession.task_session_id), {}, signal);
+    }
+    let latestUserMessage: string;
+    if ("message" in request) {
+      const priorUser = events.find((event) => event.event_id === userEventId);
+      if (priorUser === undefined) {
+        if (initialSession.revision !== request.expected_revision) throw conflictError();
+        const appended = await this.#dependencies.conversations.append(
+          taskConversationEventSchema.parse({
+            event_id: userEventId,
+            payload: { message: request.message, type: "user.message" },
+            schema_version: 1,
+            sequence: nextSequence(events),
+            task_session_id: initialSession.task_session_id,
+            timestamp: this.#dependencies.clock.now().toISOString(),
+          }),
+          lastSequence(events),
+        );
+        if (appended.appended) {
+          events = [...events, appended.event];
+          await this.#dependencies.sessions.updateLatestUserMessage(
+            initialSession.task_session_id,
+            request.message,
+          );
+        }
+      }
+      latestUserMessage = request.message;
+    } else {
+      if (initialSession.revision !== request.expected_revision) throw conflictError();
+      const latest = [...events].reverse().find((event) => event.payload.type === "user.message");
+      if (latest?.payload.type !== "user.message") {
+        throw new Error("task_session_message_required");
+      }
+      latestUserMessage = latest.payload.message;
+    }
+    signal?.throwIfAborted();
+    this.#publish(await this.#detail(
+      await this.#required(initialSession.task_session_id),
+      {},
+      signal,
+    ));
+    let loaded: Awaited<ReturnType<TaskSessionConversationContextPort["load"]>>;
+    let decision: AgentConversationDecisionV1;
+    try {
+      loaded = await this.#dependencies.context.load(initialSession, signal);
+      for (const [kind, itemCount] of [
+        ["memory", loaded.context.filter((item) => item.kind === "memory").length],
+        ["knowledge", loaded.context.filter((item) => item.kind === "knowledge").length],
+        ["skills", loaded.skills.length],
+      ] as const) {
+        events = await this.#appendProcessActivity(
+          initialSession.task_session_id,
+          request.idempotency_key,
+          kind,
+          itemCount,
+          events,
+        );
+      }
+      const conversationRequest: AgentConversationRequestV1 = {
+        context: [...loaded.context],
+        latest_user_message: latestUserMessage,
+        planning_intent: planningIntent,
+        recent_turns: recentTurns(events),
+        ...latestRollingSummary(events),
+        schema_version: 1,
+        skills: [...loaded.skills],
+        task_session_id: initialSession.task_session_id,
+      };
+      decision = await this.#dependencies.conversation.decide(
+        conversationRequest,
+        { signal: signal ?? new AbortController().signal },
+      );
+    } catch (error) {
+      const eventId = derivedEventId(request.idempotency_key, "process-unavailable");
+      if (!events.some((event) => event.event_id === eventId)) {
+        const appended = await this.#dependencies.conversations.append(
+          taskConversationEventSchema.parse({
+            event_id: eventId,
+            payload: { notice: "process_unavailable", type: "system.notice" },
+            schema_version: 1,
+            sequence: nextSequence(events),
+            task_session_id: initialSession.task_session_id,
+            timestamp: this.#dependencies.clock.now().toISOString(),
+          }),
+          lastSequence(events),
+        );
+        if (appended.appended) events = [...events, appended.event];
+      }
+      this.#publish(await this.#detail(
+        await this.#required(initialSession.task_session_id),
+        {},
+        signal,
+      ));
+      throw error;
+    }
+    events = await this.#appendProcessActivity(
+      initialSession.task_session_id,
+      request.idempotency_key,
+      "decision",
+      1,
+      events,
+    );
+    const assistant = await this.#dependencies.conversations.append(
+      assistantEvent(initialSession.task_session_id, assistantEventId, events, decision, this.#dependencies.clock.now()),
+      lastSequence(events),
+    );
+    if (assistant.appended) events = [...events, assistant.event];
+    if (decision.decision === "continue") {
+      const next = await this.#saveConversationPhase(initialSession);
+      const detail = await this.#detail(next, {}, signal);
+      this.#publish(detail);
+      return detail;
+    }
+    const planned = await this.#dependencies.planner.plan(
+      planningRequest(initialSession, decision),
+      signal,
+    );
+    const linked = await this.#dependencies.conversations.append(
+      taskConversationEventSchema.parse({
+        event_id: linkedEventId,
+        payload: {
+          agent_session_id: planned.agent_session_id,
+          request_sequence: assistant.event.sequence,
+          type: "plan.linked",
+        },
+        schema_version: 1,
+        sequence: nextSequence(events),
+        task_session_id: initialSession.task_session_id,
+        timestamp: this.#dependencies.clock.now().toISOString(),
+      }),
+      lastSequence(events),
+    );
+    if (linked.appended) events = [...events, linked.event];
+    const current = await this.#required(initialSession.task_session_id);
+    if (["cancelled", "failed", "interrupted"].includes(planned.status ?? "")) {
+      const failed = await this.#dependencies.conversations.append(
+        taskConversationEventSchema.parse({
+          event_id: derivedEventId(request.idempotency_key, "planning-failed"),
+          payload: {
+            ...(planned.failure_code === undefined ? {} : { code: planned.failure_code }),
+            notice: "planning_failed",
+            type: "system.notice",
+          },
+          schema_version: 1,
+          sequence: nextSequence(events),
+          task_session_id: initialSession.task_session_id,
+          timestamp: this.#dependencies.clock.now().toISOString(),
+        }),
+        lastSequence(events),
+      );
+      if (failed.appended) events = [...events, failed.event];
+      const retryable = taskSessionSchema.parse({
+        ...current,
+        agent_session_ids: current.agent_session_ids.includes(planned.agent_session_id)
+          ? current.agent_session_ids
+          : [...current.agent_session_ids, planned.agent_session_id],
+        current_agent_session_id: planned.agent_session_id,
+        phase: "conversing",
+        revision: current.revision + 1,
+        updated_at: this.#dependencies.clock.now().toISOString(),
+      });
+      if (!(await this.#dependencies.sessions.save(retryable, current.revision))) {
+        throw conflictError();
+      }
+      const detail = await this.#detail(retryable, {}, signal);
+      this.#publish(detail);
+      return detail;
+    }
+    const next = taskSessionSchema.parse({
+      ...current,
+      agent_session_ids: current.agent_session_ids.includes(planned.agent_session_id)
+        ? current.agent_session_ids
+        : [...current.agent_session_ids, planned.agent_session_id],
+      current_agent_session_id: planned.agent_session_id,
+      phase: "awaiting_approval",
+      revision: current.revision + 1,
+      updated_at: this.#dependencies.clock.now().toISOString(),
+    });
+    if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
+    const detail = await this.#detail(next, {}, signal, planned.plan);
+    this.#publish(detail);
+    return detail;
+  }
+
+  async #saveConversationPhase(initial: TaskSessionV1): Promise<TaskSessionV1> {
+    const current = await this.#required(initial.task_session_id);
+    const next = taskSessionSchema.parse({
+      ...current,
+      phase: "conversing",
+      revision: current.revision + 1,
+      updated_at: this.#dependencies.clock.now().toISOString(),
+    });
+    if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
+    return next;
+  }
+
+  async #agentMutation(
+    request: TaskSessionApproveRequestV1 | TaskSessionCancelRequestV1 | TaskSessionRejectRequestV1,
+    operation: "approve" | "cancel" | "reject",
+    reason: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    let current = await this.#required(request.task_session_id);
+    if (current.revision !== request.expected_revision) throw conflictError();
+    const agentSessionId = current.current_agent_session_id;
+    if (agentSessionId === undefined) throw new Error("task_session_agent_missing");
+    if (operation === "cancel" && current.phase === "running") {
+      const taskId = current.run_task_ids.at(-1);
+      if (taskId === undefined || this.#dependencies.runs === undefined) {
+        throw new Error("task_session_run_unavailable");
+      }
+      await this.#dependencies.runs.cancel(taskId);
+      current = await this.#required(request.task_session_id);
+      if (current.last_outcome === "cancelled" && current.phase === "idle") {
+        return this.#detail(current, {}, signal);
+      }
+    }
+    const result = operation === "approve"
+      ? await this.#dependencies.planner.approve(agentSessionId, signal)
+      : operation === "cancel"
+      ? await this.#dependencies.planner.cancel(agentSessionId, signal)
+      : await this.#dependencies.planner.reject(agentSessionId, reason!, signal);
+    if (operation === "approve" && result.pipeline_task_id === undefined) {
+      throw new Error("task_session_run_unavailable");
+    }
+    const next = taskSessionSchema.parse({
+      ...current,
+      ...(operation === "cancel" ? { last_outcome: "cancelled" as const } : {}),
+      phase: operation === "approve" ? "running" : "idle",
+      revision: current.revision + 1,
+      updated_at: this.#dependencies.clock.now().toISOString(),
+      ...(operation === "approve" && result.pipeline_task_id !== undefined &&
+          !current.run_task_ids.includes(result.pipeline_task_id)
+        ? { run_task_ids: [...current.run_task_ids, result.pipeline_task_id] }
+        : {}),
+    });
+    if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
+    if (operation === "approve" && result.pipeline_task_id !== undefined) {
+      const status = await this.#dependencies.runs?.status?.(result.pipeline_task_id);
+      if (status !== undefined && status !== "running") {
+        await this.observeRunOutcome(result.pipeline_task_id, status);
+        return this.#detail(await this.#required(current.task_session_id), {}, signal, result.plan);
+      }
+    }
+    const detail = await this.#detail(next, {}, signal, result.plan);
+    this.#publish(detail);
+    return detail;
+  }
+
+  async #appendProcessActivity(
+    taskSessionId: TaskSessionId,
+    operationId: string,
+    kind: "decision" | "knowledge" | "memory" | "skills",
+    itemCount: number,
+    events: readonly TaskConversationEventV1[],
+  ): Promise<TaskConversationEventV1[]> {
+    const eventId = derivedEventId(operationId, `process-${kind}`);
+    if (events.some((event) => event.event_id === eventId)) return [...events];
+    const appended = await this.#dependencies.conversations.append(
+      taskConversationEventSchema.parse({
+        event_id: eventId,
+        payload: {
+          item_count: itemCount,
+          kind,
+          status: "completed",
+          type: "process.activity",
+        },
+        schema_version: 1,
+        sequence: nextSequence(events),
+        task_session_id: taskSessionId,
+        timestamp: this.#dependencies.clock.now().toISOString(),
+      }),
+      lastSequence(events),
+    );
+    return appended.appended ? [...events, appended.event] : [...events];
+  }
+
+  async #detail(
+    session: TaskSessionV1,
+    request: Pick<TaskSessionGetRequestV1, "conversation_after_sequence" | "conversation_page_size">,
+    signal?: AbortSignal,
+    knownPlan?: AgentPlanSummaryV1,
+  ): Promise<TaskSessionDetailViewV1> {
+    signal?.throwIfAborted();
+    const conversation = await this.#dependencies.conversations.page(session.task_session_id, {
+      ...(request.conversation_after_sequence === undefined
+        ? {}
+        : { after_sequence: request.conversation_after_sequence }),
+      limit: request.conversation_page_size ?? 50,
+    });
+    const publicAgent = knownPlan !== undefined || session.current_agent_session_id === undefined
+      ? undefined
+      : await this.#dependencies.planner.get(session.current_agent_session_id, signal);
+    return {
+      agent_attempt_ids: [...session.agent_session_ids],
+      conversation: [...conversation.items],
+      ...(conversation.next_cursor === undefined
+        ? {}
+        : { conversation_next_cursor: conversation.next_cursor }),
+      created_at: session.created_at,
+      ...(session.current_agent_session_id === undefined
+        ? {}
+        : { current_agent_attempt_id: session.current_agent_session_id }),
+      display_title: session.display_title,
+      kind: session.kind,
+      ...(session.last_outcome === undefined ? {} : { last_outcome: session.last_outcome }),
+      ...(session.manual_draft === undefined ? {} : { manual_draft: session.manual_draft }),
+      output_policy: session.output_policy,
+      ...(session.persistence_warning === undefined
+        ? {}
+        : { persistence_warning: session.persistence_warning }),
+      phase: session.phase,
+      ...((knownPlan ?? publicAgent?.plan) === undefined
+        ? {}
+        : { plan: knownPlan ?? publicAgent!.plan! }),
+      ...(session.project_id === undefined ? {} : { project_id: session.project_id }),
+      revision: session.revision,
+      runs: await this.#runs(session),
+      schema_version: 1,
+      task_session_id: session.task_session_id,
+      updated_at: session.updated_at,
+    };
+  }
+
+  async #summary(session: TaskSessionV1): Promise<TaskSessionSummaryViewV1> {
+    const runs = await this.#runs(session);
+    return {
+      created_at: session.created_at,
+      display_title: session.display_title,
+      kind: session.kind,
+      ...(session.last_outcome === undefined ? {} : { last_outcome: session.last_outcome }),
+      ...(runs.at(-1) === undefined ? {} : { latest_run: runs.at(-1)! }),
+      output_policy: session.output_policy,
+      ...(session.persistence_warning === undefined
+        ? {}
+        : { persistence_warning: session.persistence_warning }),
+      phase: session.phase,
+      ...(session.project_id === undefined ? {} : { project_id: session.project_id }),
+      revision: session.revision,
+      run_count: runs.length,
+      schema_version: 1,
+      task_session_id: session.task_session_id,
+      updated_at: session.updated_at,
+    };
+  }
+
+  async #runs(session: TaskSessionV1): Promise<TaskSessionRunSummaryV1[]> {
+    return Promise.all(session.run_task_ids.map(async (taskId, index) => {
+      const latest = index === session.run_task_ids.length - 1;
+      const persisted = await this.#dependencies.runs?.status?.(taskId);
+      const status = persisted ?? (latest
+        ? session.phase === "running" ? "running" : session.last_outcome ?? "queued"
+        : "queued");
+      return {
+        artifact_available: status === "completed",
+        ordinal: index + 1,
+        selected: latest,
+        status,
+        task_id: taskId,
+        updated_at: session.updated_at,
+      };
+    }));
+  }
+
+  async #reconcileRunningSessions(): Promise<void> {
+    if (this.#dependencies.runs?.status === undefined) return;
+    let cursor: TaskSessionId | undefined;
+    do {
+      const page = await this.#dependencies.sessions.list({
+        ...(cursor === undefined ? {} : { cursor }),
+        limit: 100,
+        phase: "running",
+      });
+      for (const session of page.items) {
+        if (session.phase !== "running") continue;
+        const taskId = session.run_task_ids.at(-1);
+        if (taskId === undefined) continue;
+        const status = await this.#dependencies.runs.status(taskId);
+        if (status !== "cancelled" && status !== "completed" && status !== "failed") {
+          continue;
+        }
+        const next = taskSessionSchema.parse({
+          ...session,
+          last_outcome: status,
+          phase: "idle",
+          revision: session.revision + 1,
+          updated_at: this.#dependencies.clock.now().toISOString(),
+        });
+        await this.#dependencies.sessions.save(next, session.revision);
+      }
+      cursor = page.next_cursor;
+    } while (cursor !== undefined);
+  }
+
+  async #required(taskSessionId: TaskSessionId): Promise<TaskSessionV1> {
+    const session = await this.#dependencies.sessions.get(taskSessionId);
+    if (session === undefined) throw Object.assign(new Error("task_session_not_found"), {
+      code: "TASK_SESSION_NOT_FOUND",
+    });
+    return session;
+  }
+
+  async #allEvents(taskSessionId: TaskSessionId): Promise<TaskConversationEventV1[]> {
+    const events: TaskConversationEventV1[] = [];
+    let afterSequence: number | undefined;
+    do {
+      const page = await this.#dependencies.conversations.page(taskSessionId, {
+        ...(afterSequence === undefined ? {} : { after_sequence: afterSequence }),
+        limit: 100,
+      });
+      events.push(...page.items);
+      afterSequence = page.next_cursor;
+    } while (afterSequence !== undefined);
+    return events;
+  }
+
+  #publish(detail: TaskSessionDetailViewV1): void {
+    const sequence = (this.#sequences.get(detail.task_session_id) ?? 0) + 1;
+    this.#sequences.set(detail.task_session_id, sequence);
+    const event: TaskSessionSubscriptionEventV1 = {
+      detail,
+      schema_version: 1,
+      sequence,
+      task_session_id: detail.task_session_id,
+      timestamp: this.#dependencies.clock.now().toISOString(),
+    };
+    for (const listener of [...this.#listeners]) {
+      try { listener(event); } catch { /* One observer cannot break persistence. */ }
+    }
+  }
+}
+
+function recentTurns(
+  events: readonly TaskConversationEventV1[],
+): AgentConversationTurnV1[] {
+  const turns: AgentConversationTurnV1[] = [];
+  for (const event of events) {
+    if (event.payload.type === "user.message") {
+      turns.push({ role: "user", text: event.payload.message });
+    }
+    if (event.payload.type === "assistant.reply") {
+      turns.push({ role: "assistant", text: event.payload.message });
+    }
+  }
+  return turns.slice(-24);
+}
+
+function latestRollingSummary(events: readonly TaskConversationEventV1[]): {
+  readonly rolling_summary?: string;
+} {
+  const event = [...events].reverse().find((candidate) =>
+    candidate.payload.type === "assistant.reply"
+  );
+  return event?.payload.type === "assistant.reply"
+    ? { rolling_summary: event.payload.rolling_summary }
+    : {};
+}
+
+function assistantEvent(
+  taskSessionId: TaskSessionId,
+  eventId: string,
+  events: readonly TaskConversationEventV1[],
+  decision: AgentConversationDecisionV1,
+  timestamp: Date,
+): TaskConversationEventV1 {
+  const summaryRevision = events.filter((event) =>
+    event.payload.type === "assistant.reply"
+  ).length + 1;
+  return taskConversationEventSchema.parse({
+    event_id: eventId,
+    payload: {
+      decision: decision.decision,
+      message: decision.assistant_message,
+      rolling_summary: decision.rolling_summary,
+      rolling_summary_revision: summaryRevision,
+      type: "assistant.reply",
+    },
+    schema_version: 1,
+    sequence: nextSequence(events),
+    task_session_id: taskSessionId,
+    timestamp: timestamp.toISOString(),
+  });
+}
+
+function planningRequest(
+  session: TaskSessionV1,
+  decision: AgentConversationDecisionV1,
+): AgentPlanRequestIpcV1 {
+  return {
+    request: {
+      budget: {
+        max_approval_points: 3,
+        max_cost_microunits: 5_000_000,
+        max_time_ms: 300_000,
+        max_tool_calls: 3,
+      },
+      capability_requirements: ["video-generation"],
+      constraints: { language: "zh-CN" },
+      context_scopes: session.project_id === undefined
+        ? [{ id: "local", kind: "user" }]
+        : [{ id: session.project_id, kind: "project" }],
+      desired_artifact_kinds: ["video"],
+      goal: decision.rolling_summary,
+      preferred_pipeline: { id: "standard", version: "1.0.0" },
+      prompt_version: "1.0.0",
+      schema_version: 1,
+      skill_set_version: "1.0.0",
+    },
+    workspace: {
+      display_title: session.display_title,
+      output_policy: session.output_policy,
+      ...(session.project_id === undefined ? {} : { project_id: session.project_id }),
+    },
+  };
+}
+
+function lastSequence(events: readonly TaskConversationEventV1[]): number | null {
+  return events.at(-1)?.sequence ?? null;
+}
+
+function nextSequence(events: readonly TaskConversationEventV1[]): number {
+  return (events.at(-1)?.sequence ?? -1) + 1;
+}
+
+function derivedEventId(operationId: string, purpose: string): string {
+  return `task_session_event_${createHash("sha256")
+    .update(`${operationId}:${purpose}`, "utf8")
+    .digest("hex")
+    .slice(0, 26)}`;
+}
+
+function conflictError(): Error & { readonly code: string } {
+  return Object.assign(new Error("task_session_conflict"), {
+    code: "TASK_SESSION_CONFLICT",
+  });
+}

@@ -3,10 +3,13 @@ import type {
   HistoryProjectGroupV1,
   RendererProjectSummaryV1,
   TaskCreationPresetV1,
+  TaskSessionDetailViewV1,
   TemplateSummary,
   WorkspaceFileScopeV1,
 } from "@onepix/contracts";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+
+import type { OnePixApi } from "../../preload/api.js";
 
 import { HistoryPreviewPanel } from "./features/history/HistoryPreviewPanel.js";
 import {
@@ -24,6 +27,7 @@ import { ProjectInformation } from
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
 import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
 import { NewTaskWorkspace } from "./features/tasks/NewTaskWorkspace.js";
+import { TaskSessionRoute } from "./features/tasks/TaskSessionRoute.js";
 import { TaskResourceStatus } from "./features/tasks/TaskResourceStatus.js";
 import type { TaskFileReferenceTarget } from "./features/tasks/task-file-reference.js";
 import { WorkspaceContextPanel } from "./features/workspace/WorkspaceContextPanel.js";
@@ -48,6 +52,20 @@ import { ThemeProvider } from "./theme/ThemeProvider.js";
 
 function Workbench(): React.JSX.Element {
   const api = window.onePix;
+  const taskSessionApi = (api as Partial<OnePixApi>).taskSession;
+  const durableTasksAvailable =
+    typeof taskSessionApi?.approve === "function" &&
+    typeof taskSessionApi.cancel === "function" &&
+    typeof taskSessionApi?.createAgent === "function" &&
+    typeof taskSessionApi.createManual === "function" &&
+    typeof taskSessionApi.delete === "function" &&
+    typeof taskSessionApi.generate === "function" &&
+    typeof taskSessionApi.get === "function" &&
+    typeof taskSessionApi.list === "function" &&
+    typeof taskSessionApi.reject === "function" &&
+    typeof taskSessionApi.send === "function" &&
+    typeof taskSessionApi.subscribe === "function" &&
+    typeof taskSessionApi.update === "function";
   const { t } = useI18n();
   const settings = useSettings();
   const [health, setHealth] = useState<HealthState>("loading");
@@ -59,6 +77,8 @@ function Workbench(): React.JSX.Element {
   );
   const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
   const [creationPreset, setCreationPreset] = useState<TaskCreationPresetV1>();
+  const [editingManualSession, setEditingManualSession] =
+    useState<TaskSessionDetailViewV1>();
   const [projects, setProjects] = useState<readonly RendererProjectSummaryV1[]>([]);
   const [fileReferenceTarget, setFileReferenceTarget] =
     useState<TaskFileReferenceTarget>();
@@ -166,6 +186,7 @@ function Workbench(): React.JSX.Element {
   ) => {
     if (workflowActive) return;
     const requestId = ++templateEntryCounter.current;
+    setEditingManualSession(undefined);
     setCreationPreset(undefined);
     setTemplateEntry(templateEntryRequest(template, requestId, parameters));
     dispatchWorkspace({ destination: { kind: "new-task" }, type: "destination.navigate" });
@@ -173,9 +194,11 @@ function Workbench(): React.JSX.Element {
   }, [workflowActive]);
 
   const navigate = useCallback((destination: WorkspaceDestination) => {
+    setEditingManualSession(undefined);
     dispatchWorkspace({ destination, type: "destination.navigate" });
     switch (destination.kind) {
       case "new-task":
+      case "task-session":
         window.location.hash = "tasks";
         break;
       case "configuration":
@@ -190,6 +213,7 @@ function Workbench(): React.JSX.Element {
   }, []);
 
   const resetNewTask = useCallback(() => {
+    setEditingManualSession(undefined);
     setCreationPreset(undefined);
     setTemplateEntry(undefined);
     dispatchWorkspace({ type: "new-task.reset" });
@@ -198,6 +222,7 @@ function Workbench(): React.JSX.Element {
 
   const newTaskForProject = useCallback((projectId: RendererProjectSummaryV1["project_id"]) => {
     if (workflowActive) return;
+    setEditingManualSession(undefined);
     setTemplateEntry(undefined);
     setCreationPreset(undefined);
     dispatchWorkspace({
@@ -218,6 +243,7 @@ function Workbench(): React.JSX.Element {
     ) {
       return false;
     }
+    setEditingManualSession(undefined);
     setTemplateEntry(undefined);
     setCreationPreset(preset);
     const localizedSuffix = t("workspace.newTask.similarTitle", { title: "" });
@@ -233,12 +259,33 @@ function Workbench(): React.JSX.Element {
     return true;
   }, [projects, t, workflowActive]);
 
+  const editManualTask = useCallback((
+    detail: TaskSessionDetailViewV1,
+    preset: TaskCreationPresetV1 | undefined,
+  ): void => {
+    if (workflowActive || detail.kind !== "manual" || detail.manual_draft === undefined) return;
+    setTemplateEntry(undefined);
+    setCreationPreset(preset);
+    setEditingManualSession(detail);
+    dispatchWorkspace({
+      display_title: detail.display_title,
+      output_policy: detail.output_policy,
+      ...(detail.project_id === undefined ? {} : { project_id: detail.project_id }),
+      type: "manual-task.edit-started",
+    });
+    window.location.hash = "tasks";
+  }, [workflowActive]);
+
   const workflowActiveChanged = useCallback((active: boolean) => {
     setWorkflowActive(active);
     if (workflowWasActive.current && !active) {
       setHistoryRefreshRevision((revision) => revision + 1);
     }
     workflowWasActive.current = active;
+  }, []);
+
+  const taskSessionChanged = useCallback(() => {
+    setHistoryRefreshRevision((revision) => revision + 1);
   }, []);
 
   const navigation = (
@@ -312,7 +359,10 @@ function Workbench(): React.JSX.Element {
 
   const fileProjectId = workspace.destination.kind === "project"
     ? workspace.destination.project_id
-    : workspace.destination.kind === "new-task"
+    : workspace.destination.kind === "new-task" || (
+      workspace.destination.kind === "task-session" &&
+      editingManualSession?.task_session_id === workspace.destination.task_session_id
+    )
     ? workspace.newTask.project_id
     : undefined;
   const fileProject = fileProjectId === undefined
@@ -329,10 +379,18 @@ function Workbench(): React.JSX.Element {
     <NewTaskWorkspace
       api={api}
       {...(creationPreset === undefined ? {} : { creationPreset })}
+      {...(editingManualSession === undefined ? {} : { existingManualSession: editingManualSession })}
       key={workspace.newTask.draftRevision}
       onActiveChange={workflowActiveChanged}
       onFileReferenceTargetChange={setFileReferenceTarget}
       onOpenTemplates={() => navigate({ kind: "configuration", section: "styles" })}
+      {...(durableTasksAvailable ? {
+        onTaskSessionCreated: (taskSessionId) => {
+          setEditingManualSession(undefined);
+          setHistoryRefreshRevision((revision) => revision + 1);
+          navigate({ kind: "task-session", task_session_id: taskSessionId });
+        },
+      } : {})}
       onOutputSelected={(outputPolicy) => dispatchWorkspace({
         output_policy: outputPolicy,
         type: "new-task.output-selected",
@@ -371,7 +429,21 @@ function Workbench(): React.JSX.Element {
     </div>
   );
   const currentSurface = workspace.destination.kind === "new-task"
+      || (
+        workspace.destination.kind === "task-session" &&
+        editingManualSession?.task_session_id === workspace.destination.task_session_id
+      )
     ? newTaskSurface
+    : workspace.destination.kind === "task-session"
+    ? (
+      <TaskSessionRoute
+        api={api}
+        onChanged={taskSessionChanged}
+        onEditManual={editManualTask}
+        taskSessionId={workspace.destination.task_session_id}
+        utilityReady={health === "ready"}
+      />
+    )
     : workspace.destination.kind === "configuration" &&
         workspace.destination.section === "styles"
     ? (

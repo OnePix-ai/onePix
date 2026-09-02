@@ -161,6 +161,7 @@ import { HistoryUtilityClient } from "./history-utility-client.js";
 import { LibraryUtilityClient } from "./library-utility-client.js";
 import { ConfigurationUtilityClient } from "./configuration-utility-client.js";
 import { AgentUtilityClient } from "./agent-utility-client.js";
+import { TaskSessionUtilityClient } from "./task-session-utility-client.js";
 import {
   AgentDocumentGrantReader,
   AgentDocumentImportService,
@@ -271,6 +272,7 @@ const logger = createLogger(
 
 interface DesktopOwnership {
   agentUtility: AgentUtilityClient | undefined;
+  taskSessionUtility: TaskSessionUtilityClient | undefined;
   browserResearchBridgeDisposedSubscription: (() => void) | undefined;
   browserResearchBridgeHost: BrowserResearchBridgeHost | undefined;
   browserResearchBridgeReadySubscription: (() => void) | undefined;
@@ -300,6 +302,7 @@ interface DesktopOwnership {
 
 const ownership: DesktopOwnership = {
   agentUtility: undefined,
+  taskSessionUtility: undefined,
   browserResearchBridgeDisposedSubscription: undefined,
   browserResearchBridgeHost: undefined,
   browserResearchBridgeReadySubscription: undefined,
@@ -980,6 +983,24 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.agentUtility = agentUtility;
+  const taskSessionUtility = new TaskSessionUtilityClient({
+    clock: { now: () => new Date() },
+    nextRequestId: () =>
+      `task_session_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    requestTimeoutMs: 300_000,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.taskSessionUtility = taskSessionUtility;
   const agentDocumentImport = new AgentDocumentImportService({
     documents: agentDocuments,
     nextDocumentId: () =>
@@ -1110,6 +1131,7 @@ async function bootstrap(): Promise<void> {
       client: agentUtility,
       documentImport: agentDocumentImport,
     },
+    taskSession: { client: taskSessionUtility },
     appOrigin: trustedAppOrigin,
     cacheService,
     clock: { now: () => new Date() },
@@ -1459,6 +1481,14 @@ async function shutdownDesktop(): Promise<void> {
     agentUtility?.dispose();
   } catch {
     logger.error("agent.utility_cleanup_failed");
+  }
+
+  const taskSessionUtility = ownership.taskSessionUtility;
+  ownership.taskSessionUtility = undefined;
+  try {
+    taskSessionUtility?.dispose();
+  } catch {
+    logger.error("task_session.utility_cleanup_failed");
   }
 
   const historyUtility = ownership.historyUtility;

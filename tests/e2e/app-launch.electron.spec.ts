@@ -279,6 +279,7 @@ async function expectSecureLaunch(
       "settings",
       "storage",
       "task",
+      "taskSession",
       "templates",
       "updates",
     ],
@@ -740,7 +741,8 @@ failureTest("survives a Utility crash after a task failure", async ({
   );
   await page.getByRole("button", { exact: true, name: "Create" }).click();
   await expect(page.locator(".task-status")).toHaveText("Failed");
-  await expect(page.getByRole("heading", { name: "Pipeline failed" })).toBeVisible();
+  await expect(page.locator('.history-diagnostic[role="alert"]'))
+    .toContainText("Text provider is temporarily unavailable");
 
   const windowId = await currentWindowId(electronApp);
   expect(windowId).toBeGreaterThan(0);
@@ -756,7 +758,8 @@ failureTest("survives a Utility crash after a task failure", async ({
   });
 
   await expect(page.locator(".task-status")).toHaveText("Failed");
-  await expect(page.getByRole("heading", { name: "Pipeline failed" })).toBeVisible();
+  await expect(page.locator('.history-diagnostic[role="alert"]'))
+    .toContainText("Text provider is temporarily unavailable");
   expect(page.isClosed()).toBe(false);
   expect(
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length),

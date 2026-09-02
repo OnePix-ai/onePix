@@ -1,0 +1,126 @@
+import type { TaskCreationPresetV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
+import type { TaskSessionId } from "@onepix/domain";
+import { AlertCircle, RefreshCw } from "lucide-react";
+import { useEffect } from "react";
+
+import type { OnePixApi } from "../../../../preload/api.js";
+import { useTaskSession } from "../../hooks/useTaskSession.js";
+import { useI18n } from "../../localization/LocaleProvider.js";
+import { AgentTaskConversation } from "./AgentTaskConversation.js";
+import { BatchSessionRunPanel } from "./BatchSessionRunPanel.js";
+import { ManualTaskEditor } from "./ManualTaskEditor.js";
+import { TaskRunPanel } from "./TaskRunPanel.js";
+
+export function TaskSessionRoute({
+  api,
+  onChanged,
+  onEditManual,
+  taskSessionId,
+  utilityReady,
+}: {
+  readonly api: OnePixApi;
+  readonly onChanged?: (revision: number) => void;
+  readonly onEditManual?: (
+    detail: TaskSessionDetailViewV1,
+    preset: TaskCreationPresetV1 | undefined,
+  ) => void;
+  readonly taskSessionId: TaskSessionId;
+  readonly utilityReady: boolean;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  const state = useTaskSession(api.taskSession, taskSessionId, utilityReady);
+  const revision = state.detail?.revision;
+  useEffect(() => {
+    if (revision !== undefined) onChanged?.(revision);
+  }, [onChanged, revision]);
+  if (state.detail === undefined) {
+    return (
+      <section className="task-session-route task-session-route--state">
+        {state.error === undefined ? (
+          <p role="status">{t("taskSession.loading")}</p>
+        ) : (
+          <div role="alert">
+            <AlertCircle aria-hidden="true" size={18} />
+            <p>{t("taskSession.error.load")} ({state.error.code})</p>
+            {state.error.retryable ? (
+              <button className="secondary-button" onClick={() => void state.refresh()} type="button">
+                <RefreshCw aria-hidden="true" size={16} />{t("common.retry")}
+              </button>
+            ) : null}
+          </div>
+        )}
+      </section>
+    );
+  }
+  const detail = state.detail;
+  return (
+    <section className="task-session-route" data-task-session-id={taskSessionId}>
+      <header className="task-session-header">
+        <div>
+          <p className="section-kicker">{t(detail.kind === "agent" ? "taskSession.kind.agent" : "taskSession.kind.manual")}</p>
+          <h2 tabIndex={-1}>{detail.display_title}</h2>
+        </div>
+        <span className={`task-session-phase task-session-phase--${detail.phase}`}>
+          {t(`taskSession.phase.${detail.phase}`)}
+        </span>
+      </header>
+      {state.error === undefined ? null : (
+        <p className="inline-error" role="alert">
+          {t("taskSession.error.operation")} ({state.error.code})
+        </p>
+      )}
+      {detail.persistence_warning ? (
+        <p className="inline-error" role="alert">{t("taskSession.persistenceWarning")}</p>
+      ) : null}
+      {detail.kind === "agent" ? (
+        <AgentTaskConversation
+          api={api}
+          detail={detail}
+          {...(state.operation === undefined ? {} : { operation: state.operation })}
+          run={state.run}
+        />
+      ) : (
+        <ManualTaskEditor
+          api={api}
+          detail={detail}
+          {...(detail.manual_draft?.kind !== "batch" || detail.runs.at(-1) === undefined
+            ? {}
+            : {
+              onCancelLatestRun: async (current: TaskSessionDetailViewV1) => {
+                await api.batch.cancel(detail.runs.at(-1)!.task_id);
+                return current;
+              },
+            })}
+          {...(onEditManual === undefined ? {} : {
+            onEditAndRerun: async (current: TaskSessionDetailViewV1) => {
+              let preset: TaskCreationPresetV1 | undefined;
+              for (const linked of [...current.runs].reverse()) {
+                try {
+                  const history = await api.history.get(linked.task_id);
+                  if (history.creation_preset !== undefined) {
+                    preset = history.creation_preset;
+                    break;
+                  }
+                } catch {
+                  // The saved draft can still reopen using current model defaults.
+                }
+              }
+              onEditManual(current, preset);
+            },
+          })}
+          {...(state.operation === undefined ? {} : { operation: state.operation })}
+          run={state.run}
+        />
+      )}
+      {detail.manual_draft?.kind === "batch" ? (
+        <BatchSessionRunPanel
+          api={api}
+          runs={detail.runs}
+          topics={detail.manual_draft.topics}
+        />
+      ) : (
+        <TaskRunPanel api={api} runs={detail.runs} />
+      )}
+    </section>
+  );
+}

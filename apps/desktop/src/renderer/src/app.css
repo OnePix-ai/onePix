@@ -638,6 +638,200 @@ button:disabled {
   padding: 10px 8px;
 }
 
+.sr-only {
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.task-search-field {
+  align-items: center;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.task-search-field input {
+  background: transparent;
+  border: 0;
+  min-height: 32px;
+  min-width: 0;
+  outline: 0;
+  padding: 0;
+  width: 100%;
+}
+
+.task-search-results {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.task-search-results p {
+  margin: 8px;
+}
+
+.task-search-results ul {
+  display: grid;
+  gap: 2px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.task-search-results button {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--color-text);
+  min-height: 32px;
+  overflow: hidden;
+  padding: 0 8px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 100%;
+}
+
+.task-search-results button:hover,
+.task-search-results button[aria-current="page"] {
+  background: var(--color-surface-subtle);
+}
+
+.project-row-label--static:hover {
+  background: transparent;
+}
+
+.task-session-route {
+  display: grid;
+  gap: 18px;
+  margin: 0 auto;
+  max-width: 1120px;
+  padding: 22px clamp(16px, 3vw, 40px) 48px;
+  width: 100%;
+}
+
+.task-session-route--state {
+  min-height: 240px;
+  place-items: center;
+}
+
+.task-session-header,
+.task-session-section-heading {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+}
+
+.task-session-header h2,
+.task-session-section-heading h3 {
+  margin: 0;
+}
+
+.task-session-phase {
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  padding: 6px 10px;
+}
+
+.task-session-conversation,
+.manual-task-editor,
+.task-run-panel {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+}
+
+.task-session-timeline {
+  display: grid;
+  gap: 12px;
+  max-height: min(52vh, 620px);
+  overflow: auto;
+}
+
+.task-session-operation {
+  align-items: center;
+  color: var(--color-text-muted);
+  display: flex;
+  gap: 8px;
+}
+
+.task-session-process {
+  background: var(--color-surface-subtle);
+  border-radius: 8px;
+  color: var(--color-text-muted);
+  padding: 10px 12px;
+}
+
+.task-session-process summary {
+  cursor: pointer;
+}
+
+.task-session-process ul {
+  display: grid;
+  gap: 7px;
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.task-session-process li {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.task-session-composer,
+.new-agent-task-composer,
+.manual-task-editor label {
+  display: grid;
+  gap: 10px;
+}
+
+.task-session-composer textarea,
+.new-agent-task-composer textarea,
+.manual-task-editor textarea {
+  min-height: 112px;
+  resize: vertical;
+}
+
+.task-session-composer-actions,
+.task-run-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.task-session-plan {
+  max-height: min(58vh, 680px);
+  overflow: auto;
+}
+
+.task-run-video {
+  background: #000;
+  border-radius: 8px;
+  max-height: 520px;
+  width: 100%;
+}
+
 .new-task-button,
 .configuration-nav button,
 .project-row-label,
@@ -706,6 +900,10 @@ button:disabled {
   min-height: 32px;
   min-width: 0;
   position: relative;
+}
+
+.project-row--project {
+  grid-template-columns: 30px minmax(0, 1fr) 30px 30px 30px;
 }
 
 .project-row[aria-current="page"],

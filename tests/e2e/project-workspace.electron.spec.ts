@@ -130,7 +130,8 @@ async function createNamedProject(page: import("@playwright/test").Page, name: s
   await page.getByRole("button", { exact: true, name: "Create folder project" }).click();
   await page.getByLabel("Project name").fill(name);
   await page.getByRole("button", { exact: true, name: "Create and open" }).click();
-  await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
+  await expect(page.getByTestId("project-scroll-region").getByText(name, { exact: true }))
+    .toBeVisible();
 }
 
 async function ensureManualCreation(page: import("@playwright/test").Page): Promise<void> {
@@ -228,7 +229,9 @@ test("creates, restores, and browses an opaque folder-backed project through rea
     await page.getByRole("button", { exact: true, name: "Create folder project" }).click();
     await expect(page.getByRole("dialog", { name: "Create folder project" })).toBeVisible();
     await page.getByRole("button", { exact: true, name: "Create and open" }).click();
-    await expect(page.getByRole("button", { exact: true, name: "Spring launch" })).toBeVisible();
+    await expect(page.getByTestId("project-scroll-region").getByText("Spring launch", {
+      exact: true,
+    })).toBeVisible();
     await expect(page.getByRole("heading", { exact: true, name: "Project files" })).toBeVisible();
     await page.getByRole("button", { exact: true, name: "Source" }).click();
     await expect(page.getByTitle("Source/reference.png")).toBeVisible();
@@ -247,7 +250,9 @@ test("creates, restores, and browses an opaque folder-backed project through rea
     application = await launchWorkspaceFixture(profile);
     const restarted = await application.firstWindow({ timeout: 20_000 });
     await restarted.waitForLoadState("domcontentloaded");
-    await expect(restarted.getByRole("button", { exact: true, name: "Spring launch" }))
+    await expect(restarted.getByTestId("project-scroll-region").getByText("Spring launch", {
+      exact: true,
+    }))
       .toBeVisible();
     await expect(restarted.locator("body")).not.toContainText(profile);
   } finally {
@@ -350,11 +355,13 @@ test("fails closed after its real root moves, relocates it, and preserves root b
     await rename(selectedRoot, movedRoot);
     application = await launchWorkspaceFixture(profile);
     const moved = await application.firstWindow({ timeout: 20_000 });
-    await expect(moved.getByRole("button", { exact: true, name: "Moved root" })).toBeVisible();
+    await expect(moved.getByTestId("project-scroll-region").getByText("Moved root", {
+      exact: true,
+    })).toBeVisible();
     await expect(moved.getByText("Folder unavailable")).toHaveCount(2);
     await moved.getByRole("button", { exact: true, name: "Relocate Moved root" }).click();
     await expect(moved.getByText("Folder unavailable")).toHaveCount(0);
-    await moved.getByRole("button", { exact: true, name: "Moved root" }).click();
+    await moved.getByRole("button", { exact: true, name: "Create a task in Moved root" }).click();
     await expect(moved.getByRole("button", { exact: true, name: "brief.txt" })).toBeVisible();
     expect(await readFile(join(movedRoot, "user-sentinel.txt"), "utf8")).toBe("preserve-me");
     expect((await workspaceFixtureCalls(application)).some((call) =>
@@ -525,11 +532,15 @@ test("renames then removes a project without changing an unrelated disk sentinel
     await page.getByRole("menuitem", { exact: true, name: "Rename project" }).click({ timeout: 3_000 });
     await page.getByRole("textbox", { name: "Rename Spring launch" }).fill("Renamed launch");
     await page.getByRole("button", { exact: true, name: "Save project name" }).click({ timeout: 3_000 });
-    await expect(page.getByRole("button", { exact: true, name: "Renamed launch" })).toBeVisible();
+    await expect(page.getByTestId("project-scroll-region").getByText("Renamed launch", {
+      exact: true,
+    })).toBeVisible();
     await page.getByRole("button", { name: "More actions for Renamed launch" }).click({ timeout: 3_000 });
     await page.getByRole("menuitem", { exact: true, name: "Remove project from onePix" }).click({ timeout: 3_000 });
     await page.getByRole("button", { exact: true, name: "Remove" }).click({ timeout: 3_000 });
-    await expect(page.getByRole("button", { exact: true, name: "Renamed launch" })).toHaveCount(0);
+    await expect(page.getByTestId("project-scroll-region").getByText("Renamed launch", {
+      exact: true,
+    })).toHaveCount(0);
     expect(await readFile(sentinel, "utf8")).toBe("keep");
   } finally {
     await application?.close().catch(() => undefined);

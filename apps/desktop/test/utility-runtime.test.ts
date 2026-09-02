@@ -2161,10 +2161,17 @@ describe("createUtilityRuntime", () => {
           };
         },
       },
+      taskSessionService: {
+        dispose() {},
+        async handle() {},
+        async initialize() {
+          order.push("task-session");
+        },
+      },
     });
 
     await settleBackground();
-    expect(order).toEqual(["media"]);
+    expect(order).toEqual(["media", "task-session"]);
     expect(coordinator.calls).toEqual([]);
     expect(port.posted).toMatchObject([
       { task_id: "task_media", type: "task.interrupted" },
@@ -2278,6 +2285,7 @@ describe("createUtilityRuntime", () => {
   it("publishes ordered path-free Batch snapshots and completes after an item failure", async () => {
     const port = new FakeUtilityPort();
     const batchService = new FakeBatchService();
+    const observedOutcomes: string[] = [];
     const result = batchResult(["succeeded", "failed", "succeeded"]);
     batchService.executeOperation = async (_signal, observer) => {
       for (const item of result.items) {
@@ -2288,7 +2296,17 @@ describe("createUtilityRuntime", () => {
       observer.summaryReady(result);
       return result;
     };
-    createUtilityRuntime(port, clock, { batchService });
+    createUtilityRuntime(port, clock, {
+      batchService,
+      taskSessionService: {
+        dispose() {},
+        async handle() {},
+        async initialize() {},
+        async observeRunOutcome(taskId, outcome) {
+          observedOutcomes.push(`${taskId}:${outcome}`);
+        },
+      },
+    });
     await settleBackground();
     port.posted.length = 0;
 
@@ -2329,6 +2347,7 @@ describe("createUtilityRuntime", () => {
       total: 3,
     });
     expect(JSON.stringify(events)).not.toMatch(/output|topic|private|path/iu);
+    expect(observedOutcomes).toEqual(["task_batch:completed"]);
   });
 
   it("rejects a concurrent Batch without invoking a second execution", async () => {

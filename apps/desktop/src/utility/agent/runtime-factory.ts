@@ -22,13 +22,17 @@ import {
   type AgentRuntimePortV2,
   type AgentConfigurationPlanningRequestV1,
   type AgentConfigurationPlanV1,
+  type AgentConversationDecisionV1,
+  type AgentConversationRequestV1,
 } from "@onepix/agent-contracts";
 import {
   createOnePixAgentsModelProvider,
+  OpenAiAgentsConversationAdapter,
   OpenAiAgentsConfigurationPlanningAdapter,
   OpenAiAgentsPlanningAdapter,
   OpenAiPlanningResearchAdapter,
   type AgentConfigurationPlanningPort,
+  type AgentConversationDecisionPort,
   type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
   type AgentPlanningRuntimeTracePort,
@@ -133,6 +137,7 @@ export interface AgentRuntimeFactory {
   configurationPlanning(
     commands: readonly ConfigurationPlanningInputDefinition[],
   ): AgentConfigurationPlanningPort;
+  conversation(): AgentConversationDecisionPort;
   managedToolDefaults(
     overrides?: AgentModelOverrides,
   ): Promise<AgentManagedToolsV1 | undefined>;
@@ -601,6 +606,58 @@ export function createAgentRuntimeFactory(
           }
           if (result === undefined) throw new Error("Agent configuration planning returned no result");
           return result;
+        },
+      });
+    },
+    conversation(): AgentConversationDecisionPort {
+      if (fixtureEnabled) {
+        return Object.freeze({
+          async decide(
+            request: AgentConversationRequestV1,
+            runOptions: { readonly signal: AbortSignal },
+          ): Promise<AgentConversationDecisionV1> {
+            runOptions.signal.throwIfAborted();
+            return {
+              assistant_message: request.planning_intent === "user_requested"
+                ? "方案已准备好，请确认后执行。"
+                : "我已记录这些要求。你可以继续补充，或点击生成方案。",
+              decision: request.planning_intent === "user_requested" ? "plan" : "continue",
+              rolling_summary: request.rolling_summary ?? request.latest_user_message,
+              schema_version: 1,
+            };
+          },
+        });
+      }
+      return Object.freeze({
+        async decide(
+          request: AgentConversationRequestV1,
+          runOptions: { readonly signal: AbortSignal },
+        ): Promise<AgentConversationDecisionV1> {
+          let lease: ProviderRegistryLease | undefined;
+          try {
+            lease = options.providerHost.retainAgentCurrent();
+            const selected = resolvePlanningSelectionFromLease(lease);
+            if (selected === undefined) {
+              throw new Error("Agent conversation model is unavailable");
+            }
+            const text = lease.resolveText({
+              model_id: selected.model_id,
+              profile_id: selected.profile_id,
+              provider_id: selected.provider_id,
+            });
+            return new OpenAiAgentsConversationAdapter({
+              model_id: selected.model_id,
+              model_provider: createOnePixAgentsModelProvider({
+                max_output_tokens: 4_096,
+                model_id: selected.model_id,
+                profile_id: selected.profile_id,
+                provider_id: selected.provider_id,
+                text_generation: text,
+              }),
+            }).decide(request, runOptions);
+          } finally {
+            lease?.release();
+          }
         },
       });
     },
