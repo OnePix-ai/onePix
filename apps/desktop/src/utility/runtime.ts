@@ -187,6 +187,11 @@ export interface UtilityRuntimeOptions {
     attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
     dispose(): void;
   };
+  taskSessionService?: {
+    dispose(): void;
+    handle(command: UtilityCommand): Promise<void>;
+    initialize(): Promise<void>;
+  };
 }
 
 const MAX_ACTIVE_LIBRARY_OPERATIONS = 64;
@@ -1038,7 +1043,8 @@ export function createUtilityRuntime(
     options.configurationService === undefined &&
     options.historyService === undefined &&
     options.libraryService === undefined &&
-    options.mediaRecovery === undefined;
+    options.mediaRecovery === undefined &&
+    options.taskSessionService === undefined;
   let listenerRemoved = false;
   let removeMessageListener: (() => void) | undefined;
 
@@ -1090,6 +1096,7 @@ export function createUtilityRuntime(
       options.credentialBridge?.dispose();
       options.externalSearch?.dispose();
       options.agentService?.dispose();
+      options.taskSessionService?.dispose();
       options.providerRemovals?.dispose();
       options.providerHost?.dispose?.();
       options.renderBridge?.dispose();
@@ -2288,6 +2295,20 @@ export function createUtilityRuntime(
           });
         });
         return;
+      case "task-session.approve":
+      case "task-session.cancel":
+      case "task-session.create-agent":
+      case "task-session.create-manual":
+      case "task-session.delete":
+      case "task-session.generate":
+      case "task-session.get":
+      case "task-session.list":
+      case "task-session.reject":
+      case "task-session.send":
+      case "task-session.update":
+        if (!initialized || options.taskSessionService === undefined) return;
+        void options.taskSessionService.handle(result.data);
+        return;
       case "credential.bridge":
         if (options.credentialBridge === undefined || ports.length !== 1) {
           closeTransferredPorts(ports);
@@ -2490,13 +2511,16 @@ export function createUtilityRuntime(
     options.coordinator !== undefined ||
     options.historyService !== undefined ||
     options.libraryService !== undefined ||
-    options.mediaRecovery !== undefined
+    options.mediaRecovery !== undefined ||
+    options.taskSessionService !== undefined
   ) {
     const initialize = async (): Promise<void> => {
       try {
         await options.agentService?.initialize();
         startupController.signal.throwIfAborted();
         await options.historyService?.reconcile(startupController.signal);
+        startupController.signal.throwIfAborted();
+        await options.taskSessionService?.initialize();
         startupController.signal.throwIfAborted();
         const recovery = await options.mediaRecovery?.recover();
         const interrupted = recovery === undefined

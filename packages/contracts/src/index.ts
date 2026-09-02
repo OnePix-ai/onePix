@@ -188,6 +188,7 @@ export {
   type TaskSessionListRequestV1,
   type TaskSessionPageViewV1,
   type TaskSessionRejectRequestV1,
+  type TaskSessionRunSummaryV1,
   type TaskSessionSendRequestV1,
   type TaskSessionSubscribeRequestV1,
   type TaskSessionSubscriptionEventV1,

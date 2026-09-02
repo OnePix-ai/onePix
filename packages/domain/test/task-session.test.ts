@@ -137,6 +137,7 @@ describe("TaskConversationEventV1", () => {
       payload: {
         decision: "continue",
         message: "你希望画面偏卡通还是写实？",
+        rolling_summary: "用户希望制作兔子视频，画风尚未确定。",
         rolling_summary_revision: 1,
         type: "assistant.reply",
       },

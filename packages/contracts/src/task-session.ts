@@ -270,6 +270,7 @@ export type TaskSessionCancelRequestV1 = z.infer<typeof taskSessionCancelRequest
 export type TaskSessionDeleteRequestV1 = z.infer<typeof taskSessionDeleteRequestSchema>;
 export type TaskSessionSubscribeRequestV1 = z.infer<typeof taskSessionSubscribeRequestSchema>;
 export type TaskSessionSummaryViewV1 = z.infer<typeof taskSessionSummaryViewSchema>;
+export type TaskSessionRunSummaryV1 = z.infer<typeof taskSessionRunSummarySchema>;
 export type TaskSessionDetailViewV1 = z.infer<typeof taskSessionDetailViewSchema>;
 export type TaskSessionPageViewV1 = z.infer<typeof taskSessionPageViewSchema>;
 export type TaskSessionDeleteResultV1 = z.infer<typeof taskSessionDeleteResultSchema>;

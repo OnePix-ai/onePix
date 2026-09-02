@@ -157,6 +157,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
   z.object({
     decision: z.enum(["continue", "plan"]),
     message: conversationTextSchema,
+    rolling_summary: conversationTextSchema,
     rolling_summary_revision: z.number().int().safe().positive(),
     type: z.literal("assistant.reply"),
   }).strict(),
