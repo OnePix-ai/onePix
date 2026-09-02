@@ -1431,6 +1431,14 @@ describe("Standard Quick Create", () => {
     const projectInformation = within(context).getByRole("region", {
       name: "About onePix",
     });
+    expect(within(main).queryByRole("heading", { name: "Updates" })).toBeNull();
+    expect(within(projectInformation).getByRole("heading", { name: "Updates" }))
+      .toBeDefined();
+    expect(within(projectInformation).getByText("Current version 0.1.0"))
+      .toBeDefined();
+    expect(within(projectInformation).getByRole("button", {
+      name: "Check for updates",
+    })).toBeDefined();
     expect(utility.compareDocumentPosition(projectInformation) &
       Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(projectInformation).getByRole("img", {

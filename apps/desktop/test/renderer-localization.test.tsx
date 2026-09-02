@@ -226,7 +226,8 @@ describe("Renderer task localization", () => {
     });
     render(<App />);
 
-    expect(await screen.findByRole("main", { name: "onePix 工作台" })).toBeDefined();
+    const main = await screen.findByRole("main", { name: "onePix 工作台" });
+    expect(main).toBeDefined();
     expect(screen.getByTestId("project-sidebar")).toBeDefined();
     expect(screen.getByText("项目")).toBeDefined();
     expect(screen.getByRole("button", { name: "新任务" })).toBeDefined();
@@ -247,8 +248,7 @@ describe("Renderer task localization", () => {
     await userEvent.click(screen.getByRole("button", { name: "设置" }));
     expect(await screen.findByRole("heading", { name: "服务商" })).toBeDefined();
     expect(screen.getByRole("combobox", { name: "界面语言" })).toBeDefined();
-    expect(await screen.findByRole("heading", { name: "更新" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "检查更新" })).toBeDefined();
+    expect(within(main).queryByRole("heading", { name: "更新" })).toBeNull();
     expect(await screen.findByText("尚未配置服务商。")).toBeDefined();
     const openSettingsContext = screen.queryByRole("button", {
       name: "打开执行服务",
@@ -257,6 +257,11 @@ describe("Renderer task localization", () => {
     const projectInformation = await screen.findByRole("region", {
       name: "关于 onePix",
     });
+    expect(within(projectInformation).getByRole("heading", { name: "更新" }))
+      .toBeDefined();
+    expect(within(projectInformation).getByRole("button", { name: "检查更新" }))
+      .toBeDefined();
+    expect(within(projectInformation).getByText("当前版本 0.1.0")).toBeDefined();
     expect(within(projectInformation).getByRole("img", {
       name: "onePix / 一素 项目图标",
     })).toBeDefined();

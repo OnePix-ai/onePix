@@ -5,7 +5,6 @@ import { LanguagePreference } from "./LanguagePreference.js";
 import { ProviderSettings } from "./ProviderSettings.js";
 import { SearchConnectorSettings } from "./SearchConnectorSettings.js";
 import { ThemePreference } from "./ThemePreference.js";
-import { UpdateStatus } from "./UpdateStatus.js";
 
 interface SettingsPanelProps {
   api: Window["onePix"];
@@ -29,7 +28,6 @@ export function SettingsPanel({
         </div>
         <ThemePreference />
         <LanguagePreference />
-        <UpdateStatus api={api.updates} />
         {api.searchConnectors === undefined
           ? null
           : <SearchConnectorSettings api={api.searchConnectors} />}

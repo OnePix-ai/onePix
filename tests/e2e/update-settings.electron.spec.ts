@@ -182,6 +182,10 @@ test("keeps interrupted updates inside one safe localized settings flow", async 
       exact: true,
       name: "Settings",
     }).click();
+    await page.getByRole("button", { name: "Open Utility" }).click();
+    const about = page.getByRole("region", { name: "About onePix" });
+    await expect(about).toBeVisible();
+    await expect(about.locator("[data-update-status]")).toBeVisible();
     const update = page.locator("[data-update-status]");
     await update.scrollIntoViewIfNeeded();
     await expect(update.getByRole("button", { name: "Check for updates" }))

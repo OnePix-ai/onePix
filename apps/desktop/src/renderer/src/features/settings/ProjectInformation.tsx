@@ -2,6 +2,7 @@ import onePixIcon from "../../../../../../../resources/brand/onepix-icon.svg";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
+import { UpdateStatus } from "./UpdateStatus.js";
 
 const PROJECT_DETAILS: readonly {
   readonly href?: string;
@@ -15,10 +16,12 @@ const PROJECT_DETAILS: readonly {
 
 export interface ProjectInformationProps {
   readonly onOpenRepository: () => Promise<void>;
+  readonly updateApi: Window["onePix"]["updates"];
 }
 
 export function ProjectInformation({
   onOpenRepository,
+  updateApi,
 }: ProjectInformationProps): React.JSX.Element {
   const { t } = useI18n();
   return (
@@ -37,6 +40,7 @@ export function ProjectInformation({
         <h2 id="project-information-heading">
           {t("projectInformation.heading")}
         </h2>
+        <UpdateStatus api={updateApi} />
         <dl className="project-information__details">
           {PROJECT_DETAILS.map((detail) => (
             <div className="project-information__detail" key={detail.label}>
