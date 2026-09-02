@@ -1,4 +1,7 @@
 import {
+  agentConversationDecisionSchema,
+} from "@onepix/agent-contracts";
+import {
   isoDateTimeSchema,
   manualTaskCreationDraftSchema,
   projectIdSchema,
@@ -235,7 +238,7 @@ export const taskSessionDeleteResultSchema = z.object({
   task_session_id: taskSessionIdSchema,
 }).strict();
 
-export const taskSessionSubscriptionEventSchema = z.object({
+export const taskSessionDetailSubscriptionEventSchema = z.object({
   detail: taskSessionDetailViewSchema,
   schema_version: z.literal(1),
   sequence: z.number().int().safe().nonnegative(),
@@ -250,6 +253,23 @@ export const taskSessionSubscriptionEventSchema = z.object({
     });
   }
 });
+
+export const taskSessionReplyDeltaSubscriptionEventSchema = z.object({
+  delta_sequence: z.number().int().safe().nonnegative(),
+  operation_id: taskSessionOperationIdSchema,
+  schema_version: z.literal(1),
+  sequence: z.number().int().safe().nonnegative(),
+  task_session_id: taskSessionIdSchema,
+  text: agentConversationDecisionSchema.shape.assistant_message,
+  timestamp: isoDateTimeSchema,
+  turn_sequence: z.number().int().safe().nonnegative(),
+  type: z.literal("reply.delta"),
+}).strict();
+
+export const taskSessionSubscriptionEventSchema = z.union([
+  taskSessionDetailSubscriptionEventSchema,
+  taskSessionReplyDeltaSubscriptionEventSchema,
+]);
 
 export const taskSessionDesktopErrorSchema = z.object({
   code: z.enum([
@@ -291,5 +311,8 @@ export type TaskSessionPageViewV1 = z.infer<typeof taskSessionPageViewSchema>;
 export type TaskSessionDeleteResultV1 = z.infer<typeof taskSessionDeleteResultSchema>;
 export type TaskSessionSubscriptionEventV1 = z.infer<
   typeof taskSessionSubscriptionEventSchema
+>;
+export type TaskSessionReplyDeltaSubscriptionEventV1 = z.infer<
+  typeof taskSessionReplyDeltaSubscriptionEventSchema
 >;
 export type TaskSessionDesktopErrorV1 = z.infer<typeof taskSessionDesktopErrorSchema>;

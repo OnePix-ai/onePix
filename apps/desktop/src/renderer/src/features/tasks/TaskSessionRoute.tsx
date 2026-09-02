@@ -81,6 +81,9 @@ export function TaskSessionRoute({
           detail={detail}
           {...(state.operation === undefined ? {} : { operation: state.operation })}
           run={state.run}
+          {...(state.streamingReply === undefined ? {} : {
+            streamingReply: state.streamingReply,
+          })}
           utilityReady={utilityReady}
         />
       ) : (

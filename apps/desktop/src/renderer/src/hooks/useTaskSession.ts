@@ -1,4 +1,7 @@
-import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
+import type {
+  TaskSessionDetailViewV1,
+  TaskSessionSubscriptionEventV1,
+} from "@onepix/contracts";
 import type { TaskSessionId } from "@onepix/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -22,6 +25,17 @@ export interface TaskSessionState {
     operation: Exclude<TaskSessionOperation, "loading">,
     invoke: (detail: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>,
   ) => Promise<TaskSessionDetailViewV1 | undefined>;
+  readonly streamingReply: TaskSessionStreamingReply | undefined;
+}
+
+export interface TaskSessionStreamingReply {
+  readonly operationId: string;
+  readonly text: string;
+  readonly turnSequence: number;
+}
+
+interface TaskSessionStreamingReplyState extends TaskSessionStreamingReply {
+  readonly deltaSequence: number;
 }
 
 export function useTaskSession(
@@ -32,18 +46,95 @@ export function useTaskSession(
   const [detail, setDetail] = useState<TaskSessionDetailViewV1 | undefined>(undefined);
   const [error, setError] = useState<TaskSessionState["error"]>(undefined);
   const [operation, setOperation] = useState<TaskSessionOperation | undefined>(undefined);
+  const [streamingReply, setStreamingReply] = useState<
+    TaskSessionStreamingReplyState | undefined
+  >(
+    undefined,
+  );
   const generation = useRef(0);
   const loadGeneration = useRef(0);
   const operationGeneration = useRef(0);
   const detailRef = useRef<TaskSessionDetailViewV1 | undefined>(undefined);
+  const streamingReplyRef = useRef<TaskSessionStreamingReplyState | undefined>(undefined);
+
+  const updateStreamingReply = useCallback((
+    next: TaskSessionStreamingReplyState | undefined,
+  ): void => {
+    streamingReplyRef.current = next;
+    setStreamingReply(next);
+  }, []);
 
   const accept = useCallback((next: TaskSessionDetailViewV1): void => {
     const current = detailRef.current;
     if (current !== undefined && next.revision < current.revision) return;
+    if (
+      current !== undefined &&
+      next.revision === current.revision &&
+      lastConversationSequence(next) < lastConversationSequence(current)
+    ) return;
     detailRef.current = next;
     setDetail(next);
     setError(undefined);
-  }, []);
+    const live = streamingReplyRef.current;
+    if (live !== undefined) {
+      const terminal = terminalAfterTurn(next, live.turnSequence);
+      if (terminal === "reply" || terminal === "superseded") {
+        updateStreamingReply(undefined);
+      }
+    }
+  }, [updateStreamingReply]);
+
+  const refreshComplete = useCallback(async (): Promise<void> => {
+    if (!utilityReady) return;
+    const lifecycle = generation.current;
+    const request = ++loadGeneration.current;
+    try {
+      const next = await loadCompleteTaskSession(api, taskSessionId);
+      if (generation.current === lifecycle && loadGeneration.current === request) accept(next);
+    } catch {
+      // A later durable event or explicit refresh can reconcile paginated conversation state.
+    }
+  }, [accept, api, taskSessionId, utilityReady]);
+
+  const acceptSubscription = useCallback((event: TaskSessionSubscriptionEventV1): void => {
+    if ("detail" in event) {
+      if (event.detail.conversation_next_cursor !== undefined) {
+        void refreshComplete();
+      } else {
+        accept(event.detail);
+      }
+      return;
+    }
+    const currentDetail = detailRef.current;
+    if (currentDetail === undefined || terminalAfterTurn(
+      currentDetail,
+      event.turn_sequence,
+    ) !== undefined) return;
+    const owner = currentDetail.conversation.find(({ sequence, payload }) =>
+      sequence === event.turn_sequence && payload.type === "user.message"
+    );
+    if (owner === undefined) return;
+    const current = streamingReplyRef.current;
+    if (current === undefined || current.operationId !== event.operation_id) {
+      if (event.delta_sequence !== 0) return;
+      updateStreamingReply({
+        deltaSequence: 0,
+        operationId: event.operation_id,
+        text: event.text,
+        turnSequence: event.turn_sequence,
+      });
+      return;
+    }
+    if (
+      current.turnSequence !== event.turn_sequence ||
+      event.delta_sequence !== current.deltaSequence + 1
+    ) return;
+    updateStreamingReply({
+      ...current,
+      deltaSequence: event.delta_sequence,
+      text: `${current.text}${event.text}`,
+    });
+  }, [accept, refreshComplete, updateStreamingReply]);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (!utilityReady) {
@@ -70,13 +161,15 @@ export function useTaskSession(
 
   useEffect(() => {
     detailRef.current = undefined;
+    streamingReplyRef.current = undefined;
     setDetail(undefined);
+    setStreamingReply(undefined);
     const lifecycle = ++generation.current;
     let dispose = (): void => undefined;
     if (utilityReady) {
       try {
-        dispose = api.subscribe(taskSessionId, () => {
-          if (generation.current === lifecycle) void refresh();
+        dispose = api.subscribe(taskSessionId, (event) => {
+          if (generation.current === lifecycle) acceptSubscription(event);
         });
       } catch (candidate) {
         setError(publicError(candidate));
@@ -89,7 +182,7 @@ export function useTaskSession(
       operationGeneration.current += 1;
       dispose();
     };
-  }, [accept, api, refresh, taskSessionId, utilityReady]);
+  }, [acceptSubscription, api, refresh, taskSessionId, utilityReady]);
 
   const run = useCallback(async (
     nextOperation: Exclude<TaskSessionOperation, "loading">,
@@ -102,6 +195,9 @@ export function useTaskSession(
     ) return undefined;
     const lifecycle = generation.current;
     const request = ++operationGeneration.current;
+    if (nextOperation === "sending" || nextOperation === "generating") {
+      updateStreamingReply(undefined);
+    }
     setOperation(nextOperation);
     setError(undefined);
     try {
@@ -121,9 +217,29 @@ export function useTaskSession(
         setOperation(undefined);
       }
     }
-  }, [accept, operation, refresh]);
+  }, [accept, operation, refresh, updateStreamingReply]);
 
-  return { detail, error, operation, refresh, run };
+  return { detail, error, operation, refresh, run, streamingReply };
+}
+
+function lastConversationSequence(detail: TaskSessionDetailViewV1): number {
+  return detail.conversation.reduce(
+    (latest, event) => Math.max(latest, event.sequence),
+    -1,
+  );
+}
+
+function terminalAfterTurn(
+  detail: TaskSessionDetailViewV1,
+  turnSequence: number,
+): "failure" | "reply" | "superseded" | undefined {
+  for (const event of detail.conversation) {
+    if (event.sequence <= turnSequence) continue;
+    if (event.payload.type === "assistant.reply") return "reply";
+    if (event.payload.type === "assistant.failure") return "failure";
+    if (event.payload.type === "user.message") return "superseded";
+  }
+  return undefined;
 }
 
 async function loadCompleteTaskSession(

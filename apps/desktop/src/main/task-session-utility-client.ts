@@ -87,6 +87,7 @@ export class TaskSessionUtilityClient {
     this.#removeEvents = dependencies.supervisor.subscribe((event) => this.#handleEvent(event));
     this.#removeDisposed = dependencies.supervisor.onGenerationDisposed(() => {
       this.#ready = false;
+      this.#subscriptionSequences.clear();
       this.#rejectPending(new TaskSessionUtilityClientError("unavailable", true));
     });
     this.#removeReady = dependencies.supervisor.onGenerationReady(() => {
@@ -257,13 +258,9 @@ export class TaskSessionUtilityClient {
   #handleEvent(event: UtilityEvent): void {
     if (this.#disposed) return;
     if (event.type === "task-session.changed") {
-      this.#subscriptionSequences.set(
-        event.event.task_session_id,
-        Math.max(
-          this.#subscriptionSequences.get(event.event.task_session_id) ?? 0,
-          event.event.sequence,
-        ),
-      );
+      const priorSequence = this.#subscriptionSequences.get(event.event.task_session_id);
+      if (priorSequence !== undefined && event.event.sequence <= priorSequence) return;
+      this.#subscriptionSequences.set(event.event.task_session_id, event.event.sequence);
       for (const listener of [...(this.#subscriptions.get(event.event.task_session_id) ?? [])]) {
         try {
           Promise.resolve(listener(event.event)).catch(() => undefined);

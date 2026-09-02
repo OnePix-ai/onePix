@@ -23,6 +23,7 @@ import {
   taskSessionListRequestSchema,
   taskSessionRejectRequestSchema,
   taskSessionSendRequestSchema,
+  taskSessionSubscriptionEventSchema,
   taskSessionUpdateRequestSchema,
   type AgentPlanRequestIpcV1,
   type AgentPlanSummaryV1,
@@ -59,6 +60,8 @@ interface ActiveConversationOperation {
   readonly controller: AbortController;
   readonly operationId: string;
   cancelledByUser: boolean;
+  deltaSequence: number;
+  turnSequence?: number;
 }
 
 type AssistantFailureStage = "cancellation" | "context" | "conversation" | "planning";
@@ -517,6 +520,7 @@ export class UtilityTaskSessionService {
     const active: ActiveConversationOperation = {
       cancelledByUser: false,
       controller: new AbortController(),
+      deltaSequence: 0,
       operationId: request.idempotency_key,
     };
     const abortFromExternal = (): void => active.controller.abort(externalSignal?.reason);
@@ -558,6 +562,7 @@ export class UtilityTaskSessionService {
       return this.#detail(await this.#required(initialSession.task_session_id), {}, signal);
     }
     let latestUserMessage: string;
+    let latestUserEvent: TaskConversationEventV1 | undefined;
     if ("message" in request) {
       const priorUser = events.find((event) => event.event_id === userEventId);
       if (priorUser === undefined) {
@@ -582,6 +587,7 @@ export class UtilityTaskSessionService {
         }
       }
       latestUserMessage = request.message;
+      latestUserEvent = events.find((event) => event.event_id === userEventId);
     } else {
       if (initialSession.revision !== request.expected_revision) throw conflictError();
       const latest = [...events].reverse().find((event) => event.payload.type === "user.message");
@@ -589,7 +595,12 @@ export class UtilityTaskSessionService {
         throw new Error("task_session_message_required");
       }
       latestUserMessage = latest.payload.message;
+      latestUserEvent = latest;
     }
+    if (latestUserEvent?.payload.type !== "user.message") {
+      throw new Error("task_session_message_required");
+    }
+    active.turnSequence = latestUserEvent.sequence;
     this.#assertActive(initialSession.task_session_id, active);
     this.#publish(await this.#detail(
       await this.#required(initialSession.task_session_id),
@@ -645,7 +656,14 @@ export class UtilityTaskSessionService {
       };
       const decision = await this.#dependencies.conversation.decide(
         conversationRequest,
-        { signal },
+        {
+          onAssistantDelta: (text) => this.#publishReplyDelta(
+            initialSession.task_session_id,
+            active,
+            text,
+          ),
+          signal,
+        },
       );
       this.#assertActive(initialSession.task_session_id, active);
       events = await this.#appendProcessActivity(
@@ -859,6 +877,28 @@ export class UtilityTaskSessionService {
     if (this.#activeConversations.get(taskSessionId) !== active) {
       throw taskCancelledError();
     }
+  }
+
+  #publishReplyDelta(
+    taskSessionId: TaskSessionId,
+    active: ActiveConversationOperation,
+    text: string,
+  ): void {
+    this.#assertActive(taskSessionId, active);
+    if (active.turnSequence === undefined) throw new Error("task_session_message_required");
+    const event = taskSessionSubscriptionEventSchema.parse({
+      delta_sequence: active.deltaSequence,
+      operation_id: active.operationId,
+      schema_version: 1,
+      sequence: this.#nextSubscriptionSequence(taskSessionId),
+      task_session_id: taskSessionId,
+      text,
+      timestamp: this.#dependencies.clock.now().toISOString(),
+      turn_sequence: active.turnSequence,
+      type: "reply.delta",
+    });
+    active.deltaSequence += 1;
+    this.#notify(event);
   }
 
   async #appendAssistantFailure(
@@ -1103,15 +1143,23 @@ export class UtilityTaskSessionService {
   }
 
   #publish(detail: TaskSessionDetailViewV1): void {
-    const sequence = (this.#sequences.get(detail.task_session_id) ?? 0) + 1;
-    this.#sequences.set(detail.task_session_id, sequence);
     const event: TaskSessionSubscriptionEventV1 = {
       detail,
       schema_version: 1,
-      sequence,
+      sequence: this.#nextSubscriptionSequence(detail.task_session_id),
       task_session_id: detail.task_session_id,
       timestamp: this.#dependencies.clock.now().toISOString(),
     };
+    this.#notify(event);
+  }
+
+  #nextSubscriptionSequence(taskSessionId: TaskSessionId): number {
+    const sequence = (this.#sequences.get(taskSessionId) ?? 0) + 1;
+    this.#sequences.set(taskSessionId, sequence);
+    return sequence;
+  }
+
+  #notify(event: TaskSessionSubscriptionEventV1): void {
     for (const listener of [...this.#listeners]) {
       try { listener(event); } catch { /* One observer cannot break persistence. */ }
     }

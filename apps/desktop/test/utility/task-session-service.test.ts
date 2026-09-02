@@ -8,6 +8,7 @@ import {
 } from "@onepix/domain";
 import type {
   TaskSessionDetailViewV1,
+  TaskSessionSubscriptionEventV1,
 } from "@onepix/contracts";
 import type {
   TaskConversationAppendResult,
@@ -310,7 +311,9 @@ describe("UtilityTaskSessionService", () => {
     const { service } = harness();
     await service.createAgent(createRequest());
     const published: TaskSessionDetailViewV1[] = [];
-    service.subscribe(({ detail }) => published.push(detail));
+    service.subscribe((event) => {
+      if ("detail" in event) published.push(event.detail);
+    });
 
     await service.send({
       expected_revision: 0,
@@ -339,6 +342,59 @@ describe("UtilityTaskSessionService", () => {
       "decision:running",
       "decision:completed",
     ]);
+  });
+
+  it("publishes transient reply deltas before completion without persisting them", async () => {
+    const { conversations, decide, service } = harness();
+    await service.createAgent(createRequest());
+    const release = deferred<void>();
+    const streamed = deferred<void>();
+    decide.mockImplementationOnce(async (_request, options) => {
+      await options.onAssistantDelta?.("正在整理");
+      streamed.resolve();
+      await release.promise;
+      await options.onAssistantDelta?.("你的要求。");
+      return {
+        assistant_message: "正在整理你的要求。",
+        decision: "continue",
+        rolling_summary: "用户要求制作视频。",
+        schema_version: 1,
+      };
+    });
+    const published: TaskSessionSubscriptionEventV1[] = [];
+    service.subscribe((event) => published.push(event));
+
+    const sending = service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "开始生成",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await streamed.promise;
+
+    expect(published).toContainEqual(expect.objectContaining({
+      delta_sequence: 0,
+      operation_id: `task_session_operation_${"e".repeat(26)}`,
+      text: "正在整理",
+      turn_sequence: 0,
+      type: "reply.delta",
+    }));
+    expect(conversations.values.get(taskSessionId)?.some((event) =>
+      "type" in event && event.type === "reply.delta"
+    )).toBe(false);
+
+    release.resolve();
+    await sending;
+    expect(published).toContainEqual(expect.objectContaining({
+      delta_sequence: 1,
+      text: "你的要求。",
+      type: "reply.delta",
+    }));
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toMatchObject({
+      message: "正在整理你的要求。",
+      type: "assistant.reply",
+    });
   });
 
   it("rejects a concurrent message before persisting a second user turn", async () => {

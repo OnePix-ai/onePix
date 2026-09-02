@@ -15,7 +15,10 @@ import { useEffect, useMemo, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useAgentSession } from "../../hooks/useAgentSession.js";
-import type { TaskSessionOperation } from "../../hooks/useTaskSession.js";
+import type {
+  TaskSessionOperation,
+  TaskSessionStreamingReply,
+} from "../../hooks/useTaskSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentModelSettings, areAgentModelSelectionsValid } from "./AgentModelSettings.js";
 import { AgentSkillPicker } from "./AgentSkillPicker.js";
@@ -36,6 +39,7 @@ export function AgentTaskConversation({
   detail,
   operation,
   run,
+  streamingReply,
   utilityReady,
 }: {
   readonly api: OnePixApi;
@@ -45,6 +49,7 @@ export function AgentTaskConversation({
     operation: Exclude<TaskSessionOperation, "loading">,
     invoke: (detail: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>,
   ) => Promise<TaskSessionDetailViewV1 | undefined>;
+  readonly streamingReply?: TaskSessionStreamingReply;
   readonly utilityReady: boolean;
 }): React.JSX.Element {
   const { t } = useI18n();
@@ -157,8 +162,12 @@ export function AgentTaskConversation({
       <div className="task-session-timeline" role="log" aria-live="polite">
         {turns.map((turn, index) => {
           const latest = index === turns.length - 1;
+          const transientReply = streamingReply?.turnSequence === turn.user.sequence
+            ? streamingReply
+            : undefined;
           const showAssistant = turn.activities.length > 0 || turn.reply !== undefined ||
-            turn.failure !== undefined || turn.notices.length > 0 || (latest && active);
+            turn.failure !== undefined || turn.notices.length > 0 || transientReply !== undefined ||
+            (latest && active);
           return (
             <div className="task-session-turn" key={turn.key}>
               <article className="agent-message agent-message--user">
@@ -170,6 +179,9 @@ export function AgentTaskConversation({
                   <div className="agent-message-bubble task-session-assistant-bubble">
                     <TurnProcessDisclosure activities={turn.activities} live={latest && active} />
                     {turn.reply === undefined ? null : <p>{turn.reply.message}</p>}
+                    {turn.reply !== undefined || transientReply === undefined ? null : (
+                      <p className="task-session-streaming-reply">{transientReply.text}</p>
+                    )}
                     {turn.failure === undefined ? null : <TurnFailure failure={turn.failure} />}
                     {turn.notices.map((notice, noticeIndex) => (
                       <p key={`${notice.notice}:${String(noticeIndex)}`} role="alert">

@@ -7,6 +7,7 @@ import {
   taskSessionIpcChannels,
   taskSessionListRequestSchema,
   taskSessionSendRequestSchema,
+  taskSessionSubscriptionEventSchema,
   taskSessionUpdateRequestSchema,
 } from "../src/index.js";
 
@@ -94,6 +95,31 @@ describe("task session desktop contracts", () => {
     expect(() => taskSessionDetailViewSchema.parse({
       ...detail,
       owner_token: `agt_owner_${"c".repeat(64)}`,
+    })).toThrow();
+  });
+
+  it("accepts strict transient reply deltas and rejects unsafe text", () => {
+    expect(taskSessionSubscriptionEventSchema.parse({
+      delta_sequence: 0,
+      operation_id: `task_session_operation_${"b".repeat(26)}`,
+      schema_version: 1,
+      sequence: 3,
+      task_session_id: taskSessionId,
+      text: "正在整理你的要求……",
+      timestamp: "2026-09-02T00:00:01.000Z",
+      turn_sequence: 4,
+      type: "reply.delta",
+    })).toMatchObject({ text: "正在整理你的要求……", type: "reply.delta" });
+    expect(() => taskSessionSubscriptionEventSchema.parse({
+      delta_sequence: 1,
+      operation_id: `task_session_operation_${"b".repeat(26)}`,
+      schema_version: 1,
+      sequence: 4,
+      task_session_id: taskSessionId,
+      text: "读取 /Users/example/.env",
+      timestamp: "2026-09-02T00:00:02.000Z",
+      turn_sequence: 4,
+      type: "reply.delta",
     })).toThrow();
   });
 });

@@ -95,4 +95,28 @@ describe("closed task session Preload API", () => {
     dispose();
     expect(port.listeners.has(taskSessionIpcChannels.subscribe)).toBe(false);
   });
+
+  it("forwards a validated transient reply delta for its owning task", () => {
+    const port = new FakePort();
+    const api = createTaskSessionApi(port);
+    const received: unknown[] = [];
+    api.subscribe(taskSessionId, (event) => received.push(event));
+    const listener = port.listeners.get(taskSessionIpcChannels.subscribe)!;
+    listener({
+      delta_sequence: 0,
+      operation_id: `task_session_operation_${"b".repeat(26)}`,
+      schema_version: 1,
+      sequence: 1,
+      task_session_id: taskSessionId,
+      text: "正在生成",
+      timestamp: "2026-09-02T00:00:01.000Z",
+      turn_sequence: 0,
+      type: "reply.delta",
+    });
+
+    expect(received).toEqual([expect.objectContaining({
+      text: "正在生成",
+      type: "reply.delta",
+    })]);
+  });
 });
