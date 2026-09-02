@@ -10,7 +10,6 @@ import {
   historyDeleteResultSchema,
   historyExportResultSchema,
   historyFactSchema,
-  historyImportResultSchema,
   historyListQuerySchema,
   historyPageSchema,
   historyTaskSummarySchema,
@@ -62,13 +61,6 @@ function isNormalizedAbsolutePath(value: string): boolean {
 
 export const historyAbsolutePathSchema = z.string().min(1).max(4_096)
   .refine(isNormalizedAbsolutePath, "Expected a normalized absolute path");
-
-export const legacyImportGrantSchema = z.object({
-  expires_at: z.iso.datetime({ offset: true }),
-  grant_id: historyGrantIdSchema,
-  schema_version: z.literal(1),
-  source_path: historyAbsolutePathSchema,
-}).strict();
 
 export const historyExportGrantSchema = z.object({
   destination_path: historyAbsolutePathSchema.refine(
@@ -253,13 +245,6 @@ export const historyGetCommandSchema = z.object({
   task_id: taskIdSchema,
   type: z.literal("history.get"),
 }).strict();
-export const historyImportCommandSchema = z.object({
-  ...historyEnvelope,
-  grant: legacyImportGrantSchema,
-  type: z.literal("history.import"),
-}).strict().superRefine((command, context) => {
-  checkGrantWindow(command.timestamp, command.grant.expires_at, context);
-});
 export const historyExportCommandSchema = z.object({
   ...historyEnvelope,
   grant: historyExportGrantSchema,
@@ -290,11 +275,6 @@ export const historyGotEventSchema = z.object({
   detail: historyUtilityDetailSchema,
   type: z.literal("history.got"),
 }).strict();
-export const historyImportedEventSchema = z.object({
-  ...historyEnvelope,
-  result: historyImportResultSchema,
-  type: z.literal("history.imported"),
-}).strict();
 export const historyExportedEventSchema = z.object({
   ...historyEnvelope,
   result: historyExportResultSchema,
@@ -316,7 +296,6 @@ export const historyFailedEventSchema = z.object({
   operation: z.enum([
     "list",
     "get",
-    "import",
     "export",
     "save-video",
     "delete",
@@ -330,7 +309,6 @@ export type HistoryUtilityRequestId = z.infer<
 export type HistoryMediaDescriptorV1 = z.infer<
   typeof historyMediaDescriptorSchema
 >;
-export type LegacyImportGrantV1 = z.infer<typeof legacyImportGrantSchema>;
 export type HistoryExportGrantV1 = z.infer<typeof historyExportGrantSchema>;
 export type HistoryVideoSaveGrantV1 = z.infer<
   typeof historyVideoSaveGrantSchema

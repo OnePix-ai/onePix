@@ -872,9 +872,6 @@ function createApiHarness(
       get: historyGet,
       list: historyList,
       resourceUsage: historyResourceUsage,
-      importLegacy: async () => {
-        throw new Error("Quick Create does not import history");
-      },
       saveVideo: async () => {
         throw new Error("Quick Create does not save history video");
       },

@@ -77,7 +77,6 @@ import {
   FsProjectOutputIntentStore,
   FsProjectRepository,
   FsRenderStyleRepository,
-  LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
   FsTaskResourceUsageStore,
@@ -375,7 +374,6 @@ const agentTaskResourceUsageRecorder = new AgentTaskResourceUsageRecorder({
 });
 const historyService = createDesktopHistoryService(
   historyRepository,
-  new LegacyHistoryImporter(tasksRoot),
   new HistoryExportService(tasksRoot, historyRepository),
   new FsHistoryDeletion(tasksRoot, {
     cleanup: {

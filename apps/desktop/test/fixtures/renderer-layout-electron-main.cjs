@@ -979,22 +979,6 @@ ipcMain.handle(historyFixtureChannel, (_event, request) => {
         throw new Error("History fixture task is unavailable");
       }
       return historyDetail;
-    case "importLegacy":
-      historyAvailable = true;
-      return Object.freeze({
-        counts: Object.freeze({
-          already_imported: 1,
-          conflict: 0,
-          imported: 0,
-          invalid: 0,
-          total: 1,
-        }),
-        items: Object.freeze([
-          Object.freeze({ status: "already_imported", task_id: historyTaskId }),
-        ]),
-        schema_version: 1,
-        status: "completed",
-      });
     case "list":
       return historyPage(request.query);
     case "saveVideo":

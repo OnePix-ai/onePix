@@ -3,7 +3,6 @@ import {
   desktopBatchCreateInputSchema,
   historyDeleteResultSchema,
   historyExportResultSchema,
-  historyImportResultSchema,
   historyPageSchema,
   historyUtilityDetailSchema,
   historyVideoSaveResultSchema,
@@ -219,18 +218,6 @@ const HISTORY_DETAIL = historyUtilityDetailSchema.parse({
   summary: HISTORY_SUMMARY,
   terminal_diagnostic: null,
   warnings: [],
-});
-const HISTORY_IMPORT_RESULT = historyImportResultSchema.parse({
-  counts: {
-    already_imported: 0,
-    conflict: 0,
-    imported: 1,
-    invalid: 0,
-    total: 1,
-  },
-  items: [{ status: "imported", task_id: HISTORY_TASK_ID }],
-  schema_version: 1,
-  status: "completed",
 });
 const HISTORY_EXPORT_RESULT = historyExportResultSchema.parse({
   display_name: "history.zip",
@@ -1590,86 +1577,6 @@ describe("createUtilityRuntime", () => {
     expect(JSON.stringify(failure)).not.toContain("/Users/example");
 
     runtime.dispose();
-  });
-
-  it("imports through an unexpired one-use grant and rejects expired or reused grants", async () => {
-    const port = new FakeUtilityPort();
-    const grants: unknown[] = [];
-    createUtilityRuntime(port, clock, {
-      historyService: {
-        async get() {
-          return HISTORY_DETAIL;
-        },
-        async importLegacy(grant, signal) {
-          signal.throwIfAborted();
-          grants.push(grant);
-          return HISTORY_IMPORT_RESULT;
-        },
-        async list() {
-          return HISTORY_PAGE;
-        },
-        async reconcile() {
-          return {};
-        },
-      },
-    });
-    await settleBackground();
-    const grant = {
-      expires_at: "2026-07-11T12:39:56.000Z",
-      grant_id: `history_grant_${"a".repeat(32)}`,
-      schema_version: 1 as const,
-      source_path: "/Users/example/legacy-history",
-    };
-
-    port.emit({
-      grant,
-      request_id: "history_import_runtime",
-      schema_version: 1,
-      timestamp: HISTORY_TIMESTAMP,
-      type: "history.import",
-    });
-    await settleBackground();
-    expect(port.posted.at(-1)).toMatchObject({
-      request_id: "history_import_runtime",
-      result: HISTORY_IMPORT_RESULT,
-      type: "history.imported",
-    });
-    expect(JSON.stringify(port.posted.at(-1))).not.toContain(grant.source_path);
-
-    port.emit({
-      grant,
-      request_id: "history_import_reused",
-      schema_version: 1,
-      timestamp: HISTORY_TIMESTAMP,
-      type: "history.import",
-    });
-    port.emit({
-      grant: {
-        ...grant,
-        expires_at: "2026-07-11T12:34:30.000Z",
-        grant_id: `history_grant_${"b".repeat(32)}`,
-      },
-      request_id: "history_import_expired",
-      schema_version: 1,
-      timestamp: "2026-07-11T12:30:00.000Z",
-      type: "history.import",
-    });
-    await settleBackground();
-    expect(port.posted).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        error: expect.objectContaining({ code: "INPUT_INVALID", retryable: false }),
-        operation: "import",
-        request_id: "history_import_reused",
-        type: "history.failed",
-      }),
-      expect.objectContaining({
-        error: expect.objectContaining({ code: "INPUT_INVALID", retryable: false }),
-        operation: "import",
-        request_id: "history_import_expired",
-        type: "history.failed",
-      }),
-    ]));
-    expect(grants).toEqual([grant]);
   });
 
   it("exports through an unexpired one-use grant and rejects expired or reused grants", async () => {

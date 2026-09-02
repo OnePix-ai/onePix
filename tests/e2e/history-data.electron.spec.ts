@@ -20,6 +20,7 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
+import { LegacyHistoryImporter } from "@onepix/persistence";
 import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
@@ -40,7 +41,6 @@ interface HistoryDiagnostics {
   readonly historyDeleteConfirmations: number;
   readonly historyExportSelections: number;
   readonly historyFixtureCapabilities: boolean;
-  readonly historyImportSelections: number;
   readonly historyVideoSaveFixtureCapabilities: boolean;
   readonly historyVideoSaveSelections: number;
   readonly utilityReady: boolean;
@@ -215,6 +215,9 @@ test("runs the offline history data plane through the trusted Preload API", asyn
   await mkdir(saveRoot, { recursive: true });
   await prepareLegacySource(sourceRoot);
   await prepareActiveTask(profilePath);
+  const imported = await new LegacyHistoryImporter(
+    join(profilePath, "home", ".onepix", "data", "tasks"),
+  ).importRoot(sourceRoot, new AbortController().signal);
   const finalBytes = await readFile(join(sourceRoot, "final.mp4"));
   const finalPrefix = [...finalBytes.subarray(0, 4)];
   const sourceBefore = await digestTree(sourceRoot);
@@ -234,7 +237,6 @@ test("runs the offline history data plane through the trusted Preload API", asyn
         ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
         ONEPIX_HISTORY_STORAGE_EXPORT_ROOT: exportRoot,
         ONEPIX_HISTORY_STORAGE_FIXTURES: "1",
-        ONEPIX_HISTORY_STORAGE_IMPORT_ROOT: sourceRoot,
         ONEPIX_HISTORY_WORKBENCH_FIXTURES: "1",
         ONEPIX_HISTORY_WORKBENCH_VIDEO_SAVE_ROOT: saveRoot,
       },
@@ -250,15 +252,11 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     expect(initial.historyFixtureCapabilities).toBe(true);
     expect(initial.historyVideoSaveFixtureCapabilities).toBe(true);
 
-    const imported = await page.evaluate(() => window.onePix.history.importLegacy());
     expect(imported).toMatchObject({
       counts: { imported: 1, total: 1 },
       items: [{ status: "imported", task_id: LEGACY_TASK_ID }],
       status: "completed",
     });
-    expect(await page.evaluate(() => window.onePix.history.importLegacy()))
-      .toEqual({ schema_version: 1, status: "cancelled" });
-
     const pageOne = await listHistory(page, { page_size: 1, sort: "created_asc" });
     expect(pageOne).toMatchObject({ page: 1, page_size: 1, total: 2, total_pages: 2 });
     expect(pageOne.items).toHaveLength(1);
@@ -475,7 +473,6 @@ test("runs the offline history data plane through the trusted Preload API", asyn
       historyDeleteConfirmations: 1,
       historyExportSelections: 3,
       historyFixtureCapabilities: true,
-      historyImportSelections: 2,
       historyVideoSaveFixtureCapabilities: true,
       historyVideoSaveSelections: 3,
       windowId: initial.windowId,

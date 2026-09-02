@@ -1,6 +1,5 @@
 import {
   ChevronRight,
-  FolderInput,
   Plus,
   RotateCcw,
 } from "lucide-react";
@@ -24,10 +23,8 @@ import {
 } from "./history-format.js";
 
 export interface HistoryListProps {
-  readonly allowImport?: boolean;
   readonly error: string | undefined;
   readonly loading: boolean;
-  readonly onImport: () => void;
   readonly onCreateSimilar?: (taskId: TaskId) => void;
   readonly onQueryChange: (query: HistoryListQueryV1) => void;
   readonly onRetry: () => void;
@@ -38,10 +35,8 @@ export interface HistoryListProps {
 }
 
 export function HistoryList({
-  allowImport = true,
   error,
   loading,
-  onImport,
   onCreateSimilar,
   onQueryChange,
   onRetry,
@@ -76,12 +71,6 @@ export function HistoryList({
       {firstUse ? (
         <div className="history-list-state">
           <h3>{t("history.empty")}</h3>
-          {allowImport ? (
-            <button className="secondary-button" onClick={onImport} type="button">
-              <FolderInput aria-hidden="true" size={17} />
-              {t("history.import")}
-            </button>
-          ) : null}
         </div>
       ) : empty ? (
         <div className="history-list-state">

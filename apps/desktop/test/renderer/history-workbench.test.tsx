@@ -141,7 +141,6 @@ function historyApi(): OnePixApi["history"] {
       status: "exported" as const,
     })),
     get: vi.fn(async (taskId) => detail(taskId)),
-    importLegacy: vi.fn(async () => ({ status: "cancelled" as const })),
     list: vi.fn(async () => page()),
     resourceUsage: vi.fn(async () => ({ record_status: "unavailable" as const })),
     saveVideo: vi.fn(async () => ({ status: "cancelled" as const })),

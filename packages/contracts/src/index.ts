@@ -206,8 +206,6 @@ export {
   historyGetCommandSchema,
   historyGotEventSchema,
   historyGrantIdSchema,
-  historyImportCommandSchema,
-  historyImportedEventSchema,
   historyListCommandSchema,
   historyListedEventSchema,
   historyVideoSaveCommandSchema,
@@ -218,14 +216,12 @@ export {
   historyUtilityErrorSchema,
   historyUtilityFrameSummarySchema,
   historyUtilityRequestIdSchema,
-  legacyImportGrantSchema,
   type HistoryExportGrantV1,
   type HistoryMediaDescriptorV1,
   type HistoryUtilityDetailV1,
   type HistoryUtilityErrorV1,
   type HistoryUtilityRequestId,
   type HistoryVideoSaveGrantV1,
-  type LegacyImportGrantV1,
 } from "./history-utility.js";
 export {
   historyProjectGroupSchema,

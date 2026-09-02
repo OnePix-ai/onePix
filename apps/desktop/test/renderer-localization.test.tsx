@@ -102,7 +102,6 @@ function localizedApi(settings: OnePixApi["settings"] = {
       get: async () => {
         throw new Error("No selected task");
       },
-      importLegacy: async () => ({ schema_version: 1, status: "cancelled" }),
       list: async () => EMPTY_HISTORY,
       resourceUsage: async () => ({
         active_execution_ms: 0,

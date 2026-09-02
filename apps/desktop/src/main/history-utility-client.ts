@@ -3,14 +3,12 @@ import {
   type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
-  type HistoryImportResultV1,
   type HistoryListQueryV1,
   type HistoryPageV1,
   type HistoryUtilityDetailV1,
   type HistoryUtilityErrorV1,
   type HistoryVideoSaveGrantV1,
   type HistoryVideoSaveResultV1,
-  type LegacyImportGrantV1,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
@@ -23,14 +21,14 @@ type HistoryCommand = Extract<
   UtilityCommand,
   {
     type: "history.delete" | "history.export" | "history.get" |
-      "history.import" | "history.list" | "history.save-video";
+      "history.list" | "history.save-video";
   }
 >;
 type HistorySuccessEvent = Extract<
   UtilityEvent,
   {
     type: "history.deleted" | "history.exported" | "history.got" |
-      "history.imported" | "history.listed" | "history.video-saved";
+      "history.listed" | "history.video-saved";
   }
 >;
 
@@ -190,23 +188,6 @@ export class HistoryUtilityClient {
     return event.result;
   }
 
-  async importLegacy(
-    grant: LegacyImportGrantV1,
-    signal?: AbortSignal,
-  ): Promise<HistoryImportResultV1> {
-    const event = await this.#request(
-      "history.imported",
-      "import",
-      (metadata) => ({ ...metadata, grant, type: "history.import" }),
-      signal,
-      MUTATION_REQUEST_TIMEOUT_MS,
-    );
-    if (event.type !== "history.imported") {
-      throw clientError("STORAGE_FAILED", false);
-    }
-    return event.result;
-  }
-
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
@@ -254,7 +235,6 @@ export class HistoryUtilityClient {
       (parsed.data.type !== "history.delete" &&
         parsed.data.type !== "history.export" &&
         parsed.data.type !== "history.get" &&
-        parsed.data.type !== "history.import" &&
         parsed.data.type !== "history.list" &&
         parsed.data.type !== "history.save-video")
     ) {
@@ -326,7 +306,6 @@ export class HistoryUtilityClient {
         event.type !== "history.deleted" &&
         event.type !== "history.exported" &&
         event.type !== "history.got" &&
-        event.type !== "history.imported" &&
         event.type !== "history.video-saved") ||
       event.type !== pending.expectedType
     ) {

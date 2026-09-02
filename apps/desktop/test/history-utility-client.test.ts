@@ -1,7 +1,6 @@
 import {
   historyDeleteResultSchema,
   historyExportResultSchema,
-  historyImportResultSchema,
   historyPageSchema,
   historyUtilityDetailSchema,
   historyVideoSaveResultSchema,
@@ -71,18 +70,6 @@ const DETAIL = historyUtilityDetailSchema.parse({
   terminal_diagnostic: null,
   warnings: [],
 });
-const IMPORT_RESULT = historyImportResultSchema.parse({
-  counts: {
-    already_imported: 0,
-    conflict: 0,
-    imported: 1,
-    invalid: 0,
-    total: 1,
-  },
-  items: [{ status: "imported", task_id: TASK_ID }],
-  schema_version: 1,
-  status: "completed",
-});
 const EXPORT_RESULT = historyExportResultSchema.parse({
   display_name: "history.zip",
   schema_version: 1,
@@ -98,12 +85,6 @@ const VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
   schema_version: 1,
   status: "saved",
 });
-const IMPORT_GRANT = {
-  expires_at: "2026-08-04T09:05:00.000Z",
-  grant_id: `history_grant_${"a".repeat(32)}` as const,
-  schema_version: 1 as const,
-  source_path: "/Users/example/legacy-history",
-};
 const EXPORT_GRANT = {
   destination_path: "/Users/example/history.zip",
   expires_at: "2026-08-04T09:05:00.000Z",
@@ -275,31 +256,6 @@ describe("HistoryUtilityClient", () => {
       retryable: true,
     });
     expect(supervisor.commands.slice(-2)).toEqual([getCommand, getCommand]);
-  });
-
-  it("sends private import grants and resolves only a matching imported event", async () => {
-    const { client, supervisor, timer } = harness();
-    supervisor.generationReady();
-
-    const importing = client.importLegacy(IMPORT_GRANT);
-    const command = supervisor.commands.at(-1)!;
-    expect(command).toEqual({
-      grant: IMPORT_GRANT,
-      request_id: "history_request_0001",
-      schema_version: 1,
-      timestamp: TIMESTAMP,
-      type: "history.import",
-    });
-    expect(timer.scheduled.at(-1)?.delayMs).toBe(5 * 60 * 1_000);
-    supervisor.emit({
-      request_id: command.request_id,
-      result: IMPORT_RESULT,
-      schema_version: 1,
-      timestamp: TIMESTAMP,
-      type: "history.imported",
-    });
-
-    await expect(importing).resolves.toEqual(IMPORT_RESULT);
   });
 
   it("sends private export grants with the extended mutation timeout", async () => {

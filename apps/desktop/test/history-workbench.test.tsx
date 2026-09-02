@@ -54,7 +54,6 @@ interface HistoryApiHarness {
   readonly deleteTask: ReturnType<typeof vi.fn<OnePixApi["history"]["deleteTask"]>>;
   readonly exportTask: ReturnType<typeof vi.fn<OnePixApi["history"]["exportTask"]>>;
   readonly get: ReturnType<typeof vi.fn<OnePixApi["history"]["get"]>>;
-  readonly importLegacy: ReturnType<typeof vi.fn<OnePixApi["history"]["importLegacy"]>>;
   readonly list: ReturnType<typeof vi.fn<OnePixApi["history"]["list"]>>;
   readonly saveVideo: ReturnType<typeof vi.fn<OnePixApi["history"]["saveVideo"]>>;
 }
@@ -224,19 +223,6 @@ function createHistoryApiHarness(): HistoryApiHarness {
       status: "exported",
     });
   const get = vi.fn<OnePixApi["history"]["get"]>().mockResolvedValue(detail());
-  const importLegacy = vi.fn<OnePixApi["history"]["importLegacy"]>()
-    .mockResolvedValue({
-      counts: {
-        already_imported: 0,
-        conflict: 0,
-        imported: 0,
-        invalid: 0,
-        total: 0,
-      },
-      items: [],
-      schema_version: 1,
-      status: "completed",
-    });
   const list = vi.fn<OnePixApi["history"]["list"]>().mockResolvedValue(page());
   const resourceUsage = vi.fn<OnePixApi["history"]["resourceUsage"]>()
     .mockResolvedValue({
@@ -257,11 +243,10 @@ function createHistoryApiHarness(): HistoryApiHarness {
       status: "saved",
     });
   return {
-    api: { deleteTask, exportTask, get, importLegacy, list, resourceUsage, saveVideo },
+    api: { deleteTask, exportTask, get, list, resourceUsage, saveVideo },
     deleteTask,
     exportTask,
     get,
-    importLegacy,
     list,
     saveVideo,
   };
@@ -345,7 +330,6 @@ afterEach(() => {
 
 describe("HistoryToolbar", () => {
   it("shows global statistics and emits every normalized query control", async () => {
-    const onImport = vi.fn();
     const onQueryChange = vi.fn();
     const onRefresh = vi.fn();
     const onSearchDraftChange = vi.fn();
@@ -360,7 +344,6 @@ describe("HistoryToolbar", () => {
     };
     render(<HistoryToolbar
       disabled={false}
-      onImport={onImport}
       onQueryChange={onQueryChange}
       onRefresh={onRefresh}
       onSearchDraftChange={onSearchDraftChange}
@@ -424,15 +407,13 @@ describe("HistoryToolbar", () => {
     expect(onSearchDraftChange).toHaveBeenLastCalledWith("");
     expect(onQueryChange).toHaveBeenLastCalledWith(DEFAULT_HISTORY_QUERY);
     await userEvent.click(screen.getByRole("button", { name: "Refresh history" }));
-    await userEvent.click(screen.getByRole("button", { name: "Import legacy history" }));
     expect(onRefresh).toHaveBeenCalledOnce();
-    expect(onImport).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Import legacy history" })).toBeNull();
   });
 
   it("disables every command and query control while unavailable", () => {
     render(<HistoryToolbar
       disabled
-      onImport={vi.fn()}
       onQueryChange={vi.fn()}
       onRefresh={vi.fn()}
       onSearchDraftChange={vi.fn()}
@@ -460,7 +441,6 @@ describe("HistoryList", () => {
       error={undefined}
       loading={false}
       onCreateSimilar={onCreateSimilar}
-      onImport={vi.fn()}
       onQueryChange={vi.fn()}
       onRetry={vi.fn()}
       onSelect={vi.fn()}
@@ -496,7 +476,6 @@ describe("HistoryList", () => {
     render(<HistoryList
       error={undefined}
       loading={false}
-      onImport={vi.fn()}
       onQueryChange={onQueryChange}
       onRetry={vi.fn()}
       onSelect={onSelect}
@@ -524,7 +503,6 @@ describe("HistoryList", () => {
     render(<HistoryList
       error={undefined}
       loading
-      onImport={vi.fn()}
       onQueryChange={vi.fn()}
       onRetry={vi.fn()}
       onSelect={vi.fn()}
@@ -541,12 +519,10 @@ describe("HistoryList", () => {
     }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("offers import only for the first-use empty state", async () => {
-    const onImport = vi.fn();
+  it("does not offer source-product import in the first-use empty state", () => {
     render(<HistoryList
       error={undefined}
       loading={false}
-      onImport={onImport}
       onQueryChange={vi.fn()}
       onRetry={vi.fn()}
       onSelect={vi.fn()}
@@ -569,8 +545,7 @@ describe("HistoryList", () => {
     />);
 
     expect(screen.getByText("No history yet").isConnected).toBe(true);
-    await userEvent.click(screen.getByRole("button", { name: "Import legacy history" }));
-    expect(onImport).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Import legacy history" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Reset history filters" })).toBeNull();
   });
 
@@ -579,7 +554,6 @@ describe("HistoryList", () => {
     render(<HistoryList
       error={undefined}
       loading={false}
-      onImport={vi.fn()}
       onQueryChange={onQueryChange}
       onRetry={vi.fn()}
       onSelect={vi.fn()}
@@ -601,7 +575,6 @@ describe("HistoryList", () => {
     render(<HistoryList
       error="History is temporarily unavailable."
       loading={false}
-      onImport={vi.fn()}
       onQueryChange={vi.fn()}
       onRetry={onRetry}
       onSelect={vi.fn()}
@@ -856,7 +829,7 @@ describe("HistoryWorkbench", () => {
     expect(harness.get).toHaveBeenCalledWith("task_history_launch");
   });
 
-  it("controls project/Other grouping, resets the page, and exposes import only for Other", async () => {
+  it("controls project/Other grouping, resets the page, and never exposes source-product import", async () => {
     const harness = createHistoryApiHarness();
     const projectId = `project_${"a".repeat(26)}`;
     const { rerender } = render(
@@ -883,8 +856,7 @@ describe("HistoryWorkbench", () => {
       group: { kind: "other" },
       page: 1,
     })));
-    expect(screen.getAllByRole("button", { name: "Import legacy history" }).length)
-      .toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Import legacy history" })).toBeNull();
   });
 
   it("waits for utility readiness and commits search after 250ms", async () => {
@@ -973,39 +945,6 @@ describe("HistoryWorkbench", () => {
     expect(screen.queryByRole("heading", { name: "Launch reel" })).toBeNull();
   });
 
-  it("treats cancelled import as a no-op and summarizes a completed import", async () => {
-    const harness = createHistoryApiHarness();
-    harness.importLegacy.mockReset();
-    harness.importLegacy
-      .mockResolvedValueOnce({ schema_version: 1, status: "cancelled" })
-      .mockResolvedValueOnce({
-        counts: {
-          already_imported: 0,
-          conflict: 0,
-          imported: 1,
-          invalid: 0,
-          total: 1,
-        },
-        items: [{ status: "imported", task_id: "task_history_launch" }],
-        schema_version: 1,
-        status: "completed",
-      });
-    render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
-    await screen.findByRole("button", { name: "Open Launch reel" });
-
-    await userEvent.click(screen.getAllByRole("button", { name: "Import legacy history" })[0]!);
-    await waitFor(() => expect(harness.importLegacy).toHaveBeenCalledOnce());
-    expect(harness.list).toHaveBeenCalledOnce();
-    expect(screen.queryByText(/1 imported/iu)).toBeNull();
-
-    await waitFor(() => expect(
-      screen.getAllByRole("button", { name: "Import legacy history" })[0],
-    ).not.toHaveProperty("disabled", true));
-    await userEvent.click(screen.getAllByRole("button", { name: "Import legacy history" })[0]!);
-    expect(await screen.findByText(/1 imported/iu)).toBeTruthy();
-    await waitFor(() => expect(harness.list).toHaveBeenCalledTimes(2));
-  });
-
   it("reports save and export outcomes without exposing destinations", async () => {
     const harness = createHistoryApiHarness();
     render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
@@ -1069,19 +1008,19 @@ describe("HistoryWorkbench", () => {
   });
 
   it("serializes mutations and ignores their completion after unmount", async () => {
-    const importResult = deferred<Awaited<ReturnType<OnePixApi["history"]["importLegacy"]>>>();
+    const saveResult = deferred<Awaited<ReturnType<OnePixApi["history"]["saveVideo"]>>>();
     const harness = createHistoryApiHarness();
-    harness.importLegacy.mockReset();
-    harness.importLegacy.mockReturnValue(importResult.promise);
+    harness.saveVideo.mockReset();
+    harness.saveVideo.mockReturnValue(saveResult.promise);
     const workbench = render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
-    await screen.findByRole("button", { name: "Open Launch reel" });
-    const importButton = screen.getAllByRole("button", { name: "Import legacy history" })[0]!;
-    fireEvent.click(importButton);
-    fireEvent.click(importButton);
-    expect(harness.importLegacy).toHaveBeenCalledOnce();
+    await userEvent.click(await screen.findByRole("button", { name: "Open Launch reel" }));
+    const saveButton = await screen.findByRole("button", { name: "Save final video" });
+    fireEvent.click(saveButton);
+    fireEvent.click(saveButton);
+    expect(harness.saveVideo).toHaveBeenCalledOnce();
 
     workbench.unmount();
-    await act(async () => importResult.resolve({
+    await act(async () => saveResult.resolve({
       schema_version: 1,
       status: "cancelled",
     }));

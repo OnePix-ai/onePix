@@ -11,6 +11,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
+import { LegacyHistoryImporter } from "@onepix/persistence";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
@@ -28,7 +29,6 @@ const LEGACY_TASK_ID = "20250102_030405_abcd";
 interface HistoryDiagnostics {
   readonly historyDeleteConfirmations: number;
   readonly historyExportSelections: number;
-  readonly historyImportSelections: number;
   readonly historyVideoSaveSelections: number;
   readonly utilityReady: boolean;
   readonly windowId: number | undefined;
@@ -115,6 +115,9 @@ test("runs the production History Workbench offline without leaking native paths
   await mkdir(exportRoot, { recursive: true });
   await mkdir(saveRoot, { recursive: true });
   await prepareLegacySource(sourceRoot);
+  await new LegacyHistoryImporter(
+    join(profilePath, "home", ".onepix", "data", "tasks"),
+  ).importRoot(sourceRoot, new AbortController().signal);
   const finalBytes = await readFile(join(sourceRoot, "final.mp4"));
   let electronApp: ElectronApplication | undefined;
 
@@ -132,7 +135,6 @@ test("runs the production History Workbench offline without leaking native paths
         ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
         ONEPIX_HISTORY_STORAGE_EXPORT_ROOT: exportRoot,
         ONEPIX_HISTORY_STORAGE_FIXTURES: "1",
-        ONEPIX_HISTORY_STORAGE_IMPORT_ROOT: sourceRoot,
         ONEPIX_HISTORY_WORKBENCH_FIXTURES: "1",
         ONEPIX_HISTORY_WORKBENCH_VIDEO_SAVE_ROOT: saveRoot,
       },
@@ -147,14 +149,7 @@ test("runs the production History Workbench offline without leaking native paths
     const initial = await diagnostics(electronApp);
 
     await page.getByRole("button", { name: "Open Other history" }).click();
-    await expect(page.getByText("No history yet")).toBeVisible();
-    await page.getByRole("button", { name: "Import legacy history" }).first().click();
-    await expect(page.getByText(/1 imported/iu)).toBeVisible();
     await expect(page.getByText("1 tasks")).toBeVisible();
-
-    const importNotice = await page.locator(".history-notice").textContent();
-    await page.getByRole("button", { name: "Import legacy history" }).click();
-    await expect(page.locator(".history-notice")).toHaveText(importNotice ?? "");
 
     await page.getByLabel("Search history").fill("missing task");
     await expect(page.getByText("No matching history")).toBeVisible();
@@ -200,7 +195,6 @@ test("runs the production History Workbench offline without leaking native paths
     expect(await diagnostics(electronApp)).toMatchObject({
       historyDeleteConfirmations: 1,
       historyExportSelections: 3,
-      historyImportSelections: 2,
       historyVideoSaveSelections: 3,
       windowId: initial.windowId,
     });

@@ -11,14 +11,12 @@ import {
   historyDeleteResultSchema,
   historyExportGrantSchema,
   historyExportResultSchema,
-  historyImportResultSchema,
   historyMediaRefSchema,
   historyUtilityDetailSchema,
   historyVideoSaveGrantSchema,
   historyVideoSaveResultSchema,
   ipcChannels,
   ipcContract,
-  legacyImportGrantSchema,
   projectTaskActivity,
   rendererCapabilityCatalogValueSchema,
   taskResourceUsageSchema,
@@ -35,7 +33,6 @@ import {
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
   type HistoryListQueryV1,
-  type HistoryImportResultV1,
   type HistoryMediaDescriptorV1,
   type HistoryMediaRefV1,
   type HistoryPageV1,
@@ -54,7 +51,6 @@ import {
   type SearchConnectorId,
   type SearchConnectorSettingsViewV1,
   type SearchConnectorTestResultV1,
-  type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
   type ProviderModelCatalogRefresh,
   type ProviderUtilityClient,
@@ -225,10 +221,6 @@ export interface IpcHandlerDependencies {
       query: HistoryListQueryV1,
       signal?: AbortSignal,
     ): Promise<HistoryPageV1>;
-    importLegacy(
-      grant: LegacyImportGrantV1,
-      signal?: AbortSignal,
-    ): Promise<HistoryImportResultV1>;
     saveVideo(
       grant: HistoryVideoSaveGrantV1,
       signal?: AbortSignal,
@@ -267,9 +259,6 @@ export interface IpcHandlerDependencies {
       signal?: AbortSignal,
     ): Promise<TaskResourceUsageV1 | undefined>;
   };
-  historyImport: {
-    select(signal: AbortSignal): Promise<string | undefined>;
-  };
   historyExport: {
     select(
       taskId: TaskId,
@@ -295,7 +284,6 @@ export interface IpcHandlerDependencies {
     } | undefined>;
   };
   nextHistoryExportGrantId(): string;
-  nextHistoryImportGrantId(): string;
   nextHistoryVideoSaveGrantId(): string;
   nextRequestId(): string;
   nextTaskId(): string;
@@ -1263,8 +1251,6 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
-      case ipcChannels.historyImportLegacy:
-        return this.#importLegacy(sender, frame, send);
       case ipcChannels.historyExportTask:
         return this.#exportTask(
           (request as IpcRequest<typeof ipcChannels.historyExportTask>).task_id,
@@ -2190,42 +2176,6 @@ class HandlerRegistration implements Registration {
           schema_version: 1,
           token_reporting: "not_applicable",
         });
-      },
-    );
-  }
-
-  async #importLegacy(
-    sender: IpcSender,
-    frame: TrustedSenderSnapshot,
-    send: (channel: string, value: unknown) => void,
-  ): Promise<HistoryImportResultV1> {
-    return this.#runHistoryRequest(
-      null,
-      sender,
-      frame,
-      send,
-      async (entry, signal) => {
-        const sourcePath = await this.#dependencies.historyImport.select(signal);
-        this.#requireLiveEntry(entry);
-        if (sourcePath === undefined) {
-          return historyImportResultSchema.parse({
-            schema_version: 1,
-            status: "cancelled",
-          });
-        }
-        const issuedAt = this.#dependencies.clock.now();
-        const grant = legacyImportGrantSchema.parse({
-          expires_at: new Date(issuedAt.getTime() + 5 * 60 * 1_000).toISOString(),
-          grant_id: this.#dependencies.nextHistoryImportGrantId(),
-          schema_version: 1,
-          source_path: sourcePath,
-        });
-        const result = await this.#dependencies.historyUtility.importLegacy(
-          grant,
-          signal,
-        );
-        this.#requireLiveEntry(entry);
-        return historyImportResultSchema.parse(result);
       },
     );
   }

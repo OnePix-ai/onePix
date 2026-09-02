@@ -173,7 +173,7 @@ describe("renderer layout runtime", () => {
     expect(quickCreateE2e).toContain("390");
     expect(quickCreateE2e).toContain("844");
     expect(quickCreateE2e).toContain("scrollWidth");
-    expect(historyE2e).toContain('name: "Import legacy history"');
+    expect(historyE2e).not.toContain('name: "Import legacy history"');
     expect(historyE2e).toContain('name: "Save final video"');
     expect(historyE2e).toContain('name: "Export archive"');
     expect(historyE2e).toContain('name: "Delete task"');
@@ -181,7 +181,6 @@ describe("renderer layout runtime", () => {
       "deleteTask",
       "exportTask",
       "get",
-      "importLegacy",
       "list",
       "saveVideo",
     ]) {

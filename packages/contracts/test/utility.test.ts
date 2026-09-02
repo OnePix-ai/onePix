@@ -5,7 +5,6 @@ import {
   historyMediaDescriptorSchema,
   historyUtilityFrameSummarySchema,
   historyUtilityDetailSchema,
-  legacyImportGrantSchema,
   historyExportGrantSchema,
   historyVideoSaveGrantSchema,
   preparedProviderRegistryIdSchema,
@@ -585,7 +584,7 @@ const HISTORY_DETAIL = {
 };
 
 describe("history Utility contracts", () => {
-  it("accepts exact bounded list, get, import, export, save, and delete commands", () => {
+  it("accepts exact bounded list, get, export, save, and delete commands", () => {
     const importGrant = {
       expires_at: "2026-08-04T08:05:00.000Z",
       grant_id: HISTORY_GRANT_ID,
@@ -609,7 +608,6 @@ describe("history Utility contracts", () => {
       task_id: HISTORY_TASK_ID,
     };
 
-    expect(legacyImportGrantSchema.parse(importGrant)).toEqual(importGrant);
     expect(historyExportGrantSchema.parse(exportGrant)).toEqual(exportGrant);
     expect(historyVideoSaveGrantSchema.parse(videoSaveGrant)).toEqual(videoSaveGrant);
 
@@ -624,7 +622,6 @@ describe("history Utility contracts", () => {
         task_id: HISTORY_TASK_ID,
         type: "history.get",
       },
-      { ...HISTORY_ENVELOPE, grant: importGrant, type: "history.import" },
       { ...HISTORY_ENVELOPE, grant: exportGrant, type: "history.export" },
       {
         ...HISTORY_ENVELOPE,
@@ -644,29 +641,22 @@ describe("history Utility contracts", () => {
         type: command.type,
       });
     }
+    expect(utilityCommandSchema.safeParse({
+      ...HISTORY_ENVELOPE,
+      grant: importGrant,
+      type: "history.import",
+    }).success).toBe(false);
   });
 
   it("rejects unsafe paths, stale grants, unknown fields, and oversized IDs", () => {
-    const grant = {
-      expires_at: "2026-08-04T08:05:00.001Z",
-      grant_id: HISTORY_GRANT_ID,
-      schema_version: 1 as const,
-      source_path: "relative/legacy",
-    };
-    expect(legacyImportGrantSchema.safeParse(grant).success).toBe(false);
-    expect(legacyImportGrantSchema.safeParse({
-      ...grant,
-      expires_at: "2026-08-04T08:05:00.000Z",
-      source_path: "/Users/example/../legacy",
-    }).success).toBe(false);
-    expect(legacyImportGrantSchema.safeParse({
-      ...grant,
-      expires_at: "2026-08-04T08:05:00.000Z",
-      source_path: "/Users/example/legacy\0hidden",
-    }).success).toBe(false);
     expect(utilityCommandSchema.safeParse({
       ...HISTORY_ENVELOPE,
-      grant: { ...grant, source_path: "/Users/example/legacy" },
+      grant: {
+        expires_at: "2026-08-04T08:05:00.000Z",
+        grant_id: HISTORY_GRANT_ID,
+        schema_version: 1,
+        source_path: "/Users/example/legacy",
+      },
       type: "history.import",
     }).success).toBe(false);
     expect(utilityCommandSchema.safeParse({
@@ -681,17 +671,6 @@ describe("history Utility contracts", () => {
       task_id: HISTORY_TASK_ID,
       type: "history.get",
     }).success).toBe(false);
-  });
-
-  it("accepts normalized POSIX and Windows root selections", () => {
-    for (const source_path of ["/", "C:\\"] as const) {
-      expect(legacyImportGrantSchema.safeParse({
-        expires_at: "2026-08-04T08:05:00.000Z",
-        grant_id: HISTORY_GRANT_ID,
-        schema_version: 1,
-        source_path,
-      }).success).toBe(true);
-    }
   });
 
   it("carries verified media descriptors without public URLs", () => {
@@ -733,11 +712,6 @@ describe("history Utility contracts", () => {
     const events = [
       { ...HISTORY_ENVELOPE, page: EMPTY_HISTORY_PAGE, type: "history.listed" },
       { ...HISTORY_ENVELOPE, detail: HISTORY_DETAIL, type: "history.got" },
-      {
-        ...HISTORY_ENVELOPE,
-        result: { schema_version: 1, status: "cancelled" },
-        type: "history.imported",
-      },
       {
         ...HISTORY_ENVELOPE,
         result: {
