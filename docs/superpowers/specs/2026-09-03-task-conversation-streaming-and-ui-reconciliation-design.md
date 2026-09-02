@@ -1,7 +1,7 @@
 # Task Conversation Streaming And UI Reconciliation Design
 
-**Date:** 2026-09-03  
-**Status:** Approved in chat  
+**Date:** 2026-09-03
+**Status:** Approved in chat
 **Product:** onePix (`一素`)
 
 ## 1. Outcome
