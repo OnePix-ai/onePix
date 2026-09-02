@@ -16,9 +16,10 @@ import type {
   TaskSessionDetailViewV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
-import type {
-  ResourceRef,
-  TaskId,
+import {
+  defaultTaskCreationDraft,
+  type ResourceRef,
+  type TaskId,
 } from "@onepix/domain";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -1003,6 +1004,342 @@ describe("scopedOnePixApi", () => {
       run_task_id: "task_workspace_direct",
     }));
     expect(sessionId).toMatch(/^task_session_/u);
+  });
+
+  it("retries an ambiguous run-link response before cancelling the started task", async () => {
+    const harness = apiHarness();
+    vi.mocked(harness.api.task.cancel).mockResolvedValue({ task_id: "task_workspace_retry" });
+    const created = {
+      agent_attempt_ids: [],
+      conversation: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: "手动兔子短片",
+      kind: "manual" as const,
+      manual_draft: { kind: "motion" as const, prompt: "兔子跳舞" },
+      output_policy: "global" as const,
+      phase: "draft" as const,
+      revision: 0,
+      runs: [],
+      schema_version: 1 as const,
+      task_session_id: `task_session_${"r".repeat(26)}` as const,
+      updated_at: "2026-09-02T00:00:00.000Z",
+    };
+    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
+      .mockRejectedValueOnce(Object.assign(new Error("ambiguous response"), {
+        code: "internal_error",
+        retryable: true,
+      }))
+      .mockResolvedValue({
+        ...created,
+        phase: "running",
+        revision: 1,
+        runs: [{
+          artifact_available: false,
+          ordinal: 1,
+          selected: true,
+          status: "running",
+          task_id: "task_workspace_retry",
+          updated_at: created.updated_at,
+        }],
+      });
+    Object.assign(harness.api, {
+      taskSession: {
+        createManual: vi.fn(async () => created),
+        update,
+      },
+    });
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: created.display_title,
+      output_policy: "global",
+    }, {
+      draft: () => created.manual_draft,
+      persisted: vi.fn(),
+    });
+
+    await expect(scoped.task.start(
+      "task_workspace_retry",
+      { pipeline_id: "image-to-video" } as never,
+    )).resolves.toEqual({ task_id: "task_workspace_retry" });
+
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update.mock.calls[1]?.[0]).toEqual(update.mock.calls[0]?.[0]);
+    expect(harness.taskStart).toHaveBeenCalledTimes(1);
+    expect(harness.api.task.cancel).not.toHaveBeenCalled();
+  });
+
+  it("reconciles an already-linked run after repeated ambiguous responses", async () => {
+    const harness = apiHarness();
+    vi.mocked(harness.api.task.cancel).mockResolvedValue({ task_id: "task_workspace_linked" });
+    const created = {
+      agent_attempt_ids: [],
+      conversation: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: "手动兔子短片",
+      kind: "manual" as const,
+      manual_draft: { kind: "motion" as const, prompt: "兔子跳舞" },
+      output_policy: "global" as const,
+      phase: "draft" as const,
+      revision: 0,
+      runs: [],
+      schema_version: 1 as const,
+      task_session_id: `task_session_${"s".repeat(26)}` as const,
+      updated_at: "2026-09-02T00:00:00.000Z",
+    };
+    const linked = {
+      ...created,
+      phase: "running" as const,
+      revision: 1,
+      runs: [{
+        artifact_available: false,
+        ordinal: 1,
+        selected: true,
+        status: "running" as const,
+        task_id: "task_workspace_linked",
+        updated_at: created.updated_at,
+      }],
+    };
+    const ambiguous = Object.assign(new Error("ambiguous response"), {
+      code: "internal_error",
+      retryable: true,
+    });
+    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
+      .mockRejectedValueOnce(ambiguous)
+      .mockRejectedValueOnce(ambiguous);
+    const get = vi.fn<OnePixApi["taskSession"]["get"]>(async () => linked);
+    Object.assign(harness.api, {
+      taskSession: {
+        createManual: vi.fn(async () => created),
+        get,
+        update,
+      },
+    });
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: created.display_title,
+      output_policy: "global",
+    }, {
+      draft: () => created.manual_draft,
+      persisted: vi.fn(),
+    });
+
+    await expect(scoped.task.start(
+      "task_workspace_linked",
+      { pipeline_id: "image-to-video" } as never,
+    )).resolves.toEqual({ task_id: "task_workspace_linked" });
+
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledWith({
+      schema_version: 1,
+      task_session_id: created.task_session_id,
+    });
+    expect(harness.taskStart).toHaveBeenCalledTimes(1);
+    expect(harness.api.task.cancel).not.toHaveBeenCalled();
+  });
+
+  it("keeps the started task when run-link reconciliation remains unavailable", async () => {
+    const harness = apiHarness();
+    vi.mocked(harness.api.task.cancel).mockResolvedValue({ task_id: "task_workspace_uncertain" });
+    const created = {
+      agent_attempt_ids: [],
+      conversation: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: "手动兔子短片",
+      kind: "manual" as const,
+      manual_draft: { kind: "motion" as const, prompt: "兔子跳舞" },
+      output_policy: "global" as const,
+      phase: "draft" as const,
+      revision: 0,
+      runs: [],
+      schema_version: 1 as const,
+      task_session_id: `task_session_${"t".repeat(26)}` as const,
+      updated_at: "2026-09-02T00:00:00.000Z",
+    };
+    const ambiguous = () => Object.assign(new Error("utility unavailable"), {
+      code: "internal_error",
+      retryable: true,
+    });
+    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
+      .mockRejectedValueOnce(ambiguous())
+      .mockRejectedValueOnce(ambiguous());
+    const get = vi.fn<OnePixApi["taskSession"]["get"]>()
+      .mockRejectedValueOnce(ambiguous());
+    Object.assign(harness.api, {
+      taskSession: {
+        createManual: vi.fn(async () => created),
+        get,
+        update,
+      },
+    });
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: created.display_title,
+      output_policy: "global",
+    }, {
+      draft: () => created.manual_draft,
+      persisted: vi.fn(),
+    });
+
+    await expect(scoped.task.start(
+      "task_workspace_uncertain",
+      { pipeline_id: "image-to-video" } as never,
+    )).resolves.toEqual({ task_id: "task_workspace_uncertain" });
+
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(harness.taskStart).toHaveBeenCalledTimes(1);
+    expect(harness.api.task.cancel).not.toHaveBeenCalled();
+  });
+
+  it("cancels the started task when reconciliation confirms the run is not linked", async () => {
+    const harness = apiHarness();
+    vi.mocked(harness.api.task.cancel).mockResolvedValue({ task_id: "task_workspace_unlinked" });
+    const created = {
+      agent_attempt_ids: [],
+      conversation: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: "手动兔子短片",
+      kind: "manual" as const,
+      manual_draft: { kind: "motion" as const, prompt: "兔子跳舞" },
+      output_policy: "global" as const,
+      phase: "draft" as const,
+      revision: 0,
+      runs: [],
+      schema_version: 1 as const,
+      task_session_id: `task_session_${"u".repeat(26)}` as const,
+      updated_at: "2026-09-02T00:00:00.000Z",
+    };
+    const ambiguous = () => Object.assign(new Error("ambiguous response"), {
+      code: "internal_error",
+      retryable: true,
+    });
+    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
+      .mockRejectedValueOnce(ambiguous())
+      .mockRejectedValueOnce(ambiguous());
+    Object.assign(harness.api, {
+      taskSession: {
+        createManual: vi.fn(async () => created),
+        get: vi.fn(async () => created),
+        update,
+      },
+    });
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: created.display_title,
+      output_policy: "global",
+    }, {
+      draft: () => created.manual_draft,
+      persisted: vi.fn(),
+    });
+
+    await expect(scoped.task.start(
+      "task_workspace_unlinked",
+      { pipeline_id: "image-to-video" } as never,
+    )).rejects.toMatchObject({ code: "internal_error", retryable: true });
+
+    expect(harness.taskStart).toHaveBeenCalledTimes(1);
+    expect(harness.api.task.cancel).toHaveBeenCalledWith("task_workspace_unlinked");
+  });
+
+  it("does not arbitrate a definitive second run-link failure", async () => {
+    const harness = apiHarness();
+    vi.mocked(harness.api.task.cancel).mockResolvedValue({ task_id: "task_workspace_missing" });
+    const created = {
+      agent_attempt_ids: [],
+      conversation: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: "手动兔子短片",
+      kind: "manual" as const,
+      manual_draft: { kind: "motion" as const, prompt: "兔子跳舞" },
+      output_policy: "global" as const,
+      phase: "draft" as const,
+      revision: 0,
+      runs: [],
+      schema_version: 1 as const,
+      task_session_id: `task_session_${"v".repeat(26)}` as const,
+      updated_at: "2026-09-02T00:00:00.000Z",
+    };
+    const retryable = Object.assign(new Error("utility unavailable"), {
+      code: "internal_error",
+      retryable: true,
+    });
+    const definitive = Object.assign(new Error("task session not found"), {
+      code: "not_found",
+      retryable: false,
+    });
+    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
+      .mockRejectedValueOnce(retryable)
+      .mockRejectedValueOnce(definitive);
+    const get = vi.fn<OnePixApi["taskSession"]["get"]>()
+      .mockRejectedValueOnce(retryable);
+    Object.assign(harness.api, {
+      taskSession: {
+        createManual: vi.fn(async () => created),
+        get,
+        update,
+      },
+    });
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: created.display_title,
+      output_policy: "global",
+    }, {
+      draft: () => created.manual_draft,
+      persisted: vi.fn(),
+    });
+
+    await expect(scoped.task.start(
+      "task_workspace_missing",
+      { pipeline_id: "image-to-video" } as never,
+    )).rejects.toBe(definitive);
+
+    expect(get).not.toHaveBeenCalled();
+    expect(harness.api.task.cancel).toHaveBeenCalledWith("task_workspace_missing");
+  });
+
+  it("starts a batch once and cancels it when reconciliation confirms no run link", async () => {
+    const harness = apiHarness();
+    vi.mocked(harness.api.batch.cancel).mockResolvedValue({ batch_id: "batch_workspace" });
+    const created = {
+      agent_attempt_ids: [],
+      conversation: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: "批量短片",
+      kind: "manual" as const,
+      manual_draft: {
+        ...defaultTaskCreationDraft("batch"),
+        topics: "兔子跳舞",
+      },
+      output_policy: "global" as const,
+      phase: "draft" as const,
+      revision: 0,
+      runs: [],
+      schema_version: 1 as const,
+      task_session_id: `task_session_${"w".repeat(26)}` as const,
+      updated_at: "2026-09-02T00:00:00.000Z",
+    };
+    const ambiguous = () => Object.assign(new Error("ambiguous response"), {
+      code: "internal_error",
+      retryable: true,
+    });
+    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
+      .mockRejectedValueOnce(ambiguous())
+      .mockRejectedValueOnce(ambiguous());
+    Object.assign(harness.api, {
+      taskSession: {
+        createManual: vi.fn(async () => created),
+        get: vi.fn(async () => created),
+        update,
+      },
+    });
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: created.display_title,
+      output_policy: "global",
+    }, {
+      draft: () => created.manual_draft,
+      persisted: vi.fn(),
+    });
+
+    await expect(scoped.batch.start({ topics: ["兔子跳舞"] } as never))
+      .rejects.toMatchObject({ code: "internal_error", retryable: true });
+
+    expect(harness.batchStart).toHaveBeenCalledTimes(1);
+    expect(harness.api.batch.cancel).toHaveBeenCalledWith("batch_workspace");
   });
 
   it("reruns through an existing manual task without creating a duplicate task", async () => {

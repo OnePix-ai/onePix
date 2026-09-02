@@ -323,13 +323,35 @@ export function scopedOnePixApi(
   const linkRun = async (taskId: Parameters<OnePixApi["task"]["cancel"]>[0]) => {
     const session = manualSession;
     if (session === undefined) return;
-    manualSession = await api.taskSession.update({
+    const request = {
       expected_revision: session.revision,
       idempotency_key: newTaskSessionOperationId(),
       run_task_id: taskId,
       schema_version: 1,
       task_session_id: session.task_session_id,
-    });
+    } as const;
+    try {
+      manualSession = await api.taskSession.update(request);
+    } catch (error) {
+      if (!isRetryableTaskSessionError(error)) throw error;
+      try {
+        manualSession = await api.taskSession.update(request);
+      } catch (retryError) {
+        if (!isRetryableTaskSessionError(retryError)) throw retryError;
+        let reconciled: Awaited<ReturnType<OnePixApi["taskSession"]["get"]>>;
+        try {
+          reconciled = await api.taskSession.get({
+            schema_version: 1,
+            task_session_id: session.task_session_id,
+          });
+        } catch (reconcileError) {
+          if (isRetryableTaskSessionError(reconcileError)) return;
+          throw reconcileError;
+        }
+        if (!reconciled.runs.some((run) => run.task_id === taskId)) throw retryError;
+        manualSession = reconciled;
+      }
+    }
   };
   return {
     ...api,
@@ -371,4 +393,9 @@ export function scopedOnePixApi(
       },
     },
   };
+}
+
+function isRetryableTaskSessionError(error: unknown): boolean {
+  return error !== null && typeof error === "object" &&
+    Reflect.get(error, "retryable") === true;
 }
