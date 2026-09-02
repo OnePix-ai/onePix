@@ -261,7 +261,7 @@ describe("ProjectSidebar", () => {
     const rendered = renderSidebar(api);
 
     expect(await screen.findByText("春季新品")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "春季新品" })).toBeNull();
+    expect(screen.getByRole("button", { name: "春季新品" })).toBeDefined();
     await userEvent.type(screen.getByRole("searchbox", { name: "搜索任务" }), "兔子");
     const results = await screen.findByRole("region", { name: "任务搜索结果" });
     expect(await within(results).findByText("春季新品")).toBeDefined();

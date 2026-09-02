@@ -720,10 +720,6 @@ button:disabled {
   background: var(--color-surface-subtle);
 }
 
-.project-row-label--static:hover {
-  background: transparent;
-}
-
 .task-session-route {
   display: grid;
   gap: 18px;
@@ -915,8 +911,8 @@ button:disabled {
   position: relative;
 }
 
-.project-row--project {
-  grid-template-columns: 30px minmax(0, 1fr) 30px 30px 30px;
+.project-row--other {
+  grid-template-columns: 30px minmax(0, 1fr);
 }
 
 .project-row[aria-current="page"],
@@ -926,6 +922,7 @@ button:disabled {
 
 .project-row-label,
 .project-task-label {
+  cursor: pointer;
   justify-content: flex-start;
   min-width: 0;
   overflow: hidden;

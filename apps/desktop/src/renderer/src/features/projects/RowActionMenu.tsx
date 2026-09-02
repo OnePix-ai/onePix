@@ -29,6 +29,7 @@ export function RowActionMenu({
   triggerRef,
 }: RowActionMenuProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
+  const menuRoot = useRef<HTMLSpanElement>(null);
   const localTrigger = useRef<HTMLButtonElement>(null);
   const firstAction = useRef<HTMLButtonElement>(null);
   const menuId = useId();
@@ -38,13 +39,23 @@ export function RowActionMenu({
     if (open) firstAction.current?.focus();
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const closeOnOutsidePointer = (event: PointerEvent): void => {
+      if (event.target instanceof Node && menuRoot.current?.contains(event.target)) return;
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePointer, true);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePointer, true);
+  }, [open]);
+
   const close = (): void => {
     setOpen(false);
     buttonRef.current?.focus();
   };
 
   return (
-    <span className="row-action-menu">
+    <span className="row-action-menu" ref={menuRoot}>
       <button
         aria-controls={open ? menuId : undefined}
         aria-expanded={open}

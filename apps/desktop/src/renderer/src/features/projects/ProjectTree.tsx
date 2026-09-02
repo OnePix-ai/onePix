@@ -9,7 +9,6 @@ import type { ProjectId, TaskId, TaskSessionId } from "@onepix/domain";
 import {
   ChevronDown,
   ChevronRight,
-  History,
   Pencil,
   Plus,
   RotateCcw,
@@ -151,7 +150,7 @@ function ProjectGroup({
       <div
         aria-current={destination.kind === "project" &&
           destination.project_id === project.project_id ? "page" : undefined}
-        className="project-row project-row--project"
+        className="project-row"
       >
         <button
           aria-label={t(expanded ? "workspace.project.collapse" : "workspace.project.expand", {
@@ -199,21 +198,16 @@ function ProjectGroup({
             saveLabel={t("workspace.project.saveName")}
           />
         ) : (
-          <span className="project-row-label project-row-label--static">
+          <button
+            className="project-row-label"
+            onClick={() => onNavigate({ kind: "project", project_id: project.project_id })}
+            type="button"
+          >
             <span>{project.display_name}</span>
-          </span>
+          </button>
         )}
         {renaming ? null : (
           <>
-            <button
-              aria-label={t("workspace.project.openHistory", { name: project.display_name })}
-              className="icon-button project-history-button"
-              onClick={() => onNavigate({ kind: "project", project_id: project.project_id })}
-              title={t("workspace.project.openHistory", { name: project.display_name })}
-              type="button"
-            >
-              <History aria-hidden="true" size={15} />
-            </button>
             <button
               aria-label={t("workspace.project.newTask", {
                 name: project.display_name,
@@ -310,7 +304,7 @@ function OtherGroup({
     <section className="project-group project-group--other">
       <div
         aria-current={destination.kind === "other" ? "page" : undefined}
-        className="project-row"
+        className="project-row project-row--other"
       >
         <button
           aria-label={t(expanded ? "workspace.project.collapse" : "workspace.project.expand", {
@@ -327,17 +321,12 @@ function OtherGroup({
             ? <ChevronDown aria-hidden="true" size={15} />
             : <ChevronRight aria-hidden="true" size={15} />}
         </button>
-        <span className="project-row-label project-row-label--static">
-          <span>{name}</span>
-        </span>
         <button
-          aria-label={t("workspace.project.openHistory", { name })}
-          className="icon-button project-history-button"
+          className="project-row-label"
           onClick={() => onNavigate({ kind: "other" })}
-          title={t("workspace.project.openHistory", { name })}
           type="button"
         >
-          <History aria-hidden="true" size={15} />
+          <span>{name}</span>
         </button>
       </div>
       {expanded ? (
