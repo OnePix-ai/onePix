@@ -24,6 +24,7 @@ import type { AgentConversationDecisionPort } from "@onepix/agent-runtime";
 
 import {
   UtilityTaskSessionService,
+  type TaskSessionConversationContextPort,
   type TaskSessionPlanningResult,
 } from "../../src/utility/task-session/service.js";
 
@@ -121,6 +122,15 @@ function harness() {
     | "running"
     | undefined>>(async () => undefined);
   const deleteHistory = vi.fn(async () => undefined);
+  const loadContext = vi.fn<TaskSessionConversationContextPort["load"]>(async () => ({
+    context: [{
+      content: "品牌风格偏清新",
+      content_digest: "d".repeat(64),
+      kind: "memory" as const,
+      label: "品牌偏好",
+    }],
+    skills: [{ id: "video.storyboard", summary: "生成分镜", version: "1.0.0" }],
+  }));
   return {
     conversations,
     decide,
@@ -128,17 +138,7 @@ function harness() {
     service: new UtilityTaskSessionService({
       clock: { now: () => new Date("2026-09-02T00:00:00.000Z") },
       context: {
-        async load() {
-          return {
-            context: [{
-              content: "品牌风格偏清新",
-              content_digest: "d".repeat(64),
-              kind: "memory" as const,
-              label: "品牌偏好",
-            }],
-            skills: [{ id: "video.storyboard", summary: "生成分镜", version: "1.0.0" }],
-          };
-        },
+        load: loadContext,
       },
       conversation: { decide },
       conversations,
@@ -157,6 +157,7 @@ function harness() {
     cancel,
     cancelRun,
     deleteHistory,
+    loadContext,
     sessions,
     statusRun,
   };
@@ -476,6 +477,49 @@ describe("UtilityTaskSessionService", () => {
       payload.type === "process.activity" ? [[payload.kind, payload.status] as const] : []
     ));
     expect([...latestActivities.values()]).not.toContain("running");
+  });
+
+  it("assigns one cleanup owner when cancellation interrupts context loading", async () => {
+    const { conversations, loadContext, service } = harness();
+    await service.createAgent(createRequest());
+    const contextStarted = deferred<void>();
+    loadContext.mockImplementationOnce((_session, signal) => new Promise<never>((_, reject) => {
+      contextStarted.resolve();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const originalAppend = conversations.append.bind(conversations);
+    let failedActivityAppends = 0;
+    vi.spyOn(conversations, "append").mockImplementation(async (...args) => {
+      if (args[0].payload.type === "process.activity" && args[0].payload.status === "failed") {
+        failedActivityAppends += 1;
+        await Promise.resolve();
+      }
+      return originalAppend(...args);
+    });
+    const sending = service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "开始生成",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await contextStarted.promise;
+
+    await service.cancel({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await expect(sending).rejects.toMatchObject({ code: "TASK_CANCELLED" });
+
+    expect(failedActivityAppends).toBe(3);
+    const latestActivities = new Map(conversations.values.get(taskSessionId)?.flatMap(({ payload }) =>
+      payload.type === "process.activity" ? [[payload.kind, payload.status] as const] : []
+    ));
+    expect([...latestActivities.values()]).not.toContain("running");
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload)
+      .toMatchObject({ stage: "cancellation", type: "assistant.failure" });
   });
 
   it("treats repeated cancellation without active work as an idempotent read", async () => {

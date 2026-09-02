@@ -821,11 +821,11 @@ export class UtilityTaskSessionService {
       return detail;
     } catch (error) {
       if (signal.aborted) {
-        events = await this.#failRunningActivities(
-          initialSession.task_session_id,
-          request.idempotency_key,
-        );
         if (!active.cancelledByUser) {
+          events = await this.#failRunningActivities(
+            initialSession.task_session_id,
+            request.idempotency_key,
+          );
           await this.#appendAssistantFailure(
             initialSession.task_session_id,
             request.idempotency_key,
@@ -1062,28 +1062,41 @@ export class UtilityTaskSessionService {
     events: readonly TaskConversationEventV1[],
   ): Promise<TaskConversationEventV1[]> {
     const eventId = derivedEventId(operationId, `process-${kind}-${status}`);
-    if (events.some((event) => event.event_id === eventId)) return [...events];
-    const appended = await this.#dependencies.conversations.append(
-      taskConversationEventSchema.parse({
-        event_id: eventId,
-        payload: {
-          item_count: itemCount,
-          kind,
-          status,
-          type: "process.activity",
-        },
-        schema_version: 1,
-        sequence: nextSequence(events),
-        task_session_id: taskSessionId,
-        timestamp: this.#dependencies.clock.now().toISOString(),
-      }),
-      lastSequence(events),
-    );
-    const nextEvents = appended.appended ? [...events, appended.event] : [...events];
-    if (appended.appended) {
-      this.#publish(await this.#detail(await this.#required(taskSessionId), {}));
+    let currentEvents = [...events];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (currentEvents.some((event) => event.event_id === eventId)) return currentEvents;
+      try {
+        const appended = await this.#dependencies.conversations.append(
+          taskConversationEventSchema.parse({
+            event_id: eventId,
+            payload: {
+              item_count: itemCount,
+              kind,
+              status,
+              type: "process.activity",
+            },
+            schema_version: 1,
+            sequence: nextSequence(currentEvents),
+            task_session_id: taskSessionId,
+            timestamp: this.#dependencies.clock.now().toISOString(),
+          }),
+          lastSequence(currentEvents),
+        );
+        if (!currentEvents.some((event) => event.event_id === appended.event.event_id)) {
+          currentEvents = [...currentEvents, appended.event].sort(
+            (left, right) => left.sequence - right.sequence,
+          );
+        }
+        if (appended.appended) {
+          this.#publish(await this.#detail(await this.#required(taskSessionId), {}));
+        }
+        return currentEvents;
+      } catch (error) {
+        if (attempt === 2) throw error;
+        currentEvents = await this.#allEvents(taskSessionId);
+      }
     }
-    return nextEvents;
+    return currentEvents;
   }
 
   async #failRunningActivities(
