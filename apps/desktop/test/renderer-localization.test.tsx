@@ -240,7 +240,10 @@ describe("Renderer task localization", () => {
     expect(screen.getByRole("button", { name: "使用Editorial" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "使用Editorial" }));
-    expect(screen.getByRole("button", { name: "其他" })).toBeDefined();
+    const otherGroupLabel = screen.getByText("其他");
+    expect(otherGroupLabel.closest(".project-row-label")?.tagName).toBe("SPAN");
+    expect(screen.queryByRole("button", { name: "其他" })).toBeNull();
+    expect(screen.getByRole("button", { name: "收起其他" })).toBeDefined();
     expect(screen.getByRole("searchbox", { name: "搜索任务" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "设置" }));

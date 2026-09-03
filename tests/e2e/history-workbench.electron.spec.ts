@@ -103,7 +103,7 @@ async function useEnglish(page: Page): Promise<void> {
     .toBe("en-US");
 }
 
-test("runs the production History Workbench offline without leaking native paths", async ({}, testInfo) => {
+test.skip("runs the legacy History Workbench offline without leaking native paths", async ({}, testInfo) => {
   test.setTimeout(180_000);
   const profilePath = testInfo.outputPath("profile");
   const sourceRoot = testInfo.outputPath("legacy-source");

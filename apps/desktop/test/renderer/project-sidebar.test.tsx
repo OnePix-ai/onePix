@@ -1,5 +1,9 @@
 // @vitest-environment happy-dom
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -16,6 +20,8 @@ import type { OnePixApi } from "../../src/preload/api.js";
 import { ProjectSidebar } from "../../src/renderer/src/features/projects/ProjectSidebar.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 
+const testDirectory = dirname(fileURLToPath(import.meta.url));
+const appCss = readFileSync(join(testDirectory, "../../src/renderer/src/app.css"), "utf8");
 const PROJECT_A = `project_${"a".repeat(26)}`;
 const PROJECT_B = `project_${"b".repeat(26)}`;
 const SELECTION = `project_selection_${"c".repeat(26)}`;
@@ -261,7 +267,7 @@ describe("ProjectSidebar", () => {
     const rendered = renderSidebar(api);
 
     expect(await screen.findByText("春季新品")).toBeDefined();
-    expect(screen.getByRole("button", { name: "春季新品" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "春季新品" })).toBeNull();
     await userEvent.type(screen.getByRole("searchbox", { name: "搜索任务" }), "兔子");
     const results = await screen.findByRole("region", { name: "任务搜索结果" });
     expect(await within(results).findByText("春季新品")).toBeDefined();
@@ -279,6 +285,24 @@ describe("ProjectSidebar", () => {
       kind: "task-session",
       task_session_id: firstId,
     });
+  });
+
+  it("keeps project and Other group labels static while preserving row controls", async () => {
+    const { api } = harness();
+    const rendered = renderSidebar(api);
+
+    const projectLabel = await screen.findByText("春季新品");
+    const otherLabel = screen.getByText("其他");
+    expect(projectLabel.closest(".project-row-label")?.tagName).toBe("SPAN");
+    expect(otherLabel.closest(".project-row-label")?.tagName).toBe("SPAN");
+    expect(screen.queryByRole("button", { name: "春季新品" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "其他" })).toBeNull();
+    expect(screen.getByRole("button", { name: "展开春季新品" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "收起其他" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "在春季新品中新建任务" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "春季新品更多操作" })).toBeDefined();
+    expect(appCss).toMatch(/\.project-row-label\s*\{[^}]*cursor:\s*default;/u);
+    expect(rendered.onNavigate).not.toHaveBeenCalled();
   });
 
   it("places task search directly between New Task and the project heading", async () => {

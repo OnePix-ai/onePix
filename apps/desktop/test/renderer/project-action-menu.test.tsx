@@ -204,17 +204,17 @@ describe("project and task action menus", () => {
     expect(document.activeElement).not.toBe(more);
   });
 
-  it("navigates from project and Other labels without separate history buttons", async () => {
+  it("keeps project and Other labels non-navigable without history buttons", async () => {
     const { api } = createHarness();
     const { onNavigate } = renderSidebar(api);
-    const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("button", { name: "春季新品" }));
-    expect(onNavigate).toHaveBeenLastCalledWith({ kind: "project", project_id: PROJECT });
-    await user.click(screen.getByRole("button", { name: "其他" }));
-    expect(onNavigate).toHaveBeenLastCalledWith({ kind: "other" });
+    expect(await screen.findByText("春季新品")).toBeDefined();
+    expect(screen.getByText("其他")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "春季新品" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "其他" })).toBeNull();
     expect(screen.queryByRole("button", { name: "打开春季新品历史记录" })).toBeNull();
     expect(screen.queryByRole("button", { name: "打开其他历史记录" })).toBeNull();
+    expect(onNavigate).not.toHaveBeenCalled();
   });
 
   it("retains the compact rename draft and focus on a project name conflict", async () => {

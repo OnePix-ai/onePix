@@ -16,6 +16,7 @@ import type { TemplateEntryRequest } from "../templates/template-entry.js";
 import type { WorkspaceState } from "../workspace/workspace-state.js";
 import { TaskWorkspace } from "./TaskWorkspace.js";
 import { NewAgentTaskComposer } from "./NewAgentTaskComposer.js";
+import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import { newTaskSessionId, newTaskSessionOperationId } from "./task-session-identities.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 import type { TaskFileReferenceTarget } from "./task-file-reference.js";
@@ -111,7 +112,7 @@ export function NewTaskWorkspace({
     onTaskSessionCreated?.(taskSessionId);
   };
 
-  const contextControls = (
+  const editableContextControls = (
     <div className="new-task-settings collapsible-settings">
       <button
         aria-controls="new-task-settings-panel"
@@ -228,6 +229,16 @@ export function NewTaskWorkspace({
       )}
     </div>
   );
+  const contextControls = existingManualSession === undefined
+    ? editableContextControls
+    : (
+      <TaskSettingsStatus
+        displayTitle={selection.display_title.trim() || t("workspace.newTask.untitled")}
+        outputPolicy={selection.output_policy}
+        projectLabel={selectedProject?.display_name ??
+          existingManualSession.project_id ?? t("workspace.newTask.summaryNoProject")}
+      />
+    );
 
   return (
     <section

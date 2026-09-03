@@ -147,11 +147,7 @@ function ProjectGroup({
 
   return (
     <section className="project-group" data-project-id={project.project_id}>
-      <div
-        aria-current={destination.kind === "project" &&
-          destination.project_id === project.project_id ? "page" : undefined}
-        className="project-row"
-      >
+      <div className="project-row">
         <button
           aria-label={t(expanded ? "workspace.project.collapse" : "workspace.project.expand", {
             name: project.display_name,
@@ -198,13 +194,9 @@ function ProjectGroup({
             saveLabel={t("workspace.project.saveName")}
           />
         ) : (
-          <button
-            className="project-row-label"
-            onClick={() => onNavigate({ kind: "project", project_id: project.project_id })}
-            type="button"
-          >
+          <span className="project-row-label">
             <span>{project.display_name}</span>
-          </button>
+          </span>
         )}
         {renaming ? null : (
           <>
@@ -302,10 +294,7 @@ function OtherGroup({
   const name = t("workspace.project.other");
   return (
     <section className="project-group project-group--other">
-      <div
-        aria-current={destination.kind === "other" ? "page" : undefined}
-        className="project-row project-row--other"
-      >
+      <div className="project-row project-row--other">
         <button
           aria-label={t(expanded ? "workspace.project.collapse" : "workspace.project.expand", {
             name,
@@ -321,13 +310,9 @@ function OtherGroup({
             ? <ChevronDown aria-hidden="true" size={15} />
             : <ChevronRight aria-hidden="true" size={15} />}
         </button>
-        <button
-          className="project-row-label"
-          onClick={() => onNavigate({ kind: "other" })}
-          type="button"
-        >
+        <span className="project-row-label">
           <span>{name}</span>
-        </button>
+        </span>
       </div>
       {expanded ? (
         <GroupTasks

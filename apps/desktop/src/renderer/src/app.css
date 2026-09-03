@@ -1002,7 +1002,6 @@ button:disabled {
 
 .project-row-label,
 .project-task-label {
-  cursor: pointer;
   justify-content: flex-start;
   min-width: 0;
   overflow: hidden;
@@ -1012,13 +1011,20 @@ button:disabled {
   white-space: nowrap;
 }
 
+.project-row-label {
+  cursor: default;
+}
+
+.project-task-label {
+  cursor: pointer;
+}
+
 .project-row-label span,
 .project-task-label {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.project-row-label:hover,
 .project-task-label:hover,
 .configuration-nav button:hover,
 .compact-link-button:hover {

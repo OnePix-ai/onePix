@@ -6,7 +6,6 @@ import {
   LoaderCircle,
   Paperclip,
   Play,
-  Settings2,
   Square,
   Trash2,
 } from "lucide-react";
@@ -22,6 +21,7 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentModelSettings, areAgentModelSelectionsValid } from "./AgentModelSettings.js";
 import { AgentSkillPicker } from "./AgentSkillPicker.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
+import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import {
   projectTaskConversation,
   type TaskConversationActivity,
@@ -354,23 +354,11 @@ function TurnFailure({ failure }: { readonly failure: TaskConversationFailure })
 function TaskSettingsSummary({ detail }: { readonly detail: TaskSessionDetailViewV1 }): React.JSX.Element {
   const { t } = useI18n();
   return (
-    <div
-      aria-label={t("workspace.newTask.settings")}
-      className="new-task-settings collapsible-settings task-settings-status"
-      role="group"
-    >
-      <span className="new-task-settings-heading collapsible-settings__heading">
-        <Settings2 aria-hidden="true" size={15} />
-        {t("workspace.newTask.settings")}
-      </span>
-      <span className="new-task-settings-chips collapsible-settings__chips">
-        <span>{detail.display_title}</span>
-        <span>{detail.project_id ?? t("workspace.newTask.summaryNoProject")}</span>
-        <span>{t(detail.output_policy === "project"
-          ? "workspace.newTask.outputProject"
-          : "workspace.newTask.outputGlobal")}</span>
-      </span>
-    </div>
+    <TaskSettingsStatus
+      displayTitle={detail.display_title}
+      outputPolicy={detail.output_policy}
+      projectLabel={detail.project_id ?? t("workspace.newTask.summaryNoProject")}
+    />
   );
 }
 

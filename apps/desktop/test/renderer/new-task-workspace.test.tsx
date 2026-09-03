@@ -266,6 +266,16 @@ describe("NewTaskWorkspace", () => {
       .getAttribute("aria-pressed")).toBe("true");
     expect((screen.getByRole("textbox", { name: "动作提示词" }) as HTMLTextAreaElement).value)
       .toBe("持久化草稿");
+    const settings = screen.getByRole("group", { name: "任务设置" });
+    expect(within(settings).getByText("手动兔子短片")).toBeDefined();
+    expect(within(settings).getByText("未选择项目")).toBeDefined();
+    expect(within(settings).getByText("全局空间")).toBeDefined();
+    expect(within(settings).queryByRole("button")).toBeNull();
+    expect(settings.querySelector("[aria-expanded]")).toBeNull();
+    expect(settings.querySelector(".collapsible-settings__panel")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "任务名称" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "项目（可选）" })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "产物存放位置" })).toBeNull();
   });
 
   it("opens the matching direct form from a resource-free history preset", async () => {

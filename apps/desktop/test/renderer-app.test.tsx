@@ -1378,7 +1378,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("routes New Task, Styles, Settings, and history from the group label", async () => {
+  it("routes New Task, Styles, and Settings while keeping group labels static", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
     const workbench = renderWorkbench();
     await readyForm();
@@ -1409,13 +1409,12 @@ describe("Standard Quick Create", () => {
     expect(await within(main).findByRole("heading", { name: "Quick Create" }))
       .toBeDefined();
 
-    expect(screen.getByText("Other")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Other" })).toBeDefined();
+    const otherGroupLabel = screen.getByText("Other");
+    expect(otherGroupLabel.closest(".project-row-label")?.tagName).toBe("SPAN");
+    expect(screen.queryByRole("button", { name: "Other" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Collapse Other" }));
     expect(within(main).getByRole("heading", { name: "Quick Create" })).toBeDefined();
     expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Other" }));
-    expect(await within(main).findByRole("heading", { name: "History" })).toBeDefined();
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
     expect(await within(main).findByRole("heading", { name: "Quick Create" })).toBeDefined();
 
@@ -4417,8 +4416,10 @@ describe("Standard Quick Create", () => {
       "templates",
       "updates",
     ]);
-    expect(screen.getByText("Other")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Other" })).toBeDefined();
+    const otherGroupLabel = screen.getByText("Other");
+    expect(otherGroupLabel.closest(".project-row-label")?.tagName).toBe("SPAN");
+    expect(screen.queryByRole("button", { name: "Other" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Collapse Other" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Settings" })).toBeDefined();
     const tasks = document.querySelector("#tasks");
     const templates = document.querySelector("#templates");
