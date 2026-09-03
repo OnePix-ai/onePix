@@ -4,9 +4,11 @@ import {
   agentConversationRequestSchema,
   type AgentConversationDecisionV1,
   type AgentConversationRequestV1,
+  type AgentModelOverrides,
 } from "@onepix/agent-contracts";
 
 import { OnePixAgentsModelProvider } from "./model-bridge.js";
+import { AgentConversationJsonStreamDecoder } from "./conversation-json-stream.js";
 
 export interface OpenAiAgentsConversationAdapterConfig {
   readonly model_id: string;
@@ -16,8 +18,14 @@ export interface OpenAiAgentsConversationAdapterConfig {
 export interface AgentConversationDecisionPort {
   decide(
     request: AgentConversationRequestV1,
-    options: { readonly signal: AbortSignal },
+    options: AgentConversationDecisionOptions,
   ): Promise<AgentConversationDecisionV1>;
+}
+
+export interface AgentConversationDecisionOptions {
+  readonly modelOverrides?: AgentModelOverrides;
+  readonly onAssistantDelta?: (delta: string) => void | Promise<void>;
+  readonly signal: AbortSignal;
 }
 
 const conversationDecisionOutputSchema: JsonSchemaDefinition = {
@@ -49,7 +57,7 @@ export class OpenAiAgentsConversationAdapter implements AgentConversationDecisio
 
   async decide(
     rawRequest: AgentConversationRequestV1,
-    options: { readonly signal: AbortSignal },
+    options: AgentConversationDecisionOptions,
   ): Promise<AgentConversationDecisionV1> {
     if (options.signal.aborted) throw abortError();
     const request = agentConversationRequestSchema.safeParse(rawRequest);
@@ -80,8 +88,20 @@ export class OpenAiAgentsConversationAdapter implements AgentConversationDecisio
       const output = await runner.run(
         agent,
         buildInput(request.data),
-        { maxTurns: 1, signal: options.signal },
+        { maxTurns: 1, signal: options.signal, stream: true },
       );
+      const decoder = new AgentConversationJsonStreamDecoder();
+      let receivedDelta = false;
+      for await (const event of output) {
+        if (
+          event.type !== "raw_model_stream_event" ||
+          event.data.type !== "output_text_delta"
+        ) continue;
+        receivedDelta = true;
+        const delta = decoder.push(event.data.delta);
+        if (delta !== undefined) await options.onAssistantDelta?.(delta);
+      }
+      await output.completed;
       if (options.signal.aborted) throw abortError();
       const decision = agentConversationDecisionSchema.safeParse(output.finalOutput);
       if (
@@ -90,6 +110,10 @@ export class OpenAiAgentsConversationAdapter implements AgentConversationDecisio
           decision.data.decision !== "plan")
       ) {
         throw new Error("Agent conversation decision is invalid");
+      }
+      if (receivedDelta) {
+        const finalDelta = decoder.finish(decision.data);
+        if (finalDelta !== undefined) await options.onAssistantDelta?.(finalDelta);
       }
       return decision.data;
     } catch (error) {

@@ -18,6 +18,7 @@ import {
   redactGenerationDetail,
   textGenerationRequestSchema,
   textGenerationResultSchema,
+  textGenerationStreamEventSchema,
   textTokenUsageSchema,
   videoGenerationRequestSchema,
   videoGenerationResultSchema,
@@ -884,6 +885,28 @@ describe("provider-neutral generation contracts", () => {
       expectTypeOf(result.response).toEqualTypeOf<string>();
     } else {
       expectTypeOf(result.response).not.toEqualTypeOf<string>();
+    }
+  });
+
+  it("accepts only strict bounded text-generation stream events", () => {
+    expect(textGenerationStreamEventSchema.parse({
+      sequence: 0,
+      text: "Quiet ",
+      type: "text.delta",
+    })).toEqual({ sequence: 0, text: "Quiet ", type: "text.delta" });
+    expect(textGenerationStreamEventSchema.parse({
+      result: validTextResult,
+      type: "response.completed",
+    })).toEqual({ result: validTextResult, type: "response.completed" });
+
+    for (const value of [
+      { sequence: -1, text: "x", type: "text.delta" },
+      { sequence: 0, text: "", type: "text.delta" },
+      { extra: true, sequence: 0, text: "x", type: "text.delta" },
+      { sequence: 0, text: "界".repeat(22_000), type: "text.delta" },
+      { result: validTextResult, sequence: 1, type: "response.completed" },
+    ]) {
+      expect(textGenerationStreamEventSchema.safeParse(value).success).toBe(false);
     }
   });
 });

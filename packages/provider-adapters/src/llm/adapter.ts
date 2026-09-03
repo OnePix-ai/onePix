@@ -2,6 +2,7 @@ import {
   modelIdSchema,
   providerSnapshotIdSchema,
   ProviderOperationError,
+  textGenerationStreamEventSchema,
   type ModelDescriptor,
   type ProviderFailureCode,
   type ProviderSnapshotId,
@@ -9,6 +10,7 @@ import {
   type TextGenerationPort,
   type TextGenerationRequest,
   type TextGenerationResult,
+  type TextGenerationStreamEvent,
 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
@@ -21,12 +23,17 @@ import {
 import type {
   ProviderHttpRequestInput,
   ProviderHttpResponse,
+  ProviderHttpStreamResponse,
 } from "../http/contracts.js";
 import type { ProviderHttpTransport } from "../node/http-transport.js";
-import type { LlmProtocolBinding } from "./binding.js";
+import {
+  llmStreamingDialect,
+  type LlmProtocolBinding,
+} from "./binding.js";
 import {
   assertBindingMatchesAdapterProfile,
   buildLlmChatRequest,
+  buildLlmChatStreamRequest,
   buildLlmModelsRequest,
 } from "./request.js";
 import {
@@ -36,6 +43,7 @@ import {
   snapshotLlmHttpResponse,
   snapshotLlmHttpResponseMetadata,
 } from "./response.js";
+import { decodeOpenAiChatCompletionSse } from "./sse.js";
 import {
   pinLlmBinding,
   pinLlmModel,
@@ -51,7 +59,8 @@ const PROBE_TASK_ID = "task_00000000000000000000000000";
 export interface LlmAdapterDependencies {
   readonly clock: ProviderSemaphoreClock;
   readonly concurrency: ProviderConcurrencyRegistry;
-  readonly http: Pick<ProviderHttpTransport, "request">;
+  readonly http: Pick<ProviderHttpTransport, "request"> &
+    Partial<Pick<ProviderHttpTransport, "consumeStream">>;
   readonly snapshot_id: ProviderSnapshotId;
 }
 
@@ -181,6 +190,93 @@ export class LlmTextAdapter implements TextGenerationPort {
         request.correlation_id,
         request.selection.model_id,
       );
+    }
+  }
+
+  stream(
+    requestValue: TextGenerationRequest,
+    signal: AbortSignal,
+  ): AsyncIterable<TextGenerationStreamEvent> {
+    return this.#stream(requestValue, signal);
+  }
+
+  async *#stream(
+    requestValue: TextGenerationRequest,
+    signal: AbortSignal,
+  ): AsyncIterable<TextGenerationStreamEvent> {
+    let request: TextGenerationRequest;
+    try {
+      request = pinLlmTextRequest(requestValue);
+      this.#assertSelection(request);
+    } catch (value) {
+      if (value instanceof ProviderOperationError) throw value;
+      throw this.#failure(
+        "CONFIG_INVALID",
+        PROBE_CORRELATION_ID,
+        this.#model.model_id,
+        "configure",
+        false,
+      );
+    }
+    if (
+      llmStreamingDialect(this.#binding) === undefined ||
+      this.#dependencies.http.consumeStream === undefined
+    ) {
+      yield {
+        result: await this.generate(request, signal),
+        type: "response.completed",
+      };
+      return;
+    }
+
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) controller.abort();
+    const queue = new AsyncEventQueue<TextGenerationStreamEvent>();
+    const producer = this.#produceStream(request, controller.signal, queue)
+      .catch((value: unknown) => {
+        queue.fail(this.#remapStopFailure(
+          value,
+          request.correlation_id,
+          request.selection.model_id,
+        ));
+      });
+    try {
+      for await (const event of queue) yield event;
+      await producer;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      controller.abort();
+      await producer.catch(() => undefined);
+    }
+  }
+
+  async #produceStream(
+    request: TextGenerationRequest,
+    signal: AbortSignal,
+    queue: AsyncEventQueue<TextGenerationStreamEvent>,
+  ): Promise<void> {
+    try {
+      const deadlineAtMs = this.#deadlineAtMs(
+        request.correlation_id,
+        request.selection.model_id,
+      );
+      const result = await this.#dependencies.concurrency.run(
+        this.#concurrencyKey(),
+        this.#profile.limits.concurrency,
+        { deadline_at_ms: deadlineAtMs, signal },
+        () => this.#streamAttempt(request, signal, deadlineAtMs, (event) => {
+          queue.push(textGenerationStreamEventSchema.parse(event));
+        }),
+      );
+      queue.push(textGenerationStreamEventSchema.parse({
+        result,
+        type: "response.completed",
+      }));
+      queue.close();
+    } catch (value) {
+      queue.fail(value);
     }
   }
 
@@ -334,6 +430,106 @@ export class LlmTextAdapter implements TextGenerationPort {
     }
   }
 
+  async #streamAttempt(
+    request: TextGenerationRequest,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+    emit: (event: TextGenerationStreamEvent) => void,
+  ): Promise<TextGenerationResult> {
+    let input: ProviderHttpRequestInput;
+    try {
+      input = buildLlmChatStreamRequest(
+        this.#binding,
+        this.#profile,
+        request,
+        { deadline_at_ms: deadlineAtMs, now_ms: this.#dependencies.clock.now() },
+      );
+    } catch {
+      throw this.#failure(
+        "CONFIG_INVALID",
+        request.correlation_id,
+        request.selection.model_id,
+        "configure",
+        false,
+      );
+    }
+    let sequence = 0;
+    let content = "";
+    return await this.#consumeStream(
+      input,
+      signal,
+      request.correlation_id,
+      request.selection.model_id,
+      async (transportResponse) => {
+        let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
+        try {
+          metadata = snapshotLlmHttpResponseMetadata({
+            body: new Uint8Array(),
+            headers: transportResponse.headers,
+            status: transportResponse.status,
+          });
+        } catch {
+          throw this.#outputInvalid(request.correlation_id, request.selection.model_id);
+        }
+        this.#throwForStatus(metadata, request.correlation_id, request.selection.model_id);
+        let usage: TextGenerationResult["usage"];
+        let completed = false;
+        try {
+          for await (const event of decodeOpenAiChatCompletionSse(
+            transportResponse.body,
+            signal,
+          )) {
+            if (event.type === "content.delta") {
+              content += event.content;
+              emit({ sequence, text: event.content, type: "text.delta" });
+              sequence += 1;
+            } else {
+              completed = true;
+              usage = event.usage;
+            }
+          }
+          if (!completed) throw new TypeError("Missing stream completion");
+          return parseLlmChatResponse(
+            this.#binding,
+            this.#profile,
+            request,
+            {
+              body: new TextEncoder().encode(JSON.stringify({
+                choices: [{
+                  finish_reason: "stop",
+                  index: 0,
+                  message: { content, role: "assistant" },
+                }],
+                model: this.#model.model_id,
+                ...(usage === undefined ? {} : {
+                  usage: {
+                    completion_tokens: usage.output_tokens,
+                    prompt_tokens: usage.input_tokens,
+                    total_tokens: usage.total_tokens,
+                  },
+                }),
+              })),
+              headers: transportResponse.headers,
+              status: transportResponse.status,
+            },
+          );
+        } catch (value) {
+          if (value instanceof ProviderOperationError) throw value;
+          if (signal.aborted) {
+            throw this.#failure(
+              "CANCELLED",
+              request.correlation_id,
+              request.selection.model_id,
+              "cancel",
+              false,
+            );
+          }
+          throw this.#outputInvalid(request.correlation_id, request.selection.model_id);
+        }
+      },
+    );
+  }
+
   async #probeAttempt(signal: AbortSignal, deadlineAtMs: number): Promise<void> {
     const models = await this.#modelCatalogAttempt(signal, deadlineAtMs);
     const ids = new Set(models.map(({ model_id }) => model_id));
@@ -456,6 +652,49 @@ export class LlmTextAdapter implements TextGenerationPort {
     }
   }
 
+  async #consumeStream<T>(
+    input: ProviderHttpRequestInput,
+    signal: AbortSignal,
+    correlationId: string,
+    modelId: string,
+    consumer: (response: ProviderHttpStreamResponse) => Promise<T>,
+  ): Promise<T> {
+    try {
+      if (this.#dependencies.http.consumeStream === undefined) {
+        throw this.#failure(
+          "CAPABILITY_UNAVAILABLE",
+          correlationId,
+          modelId,
+          "configure",
+          false,
+        );
+      }
+      return await this.#dependencies.http.consumeStream(input, signal, consumer);
+    } catch (value) {
+      if (this.#isAdapterFailure(value)) throw value;
+      if (signal.aborted) {
+        throw this.#failure("CANCELLED", correlationId, modelId, "cancel", false);
+      }
+      if (value instanceof ProviderOperationError) {
+        const code = transportFailureCode(value.failure.code);
+        throw this.#failure(
+          code,
+          correlationId,
+          modelId,
+          code === "CANCELLED" ? "cancel" : "connect",
+          value.failure.retryable,
+        );
+      }
+      throw this.#failure(
+        "UPSTREAM_UNAVAILABLE",
+        correlationId,
+        modelId,
+        "connect",
+        true,
+      );
+    }
+  }
+
   #throwForStatus(
     response: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>,
     correlationId: string,
@@ -546,6 +785,51 @@ export class LlmTextAdapter implements TextGenerationPort {
     return value instanceof ProviderOperationError &&
       value.failure.adapter.id === this.#profile.adapter.id &&
       value.failure.adapter.version === this.#profile.adapter.version;
+  }
+}
+
+class AsyncEventQueue<T> implements AsyncIterable<T>, AsyncIterator<T> {
+  readonly #items: T[] = [];
+  readonly #waiters: Array<{
+    reject(reason: unknown): void;
+    resolve(result: IteratorResult<T>): void;
+  }> = [];
+  #closed = false;
+  #failure: unknown;
+
+  [Symbol.asyncIterator](): AsyncIterator<T> {
+    return this;
+  }
+
+  next(): Promise<IteratorResult<T>> {
+    const item = this.#items.shift();
+    if (item !== undefined) return Promise.resolve({ done: false, value: item });
+    if (this.#failure !== undefined) return Promise.reject(this.#failure);
+    if (this.#closed) return Promise.resolve({ done: true, value: undefined });
+    return new Promise<IteratorResult<T>>((resolve, reject) => {
+      this.#waiters.push({ reject, resolve });
+    });
+  }
+
+  push(item: T): void {
+    if (this.#closed || this.#failure !== undefined) return;
+    const waiter = this.#waiters.shift();
+    if (waiter === undefined) this.#items.push(item);
+    else waiter.resolve({ done: false, value: item });
+  }
+
+  close(): void {
+    if (this.#closed || this.#failure !== undefined) return;
+    this.#closed = true;
+    for (const waiter of this.#waiters.splice(0)) {
+      waiter.resolve({ done: true, value: undefined });
+    }
+  }
+
+  fail(reason: unknown): void {
+    if (this.#closed || this.#failure !== undefined) return;
+    this.#failure = reason;
+    for (const waiter of this.#waiters.splice(0)) waiter.reject(reason);
   }
 }
 

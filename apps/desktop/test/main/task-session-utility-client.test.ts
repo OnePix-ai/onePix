@@ -131,5 +131,64 @@ describe("TaskSessionUtilityClient", () => {
         task_session_id: taskSessionId,
       }),
     ]);
+
+    const firstChangedEvent = taskSessionSubscriptionEventSchema.parse({
+      detail: { ...detail, phase: "idle", revision: 2 },
+      schema_version: 1,
+      sequence: 1,
+      task_session_id: taskSessionId,
+      timestamp: "2026-09-02T00:00:03.000Z",
+    });
+    supervisor.emit(utilityEventSchema.parse({
+      event: firstChangedEvent,
+      request_id: "task_session_subscription_after_restart",
+      schema_version: 1,
+      timestamp: "2026-09-02T00:00:03.000Z",
+      type: "task-session.changed",
+    }));
+
+    expect(received).toEqual([
+      expect.objectContaining({
+        detail: expect.objectContaining({ phase: "idle", revision: 1 }),
+        task_session_id: taskSessionId,
+      }),
+      firstChangedEvent,
+    ]);
+  });
+
+  it("forwards reply deltas once and drops duplicate or older subscription sequences", () => {
+    const supervisor = new FakeSupervisor();
+    const client = new TaskSessionUtilityClient({
+      clock: { now: () => new Date("2026-09-02T00:00:00.000Z") },
+      nextRequestId: () => "task_session_request_delta",
+      requestTimeoutMs: 1_000,
+      supervisor,
+      timer: { clearTimeout() {}, setTimeout() { return 1; } },
+    });
+    supervisor.generationReady();
+    const received: unknown[] = [];
+    client.subscribe(taskSessionId, (event) => received.push(event));
+    const delta = taskSessionSubscriptionEventSchema.parse({
+      delta_sequence: 0,
+      operation_id: `task_session_operation_${"e".repeat(26)}`,
+      schema_version: 1,
+      sequence: 2,
+      task_session_id: taskSessionId,
+      text: "正在生成",
+      timestamp: "2026-09-02T00:00:01.000Z",
+      turn_sequence: 0,
+      type: "reply.delta",
+    });
+    for (const event of [delta, delta, { ...delta, sequence: 1 }]) {
+      supervisor.emit(utilityEventSchema.parse({
+        event,
+        request_id: "task_session_subscription",
+        schema_version: 1,
+        timestamp: "2026-09-02T00:00:01.000Z",
+        type: "task-session.changed",
+      }));
+    }
+
+    expect(received).toEqual([delta]);
   });
 });

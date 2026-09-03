@@ -154,6 +154,7 @@ function normalizeFailure(error: unknown): TaskSessionDesktopErrorV1 {
     ? Reflect.get(error, "code")
     : undefined;
   if (typeof code === "string") {
+    if (code === "TASK_CANCELLED") return { code: "cancelled", retryable: true };
     if (code.includes("CONFLICT")) return { code: "conflict", retryable: true };
     if (code.includes("NOT_FOUND")) return { code: "not_found", retryable: false };
     if (code.includes("storage") || code.includes("record")) {

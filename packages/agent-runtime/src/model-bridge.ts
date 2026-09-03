@@ -18,6 +18,7 @@ import {
   strictJsonValueSchema,
   textGenerationRequestSchema,
   textGenerationResultSchema,
+  textGenerationStreamEventSchema,
   type ManagedTextGenerationPort,
   type ManagedToolTraceEntry,
   type StrictJsonValue,
@@ -282,7 +283,79 @@ class OnePixTextGenerationModel implements Model {
   }
 
   async *getStreamedResponse(_request: ModelRequest): AsyncIterable<StreamEvent> {
-    throw new Error("agent_streaming_unsupported");
+    const request = _request;
+    const signal = request.signal ?? new AbortController().signal;
+    throwIfAborted(signal);
+    assertNoAuthorityBearingRequestFields(request);
+    yield { type: "response_started" };
+
+    if (
+      this.managedTools !== undefined ||
+      this.config.text_generation.stream === undefined
+    ) {
+      const response = await this.getResponse(request);
+      yield responseDoneEvent(
+        response,
+        "onepix_buffered_response",
+      );
+      return;
+    }
+
+    const prompt = buildPrompt(request);
+    const digest = await sha256Hex(prompt);
+    const maxOutputTokens = Math.min(
+      request.modelSettings.maxTokens ?? this.config.max_output_tokens,
+      this.config.max_output_tokens,
+      MAX_OUTPUT_TOKENS,
+    );
+    const generationRequest = textGenerationRequestSchema.safeParse({
+      correlation_id: `correlation_${digest.slice(0, 26)}`,
+      max_output_tokens: maxOutputTokens,
+      prompt,
+      response_format: "json",
+      selection: {
+        model_id: this.config.model_id,
+        profile_id: this.config.profile_id,
+        provider_id: this.config.provider_id,
+      },
+      task_id: `task_agent_model_${digest.slice(0, 16)}`,
+      temperature: request.modelSettings.temperature ?? 0,
+    });
+    if (!generationRequest.success) throw new Error("agent_model_request_invalid");
+
+    let expectedSequence = 0;
+    let completed = false;
+    for await (const eventValue of this.config.text_generation.stream(
+      generationRequest.data,
+      signal,
+    )) {
+      throwIfAborted(signal);
+      const event = textGenerationStreamEventSchema.parse(eventValue);
+      if (event.type === "text.delta") {
+        if (completed || event.sequence !== expectedSequence) {
+          throw new Error("agent_model_stream_invalid");
+        }
+        expectedSequence += 1;
+        yield { delta: event.text, type: "output_text_delta" };
+        continue;
+      }
+      if (completed || event.result.response_format !== "json") {
+        throw new Error("agent_model_stream_invalid");
+      }
+      completed = true;
+      const output = this.parseOutputValue(event.result.response);
+      const response: ModelResponse = {
+        output: [{
+          content: [{ text: JSON.stringify(output), type: "output_text" }],
+          role: "assistant",
+          status: "completed",
+          type: "message",
+        }],
+        usage: usageFromResult(event.result),
+      };
+      yield responseDoneEvent(response, `onepix_${digest.slice(0, 26)}`);
+    }
+    if (!completed) throw new Error("agent_model_stream_invalid");
   }
 
   async #generateManaged(
@@ -297,6 +370,33 @@ class OnePixTextGenerationModel implements Model {
     this.recordManagedTrace?.(result.managed_tool_trace);
     return result;
   }
+}
+
+function usageFromResult(result: {
+  readonly usage?: {
+    readonly input_tokens: number;
+    readonly output_tokens: number;
+    readonly total_tokens: number;
+  } | undefined;
+}): Usage {
+  return new Usage({
+    input_tokens: result.usage?.input_tokens ?? 0,
+    output_tokens: result.usage?.output_tokens ?? 0,
+    requests: 1,
+    total_tokens: result.usage?.total_tokens ?? 0,
+  });
+}
+
+function responseDoneEvent(response: ModelResponse, id: string): StreamEvent {
+  type ResponseDone = Extract<StreamEvent, { type: "response_done" }>;
+  return {
+    response: {
+      id,
+      output: response.output as ResponseDone["response"]["output"],
+      usage: response.usage,
+    },
+    type: "response_done",
+  };
 }
 
 export class OnePixAgentsModelProvider {

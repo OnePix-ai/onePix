@@ -181,7 +181,11 @@ async function installActivityProbe(page: Page): Promise<void> {
       state.priorPhase = phase;
     };
     state.observer = new MutationObserver(sample);
-    state.observer.observe(document.body, { childList: true, subtree: true });
+    state.observer.observe(document.body, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
     Reflect.set(window, "__onePixBatchE2eProbe", state);
     sample();
   });

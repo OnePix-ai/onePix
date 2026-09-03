@@ -60,6 +60,12 @@ export interface ProviderHttpResponse {
   readonly status: number;
 }
 
+export interface ProviderHttpStreamResponse {
+  readonly body: AsyncIterable<Uint8Array>;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly status: number;
+}
+
 export interface AuthorizedOrigin {
   readonly addresses: readonly {
     readonly address: string;

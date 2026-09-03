@@ -87,6 +87,7 @@ export class TaskSessionUtilityClient {
     this.#removeEvents = dependencies.supervisor.subscribe((event) => this.#handleEvent(event));
     this.#removeDisposed = dependencies.supervisor.onGenerationDisposed(() => {
       this.#ready = false;
+      this.#subscriptionSequences.clear();
       this.#rejectPending(new TaskSessionUtilityClientError("unavailable", true));
     });
     this.#removeReady = dependencies.supervisor.onGenerationReady(() => {
@@ -257,13 +258,9 @@ export class TaskSessionUtilityClient {
   #handleEvent(event: UtilityEvent): void {
     if (this.#disposed) return;
     if (event.type === "task-session.changed") {
-      this.#subscriptionSequences.set(
-        event.event.task_session_id,
-        Math.max(
-          this.#subscriptionSequences.get(event.event.task_session_id) ?? 0,
-          event.event.sequence,
-        ),
-      );
+      const priorSequence = this.#subscriptionSequences.get(event.event.task_session_id);
+      if (priorSequence !== undefined && event.event.sequence <= priorSequence) return;
+      this.#subscriptionSequences.set(event.event.task_session_id, event.event.sequence);
       for (const listener of [...(this.#subscriptions.get(event.event.task_session_id) ?? [])]) {
         try {
           Promise.resolve(listener(event.event)).catch(() => undefined);
@@ -317,15 +314,15 @@ export class TaskSessionUtilityClient {
   async #refreshSubscriptions(): Promise<void> {
     for (const taskSessionId of [...this.#subscriptions.keys()]) {
       if (this.#disposed || !this.#ready) return;
+      const sequenceBeforeRefresh = this.#subscriptionSequences.get(taskSessionId);
       try {
         const detail = await this.get({ schema_version: 1, task_session_id: taskSessionId });
         if (this.#disposed || !this.#ready) return;
-        const sequence = (this.#subscriptionSequences.get(taskSessionId) ?? 0) + 1;
-        this.#subscriptionSequences.set(taskSessionId, sequence);
+        if (this.#subscriptionSequences.get(taskSessionId) !== sequenceBeforeRefresh) continue;
         const event: TaskSessionSubscriptionEventV1 = {
           detail,
           schema_version: 1,
-          sequence,
+          sequence: sequenceBeforeRefresh ?? 0,
           task_session_id: taskSessionId,
           timestamp: this.#dependencies.clock.now().toISOString(),
         };

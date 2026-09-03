@@ -2,7 +2,10 @@
 
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
+import type {
+  TaskSessionDetailViewV1,
+  TaskSessionSubscriptionEventV1,
+} from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
@@ -64,19 +67,27 @@ function detail(revision = 1): TaskSessionDetailViewV1 {
   };
 }
 
-function renderRoute(onChanged = vi.fn()) {
-  let current = detail();
+function renderRoute(
+  onChanged = vi.fn(),
+  initialDetail: TaskSessionDetailViewV1 = detail(),
+) {
+  let current = initialDetail;
   const send = vi.fn(async () => {
     current = detail(current.revision + 1);
     return current;
   });
   const generate = vi.fn(async () => current);
+  const cancel = vi.fn(async () => ({ ...current, last_outcome: "cancelled" as const }));
   const api = {
+    agent: availableAgentApi(),
+    library: emptyLibraryApi(),
     taskSession: {
+      cancel,
       generate,
       get: vi.fn(async () => current),
       send,
       subscribe: vi.fn(() => () => undefined),
+      update: vi.fn(async () => current),
     },
   } as unknown as OnePixApi;
   render(
@@ -95,7 +106,7 @@ function renderRoute(onChanged = vi.fn()) {
       />
     </LocaleProvider>,
   );
-  return { api, generate, onChanged, send };
+  return { api, cancel, generate, onChanged, send };
 }
 
 afterEach(() => cleanup());
@@ -277,7 +288,7 @@ describe("TaskSessionRoute", () => {
     expect(screen.queryByRole("heading", { name: "2 of 2 complete" })).toBeNull();
   });
 
-  it("restores persisted conversation, folds safe process details, and keeps Send separate from Generate", async () => {
+  it("restores persisted turns, folds process details in the reply, and uses one Start control", async () => {
     const { generate, onChanged, send } = renderRoute();
     expect(await screen.findByText("你希望画风偏卡通还是写实？")).toBeDefined();
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(1));
@@ -286,18 +297,315 @@ describe("TaskSessionRoute", () => {
     await userEvent.click(screen.getByText("任务过程 · 1 步"));
     expect(within(process!).getByText("已加载记忆")).toBeDefined();
     expect(within(process!).getByText("2")).toBeDefined();
+    expect(process?.closest(".agent-message-bubble")?.textContent)
+      .toContain("你希望画风偏卡通还是写实？");
 
     const composer = screen.getByRole("textbox", { name: "对话消息" });
     await userEvent.type(composer, "卡通风格");
-    await userEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "生成方案" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "开始" }));
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({
       message: "卡通风格",
       task_session_id: ID,
     })));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(2));
     expect(generate).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "生成方案" }));
-    await waitFor(() => expect(generate).toHaveBeenCalledTimes(1));
+  });
+
+  it("renders a conversation failure inside the owning assistant bubble without a global duplicate", async () => {
+    const failed = {
+      ...detail(),
+      conversation: [
+        ...detail().conversation.slice(0, 1),
+        {
+          event_id: `task_session_event_${"f".repeat(26)}`,
+          payload: {
+            code: "PROVIDER_TRANSIENT" as const,
+            reason: "provider_timeout",
+            retryable: true,
+            stage: "conversation" as const,
+            type: "assistant.failure" as const,
+          },
+          schema_version: 1 as const,
+          sequence: 1,
+          task_session_id: ID,
+          timestamp: "2026-09-02T00:00:01.000Z",
+        },
+      ],
+    };
+    const api = {
+      agent: availableAgentApi(),
+      library: emptyLibraryApi(),
+      taskSession: {
+        get: vi.fn(async () => failed),
+        subscribe: vi.fn(() => () => undefined),
+      },
+    } as unknown as OnePixApi;
+    render(
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "zh-CN" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["zh-CN"]}
+      >
+        <TaskSessionRoute api={api} taskSessionId={ID} utilityReady />
+      </LocaleProvider>,
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.closest(".agent-message-bubble")?.textContent).toContain("PROVIDER_TRANSIENT");
+    expect(document.querySelector(".task-session-route > .inline-error")).toBeNull();
+  });
+
+  it("renders reply deltas immediately and replaces them with the durable assistant reply", async () => {
+    let current = detail();
+    let listener: ((event: TaskSessionSubscriptionEventV1) => void) | undefined;
+    const release = deferred<void>();
+    const streamedUser = {
+      event_id: `task_session_event_${"e".repeat(26)}`,
+      payload: { message: "开始生成", type: "user.message" as const },
+      schema_version: 1 as const,
+      sequence: 3,
+      task_session_id: ID,
+      timestamp: "2026-09-02T00:00:03.000Z",
+    };
+    const send = vi.fn<OnePixApi["taskSession"]["send"]>(async (request) => {
+      current = { ...current, conversation: [...current.conversation, streamedUser] };
+      listener?.(subscriptionDetail(current, 1));
+      listener?.({
+        delta_sequence: 0,
+        operation_id: request.idempotency_key,
+        schema_version: 1,
+        sequence: 2,
+        task_session_id: ID,
+        text: "正在生成回复……",
+        timestamp: "2026-09-02T00:00:04.000Z",
+        turn_sequence: 3,
+        type: "reply.delta",
+      });
+      listener?.({
+        delta_sequence: 0,
+        operation_id: request.idempotency_key,
+        schema_version: 1,
+        sequence: 3,
+        task_session_id: ID,
+        text: "重复内容",
+        timestamp: "2026-09-02T00:00:04.000Z",
+        turn_sequence: 3,
+        type: "reply.delta",
+      });
+      listener?.({
+        delta_sequence: 2,
+        operation_id: request.idempotency_key,
+        schema_version: 1,
+        sequence: 4,
+        task_session_id: ID,
+        text: "乱序内容",
+        timestamp: "2026-09-02T00:00:04.000Z",
+        turn_sequence: 3,
+        type: "reply.delta",
+      });
+      await release.promise;
+      current = {
+        ...current,
+        conversation: [
+          ...current.conversation,
+          {
+            event_id: `task_session_event_${"f".repeat(26)}`,
+            payload: {
+              decision: "continue",
+              message: "完整回复已经生成。",
+              rolling_summary: "已完成回复。",
+              rolling_summary_revision: 2,
+              type: "assistant.reply",
+            },
+            schema_version: 1,
+            sequence: 4,
+            task_session_id: ID,
+            timestamp: "2026-09-02T00:00:05.000Z",
+          },
+        ],
+      };
+      listener?.(subscriptionDetail(current, 5));
+      return current;
+    });
+    const api = {
+      agent: availableAgentApi(),
+      library: emptyLibraryApi(),
+      taskSession: {
+        get: vi.fn(async () => current),
+        send,
+        subscribe: vi.fn((_taskSessionId, nextListener) => {
+          listener = nextListener;
+          return () => undefined;
+        }),
+      },
+    } as unknown as OnePixApi;
+    renderTaskRoute(api);
+
+    const composer = await screen.findByRole("textbox", { name: "对话消息" });
+    await userEvent.type(composer, "开始生成");
+    await userEvent.click(screen.getByRole("button", { name: "开始" }));
+    const transient = await screen.findByText("正在生成回复……");
+    expect(transient.closest(".agent-message-bubble")?.textContent).toContain("正在生成回复……");
+    expect(screen.queryByText(/重复内容|乱序内容/u)).toBeNull();
+
+    release.resolve();
+    expect(await screen.findByText("完整回复已经生成。")).toBeDefined();
+    await waitFor(() => expect(screen.queryByText("正在生成回复……")).toBeNull());
+  });
+
+  it("keeps a partial streamed reply beside its durable failure in the assistant bubble", async () => {
+    let current = detail();
+    let listener: ((event: TaskSessionSubscriptionEventV1) => void) | undefined;
+    const streamedUser = {
+      event_id: `task_session_event_${"7".repeat(26)}`,
+      payload: { message: "生成失败场景", type: "user.message" as const },
+      schema_version: 1 as const,
+      sequence: 3,
+      task_session_id: ID,
+      timestamp: "2026-09-02T00:00:03.000Z",
+    };
+    const send = vi.fn<OnePixApi["taskSession"]["send"]>(async (request) => {
+      current = { ...current, conversation: [...current.conversation, streamedUser] };
+      listener?.(subscriptionDetail(current, 1));
+      listener?.({
+        delta_sequence: 0,
+        operation_id: request.idempotency_key,
+        schema_version: 1,
+        sequence: 2,
+        task_session_id: ID,
+        text: "已完成一部分，",
+        timestamp: "2026-09-02T00:00:04.000Z",
+        turn_sequence: 3,
+        type: "reply.delta",
+      });
+      current = {
+        ...current,
+        conversation: [
+          ...current.conversation,
+          {
+            event_id: `task_session_event_${"8".repeat(26)}`,
+            payload: {
+              code: "PROVIDER_TRANSIENT",
+              reason: "provider_timeout",
+              retryable: true,
+              stage: "planning",
+              type: "assistant.failure",
+            },
+            schema_version: 1,
+            sequence: 4,
+            task_session_id: ID,
+            timestamp: "2026-09-02T00:00:05.000Z",
+          },
+        ],
+      };
+      listener?.(subscriptionDetail(current, 3));
+      listener?.({
+        delta_sequence: 1,
+        operation_id: request.idempotency_key,
+        schema_version: 1,
+        sequence: 4,
+        task_session_id: ID,
+        text: "迟到内容",
+        timestamp: "2026-09-02T00:00:06.000Z",
+        turn_sequence: 3,
+        type: "reply.delta",
+      });
+      throw Object.assign(new Error("provider_timeout"), {
+        code: "internal_error",
+        retryable: true,
+      });
+    });
+    const api = {
+      agent: availableAgentApi(),
+      library: emptyLibraryApi(),
+      taskSession: {
+        get: vi.fn(async () => current),
+        send,
+        subscribe: vi.fn((_taskSessionId, nextListener) => {
+          listener = nextListener;
+          return () => undefined;
+        }),
+      },
+    } as unknown as OnePixApi;
+    renderTaskRoute(api);
+
+    const composer = await screen.findByRole("textbox", { name: "对话消息" });
+    await userEvent.type(composer, "生成失败场景");
+    await userEvent.click(screen.getByRole("button", { name: "开始" }));
+
+    const alert = await screen.findByRole("alert");
+    const bubble = alert.closest(".agent-message-bubble");
+    expect(bubble?.textContent).toContain("已完成一部分，");
+    expect(bubble?.textContent).toContain("未完成的回复");
+    expect(bubble?.textContent).toContain("PROVIDER_TRANSIENT");
+    expect(bubble?.textContent).not.toContain("迟到内容");
+    expect(document.querySelector(".task-session-route > .inline-error")).toBeNull();
+  });
+
+  it("does not let a stale equal-revision read overwrite a newer conversation event", async () => {
+    let listener: ((event: TaskSessionSubscriptionEventV1) => void) | undefined;
+    const stale = deferred<TaskSessionDetailViewV1>();
+    const newer = {
+      ...detail(),
+      conversation: [
+        ...detail().conversation,
+        {
+          event_id: `task_session_event_${"9".repeat(26)}`,
+          payload: { message: "较新的对话", type: "user.message" as const },
+          schema_version: 1 as const,
+          sequence: 3,
+          task_session_id: ID,
+          timestamp: "2026-09-02T00:00:03.000Z",
+        },
+      ],
+    };
+    const api = {
+      agent: availableAgentApi(),
+      library: emptyLibraryApi(),
+      taskSession: {
+        get: vi.fn(async () => stale.promise),
+        subscribe: vi.fn((_taskSessionId, nextListener) => {
+          listener = nextListener;
+          return () => undefined;
+        }),
+      },
+    } as unknown as OnePixApi;
+    renderTaskRoute(api);
+    await waitFor(() => expect(listener).toBeDefined());
+    listener?.(subscriptionDetail(newer, 1));
+    expect(await screen.findByText("较新的对话")).toBeDefined();
+
+    stale.resolve({ ...detail(), display_title: "过期标题" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText("较新的对话")).not.toBeNull();
+    expect(screen.queryByRole("heading", { name: "过期标题" })).toBeNull();
+  });
+
+  it("can supersede a pending send with cancellation from the same run control", async () => {
+    let resolveSend!: (value: TaskSessionDetailViewV1) => void;
+    const pendingSend = new Promise<TaskSessionDetailViewV1>((resolve) => {
+      resolveSend = resolve;
+    });
+    const { cancel, send } = renderRoute();
+    send.mockImplementationOnce(async () => pendingSend);
+    const composer = await screen.findByRole("textbox", { name: "对话消息" });
+    await userEvent.type(composer, "开始生成");
+    await userEvent.click(screen.getByRole("button", { name: "开始" }));
+    await userEvent.click(await screen.findByRole("button", { name: "取消任务" }));
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+    resolveSend(detail(2));
+  });
+
+  it("restores the cancel control from a persisted planning phase", async () => {
+    const { cancel } = renderRoute(vi.fn(), { ...detail(), phase: "planning" });
+
+    await userEvent.click(await screen.findByRole("button", { name: "取消任务" }));
+
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
   });
 
   it("restores every persisted conversation page", async () => {
@@ -319,7 +627,9 @@ describe("TaskSessionRoute", () => {
         : {}),
     }));
     const api = {
+      agent: availableAgentApi(),
       history: {},
+      library: emptyLibraryApi(),
       taskSession: {
         get,
         subscribe: vi.fn(() => () => undefined),
@@ -342,3 +652,74 @@ describe("TaskSessionRoute", () => {
     }));
   });
 });
+
+function availableAgentApi(): OnePixApi["agent"] {
+  const profileId = `provider_profile_${"a".repeat(26)}`;
+  return {
+    current: vi.fn(async () => ({
+      availability: {
+        available: true,
+        capability_catalog: [{
+          alias: "Studio",
+          capabilities: ["text"],
+          model_display_name: "Planning model",
+          model_id: "planning-model",
+          profile_id: profileId,
+          provider_display_name: "Studio",
+          provider_id: "studio",
+        }],
+        capability_defaults: {},
+        planning_default: {
+          model_id: "planning-model",
+          profile_id: profileId,
+          provider_id: "studio",
+        },
+      },
+      schema_version: 1,
+    })),
+    importDocument: vi.fn(),
+    removeDocument: vi.fn(),
+    subscribe: vi.fn(() => () => undefined),
+  } as unknown as OnePixApi["agent"];
+}
+
+function emptyLibraryApi(): OnePixApi["library"] {
+  return {
+    list: vi.fn(async () => ({ items: [], limit: 100, offset: 0, total: 0 })),
+  } as unknown as OnePixApi["library"];
+}
+
+function subscriptionDetail(
+  value: TaskSessionDetailViewV1,
+  sequence: number,
+): TaskSessionSubscriptionEventV1 {
+  return {
+    detail: value,
+    schema_version: 1,
+    sequence,
+    task_session_id: ID,
+    timestamp: "2026-09-02T00:00:05.000Z",
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function renderTaskRoute(api: OnePixApi): void {
+  render(
+    <LocaleProvider
+      settings={{
+        get: async () => ({ ui_language: "zh-CN" }),
+        update: async (settings) => settings,
+      }}
+      systemLanguages={["zh-CN"]}
+    >
+      <TaskSessionRoute api={api} taskSessionId={ID} utilityReady />
+    </LocaleProvider>,
+  );
+}

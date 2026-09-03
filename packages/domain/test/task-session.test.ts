@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   defaultTaskCreationDraft,
+  taskAgentCompositionSchema,
   taskConversationEventSchema,
   taskSessionSchema,
 } from "../src/index.js";
@@ -27,6 +28,53 @@ const agentTask = {
 describe("TaskSessionV1", () => {
   test("accepts a project-less Agent task before planning or execution", () => {
     expect(taskSessionSchema.parse(agentTask)).toEqual(agentTask);
+  });
+
+  test("persists bounded automatic Agent composition while accepting existing tasks", () => {
+    const automatic = {
+      context_documents: [],
+      model_overrides: {
+        execution: { video: null },
+        planning: null,
+        schema_version: 2 as const,
+      },
+      selected_skills: [],
+    };
+    expect(taskAgentCompositionSchema.parse(automatic)).toEqual(automatic);
+    expect(taskSessionSchema.parse({ ...agentTask, agent_composition: automatic }))
+      .toMatchObject({ agent_composition: automatic });
+    expect(taskSessionSchema.parse(agentTask)).not.toHaveProperty("agent_composition");
+  });
+
+  test("rejects duplicate, unsafe, oversized, or manual Agent composition", () => {
+    const document = { display_label: "brief.md", document_id: "project-brief" };
+    const skill = { id: "image-to-video", version: "1.0.0" };
+    expect(taskAgentCompositionSchema.safeParse({
+      context_documents: [document, document],
+      selected_skills: [],
+    }).success).toBe(false);
+    expect(taskAgentCompositionSchema.safeParse({
+      context_documents: [{ ...document, display_label: "bad\u0000label" }],
+      selected_skills: [],
+    }).success).toBe(false);
+    expect(taskAgentCompositionSchema.safeParse({
+      context_documents: Array.from({ length: 33 }, (_, index) => ({
+        display_label: `brief-${String(index)}.md`,
+        document_id: `brief-${String(index)}`,
+      })),
+      selected_skills: [],
+    }).success).toBe(false);
+    expect(taskAgentCompositionSchema.safeParse({
+      context_documents: [],
+      selected_skills: [skill, skill],
+    }).success).toBe(false);
+    expect(taskSessionSchema.safeParse({
+      ...agentTask,
+      agent_composition: { context_documents: [], selected_skills: [] },
+      kind: "manual",
+      manual_draft: defaultTaskCreationDraft("script"),
+      phase: "idle",
+    }).success).toBe(false);
   });
 
   test("keeps Agent and manual task state mutually exclusive", () => {
@@ -64,10 +112,14 @@ describe("TaskSessionV1", () => {
   });
 
   test("requires operation phases to have their authoritative attempt identity", () => {
-    expect(() => taskSessionSchema.parse({
+    expect(taskSessionSchema.parse({
       ...agentTask,
       phase: "planning",
-    })).toThrow(/planning phase/i);
+    })).toMatchObject({ phase: "planning" });
+    expect(() => taskSessionSchema.parse({
+      ...agentTask,
+      phase: "awaiting_approval",
+    })).toThrow(/approval phase/i);
     expect(() => taskSessionSchema.parse({
       ...agentTask,
       phase: "running",
@@ -172,12 +224,34 @@ describe("TaskConversationEventV1", () => {
       },
       sequence: 4,
     })).toMatchObject({ payload: { notice: "process_unavailable" } });
+    expect(taskConversationEventSchema.parse({
+      ...userMessage,
+      event_id: `task_session_event_${"2".repeat(26)}`,
+      payload: {
+        code: "PROVIDER_TRANSIENT",
+        reason: "provider_timeout",
+        retryable: true,
+        stage: "conversation",
+        type: "assistant.failure",
+      },
+      sequence: 5,
+    })).toMatchObject({ payload: { stage: "conversation", type: "assistant.failure" } });
   });
 
   test("rejects empty, oversized, control-bearing, or unrecognized event content", () => {
     expect(() => taskConversationEventSchema.parse({
       ...userMessage,
       payload: { message: "", type: "user.message" },
+    })).toThrow();
+    expect(() => taskConversationEventSchema.parse({
+      ...userMessage,
+      payload: {
+        code: "PROVIDER_TRANSIENT",
+        reason: "unsafe reason",
+        retryable: true,
+        stage: "conversation",
+        type: "assistant.failure",
+      },
     })).toThrow();
     expect(() => taskConversationEventSchema.parse({
       ...userMessage,

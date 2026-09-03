@@ -23,6 +23,7 @@ import {
   taskSessionListRequestSchema,
   taskSessionRejectRequestSchema,
   taskSessionSendRequestSchema,
+  taskSessionSubscriptionEventSchema,
   taskSessionUpdateRequestSchema,
   type AgentPlanRequestIpcV1,
   type AgentPlanSummaryV1,
@@ -45,13 +46,25 @@ import {
   type TaskSessionUpdateRequestV1,
 } from "@onepix/contracts";
 import {
+  onePixErrorCodeSchema,
   taskConversationEventSchema,
   taskSessionSchema,
+  type OnePixErrorCode,
   type TaskConversationEventV1,
   type TaskId,
   type TaskSessionId,
   type TaskSessionV1,
 } from "@onepix/domain";
+
+interface ActiveConversationOperation {
+  readonly controller: AbortController;
+  readonly operationId: string;
+  cancelledByUser: boolean;
+  deltaSequence: number;
+  turnSequence?: number;
+}
+
+type AssistantFailureStage = "cancellation" | "context" | "conversation" | "planning";
 
 export interface TaskSessionPlanningResult {
   readonly agent_session_id: string;
@@ -97,6 +110,7 @@ export interface UtilityTaskSessionServiceDependencies {
 export class UtilityTaskSessionService {
   readonly #dependencies: UtilityTaskSessionServiceDependencies;
   readonly #listeners = new Set<(event: TaskSessionSubscriptionEventV1) => void>();
+  readonly #activeConversations = new Map<TaskSessionId, ActiveConversationOperation>();
   readonly #pendingRunOutcomes = new Map<
     TaskId,
     "cancelled" | "completed" | "failed"
@@ -131,6 +145,9 @@ export class UtilityTaskSessionService {
     const timestamp = this.#dependencies.clock.now().toISOString();
     const session = taskSessionSchema.parse({
       agent_session_ids: [],
+      ...(request.agent_composition === undefined
+        ? {}
+        : { agent_composition: request.agent_composition }),
       created_at: timestamp,
       display_title: request.display_title,
       kind: "agent",
@@ -199,7 +216,7 @@ export class UtilityTaskSessionService {
     const request = taskSessionSendRequestSchema.parse(rawRequest);
     const session = await this.#required(request.task_session_id);
     if (session.kind !== "agent") throw new Error("task_session_kind_invalid");
-    return this.#converse(session, request, "auto", signal);
+    return this.#runConversation(session, request, "auto", signal);
   }
 
   async generate(
@@ -209,7 +226,7 @@ export class UtilityTaskSessionService {
     const request = taskSessionGenerateRequestSchema.parse(rawRequest);
     const session = await this.#required(request.task_session_id);
     if (session.kind !== "agent") throw new Error("task_session_kind_invalid");
-    return this.#converse(session, request, "user_requested", signal);
+    return this.#runConversation(session, request, "user_requested", signal);
   }
 
   async get(
@@ -252,6 +269,8 @@ export class UtilityTaskSessionService {
       const matches =
         (request.display_title === undefined || current.display_title === request.display_title) &&
         (request.draft === undefined || JSON.stringify(current.manual_draft) === JSON.stringify(request.draft)) &&
+        (request.agent_composition === undefined ||
+          JSON.stringify(current.agent_composition) === JSON.stringify(request.agent_composition)) &&
         (request.run_task_id === undefined || current.run_task_ids.includes(request.run_task_id));
       if (matches) return this.#detail(current, {}, signal);
       throw conflictError();
@@ -259,9 +278,15 @@ export class UtilityTaskSessionService {
     if (request.draft !== undefined && current.kind !== "manual") {
       throw new Error("task_session_kind_invalid");
     }
+    if (request.agent_composition !== undefined && current.kind !== "agent") {
+      throw new Error("task_session_kind_invalid");
+    }
     const next = taskSessionSchema.parse({
       ...current,
       ...(request.display_title === undefined ? {} : { display_title: request.display_title }),
+      ...(request.agent_composition === undefined
+        ? {}
+        : { agent_composition: request.agent_composition }),
       ...(request.draft === undefined ? {} : { manual_draft: request.draft }),
       ...(request.run_task_id === undefined ? {} : {
         phase: "running" as const,
@@ -312,8 +337,9 @@ export class UtilityTaskSessionService {
     let current = await this.#required(request.task_session_id);
     if (current.kind === "manual") {
       if (current.revision !== request.expected_revision) throw conflictError();
+      if (current.phase !== "running") return this.#detail(current, {}, signal);
       const taskId = current.run_task_ids.at(-1);
-      if (current.phase !== "running" || taskId === undefined || this.#dependencies.runs === undefined) {
+      if (taskId === undefined || this.#dependencies.runs === undefined) {
         throw new Error("task_session_run_unavailable");
       }
       await this.#dependencies.runs.cancel(taskId);
@@ -332,6 +358,58 @@ export class UtilityTaskSessionService {
       const detail = await this.#detail(next, {}, signal);
       this.#publish(detail);
       return detail;
+    }
+    const active = this.#activeConversations.get(request.task_session_id);
+    if (active !== undefined) {
+      if (current.revision !== request.expected_revision) throw conflictError();
+      active.cancelledByUser = true;
+      active.controller.abort(taskCancelledError());
+      if (active.turnSequence === undefined) {
+        return this.#detail(current, {}, signal);
+      }
+      const events = await this.#failRunningActivities(
+        current.task_session_id,
+        active.operationId,
+      );
+      await this.#appendAssistantFailure(
+        current.task_session_id,
+        active.operationId,
+        "cancellation",
+        {
+          code: "TASK_CANCELLED",
+          reason: "user_cancelled",
+          retryable: true,
+        },
+        events,
+      );
+      current = await this.#settleCancelledConversation(request.task_session_id);
+      const detail = await this.#detail(current, {}, signal);
+      this.#publish(detail);
+      return detail;
+    }
+    if (!["awaiting_approval", "planning", "running"].includes(current.phase)) {
+      if (current.revision !== request.expected_revision) throw conflictError();
+      return this.#detail(current, {}, signal);
+    }
+    if (current.phase === "planning") {
+      if (current.revision !== request.expected_revision) throw conflictError();
+      const events = await this.#failRunningActivities(
+        current.task_session_id,
+        request.idempotency_key,
+      );
+      await this.#appendAssistantFailure(
+        current.task_session_id,
+        request.idempotency_key,
+        "cancellation",
+        {
+          code: "TASK_CANCELLED",
+          reason: "user_cancelled",
+          retryable: true,
+        },
+        events,
+      );
+      current = await this.#settleCancelledConversation(request.task_session_id);
+      return this.#detail(current, {}, signal);
     }
     return this.#agentMutation(request, "cancel", undefined, signal);
   }
@@ -442,7 +520,7 @@ export class UtilityTaskSessionService {
     initialMessage: string,
     signal?: AbortSignal,
   ): Promise<TaskSessionDetailViewV1> {
-    return this.#converse(session, {
+    return this.#runConversation(session, {
       expected_revision: session.revision,
       idempotency_key: request.idempotency_key,
       message: initialMessage,
@@ -451,14 +529,48 @@ export class UtilityTaskSessionService {
     }, "auto", signal);
   }
 
+  async #runConversation(
+    session: TaskSessionV1,
+    request: TaskSessionSendRequestV1 | TaskSessionGenerateRequestV1,
+    planningIntent: "auto" | "user_requested",
+    externalSignal?: AbortSignal,
+  ): Promise<TaskSessionDetailViewV1> {
+    externalSignal?.throwIfAborted();
+    if (this.#activeConversations.has(session.task_session_id)) throw taskActiveError();
+    const active: ActiveConversationOperation = {
+      cancelledByUser: false,
+      controller: new AbortController(),
+      deltaSequence: 0,
+      operationId: request.idempotency_key,
+    };
+    const abortFromExternal = (): void => active.controller.abort(externalSignal?.reason);
+    externalSignal?.addEventListener("abort", abortFromExternal, { once: true });
+    this.#activeConversations.set(session.task_session_id, active);
+    try {
+      return await this.#converse(
+        session,
+        request,
+        planningIntent,
+        active,
+      );
+    } finally {
+      externalSignal?.removeEventListener("abort", abortFromExternal);
+      if (this.#activeConversations.get(session.task_session_id) === active) {
+        this.#activeConversations.delete(session.task_session_id);
+      }
+    }
+  }
+
   async #converse(
     initialSession: TaskSessionV1,
     request: TaskSessionSendRequestV1 | TaskSessionGenerateRequestV1,
     planningIntent: "auto" | "user_requested",
-    signal?: AbortSignal,
+    active: ActiveConversationOperation,
   ): Promise<TaskSessionDetailViewV1> {
-    signal?.throwIfAborted();
+    const { signal } = active.controller;
+    this.#assertActive(initialSession.task_session_id, active);
     let events = await this.#allEvents(initialSession.task_session_id);
+    this.#assertActive(initialSession.task_session_id, active);
     const operationSuffix = request.idempotency_key.slice("task_session_operation_".length);
     const userEventId = `task_session_event_${operationSuffix}`;
     const assistantEventId = derivedEventId(request.idempotency_key, "assistant");
@@ -471,6 +583,7 @@ export class UtilityTaskSessionService {
       return this.#detail(await this.#required(initialSession.task_session_id), {}, signal);
     }
     let latestUserMessage: string;
+    let latestUserEvent: TaskConversationEventV1 | undefined;
     if ("message" in request) {
       const priorUser = events.find((event) => event.event_id === userEventId);
       if (priorUser === undefined) {
@@ -495,6 +608,7 @@ export class UtilityTaskSessionService {
         }
       }
       latestUserMessage = request.message;
+      latestUserEvent = events.find((event) => event.event_id === userEventId);
     } else {
       if (initialSession.revision !== request.expected_revision) throw conflictError();
       const latest = [...events].reverse().find((event) => event.payload.type === "user.message");
@@ -502,17 +616,49 @@ export class UtilityTaskSessionService {
         throw new Error("task_session_message_required");
       }
       latestUserMessage = latest.payload.message;
+      latestUserEvent = latest;
     }
-    signal?.throwIfAborted();
+    if (latestUserEvent?.payload.type !== "user.message") {
+      throw new Error("task_session_message_required");
+    }
+    active.turnSequence = latestUserEvent.sequence;
+    if (signal.aborted) {
+      if (active.cancelledByUser) {
+        await this.#appendAssistantFailure(
+          initialSession.task_session_id,
+          request.idempotency_key,
+          "cancellation",
+          {
+            code: "TASK_CANCELLED",
+            reason: "user_cancelled",
+            retryable: true,
+          },
+          events,
+        );
+        await this.#settleCancelledConversation(initialSession.task_session_id);
+      }
+      throw taskCancelledError();
+    }
+    this.#assertActive(initialSession.task_session_id, active);
     this.#publish(await this.#detail(
       await this.#required(initialSession.task_session_id),
       {},
       signal,
     ));
-    let loaded: Awaited<ReturnType<TaskSessionConversationContextPort["load"]>>;
-    let decision: AgentConversationDecisionV1;
+    let stage: AssistantFailureStage = "context";
     try {
-      loaded = await this.#dependencies.context.load(initialSession, signal);
+      for (const kind of ["memory", "knowledge", "skills"] as const) {
+        events = await this.#appendProcessActivity(
+          initialSession.task_session_id,
+          request.idempotency_key,
+          kind,
+          "running",
+          0,
+          events,
+        );
+      }
+      const loaded = await this.#dependencies.context.load(initialSession, signal);
+      this.#assertActive(initialSession.task_session_id, active);
       for (const [kind, itemCount] of [
         ["memory", loaded.context.filter((item) => item.kind === "memory").length],
         ["knowledge", loaded.context.filter((item) => item.kind === "knowledge").length],
@@ -522,10 +668,20 @@ export class UtilityTaskSessionService {
           initialSession.task_session_id,
           request.idempotency_key,
           kind,
+          "completed",
           itemCount,
           events,
         );
       }
+      stage = "conversation";
+      events = await this.#appendProcessActivity(
+        initialSession.task_session_id,
+        request.idempotency_key,
+        "decision",
+        "running",
+        0,
+        events,
+      );
       const conversationRequest: AgentConversationRequestV1 = {
         context: [...loaded.context],
         latest_user_message: latestUserMessage,
@@ -536,80 +692,84 @@ export class UtilityTaskSessionService {
         skills: [...loaded.skills],
         task_session_id: initialSession.task_session_id,
       };
-      decision = await this.#dependencies.conversation.decide(
+      const decision = await this.#dependencies.conversation.decide(
         conversationRequest,
-        { signal: signal ?? new AbortController().signal },
+        {
+          ...(initialSession.agent_composition?.model_overrides === undefined
+            ? {}
+            : { modelOverrides: initialSession.agent_composition.model_overrides }),
+          onAssistantDelta: (text) => this.#publishReplyDelta(
+            initialSession.task_session_id,
+            active,
+            text,
+          ),
+          signal,
+        },
       );
-    } catch (error) {
-      const eventId = derivedEventId(request.idempotency_key, "process-unavailable");
-      if (!events.some((event) => event.event_id === eventId)) {
-        const appended = await this.#dependencies.conversations.append(
-          taskConversationEventSchema.parse({
-            event_id: eventId,
-            payload: { notice: "process_unavailable", type: "system.notice" },
-            schema_version: 1,
-            sequence: nextSequence(events),
-            task_session_id: initialSession.task_session_id,
-            timestamp: this.#dependencies.clock.now().toISOString(),
-          }),
-          lastSequence(events),
-        );
-        if (appended.appended) events = [...events, appended.event];
-      }
+      this.#assertActive(initialSession.task_session_id, active);
+      events = await this.#appendProcessActivity(
+        initialSession.task_session_id,
+        request.idempotency_key,
+        "decision",
+        "completed",
+        1,
+        events,
+      );
+      const assistant = await this.#dependencies.conversations.append(
+        assistantEvent(
+          initialSession.task_session_id,
+          assistantEventId,
+          events,
+          decision,
+          this.#dependencies.clock.now(),
+        ),
+        lastSequence(events),
+      );
+      if (assistant.appended) events = [...events, assistant.event];
       this.#publish(await this.#detail(
         await this.#required(initialSession.task_session_id),
         {},
         signal,
       ));
-      throw error;
-    }
-    events = await this.#appendProcessActivity(
-      initialSession.task_session_id,
-      request.idempotency_key,
-      "decision",
-      1,
-      events,
-    );
-    const assistant = await this.#dependencies.conversations.append(
-      assistantEvent(initialSession.task_session_id, assistantEventId, events, decision, this.#dependencies.clock.now()),
-      lastSequence(events),
-    );
-    if (assistant.appended) events = [...events, assistant.event];
-    if (decision.decision === "continue") {
-      const next = await this.#saveConversationPhase(initialSession);
-      const detail = await this.#detail(next, {}, signal);
-      this.#publish(detail);
-      return detail;
-    }
-    const planned = await this.#dependencies.planner.plan(
-      planningRequest(initialSession, decision),
-      signal,
-    );
-    const linked = await this.#dependencies.conversations.append(
-      taskConversationEventSchema.parse({
-        event_id: linkedEventId,
-        payload: {
-          agent_session_id: planned.agent_session_id,
-          request_sequence: assistant.event.sequence,
-          type: "plan.linked",
-        },
-        schema_version: 1,
-        sequence: nextSequence(events),
-        task_session_id: initialSession.task_session_id,
-        timestamp: this.#dependencies.clock.now().toISOString(),
-      }),
-      lastSequence(events),
-    );
-    if (linked.appended) events = [...events, linked.event];
-    const current = await this.#required(initialSession.task_session_id);
-    if (["cancelled", "failed", "interrupted"].includes(planned.status ?? "")) {
-      const failed = await this.#dependencies.conversations.append(
+      if (decision.decision === "continue") {
+        this.#assertActive(initialSession.task_session_id, active);
+        const next = await this.#saveConversationPhase(initialSession);
+        const detail = await this.#detail(next, {}, signal);
+        return detail;
+      }
+      stage = "planning";
+      events = await this.#appendProcessActivity(
+        initialSession.task_session_id,
+        request.idempotency_key,
+        "planning",
+        "running",
+        0,
+        events,
+      );
+      await this.#savePhase(initialSession.task_session_id, "planning");
+      const planned = await this.#dependencies.planner.plan(
+        planningRequest(initialSession, decision),
+        signal,
+      );
+      this.#assertActive(initialSession.task_session_id, active);
+      const planningFailed = ["cancelled", "failed", "interrupted"].includes(
+        planned.status ?? "",
+      );
+      events = await this.#appendProcessActivity(
+        initialSession.task_session_id,
+        request.idempotency_key,
+        "planning",
+        planningFailed ? "failed" : "completed",
+        planningFailed ? 0 : 1,
+        events,
+      );
+      const linked = await this.#dependencies.conversations.append(
         taskConversationEventSchema.parse({
-          event_id: derivedEventId(request.idempotency_key, "planning-failed"),
+          event_id: linkedEventId,
           payload: {
-            ...(planned.failure_code === undefined ? {} : { code: planned.failure_code }),
-            notice: "planning_failed",
-            type: "system.notice",
+            agent_session_id: planned.agent_session_id,
+            request_sequence: assistant.event.sequence,
+            type: "plan.linked",
           },
           schema_version: 1,
           sequence: nextSequence(events),
@@ -618,49 +778,127 @@ export class UtilityTaskSessionService {
         }),
         lastSequence(events),
       );
-      if (failed.appended) events = [...events, failed.event];
-      const retryable = taskSessionSchema.parse({
+      if (linked.appended) events = [...events, linked.event];
+      const current = await this.#required(initialSession.task_session_id);
+      if (planningFailed) {
+        events = await this.#appendAssistantFailure(
+          initialSession.task_session_id,
+          request.idempotency_key,
+          "planning",
+          normalizeFailure(planned.failure_code),
+          events,
+        );
+        const retryable = taskSessionSchema.parse({
+          ...current,
+          agent_session_ids: current.agent_session_ids.includes(planned.agent_session_id)
+            ? current.agent_session_ids
+            : [...current.agent_session_ids, planned.agent_session_id],
+          current_agent_session_id: planned.agent_session_id,
+          phase: "conversing",
+          revision: current.revision + 1,
+          updated_at: this.#dependencies.clock.now().toISOString(),
+        });
+        if (!(await this.#dependencies.sessions.save(retryable, current.revision))) {
+          throw conflictError();
+        }
+        const detail = await this.#detail(retryable, {}, signal);
+        this.#publish(detail);
+        return detail;
+      }
+      const next = taskSessionSchema.parse({
         ...current,
         agent_session_ids: current.agent_session_ids.includes(planned.agent_session_id)
           ? current.agent_session_ids
           : [...current.agent_session_ids, planned.agent_session_id],
         current_agent_session_id: planned.agent_session_id,
-        phase: "conversing",
+        phase: "awaiting_approval",
         revision: current.revision + 1,
         updated_at: this.#dependencies.clock.now().toISOString(),
       });
-      if (!(await this.#dependencies.sessions.save(retryable, current.revision))) {
-        throw conflictError();
-      }
-      const detail = await this.#detail(retryable, {}, signal);
+      if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
+      const detail = await this.#detail(next, {}, signal, planned.plan);
       this.#publish(detail);
       return detail;
+    } catch (error) {
+      if (signal.aborted) {
+        if (!active.cancelledByUser) {
+          events = await this.#failRunningActivities(
+            initialSession.task_session_id,
+            request.idempotency_key,
+          );
+          await this.#appendAssistantFailure(
+            initialSession.task_session_id,
+            request.idempotency_key,
+            "cancellation",
+            { code: "TASK_CANCELLED", retryable: true },
+            events,
+          );
+          await this.#settleCancelledConversation(initialSession.task_session_id);
+        }
+        throw taskCancelledError();
+      }
+      if (stage === "context") {
+        for (const kind of ["memory", "knowledge", "skills"] as const) {
+          events = await this.#appendProcessActivity(
+            initialSession.task_session_id,
+            request.idempotency_key,
+            kind,
+            "failed",
+            0,
+            events,
+          );
+        }
+      } else if (stage === "conversation") {
+        events = await this.#appendProcessActivity(
+          initialSession.task_session_id,
+          request.idempotency_key,
+          "decision",
+          "failed",
+          0,
+          events,
+        );
+      } else if (stage === "planning") {
+        events = await this.#appendProcessActivity(
+          initialSession.task_session_id,
+          request.idempotency_key,
+          "planning",
+          "failed",
+          0,
+          events,
+        );
+      }
+      await this.#appendAssistantFailure(
+        initialSession.task_session_id,
+        request.idempotency_key,
+        stage,
+        normalizeFailure(error),
+        events,
+      );
+      if (stage === "planning") {
+        await this.#savePhase(initialSession.task_session_id, "conversing");
+      }
+      throw error;
     }
-    const next = taskSessionSchema.parse({
-      ...current,
-      agent_session_ids: current.agent_session_ids.includes(planned.agent_session_id)
-        ? current.agent_session_ids
-        : [...current.agent_session_ids, planned.agent_session_id],
-      current_agent_session_id: planned.agent_session_id,
-      phase: "awaiting_approval",
-      revision: current.revision + 1,
-      updated_at: this.#dependencies.clock.now().toISOString(),
-    });
-    if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
-    const detail = await this.#detail(next, {}, signal, planned.plan);
-    this.#publish(detail);
-    return detail;
   }
 
   async #saveConversationPhase(initial: TaskSessionV1): Promise<TaskSessionV1> {
-    const current = await this.#required(initial.task_session_id);
+    return this.#savePhase(initial.task_session_id, "conversing");
+  }
+
+  async #savePhase(
+    taskSessionId: TaskSessionId,
+    phase: TaskSessionV1["phase"],
+  ): Promise<TaskSessionV1> {
+    const current = await this.#required(taskSessionId);
+    if (current.phase === phase) return current;
     const next = taskSessionSchema.parse({
       ...current,
-      phase: "conversing",
+      phase,
       revision: current.revision + 1,
       updated_at: this.#dependencies.clock.now().toISOString(),
     });
     if (!(await this.#dependencies.sessions.save(next, current.revision))) throw conflictError();
+    this.#publish(await this.#detail(next, {}));
     return next;
   }
 
@@ -717,32 +955,176 @@ export class UtilityTaskSessionService {
     return detail;
   }
 
+  #assertActive(
+    taskSessionId: TaskSessionId,
+    active: ActiveConversationOperation,
+  ): void {
+    active.controller.signal.throwIfAborted();
+    if (this.#activeConversations.get(taskSessionId) !== active) {
+      throw taskCancelledError();
+    }
+  }
+
+  #publishReplyDelta(
+    taskSessionId: TaskSessionId,
+    active: ActiveConversationOperation,
+    text: string,
+  ): void {
+    this.#assertActive(taskSessionId, active);
+    if (active.turnSequence === undefined) throw new Error("task_session_message_required");
+    const event = taskSessionSubscriptionEventSchema.parse({
+      delta_sequence: active.deltaSequence,
+      operation_id: active.operationId,
+      schema_version: 1,
+      sequence: this.#nextSubscriptionSequence(taskSessionId),
+      task_session_id: taskSessionId,
+      text,
+      timestamp: this.#dependencies.clock.now().toISOString(),
+      turn_sequence: active.turnSequence,
+      type: "reply.delta",
+    });
+    active.deltaSequence += 1;
+    this.#notify(event);
+  }
+
+  async #appendAssistantFailure(
+    taskSessionId: TaskSessionId,
+    operationId: string,
+    stage: AssistantFailureStage,
+    failure: {
+      readonly code: OnePixErrorCode;
+      readonly reason?: string;
+      readonly retryable: boolean;
+    },
+    knownEvents?: readonly TaskConversationEventV1[],
+  ): Promise<TaskConversationEventV1[]> {
+    let events = knownEvents === undefined
+      ? await this.#allEvents(taskSessionId)
+      : [...knownEvents];
+    const eventId = derivedEventId(operationId, `failure-${stage}`);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (events.some((event) => event.event_id === eventId)) break;
+      try {
+        const appended = await this.#dependencies.conversations.append(
+          taskConversationEventSchema.parse({
+            event_id: eventId,
+            payload: {
+              code: failure.code,
+              ...(failure.reason === undefined ? {} : { reason: failure.reason }),
+              retryable: failure.retryable,
+              stage,
+              type: "assistant.failure",
+            },
+            schema_version: 1,
+            sequence: nextSequence(events),
+            task_session_id: taskSessionId,
+            timestamp: this.#dependencies.clock.now().toISOString(),
+          }),
+          lastSequence(events),
+        );
+        if (appended.appended) events = [...events, appended.event];
+        break;
+      } catch (error) {
+        if (attempt === 2) throw error;
+        events = await this.#allEvents(taskSessionId);
+      }
+    }
+    this.#publish(await this.#detail(await this.#required(taskSessionId), {}));
+    return events;
+  }
+
+  async #settleCancelledConversation(taskSessionId: TaskSessionId): Promise<TaskSessionV1> {
+    for (;;) {
+      const current = await this.#required(taskSessionId);
+      if (current.last_outcome === "cancelled" && current.phase === "conversing") {
+        return current;
+      }
+      const next = taskSessionSchema.parse({
+        ...current,
+        last_outcome: "cancelled",
+        phase: "conversing",
+        revision: current.revision + 1,
+        updated_at: this.#dependencies.clock.now().toISOString(),
+      });
+      if (await this.#dependencies.sessions.save(next, current.revision)) {
+        this.#publish(await this.#detail(next, {}));
+        return next;
+      }
+    }
+  }
+
   async #appendProcessActivity(
     taskSessionId: TaskSessionId,
     operationId: string,
-    kind: "decision" | "knowledge" | "memory" | "skills",
+    kind: "decision" | "knowledge" | "memory" | "planning" | "skills",
+    status: "completed" | "failed" | "running",
     itemCount: number,
     events: readonly TaskConversationEventV1[],
   ): Promise<TaskConversationEventV1[]> {
-    const eventId = derivedEventId(operationId, `process-${kind}`);
-    if (events.some((event) => event.event_id === eventId)) return [...events];
-    const appended = await this.#dependencies.conversations.append(
-      taskConversationEventSchema.parse({
-        event_id: eventId,
-        payload: {
-          item_count: itemCount,
-          kind,
-          status: "completed",
-          type: "process.activity",
-        },
-        schema_version: 1,
-        sequence: nextSequence(events),
-        task_session_id: taskSessionId,
-        timestamp: this.#dependencies.clock.now().toISOString(),
-      }),
-      lastSequence(events),
-    );
-    return appended.appended ? [...events, appended.event] : [...events];
+    const eventId = derivedEventId(operationId, `process-${kind}-${status}`);
+    let currentEvents = [...events];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (currentEvents.some((event) => event.event_id === eventId)) return currentEvents;
+      try {
+        const appended = await this.#dependencies.conversations.append(
+          taskConversationEventSchema.parse({
+            event_id: eventId,
+            payload: {
+              item_count: itemCount,
+              kind,
+              status,
+              type: "process.activity",
+            },
+            schema_version: 1,
+            sequence: nextSequence(currentEvents),
+            task_session_id: taskSessionId,
+            timestamp: this.#dependencies.clock.now().toISOString(),
+          }),
+          lastSequence(currentEvents),
+        );
+        if (!currentEvents.some((event) => event.event_id === appended.event.event_id)) {
+          currentEvents = [...currentEvents, appended.event].sort(
+            (left, right) => left.sequence - right.sequence,
+          );
+        }
+        if (appended.appended) {
+          this.#publish(await this.#detail(await this.#required(taskSessionId), {}));
+        }
+        return currentEvents;
+      } catch (error) {
+        if (attempt === 2) throw error;
+        currentEvents = await this.#allEvents(taskSessionId);
+      }
+    }
+    return currentEvents;
+  }
+
+  async #failRunningActivities(
+    taskSessionId: TaskSessionId,
+    operationId: string,
+  ): Promise<TaskConversationEventV1[]> {
+    let events = await this.#allEvents(taskSessionId);
+    const latest = new Map<
+      "decision" | "knowledge" | "memory" | "planning" | "skills",
+      "completed" | "failed" | "running"
+    >();
+    for (const event of events) {
+      if (event.payload.type === "process.activity") {
+        latest.set(event.payload.kind, event.payload.status);
+      }
+    }
+    for (const [kind, status] of latest) {
+      if (status !== "running") continue;
+      events = await this.#appendProcessActivity(
+        taskSessionId,
+        operationId,
+        kind,
+        "failed",
+        0,
+        events,
+      );
+    }
+    return events;
   }
 
   async #detail(
@@ -768,6 +1150,9 @@ export class UtilityTaskSessionService {
         ? {}
         : { conversation_next_cursor: conversation.next_cursor }),
       created_at: session.created_at,
+      ...(session.agent_composition === undefined
+        ? {}
+        : { agent_composition: session.agent_composition }),
       ...(session.current_agent_session_id === undefined
         ? {}
         : { current_agent_attempt_id: session.current_agent_session_id }),
@@ -885,15 +1270,23 @@ export class UtilityTaskSessionService {
   }
 
   #publish(detail: TaskSessionDetailViewV1): void {
-    const sequence = (this.#sequences.get(detail.task_session_id) ?? 0) + 1;
-    this.#sequences.set(detail.task_session_id, sequence);
     const event: TaskSessionSubscriptionEventV1 = {
       detail,
       schema_version: 1,
-      sequence,
+      sequence: this.#nextSubscriptionSequence(detail.task_session_id),
       task_session_id: detail.task_session_id,
       timestamp: this.#dependencies.clock.now().toISOString(),
     };
+    this.#notify(event);
+  }
+
+  #nextSubscriptionSequence(taskSessionId: TaskSessionId): number {
+    const sequence = (this.#sequences.get(taskSessionId) ?? 0) + 1;
+    this.#sequences.set(taskSessionId, sequence);
+    return sequence;
+  }
+
+  #notify(event: TaskSessionSubscriptionEventV1): void {
     for (const listener of [...this.#listeners]) {
       try { listener(event); } catch { /* One observer cannot break persistence. */ }
     }
@@ -971,9 +1364,15 @@ function planningRequest(
         : [{ id: session.project_id, kind: "project" }],
       desired_artifact_kinds: ["video"],
       goal: decision.rolling_summary,
+      ...(session.agent_composition?.model_overrides === undefined
+        ? {}
+        : { model_overrides: session.agent_composition.model_overrides }),
       preferred_pipeline: { id: "standard", version: "1.0.0" },
       prompt_version: "1.0.0",
       schema_version: 1,
+      ...(session.agent_composition === undefined
+        ? {}
+        : { selected_skills: session.agent_composition.selected_skills }),
       skill_set_version: "1.0.0",
     },
     workspace: {
@@ -1003,4 +1402,50 @@ function conflictError(): Error & { readonly code: string } {
   return Object.assign(new Error("task_session_conflict"), {
     code: "TASK_SESSION_CONFLICT",
   });
+}
+
+function taskActiveError(): Error & { readonly code: string } {
+  return Object.assign(new Error("task_session_active"), {
+    code: "TASK_ACTIVE",
+  });
+}
+
+function taskCancelledError(): Error & {
+  readonly code: OnePixErrorCode;
+  readonly retryable: boolean;
+} {
+  return Object.assign(new Error("task_cancelled"), {
+    code: "TASK_CANCELLED" as const,
+    retryable: true,
+  });
+}
+
+function normalizeFailure(error: unknown): {
+  readonly code: OnePixErrorCode;
+  readonly reason?: string;
+  readonly retryable: boolean;
+} {
+  const rawCode = typeof error === "string"
+    ? error
+    : error !== null && typeof error === "object" && "code" in error &&
+        typeof error.code === "string"
+    ? error.code
+    : undefined;
+  const parsedCode = onePixErrorCodeSchema.safeParse(rawCode);
+  const retryable = error !== null && typeof error === "object" &&
+      "retryable" in error && typeof error.retryable === "boolean"
+    ? error.retryable
+    : parsedCode.success
+    ? !["AUTH_FAILED", "CONFIG_MISSING", "INPUT_INVALID", "PROVIDER_REJECTED",
+        "TEMPLATE_INVALID"].includes(parsedCode.data)
+    : true;
+  const safeReason = rawCode !== undefined && !parsedCode.success &&
+      /^[a-z0-9_]{1,64}$/u.test(rawCode)
+    ? rawCode
+    : undefined;
+  return {
+    code: parsedCode.success ? parsedCode.data : "WORKFLOW_FAILED",
+    ...(safeReason === undefined ? {} : { reason: safeReason }),
+    retryable,
+  };
 }

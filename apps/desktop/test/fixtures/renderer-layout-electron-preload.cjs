@@ -1202,9 +1202,6 @@ contextBridge.exposeInMainWorld("onePix", {
       operation: "get",
       taskId,
     }),
-    importLegacy: async () => ipcRenderer.invoke(historyFixtureChannel, {
-      operation: "importLegacy",
-    }),
     list: async (query) => ipcRenderer.invoke(historyFixtureChannel, {
       operation: "list",
       query,

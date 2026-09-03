@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   historyPageSchema,
@@ -128,6 +128,7 @@ function createHarness() {
 function renderSidebar(api: ReturnType<typeof createHarness>["api"]) {
   const onProjectRemoved = vi.fn();
   const onNewTaskForProject = vi.fn();
+  const onNavigate = vi.fn();
   render(
     <LocaleProvider
       settings={{
@@ -140,7 +141,7 @@ function renderSidebar(api: ReturnType<typeof createHarness>["api"]) {
         api={api}
         destination={{ kind: "new-task" }}
         newTaskDisabled={false}
-        onNavigate={() => undefined}
+        onNavigate={onNavigate}
         onNewTask={() => undefined}
         onNewTaskForProject={onNewTaskForProject}
         onProjectRemoved={onProjectRemoved}
@@ -148,7 +149,7 @@ function renderSidebar(api: ReturnType<typeof createHarness>["api"]) {
       />
     </LocaleProvider>,
   );
-  return { onNewTaskForProject, onProjectRemoved };
+  return { onNavigate, onNewTaskForProject, onProjectRemoved };
 }
 
 afterEach(() => cleanup());
@@ -187,6 +188,33 @@ describe("project and task action menus", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(more);
+  });
+
+  it("dismisses an open row action menu when the pointer moves outside it", async () => {
+    const { api } = createHarness();
+    renderSidebar(api);
+    const user = userEvent.setup();
+    const more = await screen.findByRole("button", { name: "春季新品更多操作" });
+    await user.click(more);
+
+    expect(screen.getByRole("menu", { name: "春季新品操作" })).toBeTruthy();
+    fireEvent.pointerDown(document.body);
+
+    expect(screen.queryByRole("menu", { name: "春季新品操作" })).toBeNull();
+    expect(document.activeElement).not.toBe(more);
+  });
+
+  it("navigates from project and Other labels without separate history buttons", async () => {
+    const { api } = createHarness();
+    const { onNavigate } = renderSidebar(api);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "春季新品" }));
+    expect(onNavigate).toHaveBeenLastCalledWith({ kind: "project", project_id: PROJECT });
+    await user.click(screen.getByRole("button", { name: "其他" }));
+    expect(onNavigate).toHaveBeenLastCalledWith({ kind: "other" });
+    expect(screen.queryByRole("button", { name: "打开春季新品历史记录" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开其他历史记录" })).toBeNull();
   });
 
   it("retains the compact rename draft and focus on a project name conflict", async () => {

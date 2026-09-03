@@ -7,6 +7,10 @@ import {
   type TaskSessionV1,
 } from "@onepix/domain";
 import type {
+  TaskSessionDetailViewV1,
+  TaskSessionSubscriptionEventV1,
+} from "@onepix/contracts";
+import type {
   TaskConversationAppendResult,
   TaskConversationPage,
   TaskConversationPageQuery,
@@ -20,6 +24,7 @@ import type { AgentConversationDecisionPort } from "@onepix/agent-runtime";
 
 import {
   UtilityTaskSessionService,
+  type TaskSessionConversationContextPort,
   type TaskSessionPlanningResult,
 } from "../../src/utility/task-session/service.js";
 
@@ -117,6 +122,15 @@ function harness() {
     | "running"
     | undefined>>(async () => undefined);
   const deleteHistory = vi.fn(async () => undefined);
+  const loadContext = vi.fn<TaskSessionConversationContextPort["load"]>(async () => ({
+    context: [{
+      content: "品牌风格偏清新",
+      content_digest: "d".repeat(64),
+      kind: "memory" as const,
+      label: "品牌偏好",
+    }],
+    skills: [{ id: "video.storyboard", summary: "生成分镜", version: "1.0.0" }],
+  }));
   return {
     conversations,
     decide,
@@ -124,17 +138,7 @@ function harness() {
     service: new UtilityTaskSessionService({
       clock: { now: () => new Date("2026-09-02T00:00:00.000Z") },
       context: {
-        async load() {
-          return {
-            context: [{
-              content: "品牌风格偏清新",
-              content_digest: "d".repeat(64),
-              kind: "memory" as const,
-              label: "品牌偏好",
-            }],
-            skills: [{ id: "video.storyboard", summary: "生成分镜", version: "1.0.0" }],
-          };
-        },
+        load: loadContext,
       },
       conversation: { decide },
       conversations,
@@ -150,14 +154,82 @@ function harness() {
       sessions,
     }),
     approve,
+    cancel,
     cancelRun,
     deleteHistory,
+    loadContext,
     sessions,
     statusRun,
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, reject, resolve };
+}
+
 describe("UtilityTaskSessionService", () => {
+  it("persists Agent composition updates and forwards model and Skill choices to planning", async () => {
+    const { decide, plan, service } = harness();
+    const composition = {
+      context_documents: [{ display_label: "品牌说明.md", document_id: "brand-guide" }],
+      model_overrides: {
+        planning: null,
+        schema_version: 2 as const,
+      },
+      selected_skills: [{ id: "video.storyboard", version: "1.0.0" }],
+    };
+    const created = await service.createAgent({
+      ...createRequest(),
+      agent_composition: composition,
+    });
+    expect(created.agent_composition).toEqual(composition);
+    const updatedComposition = {
+      ...composition,
+      context_documents: [
+        ...composition.context_documents,
+        { display_label: "画面参考.png", document_id: "visual-reference" },
+      ],
+    };
+    const updated = await service.update({
+      agent_composition: updatedComposition,
+      expected_revision: created.revision,
+      idempotency_key: `task_session_operation_${"d".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    expect(updated.agent_composition).toEqual(updatedComposition);
+    decide.mockResolvedValueOnce({
+      assistant_message: "方案已准备好。",
+      decision: "plan",
+      rolling_summary: "使用已选模型和技能生成视频。",
+      schema_version: 1,
+    });
+
+    await service.send({
+      expected_revision: updated.revision,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "生成视频",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+
+    expect(decide).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      modelOverrides: { planning: null, schema_version: 2 },
+    }));
+    expect(plan).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({
+        model_overrides: { planning: null, schema_version: 2 },
+        selected_skills: [{ id: "video.storyboard", version: "1.0.0" }],
+      }),
+    }), expect.any(AbortSignal));
+  });
+
   it("retries an initial durable message without duplicating it after inference fails", async () => {
     const { conversations, decide, service } = harness();
     decide.mockRejectedValueOnce(new Error("provider failed"));
@@ -172,7 +244,7 @@ describe("UtilityTaskSessionService", () => {
       payload.type === "user.message"
     )).toHaveLength(1);
     expect(conversations.values.get(taskSessionId)?.some(({ payload }) =>
-      payload.type === "system.notice" && payload.notice === "process_unavailable"
+      payload.type === "assistant.failure" && payload.stage === "conversation"
     )).toBe(true);
   });
 
@@ -218,18 +290,324 @@ describe("UtilityTaskSessionService", () => {
         "process.activity",
         "process.activity",
         "process.activity",
+        "process.activity",
+        "process.activity",
+        "process.activity",
+        "process.activity",
         "assistant.reply",
       ]);
     expect(conversations.values.get(taskSessionId)?.filter(({ payload }) =>
       payload.type === "process.activity"
     ).map(({ payload }) => payload.type === "process.activity"
-      ? [payload.kind, payload.item_count]
+      ? [payload.kind, payload.status, payload.item_count]
       : null)).toEqual([
-        ["memory", 1],
-        ["knowledge", 0],
-        ["skills", 1],
-        ["decision", 1],
+        ["memory", "running", 0],
+        ["knowledge", "running", 0],
+        ["skills", "running", 0],
+        ["memory", "completed", 1],
+        ["knowledge", "completed", 0],
+        ["skills", "completed", 1],
+        ["decision", "running", 0],
+        ["decision", "completed", 1],
       ]);
+  });
+
+  it("publishes the user event and every persisted process transition", async () => {
+    const { service } = harness();
+    await service.createAgent(createRequest());
+    const published: TaskSessionDetailViewV1[] = [];
+    service.subscribe((event) => {
+      if ("detail" in event) published.push(event.detail);
+    });
+
+    await service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "先做卡通风格",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+
+    expect(published.some(({ conversation }) =>
+      conversation.at(-1)?.payload.type === "user.message"
+    )).toBe(true);
+    const transitions = published.flatMap(({ conversation }) => {
+      const payload = conversation.at(-1)?.payload;
+      return payload?.type === "process.activity"
+        ? [`${payload.kind}:${payload.status}`]
+        : [];
+    });
+    expect(transitions).toEqual([
+      "memory:running",
+      "knowledge:running",
+      "skills:running",
+      "memory:completed",
+      "knowledge:completed",
+      "skills:completed",
+      "decision:running",
+      "decision:completed",
+    ]);
+  });
+
+  it("publishes transient reply deltas before completion without persisting them", async () => {
+    const { conversations, decide, service } = harness();
+    await service.createAgent(createRequest());
+    const release = deferred<void>();
+    const streamed = deferred<void>();
+    decide.mockImplementationOnce(async (_request, options) => {
+      await options.onAssistantDelta?.("正在整理");
+      streamed.resolve();
+      await release.promise;
+      await options.onAssistantDelta?.("你的要求。");
+      return {
+        assistant_message: "正在整理你的要求。",
+        decision: "continue",
+        rolling_summary: "用户要求制作视频。",
+        schema_version: 1,
+      };
+    });
+    const published: TaskSessionSubscriptionEventV1[] = [];
+    service.subscribe((event) => published.push(event));
+
+    const sending = service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "开始生成",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await streamed.promise;
+
+    expect(published).toContainEqual(expect.objectContaining({
+      delta_sequence: 0,
+      operation_id: `task_session_operation_${"e".repeat(26)}`,
+      text: "正在整理",
+      turn_sequence: 0,
+      type: "reply.delta",
+    }));
+    expect(conversations.values.get(taskSessionId)?.some((event) =>
+      "type" in event && event.type === "reply.delta"
+    )).toBe(false);
+
+    release.resolve();
+    await sending;
+    expect(published).toContainEqual(expect.objectContaining({
+      delta_sequence: 1,
+      text: "你的要求。",
+      type: "reply.delta",
+    }));
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toMatchObject({
+      message: "正在整理你的要求。",
+      type: "assistant.reply",
+    });
+  });
+
+  it("rejects a concurrent message before persisting a second user turn", async () => {
+    const { conversations, decide, service } = harness();
+    await service.createAgent(createRequest());
+    const started = deferred<void>();
+    const blocked = deferred<Awaited<ReturnType<AgentConversationDecisionPort["decide"]>>>();
+    decide.mockImplementationOnce(async () => {
+      started.resolve();
+      return blocked.promise;
+    });
+    const first = service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "第一条消息",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await started.promise;
+
+    await expect(service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      message: "第二条消息",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    })).rejects.toMatchObject({ code: "TASK_ACTIVE" });
+    expect(conversations.values.get(taskSessionId)?.filter(({ payload }) =>
+      payload.type === "user.message"
+    )).toHaveLength(1);
+
+    blocked.resolve({
+      assistant_message: "收到第一条消息",
+      decision: "continue",
+      rolling_summary: "已收到第一条消息。",
+      schema_version: 1,
+    });
+    await first;
+  });
+
+  it("cancels a blocked conversation and persists the failure in its assistant turn", async () => {
+    const { conversations, decide, service } = harness();
+    await service.createAgent(createRequest());
+    const started = deferred<void>();
+    decide.mockImplementationOnce((_request, { signal }) => new Promise((_, reject) => {
+      started.resolve();
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const sending = service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "开始生成",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await started.promise;
+
+    const cancelled = await service.cancel({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+
+    await expect(sending).rejects.toMatchObject({ code: "TASK_CANCELLED" });
+    expect(cancelled).toMatchObject({ last_outcome: "cancelled", phase: "conversing" });
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toEqual({
+      code: "TASK_CANCELLED",
+      reason: "user_cancelled",
+      retryable: true,
+      stage: "cancellation",
+      type: "assistant.failure",
+    });
+    const latestActivities = new Map(conversations.values.get(taskSessionId)?.flatMap(({ payload }) =>
+      payload.type === "process.activity" ? [[payload.kind, payload.status] as const] : []
+    ));
+    expect([...latestActivities.values()]).not.toContain("running");
+  });
+
+  it("assigns one cleanup owner when cancellation interrupts context loading", async () => {
+    const { conversations, loadContext, service } = harness();
+    await service.createAgent(createRequest());
+    const contextStarted = deferred<void>();
+    loadContext.mockImplementationOnce((_session, signal) => new Promise<never>((_, reject) => {
+      contextStarted.resolve();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const originalAppend = conversations.append.bind(conversations);
+    let failedActivityAppends = 0;
+    vi.spyOn(conversations, "append").mockImplementation(async (...args) => {
+      if (args[0].payload.type === "process.activity" && args[0].payload.status === "failed") {
+        failedActivityAppends += 1;
+        await Promise.resolve();
+      }
+      return originalAppend(...args);
+    });
+    const sending = service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "开始生成",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await contextStarted.promise;
+
+    await service.cancel({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await expect(sending).rejects.toMatchObject({ code: "TASK_CANCELLED" });
+
+    expect(failedActivityAppends).toBe(3);
+    const latestActivities = new Map(conversations.values.get(taskSessionId)?.flatMap(({ payload }) =>
+      payload.type === "process.activity" ? [[payload.kind, payload.status] as const] : []
+    ));
+    expect([...latestActivities.values()]).not.toContain("running");
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload)
+      .toMatchObject({ stage: "cancellation", type: "assistant.failure" });
+  });
+
+  it("treats repeated cancellation without active work as an idempotent read", async () => {
+    const { cancel, service } = harness();
+    const created = await service.createAgent(createRequest());
+    const request = {
+      expected_revision: created.revision,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      schema_version: 1 as const,
+      task_session_id: taskSessionId,
+    };
+
+    const first = await service.cancel(request);
+    const second = await service.cancel(request);
+
+    expect(first).toMatchObject({ phase: "draft", revision: created.revision });
+    expect(second).toMatchObject({ phase: "draft", revision: created.revision });
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("does not persist an orphan failure when cancellation wins before the user message", async () => {
+    const { conversations, service } = harness();
+    await service.createAgent(createRequest());
+    const originalPage = conversations.page.bind(conversations);
+    const pageStarted = deferred<void>();
+    const releasePage = deferred<void>();
+    vi.spyOn(conversations, "page").mockImplementationOnce(async (...args) => {
+      pageStarted.resolve();
+      await releasePage.promise;
+      return originalPage(...args);
+    });
+
+    const sending = service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "开始生成",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await pageStarted.promise;
+
+    const cancelled = await service.cancel({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    releasePage.resolve();
+
+    await expect(sending).rejects.toMatchObject({ code: "TASK_CANCELLED" });
+    expect(cancelled).toMatchObject({ phase: "draft", revision: 0 });
+    expect(conversations.values.get(taskSessionId) ?? []).toEqual([]);
+  });
+
+  it("discards a successful conversation response that resolves after cancellation", async () => {
+    const { conversations, decide, service } = harness();
+    await service.createAgent(createRequest());
+    const started = deferred<void>();
+    const blocked = deferred<Awaited<ReturnType<AgentConversationDecisionPort["decide"]>>>();
+    decide.mockImplementationOnce(async () => {
+      started.resolve();
+      return blocked.promise;
+    });
+    const sending = service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "开始生成",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await started.promise;
+    await service.cancel({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    blocked.resolve({
+      assistant_message: "这个迟到的回复不应被保存",
+      decision: "continue",
+      rolling_summary: "迟到",
+      schema_version: 1,
+    });
+
+    await expect(sending).rejects.toMatchObject({ code: "TASK_CANCELLED" });
+    expect(conversations.values.get(taskSessionId)?.some(({ payload }) =>
+      payload.type === "assistant.reply"
+    )).toBe(false);
   });
 
   it("uses the explicit Generate intent, plans once, and restores awaiting approval", async () => {
@@ -294,9 +672,11 @@ describe("UtilityTaskSessionService", () => {
     expect(result.phase).toBe("conversing");
     expect(result.plan).toBeUndefined();
     expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toEqual({
-      code: "provider_configuration_invalid",
-      notice: "planning_failed",
-      type: "system.notice",
+      code: "WORKFLOW_FAILED",
+      reason: "provider_configuration_invalid",
+      retryable: true,
+      stage: "planning",
+      type: "assistant.failure",
     });
   });
 
@@ -328,6 +708,207 @@ describe("UtilityTaskSessionService", () => {
     })).rejects.toThrow("provider failed");
     expect(await sessions.get(taskSessionId)).toBeDefined();
     expect(conversations.values.get(taskSessionId)?.at(0)?.payload.type).toBe("user.message");
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toMatchObject({
+      code: "WORKFLOW_FAILED",
+      retryable: true,
+      stage: "conversation",
+      type: "assistant.failure",
+    });
+  });
+
+  it("persists planning exceptions inside the owning assistant turn", async () => {
+    const { conversations, decide, plan, service } = harness();
+    const published: TaskSessionDetailViewV1[] = [];
+    service.subscribe((event) => {
+      if ("detail" in event) published.push(event.detail);
+    });
+    await service.createAgent(createRequest());
+    decide.mockResolvedValueOnce({
+      assistant_message: "正在制定方案。",
+      decision: "plan",
+      rolling_summary: "用户要求制定视频方案。",
+      schema_version: 1,
+    });
+    plan.mockRejectedValueOnce(Object.assign(new Error("provider unavailable"), {
+      code: "PROVIDER_TRANSIENT",
+      retryable: true,
+    }));
+
+    await expect(service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "生成视频",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    })).rejects.toThrow("provider unavailable");
+
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toEqual({
+      code: "PROVIDER_TRANSIENT",
+      retryable: true,
+      stage: "planning",
+      type: "assistant.failure",
+    });
+    expect(published.at(-1)).toMatchObject({ phase: "conversing" });
+  });
+
+  it("persists the planning phase and activity while plan generation is pending", async () => {
+    const { conversations, decide, plan, service } = harness();
+    await service.createAgent(createRequest());
+    const published: TaskSessionDetailViewV1[] = [];
+    service.subscribe((event) => {
+      if ("detail" in event) published.push(event.detail);
+    });
+    decide.mockResolvedValueOnce({
+      assistant_message: "正在制定方案。",
+      decision: "plan",
+      rolling_summary: "用户要求制定视频方案。",
+      schema_version: 1,
+    });
+    const planningStarted = deferred<void>();
+    const releasePlan = deferred<TaskSessionPlanningResult>();
+    plan.mockImplementationOnce(async () => {
+      planningStarted.resolve();
+      return releasePlan.promise;
+    });
+
+    const sending = service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "生成视频",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await planningStarted.promise;
+
+    await expect(service.get({ schema_version: 1, task_session_id: taskSessionId }))
+      .resolves.toMatchObject({ phase: "planning" });
+    expect(published.at(-1)).toMatchObject({ phase: "planning", revision: 1 });
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toEqual({
+      item_count: 0,
+      kind: "planning",
+      status: "running",
+      type: "process.activity",
+    });
+
+    releasePlan.resolve({ agent_session_id: `agt_${"c".repeat(32)}` });
+    await expect(sending).resolves.toMatchObject({ phase: "awaiting_approval" });
+    expect(conversations.values.get(taskSessionId)?.some(({ payload }) =>
+      payload.type === "process.activity" && payload.kind === "planning" &&
+      payload.status === "completed"
+    )).toBe(true);
+  });
+
+  it("returns a pending plan to conversation state immediately when cancelled", async () => {
+    const { conversations, decide, plan, service } = harness();
+    await service.createAgent(createRequest());
+    decide.mockResolvedValueOnce({
+      assistant_message: "正在制定方案。",
+      decision: "plan",
+      rolling_summary: "用户要求制定视频方案。",
+      schema_version: 1,
+    });
+    const planningStarted = deferred<void>();
+    const releasePlan = deferred<TaskSessionPlanningResult>();
+    plan.mockImplementationOnce(async () => {
+      planningStarted.resolve();
+      return releasePlan.promise;
+    });
+    const sending = service.send({
+      expected_revision: 0,
+      idempotency_key: `task_session_operation_${"e".repeat(26)}`,
+      message: "生成视频",
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    await planningStarted.promise;
+    const planning = await service.get({ schema_version: 1, task_session_id: taskSessionId });
+
+    const cancelled = await service.cancel({
+      expected_revision: planning.revision,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+
+    expect(cancelled).toMatchObject({ last_outcome: "cancelled", phase: "conversing" });
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toMatchObject({
+      code: "TASK_CANCELLED",
+      stage: "cancellation",
+      type: "assistant.failure",
+    });
+    const latestActivities = new Map(conversations.values.get(taskSessionId)?.flatMap(({ payload }) =>
+      payload.type === "process.activity" ? [[payload.kind, payload.status] as const] : []
+    ));
+    expect(latestActivities.get("planning")).toBe("failed");
+    releasePlan.resolve({ agent_session_id: `agt_${"c".repeat(32)}` });
+    await expect(sending).rejects.toMatchObject({ code: "TASK_CANCELLED" });
+  });
+
+  it("seals a recovered planning activity when no local operation survives", async () => {
+    const { conversations, service, sessions } = harness();
+    await service.createAgent(createRequest());
+    sessions.values.set(taskSessionId, taskSessionSchema.parse({
+      ...(await sessions.get(taskSessionId)),
+      phase: "planning",
+      revision: 1,
+    }));
+    await conversations.append(taskConversationEventSchema.parse({
+      event_id: `task_session_event_${"1".repeat(26)}`,
+      payload: { message: "生成视频", type: "user.message" },
+      schema_version: 1,
+      sequence: 0,
+      task_session_id: taskSessionId,
+      timestamp: "2026-09-02T00:00:00.000Z",
+    }), null);
+    await conversations.append(taskConversationEventSchema.parse({
+      event_id: `task_session_event_${"2".repeat(26)}`,
+      payload: {
+        item_count: 0,
+        kind: "planning",
+        status: "running",
+        type: "process.activity",
+      },
+      schema_version: 1,
+      sequence: 1,
+      task_session_id: taskSessionId,
+      timestamp: "2026-09-02T00:00:00.000Z",
+    }), 0);
+
+    await expect(service.cancel({
+      expected_revision: 1,
+      idempotency_key: `task_session_operation_${"f".repeat(26)}`,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    })).resolves.toMatchObject({ last_outcome: "cancelled", phase: "conversing" });
+
+    const latestActivities = new Map(conversations.values.get(taskSessionId)?.flatMap(({ payload }) =>
+      payload.type === "process.activity" ? [[payload.kind, payload.status] as const] : []
+    ));
+    expect(latestActivities.get("planning")).toBe("failed");
+    expect(conversations.values.get(taskSessionId)?.at(-1)?.payload)
+      .toMatchObject({ stage: "cancellation", type: "assistant.failure" });
+  });
+
+  it("treats repeated manual cancellation after settlement as an idempotent read", async () => {
+    const { service } = harness();
+    const manualId = `task_session_${"9".repeat(26)}` as TaskSessionId;
+    const created = await service.createManual({
+      display_title: "手动兔子短片",
+      draft: { kind: "motion", prompt: "兔子跳舞" },
+      idempotency_key: `task_session_operation_${"8".repeat(26)}`,
+      output_policy: "global",
+      schema_version: 1,
+      task_session_id: manualId,
+    });
+    const request = {
+      expected_revision: created.revision,
+      idempotency_key: `task_session_operation_${"7".repeat(26)}`,
+      schema_version: 1 as const,
+      task_session_id: manualId,
+    };
+
+    await expect(service.cancel(request)).resolves.toEqual(created);
+    await expect(service.cancel(request)).resolves.toEqual(created);
   });
 
   it("cancels the linked Pipeline run after an approved Agent task starts", async () => {

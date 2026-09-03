@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const sdk = vi.hoisted(() => ({
   agentConfigs: [] as unknown[],
   finalOutput: undefined as unknown,
+  rawDeltas: [] as string[],
   runCalls: [] as Array<{ readonly agent: unknown; readonly input: unknown; readonly options: unknown }>,
   runnerConfigs: [] as unknown[],
 }));
@@ -19,7 +20,20 @@ vi.mock("@openai/agents", async (importOriginal) => {
     constructor(config: unknown) { sdk.runnerConfigs.push(config); }
     async run(agent: unknown, input: unknown, options: unknown) {
       sdk.runCalls.push({ agent, input, options });
-      return { finalOutput: sdk.finalOutput };
+      const finalOutput = sdk.finalOutput;
+      const rawDeltas = [...sdk.rawDeltas];
+      return {
+        completed: Promise.resolve(),
+        finalOutput,
+        async *[Symbol.asyncIterator]() {
+          for (const delta of rawDeltas) {
+            yield {
+              data: { delta, type: "output_text_delta" },
+              type: "raw_model_stream_event",
+            };
+          }
+        },
+      };
     }
   }
   return { ...actual, Agent, Runner };
@@ -75,6 +89,7 @@ beforeEach(() => {
   sdk.agentConfigs.length = 0;
   sdk.runCalls.length = 0;
   sdk.runnerConfigs.length = 0;
+  sdk.rawDeltas.length = 0;
   sdk.finalOutput = {
     assistant_message: "你希望更偏写实还是卡通？",
     decision: "continue",
@@ -90,7 +105,7 @@ describe("OpenAiAgentsConversationAdapter", () => {
       decision: "continue",
     });
     expect(sdk.runCalls).toHaveLength(1);
-    expect(sdk.runCalls[0]?.options).toEqual({ maxTurns: 1, signal });
+    expect(sdk.runCalls[0]?.options).toEqual({ maxTurns: 1, signal, stream: true });
     expect(sdk.agentConfigs[0]).toMatchObject({
       handoffs: [],
       mcpServers: [],
@@ -107,6 +122,31 @@ describe("OpenAiAgentsConversationAdapter", () => {
       traceIncludeSensitiveData: false,
       tracingDisabled: true,
     });
+  });
+
+  it("emits safe assistant text before returning the validated final decision", async () => {
+    sdk.finalOutput = {
+      assistant_message: "你希望更偏写实，还是卡通？",
+      decision: "continue",
+      rolling_summary: "用户希望制作兔子视频，画风待确认。",
+      schema_version: 1,
+    };
+    const serialized = JSON.stringify(sdk.finalOutput);
+    const boundary = serialized.indexOf("，") + 1;
+    sdk.rawDeltas.push(serialized.slice(0, boundary), serialized.slice(boundary));
+    const deltas: string[] = [];
+    let settled = false;
+
+    const result = adapter().decide(request(), {
+      onAssistantDelta(delta) {
+        expect(settled).toBe(false);
+        deltas.push(delta);
+      },
+      signal: new AbortController().signal,
+    }).finally(() => { settled = true; });
+
+    await expect(result).resolves.toMatchObject({ decision: "continue" });
+    expect(deltas.join("")).toBe("你希望更偏写实，还是卡通？");
   });
 
   it("binds trusted context as inert data and never exposes the task identity", async () => {

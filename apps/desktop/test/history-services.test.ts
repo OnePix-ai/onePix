@@ -5,7 +5,6 @@ import {
   createImageToVideoInput,
   createStandardInput,
 } from "@onepix/application";
-import { historyImportResultSchema } from "@onepix/contracts";
 import {
   storyboardSchema,
   templateBundleRefSchema,
@@ -281,7 +280,6 @@ describe("desktop history projection", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       {
         projects: { get: async (projectId) => projectRecords.get(projectId) },
         resourceUsage: {
@@ -375,7 +373,6 @@ describe("desktop history projection", () => {
     ));
     const service = createDesktopHistoryService(
       repository,
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -849,38 +846,6 @@ describe("desktop history projection", () => {
     });
   });
 
-  it("passes only a validated private import path to the persistence importer", async () => {
-    const repository = new FakeHistoryRepository();
-    const calls: Array<{ path: string; signal: AbortSignal }> = [];
-    const result = historyImportResultSchema.parse({
-      counts: {
-        already_imported: 0,
-        conflict: 0,
-        imported: 1,
-        invalid: 0,
-        total: 1,
-      },
-      items: [{ status: "imported", task_id: "task_imported_history" }],
-      schema_version: 1,
-      status: "completed",
-    });
-    const service = createDesktopHistoryService(repository, {
-      async importRoot(path, signal) {
-        calls.push({ path, signal });
-        return result;
-      },
-    });
-    const grant = {
-      expires_at: "2026-08-04T08:05:00.000Z",
-      grant_id: `history_grant_${"a".repeat(32)}` as const,
-      schema_version: 1 as const,
-      source_path: "/Users/example/legacy-history",
-    };
-
-    await expect(service.importLegacy(grant, SIGNAL)).resolves.toEqual(result);
-    expect(calls).toEqual([{ path: grant.source_path, signal: SIGNAL }]);
-  });
-
   it("delegates validated export grants without exposing the destination", async () => {
     const repository = new FakeHistoryRepository();
     const calls: unknown[] = [];
@@ -889,7 +854,7 @@ describe("desktop history projection", () => {
       schema_version: 1 as const,
       status: "exported" as const,
     };
-    const service = createDesktopHistoryService(repository, undefined, {
+    const service = createDesktopHistoryService(repository, {
       async export(grant, signal) {
         calls.push({ grant, signal });
         return result;
@@ -919,7 +884,6 @@ describe("desktop history projection", () => {
     };
     const service = createDesktopHistoryService(
       repository,
-      undefined,
       undefined,
       undefined,
       {
@@ -959,7 +923,6 @@ describe("desktop history projection", () => {
     const taskId = "task_delete_history" as TaskId;
     const service = createDesktopHistoryService(
       repository,
-      undefined,
       undefined,
       {
         async cleanupTrash() {

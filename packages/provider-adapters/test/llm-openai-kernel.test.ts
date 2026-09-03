@@ -9,9 +9,11 @@ import {
 } from "@onepix/model-ports";
 import {
   buildLlmChatRequest,
+  buildLlmChatStreamRequest,
   createLlmRegistration,
   createProviderFailure,
   LlmTextAdapter,
+  llmStreamingDialect,
   listLlmProtocolBindings,
   parseLlmChatResponse,
   providerTemplateById,
@@ -22,6 +24,7 @@ import {
 import type {
   ProviderHttpRequestInput,
   ProviderHttpResponse,
+  ProviderHttpStreamResponse,
 } from "@onepix/provider-adapters/node";
 
 const ADAPTER = { id: "llm-text", version: "1.0.0" } as const;
@@ -154,6 +157,34 @@ class ScriptedHttp {
   }
 }
 
+class StreamingHttp extends ScriptedHttp {
+  readonly streamRequests: ProviderHttpRequestInput[] = [];
+  readonly #chunks: readonly Uint8Array[];
+  readonly #status: number;
+
+  constructor(chunks: readonly string[], status = 200) {
+    super();
+    this.#chunks = chunks.map((chunk) => new TextEncoder().encode(chunk));
+    this.#status = status;
+  }
+
+  async consumeStream<T>(
+    input: ProviderHttpRequestInput,
+    _signal: AbortSignal,
+    consumer: (response: ProviderHttpStreamResponse) => Promise<T>,
+  ): Promise<T> {
+    this.streamRequests.push(input);
+    const chunks = this.#chunks;
+    return await consumer({
+      body: (async function* () {
+        for (const chunk of chunks) yield chunk;
+      })(),
+      headers: {},
+      status: this.#status,
+    });
+  }
+}
+
 function adapterFor(
   http: ScriptedHttp,
   options: {
@@ -226,6 +257,91 @@ describe("binding-driven OpenAI chat request", () => {
         provider_id: "openai",
       },
     });
+  });
+
+  it("builds stream:true only for the explicit SSE request path", () => {
+    const built = buildLlmChatStreamRequest(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      TEXT_REQUEST,
+      { deadline_at_ms: 1_000, now_ms: 0 },
+    );
+    expect(built.headers.accept).toBe("text/event-stream");
+    expect(new TextDecoder().decode(built.body)).toBe(
+      '{"max_tokens":128,"messages":[{"content":"Describe a quiet city.","role":"user"}],"model":"gpt-4.1-mini","n":1,"stream":true,"temperature":0.2}',
+    );
+    const buffered = buildLlmChatRequest(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      TEXT_REQUEST,
+      { deadline_at_ms: 1_000, now_ms: 0 },
+    );
+    expect(new TextDecoder().decode(buffered.body)).toContain('"stream":false');
+  });
+
+  it("streams provider deltas in order and seals them with one validated result", async () => {
+    const http = new StreamingHttp([
+      'data: {"choices":[{"index":0,"delta":{"content":"Quiet "},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"index":0,"delta":{"content":"city"},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}\n\ndata: [DONE]\n\n',
+    ]);
+    const { adapter } = adapterFor(http);
+    const events = [];
+    for await (const event of adapter.stream(
+      TEXT_REQUEST,
+      new AbortController().signal,
+    )) events.push(event);
+
+    expect(events).toEqual([
+      { sequence: 0, text: "Quiet ", type: "text.delta" },
+      { sequence: 1, text: "city", type: "text.delta" },
+      {
+        result: {
+          adapter: OPENAI_PROFILE.adapter,
+          diagnostics: [],
+          response: "Quiet city",
+          response_format: "text",
+          usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
+        },
+        type: "response.completed",
+      },
+    ]);
+    expect(http.streamRequests).toHaveLength(1);
+    expect(new TextDecoder().decode(http.streamRequests[0]!.body)).toContain(
+      '"stream":true',
+    );
+  });
+
+  it("falls back to one buffered completion when streaming transport is unavailable", async () => {
+    const http = new ScriptedHttp(completion());
+    const { adapter } = adapterFor(http);
+    const events = [];
+
+    for await (const event of adapter.stream(
+      TEXT_REQUEST,
+      new AbortController().signal,
+    )) events.push(event);
+
+    expect(events).toEqual([{
+      result: {
+        adapter: OPENAI_PROFILE.adapter,
+        diagnostics: [],
+        response: "Quiet city",
+        response_format: "text",
+        usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
+      },
+      type: "response.completed",
+    }]);
+    expect(http.requests).toHaveLength(1);
+    expect(new TextDecoder().decode(http.requests[0]!.body)).toContain('"stream":false');
+  });
+
+  it("admits SSE only for the explicit OpenAI chat dialect", () => {
+    expect(llmStreamingDialect(OPENAI_BINDING)).toBe("openai-chat-completions-sse");
+    expect(llmStreamingDialect(bindingFor("alibaba-qwen")))
+      .toBe("openai-chat-completions-sse");
+    expect(llmStreamingDialect(bindingFor("azure-openai"))).toBeUndefined();
+    expect(llmStreamingDialect(bindingFor("cloudflare-workers-ai"))).toBeUndefined();
   });
 
   it("isolates target/body state from later caller mutations", () => {

@@ -6,11 +6,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
-  agentConversationContextItemSchema,
-  agentConversationSkillSchema,
   agentToolMetadataSchema,
-  type AgentConversationContextItemV1,
-  type AgentConversationSkillV1,
   type AgentSessionV1,
   type AgentToolMetadataV1,
 } from "@onepix/agent-contracts";
@@ -77,7 +73,6 @@ import {
   FsProjectOutputIntentStore,
   FsProjectRepository,
   FsRenderStyleRepository,
-  LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
   FsTaskResourceUsageStore,
@@ -265,6 +260,7 @@ import { NativeFsGuardClient } from "../native-fs-guard/client.js";
 import { nativeFsGuardTarget } from "../native-fs-guard/startup.js";
 import { UtilityTaskSessionService } from "./task-session/service.js";
 import { UtilityTaskSessionHost } from "./task-session/host.js";
+import { loadTaskSessionConversationContext } from "./task-session/context.js";
 import { reconcileLegacyTaskSessions } from "./task-session/reconcile.js";
 
 interface ElectronParentPort {
@@ -375,7 +371,6 @@ const agentTaskResourceUsageRecorder = new AgentTaskResourceUsageRecorder({
 });
 const historyService = createDesktopHistoryService(
   historyRepository,
-  new LegacyHistoryImporter(tasksRoot),
   new HistoryExportService(tasksRoot, historyRepository),
   new FsHistoryDeletion(tasksRoot, {
     cleanup: {
@@ -1397,9 +1392,15 @@ const taskConversations = new FileTaskConversationStore(agentRoot);
 const taskSessionService = new UtilityTaskSessionService({
   clock,
   context: {
-    async load(taskSession) {
+    async load(taskSession, signal) {
+      signal?.throwIfAborted();
       const records = await requireLibraryManagementService(libraryManagementService).list();
-      return taskSessionConversationContext(records, taskSession.project_id);
+      return loadTaskSessionConversationContext({
+        documents: agentDocuments,
+        records,
+        ...(signal === undefined ? {} : { signal }),
+        taskSession,
+      });
     },
   },
   conversation: agentRuntime.conversation(),
@@ -1521,66 +1522,6 @@ createUtilityRuntime(utilityPort, clock, {
   renderBridge,
   taskSessionService: taskSessionHost,
 });
-
-function taskSessionConversationContext(
-  records: readonly ManagedLibraryRecordV1[],
-  projectId: string | undefined,
-): {
-  readonly context: readonly AgentConversationContextItemV1[];
-  readonly skills: readonly AgentConversationSkillV1[];
-} {
-  const context: AgentConversationContextItemV1[] = [];
-  const skills: AgentConversationSkillV1[] = [];
-  const eligible = records.filter((record) =>
-    record.status === "active" &&
-    (record.scope.kind === "global" || record.scope.project_id === projectId)
-  ).sort((left, right) => left.id.localeCompare(right.id));
-  for (const record of eligible) {
-    if (record.kind === "skill") {
-      const manifest = record.definition.kind === "manifest-v1"
-        ? record.definition.manifest
-        : record.definition.bundle.manifest;
-      const parsed = agentConversationSkillSchema.safeParse({
-        id: manifest.id,
-        summary: boundedConversationText(
-          manifest.schema_version === 1 ? manifest.instructions : manifest.description,
-          8_000,
-        ),
-        version: manifest.version,
-      });
-      if (parsed.success && skills.length < 32) skills.push(parsed.data);
-      continue;
-    }
-    const value = record.kind === "memory"
-      ? { content: record.content, kind: "memory" as const, label: record.name }
-      : record.kind === "knowledge-document"
-      ? { content: record.content, kind: "knowledge" as const, label: record.display_name }
-      : {
-          content: record.description || record.display_name,
-          kind: "knowledge" as const,
-          label: record.display_name,
-        };
-    const content = boundedConversationText(value.content, 8_000);
-    const parsed = agentConversationContextItemSchema.safeParse({
-      content,
-      content_digest: createHash("sha256").update(value.content, "utf8").digest("hex"),
-      kind: value.kind,
-      label: value.label,
-    });
-    if (parsed.success && context.length < 32) context.push(parsed.data);
-  }
-  return { context, skills };
-}
-
-function boundedConversationText(value: string, maxBytes: number): string {
-  const encoder = new TextEncoder();
-  let output = "";
-  for (const character of value) {
-    if (encoder.encode(output + character).byteLength > maxBytes) break;
-    output += character;
-  }
-  return output || "未提供摘要";
-}
 
 async function createAgentToolMetadata(
   definitions: readonly AnyToolDefinition[],

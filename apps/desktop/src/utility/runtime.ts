@@ -6,7 +6,6 @@ import {
   type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
-  type HistoryImportResultV1,
   type HistoryListQueryV1,
   type HistoryPageV1,
   type HistoryUtilityDetailV1,
@@ -33,7 +32,6 @@ import {
   type RendererLibraryMutationRequestV1,
   type RendererLibraryPageV1,
   type RendererPendingLibraryApprovalV1,
-  type LegacyImportGrantV1,
   type ProviderUtilityControl,
   type UtilityCommand,
   type UtilityEvent,
@@ -234,10 +232,6 @@ export interface UtilityHistoryService {
     query: HistoryListQueryV1,
     signal: AbortSignal,
   ): Promise<HistoryPageV1>;
-  importLegacy?(
-    grant: LegacyImportGrantV1,
-    signal: AbortSignal,
-  ): Promise<HistoryImportResultV1>;
   saveVideo?(
     grant: HistoryVideoSaveGrantV1,
     signal: AbortSignal,
@@ -252,7 +246,7 @@ interface ProviderRequestState {
 
 interface HistoryRequestState {
   readonly controller: AbortController;
-  readonly operation: "delete" | "export" | "get" | "import" | "list" |
+  readonly operation: "delete" | "export" | "get" | "list" |
     "save-video";
   terminal: boolean;
 }
@@ -1336,14 +1330,12 @@ export function createUtilityRuntime(
       UtilityCommand,
       {
         type: "history.delete" | "history.export" | "history.get" |
-          "history.import" | "history.list" | "history.save-video";
+          "history.list" | "history.save-video";
       }
     >,
   ): void => {
     const operation = command.type === "history.list"
       ? "list"
-      : command.type === "history.import"
-      ? "import"
       : command.type === "history.export"
       ? "export"
       : command.type === "history.save-video"
@@ -1379,13 +1371,10 @@ export function createUtilityRuntime(
       return;
     }
     if (
-      command.type === "history.import" ||
       command.type === "history.export" ||
       command.type === "history.save-video"
     ) {
-      const operationAvailable = command.type === "history.import"
-        ? options.historyService.importLegacy !== undefined
-        : command.type === "history.export"
+      const operationAvailable = command.type === "history.export"
         ? options.historyService.exportTask !== undefined
         : options.historyService.saveVideo !== undefined;
       if (
@@ -1410,14 +1399,12 @@ export function createUtilityRuntime(
     };
     historyRequests.set(command.request_id, state);
     let pending: Promise<
-      HistoryDeleteResultV1 | HistoryExportResultV1 | HistoryImportResultV1 |
+      HistoryDeleteResultV1 | HistoryExportResultV1 |
         HistoryPageV1 | HistoryUtilityDetailV1 | HistoryVideoSaveResultV1
     >;
     try {
       pending = command.type === "history.list"
         ? options.historyService.list(command.query, state.controller.signal)
-        : command.type === "history.import"
-        ? options.historyService.importLegacy!(command.grant, state.controller.signal)
         : command.type === "history.export"
         ? options.historyService.exportTask!(command.grant, state.controller.signal)
         : command.type === "history.save-video"
@@ -1450,14 +1437,6 @@ export function createUtilityRuntime(
             schema_version: 1,
             timestamp: clock.now().toISOString(),
             type: "history.got",
-          });
-        } else if (command.type === "history.import") {
-          post({
-            request_id: command.request_id,
-            result: result as HistoryImportResultV1,
-            schema_version: 1,
-            timestamp: clock.now().toISOString(),
-            type: "history.imported",
           });
         } else if (command.type === "history.export") {
           post({
@@ -2411,7 +2390,6 @@ export function createUtilityRuntime(
         return;
       case "history.list":
       case "history.get":
-      case "history.import":
       case "history.export":
       case "history.save-video":
       case "history.delete":

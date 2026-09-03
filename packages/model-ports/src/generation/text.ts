@@ -17,6 +17,7 @@ import {
 export { managedToolNameSchema, type ManagedToolName };
 
 export const MAX_TEXT_GENERATION_PROMPT_CHARACTERS = 512 * 1_024;
+export const MAX_TEXT_GENERATION_STREAM_DELTA_BYTES = 64 * 1_024;
 const maxOutputTokens = 32_768;
 
 export const textTokenUsageSchema = z.object({
@@ -72,11 +73,38 @@ export const textGenerationResultSchema = z.discriminatedUnion("response_format"
 ]);
 export type TextGenerationResult = z.infer<typeof textGenerationResultSchema>;
 
+const textGenerationStreamDeltaSchema = z.object({
+  sequence: z.number().int().safe().nonnegative(),
+  text: z.string().min(1).refine(
+    (value) => new TextEncoder().encode(value).byteLength <=
+      MAX_TEXT_GENERATION_STREAM_DELTA_BYTES,
+    "Text generation stream delta is too large",
+  ),
+  type: z.literal("text.delta"),
+}).strict();
+
+const textGenerationStreamCompletedSchema = z.object({
+  result: textGenerationResultSchema,
+  type: z.literal("response.completed"),
+}).strict();
+
+export const textGenerationStreamEventSchema = z.discriminatedUnion("type", [
+  textGenerationStreamDeltaSchema,
+  textGenerationStreamCompletedSchema,
+]);
+export type TextGenerationStreamEvent = z.infer<
+  typeof textGenerationStreamEventSchema
+>;
+
 export interface TextGenerationPort {
   generate(
     request: TextGenerationRequest,
     signal: AbortSignal,
   ): Promise<TextGenerationResult>;
+  stream?(
+    request: TextGenerationRequest,
+    signal: AbortSignal,
+  ): AsyncIterable<TextGenerationStreamEvent>;
 }
 
 export const managedToolBudgetSchema = z.object({

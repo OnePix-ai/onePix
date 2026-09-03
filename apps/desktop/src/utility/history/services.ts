@@ -2,16 +2,13 @@ import {
   historyDeleteResultSchema,
   historyExportGrantSchema,
   historyExportResultSchema,
-  historyImportResultSchema,
   historyListQuerySchema,
   historyPageSchema,
   historyVideoSaveGrantSchema,
   historyVideoSaveResultSchema,
-  legacyImportGrantSchema,
   type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
-  type HistoryImportResultV1,
   type HistoryListQueryV1,
   type HistoryPageV1,
   type HistoryStatusCountsV1,
@@ -19,7 +16,6 @@ import {
   type HistoryUtilityDetailV1,
   type HistoryVideoSaveGrantV1,
   type HistoryVideoSaveResultV1,
-  type LegacyImportGrantV1,
 } from "@onepix/contracts";
 import type {
   ProjectId,
@@ -60,18 +56,10 @@ export interface DesktopHistoryService {
     grant: HistoryExportGrantV1,
     signal: AbortSignal,
   ): Promise<HistoryExportResultV1>;
-  importLegacy(
-    grant: LegacyImportGrantV1,
-    signal: AbortSignal,
-  ): Promise<HistoryImportResultV1>;
   saveVideo(
     grant: HistoryVideoSaveGrantV1,
     signal: AbortSignal,
   ): Promise<HistoryVideoSaveResultV1>;
-}
-
-export interface DesktopHistoryImporter {
-  importRoot(sourceRoot: string, signal: AbortSignal): Promise<unknown>;
 }
 
 export interface DesktopHistoryExporter {
@@ -113,7 +101,6 @@ export interface DesktopHistoryProjectionReaders {
 
 export function createDesktopHistoryService(
   repository: DesktopHistoryRepository,
-  importer?: DesktopHistoryImporter,
   exporter?: DesktopHistoryExporter,
   deleter?: DesktopHistoryDeleter,
   videoSaver?: DesktopHistoryVideoSaver,
@@ -174,20 +161,6 @@ export function createDesktopHistoryService(
           retryable: false,
         } as const;
       }
-    },
-    async importLegacy(grantValue, signal) {
-      const grant = legacyImportGrantSchema.parse(grantValue);
-      signal.throwIfAborted();
-      if (importer === undefined) {
-        throw {
-          code: "STORAGE_FAILED",
-          message: "History import is unavailable",
-          retryable: false,
-        } as const;
-      }
-      const result = await importer.importRoot(grant.source_path, signal);
-      signal.throwIfAborted();
-      return historyImportResultSchema.parse(result);
     },
     async exportTask(grantValue, signal) {
       const grant = historyExportGrantSchema.parse(grantValue);

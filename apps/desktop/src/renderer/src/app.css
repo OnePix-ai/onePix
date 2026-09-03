@@ -737,10 +737,6 @@ button:disabled {
   background: var(--color-surface-subtle);
 }
 
-.project-row-label--static:hover {
-  background: transparent;
-}
-
 .task-session-route {
   display: grid;
   gap: 18px;
@@ -788,6 +784,12 @@ button:disabled {
   padding: 18px;
 }
 
+.task-session-conversation {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
 .task-session-timeline {
   display: grid;
   gap: 12px;
@@ -795,11 +797,44 @@ button:disabled {
   overflow: auto;
 }
 
+.task-session-turn {
+  display: grid;
+  gap: 12px;
+}
+
+.task-session-assistant-bubble {
+  display: grid;
+  gap: 12px;
+  min-width: min(720px, calc(100% - 48px));
+}
+
 .task-session-operation {
   align-items: center;
   color: var(--color-text-muted);
   display: flex;
   gap: 8px;
+}
+
+.task-session-streaming-reply::after {
+  animation: task-session-stream-caret 0.9s steps(1, end) infinite;
+  border-right: 2px solid currentColor;
+  content: "";
+  margin-left: 3px;
+}
+
+.task-session-streaming-reply--incomplete::after {
+  content: none;
+}
+
+.task-session-streaming-reply small {
+  color: var(--color-text-muted);
+  display: block;
+  font-size: 0.78em;
+  margin-top: 5px;
+}
+
+@keyframes task-session-stream-caret {
+  50% { opacity: 0; }
 }
 
 .task-session-process {
@@ -823,8 +858,28 @@ button:disabled {
 
 .task-session-process li {
   align-items: center;
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.task-session-turn-failure {
+  background: color-mix(in srgb, var(--color-danger) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-danger) 45%, var(--color-border));
+  border-radius: 8px;
+  color: var(--color-danger);
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+}
+
+.task-session-turn-failure p,
+.task-session-turn-failure strong {
+  margin: 0;
+}
+
+.task-session-turn-failure code {
+  color: inherit;
 }
 
 .task-session-composer,
@@ -848,6 +903,10 @@ button:disabled {
   flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
+}
+
+.task-session-composer.agent-composer {
+  max-height: none;
 }
 
 .task-session-plan {
@@ -932,8 +991,8 @@ button:disabled {
   position: relative;
 }
 
-.project-row--project {
-  grid-template-columns: 30px minmax(0, 1fr) 30px 30px 30px;
+.project-row--other {
+  grid-template-columns: 30px minmax(0, 1fr);
 }
 
 .project-row[aria-current="page"],
@@ -943,6 +1002,7 @@ button:disabled {
 
 .project-row-label,
 .project-task-label {
+  cursor: pointer;
   justify-content: flex-start;
   min-width: 0;
   overflow: hidden;

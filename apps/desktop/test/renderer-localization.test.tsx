@@ -102,7 +102,6 @@ function localizedApi(settings: OnePixApi["settings"] = {
       get: async () => {
         throw new Error("No selected task");
       },
-      importLegacy: async () => ({ schema_version: 1, status: "cancelled" }),
       list: async () => EMPTY_HISTORY,
       resourceUsage: async () => ({
         active_execution_ms: 0,
@@ -241,8 +240,7 @@ describe("Renderer task localization", () => {
     expect(screen.getByRole("button", { name: "使用Editorial" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "使用Editorial" }));
-    expect(screen.queryByRole("button", { name: "其他" })).toBeNull();
-    expect(screen.getByText("其他")).toBeDefined();
+    expect(screen.getByRole("button", { name: "其他" })).toBeDefined();
     expect(screen.getByRole("searchbox", { name: "搜索任务" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "设置" }));

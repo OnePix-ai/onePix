@@ -1,7 +1,11 @@
 import {
+  agentConversationDecisionSchema,
+} from "@onepix/agent-contracts";
+import {
   isoDateTimeSchema,
   manualTaskCreationDraftSchema,
   projectIdSchema,
+  taskAgentCompositionSchema,
   taskConversationEventSchema,
   taskDisplayTitleSchema,
   taskIdSchema,
@@ -59,6 +63,7 @@ const taskSessionWorkspaceFields = {
 
 export const taskSessionCreateAgentRequestSchema = z.object({
   ...taskSessionWorkspaceFields,
+  agent_composition: taskAgentCompositionSchema.optional(),
   idempotency_key: taskSessionOperationIdSchema,
   initial_message: boundedMessageSchema.optional(),
   schema_version: z.literal(1),
@@ -107,6 +112,7 @@ export const taskSessionGetRequestSchema = z.object({
 }).strict();
 
 export const taskSessionUpdateRequestSchema = z.object({
+  agent_composition: taskAgentCompositionSchema.optional(),
   display_title: taskDisplayTitleSchema.optional(),
   draft: manualTaskCreationDraftSchema.optional(),
   expected_revision: expectedRevisionSchema,
@@ -115,7 +121,8 @@ export const taskSessionUpdateRequestSchema = z.object({
   task_session_id: taskSessionIdSchema,
   run_task_id: taskIdSchema.optional(),
 }).strict().refine(
-  (request) => request.display_title !== undefined || request.draft !== undefined ||
+  (request) => request.agent_composition !== undefined ||
+    request.display_title !== undefined || request.draft !== undefined ||
     request.run_task_id !== undefined,
   "Task session update requires a replacement field",
 );
@@ -191,6 +198,7 @@ export const taskSessionSummaryViewSchema = z.object({
 
 export const taskSessionDetailViewSchema = z.object({
   agent_attempt_ids: z.array(taskSessionAgentAttemptIdSchema).max(128),
+  agent_composition: taskAgentCompositionSchema.optional(),
   conversation: z.array(taskConversationEventSchema).max(500),
   conversation_next_cursor: z.number().int().safe().nonnegative().optional(),
   created_at: isoDateTimeSchema,
@@ -209,7 +217,15 @@ export const taskSessionDetailViewSchema = z.object({
   schema_version: z.literal(1),
   task_session_id: taskSessionIdSchema,
   updated_at: isoDateTimeSchema,
-}).strict();
+}).strict().superRefine((detail, context) => {
+  if (detail.kind === "manual" && detail.agent_composition !== undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Manual task cannot expose Agent composition",
+      path: ["agent_composition"],
+    });
+  }
+});
 
 export const taskSessionPageViewSchema = z.object({
   items: z.array(taskSessionSummaryViewSchema).max(100),
@@ -222,7 +238,7 @@ export const taskSessionDeleteResultSchema = z.object({
   task_session_id: taskSessionIdSchema,
 }).strict();
 
-export const taskSessionSubscriptionEventSchema = z.object({
+export const taskSessionDetailSubscriptionEventSchema = z.object({
   detail: taskSessionDetailViewSchema,
   schema_version: z.literal(1),
   sequence: z.number().int().safe().nonnegative(),
@@ -237,6 +253,23 @@ export const taskSessionSubscriptionEventSchema = z.object({
     });
   }
 });
+
+export const taskSessionReplyDeltaSubscriptionEventSchema = z.object({
+  delta_sequence: z.number().int().safe().nonnegative(),
+  operation_id: taskSessionOperationIdSchema,
+  schema_version: z.literal(1),
+  sequence: z.number().int().safe().nonnegative(),
+  task_session_id: taskSessionIdSchema,
+  text: agentConversationDecisionSchema.shape.assistant_message,
+  timestamp: isoDateTimeSchema,
+  turn_sequence: z.number().int().safe().nonnegative(),
+  type: z.literal("reply.delta"),
+}).strict();
+
+export const taskSessionSubscriptionEventSchema = z.union([
+  taskSessionDetailSubscriptionEventSchema,
+  taskSessionReplyDeltaSubscriptionEventSchema,
+]);
 
 export const taskSessionDesktopErrorSchema = z.object({
   code: z.enum([
@@ -278,5 +311,8 @@ export type TaskSessionPageViewV1 = z.infer<typeof taskSessionPageViewSchema>;
 export type TaskSessionDeleteResultV1 = z.infer<typeof taskSessionDeleteResultSchema>;
 export type TaskSessionSubscriptionEventV1 = z.infer<
   typeof taskSessionSubscriptionEventSchema
+>;
+export type TaskSessionReplyDeltaSubscriptionEventV1 = z.infer<
+  typeof taskSessionReplyDeltaSubscriptionEventSchema
 >;
 export type TaskSessionDesktopErrorV1 = z.infer<typeof taskSessionDesktopErrorSchema>;

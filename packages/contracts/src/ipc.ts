@@ -56,7 +56,6 @@ import {
   historyDeleteResultSchema,
   historyDetailSchema,
   historyExportResultSchema,
-  historyImportResultSchema,
   historyListQuerySchema,
   historyPageSchema,
   taskResourceUsageSchema,
@@ -145,7 +144,6 @@ export const ipcChannels = {
   historyDeleteTask: "history:delete-task",
   historyExportTask: "history:export-task",
   historyGet: "history:get",
-  historyImportLegacy: "history:import-legacy",
   historyList: "history:list",
   historySaveVideo: "history:save-video",
   libraryApprove: "library:approve",
@@ -990,10 +988,6 @@ export const ipcContract = {
   [ipcChannels.historyGet]: {
     request: taskRequestSchema,
     response: responseSchema(historyDetailSchema),
-  },
-  [ipcChannels.historyImportLegacy]: {
-    request: emptyRequestSchema,
-    response: responseSchema(historyImportResultSchema),
   },
   [ipcChannels.historyList]: {
     request: z.object({ query: historyListQuerySchema }).strict(),

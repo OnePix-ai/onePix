@@ -4,7 +4,6 @@ import {
   historyDetailSchema,
   historyDeleteResultSchema,
   historyExportResultSchema,
-  historyImportResultSchema,
   historyPageSchema,
   historyVideoSaveResultSchema,
   ipcChannels,
@@ -247,18 +246,6 @@ const HISTORY_DETAIL = historyDetailSchema.parse({
   terminal_diagnostic: null,
   warnings: [],
 });
-const HISTORY_IMPORT_RESULT = historyImportResultSchema.parse({
-  counts: {
-    already_imported: 0,
-    conflict: 0,
-    imported: 1,
-    invalid: 0,
-    total: 1,
-  },
-  items: [{ status: "imported", task_id: HISTORY_TASK_ID }],
-  schema_version: 1,
-  status: "completed",
-});
 const HISTORY_EXPORT_RESULT = historyExportResultSchema.parse({
   display_name: "history.zip",
   schema_version: 1,
@@ -494,8 +481,6 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_DETAIL };
     case ipcChannels.taskResourceUsage:
       return { ok: true, value: TASK_RESOURCE_USAGE };
-    case ipcChannels.historyImportLegacy:
-      return { ok: true, value: HISTORY_IMPORT_RESULT };
     case ipcChannels.historyExportTask:
       return { ok: true, value: HISTORY_EXPORT_RESULT };
     case ipcChannels.historyDeleteTask:
@@ -1068,7 +1053,6 @@ describe("createOnePixApi", () => {
       "deleteTask",
       "exportTask",
       "get",
-      "importLegacy",
       "list",
       "resourceUsage",
       "saveVideo",
@@ -1301,7 +1285,6 @@ describe("createOnePixApi", () => {
     await expect(api.history.resourceUsage(HISTORY_TASK_ID)).resolves.toEqual(
       TASK_RESOURCE_USAGE,
     );
-    await expect(api.history.importLegacy()).resolves.toEqual(HISTORY_IMPORT_RESULT);
     await expect(api.history.exportTask(HISTORY_TASK_ID)).resolves.toEqual(
       HISTORY_EXPORT_RESULT,
     );
@@ -1396,7 +1379,6 @@ describe("createOnePixApi", () => {
         channel: ipcChannels.taskResourceUsage,
         request: { task_id: HISTORY_TASK_ID },
       },
-      { channel: ipcChannels.historyImportLegacy, request: {} },
       {
         channel: ipcChannels.historyExportTask,
         request: { task_id: HISTORY_TASK_ID },

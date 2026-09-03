@@ -39,6 +39,7 @@ export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
   "packages/provider-adapters/src/llm/request.ts",
   "packages/provider-adapters/src/llm/response.ts",
   "packages/provider-adapters/src/llm/runtime-snapshot.ts",
+  "packages/provider-adapters/src/llm/sse.ts",
   "packages/provider-adapters/src/node/http-transport.ts",
   "packages/provider-adapters/src/node/index.ts",
   "packages/provider-adapters/src/openai-compatible/binding.ts",

@@ -33,6 +33,7 @@ import {
   OpenAiPlanningResearchAdapter,
   type AgentConfigurationPlanningPort,
   type AgentConversationDecisionPort,
+  type AgentConversationDecisionOptions,
   type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
   type AgentPlanningRuntimeTracePort,
@@ -614,14 +615,12 @@ export function createAgentRuntimeFactory(
         return Object.freeze({
           async decide(
             request: AgentConversationRequestV1,
-            runOptions: { readonly signal: AbortSignal },
+            runOptions: AgentConversationDecisionOptions,
           ): Promise<AgentConversationDecisionV1> {
             runOptions.signal.throwIfAborted();
             return {
-              assistant_message: request.planning_intent === "user_requested"
-                ? "方案已准备好，请确认后执行。"
-                : "我已记录这些要求。你可以继续补充，或点击生成方案。",
-              decision: request.planning_intent === "user_requested" ? "plan" : "continue",
+              assistant_message: "方案已准备好，请确认后执行。",
+              decision: "plan",
               rolling_summary: request.rolling_summary ?? request.latest_user_message,
               schema_version: 1,
             };
@@ -631,12 +630,15 @@ export function createAgentRuntimeFactory(
       return Object.freeze({
         async decide(
           request: AgentConversationRequestV1,
-          runOptions: { readonly signal: AbortSignal },
+          runOptions: AgentConversationDecisionOptions,
         ): Promise<AgentConversationDecisionV1> {
           let lease: ProviderRegistryLease | undefined;
           try {
             lease = options.providerHost.retainAgentCurrent();
-            const selected = resolvePlanningSelectionFromLease(lease);
+            const selected = resolvePlanningSelectionFromLease(
+              lease,
+              planningResolution(runOptions.modelOverrides),
+            );
             if (selected === undefined) {
               throw new Error("Agent conversation model is unavailable");
             }

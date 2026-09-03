@@ -408,6 +408,7 @@ describe("PROVIDER_CORE production package contract", () => {
       "packages/provider-adapters/src/llm/request.ts",
       "packages/provider-adapters/src/llm/response.ts",
       "packages/provider-adapters/src/llm/runtime-snapshot.ts",
+      "packages/provider-adapters/src/llm/sse.ts",
       "packages/provider-adapters/src/node/http-transport.ts",
       "packages/provider-adapters/src/node/index.ts",
       "packages/provider-adapters/src/openai-compatible/binding.ts",

@@ -33,7 +33,7 @@ import {
 const COMPACT_HISTORY_QUERY = "(max-width: 859px)";
 const SEARCH_DEBOUNCE_MS = 250;
 
-type HistoryMutation = "delete" | "export" | "import" | "save-video";
+type HistoryMutation = "delete" | "export" | "save-video";
 export type HistoryDetailState = "empty" | "error" | "loading" | "ready";
 
 interface HistoryNotice {
@@ -339,25 +339,6 @@ export function HistoryWorkbench({
     })();
   }, [utilityReady]);
 
-  const importHistory = (): void => runMutation(
-    "import",
-    () => api.importLegacy(),
-    (result) => {
-      if (result.status === "cancelled") return;
-      const { counts } = result;
-      setNotice({
-        key: "history.notice.imported",
-        values: {
-          already: counts.already_imported,
-          conflicts: counts.conflict,
-          imported: counts.imported,
-          invalid: counts.invalid,
-        },
-      });
-      void loadList(query);
-    },
-  );
-
   const saveVideo = (): void => {
     if (selectedTaskId === undefined) return;
     runMutation("save-video", () => api.saveVideo(selectedTaskId), (result) => {
@@ -430,9 +411,7 @@ export function HistoryWorkbench({
 
         {showList ? (
           <HistoryToolbar
-            allowImport={group.kind === "other"}
             disabled={controlsDisabled}
-            onImport={importHistory}
             onQueryChange={(next) => setQuery(controlledQuery(next, group))}
             onRefresh={() => void loadList(query)}
             onSearchDraftChange={setSearchDraft}
@@ -451,13 +430,11 @@ export function HistoryWorkbench({
           {showList ? (
             <div className="history-list-pane">
               <HistoryList
-                allowImport={group.kind === "other"}
                 error={listError === undefined ? undefined : t(listError)}
                 loading={listLoading}
                 {...(onCreateSimilar === undefined
                   ? {}
                   : { onCreateSimilar: createSimilar })}
-                onImport={importHistory}
                 onQueryChange={(next) => setQuery(controlledQuery(next, group))}
                 onRetry={() => void loadList(query)}
                 onSelect={selectTask}
@@ -535,7 +512,6 @@ function mutationFailure(kind: HistoryMutation): MessageKey {
   switch (kind) {
     case "delete": return "history.operation.deleteFailed";
     case "export": return "history.operation.exportFailed";
-    case "import": return "history.operation.importFailed";
     case "save-video": return "history.operation.saveFailed";
   }
 }

@@ -105,6 +105,63 @@ describe("provider HTTP transport", () => {
     expect(Object.isFrozen(result.headers)).toBe(true);
   });
 
+  it("keeps a streamed response live inside the bounded consumer", async () => {
+    const server = await startHttpServer((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "x-provider": "stream",
+      });
+      response.write("first");
+      response.end("second");
+    });
+    const lease = observingLease("stream-secret");
+    const transport = transportFor(server.origin, {
+      credentialResolver: { resolve: async () => lease },
+    });
+    const chunks: string[] = [];
+
+    const status = await transport.consumeStream({
+      ...requestFor(server.origin),
+      body: new TextEncoder().encode("payload"),
+      credential: bearerCredential(),
+      headers: { accept: "text/event-stream" },
+      method: "POST",
+      operation: "non-idempotent-submit",
+    }, new AbortController().signal, async (response) => {
+      expect(lease.state()).toEqual({ active: true, releases: 0, uses: 1 });
+      expect(response.status).toBe(200);
+      expect(response.headers).toMatchObject({
+        "content-type": "text/event-stream",
+        "x-provider": "stream",
+      });
+      expect(Object.isFrozen(response)).toBe(true);
+      for await (const chunk of response.body) {
+        chunks.push(new TextDecoder().decode(chunk));
+      }
+      return response.status;
+    });
+
+    expect(status).toBe(200);
+    expect(chunks.join("")).toBe("firstsecond");
+    expect(lease.state()).toEqual({ active: false, releases: 1, uses: 1 });
+  });
+
+  it("applies the normal response-byte ceiling to streamed bodies", async () => {
+    const server = await startHttpServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(Buffer.alloc(MAX_PROVIDER_RESPONSE_BODY_BYTES + 1, 1));
+    });
+    await expect(transportFor(server.origin).consumeStream(
+      requestFor(server.origin),
+      new AbortController().signal,
+      async (response) => {
+        for await (const _chunk of response.body) {
+          // Consume to exercise the transport boundary.
+        }
+      },
+    )).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED" } });
+  });
+
   it("canonicalizes one bounded structured query through the real executor", async () => {
     const urls: string[] = [];
     const origin = "https://provider.example";

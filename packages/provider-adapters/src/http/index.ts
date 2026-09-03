@@ -13,5 +13,6 @@ export {
   type ProviderHttpRequest,
   type ProviderHttpRequestInput,
   type ProviderHttpResponse,
+  type ProviderHttpStreamResponse,
 } from "./contracts.js";
 export { composeProviderRequestTarget } from "./request-target.js";

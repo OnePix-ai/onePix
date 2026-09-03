@@ -4,6 +4,7 @@ import type {
   TextGenerationPort,
   TextGenerationRequest,
   TextGenerationResult,
+  TextGenerationStreamEvent,
 } from "@onepix/model-ports";
 import {
   LlmTextAdapter,
@@ -48,6 +49,13 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
     signal: AbortSignal,
   ): Promise<TextGenerationResult> {
     return this.#delegate.generate(requestValue, signal);
+  }
+
+  stream(
+    requestValue: TextGenerationRequest,
+    signal: AbortSignal,
+  ): AsyncIterable<TextGenerationStreamEvent> {
+    return this.#delegate.stream(requestValue, signal);
   }
 
   testConnection(signal: AbortSignal): Promise<void> {

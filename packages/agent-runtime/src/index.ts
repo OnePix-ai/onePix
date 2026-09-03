@@ -23,8 +23,10 @@ export {
 export {
   OpenAiAgentsConversationAdapter,
   type AgentConversationDecisionPort,
+  type AgentConversationDecisionOptions,
   type OpenAiAgentsConversationAdapterConfig,
 } from "./conversation-adapter.js";
+export { AgentConversationJsonStreamDecoder } from "./conversation-json-stream.js";
 export {
   OpenAiAgentsPlanningAdapter,
   type AgentPlanningExecutionKind,

@@ -201,16 +201,9 @@ async function plan(page: Page, goal: string): Promise<void> {
 }
 
 async function waitForReview(page: Page): Promise<void> {
-  await expect.poll(() => page.evaluate(async () =>
-    (await window.onePix.agent.current()).session
-  ), { timeout: 20_000 }).toMatchObject({
-    status: expect.stringMatching(/^(?:awaiting_approval|failed)$/u),
+  await expect(page.getByRole("heading", { name: "Plan review" }).last()).toBeVisible({
+    timeout: 20_000,
   });
-  const current = await page.evaluate(async () => (await window.onePix.agent.current()).session);
-  if (current?.status === "failed") {
-    throw new Error(`Agent planning failed: ${current.error?.code ?? "unknown"}`);
-  }
-  await expect(page.getByRole("heading", { name: "Plan review" }).last()).toBeVisible();
   await expect(page.getByRole("button", {
     name: /^(?:Approve and run|Approve generation)$/u,
   })).toBeEnabled();
@@ -486,21 +479,15 @@ test("keeps an Agent planning fallback visible without blanking the renderer", a
       page,
       `${PROVIDER_CONFIGURATION_FAILURE_MARKER} Create a diagnostic launch video.`,
     );
-    await expect.poll(() => page.evaluate(async () =>
-      (await window.onePix.agent.current()).session
-    ), { timeout: 20_000 }).toMatchObject({
-      error: {
-        diagnostic: {
-          reason: "provider_configuration_invalid",
-          stage: "model_planning",
-        },
-      },
-      status: "failed",
-    });
-
-    await expect(page.getByText(/Process details/iu)).toBeVisible();
-    await expect(page.getByRole("alert")).toContainText("provider_configuration_invalid");
-    await expect(page.getByRole("button", { name: "Generate plan" })).toBeEnabled();
+    const agentReply = page.locator(".task-session-assistant-bubble").last();
+    await expect(agentReply.getByText(/Process details/iu)).toBeVisible({ timeout: 20_000 });
+    await expect(agentReply.getByRole("alert")).toContainText(
+      "provider_configuration_invalid",
+    );
+    await expect(page.locator(".task-session-route > .inline-error")).toHaveCount(0);
+    await expect(page.getByRole("textbox", {
+      name: "Message",
+    })).toBeEnabled();
     await expect(page.locator("#root")).not.toBeEmpty();
     expect(rendererErrors).toEqual([]);
 
@@ -862,8 +849,8 @@ test("keeps Direct creation available when Agent planning has no provider", asyn
     await useEnglish(page);
     await waitForReady(page);
     await enterAgent(page);
-    const generate = page.getByRole("button", { exact: true, name: "Generate plan" });
-    await expect(generate).toBeDisabled();
+    const start = page.getByRole("button", { exact: true, name: "Start" });
+    await expect(start).toBeDisabled();
     await expect(page.getByText("Agent planning unavailable")).toBeVisible();
     await expect(page.locator("#root")).not.toBeEmpty();
     await page.getByRole("switch", { name: "Manual parameters" }).click();

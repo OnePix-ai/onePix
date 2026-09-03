@@ -238,7 +238,6 @@ const e2eNavigationState = {
   historyDeleteConfirmations: 0,
   historyExportSelections: 0,
   historyFixtureCapabilities: false,
-  historyImportSelections: 0,
   historyVideoSaveFixtureCapabilities: false,
   historyVideoSaveSelections: 0,
   restoreFailures: 0,
@@ -376,11 +375,6 @@ async function bootstrap(): Promise<void> {
     process.env.ONEPIX_HISTORY_STORAGE_FIXTURES,
   );
   e2eNavigationState.historyFixtureCapabilities = historyFixtureCapabilities;
-  const historyImportRoot = historyFixtureCapabilities
-    ? await canonicalE2eFixtureDirectory(
-        process.env.ONEPIX_HISTORY_STORAGE_IMPORT_ROOT,
-      )
-    : undefined;
   const historyExportRoot = historyFixtureCapabilities
     ? await canonicalE2eFixtureDirectory(
         process.env.ONEPIX_HISTORY_STORAGE_EXPORT_ROOT,
@@ -1200,25 +1194,6 @@ async function bootstrap(): Promise<void> {
         return { destinationPath: selected, replace };
       },
     },
-    historyImport: {
-      async select(signal) {
-        signal.throwIfAborted();
-        if (historyFixtureCapabilities) {
-          e2eNavigationState.historyImportSelections += 1;
-          return e2eNavigationState.historyImportSelections === 1
-            ? historyImportRoot
-            : undefined;
-        }
-        const result = await dialog.showOpenDialog({
-          properties: ["openDirectory"],
-        });
-        signal.throwIfAborted();
-        const selected = result.filePaths[0];
-        return result.canceled || selected === undefined
-          ? undefined
-          : normalize(selected);
-      },
-    },
     historyVideoSave: {
       async select(taskId, signal) {
         signal.throwIfAborted();
@@ -1252,8 +1227,6 @@ async function bootstrap(): Promise<void> {
       },
     },
     nextHistoryExportGrantId: () =>
-      `history_grant_${randomUUID().replaceAll("-", "")}`,
-    nextHistoryImportGrantId: () =>
       `history_grant_${randomUUID().replaceAll("-", "")}`,
     nextHistoryVideoSaveGrantId: () =>
       `history_grant_${randomUUID().replaceAll("-", "")}`,
@@ -1835,7 +1808,6 @@ function snapshotDesktopDiagnostics(): {
   historyDeleteConfirmations: number;
   historyExportSelections: number;
   historyFixtureCapabilities: boolean;
-  historyImportSelections: number;
   historyVideoSaveFixtureCapabilities: boolean;
   historyVideoSaveSelections: number;
   restoreFailures: number;
@@ -1873,7 +1845,6 @@ function snapshotDesktopDiagnostics(): {
     historyDeleteConfirmations: e2eNavigationState.historyDeleteConfirmations,
     historyExportSelections: e2eNavigationState.historyExportSelections,
     historyFixtureCapabilities: e2eNavigationState.historyFixtureCapabilities,
-    historyImportSelections: e2eNavigationState.historyImportSelections,
     historyVideoSaveFixtureCapabilities:
       e2eNavigationState.historyVideoSaveFixtureCapabilities,
     historyVideoSaveSelections: e2eNavigationState.historyVideoSaveSelections,

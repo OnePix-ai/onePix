@@ -42,6 +42,7 @@ export {
   managedToolTraceEntrySchema,
   textGenerationRequestSchema,
   textGenerationResultSchema,
+  textGenerationStreamEventSchema,
   textResponseFormatSchema,
   textTokenUsageSchema,
   type ManagedTextGenerationPort,
@@ -54,6 +55,7 @@ export {
   type TextGenerationPort,
   type TextGenerationRequest,
   type TextGenerationResult,
+  type TextGenerationStreamEvent,
   type TextResponseFormat,
   type TextTokenUsage,
 } from "./text.js";
