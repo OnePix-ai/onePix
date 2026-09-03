@@ -288,6 +288,18 @@ describe("TaskSessionRoute", () => {
     expect(screen.queryByRole("heading", { name: "2 of 2 complete" })).toBeNull();
   });
 
+  it("renders conversation task settings as one read-only status row", async () => {
+    renderRoute();
+
+    const settings = await screen.findByRole("group", { name: "任务设置" });
+    expect(within(settings).getByText("兔子短片")).toBeDefined();
+    expect(within(settings).getByText("未选择项目")).toBeDefined();
+    expect(within(settings).getByText("全局空间")).toBeDefined();
+    expect(within(settings).queryByRole("button")).toBeNull();
+    expect(settings.querySelector("[aria-expanded]")).toBeNull();
+    expect(settings.querySelector(".collapsible-settings__panel")).toBeNull();
+  });
+
   it("restores persisted turns, folds process details in the reply, and uses one Start control", async () => {
     const { generate, onChanged, send } = renderRoute();
     expect(await screen.findByText("你希望画风偏卡通还是写实？")).toBeDefined();

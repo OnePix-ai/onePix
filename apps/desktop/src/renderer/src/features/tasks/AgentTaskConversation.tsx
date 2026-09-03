@@ -3,7 +3,6 @@ import type { AgentPlanSummaryV1, TaskSessionDetailViewV1 } from "@onepix/contra
 import type { TaskAgentCompositionV1 } from "@onepix/domain";
 import {
   Bot,
-  ChevronDown,
   LoaderCircle,
   Paperclip,
   Play,
@@ -354,32 +353,23 @@ function TurnFailure({ failure }: { readonly failure: TaskConversationFailure })
 
 function TaskSettingsSummary({ detail }: { readonly detail: TaskSessionDetailViewV1 }): React.JSX.Element {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
   return (
-    <div className="new-task-settings collapsible-settings">
-      <button
-        aria-expanded={open}
-        aria-label={t("workspace.newTask.settings")}
-        className="new-task-settings-summary collapsible-settings__summary"
-        onClick={() => setOpen((current) => !current)}
-        type="button"
-      >
-        <span className="new-task-settings-heading collapsible-settings__heading">
-          <Settings2 aria-hidden="true" size={15} />
-          {t("workspace.newTask.settings")}
-        </span>
-        <span className="new-task-settings-chips collapsible-settings__chips">
-          <span>{detail.display_title}</span>
-          <span>{detail.project_id ?? t("workspace.newTask.summaryNoProject")}</span>
-          <span>{t(detail.output_policy === "project"
-            ? "workspace.newTask.outputProject"
-            : "workspace.newTask.outputGlobal")}</span>
-        </span>
-        <ChevronDown aria-hidden="true" className="collapsible-settings__chevron" size={16} />
-      </button>
-      <div className="new-task-context-controls collapsible-settings__panel" hidden={!open}>
-        <p>{detail.display_title}</p>
-      </div>
+    <div
+      aria-label={t("workspace.newTask.settings")}
+      className="new-task-settings collapsible-settings task-settings-status"
+      role="group"
+    >
+      <span className="new-task-settings-heading collapsible-settings__heading">
+        <Settings2 aria-hidden="true" size={15} />
+        {t("workspace.newTask.settings")}
+      </span>
+      <span className="new-task-settings-chips collapsible-settings__chips">
+        <span>{detail.display_title}</span>
+        <span>{detail.project_id ?? t("workspace.newTask.summaryNoProject")}</span>
+        <span>{t(detail.output_policy === "project"
+          ? "workspace.newTask.outputProject"
+          : "workspace.newTask.outputGlobal")}</span>
+      </span>
     </div>
   );
 }

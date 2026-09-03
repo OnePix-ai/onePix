@@ -1230,6 +1230,15 @@ button:disabled {
   width: 100%;
 }
 
+.task-settings-status {
+  align-items: center;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 38px;
+  padding: 6px 10px;
+}
+
 .collapsible-settings__heading,
 .collapsible-settings__chips {
   align-items: center;
