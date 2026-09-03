@@ -1422,7 +1422,7 @@ export const zhCN = Object.freeze({
   "agent.modelSettings.video": "视频",
   "agent.modelSettings.speech": "语音",
   "agent.modelSettings.transcription": "转写",
-  "agent.modelSettings.automatic": "【自动】",
+  "agent.modelSettings.automatic": "自动",
   "agent.modelSettings.settingsDefault": "设置默认值：{model}",
   "agent.modelSettings.noDefault": "未配置默认模型",
   "agent.modelSettings.unavailable": "不可用的模型选择",
