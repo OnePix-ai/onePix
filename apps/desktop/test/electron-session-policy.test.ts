@@ -22,12 +22,20 @@ class FakeElectronSession implements ElectronSessionLike {
         callback: (result: { responseHeaders: Record<string, string[]> }) => void,
       ) => void)
     | null = null;
-  permissionCheckHandler: ((...args: unknown[]) => boolean) | null = null;
+  permissionCheckHandler:
+    | ((
+        webContents: unknown,
+        permission: string,
+        requestingOrigin: string,
+        details?: { readonly isMainFrame?: boolean; readonly requestingUrl?: string },
+      ) => boolean)
+    | null = null;
   permissionRequestHandler:
     | ((
         webContents: unknown,
         permission: string,
         callback: (allowed: boolean) => void,
+        details?: { readonly isMainFrame: boolean; readonly requestingUrl: string },
       ) => void)
     | null = null;
 
@@ -83,7 +91,7 @@ describe("createElectronSessionPolicyAdapter", () => {
     expect(headerResult).toEqual({
       responseHeaders: { "Content-Security-Policy": [contentSecurityPolicy] },
     });
-    expect(session.permissionCheckHandler?.()).toBe(false);
+    expect(session.permissionCheckHandler?.(null, "camera", "onepix://app")).toBe(false);
     const decisions: boolean[] = [];
     session.permissionRequestHandler?.({}, "camera", (allowed) => decisions.push(allowed));
     expect(decisions).toEqual([false]);
@@ -93,5 +101,32 @@ describe("createElectronSessionPolicyAdapter", () => {
     expect(session.headersReceived).toBeNull();
     expect(session.permissionCheckHandler).toBeNull();
     expect(session.permissionRequestHandler).toBeNull();
+  });
+
+  it("preserves trusted fullscreen request details through the Electron adapter", () => {
+    const session = new FakeElectronSession();
+    const adapter = createElectronSessionPolicyAdapter(session);
+    const dispose = installSessionPolicy(adapter);
+    const details = {
+      isMainFrame: true,
+      requestingUrl: "onepix://app/index.html#tasks",
+    };
+    const decisions: boolean[] = [];
+
+    expect(session.permissionCheckHandler?.(
+      null,
+      "fullscreen",
+      "onepix://app",
+      details,
+    )).toBe(true);
+    session.permissionRequestHandler?.(
+      {},
+      "fullscreen",
+      (allowed) => decisions.push(allowed),
+      details,
+    );
+    expect(decisions).toEqual([true]);
+
+    dispose();
   });
 });

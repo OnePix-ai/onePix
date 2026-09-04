@@ -8,11 +8,21 @@ type HeadersReceivedListener = (
   details: { responseHeaders?: Record<string, string[]> },
   callback: (result: { responseHeaders: Record<string, string[]> }) => void,
 ) => void;
-type PermissionCheckHandler = (...args: unknown[]) => boolean;
+interface PermissionDetails {
+  readonly isMainFrame?: boolean;
+  readonly requestingUrl?: string;
+}
+type PermissionCheckHandler = (
+  webContents: unknown,
+  permission: string,
+  requestingOrigin: string,
+  details?: PermissionDetails,
+) => boolean;
 type PermissionRequestHandler = (
   webContents: unknown,
   permission: string,
   callback: (allowed: boolean) => void,
+  details?: PermissionDetails,
 ) => void;
 
 export interface ElectronSessionLike {
@@ -44,8 +54,8 @@ export function createElectronSessionPolicyAdapter(
       electronSession.setPermissionRequestHandler(
         handler === null
           ? null
-          : (webContents, permission, callback) =>
-              handler(webContents, permission, callback),
+          : (webContents, permission, callback, details) =>
+              handler(webContents, permission, callback, details),
       );
     },
     webRequest: {

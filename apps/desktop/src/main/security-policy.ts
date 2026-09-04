@@ -12,11 +12,21 @@ export const trustedAppOrigin = "onepix://app";
 export const trustedAppUrl = "onepix://app/index.html";
 
 type Dispose = () => void;
-type PermissionCheckHandler = (...args: unknown[]) => boolean;
+interface PermissionDetails {
+  readonly isMainFrame?: boolean;
+  readonly requestingUrl?: string;
+}
+type PermissionCheckHandler = (
+  webContents: unknown,
+  permission: string,
+  requestingOrigin: string,
+  details?: PermissionDetails,
+) => boolean;
 type PermissionRequestHandler = (
   webContents: unknown,
   permission: string,
   callback: (allowed: boolean) => void,
+  details?: PermissionDetails,
 ) => void;
 
 export interface SessionPolicyAdapter {
@@ -109,6 +119,18 @@ function retryFailedInstallCleanup(session: SessionPolicyAdapter): void {
   }
 }
 
+function isTrustedFullscreenRequest(
+  permission: string,
+  requestingOrigin: string,
+  details: PermissionDetails | undefined,
+): boolean {
+  return permission === "fullscreen" &&
+    requestingOrigin === trustedAppOrigin &&
+    details?.isMainFrame === true &&
+    details.requestingUrl !== undefined &&
+    isTrustedNavigationUrl(details.requestingUrl);
+}
+
 export function installSessionPolicy(session: SessionPolicyAdapter): Dispose {
   retryFailedInstallCleanup(session);
   const current = activePolicies.get(session);
@@ -139,10 +161,17 @@ export function installSessionPolicy(session: SessionPolicyAdapter): Dispose {
     }));
     cleanupActions.unshift(disposeHeaders);
 
-    session.setPermissionCheckHandler(() => false);
+    session.setPermissionCheckHandler(
+      (_webContents, permission, requestingOrigin, details) =>
+        isTrustedFullscreenRequest(permission, requestingOrigin, details),
+    );
     cleanupActions.unshift(() => session.setPermissionCheckHandler(null));
 
-    session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+    session.setPermissionRequestHandler(
+      (_webContents, permission, callback, details) => callback(
+        isTrustedFullscreenRequest(permission, trustedAppOrigin, details),
+      ),
+    );
     cleanupActions.unshift(() => session.setPermissionRequestHandler(null));
   } catch {
     const rollback = new RetryableCleanup(cleanupActions);

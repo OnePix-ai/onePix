@@ -7,6 +7,8 @@ import {
   contentSecurityPolicy,
   installSessionPolicy,
   secureWebPreferences,
+  trustedAppOrigin,
+  trustedAppUrl,
   type SessionPolicyAdapter,
 } from "../src/main/security-policy.js";
 
@@ -19,9 +21,21 @@ class FakeSession implements SessionPolicyAdapter {
         responseHeaders: Record<string, string[]>;
       })
     | undefined;
-  permissionCheckHandler: ((...args: unknown[]) => boolean) | undefined;
+  permissionCheckHandler:
+    | ((
+        webContents: unknown,
+        permission: string,
+        requestingOrigin: string,
+        details?: { readonly isMainFrame?: boolean; readonly requestingUrl?: string },
+      ) => boolean)
+    | undefined;
   permissionRequestHandler:
-    | ((webContents: unknown, permission: string, callback: (allowed: boolean) => void) => void)
+    | ((
+        webContents: unknown,
+        permission: string,
+        callback: (allowed: boolean) => void,
+        details?: { readonly isMainFrame: boolean; readonly requestingUrl: string },
+      ) => void)
     | undefined;
   failInstallAt: PolicyStep | undefined;
   readonly cleanupFailures = new Map<PolicyStep, number>();
@@ -51,7 +65,7 @@ class FakeSession implements SessionPolicyAdapter {
     },
   };
 
-  setPermissionCheckHandler(handler: ((...args: unknown[]) => boolean) | null): void {
+  setPermissionCheckHandler(handler: FakeSession["permissionCheckHandler"] | null): void {
     if (handler === null) {
       this.cleanup("permissionCheck", () => {
         this.permissionCheckHandler = undefined;
@@ -64,7 +78,12 @@ class FakeSession implements SessionPolicyAdapter {
 
   setPermissionRequestHandler(
     handler:
-      | ((webContents: unknown, permission: string, callback: (allowed: boolean) => void) => void)
+      | ((
+          webContents: unknown,
+          permission: string,
+          callback: (allowed: boolean) => void,
+          details?: { readonly isMainFrame: boolean; readonly requestingUrl: string },
+        ) => void)
       | null,
   ): void {
     if (handler === null) {
@@ -251,14 +270,38 @@ describe("main security policy", () => {
     );
   });
 
-  it("denies permission requests and checks", () => {
+  it("allows fullscreen only for the trusted main app document", () => {
     const session = new FakeSession();
     const dispose = installSessionPolicy(session);
     const decisions: boolean[] = [];
 
-    expect(session.permissionCheckHandler?.(null, "notifications", "onepix://app", {})).toBe(false);
-    session.permissionRequestHandler?.({}, "notifications", (allowed) => decisions.push(allowed));
-    expect(decisions).toEqual([false]);
+    expect(session.permissionCheckHandler?.(
+      null,
+      "fullscreen",
+      trustedAppOrigin,
+      { isMainFrame: true, requestingUrl: trustedAppUrl },
+    )).toBe(true);
+    session.permissionRequestHandler?.(
+      {},
+      "fullscreen",
+      (allowed) => decisions.push(allowed),
+      { isMainFrame: true, requestingUrl: `${trustedAppUrl}#tasks` },
+    );
+
+    for (const [permission, origin, details] of [
+      ["notifications", trustedAppOrigin, { isMainFrame: true, requestingUrl: trustedAppUrl }],
+      ["fullscreen", "onepix://other", { isMainFrame: true, requestingUrl: "onepix://other/index.html" }],
+      ["fullscreen", trustedAppOrigin, { isMainFrame: false, requestingUrl: trustedAppUrl }],
+    ] as const) {
+      expect(session.permissionCheckHandler?.(null, permission, origin, details)).toBe(false);
+      session.permissionRequestHandler?.(
+        {},
+        permission,
+        (allowed) => decisions.push(allowed),
+        details,
+      );
+    }
+    expect(decisions).toEqual([true, false, false, false]);
 
     dispose();
   });
@@ -310,7 +353,7 @@ describe("main security policy", () => {
         "Content-Security-Policy": [contentSecurityPolicy],
       },
     });
-    expect(session.permissionCheckHandler?.()).toBe(false);
+    expect(session.permissionCheckHandler?.(null, "camera", trustedAppOrigin)).toBe(false);
     const decisions: boolean[] = [];
     session.permissionRequestHandler?.({}, "camera", (allowed) => decisions.push(allowed));
     expect(decisions).toEqual([false]);
