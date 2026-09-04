@@ -8,6 +8,7 @@ import {
 const assetDefaultTemplateId = "onepix.1080x1920.asset-default";
 
 interface DesktopAgentPlanningTemplateCandidate {
+  readonly category: "static" | "image" | "video";
   readonly digest: string;
   readonly id: string;
   readonly version: string;
@@ -20,6 +21,9 @@ export interface DesktopAgentPlanningTemplateCatalog {
 export type DesktopAgentPlanningDefaultTemplateResolver = (
   kind: "standard" | "asset-based",
 ) => Promise<TemplateBundleRef>;
+export type DesktopAgentPlanningTemplateCategoryResolver = (
+  template: TemplateBundleRef,
+) => Promise<DesktopAgentPlanningTemplateCandidate["category"]>;
 
 function boundedTemplateReference(
   candidate: DesktopAgentPlanningTemplateCandidate,
@@ -59,5 +63,19 @@ export function createDesktopAgentPlanningDefaultTemplateResolver(
     const reference = boundedTemplateReference(selected);
     if (reference === undefined) throw missingDefaultTemplate();
     return reference;
+  };
+}
+
+export function createDesktopAgentPlanningTemplateCategoryResolver(
+  catalog: DesktopAgentPlanningTemplateCatalog,
+): DesktopAgentPlanningTemplateCategoryResolver {
+  return async (template) => {
+    const selected = (await catalog.list()).find((candidate) =>
+      candidate.id === template.id &&
+      candidate.version === template.version &&
+      candidate.digest === template.digest
+    );
+    if (selected === undefined) throw missingDefaultTemplate();
+    return selected.category;
   };
 }

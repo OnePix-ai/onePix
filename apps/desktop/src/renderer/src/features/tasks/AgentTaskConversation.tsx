@@ -9,7 +9,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useAgentSession } from "../../hooks/useAgentSession.js";
@@ -57,6 +57,9 @@ export function AgentTaskConversation({
     detail.agent_composition ?? emptyComposition,
   );
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  const timelineTaskSessionId = useRef(detail.task_session_id);
   const agent = useAgentSession(api.agent, utilityReady, { recoverExistingSession: false });
   const turns = useMemo(() => projectTaskConversation(detail.conversation), [detail.conversation]);
   const availability = agent.availability?.available === true ? agent.availability : undefined;
@@ -75,6 +78,15 @@ export function AgentTaskConversation({
   useEffect(() => {
     setComposition(detail.agent_composition ?? emptyComposition);
   }, [detail.agent_composition, detail.task_session_id]);
+
+  useLayoutEffect(() => {
+    const timeline = timelineRef.current;
+    if (timeline === null) return;
+    const taskChanged = timelineTaskSessionId.current !== detail.task_session_id;
+    timelineTaskSessionId.current = detail.task_session_id;
+    if (taskChanged) followLatest.current = true;
+    if (followLatest.current) timeline.scrollTop = timeline.scrollHeight;
+  }, [detail.task_session_id, operation, streamingReply?.text, turns]);
 
   const persistComposition = async (next: TaskAgentCompositionV1): Promise<void> => {
     setComposition(next);
@@ -158,7 +170,17 @@ export function AgentTaskConversation({
   };
   return (
     <section className="task-session-conversation" aria-label={t("agent.conversation.label")}>
-      <div className="task-session-timeline" role="log" aria-live="polite">
+      <div
+        aria-live="polite"
+        className="task-session-timeline"
+        onScroll={(event) => {
+          const timeline = event.currentTarget;
+          followLatest.current =
+            timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop <= 48;
+        }}
+        ref={timelineRef}
+        role="log"
+      >
         {turns.map((turn, index) => {
           const latest = index === turns.length - 1;
           const transientReply = streamingReply?.turnSequence === turn.user.sequence

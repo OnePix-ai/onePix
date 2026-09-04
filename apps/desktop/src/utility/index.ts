@@ -119,6 +119,7 @@ import { DesktopPlanningResearchPort } from "./agent/planning-research.js";
 import { loadCompiledAgentSkills } from "./agent/compiled-skills.js";
 import {
   createDesktopAgentPlanningDefaultTemplateResolver,
+  createDesktopAgentPlanningTemplateCategoryResolver,
 } from "./agent/planning-defaults.js";
 import { resolveAgentSpeechVoiceId } from "./agent/speech-voice.js";
 import {
@@ -1346,6 +1347,8 @@ const agentValidator = new PlanValidator();
 const agentNormalizer = new DeterministicAgentExecutionRequestNormalizer({
   resolveDefaultTemplate:
     createDesktopAgentPlanningDefaultTemplateResolver(templateCatalog),
+  resolveTemplateCategory:
+    createDesktopAgentPlanningTemplateCategoryResolver(templateCatalog),
   resolveSpeechVoiceId: agentFixtureEnabled
     ? async (_selection, requestedVoiceId) => requestedVoiceId ?? "fixture-voice"
     : (selection, requestedVoiceId) =>

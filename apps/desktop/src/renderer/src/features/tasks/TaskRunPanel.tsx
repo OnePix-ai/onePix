@@ -7,6 +7,9 @@ import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { historyStatusLabel } from "../history/history-format.js";
 
+const PENDING_LATEST_RETRY_LIMIT = 4;
+const PENDING_LATEST_RETRY_MS = 150;
+
 export function selectDefaultRun(
   runs: readonly TaskSessionRunSummaryV1[],
 ): TaskId | undefined {
@@ -28,7 +31,13 @@ export function TaskRunPanel({
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState<"export" | "load" | "resume" | "save">();
   const [reloadRevision, setReloadRevision] = useState(0);
+  const [retryRevision, setRetryRevision] = useState(0);
   const generation = useRef(0);
+  const observedRunIdentity = useRef<string | undefined>(undefined);
+  const pendingLatestSelection = useRef<TaskId | undefined>(undefined);
+  const pendingRetryAttempt = useRef(0);
+  const pendingRetryTimer = useRef<number | undefined>(undefined);
+  const runIdentity = runs.map((run) => run.task_id).join("|");
   const runKey = runs.map((run) => [
     run.task_id,
     run.status,
@@ -38,13 +47,43 @@ export function TaskRunPanel({
 
   useEffect(() => {
     const request = ++generation.current;
+    if (pendingRetryTimer.current !== undefined) {
+      window.clearTimeout(pendingRetryTimer.current);
+      pendingRetryTimer.current = undefined;
+    }
+    const firstRunObservation = observedRunIdentity.current === undefined;
+    const linkedRunsChanged = !firstRunObservation &&
+      observedRunIdentity.current !== runIdentity;
+    observedRunIdentity.current = runIdentity;
+    if (linkedRunsChanged) {
+      pendingLatestSelection.current = runs.at(-1)?.task_id;
+      pendingRetryAttempt.current = 0;
+    }
     if (runs.length === 0) {
       setDetails(new Map());
       setSelected(undefined);
+      pendingLatestSelection.current = undefined;
+      pendingRetryAttempt.current = 0;
       return;
     }
     setBusy("load");
     setError(undefined);
+    const schedulePendingRetry = (
+      availableDetails: ReadonlyMap<TaskId, HistoryDetailV1>,
+    ): void => {
+      const pending = pendingLatestSelection.current;
+      if (
+        pending === undefined ||
+        !runs.some(({ task_id: taskId }) => taskId === pending) ||
+        availableDetails.has(pending) ||
+        pendingRetryAttempt.current >= PENDING_LATEST_RETRY_LIMIT
+      ) return;
+      pendingRetryAttempt.current += 1;
+      pendingRetryTimer.current = window.setTimeout(() => {
+        pendingRetryTimer.current = undefined;
+        setRetryRevision((revision) => revision + 1);
+      }, PENDING_LATEST_RETRY_MS);
+    };
     void Promise.all(runs.map(async (run) => {
       try {
         return [run.task_id, await api.history.get(run.task_id)] as const;
@@ -55,26 +94,44 @@ export function TaskRunPanel({
       .then((entries) => {
         if (generation.current !== request) return;
         const available = entries.filter((entry) => entry !== undefined);
+        const next = new Map(available);
         if (available.length === 0) {
+          if (firstRunObservation && pendingLatestSelection.current === undefined) {
+            pendingLatestSelection.current = runs.at(-1)?.task_id;
+            pendingRetryAttempt.current = 0;
+          }
           setDetails(new Map());
           setError(t("taskSession.runs.loadFailed"));
+          schedulePendingRetry(next);
           return;
         }
-        const next = new Map(available);
         setDetails(next);
         setSelected((current) => {
+          const pending = pendingLatestSelection.current;
+          if (pending !== undefined && next.has(pending)) {
+            pendingLatestSelection.current = undefined;
+            pendingRetryAttempt.current = 0;
+            return pending;
+          }
           if (current !== undefined && next.has(current)) return current;
           return [...runs].reverse().find(({ task_id: id }) =>
             next.get(id)?.final_media !== undefined
           )?.task_id ?? [...runs].reverse().find(({ task_id: id }) => next.has(id))?.task_id;
         });
+        schedulePendingRetry(next);
       }, () => {
         if (generation.current === request) setError(t("taskSession.runs.loadFailed"));
       }).finally(() => {
         if (generation.current === request) setBusy(undefined);
       });
-    return () => { generation.current += 1; };
-  }, [api.history, reloadRevision, runKey, t]);
+    return () => {
+      generation.current += 1;
+      if (pendingRetryTimer.current !== undefined) {
+        window.clearTimeout(pendingRetryTimer.current);
+        pendingRetryTimer.current = undefined;
+      }
+    };
+  }, [api.history, reloadRevision, retryRevision, runIdentity, runKey, t]);
 
   const detail = selected === undefined ? undefined : details.get(selected);
   const orderedRuns = useMemo(() => [...runs].reverse(), [runKey]);
@@ -116,7 +173,15 @@ export function TaskRunPanel({
           <span className="sr-only">{t("taskSession.runs.select")}</span>
           <select
             aria-label={t("taskSession.runs.select")}
-            onChange={(event) => setSelected(event.currentTarget.value as TaskId)}
+            onChange={(event) => {
+              pendingLatestSelection.current = undefined;
+              pendingRetryAttempt.current = 0;
+              if (pendingRetryTimer.current !== undefined) {
+                window.clearTimeout(pendingRetryTimer.current);
+                pendingRetryTimer.current = undefined;
+              }
+              setSelected(event.currentTarget.value as TaskId);
+            }}
             value={selected ?? ""}
           >
             {orderedRuns.map((run) => (

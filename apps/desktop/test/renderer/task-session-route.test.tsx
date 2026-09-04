@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   TaskSessionDetailViewV1,
@@ -13,6 +13,7 @@ import { TaskSessionRoute } from "../../src/renderer/src/features/tasks/TaskSess
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 
 const ID = `task_session_${"a".repeat(26)}` as const;
+const NEXT_ID = `task_session_${"n".repeat(26)}` as const;
 
 function detail(revision = 1): TaskSessionDetailViewV1 {
   return {
@@ -109,9 +110,98 @@ function renderRoute(
   return { api, cancel, generate, onChanged, send };
 }
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe("TaskSessionRoute", () => {
+  it("does not publish the previous task detail under a newly selected task id", async () => {
+    const pending = deferred<TaskSessionDetailViewV1>();
+    const onDetailChange = vi.fn();
+    const api = {
+      agent: availableAgentApi(),
+      library: emptyLibraryApi(),
+      taskSession: {
+        get: vi.fn(async ({ task_session_id: taskSessionId }) =>
+          taskSessionId === ID ? detail() : pending.promise
+        ),
+        subscribe: vi.fn(() => () => undefined),
+      },
+    } as unknown as OnePixApi;
+    const route = (taskSessionId: typeof ID | typeof NEXT_ID) => (
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "zh-CN" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["zh-CN"]}
+      >
+        <TaskSessionRoute
+          api={api}
+          onDetailChange={onDetailChange}
+          taskSessionId={taskSessionId}
+          utilityReady
+        />
+      </LocaleProvider>
+    );
+    const rendered = render(route(ID));
+    await waitFor(() => expect(onDetailChange).toHaveBeenCalledWith(ID, detail()));
+    onDetailChange.mockClear();
+
+    rendered.rerender(route(NEXT_ID));
+
+    await waitFor(() => expect(onDetailChange).toHaveBeenCalled());
+    const nextTaskCalls = onDetailChange.mock.calls.filter(([taskSessionId]) =>
+      taskSessionId === NEXT_ID
+    );
+    expect(nextTaskCalls[0]?.[1]).toBeUndefined();
+  });
+
+  it("opens a durable Agent conversation at its latest message", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(900);
+
+    renderRoute();
+
+    const conversation = await screen.findByRole("log");
+    await waitFor(() => expect(conversation.scrollTop).toBe(900));
+  });
+
+  it("follows new durable messages only while the reader remains near the bottom", async () => {
+    let current = detail();
+    let listener: ((event: TaskSessionSubscriptionEventV1) => void) | undefined;
+    const api = {
+      agent: availableAgentApi(),
+      library: emptyLibraryApi(),
+      taskSession: {
+        get: vi.fn(async () => current),
+        subscribe: vi.fn((_taskSessionId, nextListener) => {
+          listener = nextListener;
+          return () => undefined;
+        }),
+      },
+    } as unknown as OnePixApi;
+    renderTaskRoute(api);
+    const conversation = await screen.findByRole("log");
+    Object.defineProperty(conversation, "clientHeight", { configurable: true, value: 300 });
+    Object.defineProperty(conversation, "scrollHeight", { configurable: true, value: 900 });
+
+    conversation.scrollTop = 200;
+    fireEvent.scroll(conversation);
+    current = appendUserMessage(current, 3, "读者向上滚动后的新消息", 2);
+    listener?.(subscriptionDetail(current, 1));
+    expect(await screen.findByText("读者向上滚动后的新消息")).toBeDefined();
+    expect(conversation.scrollTop).toBe(200);
+
+    conversation.scrollTop = 598;
+    fireEvent.scroll(conversation);
+    current = appendUserMessage(current, 4, "回到底部后的新消息", 3);
+    listener?.(subscriptionDetail(current, 2));
+    expect(await screen.findByText("回到底部后的新消息")).toBeDefined();
+    await waitFor(() => expect(conversation.scrollTop).toBe(900));
+  });
+
   it("keeps live Batch progress visible after the durable task route opens", async () => {
     const batchDetail: TaskSessionDetailViewV1 = {
       ...detail(),
@@ -164,6 +254,7 @@ describe("TaskSessionRoute", () => {
         subscribe: vi.fn(() => () => undefined),
       },
     } as unknown as OnePixApi;
+    const onDetailChange = vi.fn();
 
     render(
       <LocaleProvider
@@ -173,16 +264,19 @@ describe("TaskSessionRoute", () => {
         }}
         systemLanguages={["en-US"]}
       >
-        <TaskSessionRoute api={api} taskSessionId={ID} utilityReady />
+        <TaskSessionRoute
+          api={api}
+          onDetailChange={onDetailChange}
+          taskSessionId={ID}
+          utilityReady
+        />
       </LocaleProvider>,
     );
 
-    expect(await screen.findByRole("heading", { name: "2 of 2 complete" })).toBeDefined();
-    expect(screen.getAllByText(/^(?:Succeeded|Failed)$/u).map(({ textContent }) => textContent))
-      .toEqual(["Succeeded", "Failed"]);
-    expect(subscribe).toHaveBeenCalledWith("task_batch", expect.any(Function));
-    expect(screen.queryByText("Run details are temporarily unavailable.")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    await waitFor(() => expect(onDetailChange).toHaveBeenCalledWith(ID, batchDetail));
+    expect(screen.queryByRole("heading", { name: "2 of 2 complete" })).toBeNull();
+    expect(subscribe).not.toHaveBeenCalled();
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
     await waitFor(() => expect(cancel).toHaveBeenCalledWith("task_batch"));
   });
 
@@ -229,7 +323,11 @@ describe("TaskSessionRoute", () => {
         }}
         systemLanguages={["en-US"]}
       >
-        <TaskSessionRoute api={api} taskSessionId={ID} utilityReady />
+        <TaskSessionRoute
+          api={api}
+          taskSessionId={ID}
+          utilityReady
+        />
       </LocaleProvider>,
     );
 
@@ -272,6 +370,7 @@ describe("TaskSessionRoute", () => {
         subscribe: vi.fn(() => () => undefined),
       },
     } as unknown as OnePixApi;
+    const onDetailChange = vi.fn();
     render(
       <LocaleProvider
         settings={{
@@ -280,11 +379,17 @@ describe("TaskSessionRoute", () => {
         }}
         systemLanguages={["en-US"]}
       >
-        <TaskSessionRoute api={api} taskSessionId={ID} utilityReady />
+        <TaskSessionRoute
+          api={api}
+          onDetailChange={onDetailChange}
+          taskSessionId={ID}
+          utilityReady
+        />
       </LocaleProvider>,
     );
 
-    expect(await screen.findByText("Run details are temporarily unavailable.")).toBeDefined();
+    await waitFor(() => expect(onDetailChange).toHaveBeenCalledWith(ID, batchDetail));
+    expect(screen.queryByText("Run details are temporarily unavailable.")).toBeNull();
     expect(screen.queryByRole("heading", { name: "2 of 2 complete" })).toBeNull();
   });
 
@@ -711,6 +816,29 @@ function subscriptionDetail(
     sequence,
     task_session_id: ID,
     timestamp: "2026-09-02T00:00:05.000Z",
+  };
+}
+
+function appendUserMessage(
+  current: TaskSessionDetailViewV1,
+  sequence: number,
+  message: string,
+  revision: number,
+): TaskSessionDetailViewV1 {
+  return {
+    ...current,
+    conversation: [
+      ...current.conversation,
+      {
+        event_id: `task_session_event_${sequence.toString(36).padStart(26, "0")}`,
+        payload: { message, type: "user.message" },
+        schema_version: 1,
+        sequence,
+        task_session_id: ID,
+        timestamp: "2026-09-02T00:00:06.000Z",
+      },
+    ],
+    revision,
   };
 }
 

@@ -7,19 +7,22 @@ import type { OnePixApi } from "../../../../preload/api.js";
 import { useTaskSession } from "../../hooks/useTaskSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentTaskConversation } from "./AgentTaskConversation.js";
-import { BatchSessionRunPanel } from "./BatchSessionRunPanel.js";
 import { ManualTaskEditor } from "./ManualTaskEditor.js";
-import { TaskRunPanel } from "./TaskRunPanel.js";
 
 export function TaskSessionRoute({
   api,
   onChanged,
+  onDetailChange,
   onEditManual,
   taskSessionId,
   utilityReady,
 }: {
   readonly api: OnePixApi;
   readonly onChanged?: (revision: number) => void;
+  readonly onDetailChange?: (
+    taskSessionId: TaskSessionId,
+    detail: TaskSessionDetailViewV1 | undefined,
+  ) => void;
   readonly onEditManual?: (
     detail: TaskSessionDetailViewV1,
     preset: TaskCreationPresetV1 | undefined,
@@ -30,9 +33,15 @@ export function TaskSessionRoute({
   const { t } = useI18n();
   const state = useTaskSession(api.taskSession, taskSessionId, utilityReady);
   const revision = state.detail?.revision;
+  const publishedDetail = state.detail?.task_session_id === taskSessionId
+    ? state.detail
+    : undefined;
   useEffect(() => {
     if (revision !== undefined) onChanged?.(revision);
   }, [onChanged, revision]);
+  useEffect(() => {
+    onDetailChange?.(taskSessionId, publishedDetail);
+  }, [onDetailChange, publishedDetail, taskSessionId]);
   if (state.detail === undefined) {
     return (
       <section className="task-session-route task-session-route--state">
@@ -118,15 +127,6 @@ export function TaskSessionRoute({
           {...(state.operation === undefined ? {} : { operation: state.operation })}
           run={state.run}
         />
-      )}
-      {detail.manual_draft?.kind === "batch" ? (
-        <BatchSessionRunPanel
-          api={api}
-          runs={detail.runs}
-          topics={detail.manual_draft.topics}
-        />
-      ) : (
-        <TaskRunPanel api={api} runs={detail.runs} />
       )}
     </section>
   );

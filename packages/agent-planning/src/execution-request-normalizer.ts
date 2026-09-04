@@ -35,10 +35,86 @@ export interface AgentExecutionRequestNormalizerDependencies {
   resolveDefaultTemplate(
     kind: "standard" | "asset-based",
   ): Promise<TemplateBundleRef>;
+  resolveTemplateCategory(
+    template: TemplateBundleRef,
+  ): Promise<"static" | "image" | "video">;
   resolveSpeechVoiceId(
     selection: CapabilitySelection,
     requestedVoiceId: string | undefined,
   ): Promise<string | undefined>;
+}
+
+async function resolveTemplateCategory(
+  dependencies: AgentExecutionRequestNormalizerDependencies,
+  template: TemplateBundleRef,
+): Promise<"static" | "image" | "video"> {
+  try {
+    return await dependencies.resolveTemplateCategory(template);
+  } catch (error) {
+    if (error instanceof AgentPlanningFailure) throw error;
+    throw unexpectedInternalFailure();
+  }
+}
+
+function sameSelection(
+  selection: CapabilitySelection,
+  candidate: {
+    readonly model_id: string;
+    readonly profile_id: string;
+    readonly provider_id: string;
+    readonly workflow?: { readonly workflow_id: string } | undefined;
+  },
+): boolean {
+  return selection.model_id === candidate.model_id &&
+    selection.profile_id === candidate.profile_id &&
+    selection.provider_id === candidate.provider_id &&
+    selection.workflow_id === candidate.workflow?.workflow_id;
+}
+
+function normalizeStandardVisualSelection(
+  visual: ReturnType<typeof standardDraftInputSchema.parse>["visual"],
+  category: "static" | "image" | "video",
+  validation: PlanValidationContext,
+): ReturnType<typeof standardDraftInputSchema.parse>["visual"] {
+  if (category === "static") {
+    return {
+      mode: "none",
+      ...(visual.max_prompt_words === undefined
+        ? {}
+        : { max_prompt_words: visual.max_prompt_words }),
+      ...(visual.min_prompt_words === undefined
+        ? {}
+        : { min_prompt_words: visual.min_prompt_words }),
+    };
+  }
+  if ("mode" in visual) throw schemaMismatch();
+  const context = validation.context;
+  const selected = context.capability_catalog.find((candidate) =>
+    sameSelection(visual, candidate)
+  );
+  if (selected?.capabilities.includes(category) === true) return visual;
+
+  const automatic = context.resolved_model_policy?.schema_version === 2 &&
+    context.resolved_model_policy.automatic_execution.includes(category);
+  if (!automatic) throw schemaMismatch();
+  const replacement = context.capability_catalog.find((candidate) =>
+    candidate.capabilities.includes(category)
+  );
+  if (replacement === undefined) throw schemaMismatch();
+  return {
+    ...(visual.max_prompt_words === undefined
+      ? {}
+      : { max_prompt_words: visual.max_prompt_words }),
+    ...(visual.min_prompt_words === undefined
+      ? {}
+      : { min_prompt_words: visual.min_prompt_words }),
+    model_id: replacement.model_id,
+    profile_id: replacement.profile_id,
+    provider_id: replacement.provider_id,
+    ...(replacement.workflow === undefined
+      ? {}
+      : { workflow_id: replacement.workflow.workflow_id }),
+  };
 }
 
 function schemaMismatch(): AgentPlanningFailure {
@@ -163,20 +239,33 @@ export class DeterministicAgentExecutionRequestNormalizer
           const currentDraft = draft.template?.id === defaultTemplate.id
             ? { ...draft, template: defaultTemplate }
             : draft;
-          const resolvedDraft = currentDraft.speech.mode === "direct"
-            ? {
-              ...currentDraft,
-              speech: {
-                ...currentDraft.speech,
-                speed: currentDraft.speech.speed ?? 1,
-                voice_id: await resolveSpeechVoiceId(
-                  this.dependencies,
-                  currentDraft.speech.selection,
-                  currentDraft.speech.voice_id,
-                ),
-              },
-            }
-            : currentDraft;
+          const template = currentDraft.template ?? defaultTemplate;
+          const templateCategory = await resolveTemplateCategory(
+            this.dependencies,
+            template,
+          );
+          const visual = normalizeStandardVisualSelection(
+            currentDraft.visual,
+            templateCategory,
+            validation,
+          );
+          const resolvedDraft = {
+            ...currentDraft,
+            visual,
+            ...(currentDraft.speech.mode === "direct"
+              ? {
+                speech: {
+                  ...currentDraft.speech,
+                  speed: currentDraft.speech.speed ?? 1,
+                  voice_id: await resolveSpeechVoiceId(
+                    this.dependencies,
+                    currentDraft.speech.selection,
+                    currentDraft.speech.voice_id,
+                  ),
+                },
+              }
+              : {}),
+          };
           input = createStandardInput(resolvedDraft, {
             defaultTemplate,
           });

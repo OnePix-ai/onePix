@@ -208,6 +208,67 @@ button:disabled {
   overflow: auto;
 }
 
+.workspace-context:has(.workspace-task-context) {
+  overflow: hidden;
+}
+
+.workspace-task-context {
+  display: grid;
+  height: 100%;
+  min-height: 0;
+}
+
+.workspace-task-context__pane {
+  min-height: 0;
+  overflow: auto;
+}
+
+.workspace-task-context__resize-handle {
+  align-items: center;
+  cursor: row-resize;
+  display: flex;
+  justify-content: center;
+  outline: none;
+  position: relative;
+  touch-action: none;
+  z-index: 2;
+}
+
+.workspace-task-context__resize-handle::before {
+  background: var(--color-border);
+  content: "";
+  height: 1px;
+  inset: 4px 0 auto;
+  position: absolute;
+}
+
+.workspace-task-context__resize-handle span {
+  background: var(--color-text-muted);
+  border-radius: 999px;
+  height: 3px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  width: 28px;
+  z-index: 1;
+}
+
+.workspace-task-context__resize-handle:hover span,
+.workspace-task-context__resize-handle:focus-visible span {
+  opacity: 1;
+}
+
+.workspace-task-context__output .task-run-panel,
+.workspace-task-context__output .batch-activity {
+  border: 0;
+  border-radius: 0;
+  min-height: 100%;
+  padding: 14px;
+}
+
+.workspace-task-context__output .task-run-video {
+  max-height: min(38vh, 360px);
+}
+
 .workspace-context-rail {
   align-items: flex-start;
   background: var(--color-surface);
@@ -1475,6 +1536,15 @@ button:disabled {
 .workspace-drawer-panel--right {
   margin-left: auto;
   width: min(90vw, 360px);
+}
+
+.workspace-drawer-panel--right:has(.workspace-task-context) {
+  overflow: hidden;
+}
+
+.workspace-drawer-panel--right .workspace-drawer-content:has(.workspace-task-context) {
+  height: 100%;
+  overflow: hidden;
 }
 
 .workspace-drawer-panel--left .workspace-drawer-content {

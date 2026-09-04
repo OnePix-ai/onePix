@@ -42,6 +42,20 @@ function validationFor(
   capabilityRequirements: readonly string[] = [],
 ): PlanValidationContext {
   return {
+    context: {
+      capability_catalog: [{
+        alias: "Fixture",
+        capabilities: ["image"],
+        model_display_name: "Fixture model",
+        provider_display_name: "Fixture",
+        ...selection,
+      }],
+      resolved_model_policy: {
+        automatic_execution: ["image"],
+        execution: {},
+        schema_version: 2,
+      },
+    },
     request: agentPlanRequestV2Schema.parse({
       agent_session_id: `agt_${"6".repeat(32)}`,
       budget,
@@ -55,7 +69,7 @@ function validationFor(
       skill_set_version: "1.0.0",
       target_artifacts: [targetArtifact],
     }),
-  } as PlanValidationContext;
+  } as unknown as PlanValidationContext;
 }
 
 function candidateWith(executionRequest: unknown) {
@@ -91,10 +105,15 @@ function candidateWith(executionRequest: unknown) {
   });
 }
 
-function normalizer() {
+function normalizer(
+  templateCategory: "static" | "image" | "video" = "image",
+) {
   return new DeterministicAgentExecutionRequestNormalizer({
     async resolveDefaultTemplate(kind) {
       return kind === "standard" ? defaultTemplate : assetDefaultTemplate;
+    },
+    async resolveTemplateCategory() {
+      return templateCategory;
     },
     async resolveSpeechVoiceId(_selection, requestedVoiceId) {
       if (requestedVoiceId === undefined) return "longanhuan_v3.6";
@@ -279,6 +298,147 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
     });
   });
 
+  test("replaces an automatic visual selection that cannot satisfy the resolved template", async () => {
+    const videoSelection = {
+      model_id: "video-only-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "fixture-provider",
+    } as const;
+    const imageSelection = {
+      model_id: "image-model",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "fixture-provider",
+    } as const;
+    const draft = candidateWith({
+      input: {
+        mode: "generate",
+        schema_version: 2,
+        speech: { mode: "direct", selection },
+        text: "Create five concise scenes.",
+        text_selection: selection,
+        visual: { ...videoSelection, max_prompt_words: 80, min_prompt_words: 20 },
+      },
+      kind: "standard",
+    });
+    const validation = {
+      ...validationFor("standard"),
+      context: {
+        capability_catalog: [
+          {
+            alias: "Video",
+            capabilities: ["video"],
+            model_display_name: "Video model",
+            provider_display_name: "Fixture",
+            ...videoSelection,
+          },
+          {
+            alias: "Image",
+            capabilities: ["image"],
+            model_display_name: "Image model",
+            provider_display_name: "Fixture",
+            ...imageSelection,
+          },
+        ],
+        resolved_model_policy: {
+          automatic_execution: ["image", "video"],
+          execution: {},
+          schema_version: 2,
+        },
+      },
+    } as unknown as PlanValidationContext;
+
+    const normalized = await normalizer().normalize(draft, validation);
+
+    expect(normalized.execution_request).toMatchObject({
+      input: {
+        visual: {
+          ...imageSelection,
+          max_prompt_words: 80,
+          min_prompt_words: 20,
+        },
+      },
+      kind: "standard",
+    });
+  });
+
+  test("disables provider-backed visuals for a static template", async () => {
+    const draft = candidateWith({
+      input: {
+        mode: "generate",
+        schema_version: 2,
+        speech: { mode: "direct", selection },
+        text: "Create five concise scenes.",
+        text_selection: selection,
+        visual: { ...selection, max_prompt_words: 80, min_prompt_words: 20 },
+      },
+      kind: "standard",
+    });
+
+    const normalized = await normalizer("static").normalize(
+      draft,
+      validationFor("standard"),
+    );
+
+    expect(normalized.execution_request).toMatchObject({
+      input: {
+        visual: {
+          mode: "none",
+          max_prompt_words: 80,
+          min_prompt_words: 20,
+        },
+      },
+      kind: "standard",
+    });
+  });
+
+  test("rejects an explicit visual selection that cannot satisfy the resolved template", async () => {
+    const videoSelection = {
+      model_id: "video-only-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "fixture-provider",
+    } as const;
+    const imageSelection = {
+      model_id: "image-model",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "fixture-provider",
+    } as const;
+    const draft = candidateWith({
+      input: {
+        mode: "generate",
+        schema_version: 2,
+        speech: { mode: "direct", selection },
+        text: "Create five concise scenes.",
+        text_selection: selection,
+        visual: videoSelection,
+      },
+      kind: "standard",
+    });
+    const validation = {
+      ...validationFor("standard"),
+      context: {
+        capability_catalog: [{
+          alias: "Video",
+          capabilities: ["video"],
+          model_display_name: "Video model",
+          provider_display_name: "Fixture",
+          ...videoSelection,
+        }],
+        resolved_model_policy: {
+          automatic_execution: ["video"],
+          execution: { image: imageSelection },
+          schema_version: 2,
+        },
+      },
+    } as unknown as PlanValidationContext;
+
+    const failure = await captureFailure(normalizer().normalize(draft, validation));
+
+    expect(failure).toMatchObject({
+      code: "invalid_model_output",
+      diagnostic: { reason: "model_output_schema_mismatch", stage: "plan_validation" },
+    });
+  });
+
   test("rejects a direct Speech voice outside the selected model catalog", async () => {
     const draft = candidateWith({
       input: {
@@ -396,6 +556,9 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
       async resolveDefaultTemplate() {
         throw missingDefault;
       },
+      async resolveTemplateCategory() {
+        return "image";
+      },
       async resolveSpeechVoiceId() {
         return "longanhuan_v3.6";
       },
@@ -423,6 +586,9 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
     const failingNormalizer = new DeterministicAgentExecutionRequestNormalizer({
       async resolveDefaultTemplate() {
         throw new Error(secret);
+      },
+      async resolveTemplateCategory() {
+        return "image";
       },
       async resolveSpeechVoiceId() {
         return "longanhuan_v3.6";

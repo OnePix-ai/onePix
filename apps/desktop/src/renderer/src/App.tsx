@@ -32,6 +32,8 @@ import { TaskResourceStatus } from "./features/tasks/TaskResourceStatus.js";
 import type { TaskFileReferenceTarget } from "./features/tasks/task-file-reference.js";
 import { WorkspaceContextPanel } from "./features/workspace/WorkspaceContextPanel.js";
 import { WorkspaceShell } from "./features/workspace/WorkspaceShell.js";
+import { WorkspaceTaskContextPanel } from
+  "./features/workspace/WorkspaceTaskContextPanel.js";
 import {
   clampWorkspacePanelWidths,
   initialWorkspaceState,
@@ -90,6 +92,10 @@ function Workbench(): React.JSX.Element {
   const [historyRefreshRevision, setHistoryRefreshRevision] = useState(0);
   const [libraryDetail, setLibraryDetail] = useState<React.ReactNode>();
   const [renderStyleDetail, setRenderStyleDetail] = useState<React.ReactNode>();
+  const [taskSessionDetailState, setTaskSessionDetailState] = useState<{
+    readonly detail: TaskSessionDetailViewV1 | undefined;
+    readonly taskSessionId: TaskSessionDetailViewV1["task_session_id"];
+  }>();
   const [workflowActive, setWorkflowActive] = useState(false);
   const [workflowCatalogRevision, setWorkflowCatalogRevision] = useState(0);
   const healthGeneration = useRef(0);
@@ -178,6 +184,12 @@ function Workbench(): React.JSX.Element {
 
   const workflowCatalogChanged = useCallback(() => {
     setWorkflowCatalogRevision((revision) => revision + 1);
+  }, []);
+  const taskSessionDetailChanged = useCallback((
+    taskSessionId: TaskSessionDetailViewV1["task_session_id"],
+    detail: TaskSessionDetailViewV1 | undefined,
+  ): void => {
+    setTaskSessionDetailState({ detail, taskSessionId });
   }, []);
 
   const useTemplate = useCallback((
@@ -357,6 +369,11 @@ function Workbench(): React.JSX.Element {
     navigate({ group: historyGroup, kind: "task", task_id: taskId });
   }, [historyGroup, navigate]);
 
+  const activeTaskSessionDetail = workspace.destination.kind === "task-session" &&
+      editingManualSession?.task_session_id !== workspace.destination.task_session_id &&
+      taskSessionDetailState?.taskSessionId === workspace.destination.task_session_id
+    ? taskSessionDetailState.detail
+    : undefined;
   const fileProjectId = workspace.destination.kind === "project"
     ? workspace.destination.project_id
     : workspace.destination.kind === "new-task" || (
@@ -364,7 +381,7 @@ function Workbench(): React.JSX.Element {
       editingManualSession?.task_session_id === workspace.destination.task_session_id
     )
     ? workspace.newTask.project_id
-    : undefined;
+    : activeTaskSessionDetail?.project_id;
   const fileProject = fileProjectId === undefined
     ? undefined
     : projects.find(({ project_id }) => project_id === fileProjectId);
@@ -439,6 +456,7 @@ function Workbench(): React.JSX.Element {
       <TaskSessionRoute
         api={api}
         onChanged={taskSessionChanged}
+        onDetailChange={taskSessionDetailChanged}
         onEditManual={editManualTask}
         taskSessionId={workspace.destination.task_session_id}
         utilityReady={health === "ready"}
@@ -548,6 +566,17 @@ function Workbench(): React.JSX.Element {
         onCollapse={closeContext}
         title={configurationLabel(workspace.destination.section, t)}
         variant="library"
+      />
+    )
+    : activeTaskSessionDetail !== undefined && activeTaskSessionDetail.runs.length > 0
+    ? (
+      <WorkspaceTaskContextPanel
+        api={api}
+        available={fileProject === undefined || fileProject.availability === "available"}
+        detail={activeTaskSessionDetail}
+        onCollapse={closeContext}
+        scope={fileScope}
+        scopeRevision={fileProject?.revision}
       />
     )
     : fileContext;

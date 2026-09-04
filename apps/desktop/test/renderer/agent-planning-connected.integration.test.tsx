@@ -407,6 +407,9 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
       async resolveDefaultTemplate() {
         return TEMPLATE;
       },
+      async resolveTemplateCategory() {
+        return "image";
+      },
       async resolveSpeechVoiceId(_selection, requestedVoiceId) {
         return requestedVoiceId ?? "zh-CN-YunjianNeural";
       },

@@ -31,6 +31,14 @@ const newer: TaskSessionRunSummaryV1 = {
 
 afterEach(() => cleanup());
 
+function deferred<Value>() {
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 describe("TaskRunPanel", () => {
   it("keeps the latest successful artifact selected and exposes save/export parity", async () => {
     expect(selectDefaultRun([older, newer])).toBe("task_older");
@@ -100,6 +108,182 @@ describe("TaskRunPanel", () => {
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
     expect(await screen.findByRole("button", { name: "保存最终视频" }))
       .not.toHaveProperty("disabled", true);
+  });
+
+  it("selects a newly linked run while preserving the selection for status-only refreshes", async () => {
+    const latest: TaskSessionRunSummaryV1 = {
+      artifact_available: false,
+      ordinal: 3,
+      selected: true,
+      status: "running",
+      task_id: "task_latest",
+      updated_at: "2026-09-02T00:03:00.000Z",
+    };
+    const get = vi.fn(async (taskId: string) => ({
+      export_eligible: false,
+      summary: { status: taskId === "task_latest" ? "running" : "failed", task_id: taskId },
+    } as unknown as HistoryDetailV1));
+    const api = { history: { get } } as unknown as OnePixApi;
+    const localized = (runs: readonly TaskSessionRunSummaryV1[]) => (
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "zh-CN" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["zh-CN"]}
+      >
+        <TaskRunPanel api={api} runs={runs} />
+      </LocaleProvider>
+    );
+    const rendered = render(localized([older, newer]));
+    const select = await screen.findByRole("combobox", { name: "选择生成版本" });
+    await userEvent.selectOptions(select, "task_newer");
+    expect((select as HTMLSelectElement).value).toBe("task_newer");
+
+    rendered.rerender(localized([older, newer, latest]));
+    await waitFor(() => expect((screen.getByRole("combobox", {
+      name: "选择生成版本",
+    }) as HTMLSelectElement).value).toBe("task_latest"));
+
+    rendered.rerender(localized([older, newer, {
+      ...latest,
+      status: "failed",
+      updated_at: "2026-09-02T00:04:00.000Z",
+    }]));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(8));
+    expect((screen.getByRole("combobox", {
+      name: "选择生成版本",
+    }) as HTMLSelectElement).value).toBe("task_latest");
+  });
+
+  it("keeps following a new version until its history detail becomes readable", async () => {
+    const latest: TaskSessionRunSummaryV1 = {
+      artifact_available: false,
+      ordinal: 3,
+      selected: true,
+      status: "running",
+      task_id: "task_eventually_available",
+      updated_at: "2026-09-02T00:03:00.000Z",
+    };
+    let latestReads = 0;
+    const get = vi.fn(async (taskId: string) => {
+      if (taskId === latest.task_id && ++latestReads === 1) throw new Error("not ready");
+      return {
+        export_eligible: false,
+        summary: { status: taskId === latest.task_id ? "running" : "completed", task_id: taskId },
+      } as unknown as HistoryDetailV1;
+    });
+    const api = { history: { get } } as unknown as OnePixApi;
+    const localized = (runs: readonly TaskSessionRunSummaryV1[]) => (
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "zh-CN" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["zh-CN"]}
+      >
+        <TaskRunPanel api={api} runs={runs} />
+      </LocaleProvider>
+    );
+    const rendered = render(localized([older]));
+    await waitFor(() => expect((screen.getByRole("combobox", {
+      name: "选择生成版本",
+    }) as HTMLSelectElement).value).toBe(older.task_id));
+
+    rendered.rerender(localized([older, latest]));
+    await waitFor(() => expect((screen.getByRole("combobox", {
+      name: "选择生成版本",
+    }) as HTMLSelectElement).value).toBe(latest.task_id));
+    expect(latestReads).toBeGreaterThanOrEqual(2);
+  });
+
+  it("retries the first linked run when history is not yet readable on mount", async () => {
+    const first: TaskSessionRunSummaryV1 = {
+      artifact_available: false,
+      ordinal: 1,
+      selected: true,
+      status: "running",
+      task_id: "task_first_pending",
+      updated_at: "2026-09-02T00:03:00.000Z",
+    };
+    let reads = 0;
+    const get = vi.fn(async () => {
+      if (++reads === 1) throw new Error("not ready");
+      return {
+        export_eligible: false,
+        summary: { status: "running", task_id: first.task_id },
+      } as unknown as HistoryDetailV1;
+    });
+    const api = { history: { get } } as unknown as OnePixApi;
+
+    render(
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "zh-CN" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["zh-CN"]}
+      >
+        <TaskRunPanel api={api} runs={[first]} />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+    expect((screen.getByRole("combobox", {
+      name: "选择生成版本",
+    }) as HTMLSelectElement).value).toBe(first.task_id);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not restore automatic latest selection after a user choice during loading", async () => {
+    const latest: TaskSessionRunSummaryV1 = {
+      artifact_available: false,
+      ordinal: 3,
+      selected: true,
+      status: "running",
+      task_id: "task_loading_latest",
+      updated_at: "2026-09-02T00:03:00.000Z",
+    };
+    const latestDetail = deferred<HistoryDetailV1>();
+    const get = vi.fn(async (taskId: string) => {
+      if (taskId === latest.task_id) return latestDetail.promise;
+      return {
+        export_eligible: false,
+        summary: { status: "completed", task_id: taskId },
+      } as unknown as HistoryDetailV1;
+    });
+    const api = { history: { get } } as unknown as OnePixApi;
+    const localized = (runs: readonly TaskSessionRunSummaryV1[]) => (
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "zh-CN" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["zh-CN"]}
+      >
+        <TaskRunPanel api={api} runs={runs} />
+      </LocaleProvider>
+    );
+    const rendered = render(localized([older, newer]));
+    const select = await screen.findByRole("combobox", { name: "选择生成版本" });
+    await waitFor(() => expect((select as HTMLSelectElement).value).toBe(newer.task_id));
+
+    rendered.rerender(localized([older, newer, latest]));
+    await waitFor(() => expect(get.mock.calls.some(([id]) => id === latest.task_id)).toBe(true));
+    await userEvent.selectOptions(select, older.task_id);
+    rendered.rerender(localized([older, newer, {
+      ...latest,
+      status: "failed",
+      updated_at: "2026-09-02T00:04:00.000Z",
+    }]));
+    latestDetail.resolve({
+      export_eligible: false,
+      summary: { status: "failed", task_id: latest.task_id },
+    } as unknown as HistoryDetailV1);
+
+    await waitFor(() => expect(get.mock.calls.filter(([id]) => id === latest.task_id).length)
+      .toBeGreaterThanOrEqual(2));
+    expect((select as HTMLSelectElement).value).toBe(older.task_id);
   });
 
   it("keeps available versions usable when one linked history entry is missing", async () => {

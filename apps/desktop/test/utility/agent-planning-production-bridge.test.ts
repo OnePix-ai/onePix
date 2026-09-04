@@ -26,6 +26,7 @@ import {
 } from "../../src/utility/agent/planning-schemas.js";
 import {
   createDesktopAgentPlanningDefaultTemplateResolver,
+  createDesktopAgentPlanningTemplateCategoryResolver,
 } from "../../src/utility/agent/planning-defaults.js";
 
 const REPORTED_GOAL =
@@ -82,6 +83,17 @@ const closedMissingDefaultFailure = {
 } as const;
 
 describe("Desktop Agent planning default templates", () => {
+  test("resolves the exact trusted template category used by Standard execution", async () => {
+    const resolveTemplateCategory =
+      createDesktopAgentPlanningTemplateCategoryResolver(productionTemplateCatalog);
+
+    await expect(resolveTemplateCategory(DEFAULT_TEMPLATE)).resolves.toBe("image");
+    await expect(resolveTemplateCategory({
+      ...DEFAULT_TEMPLATE,
+      digest: "0".repeat(64),
+    })).rejects.toMatchObject(closedMissingDefaultFailure);
+  });
+
   test("selects the authoritative Standard default and returns only bounded fields", async () => {
     const resolveDefaultTemplate =
       createDesktopAgentPlanningDefaultTemplateResolver(productionTemplateCatalog);
@@ -180,6 +192,8 @@ describe("Desktop Agent planning production bridge", () => {
     const normalizer = new DeterministicAgentExecutionRequestNormalizer({
       resolveDefaultTemplate:
         createDesktopAgentPlanningDefaultTemplateResolver(productionTemplateCatalog),
+      resolveTemplateCategory:
+        createDesktopAgentPlanningTemplateCategoryResolver(productionTemplateCatalog),
       async resolveSpeechVoiceId(_selection, requestedVoiceId) {
         return requestedVoiceId ?? "zh-CN-YunjianNeural";
       },
