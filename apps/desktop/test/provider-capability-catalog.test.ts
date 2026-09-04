@@ -252,6 +252,40 @@ describe("projectRendererCapabilityCatalog", () => {
     ]);
   });
 
+  it("publishes the fixed Token Plan speech authority to task creation", () => {
+    const created = createProfileFromTemplate({
+      alias: "Token Plan",
+      profile_id: PROFILE_A,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const speechModel = listTokenPlanReviewedModelDescriptors().find((model) =>
+      model.model_id === "qwen-audio-3.0-tts-plus"
+    )!;
+    const profile = {
+      ...created,
+      credential_ref: `credential_${PROFILE_A.slice("provider_profile_".length)}`,
+      enabled: true,
+      models: [{ ...speechModel, verified: true }],
+    };
+    const snapshot = createProviderConfigSnapshot({
+      agent_defaults: {},
+      defaults: {},
+      profiles: [profile],
+      revision: 4,
+      schema_version: 6,
+    });
+
+    expect(projectRendererCapabilityCatalog(snapshot, []).entries).toEqual([
+      expect.objectContaining({
+        capability: "speech",
+        model_id: "qwen-audio-3.0-tts-plus",
+        profile_id: PROFILE_A,
+        speech_speed: { default: 1, maximum: 1, minimum: 1 },
+        voice_catalog: "profile-scoped",
+      }),
+    ]);
+  });
+
   it("omits Agent-only profiles and defaults from the Renderer projection", () => {
     const profile = enabledProfile(PROFILE_A, "Agent only");
     const selection = {

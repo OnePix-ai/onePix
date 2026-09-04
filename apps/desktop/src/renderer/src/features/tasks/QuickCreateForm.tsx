@@ -32,7 +32,11 @@ import {
 } from "../templates/template-entry.js";
 import { CapabilityProfileSelect } from
   "../providers/CapabilityProfileSelect.js";
-import { isProfileScopedVoiceSelection } from "../providers/provider-option.js";
+import {
+  isProfileScopedVoiceSelection,
+  resolveSpeechSpeedForSelection,
+  speechSpeedPolicyForSelection,
+} from "../providers/provider-option.js";
 import {
   VoiceSelect,
   useProfileVoiceSelection,
@@ -274,6 +278,17 @@ export function QuickCreateForm({
     initialConfiguration?.speech.voice_id,
     initialConfiguration?.speech.selection,
   );
+  const speechSpeedPolicy = speechSpeedPolicyForSelection(
+    capabilityCatalog.entries,
+    speechSelection,
+  );
+  const effectiveSpeechSpeed = resolveSpeechSpeedForSelection(
+    capabilityCatalog.entries,
+    speechSelection,
+    speechSpeed,
+  ) ?? speechSpeed;
+  const speechSpeedFixed = speechSpeedPolicy !== undefined &&
+    speechSpeedPolicy.minimum === speechSpeedPolicy.maximum;
   const selectedTemplateParameters = useMemo(() => selectedTemplate === undefined
     ? undefined
     : templateEntry !== undefined && matchesTemplateEntry(selectedTemplate, templateEntry)
@@ -309,7 +324,7 @@ export function QuickCreateForm({
         min_prompt_words: minPromptWords,
         mode,
         n_scenes: nScenes,
-        speech_speed: speechSpeed,
+        speech_speed: effectiveSpeechSpeed,
         split_mode: splitMode,
         text,
         title,
@@ -336,7 +351,7 @@ export function QuickCreateForm({
       selectedTemplate,
       selectedTemplateParameters,
       speechSelection,
-      speechSpeed,
+      effectiveSpeechSpeed,
       splitMode,
       text,
       textSelection,
@@ -416,7 +431,7 @@ export function QuickCreateForm({
         schema_version: 2 as const,
         speech: speechDraft(
           speechSelection,
-          speechSpeed,
+          effectiveSpeechSpeed,
           referenceAudio?.resource,
           voice.voiceId,
         ),
@@ -649,8 +664,8 @@ export function QuickCreateForm({
         <div className="advanced-grid">
           <label className="field-label range-field">
             <span>{t("tasks.speechSpeed")}</span>
-            <input aria-label={t("tasks.speechSpeed")} disabled={controlsDisabled} max={2} min={0.5} onChange={(event) => setSpeechSpeed(event.currentTarget.valueAsNumber)} step={0.1} type="range" value={speechSpeed} />
-            <output>{speechSpeed.toFixed(1)}</output>
+            <input aria-label={t("tasks.speechSpeed")} disabled={controlsDisabled || speechSpeedFixed} max={speechSpeedPolicy?.maximum ?? 2} min={speechSpeedPolicy?.minimum ?? 0.5} onChange={(event) => setSpeechSpeed(event.currentTarget.valueAsNumber)} step={0.1} type="range" value={effectiveSpeechSpeed} />
+            <output>{effectiveSpeechSpeed.toFixed(1)}</output>
           </label>
           <div className="field-label audio-field">
             <span>{t("tasks.referenceAudio")}</span>

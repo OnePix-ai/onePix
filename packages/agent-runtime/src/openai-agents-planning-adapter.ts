@@ -676,9 +676,23 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
       });
       const maxAttempts = managedRequested ? 1 : 3;
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-        const input = attempt === 1
-          ? `[USER_GOAL]\n${request.goal}`
-          : `[USER_GOAL]\n${request.goal}\n\n[RETRY]\nThe previous candidate failed strict schema validation. Produce a fresh complete candidate that follows every instruction and output-schema constraint.`;
+        const retryInstructions = [
+          ...(options.validation_retry === undefined
+            ? []
+            : [
+                "The previous candidate passed the JSON schema but failed deterministic validation. Produce a fresh complete candidate using only exact trusted Skills, Tools, stages, and capability selections, and omit optional voice IDs and templates unless their exact values are present in the trusted snapshots.",
+              ]),
+          ...(attempt === 1
+            ? []
+            : [
+                "The previous candidate failed strict schema validation. Produce a fresh complete candidate that follows every instruction and output-schema constraint.",
+              ]),
+        ];
+        const input = `[USER_GOAL]\n${request.goal}${
+          retryInstructions.length === 0
+            ? ""
+            : `\n\n[RETRY]\n${retryInstructions.join("\n")}`
+        }`;
         const result = await runner.run(agent, input, {
           maxTurns: 1,
           signal: options.signal,

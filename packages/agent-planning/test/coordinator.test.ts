@@ -8,6 +8,7 @@ import {
   type AgentContextV2,
   type AgentPlanCandidateV2,
   type AgentPlanRequestV2,
+  type AgentRunOptionsV2,
   type AgentRuntimePortV2,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
@@ -134,6 +135,7 @@ class MemorySessionStore implements AgentSessionStore {
 
 class FixtureValidator implements AgentPlanValidatorPort {
   failure: Error | undefined;
+  readonly failures: Error[] = [];
   receivedCandidate: AgentPlanCandidateV2 | undefined;
   revalidateCalls = 0;
   result: ValidatedAgentPlanBundleV1 | undefined;
@@ -143,6 +145,8 @@ class FixtureValidator implements AgentPlanValidatorPort {
   async validate(candidateValue: AgentPlanCandidateV2): Promise<ValidatedAgentPlanBundleV1> {
     this.validateCalls += 1;
     this.receivedCandidate = candidateValue;
+    const queuedFailure = this.failures.shift();
+    if (queuedFailure !== undefined) throw queuedFailure;
     if (this.failure !== undefined) throw this.failure;
     return this.result ?? {
       ...bundle,
@@ -172,12 +176,14 @@ class FixtureNormalizer implements AgentExecutionRequestNormalizerPort {
 class FixtureRuntime implements AgentRuntimePortV2 {
   calls = 0;
   context?: AgentContextV2;
+  readonly options: AgentRunOptionsV2[] = [];
   readonly result = Promise.resolve({ candidate, status: "candidate" as const });
   signal?: AbortSignal;
 
   async plan(_request: AgentPlanRequestV2, context: AgentContextV2, options: { signal: AbortSignal }) {
     this.calls += 1;
     this.context = context;
+    this.options.push(options);
     this.signal = options.signal;
     return this.result;
   }
@@ -419,6 +425,45 @@ describe("AgentPlanningCoordinator", () => {
     expect(session.bundle?.execution_request).not.toEqual(
       candidate.execution_request,
     );
+  });
+
+  test("retries a schema-valid model candidate after deterministic validation rejects it", async () => {
+    const runtime = new FixtureRuntime();
+    const fixture = coordinatorFixture(runtime);
+    fixture.validator.failures.push(new Error("candidate failed deterministic validation"));
+
+    await expect(fixture.coordinator.plan(goal)).resolves.toMatchObject({
+      bundle,
+      status: "awaiting_approval",
+    });
+
+    expect(runtime.calls).toBe(2);
+    expect(fixture.normalizer.calls).toBe(2);
+    expect(fixture.validator.validateCalls).toBe(2);
+    expect(runtime.options[1]).toMatchObject({
+      validation_retry: "model_output_schema_mismatch",
+    });
+  });
+
+  test("does not repeat provider-managed planning tools after deterministic validation rejects", async () => {
+    const runtime = new FixtureRuntime();
+    const fixture = coordinatorFixture(runtime, undefined, undefined, {
+      ...prepared,
+      request: {
+        ...prepared.request,
+        managed_tools: { max_calls: 1, tools: ["web_search"] },
+      },
+    });
+    fixture.validator.failures.push(new Error("candidate failed deterministic validation"));
+
+    await expect(fixture.coordinator.plan(goal)).resolves.toMatchObject({
+      error: {
+        code: "invalid_model_output",
+        diagnostic: { reason: "model_output_schema_mismatch" },
+      },
+      status: "failed",
+    });
+    expect(runtime.calls).toBe(1);
   });
 
   test("persists only the closed missing capability when execution validation fails", async () => {

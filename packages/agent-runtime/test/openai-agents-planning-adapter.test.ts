@@ -455,6 +455,21 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     });
   });
 
+  test("gives a deterministic-validation retry explicit corrective guidance", async () => {
+    const { adapter, reviewed } = await fixture();
+    sdk.finalOutput = reviewed.candidate;
+
+    await expect(adapter.plan(reviewed.request, reviewed.context, {
+      signal: new AbortController().signal,
+      validation_retry: "model_output_schema_mismatch",
+    })).resolves.toEqual({ candidate: reviewed.candidate, status: "candidate" });
+
+    expect(sdk.runCalls[0]?.input).toContain(
+      "The previous candidate passed the JSON schema but failed deterministic validation",
+    );
+    expect(sdk.runCalls[0]?.input).toContain("omit optional voice IDs");
+  });
+
   test("retries when the injected application execution draft validator rejects", async () => {
     const { executionSchemas, modelProvider, reviewed } = await fixture();
     const invalidExecutionDraft = structuredClone(reviewed.candidate);

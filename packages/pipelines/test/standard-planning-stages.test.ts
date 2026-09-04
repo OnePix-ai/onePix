@@ -609,7 +609,6 @@ describe("Standard planning stages", () => {
     ["too many", ["first visual", "second visual", "third visual"]],
     ["blank", ["first visual", " \n "]],
     ["below word bound", ["first visual", "single"]],
-    ["above word bound", ["first visual", "one two three four five"]],
     ["over character bound", ["first visual", "x".repeat(20_001)]],
     ["credential", ["first visual", "token=must-not-cross prompt"]],
     ["absolute path", ["first visual", "open /private/prompt.txt"]],
@@ -627,6 +626,24 @@ describe("Standard planning stages", () => {
   it("counts CJK characters as lexical units for visual prompt bounds", async () => {
     const fixture = planningFixture({
       generatedVisualPrompts: ["白兔闻花", "抱着萝卜"],
+    });
+    let context = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+    context = await generateContent(context, fixture.services, signal);
+    context = await determineTitle(context, fixture.services, signal);
+    context = await planVisuals(context, fixture.services, signal);
+
+    expect(context.visual_prompts).toEqual([
+      "Cinematic: 白兔闻花",
+      "Cinematic: 抱着萝卜",
+    ]);
+  });
+
+  it("clips overlong generated visual prompts to the configured lexical bound", async () => {
+    const fixture = planningFixture({
+      generatedVisualPrompts: [
+        "白兔闻花，快乐奔跑",
+        "抱着萝卜，穿过草地",
+      ],
     });
     let context = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
     context = await generateContent(context, fixture.services, signal);

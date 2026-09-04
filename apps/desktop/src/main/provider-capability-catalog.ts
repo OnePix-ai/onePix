@@ -7,7 +7,11 @@ import type {
   ProviderTemplate,
   WorkflowCatalogEntry,
 } from "@onepix/model-ports";
-import { providerTemplateById } from "@onepix/provider-adapters";
+import {
+  directTtsProtocolBindingForProfile,
+  providerTemplateById,
+  type DirectTtsProtocolBinding,
+} from "@onepix/provider-adapters";
 
 const directCapabilities = new Set<ProviderCapability>([
   "image",
@@ -32,6 +36,7 @@ export function projectRendererCapabilityCatalog(
     directProfiles.map(({ profile_id }) => profile_id),
   );
   for (const profile of directProfiles) {
+    const directTts = directTtsBinding(profile);
     for (const model of profile.models) {
       if (model.capabilities.includes("workflow")) continue;
       for (const capability of model.capabilities) {
@@ -46,8 +51,18 @@ export function projectRendererCapabilityCatalog(
           provider_display_name: profile.display_name,
           provider_id: profile.provider_id,
           verified: model.verified,
-          ...(capability === "speech" && profile.adapter.id === "direct-tts"
+          ...(capability === "speech" && directTts !== undefined
             ? { voice_catalog: "profile-scoped" as const }
+            : {}),
+          ...(capability === "speech" &&
+              directTts?.request_codec === "dashscope-token-plan-binary"
+            ? {
+                speech_speed: {
+                  default: 1,
+                  maximum: 1,
+                  minimum: 1,
+                },
+              }
             : {}),
         });
       }
@@ -91,6 +106,17 @@ export function projectRendererCapabilityCatalog(
     )),
     entries,
   }));
+}
+
+function directTtsBinding(
+  profile: ProviderConfigSnapshot["profiles"][number],
+): DirectTtsProtocolBinding | undefined {
+  try {
+    const binding = directTtsProtocolBindingForProfile(profile);
+    return binding.provider_id === profile.provider_id ? binding : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function createE2eRendererCapabilityCatalog(

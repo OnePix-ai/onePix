@@ -24,6 +24,7 @@ export const agentPlanCandidateV2ResultSchema = z.discriminatedUnion("status", [
 
 export interface AgentRunOptionsV2 {
   readonly signal: AbortSignal;
+  readonly validation_retry?: "model_output_schema_mismatch" | undefined;
 }
 
 export interface AgentRuntimePortV2 {

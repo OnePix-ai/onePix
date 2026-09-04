@@ -617,6 +617,19 @@ const rendererCapabilitySelectionSchema = z.object({
   provider_id: providerIdSchema,
   workflow_id: workflowIdSchema.optional(),
 }).strict();
+const rendererSpeechSpeedSchema = z.object({
+  default: z.number().finite().min(0.5).max(2),
+  maximum: z.number().finite().min(0.5).max(2),
+  minimum: z.number().finite().min(0.5).max(2),
+}).strict().superRefine((speed, context) => {
+  if (speed.minimum > speed.default || speed.default > speed.maximum) {
+    context.addIssue({
+      code: "custom",
+      message: "Default Speech speed must be within the supported range",
+      path: ["default"],
+    });
+  }
+});
 export const rendererCapabilityCatalogEntrySchema = z.object({
   alias: providerAliasSchema,
   capability: providerCapabilitySchema,
@@ -626,6 +639,7 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
   profile_id: providerProfileIdSchema,
   provider_display_name: z.string().min(1).max(256),
   provider_id: providerIdSchema,
+  speech_speed: rendererSpeechSpeedSchema.optional(),
   verified: z.boolean(),
   voice_catalog: z.literal("profile-scoped").optional(),
   workflow_display_name: z.string().min(1).max(256).optional(),
@@ -639,13 +653,13 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
     });
   }
   if (
-    entry.voice_catalog !== undefined &&
+    (entry.voice_catalog !== undefined || entry.speech_speed !== undefined) &&
     (entry.capability !== "speech" || entry.workflow_id !== undefined)
   ) {
     context.addIssue({
       code: "custom",
-      message: "Voice catalogs are available only for direct Speech entries",
-      path: ["voice_catalog"],
+      message: "Speech authorities are available only for direct Speech entries",
+      path: [entry.voice_catalog !== undefined ? "voice_catalog" : "speech_speed"],
     });
   }
 });

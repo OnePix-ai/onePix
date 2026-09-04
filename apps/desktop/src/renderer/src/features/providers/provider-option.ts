@@ -135,3 +135,31 @@ export function isProfileScopedVoiceSelection(
   );
   return matches.length === 1 && matches[0]?.voice_catalog === "profile-scoped";
 }
+
+export function speechSpeedPolicyForSelection(
+  entries: readonly RendererCapabilityCatalogEntry[],
+  selection: CapabilitySelection | undefined,
+): RendererCapabilityCatalogEntry["speech_speed"] {
+  if (selection === undefined) return undefined;
+  const key = providerOptionKey(selection);
+  const matches = entries.filter((entry) =>
+    entry.capability === "speech" &&
+    entry.enabled &&
+    entry.verified &&
+    providerOptionKey(providerOptionSelection(entry)) === key
+  );
+  return matches.length === 1 ? matches[0]?.speech_speed : undefined;
+}
+
+export function resolveSpeechSpeedForSelection(
+  entries: readonly RendererCapabilityCatalogEntry[],
+  selection: CapabilitySelection | undefined,
+  requested: number | undefined,
+): number | undefined {
+  const policy = speechSpeedPolicyForSelection(entries, selection);
+  if (policy === undefined) return requested;
+  return requested !== undefined &&
+      requested >= policy.minimum && requested <= policy.maximum
+    ? requested
+    : policy.default;
+}

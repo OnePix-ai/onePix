@@ -43,6 +43,18 @@ interface InFlightApprovalStart {
   readonly promise: Promise<AgentSessionV1>;
 }
 
+const MAX_DETERMINISTIC_VALIDATION_ATTEMPTS = 2;
+
+function shouldRetryDeterministicValidation(
+  failure: AgentPublicErrorV1,
+  attempt: number,
+): boolean {
+  return attempt < MAX_DETERMINISTIC_VALIDATION_ATTEMPTS &&
+    failure.retryable &&
+    failure.code === "invalid_model_output" &&
+    failure.diagnostic?.reason === "model_output_schema_mismatch";
+}
+
 export class AgentPlanningCoordinator {
   readonly #approvalStarts = new Map<string, InFlightApprovalStart>();
   readonly #cancellations = new Map<string, Promise<AgentSessionV1>>();
@@ -129,27 +141,65 @@ export class AgentPlanningCoordinator {
         if (controller.signal.aborted) return this.#current(agentSessionId);
       }
 
-      const generationActivityId = this.#nextActivityId(
-        agentSessionId,
-        "plan_generation",
-      );
-      await this.#record({
-        activity_id: generationActivityId,
-        agent_session_id: agentSessionId,
-        kind: "plan_generation",
-        status: "running",
-      });
-
-      let result;
-      try {
-        result = await (prepared.runtime ?? this.#dependencies.runtime).plan(
-          prepared.request,
-          prepared.context,
-          { signal: controller.signal },
+      for (
+        let validationAttempt = 1;
+        validationAttempt <= MAX_DETERMINISTIC_VALIDATION_ATTEMPTS;
+        validationAttempt += 1
+      ) {
+        const generationActivityId = this.#nextActivityId(
+          agentSessionId,
+          "plan_generation",
         );
-      } catch (error) {
+        await this.#record({
+          activity_id: generationActivityId,
+          agent_session_id: agentSessionId,
+          kind: "plan_generation",
+          status: "running",
+        });
+
+        let result;
+        try {
+          result = await (prepared.runtime ?? this.#dependencies.runtime).plan(
+            prepared.request,
+            prepared.context,
+            {
+              signal: controller.signal,
+              ...(validationAttempt === 1
+                ? {}
+                : { validation_retry: "model_output_schema_mismatch" as const }),
+            },
+          );
+        } catch (error) {
+          const current = await this.#current(agentSessionId);
+          if (controller.signal.aborted || current.status === "cancelled") {
+            await this.#record({
+              activity_id: generationActivityId,
+              agent_session_id: agentSessionId,
+              kind: "plan_generation",
+              status: "interrupted",
+            });
+            return current;
+          }
+          const failure = publicPlanningFailure(error, {
+            code: "provider_error",
+            diagnostic: {
+              reason: "provider_request_failed",
+              schema_version: 1,
+              stage: "model_planning",
+            },
+            retryable: true,
+          });
+          await this.#record({
+            activity_id: generationActivityId,
+            agent_session_id: agentSessionId,
+            error: failure,
+            kind: "plan_generation",
+            status: "failed",
+          });
+          return this.#fail(current, failure);
+        }
         const current = await this.#current(agentSessionId);
-        if (controller.signal.aborted || current.status === "cancelled") {
+        if (controller.signal.aborted || current.status !== "planning") {
           await this.#record({
             activity_id: generationActivityId,
             agent_session_id: agentSessionId,
@@ -158,85 +208,57 @@ export class AgentPlanningCoordinator {
           });
           return current;
         }
-        const failure = publicPlanningFailure(error, {
-          code: "provider_error",
-          diagnostic: {
-            reason: "provider_request_failed",
-            schema_version: 1,
-            stage: "model_planning",
-          },
-          retryable: true,
-        });
-        await this.#record({
-          activity_id: generationActivityId,
-          agent_session_id: agentSessionId,
-          error: failure,
-          kind: "plan_generation",
-          status: "failed",
-        });
-        return this.#fail(current, failure);
-      }
-      const current = await this.#current(agentSessionId);
-      if (controller.signal.aborted || current.status !== "planning") {
-        await this.#record({
-          activity_id: generationActivityId,
-          agent_session_id: agentSessionId,
-          kind: "plan_generation",
-          status: "interrupted",
-        });
-        return current;
-      }
-      if (result.status === "disabled") {
-        const failure: AgentPublicErrorV1 = {
-          code: "agent_disabled",
-          diagnostic: {
-            reason: "agent_unavailable",
-            schema_version: 1,
-            stage: "model_planning",
-          },
-          retryable: false,
-        };
-        await this.#record({
-          activity_id: generationActivityId,
-          agent_session_id: agentSessionId,
-          error: failure,
-          kind: "plan_generation",
-          status: "failed",
-        });
-        return this.#fail(current, failure);
-      }
+        if (result.status === "disabled") {
+          const failure: AgentPublicErrorV1 = {
+            code: "agent_disabled",
+            diagnostic: {
+              reason: "agent_unavailable",
+              schema_version: 1,
+              stage: "model_planning",
+            },
+            retryable: false,
+          };
+          await this.#record({
+            activity_id: generationActivityId,
+            agent_session_id: agentSessionId,
+            error: failure,
+            kind: "plan_generation",
+            status: "failed",
+          });
+          return this.#fail(current, failure);
+        }
 
-      await this.#record({
-        activity_id: generationActivityId,
-        agent_session_id: agentSessionId,
-        detail: { request_count: planningRequestCount },
-        kind: "plan_generation",
-        status: "completed",
-      });
-      const validationActivityId = this.#nextActivityId(
-        agentSessionId,
-        "plan_validation",
-      );
-      await this.#record({
-        activity_id: validationActivityId,
-        agent_session_id: agentSessionId,
-        kind: "plan_validation",
-        status: "running",
-      });
+        await this.#record({
+          activity_id: generationActivityId,
+          agent_session_id: agentSessionId,
+          detail: { request_count: planningRequestCount },
+          kind: "plan_generation",
+          status: "completed",
+        });
+        const validationActivityId = this.#nextActivityId(
+          agentSessionId,
+          "plan_validation",
+        );
+        await this.#record({
+          activity_id: validationActivityId,
+          agent_session_id: agentSessionId,
+          kind: "plan_validation",
+          status: "running",
+        });
 
-      let bundle;
-      try {
-        const normalized = await this.#dependencies.normalizer.normalize(
-          result.candidate,
-          prepared.validation,
-        );
-        bundle = await this.#dependencies.validator.validate(
-          normalized,
-          prepared.validation,
-        );
-      } catch (error) {
-        const failure: AgentPublicErrorV1 = error instanceof AgentExecutionModelUnavailableError
-          ? {
+        let bundle;
+        try {
+          const normalized = await this.#dependencies.normalizer.normalize(
+            result.candidate,
+            prepared.validation,
+          );
+          bundle = await this.#dependencies.validator.validate(
+            normalized,
+            prepared.validation,
+          );
+        } catch (error) {
+          const failure: AgentPublicErrorV1 = error instanceof AgentExecutionModelUnavailableError
+            ? {
                 capability: error.capability,
                 code: "execution_model_unavailable",
                 diagnostic: {
@@ -246,68 +268,77 @@ export class AgentPlanningCoordinator {
                 },
                 retryable: false,
               }
-          : publicPlanningFailure(error, {
-              code: "invalid_model_output",
-              diagnostic: {
-                reason: "model_output_schema_mismatch",
-                schema_version: 1,
-                stage: "plan_validation",
-              },
-              retryable: true,
-            });
+            : publicPlanningFailure(error, {
+                code: "invalid_model_output",
+                diagnostic: {
+                  reason: "model_output_schema_mismatch",
+                  schema_version: 1,
+                  stage: "plan_validation",
+                },
+                retryable: true,
+              });
+          await this.#record({
+            activity_id: validationActivityId,
+            agent_session_id: agentSessionId,
+            error: failure,
+            kind: "plan_validation",
+            status: "failed",
+          });
+          if (
+            prepared.request.managed_tools === undefined &&
+            shouldRetryDeterministicValidation(failure, validationAttempt)
+          ) {
+            planningRequestCount += 1;
+            continue;
+          }
+          return this.#fail(current, failure);
+        }
+        const afterValidation = await this.#current(agentSessionId);
+        if (controller.signal.aborted || afterValidation.status !== "planning") {
+          await this.#record({
+            activity_id: validationActivityId,
+            agent_session_id: agentSessionId,
+            kind: "plan_validation",
+            status: "interrupted",
+          });
+          return afterValidation;
+        }
+        if (prepared.context_report !== undefined) {
+          await this.#record({
+            activity_id: agentActivityId(agentSessionId, "knowledge_retrieval"),
+            agent_session_id: agentSessionId,
+            detail: {
+              citations: bundle.citations.map((citation) => ({
+                ...citation,
+                display_label: projectAgentActivityLabel(
+                  citation.display_label,
+                  "Referenced source",
+                ),
+              })),
+              cited_count: bundle.citations.length,
+              retained_count: prepared.context_report.knowledge.retained_count,
+              retrieved_count: prepared.context_report.knowledge.retrieved_count,
+            },
+            kind: "knowledge_retrieval",
+            status: prepared.context_report.knowledge.retrieved_count === 0
+              ? "skipped"
+              : "completed",
+          });
+        }
         await this.#record({
           activity_id: validationActivityId,
           agent_session_id: agentSessionId,
-          error: failure,
+          detail: { step_count: bundle.plan.steps.length },
           kind: "plan_validation",
-          status: "failed",
+          status: "completed",
         });
-        return this.#fail(current, failure);
-      }
-      const afterValidation = await this.#current(agentSessionId);
-      if (controller.signal.aborted || afterValidation.status !== "planning") {
-        await this.#record({
-          activity_id: validationActivityId,
-          agent_session_id: agentSessionId,
-          kind: "plan_validation",
-          status: "interrupted",
-        });
-        return afterValidation;
-      }
-      if (prepared.context_report !== undefined) {
-        await this.#record({
-          activity_id: agentActivityId(agentSessionId, "knowledge_retrieval"),
-          agent_session_id: agentSessionId,
-          detail: {
-            citations: bundle.citations.map((citation) => ({
-              ...citation,
-              display_label: projectAgentActivityLabel(
-                citation.display_label,
-                "Referenced source",
-              ),
-            })),
-            cited_count: bundle.citations.length,
-            retained_count: prepared.context_report.knowledge.retained_count,
-            retrieved_count: prepared.context_report.knowledge.retrieved_count,
-          },
-          kind: "knowledge_retrieval",
-          status: prepared.context_report.knowledge.retrieved_count === 0
-            ? "skipped"
-            : "completed",
+        return this.#transition(afterValidation, {
+          bundle: agentPlanBundleSchema.parse(bundle),
+          timestamp: this.#dependencies.clock.now(),
+          type: "planning.completed",
         });
       }
-      await this.#record({
-        activity_id: validationActivityId,
-        agent_session_id: agentSessionId,
-        detail: { step_count: bundle.plan.steps.length },
-        kind: "plan_validation",
-        status: "completed",
-      });
-      return this.#transition(afterValidation, {
-        bundle: agentPlanBundleSchema.parse(bundle),
-        timestamp: this.#dependencies.clock.now(),
-        type: "planning.completed",
-      });
+      throw new Error("agent_planning_validation_retry_exhausted");
     } finally {
       try {
         releasePrepared?.();

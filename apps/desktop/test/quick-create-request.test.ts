@@ -17,7 +17,7 @@ const speechSelection = selection("speech-model", "speech-provider");
 const visualSelection = selection("image-model", "image-provider");
 const catalog = [
   { alias: "Text Production", capability: "text" as const, enabled: true, model_display_name: "text-model", ...textSelection, provider_display_name: "Text Provider", verified: true },
-  { alias: "Speech Production", capability: "speech" as const, enabled: true, model_display_name: "speech-model", ...speechSelection, provider_display_name: "Speech Provider", verified: true, voice_catalog: "profile-scoped" as const },
+  { alias: "Speech Production", capability: "speech" as const, enabled: true, model_display_name: "speech-model", ...speechSelection, provider_display_name: "Speech Provider", speech_speed: { default: 1, maximum: 1, minimum: 1 }, verified: true, voice_catalog: "profile-scoped" as const },
   { alias: "Image Production", capability: "image" as const, enabled: true, model_display_name: "image-model", ...visualSelection, provider_display_name: "Image Provider", verified: true },
 ];
 const voiceAuthority = {
@@ -80,6 +80,19 @@ describe("Quick Create request", () => {
       defaultTemplate: TEMPLATE,
       voiceAuthority,
     })).toThrow();
+  });
+
+  it("replaces a reused speech speed that the selected provider cannot honor", () => {
+    const request = createQuickCreatePipelineRequest({
+      ...draft,
+      speech: { ...draft.speech, speed: 1.2 },
+    }, {
+      catalog,
+      defaultTemplate: TEMPLATE,
+      voiceAuthority,
+    });
+
+    expect(request.input).toMatchObject({ speech: { speed: 1 } });
   });
 
   it("rejects legacy, unavailable, and capability-mismatched selections", () => {
