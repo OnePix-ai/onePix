@@ -2214,6 +2214,11 @@ h3 {
   width: 100%;
 }
 
+.new-task-workspace .agent-composer {
+  margin-inline: auto;
+  max-width: 1040px;
+}
+
 .agent-composer__body {
   display: grid;
   gap: 10px;
