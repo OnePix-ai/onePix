@@ -516,6 +516,38 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
+  it("centers the new Agent task composer at the task-detail content width", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1_920, 1_080);
+      await navigateCentralSurface(runtime, "New task", 1_920, 1_080);
+      await runtime.page.getByRole("button", { exact: true, name: "Start" }).waitFor();
+
+      const geometry = await runtime.page.evaluate(() => {
+        const composer = document.querySelector<HTMLElement>(
+          ".new-task-workspace .agent-composer",
+        )!;
+        const content = composer.closest<HTMLElement>(".band-content")!;
+        const composerBox = composer.getBoundingClientRect();
+        const contentBox = content.getBoundingClientRect();
+        return {
+          documentOverflows:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          leftInset: composerBox.left - contentBox.left,
+          rightInset: contentBox.right - composerBox.right,
+          width: composerBox.width,
+        };
+      });
+
+      expect(geometry.documentOverflows).toBe(false);
+      expect(geometry.width).toBeLessThanOrEqual(1_040);
+      expect(geometry.leftInset).toBeGreaterThan(0);
+      expect(Math.abs(geometry.leftInset - geometry.rightInset)).toBeLessThanOrEqual(1);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
   it.each(viewports)(
     "renders nonblank contained geometry at $width px",
     async ({ height, layout, width }) => {
