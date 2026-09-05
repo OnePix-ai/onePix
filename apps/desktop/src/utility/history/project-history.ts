@@ -120,6 +120,12 @@ export function projectHistoryBundle(
   });
 }
 
+export function resolveHistoryFinalVideoArtifact(
+  bundle: HistoryStoredBundle,
+): ArtifactRecord | undefined {
+  return finalVideoArtifact(bundle, projectKnownOutput(bundle).final_path);
+}
+
 export function projectUnavailableHistorySummary(
   run: TaskRunV1,
   context: HistoryProjectionContext = {},
@@ -331,6 +337,16 @@ function projectFinalMedia(
   bundle: HistoryStoredBundle,
   outputPath: string | undefined,
 ): HistoryMediaDescriptorV1 | undefined {
+  const artifact = finalVideoArtifact(bundle, outputPath);
+  return artifact === undefined
+    ? undefined
+    : descriptor(artifact, "video/mp4", "final_playback");
+}
+
+function finalVideoArtifact(
+  bundle: HistoryStoredBundle,
+  outputPath: string | undefined,
+): ArtifactRecord | undefined {
   const candidates = [
     outputPath,
     bundle.storyboard?.final_video_path ?? undefined,
@@ -340,8 +356,13 @@ function projectFinalMedia(
   ].filter((value): value is string => value !== undefined);
   for (const path of candidates) {
     const artifact = bundle.artifacts.find((candidate) => candidate.path === path);
-    if (artifact !== undefined && mediaType(artifact.path) === "video/mp4") {
-      return descriptor(artifact, "video/mp4", "final_playback");
+    if (
+      artifact !== undefined &&
+      artifact.kind === "video" &&
+      artifact.task_id === bundle.run.task_id &&
+      mediaType(artifact.path) === "video/mp4"
+    ) {
+      return artifact;
     }
   }
   return undefined;

@@ -836,6 +836,21 @@ describe("ProjectFileService", () => {
     });
   });
 
+  it("refreshes a root listing after project output advances the revision", async () => {
+    const { service } = harness();
+    const first = await list(service);
+    await writeFile(join(projectRoot, "generated-video.mp4"), "generated");
+    currentProject = project(projectRoot, 1);
+
+    const refreshed = await list(service);
+
+    expect(refreshed.scope_revision).toBe(1);
+    expect(refreshed.items.map(({ relative_path }) => relative_path))
+      .toContain("generated-video.mp4");
+    expect(refreshed.items.find(({ relative_path }) => relative_path === "brief.txt")?.node_id)
+      .not.toBe(first.items.find(({ relative_path }) => relative_path === "brief.txt")?.node_id);
+  });
+
   it("never reuses an opaque node ID after scope invalidation", async () => {
     await rm(join(projectRoot, ".hidden.txt"));
     await rm(join(projectRoot, ".onepix.json"));

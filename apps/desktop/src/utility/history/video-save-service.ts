@@ -32,12 +32,9 @@ import {
   type HistoryStoredBundle,
 } from "@onepix/persistence";
 
+import { resolveHistoryFinalVideoArtifact } from "./project-history.js";
+
 const COPY_CHUNK_BYTES = 64 * 1_024;
-const FINAL_ARTIFACT_CANDIDATES = [
-  "video/final.mp4",
-  "final/video.mp4",
-  "final.mp4",
-] as const;
 const TERMINAL_STATUSES = new Set<TaskStatus>([
   "cancelled",
   "completed",
@@ -109,7 +106,7 @@ export class HistoryVideoSaveService {
       ) {
         throw new StorageFailure();
       }
-      const artifact = finalArtifact(bundle.artifacts, grant.task_id);
+      const artifact = finalArtifact(bundle, grant.task_id);
       const taskRoot = await canonicalTaskRoot(this.#tasksRoot, grant.task_id);
       const sourcePath = join(taskRoot, ...artifact.path.split("/"));
       if (!isWithin(taskRoot, sourcePath)) throw new StorageFailure();
@@ -175,12 +172,10 @@ async function canonicalDirectory(path: string): Promise<string> {
 }
 
 function finalArtifact(
-  artifacts: readonly ArtifactRecord[],
+  bundle: HistoryStoredBundle,
   taskId: TaskId,
 ): ArtifactRecord {
-  const artifact = FINAL_ARTIFACT_CANDIDATES
-    .map((path) => artifacts.find((candidate) => candidate.path === path))
-    .find((candidate): candidate is ArtifactRecord => candidate !== undefined);
+  const artifact = resolveHistoryFinalVideoArtifact(bundle);
   if (
     artifact === undefined ||
     artifact.kind !== "video" ||

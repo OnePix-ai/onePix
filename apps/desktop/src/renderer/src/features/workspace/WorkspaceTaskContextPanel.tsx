@@ -22,7 +22,7 @@ interface DragState {
 }
 
 export interface WorkspaceTaskContextPanelProps extends
-  Omit<WorkspaceFileContextPanelProps, "api" | "variant"> {
+  Omit<WorkspaceFileContextPanelProps, "api" | "refreshKey" | "variant"> {
   readonly api: OnePixApi;
   readonly detail: TaskSessionDetailViewV1;
 }
@@ -92,6 +92,7 @@ export function WorkspaceTaskContextPanel({
           available={available}
           {...(initialSelection === undefined ? {} : { initialSelection })}
           onCollapse={onCollapse}
+          refreshKey={detail.revision}
           {...(referenceTarget === undefined ? {} : { referenceTarget })}
           scope={scope}
           {...(scopeRevision === undefined ? {} : { scopeRevision })}

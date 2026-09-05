@@ -20,6 +20,7 @@ export interface WorkspaceFileContextPanelProps {
   readonly available: boolean;
   readonly initialSelection?: ProjectFileNodeV1;
   readonly onCollapse: () => void;
+  readonly refreshKey?: string | number | undefined;
   readonly referenceTarget?: TaskFileReferenceTarget | undefined;
   readonly scope: WorkspaceFileScopeV1;
   readonly scopeRevision?: number | undefined;
@@ -72,6 +73,7 @@ function FileContextPanel({
   initialSelection,
   onCollapse,
   referenceTarget,
+  refreshKey,
   scope,
   scopeRevision,
 }: WorkspaceFileContextPanelProps): React.JSX.Element {
@@ -84,7 +86,7 @@ function FileContextPanel({
   useEffect(() => {
     setSelected(initialSelection);
     setOpenFailed(false);
-  }, [initialSelection?.node_id, scopeIdentity, scopeRevision]);
+  }, [initialSelection?.node_id, refreshKey, scopeIdentity, scopeRevision]);
   const project = scope.kind === "project";
   const title = t(project ? "workspace.files.projectTitle" : "workspace.files.globalTitle");
   const openLabel = t(project ? "workspace.files.openProject" : "workspace.files.openGlobal");
@@ -128,6 +130,7 @@ function FileContextPanel({
           <ProjectFileTree
             api={api}
             onSelect={setSelected}
+            refreshKey={refreshKey}
             scope={scope}
             scopeRevision={scopeRevision}
             selectedNodeId={selected?.node_id}

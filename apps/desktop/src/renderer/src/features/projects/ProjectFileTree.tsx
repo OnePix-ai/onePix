@@ -20,6 +20,7 @@ interface BranchState {
 export interface ProjectFileTreeProps {
   readonly api: Pick<OnePixApi["project"], "listFiles">;
   readonly onSelect: (node: ProjectFileNodeV1) => void;
+  readonly refreshKey?: string | number | undefined;
   readonly scope: WorkspaceFileScopeV1;
   readonly scopeRevision?: number | undefined;
   readonly selectedNodeId?: string | undefined;
@@ -28,6 +29,7 @@ export interface ProjectFileTreeProps {
 export function ProjectFileTree({
   api,
   onSelect,
+  refreshKey,
   scope,
   scopeRevision,
   selectedNodeId,
@@ -103,7 +105,7 @@ export function ProjectFileTree({
     mounted.current = true;
     scopeGeneration.current += 1;
     requestGeneration.current.clear();
-    revision.current = scopeRevision;
+    revision.current = refreshKey === undefined ? scopeRevision : undefined;
     setBranches(new Map());
     setExpanded(new Set());
     load(null, null);
@@ -112,7 +114,7 @@ export function ProjectFileTree({
       scopeGeneration.current += 1;
       requestGeneration.current.clear();
     };
-  }, [load, scopeIdentity, scopeRevision]);
+  }, [load, refreshKey, scopeIdentity, scopeRevision]);
 
   const toggle = (node: ProjectFileNodeV1): void => {
     const opening = !expanded.has(node.node_id);

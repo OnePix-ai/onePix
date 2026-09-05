@@ -247,7 +247,10 @@ export class ProjectFileService {
       const release = this.#directoryScanLimiter.reserve();
       try {
         const root = await this.#resolveRoot(parsed.scope);
-        this.#synchronizeScope(root);
+        this.#synchronizeScope(
+          root,
+          parsed.parent_node_id === null && parsed.cursor === null,
+        );
         if (parsed.cursor !== null) return await this.#continuePage(parsed, root);
         let parent: DirectoryGrant = Object.freeze({
           identity: root.identity,
@@ -497,13 +500,18 @@ export class ProjectFileService {
     });
   }
 
-  #synchronizeScope(root: RootGrant): void {
+  #synchronizeScope(root: RootGrant, allowFreshRoot = false): void {
     const revisionKey = rootRevisionKey(root);
     const current = this.#scopeRevisions.get(root.scopeKey);
     if (current !== undefined && current !== revisionKey) {
+      const previousRevision = Number(current.slice(0, current.indexOf(":")));
       this.#dropScope(root.scopeKey);
       this.#previewProtocol.invalidateScope(root.scope);
-      if (root.revision !== Number(current.slice(0, current.indexOf(":")))) {
+      if (root.revision !== previousRevision) {
+        if (allowFreshRoot && root.revision > previousRevision) {
+          this.#scopeRevisions.set(root.scopeKey, revisionKey);
+          return;
+        }
         throw invalidNode();
       }
       throw unavailable();

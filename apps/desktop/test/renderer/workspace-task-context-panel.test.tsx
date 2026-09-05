@@ -18,7 +18,7 @@ const PROJECT_ID = `project_${"p".repeat(26)}` as const;
 const TASK_ID = "task_output" as const;
 const SCOPE: WorkspaceFileScopeV1 = { kind: "project", project_id: PROJECT_ID };
 
-function detail(): TaskSessionDetailViewV1 {
+function detail(revision = 1): TaskSessionDetailViewV1 {
   return {
     agent_attempt_ids: [],
     conversation: [],
@@ -28,7 +28,7 @@ function detail(): TaskSessionDetailViewV1 {
     output_policy: "project",
     phase: "idle",
     project_id: PROJECT_ID,
-    revision: 1,
+    revision,
     runs: [{
       artifact_available: true,
       ordinal: 1,
@@ -147,5 +147,60 @@ describe("WorkspaceTaskContextPanel", () => {
     fireEvent.doubleClick(separator);
     expect(separator.getAttribute("aria-valuenow")).toBe("50");
     expect(panel.style.gridTemplateRows).toBe("50fr 9px 50fr");
+  });
+
+  it("refreshes project files when the task session receives new output", async () => {
+    const api = apiHarness();
+    const output = {
+      expandable: false,
+      kind: "file" as const,
+      label: "最新视频.mp4",
+      media_type: "video/mp4",
+      node_id: `project_node_${"v".repeat(26)}`,
+      relative_path: "最新视频.mp4",
+      schema_version: 1 as const,
+      size: 128,
+    };
+    const listFiles = vi.mocked(api.project.listFiles);
+    listFiles
+      .mockResolvedValueOnce({
+        cursor: null,
+        items: [],
+        schema_version: 1,
+        scope: SCOPE,
+        scope_revision: 1,
+      })
+      .mockResolvedValueOnce({
+        cursor: null,
+        items: [output],
+        schema_version: 1,
+        scope: SCOPE,
+        scope_revision: 2,
+      });
+    const rendered = render(localized(
+      <WorkspaceTaskContextPanel
+        api={api}
+        available
+        detail={detail(1)}
+        onCollapse={() => undefined}
+        scope={SCOPE}
+        scopeRevision={1}
+      />,
+    ));
+    await waitFor(() => expect(listFiles).toHaveBeenCalledTimes(1));
+
+    rendered.rerender(localized(
+      <WorkspaceTaskContextPanel
+        api={api}
+        available
+        detail={detail(2)}
+        onCollapse={() => undefined}
+        scope={SCOPE}
+        scopeRevision={1}
+      />,
+    ));
+
+    expect(await screen.findByRole("button", { name: "最新视频.mp4" })).toBeDefined();
+    expect(listFiles).toHaveBeenCalledTimes(2);
   });
 });

@@ -12,11 +12,12 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 
 import type { HistoryVideoSaveGrantV1 } from "@onepix/contracts";
 import {
   artifactRecordSchema,
+  storyboardSchema,
   taskRunSchema,
   type ArtifactRecord,
   type TaskId,
@@ -59,16 +60,17 @@ afterEach(async () => {
 async function createHarness(
   status: "cancelled" | "completed" | "failed" | "interrupted" | "pending" |
     "running" = "completed",
+  finalVideoPath = "final/video.mp4",
 ): Promise<Harness> {
   const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-video-save-")));
   roots.push(root);
   const tasksRoot = join(root, "tasks");
   const taskRoot = join(tasksRoot, TASK_ID);
   const destinationRoot = join(root, "exports");
-  const source = join(taskRoot, "final", "video.mp4");
+  const source = join(taskRoot, ...finalVideoPath.split("/"));
   const destination = join(destinationRoot, "saved-video.mp4");
   const sourceBytes = Buffer.from("onePix verified final video bytes\n", "utf8");
-  await mkdir(join(taskRoot, "final"), { recursive: true });
+  await mkdir(dirname(source), { recursive: true });
   await mkdir(destinationRoot);
   await writeFile(source, sourceBytes, { mode: 0o600 });
   const run = taskRunSchema.parse({
@@ -84,7 +86,7 @@ async function createHarness(
   const artifact = artifactRecordSchema.parse({
     created_at: NOW,
     kind: "video",
-    path: "final/video.mp4",
+    path: finalVideoPath,
     schema_version: 1,
     sha256: createHash("sha256").update(sourceBytes).digest("hex"),
     size: sourceBytes.byteLength,
@@ -95,7 +97,20 @@ async function createHarness(
     events: [],
     metadata: undefined,
     run,
-    storyboard: undefined,
+    storyboard: finalVideoPath === "final/video.mp4"
+      ? undefined
+      : storyboardSchema.parse({
+        completed_at: NOW,
+        config: {
+          media_height: 1080,
+          media_width: 1920,
+          task_id: TASK_ID,
+        },
+        final_video_path: finalVideoPath,
+        frames: [],
+        title: "Dynamic final video",
+        total_duration: 0,
+      }),
   };
   const repository: HistoryVideoSaveRepository = {
     async load(taskId) {
@@ -142,6 +157,20 @@ describe("HistoryVideoSaveService", () => {
     );
     expect((await lstat(harness.destination)).mode & 0o777).toBe(0o600);
     await expect(temporaryEntries(harness.destinationRoot)).resolves.toEqual([]);
+  });
+
+  it("saves the authoritative final video when its artifact path is dynamic", async () => {
+    const harness = await createHarness(
+      "completed",
+      "media/generated-final-video.mp4",
+    );
+
+    await expect(harness.service.save(harness.grant, SIGNAL)).resolves.toMatchObject({
+      status: "saved",
+    });
+    await expect(readFile(harness.destination)).resolves.toEqual(
+      harness.sourceBytes,
+    );
   });
 
   it("requires explicit replacement and preserves the old file on denial", async () => {
