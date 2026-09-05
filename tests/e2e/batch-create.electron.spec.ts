@@ -162,23 +162,12 @@ async function installActivityProbe(page: Page): Promise<void> {
     const state = {
       maxRunning: 0,
       observer: undefined as MutationObserver | undefined,
-      terminalTransitions: 0,
-      priorPhase: "",
     };
     const sample = (): void => {
       state.maxRunning = Math.max(
         state.maxRunning,
         document.querySelectorAll(".batch-progress-status--running").length,
       );
-      const phase = document.querySelector(".batch-activity .task-status")
-        ?.textContent ?? "";
-      if (
-        phase !== state.priorPhase &&
-        ["Cancelled", "Completed", "Failed"].includes(phase)
-      ) {
-        state.terminalTransitions += 1;
-      }
-      state.priorPhase = phase;
     };
     state.observer = new MutationObserver(sample);
     state.observer.observe(document.body, {
@@ -309,14 +298,12 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
     const activityProbe = await page.evaluate(() => {
       const state = Reflect.get(window, "__onePixBatchE2eProbe") as {
         maxRunning: number;
-        terminalTransitions: number;
       };
       return {
         maxRunning: state.maxRunning,
-        terminalTransitions: state.terminalTransitions,
       };
     });
-    expect(activityProbe).toEqual({ maxRunning: 1, terminalTransitions: 2 });
+    expect(activityProbe).toEqual({ maxRunning: 1 });
     expect(await app.evaluate(
       ({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length,

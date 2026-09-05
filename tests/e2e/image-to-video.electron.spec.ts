@@ -255,17 +255,16 @@ async function selectGeneratedVersion(page: Page, ordinal: number): Promise<void
 
 async function layoutSnapshot(page: Page): Promise<{
   readonly actionReachable: boolean;
-  readonly activityBelowForm: boolean;
+  readonly activityInOutputPanel: boolean;
   readonly blankMain: boolean;
   readonly clippedControls: string[];
   readonly controlsOverlap: boolean;
   readonly overflow: boolean;
 }> {
   return page.evaluate(() => {
-    const form = (document.querySelector(".image-to-video-form") ??
-      document.querySelector(".manual-task-editor"))?.getBoundingClientRect();
-    const activity = (document.querySelector(".task-activity-card") ??
-      document.querySelector(".task-run-panel"))?.getBoundingClientRect();
+    const activity = document.querySelector<HTMLElement>(
+      ".task-activity-card, .task-run-panel",
+    );
     const action = document.querySelector<HTMLButtonElement>(
       ".image-to-video-form .action-button, .manual-task-editor .action-button",
     );
@@ -298,8 +297,9 @@ async function layoutSnapshot(page: Page): Promise<{
     return {
       actionReachable:
         actionBox !== undefined && actionBox.top >= 0 && actionBox.bottom <= window.innerHeight,
-      activityBelowForm:
-        form !== undefined && activity !== undefined && activity.top >= form.bottom,
+      activityInOutputPanel:
+        activity !== null &&
+        activity.closest(".workspace-task-context__output") !== null,
       blankMain: main === undefined || main.width < 100 || main.height < 100,
       clippedControls,
       controlsOverlap,
@@ -417,7 +417,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
 
     expect(await layoutSnapshot(page)).toEqual({
       actionReachable: true,
-      activityBelowForm: true,
+      activityInOutputPanel: true,
       blankMain: false,
       clippedControls: [],
       controlsOverlap: false,
@@ -431,7 +431,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await page.setViewportSize({ height: 844, width: 390 });
     expect(await layoutSnapshot(page)).toEqual({
       actionReachable: true,
-      activityBelowForm: true,
+      activityInOutputPanel: false,
       blankMain: false,
       clippedControls: [],
       controlsOverlap: false,

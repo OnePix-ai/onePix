@@ -297,7 +297,7 @@ async function selectGeneratedVersion(page: Page, ordinal: number): Promise<void
 
 async function layoutSnapshot(page: Page): Promise<{
   readonly actionReachable: boolean;
-  readonly activityBelowForm: boolean;
+  readonly activityInOutputPanel: boolean;
   readonly activitySurfaces: number;
   readonly blankMain: boolean;
   readonly clippedControls: string[];
@@ -307,10 +307,9 @@ async function layoutSnapshot(page: Page): Promise<{
   readonly sourceControlClipped: boolean;
 }> {
   return page.evaluate(() => {
-    const form = (document.querySelector(".action-transfer-form") ??
-      document.querySelector(".manual-task-editor"))?.getBoundingClientRect();
-    const activity = (document.querySelector(".task-activity-card") ??
-      document.querySelector(".task-run-panel"))?.getBoundingClientRect();
+    const activity = document.querySelector<HTMLElement>(
+      ".task-activity-card, .task-run-panel",
+    );
     const action = document.querySelector<HTMLButtonElement>(
       ".action-transfer-form .action-button, .manual-task-editor .action-button",
     );
@@ -355,8 +354,9 @@ async function layoutSnapshot(page: Page): Promise<{
     return {
       actionReachable:
         actionBox !== undefined && actionBox.top >= 0 && actionBox.bottom <= window.innerHeight,
-      activityBelowForm:
-        form !== undefined && activity !== undefined && activity.top >= form.bottom,
+      activityInOutputPanel:
+        activity !== null &&
+        activity.closest(".workspace-task-context__output") !== null,
       activitySurfaces: document.querySelectorAll(".task-activity-card, .task-run-panel").length,
       blankMain: main === undefined || main.width < 100 || main.height < 100,
       clippedControls,
@@ -483,7 +483,7 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
 
     expect(await layoutSnapshot(page)).toEqual({
       actionReachable: true,
-      activityBelowForm: true,
+      activityInOutputPanel: true,
       activitySurfaces: 1,
       blankMain: false,
       clippedControls: [],
@@ -500,8 +500,8 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
     await page.setViewportSize({ height: 844, width: 390 });
     expect(await layoutSnapshot(page)).toEqual({
       actionReachable: true,
-      activityBelowForm: true,
-      activitySurfaces: 1,
+      activityInOutputPanel: false,
+      activitySurfaces: 0,
       blankMain: false,
       clippedControls: [],
       controlsOverlap: false,

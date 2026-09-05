@@ -49,7 +49,7 @@ const NAMED_LLM_MODEL_ID = "ollama-e2e-model";
 
 interface LayoutSnapshot {
   readonly actionVisible: boolean;
-  readonly activityBelowForm: boolean;
+  readonly activityInOutputPanel: boolean;
   readonly clippedControls: string[];
   readonly clientWidth: number;
   readonly documentWidth: number;
@@ -258,12 +258,9 @@ async function layoutSnapshot(page: Page): Promise<LayoutSnapshot> {
   ).first()
     .scrollIntoViewIfNeeded();
   return page.evaluate(() => {
-    const form = document.querySelector(
-      ".quick-create-form, .manual-task-editor",
-    )?.getBoundingClientRect();
-    const activity = document.querySelector(
+    const activity = document.querySelector<HTMLElement>(
       ".task-activity-card, .task-run-panel",
-    )?.getBoundingClientRect();
+    );
     const action = document.querySelector<HTMLButtonElement>(
       ".quick-create-actions .action-button, .task-session-composer-actions .action-button",
     );
@@ -288,8 +285,9 @@ async function layoutSnapshot(page: Page): Promise<LayoutSnapshot> {
         actionBox !== undefined &&
         actionBox.top >= 0 &&
         actionBox.bottom <= window.innerHeight,
-      activityBelowForm:
-        form !== undefined && activity !== undefined && activity.top >= form.bottom,
+      activityInOutputPanel:
+        activity !== null &&
+        activity.closest(".workspace-task-context__output") !== null,
       clippedControls,
       clientWidth: document.documentElement.clientWidth,
       documentWidth: document.documentElement.scrollWidth,
@@ -491,7 +489,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     const wideLayout = await layoutSnapshot(page);
     expect(wideLayout).toMatchObject({
       actionVisible: true,
-      activityBelowForm: true,
+      activityInOutputPanel: true,
       clippedControls: [],
       overflow: false,
     });
@@ -579,7 +577,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     const compactLayout = await layoutSnapshot(page);
     expect(compactLayout).toMatchObject({
       actionVisible: true,
-      activityBelowForm: true,
+      activityInOutputPanel: false,
       clippedControls: [],
       overflow: false,
     });

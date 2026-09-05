@@ -254,17 +254,16 @@ async function selectGeneratedVersion(page: Page, ordinal: number): Promise<void
 }
 
 async function layoutSnapshot(page: Page): Promise<{
-  readonly activityBelowForm: boolean;
+  readonly activityInOutputPanel: boolean;
   readonly blankMain: boolean;
   readonly clippedControls: string[];
   readonly overflow: boolean;
   readonly sourceModeOverlap: boolean;
 }> {
   return page.evaluate(() => {
-    const form = (document.querySelector(".digital-human-form") ??
-      document.querySelector(".manual-task-editor"))?.getBoundingClientRect();
-    const activity = (document.querySelector(".task-activity-card") ??
-      document.querySelector(".task-run-panel"))?.getBoundingClientRect();
+    const activity = document.querySelector<HTMLElement>(
+      ".task-activity-card, .task-run-panel",
+    );
     const source = document.querySelector(".source-type-control")?.getBoundingClientRect();
     const mode = document.querySelector('[aria-label="Avatar mode"]')?.getBoundingClientRect();
     const main = document.querySelector("main")?.getBoundingClientRect();
@@ -280,8 +279,9 @@ async function layoutSnapshot(page: Page): Promise<{
       source.left < mode.right && source.right > mode.left &&
       source.top < mode.bottom && source.bottom > mode.top;
     return {
-      activityBelowForm:
-        form !== undefined && activity !== undefined && activity.top >= form.bottom,
+      activityInOutputPanel:
+        activity !== null &&
+        activity.closest(".workspace-task-context__output") !== null,
       blankMain: main === undefined || main.width < 100 || main.height < 100,
       clippedControls,
       overflow:
@@ -488,7 +488,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     expect(await layoutSnapshot(page)).toEqual({
-      activityBelowForm: true,
+      activityInOutputPanel: true,
       blankMain: false,
       clippedControls: [],
       overflow: false,
@@ -500,7 +500,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await expectNonblankScreenshot(wideScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
     expect(await layoutSnapshot(page)).toEqual({
-      activityBelowForm: true,
+      activityInOutputPanel: false,
       blankMain: false,
       clippedControls: [],
       overflow: false,

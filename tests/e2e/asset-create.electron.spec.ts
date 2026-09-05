@@ -191,18 +191,21 @@ async function selectGeneratedVersion(page: Page, ordinal: number): Promise<void
   await versions.selectOption({ label: `Version ${String(ordinal)}` });
 }
 
-async function expectBoundedLayout(page: Page): Promise<void> {
+async function expectBoundedLayout(
+  page: Page,
+  activityInOutputPanel: boolean,
+): Promise<void> {
   const snapshot = await page.evaluate(() => {
-    const form = (document.querySelector(".asset-create-form") ??
-      document.querySelector(".manual-task-editor"))?.getBoundingClientRect();
-    const activity = (document.querySelector(".task-activity-card") ??
-      document.querySelector(".task-run-panel"))?.getBoundingClientRect();
+    const activity = document.querySelector<HTMLElement>(
+      ".task-activity-card, .task-run-panel",
+    );
     const controls = [...document.querySelectorAll<HTMLElement>(
       "button, input, select, textarea, video",
     )];
     return {
-      activityBelowForm:
-        form !== undefined && activity !== undefined && activity.top >= form.bottom,
+      activityInOutputPanel:
+        activity !== null &&
+        activity.closest(".workspace-task-context__output") !== null,
       clipped: controls.some((control) => {
         const box = control.getBoundingClientRect();
         return box.left < -0.5 || box.right > document.documentElement.clientWidth + 0.5;
@@ -212,7 +215,7 @@ async function expectBoundedLayout(page: Page): Promise<void> {
     };
   });
   expect(snapshot).toEqual({
-    activityBelowForm: true,
+    activityInOutputPanel,
     clipped: false,
     overflow: false,
   });
@@ -324,12 +327,12 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 120_000 });
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
-    await expectBoundedLayout(page);
+    await expectBoundedLayout(page, true);
     const wideScreenshot = testInfo.outputPath("asset-create-1280x800.png");
     await page.screenshot({ path: wideScreenshot, scale: "css" });
     await expectNonblankScreenshot(wideScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
-    await expectBoundedLayout(page);
+    await expectBoundedLayout(page, false);
     const compactScreenshot = testInfo.outputPath("asset-create-390x844.png");
     await page.screenshot({ path: compactScreenshot, scale: "css" });
     await expectNonblankScreenshot(compactScreenshot, 390, 844);
