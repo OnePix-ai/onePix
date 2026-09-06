@@ -292,7 +292,7 @@ async function expectSecureLaunch(
     .locator('meta[http-equiv="Content-Security-Policy"]')
     .getAttribute("content");
   expect(effectiveMetaPolicy).toBe(
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: onepix-media: onepix-resource:; media-src 'self' onepix-media:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: onepix-media: onepix-project: onepix-resource:; media-src 'self' onepix-media: onepix-project:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'",
   );
   expect(effectiveMetaPolicy).not.toContain("'unsafe-inline'");
   const routedAppUrl = page.url();

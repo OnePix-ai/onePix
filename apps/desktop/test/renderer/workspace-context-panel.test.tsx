@@ -328,6 +328,30 @@ describe("WorkspaceContextPanel", () => {
     });
   });
 
+  it("does not offer an Agent context reference for unsupported video files", async () => {
+    const receive = vi.fn<(document: AgentDocumentViewV1) => void>();
+    const target: TaskFileReferenceTarget = { kind: "agent", receive };
+    const api = apiHarness().project;
+    const videoNode = node("v", "参考视频.mp4", "video/mp4");
+    render(localized(
+      <WorkspaceContextPanel
+        api={api}
+        available
+        initialSelection={videoNode}
+        onCollapse={() => undefined}
+        referenceTarget={target}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+
+    const reference = await screen.findByRole("button", { name: "引用到 Agent 上下文" });
+    expect((reference as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(reference);
+    expect(api.referenceFileForAgent).not.toHaveBeenCalled();
+    expect(receive).not.toHaveBeenCalled();
+  });
+
   it("discards a reference completion after the active task target changes", async () => {
     const pending = deferred<Awaited<ReturnType<OnePixApi["project"]["referenceFile"]>>>();
     const api = apiHarness().project;

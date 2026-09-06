@@ -19,6 +19,9 @@ interface ProjectFilePreviewProps {
   readonly scope: WorkspaceFileScopeV1;
 }
 
+const agentContextExtensions = new Set([".md", ".srt", ".txt", ".vtt"]);
+const maxAgentContextBytes = 262_144;
+
 export function ProjectFilePreview({
   api,
   node,
@@ -77,7 +80,9 @@ export function ProjectFilePreview({
 
   const directCompatible = referenceTarget?.kind === "direct" &&
     node?.media_type !== undefined && referenceTarget.accepts(node.media_type);
-  const canReference = referenceTarget?.kind === "agent" || directCompatible;
+  const agentCompatible = referenceTarget?.kind === "agent" &&
+    node !== undefined && acceptsAgentContextFile(node);
+  const canReference = agentCompatible || directCompatible;
 
   const reference = (): void => {
     if (node === undefined || referenceTarget === undefined || !canReference) return;
@@ -174,4 +179,11 @@ export function ProjectFilePreview({
 
 function scopeKey(scope: WorkspaceFileScopeV1): string {
   return scope.kind === "global" ? "global" : `project:${scope.project_id}`;
+}
+
+function acceptsAgentContextFile(node: ProjectFileNodeV1): boolean {
+  const extensionIndex = node.label.lastIndexOf(".");
+  const extension = extensionIndex < 0 ? "" : node.label.slice(extensionIndex).toLowerCase();
+  return node.kind === "file" && node.size !== undefined && node.size > 0 &&
+    node.size <= maxAgentContextBytes && agentContextExtensions.has(extension);
 }

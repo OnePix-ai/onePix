@@ -200,6 +200,10 @@ button:disabled {
   scroll-behavior: smooth;
 }
 
+.workspace-main:has(.task-session-route--agent) {
+  overflow: hidden;
+}
+
 .workspace-context {
   background: var(--color-surface);
   border-left: 1px solid var(--color-border);
@@ -810,6 +814,27 @@ button:disabled {
 .task-session-route--state {
   min-height: 240px;
   place-items: center;
+}
+
+.task-session-route--agent {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.task-session-route--agent .task-session-conversation {
+  flex: 1 1 auto;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.task-session-route--agent .task-session-timeline {
+  max-height: none;
+  min-height: 0;
 }
 
 .task-session-header,
@@ -3392,6 +3417,10 @@ h3 {
   min-height: 24px;
   padding: 3px 7px;
   width: fit-content;
+}
+
+.task-run-panel > .history-status {
+  align-self: start;
 }
 
 .history-status--completed {

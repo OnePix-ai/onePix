@@ -1,6 +1,6 @@
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -68,6 +68,12 @@ interface AgentConversationGeometry {
   readonly workspaceContained: boolean;
 }
 
+interface DurableConversationGeometry {
+  readonly composerVisible: boolean;
+  readonly historyScrollable: boolean;
+  readonly workspaceContained: boolean;
+}
+
 interface SkillPopupGeometry {
   readonly composerHeightDelta: number;
   readonly contained: boolean;
@@ -82,6 +88,62 @@ interface ModelSettingsGeometry {
   readonly fieldsScrollable: boolean;
   readonly overflowY: string;
 }
+
+test("previews and plays a real video from the global file panel", async ({}, testInfo) => {
+  test.setTimeout(60_000);
+  let electronApp: ElectronApplication | undefined;
+  const profilePath = testInfo.outputPath("agent-video-preview-profile");
+  const workspaceRoot = join(profilePath, "home", ".onepix", "data", "workspace");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(workspaceRoot, { recursive: true });
+  await copyFile(
+    join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
+    join(workspaceRoot, "workspace-video.mp4"),
+  );
+  try {
+    const app = await _electron.launch({
+      args: onePixElectronArgs(profilePath, [
+        "--force-color-profile=srgb",
+        "--lang=en-US",
+      ]),
+      chromiumSandbox: true,
+      cwd: repositoryRoot,
+      executablePath: electronExecutable,
+      env: {
+        ...process.env,
+        ONEPIX_E2E_TEST_MODE: "1",
+        ONEPIX_AGENT_CREATION_FIXTURE: "1",
+      },
+      timeout: 20_000,
+    });
+    electronApp = app;
+    const page = await app.firstWindow({ timeout: 20_000 });
+    await page.waitForLoadState("domcontentloaded");
+    await useEnglish(page);
+    await waitForReady(page);
+    await enterAgent(page);
+
+    await page.getByRole("button", { exact: true, name: "workspace-video.mp4" }).click();
+    const preview = page.locator('video[aria-label="workspace-video.mp4"]');
+    await expect(preview).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reference in Agent context" }))
+      .toBeDisabled();
+    await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => ({
+      duration: Number.isFinite(video.duration) ? Math.round(video.duration * 100) : 0,
+      error: video.error?.code ?? 0,
+      metadataLoaded: video.readyState >= HTMLMediaElement.HAVE_METADATA,
+    })), { timeout: 10_000 }).toEqual({ duration: 100, error: 0, metadataLoaded: true });
+    await preview.evaluate(async (video: HTMLVideoElement) => {
+      video.muted = true;
+      await video.play();
+    });
+    await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.currentTime), {
+      timeout: 5_000,
+    }).toBeGreaterThan(0);
+  } finally {
+    await electronApp?.close();
+  }
+});
 
 test("routes an Agent-created video into durable output controls", async ({}, testInfo) => {
   test.setTimeout(180_000);
@@ -114,14 +176,20 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     await enterAgent(page);
 
     await plan(page, "Create a deterministic launch video.");
-    await waitForReview(page);
+    await waitForReview(page, 60_000);
     await page.getByRole("button", { name: /^(?:Approve and run|Approve generation)$/u }).click();
 
     await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 90_000 });
+    expect(await stressedTaskStatusHeight(page)).toBeLessThanOrEqual(30);
     await expect(page.getByLabel("Final video")).toBeVisible();
     await expect(page.getByRole("button", { name: "Save final video" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "Export archive" })).toBeEnabled();
     await expect(page.getByText(/Process details/iu)).toBeVisible();
+    expect(await durableConversationGeometry(page)).toEqual({
+      composerVisible: true,
+      historyScrollable: true,
+      workspaceContained: true,
+    });
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const visibleSurface = await page.evaluate(() => document.body.textContent ?? "");
     expect(visibleSurface).not.toMatch(/\/(?:Users|private|tmp)\/|provider-secret/u);
@@ -144,6 +212,54 @@ async function diagnostics(app: ElectronApplication): Promise<MainDiagnostics> {
       throw new Error("Desktop diagnostics hook is unavailable");
     }
     return hook.snapshot() as MainDiagnostics;
+  });
+}
+
+async function durableConversationGeometry(page: Page): Promise<DurableConversationGeometry> {
+  return page.evaluate(() => {
+    const workspace = document.querySelector<HTMLElement>(".workspace-main");
+    const timeline = document.querySelector<HTMLElement>(".task-session-timeline");
+    const composer = document.querySelector<HTMLElement>(".task-session-composer");
+    const turn = timeline?.lastElementChild;
+    if (
+      workspace === null ||
+      timeline === null ||
+      composer === null ||
+      turn === null ||
+      turn === undefined
+    ) {
+      throw new Error("Durable Agent conversation geometry is unavailable");
+    }
+    for (let index = 0; index < 12; index += 1) timeline.append(turn.cloneNode(true));
+    timeline.scrollTop = timeline.scrollHeight;
+    const composerRect = composer.getBoundingClientRect();
+    const workspaceRect = workspace.getBoundingClientRect();
+    return {
+      composerVisible: composerRect.top >= workspaceRect.top - 1 &&
+        composerRect.bottom <= workspaceRect.bottom + 1,
+      historyScrollable: getComputedStyle(timeline).overflowY === "auto" &&
+        timeline.scrollHeight > timeline.clientHeight,
+      workspaceContained: workspace.scrollHeight <= workspace.clientHeight + 1,
+    };
+  });
+}
+
+async function stressedTaskStatusHeight(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const source = document.querySelector<HTMLElement>(
+      ".workspace-task-context__output .task-status",
+    );
+    if (source === null) throw new Error("Task status is unavailable");
+    const fixture = document.createElement("section");
+    fixture.className = "task-run-panel";
+    fixture.style.height = "600px";
+    fixture.style.position = "fixed";
+    fixture.style.visibility = "hidden";
+    fixture.append(source.cloneNode(true));
+    document.body.append(fixture);
+    const height = fixture.firstElementChild?.getBoundingClientRect().height ?? 0;
+    fixture.remove();
+    return height;
   });
 }
 
@@ -200,9 +316,9 @@ async function plan(page: Page, goal: string): Promise<void> {
   }).click();
 }
 
-async function waitForReview(page: Page): Promise<void> {
+async function waitForReview(page: Page, timeout = 20_000): Promise<void> {
   await expect(page.getByRole("heading", { name: "Plan review" }).last()).toBeVisible({
-    timeout: 20_000,
+    timeout,
   });
   await expect(page.getByRole("button", {
     name: /^(?:Approve and run|Approve generation)$/u,
