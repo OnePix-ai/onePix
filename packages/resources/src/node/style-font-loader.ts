@@ -1,0 +1,91 @@
+import { createHash } from "node:crypto";
+import {
+  MAX_RESOURCE_ATTACHMENT_BYTES,
+  resourceIdentitySchema,
+  sameResourceIdentity,
+  styleFontReferenceSchema,
+  type ResourceAttachmentRef,
+  type ResourceIdentity,
+  type StyleFontReference,
+} from "@onepix/domain";
+import {
+  ResourceOwnerError,
+  requireOwnerScope,
+  snapshotResourceAccessContext,
+  snapshotResourceOwnerInput,
+  unwrapResource,
+  type ResourceAccessContext,
+  type ResourceAttachmentStore,
+} from "@onepix/application";
+import { openPinnedFile, pinResourcesRoot } from "./blob-store.js";
+
+// These exact shipped bytes are recorded in resources/fonts/LICENSE.json.
+const packagedFonts = {
+  "noto-sans": {
+    file: "noto-sans-variable.woff2", family: "onePix Sans",
+    digest: "086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add",
+  },
+  "noto-sans-sc": {
+    file: "noto-sans-sc-variable.woff2", family: "onePix Sans SC",
+    digest: "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
+  },
+} as const;
+
+export interface LoadedStyleFont {
+  readonly family: string;
+  readonly bytes: Uint8Array;
+  readonly digest: string;
+  readonly media_type: "font/woff" | "font/woff2";
+  readonly license: "OFL-1.1" | "unspecified";
+}
+
+/** Loads exact source bytes. Bundle/font parsing and real glyph/layout rendering still follow. */
+export class StyleFontLoader {
+  readonly #root: string;
+  readonly #files: ResourceAttachmentStore;
+  constructor(options: { readonly packagedRoot: string; readonly files: ResourceAttachmentStore }) {
+    this.#root = pinResourcesRoot(options.packagedRoot);
+    this.#files = options.files;
+  }
+
+  async load(rawContext: ResourceAccessContext, rawOwner: ResourceIdentity, rawFont: StyleFontReference, signal?: AbortSignal): Promise<LoadedStyleFont> {
+    const context = snapshotResourceAccessContext(rawContext);
+    const owner = snapshotResourceOwnerInput(rawOwner, resourceIdentitySchema);
+    const font = snapshotResourceOwnerInput(rawFont, styleFontReferenceSchema);
+    signal?.throwIfAborted();
+    if (owner.kind !== "style") throw new ResourceOwnerError("validation_failed", "Font resolution requires a style identity");
+    requireOwnerScope(context, owner.scope);
+    if (font.kind === "packaged") {
+      const source = packagedFonts[font.id];
+      if (font.digest !== source.digest) throw new ResourceOwnerError("validation_failed", "Packaged font digest does not match the protected source");
+      const opened = await openPinnedFile(this.#root, ["fonts", source.file], MAX_RESOURCE_ATTACHMENT_BYTES, undefined, signal);
+      try {
+        if (opened.sha256 !== source.digest) throw new ResourceOwnerError("recovery_required", "Packaged font bytes differ from their pinned source");
+        signal?.throwIfAborted();
+        return { family: source.family, bytes: opened.bytes, digest: opened.sha256, media_type: "font/woff2", license: "OFL-1.1" };
+      } finally { await opened.close(); }
+    }
+    if (!sameResourceIdentity(owner, font.file.owner)) throw new ResourceOwnerError("scope_denied", "Custom font bytes must belong to this style");
+    const bytes = await readStyleAttachment(this.#files, context, font.file, signal);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    if (digest !== font.file.digest) throw new ResourceOwnerError("recovery_required", "Custom font bytes do not match the pinned attachment");
+    return { family: font.family, bytes, digest, media_type: font.file.media_type as "font/woff" | "font/woff2", license: "unspecified" };
+  }
+
+}
+
+export async function readStyleAttachment(files: ResourceAttachmentStore, context: ResourceAccessContext, ref: ResourceAttachmentRef, signal?: AbortSignal): Promise<Uint8Array> {
+    const bytes = new Uint8Array(ref.byte_length);
+    let offset = 0;
+    while (offset < bytes.length) {
+      signal?.throwIfAborted();
+      const range = unwrapResource(await files.readRange(context, ref, { offset, limit: 65_536 }));
+      if (!range) throw new ResourceOwnerError("not_found", "Custom style font is missing");
+      if (range.offset !== offset || range.total_bytes !== bytes.length || range.bytes.length === 0 || range.bytes.length > Math.min(65_536, bytes.length - offset)) throw new ResourceOwnerError("recovery_required", "Custom font byte range is inconsistent");
+      bytes.set(range.bytes, offset);
+      offset += range.bytes.length;
+      if (range.next_offset !== (offset < bytes.length ? offset : undefined)) throw new ResourceOwnerError("recovery_required", "Custom font continuation does not match its source");
+    }
+    signal?.throwIfAborted();
+    return bytes;
+}

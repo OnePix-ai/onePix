@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "purpose": "Actual Electron 43.1.0 development captures replayed only as test bridge outputs; not current host authority",
+  "captures": [
+    {
+      "file": "representative-title.png",
+      "original_capture": {
+        "binding_digest": "57be7f054fc0c61f95b7ddc912e6fccfb92ba763e355977a9fd360748a52b355",
+        "has_alpha": true,
+        "height": 1920,
+        "host": {
+          "bundle": {
+            "digest": "e02cf1efa4c76806111268564e7275d05a7d3007b24f46057b8cd930eb4da4dc",
+            "id": "onepix.1080x1920.style-8d8a3d7387e31a1737dede6f361a718650b5d23e04cfa6a536747113724914ce",
+            "version": "1.0.0"
+          },
+          "correlation_id": "correlation_c44008fca5208522ce515c3bc9",
+          "png_sha256": "ba3a59c65286a54724181659ce6cfcc49938b558e4d2b2a6eaeafdd950d525da",
+          "renderer_id": "onepix.render-window",
+          "renderer_version": "1",
+          "request_id": "render_23b732afb19a78c86daf67f3ef",
+          "task_id": "task_5ca1423e92c4ee3719c1c05b61"
+        },
+        "path": "style-renders/57be7f054fc0c61f95b7ddc912e6fccfb92ba763e355977a9fd360748a52b355.png",
+        "raster": {
+          "digest": "ba3a59c65286a54724181659ce6cfcc49938b558e4d2b2a6eaeafdd950d525da",
+          "id": "art_57be7f054fc0c61f95b7ddc912",
+          "kind": "image",
+          "schema_version": 1,
+          "task_id": "task_5ca1423e92c4ee3719c1c05b61"
+        },
+        "request_ref": {
+          "digest": "6ca12164ca50d7fc5d66d461a50552ec7a41c7346eb041abc03cd96b9f3a2048",
+          "id": "res_24f2a8941f97a96301eebc4827",
+          "schema_version": 1,
+          "task_id": "task_5ca1423e92c4ee3719c1c05b61"
+        },
+        "schema_version": 1,
+        "text_measurements": [
+          {
+            "bounds": [
+              {
+                "height": 86.5,
+                "width": 392.6953125,
+                "x": 65,
+                "y": 127
+              }
+            ],
+            "box": {
+              "height": 576,
+              "width": 950,
+              "x": 65,
+              "y": 116
+            },
+            "content": "山河 · 一素",
+            "field": "title",
+            "font": {
+              "family": "onePixStyle0",
+              "ready": true,
+              "size_px": 72,
+              "weight": "700"
+            },
+            "overflow": false,
+            "visible": true
+          }
+        ],
+        "width": 1080
+      }
+    },
+    {
+      "file": "representative-caption.png",
+      "original_capture": {
+        "binding_digest": "8db1dac5ee7bf8b7375e2c982afc0b0759fc6cd640abbeded9b5dd88095d21dc",
+        "has_alpha": true,
+        "height": 1920,
+        "host": {
+          "bundle": {
+            "digest": "b3dc5fe00fd188b2c75b300429048228736839c0f9e38090b9d4d9c9912ad283",
+            "id": "onepix.1080x1920.style-95b48abfc7b9b8f0be9fe7de325e029244fa9197de252d73a98f8cbe5c5cb9e7",
+            "version": "1.0.0"
+          },
+          "correlation_id": "correlation_f9ee7f56a63424c8aaf1e3546b",
+          "png_sha256": "79c84e7d16b41e04cbdf35528fa57ad08f192e98148d2e92c692b1d72c308fe6",
+          "renderer_id": "onepix.render-window",
+          "renderer_version": "1",
+          "request_id": "render_a92601ced104f535e50c1faf2a",
+          "task_id": "task_5ca1423e92c4ee3719c1c05b61"
+        },
+        "path": "style-renders/8db1dac5ee7bf8b7375e2c982afc0b0759fc6cd640abbeded9b5dd88095d21dc.png",
+        "raster": {
+          "digest": "79c84e7d16b41e04cbdf35528fa57ad08f192e98148d2e92c692b1d72c308fe6",
+          "id": "art_8db1dac5ee7bf8b7375e2c982a",
+          "kind": "image",
+          "schema_version": 1,
+          "task_id": "task_5ca1423e92c4ee3719c1c05b61"
+        },
+        "request_ref": {
+          "digest": "f7bd48333e9eb0478147a22f33ac3ebcf99dfa1db800a596db9df509c7061388",
+          "id": "res_a6a0de1896cbd86894b437dc6a",
+          "schema_version": 1,
+          "task_id": "task_5ca1423e92c4ee3719c1c05b61"
+        },
+        "schema_version": 1,
+        "text_measurements": [
+          {
+            "bounds": [
+              {
+                "height": 33.5,
+                "width": 280,
+                "x": 65,
+                "y": 1638
+              }
+            ],
+            "box": {
+              "height": 138,
+              "width": 950,
+              "x": 65,
+              "y": 1628
+            },
+            "content": "光影之间，看见故事。",
+            "field": "caption",
+            "font": {
+              "family": "onePixStyle0",
+              "ready": true,
+              "size_px": 28,
+              "weight": "400"
+            },
+            "overflow": false,
+            "visible": true
+          }
+        ],
+        "width": 1080
+      }
+    }
+  ]
+}

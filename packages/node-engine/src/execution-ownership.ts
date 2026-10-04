@@ -1,0 +1,69 @@
+import {AsyncLocalStorage} from "node:async_hooks";
+import {mkdir,lstat,realpath} from "node:fs/promises";
+import {join} from "node:path";
+import {taskIdSchema,taskSessionIdSchema} from "@onepix/domain";
+import type {CreationCommitAdmission} from "@onepix/application";
+import {NativeFsGuardClient,type ProjectMutationLease} from "./internal/native-fs-guard/client.js";
+import {nativeFsGuardTarget} from "./internal/native-fs-guard/startup.js";
+import {createOnePixUserDataLayoutFromRoot,onePixPathFlavorForPlatform} from "./internal/shared/onepix-user-data-layout.js";
+interface Options {onePixRoot:string;nativeFsGuardResourcesRoot:string;executionMode:"development"|"packaged"}
+interface Held {key:string;lease:ProjectMutationLease;signal:AbortSignal;active:boolean;children:Set<Promise<void>>}
+/** Actual nonblocking OS ownership; the existing task JSON remains the sole work/receipt authority. */
+export class NativeExecutionOwnership {
+ readonly #lifetimes=new Set<Promise<void>>();readonly #failures:unknown[]=[];
+ readonly #root:string;readonly #client:NativeFsGuardClient;readonly #context=new AsyncLocalStorage<readonly Held[]>();readonly #active=new Map<string,Held>();
+ constructor(options:Options){
+  const layout=createOnePixUserDataLayoutFromRoot(options.onePixRoot,onePixPathFlavorForPlatform(process.platform));this.#root=join(layout.dataRoot,"creation-execution-leases-v1");
+  this.#client=new NativeFsGuardClient({executionMode:options.executionMode,leaseRoot:this.#root,resourcesRoot:options.nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)});
+ }
+ /** Return acceptance while retaining the exact original lifetime for command/shutdown joins. */
+ untilAccepted<T>(operation:(accept:(value:T)=>void)=>Promise<unknown>):Promise<T>{
+  const accepted=Promise.withResolvers<T>();let published=false;
+  const lifetime=Promise.resolve().then(()=>operation(value=>{published=true;accepted.resolve(value);})).then(()=>{if(!published)accepted.reject(Error("execution_acceptance_missing"));},error=>{if(!published)accepted.reject(error);else this.#failures.push(error);});
+  this.#lifetimes.add(lifetime);void lifetime.finally(()=>this.#lifetimes.delete(lifetime));return accepted.promise;
+ }
+ retain(operation:Promise<void>):void{
+  const lifetime=operation.catch(error=>{this.#failures.push(error);});this.#lifetimes.add(lifetime);void lifetime.finally(()=>this.#lifetimes.delete(lifetime));
+ }
+ async settle():Promise<void>{while(this.#lifetimes.size)await Promise.all([...this.#lifetimes]);if(this.#failures.length)throw new AggregateError(this.#failures,"execution_lifetime_unresolved");}
+ async verifyTask(id:string):Promise<void>{const key=taskIdSchema.parse(id),record=this.#context.getStore()?.find(value=>value.key===key);if(!record?.active||this.#active.get(key)!==record)throw Error("execution_owner_expired");record.signal.throwIfAborted();await record.lease.verifyActive();record.signal.throwIfAborted();if(!record.active||this.#active.get(key)!==record)throw Error("execution_owner_expired");}
+ /** Capture the original ALS records; a later same-key owner cannot authorize this callback. */
+ admission():CreationCommitAdmission{
+  const original=this.#context.getStore();if(!original?.length)throw Error("execution_owner_unavailable");
+  const held=[...original],signal=AbortSignal.any(held.map(record=>record.signal));
+  const assertActive=()=>{for(const record of held){if(!record.active||this.#active.get(record.key)!==record)throw Error("execution_owner_expired");record.signal.throwIfAborted();}};
+  return Object.freeze({signal,assertActive,verify:async()=>{assertActive();for(const record of held)await record.lease.verifyActive();assertActive();}});
+ }
+ currentSignal():AbortSignal|undefined{return this.#context.getStore()?.at(-1)?.signal;}
+ withTask<T>(id:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{return this.#run(taskIdSchema.parse(id),signal,operation);}
+ withSession<T>(id:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{return this.#run(taskSessionIdSchema.parse(id),signal,operation);}
+ withTaskControl<T>(id:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{return this.#control(taskIdSchema.parse(id),signal,operation);}
+ withSessionControl<T>(id:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{return this.#control(taskSessionIdSchema.parse(id),signal,operation);}
+ async #control<T>(key:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{
+  const current=this.#active.get(key);if(!current?.active)return this.#run(key,signal,operation);
+  const settled=Promise.withResolvers<void>();current.children.add(settled.promise);
+  try{await current.lease.verifyActive();const active=AbortSignal.any([signal,current.lease.signal]);active.throwIfAborted();return await this.#context.run([current],()=>operation(active));}
+  finally{current.children.delete(settled.promise);settled.resolve();}
+ }
+ async #run<T>(key:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{
+  signal.throwIfAborted();const held=this.#context.getStore()??[];
+  if(held.some(value=>!value.active))throw Error("execution_owner_expired");
+  const previous=held.find(value=>value.key===key);if(previous){
+   const settled=Promise.withResolvers<void>();for(const parent of held)parent.children.add(settled.promise);
+   try{await previous.lease.verifyActive();const active=AbortSignal.any([previous.signal,signal]);active.throwIfAborted();return await operation(active);}
+   finally{for(const parent of held)parent.children.delete(settled.promise);settled.resolve();}
+  }
+  await mkdir(this.#root,{mode:0o700}).catch(error=>{if(error?.code!=="EEXIST")throw error;});
+  const stat=await lstat(this.#root);if(!stat.isDirectory()||stat.isSymbolicLink()||await realpath(this.#root)!==this.#root)throw Error("execution_root_changed");
+  let lease:ProjectMutationLease;
+  try{lease=await this.#client.acquireExecutionLease(key);}catch(error){if(error instanceof Error&&"code" in error&&error.code==="NATIVE_FS_GUARD_BUSY")throw Object.assign(Error("execution_busy"),{code:"EXECUTION_BUSY"});throw error;}
+  const record:Held={key,lease,signal:AbortSignal.any([signal,lease.signal]),active:true,children:new Set()};
+  const settled=Promise.withResolvers<void>();for(const parent of held)parent.children.add(settled.promise);
+  this.#active.set(key,record);
+  try{return await this.#context.run([...held,record],async()=>{await lease.verifyActive();record.signal.throwIfAborted();const result=await operation(record.signal);await lease.verifyActive();return result;});}
+  finally{
+   try{while(record.children.size)await Promise.allSettled([...record.children]);}
+   finally{record.active=false;if(this.#active.get(key)===record)this.#active.delete(key);try{await lease.release();}finally{for(const parent of held)parent.children.delete(settled.promise);settled.resolve();}}
+  }
+ }
+}

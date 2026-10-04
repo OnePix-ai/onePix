@@ -1,0 +1,157 @@
+import {workflowSubmitRequestSchema,workflowSubmissionSchema} from "@onepix/model-ports";
+import {speechSynthesisResultSchema,videoGenerationResultSchema} from "@onepix/model-ports";
+import {historyJsonValueSchema} from "@onepix/domain";
+import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
+import {createHash} from "node:crypto";
+import {z} from "zod";
+import {creationAdmissionAuthorization,creationAdmissionIdentity,type CreationAdmissionV1} from "@onepix/agent-contracts";
+import {canonicalCreationValue,CreationOperationService,CreationSessionError} from "@onepix/application";
+import {taskIdSchema} from "@onepix/domain";
+import {FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
+import type {TaskProviderAccounting} from "../task-resource-usage.js";
+import type {DesktopCreationEntry} from "./creation-entry.js";
+import {assertCreationAdmissionNotCancelled} from "./creation-cancellation.js";
+import {currentCreationIntent} from "./creation-intent.js";
+export interface CreationProviderAccountingOptions {entry:()=>DesktopCreationEntry;resources:TaskResourceStore;}
+const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
+const requestOwner=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256),selection:z.object({profile_id:z.string(),provider_id:z.string(),model_id:z.string(),workflow_id:z.string().optional()}).strict()});
+const resultSchema=z.object({schema_version:z.literal(1),kind:z.literal("creation-provider-result"),call_id:z.string(),request_digest:z.string(),provider_task_id:taskIdSchema,provider_snapshot_digest:z.string(),output:z.json()}).strict();
+function selectedByInput(input:unknown,selection:unknown):boolean {
+ if(input===null||typeof input!=="object")return false;
+ if(same(input,selection))return true;
+ return Object.values(input).some(value=>selectedByInput(value,selection));
+}
+/** The live retained kernel run owns internal calls, independently of its closed tool cursor. */
+export function createCreationProviderAccounting(options:CreationProviderAccountingOptions):TaskProviderAccounting {
+ return {async run<T>(input:Parameters<TaskProviderAccounting["run"]>[0],signal:AbortSignal,dispatch:()=>Promise<T>):Promise<T>{
+  signal.throwIfAborted();
+  const entry=options.entry(),request=requestOwner.parse(input.request),run=await entry.dependencies.tasks.loadRun(request.task_id);
+  if(!run||run.task_id!==request.task_id||!run.origin)throw Error("creation_provider_run_missing");
+  if(run.origin.kind==="standalone"){
+   if(run.status!=="running"||!await entry.dependencies.tasks.loadMetadata(run.task_id)||!await entry.dependencies.workspaces.load(run.task_id))throw Error("creation_provider_standalone_invalid");
+   return dispatch();
+  }
+  const admission=await entry.originalAdmission(run.task_id);
+  if(!admission||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id||"kind" in admission.request||admission.identity_digest!==hash(creationAdmissionIdentity(admission))||admission.input_digest!==hash(admission.request)||run.pipeline_id!==admission.request.pipeline_id||run.pipeline_version!==admission.request.pipeline_version)throw Error("creation_provider_admission_invalid");
+  const snapshotDigest=hash(input.snapshot);
+  if(!admission.provider_snapshot||admission.provider_snapshot.id!==input.snapshot.snapshot_id||admission.provider_snapshot.digest!==snapshotDigest)throw Error("creation_provider_snapshot_changed");
+  const profiles=input.snapshot.profiles.filter(profile=>profile.enabled&&profile.profile_id===request.selection.profile_id&&profile.provider_id===request.selection.provider_id);
+  if(profiles.length!==1||!profiles[0]!.models.some(model=>model.model_id===request.selection.model_id&&model.verified&&model.capabilities.some(cap=>cap===input.capability)))throw Error("creation_provider_selection_invalid");
+  const defaults=input.snapshot.defaults as Readonly<Record<string,unknown>>;
+  const inputSelected=same(defaults[input.capability]??null,request.selection)||selectedByInput(admission.request.input,request.selection);
+  const speechCorrelation=/^correlation_([a-z0-9]{24})sp$/u.exec(request.correlation_id);
+  const frame=speechCorrelation?Number.parseInt(admission.request.pipeline_id==="asset-based"?speechCorrelation[1]!.slice(0,12):speechCorrelation[1]!,36):-1;
+  const shot=Number.isSafeInteger(frame)?admission.document.shots[frame]:undefined,pin=admission.document.continuity?.voice_pins.find(pin=>pin.id===shot?.continuity?.voice_pin_id);
+  const originalVoice=(input.capability==="speech"||input.capability==="workflow")&&["standard","asset-based"].includes(admission.request.pipeline_id)&&pin!==undefined&&(pin.locked||same(pin.selection,request.selection));
+  if(!inputSelected&&(!originalVoice||!entry.dependencies.productionPhase?.verifyVoice))throw Error("creation_provider_selection_not_admitted");
+  let owner:CreationAdmissionV1=admission;
+  if(admission.batch_parent){
+   const proof=admission.batch_parent,parent=await entry.admissions.get(proof.operation_id);
+   const expected=`task_${createHash("sha256").update(`${proof.bundle_digest}:child-${proof.child_index}`).digest("hex").slice(0,26)}`;
+   if(!parent||parent.source.kind!=="approved_plan"||!("kind" in parent.request)||parent.task_id!==proof.task_id||parent.source.bundle.bundle_digest!==proof.bundle_digest||expected!==admission.task_id||parent.scope!==admission.scope||parent.project_id!==admission.project_id||!same(parent.provider_snapshot,admission.provider_snapshot)||parent.identity_digest!==hash(creationAdmissionIdentity(parent))||parent.input_digest!==hash(parent.request)||!same(parent.source.bundle.execution_request,parent.request))throw Error("creation_provider_batch_parent_invalid");
+   assertCreationBatchChildRequest(parent.request,proof.child_index,admission.request);
+   owner=parent;
+  }
+  const identity={provider_task_id:run.task_id,capability:input.capability,request_digest:hash(input.request),provider_snapshot_digest:snapshotDigest,estimated_cost:{kind:"unknown" as const}};
+  const callId=`provider_${hash({task_id:run.task_id,capability:input.capability,correlation_id:request.correlation_id}).slice(0,48)}`;
+  const validateCurrentAuthority=async(owner:CreationAdmissionV1,live:boolean)=>{
+   const state=await entry.sessions.get(owner.task_session_id),operation=state?.operations.find(value=>value.id===owner.operation_id),saved=await entry.sessions.store.getDocument(owner.task_session_id,owner.document.revision);
+   if(!state||!operation||!saved||!same(saved,owner.document)||state.document.id!==owner.document.id||state.session.scope!==owner.scope||state.session.project_id!==owner.project_id||operation.provider_id!=="desktop_pipeline"||!operation.dispatched_at||operation.input_digest!==owner.input_digest||!same(operation.authorization,creationAdmissionAuthorization(owner))||owner.source.kind==="stage"&&operation.admission_digest!==owner.identity_digest)throw Error("creation_provider_operation_invalid");
+   if(owner.source.kind==="stage"){
+    const source=owner.source;let action:import("@onepix/agent-contracts").CreationJournalEventV1|undefined,decision:import("@onepix/agent-contracts").CreationJournalEventV1|undefined;
+    await entry.journal.visit(owner.task_session_id,event=>{if(event.event_id===source.action_event_id)action=event;if(event.event_id===source.decision_event_id)decision=event;});
+    if(!action||action.payload.type!=="action.intent"||!decision||decision.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||action.payload.operation_id!==owner.operation_id||action.payload.continuation_id!==source.continuation_id||action.payload.decision_event_id!==decision.event_id||hash(action)!==source.action_digest||hash(decision)!==source.decision_digest||hash(decision.payload.decision.input)!==source.command_input_digest)throw Error("creation_provider_original_action_invalid");
+   }
+   const currentOwner=await new FileWorkspaceOwnerStore(entry.dependencies.root).get(owner.task_session_id);
+   if(currentOwner&&(currentOwner.revoked||currentOwner.scope.kind!==owner.scope||currentOwner.original_sha256!==owner.workspace_output_owner?.original_sha256&&owner.workspace_output_owner!==undefined))throw Error("creation_provider_work_access_denied");
+   const metadata=await entry.dependencies.tasks.loadMetadata(run.task_id),workspace=await entry.dependencies.workspaces.load(run.task_id);
+   if(!metadata||metadata.created_at!==run.created_at||!same(metadata.input,admission.request.input)||!workspace||workspace.output_policy!==admission.scope||workspace.project_id!==admission.project_id)throw Error("creation_provider_task_binding_changed");
+   if(live){
+    if(originalVoice&&owner.operation_id===admission.operation_id){
+     if(!entry.dependencies.productionPhase?.verifyVoice)throw Error("creation_provider_voice_authority_missing");
+     await entry.dependencies.productionPhase.verifyVoice(admission,state,input,signal);
+    }
+    const current=await entry.dependencies.tasks.loadRun(run.task_id);
+    if(!current||!same(current,run)||current.status!=="running"||!["dispatched","running"].includes(operation.status)||operation.cancel_requested_at)throw Error("creation_provider_run_not_live");
+    if(!same(state.document,owner.document)){
+     if(state.production_phase?.proof.pipeline_operation_id!==owner.operation_id||!entry.dependencies.productionPhase)throw Error("creation_provider_run_not_live");
+     await entry.dependencies.productionPhase.verify(owner,state,"live",signal);
+    }
+    await assertCreationAdmissionNotCancelled(owner,entry.journal);
+    const cancelId=`control_${hash(`cancel_${hash(owner.task_id).slice(0,40)}`)}`;
+    await entry.journal.visit(owner.task_session_id,event=>{if(event.event_id===cancelId&&event.payload.type==="control.notice")throw Error("creation_provider_cancelled");});
+    if(owner.source.kind==="stage"){
+     const intent=await currentCreationIntent(entry,owner.task_session_id);
+     if(intent&&(owner.source.authorization.kind!=="intent"||intent.grant.identity_digest!==owner.source.authorization.identity_digest))throw Error("creation_provider_intent_changed");
+    }
+   }
+  };
+  const authority=async(live:boolean)=>{
+   signal.throwIfAborted();
+   for(const checked of owner===admission?[owner]:[admission,owner])await validateCurrentAuthority(checked,live);
+   const state=await entry.sessions.get(owner.task_session_id),operation=state!.operations.find(value=>value.id===owner.operation_id)!;
+   if(live&&owner!==admission){
+    const childState=await entry.sessions.get(admission.task_session_id),childAllowance=childState?.parent_allowance;
+    const calls=state!.operations.flatMap(value=>value.provider_calls??[]).filter(call=>call.provider_task_id===admission.task_id);
+    const reserved=calls.some(call=>call.id===callId),count=calls.length+(reserved?0:1);
+    if(count>admission.budget.max_calls||childAllowance&&count>childAllowance.max_calls||admission.budget.cost_policy?.kind!=="unknown_allowed"||childAllowance&&childAllowance.cost_policy?.kind!=="unknown_allowed")throw Error("creation_provider_child_budget_exceeded");
+   }
+   return {scope:owner.scope,...(owner.project_id?{project_id:owner.project_id}:{}),capabilities:[operation.capability],...creationAdmissionAuthorization(owner)};
+  };
+  await authority(false);
+  const service=new CreationOperationService({admission:entry.recoveryAdmission(),verifyProviderPhase:async(state,operation)=>{if(operation.id!==owner.operation_id||!entry.dependencies.productionPhase)throw Error("creation_provider_phase_authority_missing");return entry.dependencies.productionPhase.verify(owner,state,"live",signal);},store:entry.sessions.store,clock:entry.dependencies.clock,authorization:{resolve:async()=>authority(true)},port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_provider_outer_submit_forbidden");},lookup:async()=>({status:"unknown"})}});
+  let reservation:Awaited<ReturnType<typeof service.reserveProviderCall>>|undefined;
+  for(let attempt=0;attempt<8;attempt++)try{reservation=await service.reserveProviderCall({task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,...identity});break;}catch(error){if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}
+  if(!reservation)throw Error("creation_provider_reservation_conflict");
+  if(!reservation.dispatch){
+   const saved=await options.resources.resolve(reservation.call.result_ref!,signal),proof=resultSchema.parse(JSON.parse(new TextDecoder().decode(saved.bytes)));
+   if(proof.call_id!==callId||proof.request_digest!==identity.request_digest||proof.provider_task_id!==run.task_id||proof.provider_snapshot_digest!==snapshotDigest)throw Error("creation_provider_result_mismatch");
+   await authority(false);return proof.output as T;
+  }
+  const settlement={task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,request_digest:identity.request_digest};
+  try{
+   await authority(true);signal.throwIfAborted();
+   const output=await dispatch();
+   // Retain an observed original response even when the caller cancelled while it ran.
+   const proof=resultSchema.parse({schema_version:1,kind:"creation-provider-result",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,output});
+   const result_ref=await options.resources.putJson(run.task_id,proof);
+   await service.settleProviderCall({...settlement,status:"succeeded",result_ref});return output;
+  }catch(error){await service.settleProviderCall({...settlement,status:"unknown"}).catch(()=>undefined);throw error;}
+ }};
+}
+
+/** Read-only input provenance after the original source owner has verified current phase/shot authority. */
+export async function readCreationProducedProviderResult(input:{
+ parent:CreationAdmissionV1;state:import("@onepix/application").CreationStateV1;
+ request:unknown;capability:"speech"|"video";artifact:import("@onepix/domain").ArtifactRef;
+ resources:Pick<TaskResourceStore,"resolve">;
+},signal:AbortSignal):Promise<Extract<import("@onepix/application").PipelineProducedInputEvidence["proof"],{kind:"provider-result"}>>{
+ signal.throwIfAborted();const request=requestOwner.parse(input.request),parent=input.parent;
+ // Current-produced sources are narrowly asset-based; batch creation has only Standard children.
+ if(parent.batch_parent||parent.task_id!==request.task_id||input.artifact.task_id!==request.task_id||!parent.provider_snapshot)throw Error("creation_produced_provider_original_mismatch");
+ const callId=`provider_${hash({task_id:request.task_id,capability:input.capability,correlation_id:request.correlation_id}).slice(0,48)}`,requestDigest=hash(input.request);
+ const calls=input.state.operations.find(operation=>operation.id===parent.operation_id)?.provider_calls?.filter(call=>call.id===callId)??[];
+ const call=calls[0];
+ if(calls.length!==1||!call||call.status!=="succeeded"||!call.result_ref||call.capability!==input.capability||call.provider_task_id!==request.task_id||call.request_digest!==requestDigest||call.provider_snapshot_digest!==parent.provider_snapshot.digest||call.result_ref.task_id!==request.task_id)throw Error("creation_produced_provider_result_unavailable");
+ const resolved=await input.resources.resolve(call.result_ref,signal),proof=resultSchema.parse(JSON.parse(new TextDecoder().decode(resolved.bytes)));
+ if(proof.call_id!==callId||proof.request_digest!==requestDigest||proof.provider_task_id!==request.task_id||proof.provider_snapshot_digest!==parent.provider_snapshot.digest)throw Error("creation_produced_provider_result_mismatch");
+ const output=input.capability==="speech"?speechSynthesisResultSchema.parse(proof.output):videoGenerationResultSchema.parse(proof.output);
+ if(!same(output.artifact,input.artifact)||output.diagnostics.length!==0)throw Error("creation_produced_provider_artifact_mismatch");
+ signal.throwIfAborted();return {kind:"provider-result",call_id:callId,result_ref:call.result_ref,request:historyJsonValueSchema.parse(input.request),request_digest:requestDigest,provider_snapshot_digest:proof.provider_snapshot_digest};
+}
+
+/** Original successful submit proof. It proves an external task, never completed media. */
+export async function readCreationWorkflowSubmission(input:{
+ parent:CreationAdmissionV1;state:import("@onepix/application").CreationStateV1;request:unknown;external_task_ref:string;adapter:{id:string;version:string};resources:Pick<TaskResourceStore,"resolve">;
+},signal:AbortSignal):Promise<import("@onepix/application").PipelineWorkflowCollection["submit"]>{
+ signal.throwIfAborted();const request=workflowSubmitRequestSchema.parse(input.request),parent=input.parent;
+ if(parent.batch_parent||parent.task_id!==request.task_id||!parent.provider_snapshot||!request.selection.workflow_id)throw Error("creation_workflow_submit_original_mismatch");
+ const call_id=`provider_${hash({task_id:request.task_id,capability:"workflow",correlation_id:request.correlation_id}).slice(0,48)}`,request_digest=hash(request),calls=input.state.operations.find(operation=>operation.id===parent.operation_id)?.provider_calls?.filter(call=>call.id===call_id)??[],call=calls[0];
+ if(calls.length!==1||!call||call.status!=="succeeded"||!call.result_ref||call.capability!=="workflow"||call.provider_task_id!==request.task_id||call.request_digest!==request_digest||call.provider_snapshot_digest!==parent.provider_snapshot.digest||call.result_ref.task_id!==request.task_id)throw Error("creation_workflow_submit_unavailable");
+ const resolved=await input.resources.resolve(call.result_ref,signal),proof=resultSchema.parse(JSON.parse(new TextDecoder().decode(resolved.bytes)));
+ if(proof.call_id!==call_id||proof.request_digest!==request_digest||proof.provider_task_id!==request.task_id||proof.provider_snapshot_digest!==parent.provider_snapshot.digest)throw Error("creation_workflow_submit_result_mismatch");
+ const output=workflowSubmissionSchema.parse(proof.output);
+ if(output.external_task_ref!==input.external_task_ref||!same(output.adapter,input.adapter))throw Error("creation_workflow_submit_external_mismatch");
+ signal.throwIfAborted();return {call_id,result_ref:call.result_ref,request_digest,provider_snapshot_digest:proof.provider_snapshot_digest,external_task_ref:output.external_task_ref,adapter:output.adapter};
+}

@@ -1,0 +1,409 @@
+import type {
+  AgentPlanRequestIpcV1,
+  RendererProjectSummaryV1,
+  TaskCreationPresetV1,
+  TaskSessionDetailViewV1,
+  TaskWorkspaceSelectionV1,
+} from "@onepix/contracts";
+import type { ManualTaskCreationDraftV1, TaskSessionId, TaskSourceSelections } from "@onepix/domain";
+import { ChevronDown, Folder, Globe2, Settings2 } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+
+import type { OnePixApi } from "../../../../preload/api.js";
+import { createAgentSessionRecoveryScope } from "../../hooks/useAgentSession.js";
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { TemplateEntryRequest } from "../templates/template-entry.js";
+import type { WorkspaceState } from "../workspace/workspace-state.js";
+import { TaskWorkspace } from "./TaskWorkspace.js";
+import { NewAgentTaskComposer } from "./NewAgentTaskComposer.js";
+import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
+import { newTaskSessionId, newTaskSessionOperationId } from "./task-session-identities.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type { TaskFileReferenceTarget } from "./task-file-reference.js";
+
+interface NewTaskWorkspaceProps {
+  readonly api: OnePixApi;
+  readonly creationPreset?: TaskCreationPresetV1;
+  readonly existingManualSession?: TaskSessionDetailViewV1;
+  readonly initialStyleRef?: NonNullable<TaskSourceSelections["styles"]>[number];
+  readonly onActiveChange?: (active: boolean) => void;
+  readonly onFileReferenceTargetChange?: ((
+    target: TaskFileReferenceTarget | undefined,
+  ) => void) | undefined;
+  readonly onOpenTemplates?: (() => void) | undefined;
+  readonly onTaskSessionCreated?: (taskSessionId: TaskSessionId) => void;
+  readonly onOutputSelected: (output: "global" | "project") => void;
+  readonly onProjectCleared: () => void;
+  readonly onProjectSelected: (projectId: RendererProjectSummaryV1["project_id"]) => void;
+  readonly onTitleChanged: (title: string) => void;
+  readonly onWorkspaceLocked: () => void;
+  readonly projects: readonly RendererProjectSummaryV1[];
+  readonly selection: WorkspaceState["newTask"];
+  readonly templateEntry?: TemplateEntryRequest;
+  readonly utilityReady: boolean;
+  readonly workflowCatalogRevision: number;
+}
+
+export function NewTaskWorkspace({
+  api,
+  creationPreset,
+  existingManualSession,
+  initialStyleRef,
+  onActiveChange,
+  onFileReferenceTargetChange,
+  onOpenTemplates,
+  onTaskSessionCreated,
+  onOutputSelected,
+  onProjectCleared,
+  onProjectSelected,
+  onTitleChanged,
+  onWorkspaceLocked,
+  projects,
+  selection,
+  templateEntry,
+  utilityReady,
+  workflowCatalogRevision,
+}: NewTaskWorkspaceProps): React.JSX.Element {
+  const { t } = useI18n();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const agentSessionRecoveryScope = useMemo(
+    () => createAgentSessionRecoveryScope(),
+    [selection.draftRevision],
+  );
+  const selectedProject = selection.project_id === undefined
+    ? undefined
+    : projects.find(({ project_id }) => project_id === selection.project_id);
+  const projectUnavailable = selection.project_id !== undefined &&
+    selectedProject?.availability !== "available";
+  const workspace = useMemo<TaskWorkspaceSelectionV1>(() => ({
+    display_title: selection.display_title,
+    output_policy: selection.output_policy,
+    ...(selection.project_id === undefined ? {} : { project_id: selection.project_id }),
+  }), [selection.display_title, selection.output_policy, selection.project_id]);
+  const workspaceRef = useRef(workspace);
+  const manualDraftRef = useRef<ManualTaskCreationDraftV1 | undefined>(
+    existingManualSession?.manual_draft,
+  );
+  const pendingManualSessionRef = useRef<TaskSessionId | undefined>(
+    existingManualSession?.task_session_id,
+  );
+  const durableTasksEnabled = onTaskSessionCreated !== undefined;
+  useLayoutEffect(() => {
+    workspaceRef.current = workspace;
+  }, [workspace]);
+  const apiForWorkspace = useMemo(
+    () => scopedOnePixApi(
+      api,
+      () => workspaceRef.current,
+      durableTasksEnabled ? {
+        draft: () => manualDraftRef.current,
+        ...(existingManualSession === undefined ? {} : { existing: existingManualSession }),
+        persisted: (taskSessionId) => {
+          pendingManualSessionRef.current = taskSessionId;
+        },
+      } : undefined,
+    ),
+    [api, durableTasksEnabled, existingManualSession],
+  );
+  const creationReady = utilityReady && !projectUnavailable &&
+    !selection.reconfirmOutput && selection.display_title.trim().length > 0;
+  const openPersistedManualTask = (): void => {
+    const taskSessionId = pendingManualSessionRef.current;
+    if (taskSessionId === undefined) return;
+    pendingManualSessionRef.current = undefined;
+    onTaskSessionCreated?.(taskSessionId);
+  };
+
+  const editableContextControls = (
+    <div className="new-task-settings collapsible-settings">
+      <button
+        aria-controls="new-task-settings-panel"
+        aria-expanded={settingsOpen}
+        aria-label={t("workspace.newTask.settings")}
+        className="new-task-settings-summary collapsible-settings__summary"
+        onClick={() => setSettingsOpen((open) => !open)}
+        type="button"
+      >
+        <span className="new-task-settings-heading collapsible-settings__heading">
+          <Settings2 aria-hidden="true" size={15} />
+          {t("workspace.newTask.settings")}
+        </span>
+        <span className="new-task-settings-chips collapsible-settings__chips">
+          <span>{selection.display_title.trim() || t("workspace.newTask.untitled")}</span>
+          <span>{selectedProject?.display_name ?? t("workspace.newTask.summaryNoProject")}</span>
+          <span>{selection.output_policy === "project"
+            ? t("workspace.newTask.outputProject")
+            : t("workspace.newTask.outputGlobal")}</span>
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          className="new-task-settings-chevron collapsible-settings__chevron"
+          size={16}
+        />
+      </button>
+      <div
+        className="new-task-context-controls collapsible-settings__panel"
+        hidden={!settingsOpen}
+        id="new-task-settings-panel"
+      >
+        <label className="compact-field new-task-title-field">
+          <span>{t("workspace.newTask.title")}</span>
+          <input
+            aria-label={t("workspace.newTask.title")}
+            disabled={selection.locked}
+            maxLength={256}
+            onChange={(event) => onTitleChanged(event.currentTarget.value)}
+            value={selection.display_title}
+          />
+        </label>
+        <label className="compact-field new-task-project-field">
+          <span>{t("workspace.newTask.project")}</span>
+          <select
+            aria-label={t("workspace.newTask.project")}
+            disabled={selection.locked}
+            onChange={(event) => {
+              const projectId = event.currentTarget.value;
+              if (projectId.length === 0) {
+                onProjectCleared();
+                return;
+              }
+              onProjectSelected(projectId as RendererProjectSummaryV1["project_id"]);
+              const next = projects.find(({ project_id }) => project_id === projectId);
+              if (next?.availability !== "available") onOutputSelected("global");
+            }}
+            value={selection.project_id ?? ""}
+          >
+            <option value="">{t("workspace.newTask.noProject")}</option>
+            {projects.map((project) => (
+              <option key={project.project_id} value={project.project_id}>
+                {project.display_name}
+                {project.availability === "available"
+                  ? ""
+                  : ` · ${t("workspace.project.unavailable")}`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="compact-field new-task-output-field">
+          <span>{t("workspace.newTask.output")}</span>
+          <div
+            aria-label={t("workspace.newTask.output")}
+            className="segmented-control new-task-output-control"
+            role="radiogroup"
+          >
+            {selection.project_id === undefined ? null : (
+              <button
+                aria-checked={selection.output_policy === "project"}
+                disabled={selection.locked || projectUnavailable}
+                onClick={() => onOutputSelected("project")}
+                role="radio"
+                type="button"
+              >
+                <Folder aria-hidden="true" size={15} />
+                {t("workspace.newTask.outputProject")}
+              </button>
+            )}
+            <button
+              aria-checked={selection.output_policy === "global"}
+              disabled={selection.locked}
+              onClick={() => onOutputSelected("global")}
+              role="radio"
+              type="button"
+            >
+              <Globe2 aria-hidden="true" size={15} />
+              {t("workspace.newTask.outputGlobal")}
+            </button>
+          </div>
+        </div>
+      </div>
+      {projectUnavailable ? (
+        <p className="new-task-context-warning" role="status">
+          {t("workspace.newTask.projectUnavailable")}
+        </p>
+      ) : selection.reconfirmOutput ? (
+        <p className="new-task-context-warning" role="status">
+          {t("workspace.newTask.reconfirm")}
+        </p>
+      ) : creationPreset === undefined ? null : (
+        <p className="new-task-context-warning" role="status">
+          {t("workspace.newTask.similarNotice")}
+        </p>
+      )}
+    </div>
+  );
+  const contextControls = existingManualSession === undefined
+    ? editableContextControls
+    : (
+      <TaskSettingsStatus
+        displayTitle={selection.display_title.trim() || t("workspace.newTask.untitled")}
+        outputPolicy={selection.output_policy}
+        projectLabel={selectedProject?.display_name ??
+          existingManualSession.project_id ?? t("workspace.newTask.summaryNoProject")}
+      />
+    );
+
+  return (
+    <section
+      aria-label={t("workspace.newTask")}
+      className="new-task-workspace"
+      id="tasks"
+    >
+      <TaskWorkspace
+        agentWorkspace={workspace}
+        agentSessionRecoveryScope={agentSessionRecoveryScope}
+        api={apiForWorkspace}
+        {...(initialStyleRef ? { initialStyleRef } : {})}
+        {...(creationPreset === undefined ? {} : { creationPreset })}
+        contextControls={contextControls}
+        defaultCreationSurface="agent"
+        {...(existingManualSession?.manual_draft === undefined
+          ? {}
+          : { initialManualDraft: existingManualSession.manual_draft })}
+        {...(onTaskSessionCreated === undefined ? {} : { durableAgentComposer: (
+          <NewAgentTaskComposer
+            api={api}
+            contextControls={contextControls}
+            {...(initialStyleRef ? { initialStyleRef } : {})}
+            onCreated={onTaskSessionCreated}
+            utilityReady={creationReady}
+            workspace={workspace}
+          />
+        ) })}
+        onActiveChange={(active) => {
+          if (active && !selection.locked) onWorkspaceLocked();
+          onActiveChange?.(active);
+        }}
+        onDirectStarted={openPersistedManualTask}
+        onFileReferenceTargetChange={onFileReferenceTargetChange}
+        onOpenTemplates={onOpenTemplates}
+        onPlanningDraftChange={(draft) => {
+          manualDraftRef.current = draft;
+        }}
+        {...(selection.project_id === undefined ? {} : { projectId: selection.project_id })}
+        recoverAgentSession={selection.draftRevision === 0}
+        {...(templateEntry === undefined ? {} : { templateEntry })}
+        key={`${selection.draftRevision}:${creationPreset?.source_task_id ?? "fresh"}`}
+        utilityReady={creationReady}
+        workflowCatalogRevision={workflowCatalogRevision}
+      />
+    </section>
+  );
+}
+
+export function scopedOnePixApi(
+  api: OnePixApi,
+  workspace: TaskWorkspaceSelectionV1 | (() => TaskWorkspaceSelectionV1),
+  manual?: {
+    readonly draft: () => ManualTaskCreationDraftV1 | undefined;
+    readonly existing?: TaskSessionDetailViewV1;
+    readonly persisted: (taskSessionId: TaskSessionId) => void;
+  },
+): WorkspaceScopedOnePixApi {
+  const currentWorkspace = typeof workspace === "function"
+    ? (): TaskWorkspaceSelectionV1 => Object.freeze({ ...workspace() })
+    : (() => {
+      const immutableWorkspace = Object.freeze({ ...workspace });
+      return (): TaskWorkspaceSelectionV1 => immutableWorkspace;
+    })();
+  let manualSession: Awaited<ReturnType<OnePixApi["taskSession"]["createManual"]>> | undefined =
+    manual?.existing;
+  const ensureManualSession = async () => {
+    const draft = manual?.draft();
+    if (manual === undefined || draft === undefined) return undefined;
+    if (manualSession === undefined) {
+      const selection = currentWorkspace();
+      manualSession = await api.taskSession.createManual({
+        display_title: selection.display_title,
+        draft,
+        idempotency_key: newTaskSessionOperationId(),
+        output_policy: selection.output_policy,
+        ...(selection.project_id === undefined ? {} : { project_id: selection.project_id }),
+        schema_version: 1,
+        task_session_id: newTaskSessionId(),
+      });
+      manual.persisted(manualSession.task_session_id);
+      return manualSession;
+    }
+    if (JSON.stringify(manualSession.manual_draft) !== JSON.stringify(draft)) {
+      manualSession = await api.taskSession.update({
+        draft,
+        expected_revision: manualSession.revision,
+        idempotency_key: newTaskSessionOperationId(),
+        schema_version: 1,
+        task_session_id: manualSession.task_session_id,
+      });
+    }
+    return manualSession;
+  };
+  const linkRun = async (taskId: Parameters<OnePixApi["task"]["cancel"]>[0]) => {
+    const session = manualSession;
+    if (session === undefined) return;
+    const request = {
+      expected_revision: session.revision,
+      idempotency_key: newTaskSessionOperationId(),
+      run_task_id: taskId,
+      schema_version: 1,
+      task_session_id: session.task_session_id,
+    } as const;
+    try {
+      manualSession = await api.taskSession.update(request);
+    } catch (error) {
+      if (!isRetryableTaskSessionError(error)) throw error;
+      try {
+        manualSession = await api.taskSession.update(request);
+      } catch (retryError) {
+        if (!isRetryableTaskSessionError(retryError)) throw retryError;
+        let reconciled: Awaited<ReturnType<OnePixApi["taskSession"]["get"]>>;
+        try {
+          reconciled = await api.taskSession.get({
+            schema_version: 1,
+            task_session_id: session.task_session_id,
+          });
+        } catch (reconcileError) {
+          if (isRetryableTaskSessionError(reconcileError)) return;
+          throw reconcileError;
+        }
+        if (!reconciled.runs.some((run) => run.task_id === taskId)) throw retryError;
+        manualSession = reconciled;
+      }
+    }
+  };
+  return {
+    ...api,
+    agent: {
+      ...api.agent,
+      plan: (request: AgentPlanRequestIpcV1) => api.agent.plan({
+        ...request,
+        workspace: currentWorkspace(),
+      }),
+    },
+    batch: {
+      ...api.batch,
+      start: async (input) => {
+        if (manual === undefined) return api.batch.start(input, currentWorkspace());
+        await ensureManualSession();
+        const started = await api.batch.start(input, currentWorkspace());
+        try {
+          await linkRun(started.batch_id);
+          return started;
+        } catch (error) {
+          await api.batch.cancel(started.batch_id).catch(() => undefined);
+          throw error;
+        }
+      },
+    },
+    task: {
+      ...api.task,
+      start: async (taskId, input) => {
+        if (manual === undefined) return api.task.start(taskId, input, currentWorkspace());
+        const session = await ensureManualSession();
+        return api.task.start(taskId, input, currentWorkspace(), session?.task_session_id);
+      },
+    },
+  };
+}
+
+function isRetryableTaskSessionError(error: unknown): boolean {
+  return error !== null && typeof error === "object" &&
+    Reflect.get(error, "retryable") === true;
+}

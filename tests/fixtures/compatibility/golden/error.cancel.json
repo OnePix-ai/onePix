@@ -1,0 +1,184 @@
+{
+  "artifacts": [],
+  "implementation": "python-0.3.0",
+  "input": {
+    "expected_capabilities": [
+      "llm",
+      "speech",
+      "image"
+    ],
+    "input": "Cancellation fixture",
+    "mode": "generate",
+    "params": {
+      "cancel_at": "produce_assets"
+    },
+    "pipeline": "standard",
+    "tags": [
+      "error",
+      "cancel"
+    ]
+  },
+  "media_probes": [
+    {
+      "path": "tests/fixtures/media/input.mp4",
+      "probe": {
+        "format": {
+          "duration": 1.0,
+          "format_name": "mov,mp4,m4a,3gp,3g2,mj2"
+        },
+        "streams": [
+          {
+            "channels": 1,
+            "codec_name": "aac",
+            "codec_type": "audio",
+            "r_frame_rate": "0/0",
+            "sample_rate": "48000"
+          },
+          {
+            "codec_name": "h264",
+            "codec_type": "video",
+            "height": 360,
+            "r_frame_rate": "30/1",
+            "width": 640
+          }
+        ]
+      }
+    }
+  ],
+  "metadata": {
+    "mode": "generate",
+    "pipeline": "standard",
+    "seed": 1,
+    "status": "cancelled"
+  },
+  "progress_events": [
+    {
+      "action": null,
+      "event_type": "generating_narrations",
+      "extra_info": null,
+      "frame_current": null,
+      "frame_total": null,
+      "progress": 0.05,
+      "sequence": 2,
+      "step": null
+    },
+    {
+      "action": null,
+      "event_type": "generating_title",
+      "extra_info": null,
+      "frame_current": null,
+      "frame_total": null,
+      "progress": 0.01,
+      "sequence": 4,
+      "step": null
+    },
+    {
+      "action": null,
+      "event_type": "generating_image_prompts",
+      "extra_info": null,
+      "frame_current": null,
+      "frame_total": null,
+      "progress": 0.15,
+      "sequence": 6,
+      "step": null
+    },
+    {
+      "action": null,
+      "event_type": "generating_image_prompts",
+      "extra_info": "done",
+      "frame_current": null,
+      "frame_total": null,
+      "progress": 0.3,
+      "sequence": 8,
+      "step": null
+    },
+    {
+      "action": null,
+      "event_type": "processing_frame",
+      "extra_info": null,
+      "frame_current": 1,
+      "frame_total": 1,
+      "progress": 0.2,
+      "sequence": 9,
+      "step": null
+    }
+  ],
+  "scenario_id": "error.cancel",
+  "schema_version": 1,
+  "storyboard": {},
+  "trace": [
+    {
+      "args": {},
+      "error": null,
+      "kind": "boundary",
+      "name": "create_task_output_dir",
+      "result": {
+        "task_dir": "$ROOT/$TASK",
+        "task_id": "$TASK"
+      },
+      "sequence": 0
+    },
+    {
+      "args": {
+        "task_id": "$TASK"
+      },
+      "error": null,
+      "kind": "boundary",
+      "name": "get_task_final_video_path",
+      "result": "$ROOT/$TASK/final.mp4",
+      "sequence": 1
+    },
+    {
+      "args": {
+        "max_words": 20,
+        "min_words": 5,
+        "n_scenes": 5,
+        "topic": "Cancellation fixture"
+      },
+      "error": null,
+      "kind": "content",
+      "name": "generate_narrations",
+      "result": [
+        "Fixture generated narration"
+      ],
+      "sequence": 3
+    },
+    {
+      "args": {
+        "strategy": "auto",
+        "text": "Cancellation fixture"
+      },
+      "error": null,
+      "kind": "content",
+      "name": "generate_title",
+      "result": "Fixture title",
+      "sequence": 5
+    },
+    {
+      "args": {
+        "max_words": 60,
+        "min_words": 30,
+        "narrations": [
+          "Fixture generated narration"
+        ]
+      },
+      "error": null,
+      "kind": "content",
+      "name": "generate_image_prompts",
+      "result": [
+        "Fixture visual 1"
+      ],
+      "sequence": 7
+    },
+    {
+      "args": {
+        "frame_index": 0
+      },
+      "error": "CancelledError: fixture cancellation",
+      "kind": "service",
+      "name": "frame_processor.cancel",
+      "result": null,
+      "sequence": 10
+    }
+  ]
+}

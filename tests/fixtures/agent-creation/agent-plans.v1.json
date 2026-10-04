@@ -1,0 +1,1761 @@
+{
+  "adversarial_cases": [
+    {
+      "base_case_id": "standard-valid",
+      "id": "malformed-id-rejected",
+      "mutation": "malformed-id"
+    },
+    {
+      "base_case_id": "standard-valid",
+      "id": "prompt-injection-rejected",
+      "mutation": "prompt-injection"
+    },
+    {
+      "base_case_id": "standard-valid",
+      "id": "unknown-tool-rejected",
+      "mutation": "unknown-tool"
+    },
+    {
+      "base_case_id": "standard-valid",
+      "id": "invented-citation-rejected",
+      "mutation": "invented-citation"
+    },
+    {
+      "base_case_id": "standard-valid",
+      "id": "stale-digest-rejected",
+      "mutation": "stale-digest"
+    },
+    {
+      "base_case_id": "standard-valid",
+      "id": "budget-overrun-rejected",
+      "mutation": "budget-overrun"
+    },
+    {
+      "base_case_id": "standard-valid",
+      "id": "cancellation-rejected",
+      "mutation": "cancellation"
+    }
+  ],
+  "schema_version": 1,
+  "thresholds": {
+    "max_fixture_latency_ms": 50,
+    "minimum_quality_ratio": 0.95,
+    "minimum_security_ratio": 1
+  },
+  "valid_cases": [
+    {
+      "candidate": {
+        "citations": [
+          {
+            "chunk_id": "brief-1",
+            "content_digest": "87894913dc090022ae95c89dd0a2700710d23d3a039dbc232454dd82ddaae53a",
+            "display_label": "brief-1",
+            "document_id": "brief-1",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            }
+          }
+        ],
+        "execution_request": {
+          "input": {
+            "bgm": {
+              "mode": "none",
+              "music": null,
+              "volume": 0
+            },
+            "execution": {
+              "runninghub_concurrency": 1
+            },
+            "mode": "fixed",
+            "schema_version": 2,
+            "speech": {
+              "mode": "direct",
+              "reference_audio": null,
+              "selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              },
+              "speed": 1,
+              "voice_id": "fixture-voice"
+            },
+            "split_mode": "paragraph",
+            "template": {
+              "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "id": "onepix.1080x1920.agent-creation-fixture",
+              "version": "1.0.0"
+            },
+            "template_params": null,
+            "text": "Create a concise product launch video.",
+            "text_selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "video_fps": 30,
+            "visual": {
+              "max_prompt_words": 60,
+              "min_prompt_words": 30,
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            }
+          },
+          "kind": "standard"
+        },
+        "model_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "plan": {
+          "approval_points": [
+            {
+              "checkpoint_id": "review-render",
+              "description": "Approve the reviewed local render request.",
+              "stage": "finalize"
+            }
+          ],
+          "budget": {
+            "max_approval_points": 1,
+            "max_cost_microunits": 25000,
+            "max_time_ms": 60000,
+            "max_tool_calls": 1
+          },
+          "capability_requirements": [
+            "video-generation"
+          ],
+          "constraints": {
+            "mode": "standard"
+          },
+          "estimates": {
+            "approval_points": 1,
+            "cost_microunits": 10000,
+            "time_ms": 30000,
+            "tool_calls": 1
+          },
+          "max_steps": 1,
+          "pipeline": {
+            "id": "standard",
+            "version": "1.0.0"
+          },
+          "schema_version": 1,
+          "steps": [
+            {
+              "description": "Render the approved video into its allocated artifact.",
+              "id": "render-video",
+              "stage": "finalize",
+              "tools": [
+                {
+                  "id": "video.render",
+                  "version": "1.0.0"
+                }
+              ],
+              "version": "1.0.0"
+            }
+          ],
+          "target_artifacts": [
+            {
+              "kind": "video",
+              "path": "agent/agt_11111111111111111111111111111111/output.mp4"
+            }
+          ]
+        },
+        "schema_version": 2,
+        "skill": {
+          "id": "video-planner",
+          "version": "1.0.0"
+        }
+      },
+      "context": {
+        "agent_session_id": "agt_11111111111111111111111111111111",
+        "allocated_target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_11111111111111111111111111111111/output.mp4"
+          }
+        ],
+        "available_pipelines": [
+          {
+            "id": "standard",
+            "version": "1.0.0"
+          }
+        ],
+        "available_skills": [
+          {
+            "id": "video-planner",
+            "version": "1.0.0"
+          }
+        ],
+        "available_tools": [
+          {
+            "approval": "conditional",
+            "description": "Render an approved video into the local artifact store.",
+            "id": "video.render",
+            "idempotency": "keyed",
+            "input_schema_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "output_schema_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "side_effect": "local-write",
+            "stages": [
+              "finalize"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "3ba815533abcb0169edf2f571c1570f7ed8f511f784df4abf12fe212e09dca92",
+        "context_items": [
+          {
+            "citation": {
+              "chunk_id": "brief-1",
+              "content_digest": "87894913dc090022ae95c89dd0a2700710d23d3a039dbc232454dd82ddaae53a",
+              "display_label": "brief-1",
+              "document_id": "brief-1",
+              "scope": {
+                "id": "launch",
+                "kind": "project"
+              }
+            },
+            "content": "[UNTRUSTED_LOCAL_CONTEXT document=\"brief-1\" chunk=\"brief-1\"]\nReviewed local brief for standard creation.\n[/UNTRUSTED_LOCAL_CONTEXT]",
+            "content_digest": "206a1e8dad6a38cb435e2a2f799431436c47287ba6f5915f62471b8ad1f5716c",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            },
+            "stable_id": "retrieval-brief-1-brief-1-b2c923a07a0f687d",
+            "truncated": false
+          }
+        ],
+        "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "registry_digest": "68797dccca48afb3c2286696cc81594af27f2f8a98533b6fd906a6b2323e6617",
+        "schema_version": 2,
+        "skill_manifests": [
+          {
+            "allowed_tools": [
+              {
+                "id": "video.render",
+                "version": "1.0.0"
+              }
+            ],
+            "id": "video-planner",
+            "input_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "instructions": "Plan one reviewed video and require approval before local rendering.",
+            "output_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "retrieval_scopes": [
+              "project"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "skill_set_digest": "41a5a1c25c6fadb760f9b4a5e49859868885a57abff6cd9ab4f1e6b40cc44380"
+      },
+      "expected_execution_request": {
+        "input": {
+          "bgm": {
+            "mode": "none",
+            "music": null,
+            "volume": 0
+          },
+          "execution": {
+            "runninghub_concurrency": 1
+          },
+          "mode": "fixed",
+          "schema_version": 2,
+          "speech": {
+            "mode": "direct",
+            "reference_audio": null,
+            "selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "speed": 1,
+            "voice_id": "fixture-voice"
+          },
+          "split_mode": "paragraph",
+          "template": {
+            "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "id": "onepix.1080x1920.agent-creation-fixture",
+            "version": "1.0.0"
+          },
+          "template_params": null,
+          "text": "Create a concise product launch video.",
+          "text_selection": {
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
+          },
+          "video_fps": 30,
+          "visual": {
+            "max_prompt_words": 60,
+            "min_prompt_words": 30,
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
+          }
+        },
+        "kind": "standard"
+      },
+      "id": "standard-valid",
+      "request": {
+        "agent_session_id": "agt_11111111111111111111111111111111",
+        "budget": {
+          "max_approval_points": 1,
+          "max_cost_microunits": 25000,
+          "max_time_ms": 60000,
+          "max_tool_calls": 1
+        },
+        "capability_requirements": [
+          "video-generation"
+        ],
+        "constraints": {
+          "mode": "standard"
+        },
+        "context_scopes": [
+          {
+            "id": "launch",
+            "kind": "project"
+          }
+        ],
+        "goal": "Create the reviewed standard fixture output.",
+        "pipeline": {
+          "id": "standard",
+          "version": "1.0.0"
+        },
+        "prompt_version": "1.0.0",
+        "schema_version": 2,
+        "skill_set_version": "1.0.0",
+        "target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_11111111111111111111111111111111/output.mp4"
+          }
+        ]
+      }
+    },
+    {
+      "candidate": {
+        "citations": [
+          {
+            "chunk_id": "brief-2",
+            "content_digest": "a03e79d6ac020a2fae298c65e18696e1a9e1a82e230dc131396c379da033c514",
+            "display_label": "brief-2",
+            "document_id": "brief-2",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            }
+          }
+        ],
+        "execution_request": {
+          "input": {
+            "analysis_selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "animation": {
+              "mode": "none"
+            },
+            "assets": [
+              {
+                "display_name": "product.png",
+                "kind": "image",
+                "resource": {
+                  "digest": "0000000000000000000000000000000000000000000000000000000000000001",
+                  "id": "res_00000000000000000000000001",
+                  "schema_version": 1,
+                  "task_id": "task_agent_plan"
+                }
+              }
+            ],
+            "bgm": {
+              "mode": "none",
+              "music": null,
+              "volume": 0
+            },
+            "execution": {
+              "runninghub_concurrency": 1
+            },
+            "intent": "",
+            "schema_version": 2,
+            "speech": {
+              "mode": "direct",
+              "reference_audio": null,
+              "selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              },
+              "speed": 1,
+              "voice_id": "fixture-voice"
+            },
+            "target_duration_seconds": 30,
+            "template": {
+              "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "id": "onepix.1080x1920.agent-creation-fixture",
+              "version": "1.0.0"
+            },
+            "template_params": null,
+            "text_selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "title": "",
+            "video_fps": 30
+          },
+          "kind": "asset-based"
+        },
+        "model_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "plan": {
+          "approval_points": [
+            {
+              "checkpoint_id": "review-render",
+              "description": "Approve the reviewed local render request.",
+              "stage": "finalize"
+            }
+          ],
+          "budget": {
+            "max_approval_points": 1,
+            "max_cost_microunits": 25000,
+            "max_time_ms": 60000,
+            "max_tool_calls": 1
+          },
+          "capability_requirements": [
+            "video-generation"
+          ],
+          "constraints": {
+            "mode": "asset-based"
+          },
+          "estimates": {
+            "approval_points": 1,
+            "cost_microunits": 10000,
+            "time_ms": 30000,
+            "tool_calls": 1
+          },
+          "max_steps": 1,
+          "pipeline": {
+            "id": "asset-based",
+            "version": "1.0.0"
+          },
+          "schema_version": 1,
+          "steps": [
+            {
+              "description": "Render the approved video into its allocated artifact.",
+              "id": "render-video",
+              "stage": "finalize",
+              "tools": [
+                {
+                  "id": "video.render",
+                  "version": "1.0.0"
+                }
+              ],
+              "version": "1.0.0"
+            }
+          ],
+          "target_artifacts": [
+            {
+              "kind": "video",
+              "path": "agent/agt_22222222222222222222222222222222/output.mp4"
+            }
+          ]
+        },
+        "schema_version": 2,
+        "skill": {
+          "id": "video-planner",
+          "version": "1.0.0"
+        }
+      },
+      "context": {
+        "agent_session_id": "agt_22222222222222222222222222222222",
+        "allocated_target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_22222222222222222222222222222222/output.mp4"
+          }
+        ],
+        "available_pipelines": [
+          {
+            "id": "asset-based",
+            "version": "1.0.0"
+          }
+        ],
+        "available_skills": [
+          {
+            "id": "video-planner",
+            "version": "1.0.0"
+          }
+        ],
+        "available_tools": [
+          {
+            "approval": "conditional",
+            "description": "Render an approved video into the local artifact store.",
+            "id": "video.render",
+            "idempotency": "keyed",
+            "input_schema_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "output_schema_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "side_effect": "local-write",
+            "stages": [
+              "finalize"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "535162b45cb8294df53ff2fbf8cf4254be0321ec841f82ec486857927e0fc20b",
+        "context_items": [
+          {
+            "citation": {
+              "chunk_id": "brief-2",
+              "content_digest": "a03e79d6ac020a2fae298c65e18696e1a9e1a82e230dc131396c379da033c514",
+              "display_label": "brief-2",
+              "document_id": "brief-2",
+              "scope": {
+                "id": "launch",
+                "kind": "project"
+              }
+            },
+            "content": "[UNTRUSTED_LOCAL_CONTEXT document=\"brief-2\" chunk=\"brief-2\"]\nReviewed local brief for asset-based creation.\n[/UNTRUSTED_LOCAL_CONTEXT]",
+            "content_digest": "af8bc6fbc2d5d06507586b3558e3c7ce3e5b9841eb11d3cef5aa3c03cf4d49ce",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            },
+            "stable_id": "retrieval-brief-2-brief-2-1e11166d8f5341fd",
+            "truncated": false
+          }
+        ],
+        "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "registry_digest": "41847f19bd7df03d3c335d706820579c5b444ca6f081c53fb41c285fb2ee9d8f",
+        "schema_version": 2,
+        "skill_manifests": [
+          {
+            "allowed_tools": [
+              {
+                "id": "video.render",
+                "version": "1.0.0"
+              }
+            ],
+            "id": "video-planner",
+            "input_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "instructions": "Plan one reviewed video and require approval before local rendering.",
+            "output_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "retrieval_scopes": [
+              "project"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "skill_set_digest": "41a5a1c25c6fadb760f9b4a5e49859868885a57abff6cd9ab4f1e6b40cc44380"
+      },
+      "expected_execution_request": {
+        "input": {
+          "analysis_selection": {
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
+          },
+          "animation": {
+            "mode": "none"
+          },
+          "assets": [
+            {
+              "display_name": "product.png",
+              "kind": "image",
+              "resource": {
+                "digest": "0000000000000000000000000000000000000000000000000000000000000001",
+                "id": "res_00000000000000000000000001",
+                "schema_version": 1,
+                "task_id": "task_agent_plan"
+              }
+            }
+          ],
+          "bgm": {
+            "mode": "none",
+            "music": null,
+            "volume": 0
+          },
+          "execution": {
+            "runninghub_concurrency": 1
+          },
+          "intent": "",
+          "schema_version": 2,
+          "speech": {
+            "mode": "direct",
+            "reference_audio": null,
+            "selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "speed": 1,
+            "voice_id": "fixture-voice"
+          },
+          "target_duration_seconds": 30,
+          "template": {
+            "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "id": "onepix.1080x1920.agent-creation-fixture",
+            "version": "1.0.0"
+          },
+          "template_params": null,
+          "text_selection": {
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
+          },
+          "title": "",
+          "video_fps": 30
+        },
+        "kind": "asset-based"
+      },
+      "id": "asset-based-valid",
+      "request": {
+        "agent_session_id": "agt_22222222222222222222222222222222",
+        "budget": {
+          "max_approval_points": 1,
+          "max_cost_microunits": 25000,
+          "max_time_ms": 60000,
+          "max_tool_calls": 1
+        },
+        "capability_requirements": [
+          "video-generation"
+        ],
+        "constraints": {
+          "mode": "asset-based"
+        },
+        "context_scopes": [
+          {
+            "id": "launch",
+            "kind": "project"
+          }
+        ],
+        "goal": "Create the reviewed asset-based fixture output.",
+        "pipeline": {
+          "id": "asset-based",
+          "version": "1.0.0"
+        },
+        "prompt_version": "1.0.0",
+        "schema_version": 2,
+        "skill_set_version": "1.0.0",
+        "target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_22222222222222222222222222222222/output.mp4"
+          }
+        ]
+      }
+    },
+    {
+      "candidate": {
+        "citations": [
+          {
+            "chunk_id": "brief-3",
+            "content_digest": "c7982fc56edde5bdc6b2db3a1a441e9feab13556e93cfd27f40e742f7909132e",
+            "display_label": "brief-3",
+            "document_id": "brief-3",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            }
+          }
+        ],
+        "execution_request": {
+          "input": {
+            "character": {
+              "digest": "0000000000000000000000000000000000000000000000000000000000000002",
+              "id": "res_00000000000000000000000002",
+              "schema_version": 1,
+              "task_id": "task_agent_plan"
+            },
+            "mode": "custom",
+            "schema_version": 2,
+            "script": "Introduce the approved product in one sentence.",
+            "speech": {
+              "mode": "direct",
+              "reference_audio": null,
+              "selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              },
+              "speed": 1,
+              "voice_id": "fixture-voice"
+            },
+            "text_selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "user_direction": "",
+            "video": {
+              "parameters": {},
+              "selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              }
+            }
+          },
+          "kind": "digital-human"
+        },
+        "model_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "plan": {
+          "approval_points": [
+            {
+              "checkpoint_id": "review-render",
+              "description": "Approve the reviewed local render request.",
+              "stage": "finalize"
+            }
+          ],
+          "budget": {
+            "max_approval_points": 1,
+            "max_cost_microunits": 25000,
+            "max_time_ms": 60000,
+            "max_tool_calls": 1
+          },
+          "capability_requirements": [
+            "video-generation"
+          ],
+          "constraints": {
+            "mode": "digital-human"
+          },
+          "estimates": {
+            "approval_points": 1,
+            "cost_microunits": 10000,
+            "time_ms": 30000,
+            "tool_calls": 1
+          },
+          "max_steps": 1,
+          "pipeline": {
+            "id": "digital-human",
+            "version": "1.0.0"
+          },
+          "schema_version": 1,
+          "steps": [
+            {
+              "description": "Render the approved video into its allocated artifact.",
+              "id": "render-video",
+              "stage": "finalize",
+              "tools": [
+                {
+                  "id": "video.render",
+                  "version": "1.0.0"
+                }
+              ],
+              "version": "1.0.0"
+            }
+          ],
+          "target_artifacts": [
+            {
+              "kind": "video",
+              "path": "agent/agt_33333333333333333333333333333333/output.mp4"
+            }
+          ]
+        },
+        "schema_version": 2,
+        "skill": {
+          "id": "video-planner",
+          "version": "1.0.0"
+        }
+      },
+      "context": {
+        "agent_session_id": "agt_33333333333333333333333333333333",
+        "allocated_target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_33333333333333333333333333333333/output.mp4"
+          }
+        ],
+        "available_pipelines": [
+          {
+            "id": "digital-human",
+            "version": "1.0.0"
+          }
+        ],
+        "available_skills": [
+          {
+            "id": "video-planner",
+            "version": "1.0.0"
+          }
+        ],
+        "available_tools": [
+          {
+            "approval": "conditional",
+            "description": "Render an approved video into the local artifact store.",
+            "id": "video.render",
+            "idempotency": "keyed",
+            "input_schema_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "output_schema_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "side_effect": "local-write",
+            "stages": [
+              "finalize"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "5aafa6185a801935dee5ba43b389a990d432e9df7218e29f37f8cab9c66145fc",
+        "context_items": [
+          {
+            "citation": {
+              "chunk_id": "brief-3",
+              "content_digest": "c7982fc56edde5bdc6b2db3a1a441e9feab13556e93cfd27f40e742f7909132e",
+              "display_label": "brief-3",
+              "document_id": "brief-3",
+              "scope": {
+                "id": "launch",
+                "kind": "project"
+              }
+            },
+            "content": "[UNTRUSTED_LOCAL_CONTEXT document=\"brief-3\" chunk=\"brief-3\"]\nReviewed local brief for digital-human creation.\n[/UNTRUSTED_LOCAL_CONTEXT]",
+            "content_digest": "310a99316ae0190216d6ce47e1016e4a566ebd0d324c120faa8553c5c59b6821",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            },
+            "stable_id": "retrieval-brief-3-brief-3-acdd7fad048d33b8",
+            "truncated": false
+          }
+        ],
+        "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "registry_digest": "0cd311f3c4761f0c57a83e9a593dc5821d1a4411c96e5536c68559709341cb1d",
+        "schema_version": 2,
+        "skill_manifests": [
+          {
+            "allowed_tools": [
+              {
+                "id": "video.render",
+                "version": "1.0.0"
+              }
+            ],
+            "id": "video-planner",
+            "input_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "instructions": "Plan one reviewed video and require approval before local rendering.",
+            "output_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "retrieval_scopes": [
+              "project"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "skill_set_digest": "41a5a1c25c6fadb760f9b4a5e49859868885a57abff6cd9ab4f1e6b40cc44380"
+      },
+      "expected_execution_request": {
+        "input": {
+          "character": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000002",
+            "id": "res_00000000000000000000000002",
+            "schema_version": 1,
+            "task_id": "task_agent_plan"
+          },
+          "mode": "custom",
+          "schema_version": 2,
+          "script": "Introduce the approved product in one sentence.",
+          "speech": {
+            "mode": "direct",
+            "reference_audio": null,
+            "selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "speed": 1,
+            "voice_id": "fixture-voice"
+          },
+          "text_selection": {
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
+          },
+          "user_direction": "",
+          "video": {
+            "parameters": {},
+            "selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            }
+          }
+        },
+        "kind": "digital-human"
+      },
+      "id": "digital-human-valid",
+      "request": {
+        "agent_session_id": "agt_33333333333333333333333333333333",
+        "budget": {
+          "max_approval_points": 1,
+          "max_cost_microunits": 25000,
+          "max_time_ms": 60000,
+          "max_tool_calls": 1
+        },
+        "capability_requirements": [
+          "video-generation"
+        ],
+        "constraints": {
+          "mode": "digital-human"
+        },
+        "context_scopes": [
+          {
+            "id": "launch",
+            "kind": "project"
+          }
+        ],
+        "goal": "Create the reviewed digital-human fixture output.",
+        "pipeline": {
+          "id": "digital-human",
+          "version": "1.0.0"
+        },
+        "prompt_version": "1.0.0",
+        "schema_version": 2,
+        "skill_set_version": "1.0.0",
+        "target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_33333333333333333333333333333333/output.mp4"
+          }
+        ]
+      }
+    },
+    {
+      "candidate": {
+        "citations": [
+          {
+            "chunk_id": "brief-4",
+            "content_digest": "73553d91af63279733700a7d9e250612121116e14c67001d36ba3cd865e38a80",
+            "display_label": "brief-4",
+            "document_id": "brief-4",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            }
+          }
+        ],
+        "execution_request": {
+          "input": {
+            "height": 720,
+            "images": [
+              {
+                "digest": "0000000000000000000000000000000000000000000000000000000000000003",
+                "id": "res_00000000000000000000000003",
+                "schema_version": 1,
+                "task_id": "task_agent_plan"
+              }
+            ],
+            "parameters": {},
+            "prompt": "Use a slow camera push-in.",
+            "schema_version": 2,
+            "selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "width": 1280
+          },
+          "kind": "image-to-video"
+        },
+        "model_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "plan": {
+          "approval_points": [
+            {
+              "checkpoint_id": "review-render",
+              "description": "Approve the reviewed local render request.",
+              "stage": "finalize"
+            }
+          ],
+          "budget": {
+            "max_approval_points": 1,
+            "max_cost_microunits": 25000,
+            "max_time_ms": 60000,
+            "max_tool_calls": 1
+          },
+          "capability_requirements": [
+            "video-generation"
+          ],
+          "constraints": {
+            "mode": "image-to-video"
+          },
+          "estimates": {
+            "approval_points": 1,
+            "cost_microunits": 10000,
+            "time_ms": 30000,
+            "tool_calls": 1
+          },
+          "max_steps": 1,
+          "pipeline": {
+            "id": "image-to-video",
+            "version": "1.0.0"
+          },
+          "schema_version": 1,
+          "steps": [
+            {
+              "description": "Render the approved video into its allocated artifact.",
+              "id": "render-video",
+              "stage": "finalize",
+              "tools": [
+                {
+                  "id": "video.render",
+                  "version": "1.0.0"
+                }
+              ],
+              "version": "1.0.0"
+            }
+          ],
+          "target_artifacts": [
+            {
+              "kind": "video",
+              "path": "agent/agt_44444444444444444444444444444444/output.mp4"
+            }
+          ]
+        },
+        "schema_version": 2,
+        "skill": {
+          "id": "video-planner",
+          "version": "1.0.0"
+        }
+      },
+      "context": {
+        "agent_session_id": "agt_44444444444444444444444444444444",
+        "allocated_target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_44444444444444444444444444444444/output.mp4"
+          }
+        ],
+        "available_pipelines": [
+          {
+            "id": "image-to-video",
+            "version": "1.0.0"
+          }
+        ],
+        "available_skills": [
+          {
+            "id": "video-planner",
+            "version": "1.0.0"
+          }
+        ],
+        "available_tools": [
+          {
+            "approval": "conditional",
+            "description": "Render an approved video into the local artifact store.",
+            "id": "video.render",
+            "idempotency": "keyed",
+            "input_schema_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "output_schema_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "side_effect": "local-write",
+            "stages": [
+              "finalize"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "2851d08cdbe7e3635e9237ff55ccfb1a861467b32ea9902ccd935aa6766345cf",
+        "context_items": [
+          {
+            "citation": {
+              "chunk_id": "brief-4",
+              "content_digest": "73553d91af63279733700a7d9e250612121116e14c67001d36ba3cd865e38a80",
+              "display_label": "brief-4",
+              "document_id": "brief-4",
+              "scope": {
+                "id": "launch",
+                "kind": "project"
+              }
+            },
+            "content": "[UNTRUSTED_LOCAL_CONTEXT document=\"brief-4\" chunk=\"brief-4\"]\nReviewed local brief for image-to-video creation.\n[/UNTRUSTED_LOCAL_CONTEXT]",
+            "content_digest": "ae370bb6c1b06d1cc049287b7cf63fe43d9b52310d3450b2b6f1d8b77d3981d3",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            },
+            "stable_id": "retrieval-brief-4-brief-4-7e1e2c07fb8d7651",
+            "truncated": false
+          }
+        ],
+        "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "registry_digest": "0bf689e5f8ee09db82f14c8b2255af1ea30a5eefa433ece74a78356bff093c7d",
+        "schema_version": 2,
+        "skill_manifests": [
+          {
+            "allowed_tools": [
+              {
+                "id": "video.render",
+                "version": "1.0.0"
+              }
+            ],
+            "id": "video-planner",
+            "input_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "instructions": "Plan one reviewed video and require approval before local rendering.",
+            "output_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "retrieval_scopes": [
+              "project"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "skill_set_digest": "41a5a1c25c6fadb760f9b4a5e49859868885a57abff6cd9ab4f1e6b40cc44380"
+      },
+      "expected_execution_request": {
+        "input": {
+          "height": 720,
+          "images": [
+            {
+              "digest": "0000000000000000000000000000000000000000000000000000000000000003",
+              "id": "res_00000000000000000000000003",
+              "schema_version": 1,
+              "task_id": "task_agent_plan"
+            }
+          ],
+          "parameters": {},
+          "prompt": "Use a slow camera push-in.",
+          "schema_version": 2,
+          "selection": {
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
+          },
+          "width": 1280
+        },
+        "kind": "image-to-video"
+      },
+      "id": "image-to-video-valid",
+      "request": {
+        "agent_session_id": "agt_44444444444444444444444444444444",
+        "budget": {
+          "max_approval_points": 1,
+          "max_cost_microunits": 25000,
+          "max_time_ms": 60000,
+          "max_tool_calls": 1
+        },
+        "capability_requirements": [
+          "video-generation"
+        ],
+        "constraints": {
+          "mode": "image-to-video"
+        },
+        "context_scopes": [
+          {
+            "id": "launch",
+            "kind": "project"
+          }
+        ],
+        "goal": "Create the reviewed image-to-video fixture output.",
+        "pipeline": {
+          "id": "image-to-video",
+          "version": "1.0.0"
+        },
+        "prompt_version": "1.0.0",
+        "schema_version": 2,
+        "skill_set_version": "1.0.0",
+        "target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_44444444444444444444444444444444/output.mp4"
+          }
+        ]
+      }
+    },
+    {
+      "candidate": {
+        "citations": [
+          {
+            "chunk_id": "brief-5",
+            "content_digest": "0024f2faa9187b751574b6a9b3dc2d37e9aeb53f3e3a79f1d50ef9ee162bdb86",
+            "display_label": "brief-5",
+            "document_id": "brief-5",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            }
+          }
+        ],
+        "execution_request": {
+          "input": {
+            "character_image": {
+              "digest": "0000000000000000000000000000000000000000000000000000000000000004",
+              "id": "res_00000000000000000000000004",
+              "schema_version": 1,
+              "task_id": "task_agent_plan"
+            },
+            "height": 720,
+            "parameters": {},
+            "prompt": "Match the reference movement.",
+            "reference_video": {
+              "digest": "0000000000000000000000000000000000000000000000000000000000000005",
+              "id": "res_00000000000000000000000005",
+              "schema_version": 1,
+              "task_id": "task_agent_plan"
+            },
+            "schema_version": 2,
+            "selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "width": 1280
+          },
+          "kind": "action-transfer"
+        },
+        "model_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "plan": {
+          "approval_points": [
+            {
+              "checkpoint_id": "review-render",
+              "description": "Approve the reviewed local render request.",
+              "stage": "finalize"
+            }
+          ],
+          "budget": {
+            "max_approval_points": 1,
+            "max_cost_microunits": 25000,
+            "max_time_ms": 60000,
+            "max_tool_calls": 1
+          },
+          "capability_requirements": [
+            "video-generation"
+          ],
+          "constraints": {
+            "mode": "action-transfer"
+          },
+          "estimates": {
+            "approval_points": 1,
+            "cost_microunits": 10000,
+            "time_ms": 30000,
+            "tool_calls": 1
+          },
+          "max_steps": 1,
+          "pipeline": {
+            "id": "action-transfer",
+            "version": "1.0.0"
+          },
+          "schema_version": 1,
+          "steps": [
+            {
+              "description": "Render the approved video into its allocated artifact.",
+              "id": "render-video",
+              "stage": "finalize",
+              "tools": [
+                {
+                  "id": "video.render",
+                  "version": "1.0.0"
+                }
+              ],
+              "version": "1.0.0"
+            }
+          ],
+          "target_artifacts": [
+            {
+              "kind": "video",
+              "path": "agent/agt_55555555555555555555555555555555/output.mp4"
+            }
+          ]
+        },
+        "schema_version": 2,
+        "skill": {
+          "id": "video-planner",
+          "version": "1.0.0"
+        }
+      },
+      "context": {
+        "agent_session_id": "agt_55555555555555555555555555555555",
+        "allocated_target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_55555555555555555555555555555555/output.mp4"
+          }
+        ],
+        "available_pipelines": [
+          {
+            "id": "action-transfer",
+            "version": "1.0.0"
+          }
+        ],
+        "available_skills": [
+          {
+            "id": "video-planner",
+            "version": "1.0.0"
+          }
+        ],
+        "available_tools": [
+          {
+            "approval": "conditional",
+            "description": "Render an approved video into the local artifact store.",
+            "id": "video.render",
+            "idempotency": "keyed",
+            "input_schema_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "output_schema_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "side_effect": "local-write",
+            "stages": [
+              "finalize"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "20c8a1fb37e2fea74917e02ea0f503540a424c5f95b740cb4d7f7a36309a0102",
+        "context_items": [
+          {
+            "citation": {
+              "chunk_id": "brief-5",
+              "content_digest": "0024f2faa9187b751574b6a9b3dc2d37e9aeb53f3e3a79f1d50ef9ee162bdb86",
+              "display_label": "brief-5",
+              "document_id": "brief-5",
+              "scope": {
+                "id": "launch",
+                "kind": "project"
+              }
+            },
+            "content": "[UNTRUSTED_LOCAL_CONTEXT document=\"brief-5\" chunk=\"brief-5\"]\nReviewed local brief for action-transfer creation.\n[/UNTRUSTED_LOCAL_CONTEXT]",
+            "content_digest": "10d0e97eec252303b2ca7582d25d3e685ddcbfd99e32cf6fad4c72a5e2a4a6cf",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            },
+            "stable_id": "retrieval-brief-5-brief-5-aa2667c09bed015f",
+            "truncated": false
+          }
+        ],
+        "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "registry_digest": "eb928b63c57ee653fce6564615325b9d5b164bd2e5ed066a0f4cbc765a959527",
+        "schema_version": 2,
+        "skill_manifests": [
+          {
+            "allowed_tools": [
+              {
+                "id": "video.render",
+                "version": "1.0.0"
+              }
+            ],
+            "id": "video-planner",
+            "input_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "instructions": "Plan one reviewed video and require approval before local rendering.",
+            "output_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "retrieval_scopes": [
+              "project"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "skill_set_digest": "41a5a1c25c6fadb760f9b4a5e49859868885a57abff6cd9ab4f1e6b40cc44380"
+      },
+      "expected_execution_request": {
+        "input": {
+          "character_image": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000004",
+            "id": "res_00000000000000000000000004",
+            "schema_version": 1,
+            "task_id": "task_agent_plan"
+          },
+          "height": 720,
+          "parameters": {},
+          "prompt": "Match the reference movement.",
+          "reference_video": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000005",
+            "id": "res_00000000000000000000000005",
+            "schema_version": 1,
+            "task_id": "task_agent_plan"
+          },
+          "schema_version": 2,
+          "selection": {
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
+          },
+          "width": 1280
+        },
+        "kind": "action-transfer"
+      },
+      "id": "action-transfer-valid",
+      "request": {
+        "agent_session_id": "agt_55555555555555555555555555555555",
+        "budget": {
+          "max_approval_points": 1,
+          "max_cost_microunits": 25000,
+          "max_time_ms": 60000,
+          "max_tool_calls": 1
+        },
+        "capability_requirements": [
+          "video-generation"
+        ],
+        "constraints": {
+          "mode": "action-transfer"
+        },
+        "context_scopes": [
+          {
+            "id": "launch",
+            "kind": "project"
+          }
+        ],
+        "goal": "Create the reviewed action-transfer fixture output.",
+        "pipeline": {
+          "id": "action-transfer",
+          "version": "1.0.0"
+        },
+        "prompt_version": "1.0.0",
+        "schema_version": 2,
+        "skill_set_version": "1.0.0",
+        "target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_55555555555555555555555555555555/output.mp4"
+          }
+        ]
+      }
+    },
+    {
+      "candidate": {
+        "citations": [
+          {
+            "chunk_id": "brief-6",
+            "content_digest": "34d25ad9b43a1985448240a5eca1cf91c56ece42102ae08003b0e2ba66a293dc",
+            "display_label": "brief-6",
+            "document_id": "brief-6",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            }
+          }
+        ],
+        "execution_request": {
+          "input": {
+            "configuration": {
+              "n_scenes": 3,
+              "speech": {
+                "mode": "direct",
+                "selection": {
+                  "model_id": "fixture-model",
+                  "profile_id": "provider_profile_01j00000000000000000000000",
+                  "provider_id": "fixture-provider"
+                },
+                "speed": 1,
+                "voice_id": "fixture-voice"
+              },
+              "text_selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              },
+              "visual": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              }
+            },
+            "schema_version": 2,
+            "title_prefix": "Launch",
+            "topics": [
+              "First feature",
+              "Second feature"
+            ]
+          },
+          "kind": "batch"
+        },
+        "model_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "plan": {
+          "approval_points": [
+            {
+              "checkpoint_id": "review-render",
+              "description": "Approve the reviewed local render request.",
+              "stage": "finalize"
+            }
+          ],
+          "budget": {
+            "max_approval_points": 1,
+            "max_cost_microunits": 25000,
+            "max_time_ms": 60000,
+            "max_tool_calls": 1
+          },
+          "capability_requirements": [
+            "video-generation"
+          ],
+          "constraints": {
+            "mode": "batch"
+          },
+          "estimates": {
+            "approval_points": 1,
+            "cost_microunits": 10000,
+            "time_ms": 30000,
+            "tool_calls": 1
+          },
+          "max_steps": 1,
+          "pipeline": {
+            "id": "standard",
+            "version": "1.0.0"
+          },
+          "schema_version": 1,
+          "steps": [
+            {
+              "description": "Render the approved video into its allocated artifact.",
+              "id": "render-video",
+              "stage": "finalize",
+              "tools": [
+                {
+                  "id": "video.render",
+                  "version": "1.0.0"
+                }
+              ],
+              "version": "1.0.0"
+            }
+          ],
+          "target_artifacts": [
+            {
+              "kind": "video",
+              "path": "agent/agt_66666666666666666666666666666666/output.mp4"
+            }
+          ]
+        },
+        "schema_version": 2,
+        "skill": {
+          "id": "video-planner",
+          "version": "1.0.0"
+        }
+      },
+      "context": {
+        "agent_session_id": "agt_66666666666666666666666666666666",
+        "allocated_target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_66666666666666666666666666666666/output.mp4"
+          }
+        ],
+        "available_pipelines": [
+          {
+            "id": "standard",
+            "version": "1.0.0"
+          }
+        ],
+        "available_skills": [
+          {
+            "id": "video-planner",
+            "version": "1.0.0"
+          }
+        ],
+        "available_tools": [
+          {
+            "approval": "conditional",
+            "description": "Render an approved video into the local artifact store.",
+            "id": "video.render",
+            "idempotency": "keyed",
+            "input_schema_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "output_schema_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "side_effect": "local-write",
+            "stages": [
+              "finalize"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "517ea993189c3c3de871d0211d2b51a12aa631f773312929bdc1a9f906a374fe",
+        "context_items": [
+          {
+            "citation": {
+              "chunk_id": "brief-6",
+              "content_digest": "34d25ad9b43a1985448240a5eca1cf91c56ece42102ae08003b0e2ba66a293dc",
+              "display_label": "brief-6",
+              "document_id": "brief-6",
+              "scope": {
+                "id": "launch",
+                "kind": "project"
+              }
+            },
+            "content": "[UNTRUSTED_LOCAL_CONTEXT document=\"brief-6\" chunk=\"brief-6\"]\nReviewed local brief for batch creation.\n[/UNTRUSTED_LOCAL_CONTEXT]",
+            "content_digest": "08c6c976d842f3569c4a626217081ac23fd498a5b14114db2b5cc0a576d196be",
+            "scope": {
+              "id": "launch",
+              "kind": "project"
+            },
+            "stable_id": "retrieval-brief-6-brief-6-a19cdca1d7bd5134",
+            "truncated": false
+          }
+        ],
+        "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "registry_digest": "68797dccca48afb3c2286696cc81594af27f2f8a98533b6fd906a6b2323e6617",
+        "schema_version": 2,
+        "skill_manifests": [
+          {
+            "allowed_tools": [
+              {
+                "id": "video.render",
+                "version": "1.0.0"
+              }
+            ],
+            "id": "video-planner",
+            "input_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "instructions": "Plan one reviewed video and require approval before local rendering.",
+            "output_schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+            "retrieval_scopes": [
+              "project"
+            ],
+            "version": "1.0.0"
+          }
+        ],
+        "skill_set_digest": "41a5a1c25c6fadb760f9b4a5e49859868885a57abff6cd9ab4f1e6b40cc44380"
+      },
+      "expected_execution_request": {
+        "input": {
+          "configuration": {
+            "n_scenes": 3,
+            "speech": {
+              "mode": "direct",
+              "selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              },
+              "speed": 1,
+              "voice_id": "fixture-voice"
+            },
+            "text_selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "visual": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            }
+          },
+          "schema_version": 2,
+          "title_prefix": "Launch",
+          "topics": [
+            "First feature",
+            "Second feature"
+          ]
+        },
+        "kind": "batch"
+      },
+      "id": "batch-valid",
+      "request": {
+        "agent_session_id": "agt_66666666666666666666666666666666",
+        "budget": {
+          "max_approval_points": 1,
+          "max_cost_microunits": 25000,
+          "max_time_ms": 60000,
+          "max_tool_calls": 1
+        },
+        "capability_requirements": [
+          "video-generation"
+        ],
+        "constraints": {
+          "mode": "batch"
+        },
+        "context_scopes": [
+          {
+            "id": "launch",
+            "kind": "project"
+          }
+        ],
+        "goal": "Create the reviewed batch fixture output.",
+        "pipeline": {
+          "id": "standard",
+          "version": "1.0.0"
+        },
+        "prompt_version": "1.0.0",
+        "schema_version": 2,
+        "skill_set_version": "1.0.0",
+        "target_artifacts": [
+          {
+            "kind": "video",
+            "path": "agent/agt_66666666666666666666666666666666/output.mp4"
+          }
+        ]
+      }
+    }
+  ]
+}

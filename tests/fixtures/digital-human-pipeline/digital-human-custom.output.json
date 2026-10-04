@@ -1,0 +1,62 @@
+{
+  "audit": {
+    "network_calls": 0,
+    "operations": [
+      "speech.synthesize",
+      "video.generate"
+    ],
+    "paid_provider_calls": 0
+  },
+  "output": {
+    "artifacts": {
+      "narration": "audio/narration.wav",
+      "presenter": "images/presenter.png",
+      "video": "video/final.mp4"
+    },
+    "mode": "custom",
+    "pipeline": "digital-human@1.0.0",
+    "presenter_source": "character",
+    "resolved_script": "Custom fixture script",
+    "warnings": []
+  },
+  "scenario_id": "digital-human.custom",
+  "schema_version": 1,
+  "trace": [
+    {
+      "operations": [
+        "workspace.prepare"
+      ],
+      "stage": "setup_environment"
+    },
+    {
+      "operations": [
+        "script.supplied"
+      ],
+      "stage": "resolve_script"
+    },
+    {
+      "operations": [
+        "character.materialize"
+      ],
+      "stage": "compose_presenter"
+    },
+    {
+      "operations": [
+        "speech.synthesize"
+      ],
+      "stage": "synthesize_speech"
+    },
+    {
+      "operations": [
+        "video.generate"
+      ],
+      "stage": "generate_talking_video"
+    },
+    {
+      "operations": [
+        "persistence.metadata"
+      ],
+      "stage": "finalize"
+    }
+  ]
+}

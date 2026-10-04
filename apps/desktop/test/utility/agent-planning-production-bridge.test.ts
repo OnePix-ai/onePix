@@ -1,0 +1,238 @@
+import { strictJsonRecordSchema } from "@onepix/model-ports";
+import {
+  agentPlanCandidateV2Schema,
+  agentPlanRequestV2Schema,
+} from "@onepix/agent-contracts";
+import { join } from "node:path";
+import {
+  DeterministicAgentExecutionRequestNormalizer,
+  PlanValidator,
+} from "@onepix/agent-planning";
+import {
+  createOnePixAgentsModelProvider,
+  OpenAiAgentsPlanningAdapter,
+} from "@onepix/agent-runtime";
+import { templateBundleRefSchema } from "@onepix/domain";
+import type {
+  TextGenerationPort,
+  TextGenerationRequest,
+  TextGenerationResult,
+} from "@onepix/model-ports";
+import { ImmutableTemplateCatalog } from "@onepix/resources/node";
+import { describe, expect, test } from "vitest";
+
+import { createAgentCreationReviewedDataset } from "../../../../packages/agent-planning/test/fixtures/agent-creation-cases.js";
+import {
+  desktopAgentPlanningExecutionSchemas,
+} from "../../src/utility/agent/planning-schemas.js";
+import {
+  createDesktopAgentPlanningDefaultTemplateResolver,
+  createDesktopAgentPlanningTemplateCategoryResolver,
+} from "../../src/utility/agent/planning-defaults.js";
+
+const REPORTED_GOAL =
+  "根据苏轼的《赤壁赋》，给我生成一段视频，表达其中最著名核心的部分句子的意境。";
+const DEFAULT_TEMPLATE = templateBundleRefSchema.parse({
+  digest: "732df21df6937ce2aa063cbbc99c2081750a3ee85658f24adeb9b11b99c33b5e",
+  id: "onepix.1080x1920.image-default",
+  version: "1.0.0",
+});
+const ASSET_DEFAULT_TEMPLATE = templateBundleRefSchema.parse({
+  digest: "5d1ca69fa60b1f3394edcedf59a8966fb9d9a82ac3dbab405a5157084ed74a90",
+  id: "onepix.1080x1920.asset-default",
+  version: "1.0.0",
+});
+const EXECUTION_SELECTION = {
+  model_id: "fixture-model",
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_id: "fixture-provider",
+} as const;
+const productionTemplateCatalog = new ImmutableTemplateCatalog(
+  join(process.cwd(), "resources"),
+);
+
+class CapturingTextGenerationPort implements TextGenerationPort {
+  readonly calls: TextGenerationRequest[] = [];
+
+  constructor(private readonly result: TextGenerationResult) {}
+
+  async generate(
+    request: TextGenerationRequest,
+    _signal: AbortSignal,
+  ): Promise<TextGenerationResult> {
+    this.calls.push(request);
+    return this.result;
+  }
+}
+
+function catalogContainingOnly(id: string) {
+  return {
+    async list() {
+      return (await productionTemplateCatalog.list()).filter((entry) => entry.id === id);
+    },
+  };
+}
+
+const closedMissingDefaultFailure = {
+  code: "invalid_request",
+  diagnostic: {
+    reason: "invalid_planning_input",
+    schema_version: 1,
+    stage: "plan_validation",
+  },
+  retryable: false,
+} as const;
+
+describe("Desktop Agent planning default templates", () => {
+  test("resolves the exact trusted template category used by Standard execution", async () => {
+    const resolveTemplateCategory =
+      createDesktopAgentPlanningTemplateCategoryResolver(productionTemplateCatalog);
+
+    await expect(resolveTemplateCategory(DEFAULT_TEMPLATE)).resolves.toBe("image");
+    await expect(resolveTemplateCategory({
+      ...DEFAULT_TEMPLATE,
+      digest: "0".repeat(64),
+    })).rejects.toMatchObject(closedMissingDefaultFailure);
+  });
+
+  test("selects the authoritative Standard default and returns only bounded fields", async () => {
+    const resolveDefaultTemplate =
+      createDesktopAgentPlanningDefaultTemplateResolver(productionTemplateCatalog);
+
+    const resolved = await resolveDefaultTemplate("standard");
+
+    expect(resolved).toEqual(DEFAULT_TEMPLATE);
+    expect(Object.keys(resolved).sort()).toEqual(["digest", "id", "version"]);
+  });
+
+  test("selects the hidden authoritative Asset exact-ID default", async () => {
+    const entries = await productionTemplateCatalog.list();
+    expect(entries.find((entry) => entry.id === ASSET_DEFAULT_TEMPLATE.id))
+      .toMatchObject({ hidden: true });
+    const resolveDefaultTemplate =
+      createDesktopAgentPlanningDefaultTemplateResolver({
+        async list() {
+          return entries;
+        },
+      });
+
+    const resolved = await resolveDefaultTemplate("asset-based");
+
+    expect(resolved).toEqual(ASSET_DEFAULT_TEMPLATE);
+    expect(Object.keys(resolved).sort()).toEqual(["digest", "id", "version"]);
+  });
+
+  test("fails closed when the authoritative Standard default is missing", async () => {
+    const resolveDefaultTemplate = createDesktopAgentPlanningDefaultTemplateResolver(
+      catalogContainingOnly(ASSET_DEFAULT_TEMPLATE.id),
+    );
+
+    await expect(resolveDefaultTemplate("standard")).rejects.toMatchObject(
+      closedMissingDefaultFailure,
+    );
+  });
+
+  test("fails closed when the authoritative Asset default is missing", async () => {
+    const resolveDefaultTemplate = createDesktopAgentPlanningDefaultTemplateResolver(
+      catalogContainingOnly(DEFAULT_TEMPLATE.id),
+    );
+
+    await expect(resolveDefaultTemplate("asset-based")).rejects.toMatchObject(
+      closedMissingDefaultFailure,
+    );
+  });
+});
+
+describe("Desktop Agent planning production bridge", () => {
+  test("normalizes the reported fresh Standard request through the real Runner", async () => {
+    const dataset = await createAgentCreationReviewedDataset();
+    const reviewed = dataset.valid_cases.find((entry) => entry.id === "standard-valid")!;
+    const request = agentPlanRequestV2Schema.parse({
+      ...reviewed.request,
+      goal: REPORTED_GOAL,
+    });
+    expect(request.constraints).not.toHaveProperty("task_creation_defaults");
+
+    const candidate = agentPlanCandidateV2Schema.parse({
+      ...reviewed.candidate,
+      execution_request: {
+        input: {
+          mode: "generate",
+          schema_version: 2,
+          speech: {
+            mode: "direct",
+            selection: EXECUTION_SELECTION,
+          },
+          text: REPORTED_GOAL,
+          text_selection: EXECUTION_SELECTION,
+          visual: EXECUTION_SELECTION,
+        },
+        kind: "standard",
+      },
+    });
+    const textPort = new CapturingTextGenerationPort({
+      adapter: { id: "fixture-text", version: "1.0.0" },
+      diagnostics: [],
+      response: strictJsonRecordSchema.parse(candidate),
+      response_format: "json",
+      usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
+    });
+    const modelProvider = createOnePixAgentsModelProvider({
+      max_output_tokens: 4_096,
+      model_id: EXECUTION_SELECTION.model_id,
+      profile_id: EXECUTION_SELECTION.profile_id,
+      provider_id: EXECUTION_SELECTION.provider_id,
+      text_generation: textPort,
+    });
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      execution_request_schemas: desktopAgentPlanningExecutionSchemas,
+      model_id: EXECUTION_SELECTION.model_id,
+      model_provider: modelProvider,
+      prompt_version: "1.0.0",
+    });
+    const normalizer = new DeterministicAgentExecutionRequestNormalizer({
+      resolveDefaultTemplate:
+        createDesktopAgentPlanningDefaultTemplateResolver(productionTemplateCatalog),
+      resolveTemplateCategory:
+        createDesktopAgentPlanningTemplateCategoryResolver(productionTemplateCatalog),
+      async resolveSpeechVoiceId(_selection, requestedVoiceId) {
+        return requestedVoiceId ?? "zh-CN-YunjianNeural";
+      },
+    });
+    const validation = {
+      context: reviewed.context,
+      expected_model_digest: reviewed.candidate.model_digest,
+      request,
+    };
+
+    const result = await adapter.plan(request, reviewed.context, {
+      signal: new AbortController().signal,
+    });
+    if (result.status !== "candidate") {
+      throw new Error("expected candidate result");
+    }
+    const normalized = await normalizer.normalize(result.candidate, validation);
+    const validated = await new PlanValidator().validate(normalized, validation);
+
+    expect(textPort.calls).toHaveLength(1);
+    expect(textPort.calls[0]!.prompt).toContain("\"n_scenes\"");
+    expect(validated.execution_request.kind).toBe("standard");
+    expect(validated.execution_request.input).toMatchObject({
+      execution: { runninghub_concurrency: 1 },
+      n_scenes: 5,
+      narration_max_words: 20,
+      narration_min_words: 5,
+      speech: {
+        reference_audio: null,
+        speed: 1,
+        voice_id: "zh-CN-YunjianNeural",
+      },
+      template: DEFAULT_TEMPLATE,
+      video_fps: 30,
+      visual: {
+        max_prompt_words: 60,
+        min_prompt_words: 30,
+      },
+    });
+  });
+});

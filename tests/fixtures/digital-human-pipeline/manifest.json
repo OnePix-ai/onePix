@@ -1,0 +1,69 @@
+{
+  "network_calls": 0,
+  "paid_provider_calls": 0,
+  "pipeline": "digital-human@1.0.0",
+  "scenarios": [
+    {
+      "id": "digital-human.character",
+      "input": {
+        "path": "digital-human-character.input.json",
+        "sha256": "91132b824a8798b1843f266effae5bf6ea56af9729d2ffe3b1e8ad487d0a23aa"
+      },
+      "output": {
+        "path": "digital-human-character.output.json",
+        "sha256": "9f9c0256f8b8a054ae600a7bd066c3c88c94d253d56ab3c013fcf0f151295e71"
+      },
+      "runs": {
+        "legacy": {
+          "repeat_sha256": "535ab89946fb3edc5e15517fb97a2bb3e15498d8b03134dceb40ce52fd670c3d"
+        },
+        "typescript": {
+          "repeat_sha256": "976799bd14c3f58148dad0553a29edcd27d35dac2c6d3a9d8f1dea77e1ef0b51"
+        }
+      }
+    },
+    {
+      "id": "digital-human.custom",
+      "input": {
+        "path": "digital-human-custom.input.json",
+        "sha256": "06c6c1543c9410c93196b29902dea90e340a781d8f4b11042a8d79f1888b8142"
+      },
+      "output": {
+        "path": "digital-human-custom.output.json",
+        "sha256": "fde0c6584360414e55c3e36b4e86c70db5f9b9423b552b946c683b1bdb7a77f8"
+      },
+      "runs": {
+        "legacy": {
+          "repeat_sha256": "63a0f996c9db92ca3a7accf178423f55a73fddceab67abd40bad2f5f54e251b9"
+        },
+        "typescript": {
+          "repeat_sha256": "d48e964fb40a85eef9fd966d738b5e0ed5408dda6df21d535d2214def077c9f5"
+        }
+      }
+    },
+    {
+      "id": "digital-human.product",
+      "input": {
+        "path": "digital-human-product.input.json",
+        "sha256": "418d40f4b803e9705b33789638b7fe74ab6e7405412399cf72a8ef34bd0a6dd2"
+      },
+      "output": {
+        "path": "digital-human-product.output.json",
+        "sha256": "11fcdd5cd347655afd5ebd3ddf976accbe66a14c3893455b2cfa6807ce3c84d6"
+      },
+      "runs": {
+        "legacy": {
+          "repeat_sha256": "89049f4424bdea517619fbf4f24d3687c168ebe1543342cb49833c40d639a997"
+        },
+        "typescript": {
+          "repeat_sha256": "503a4ed70a41943cc76d290a3ec32d9524ea37e254c34ff29000bb9fb7374544"
+        }
+      }
+    }
+  ],
+  "schema_version": 1,
+  "security_differences": {
+    "path": "security-differences.json",
+    "sha256": "4d1703a99c7d5ba347cf9b4a11c6fb22d74089cad810c7d109517125885528d8"
+  }
+}

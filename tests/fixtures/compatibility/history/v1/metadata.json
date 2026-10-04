@@ -1,0 +1,19 @@
+{
+  "task_id": "20250102_030405_abcd",
+  "created_at": "2025-01-02T03:04:05",
+  "completed_at": "2025-01-02T03:05:06",
+  "status": "completed",
+  "input": {
+    "title": "Legacy fixture",
+    "text": "Legacy fixture narration"
+  },
+  "result": {
+    "video_path": "20250102_030405_abcd/final.mp4",
+    "duration": 2.5,
+    "n_frames": 2,
+    "file_size": 4096
+  },
+  "config": {
+    "mode": "fixed"
+  }
+}

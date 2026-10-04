@@ -1,0 +1,1539 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`provider template catalog > pins the shipped adapter, provider, endpoint, credential, limits, and models 1`] = `
+[
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://aihubmix.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "aihubmix",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "aihubmix",
+    "result_origins": [],
+    "template_id": "aihubmix",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.aimlapi.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "aimlapi",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "aimlapi",
+    "result_origins": [],
+    "template_id": "aimlapi",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://dashscope-us.aliyuncs.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "alibaba-qwen",
+    "result_origins": [],
+    "template_id": "alibaba-qwen",
+  },
+  {
+    "adapter": {
+      "id": "aliyun-token-plan",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://token-plan.cn-beijing.maas.aliyuncs.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 120000,
+      "idle_timeout_ms": 120000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 180000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "token-plan-catalog-pending",
+        "provider_id": "aliyun-token-plan",
+        "verified": false,
+        "version": "2026-08-23",
+      },
+    ],
+    "provider_id": "aliyun-token-plan",
+    "result_origins": [
+      "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
+    ],
+    "template_id": "aliyun-token-plan-personal",
+  },
+  {
+    "adapter": {
+      "id": "direct-tts",
+      "version": "1.0.0",
+    },
+    "credential_kind": "api-key",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://replace-me.tts.speech.microsoft.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 1,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "azure-neural-tts",
+        "provider_id": "azure-ai-speech",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "azure-ai-speech",
+    "result_origins": [],
+    "template_id": "azure-ai-speech",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "api-key",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://resource.openai.azure.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "azure-openai",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "azure-openai",
+    "result_origins": [],
+    "template_id": "azure-openai",
+  },
+  {
+    "adapter": {
+      "id": "direct-tts",
+      "version": "1.0.0",
+    },
+    "credential_kind": "none",
+    "endpoint": {
+      "kind": "local-http",
+      "origin": "http://127.0.0.1:5001",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 1,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "chatterbox",
+        "provider_id": "chatterbox-local",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "chatterbox-local",
+    "result_origins": [],
+    "template_id": "chatterbox-local",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.cloudflare.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "cloudflare-workers-ai",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "cloudflare-workers-ai",
+    "result_origins": [],
+    "template_id": "cloudflare-workers-ai",
+  },
+  {
+    "adapter": {
+      "id": "comfyui",
+      "version": "1.0.0",
+    },
+    "credential_kind": "none",
+    "endpoint": {
+      "kind": "comfyui-local",
+      "origin": "http://127.0.0.1:8188",
+      "progress": "http",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 1,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "speech",
+          "workflow",
+        ],
+        "model_id": "workflow-runtime",
+        "provider_id": "comfyui.local",
+        "verified": false,
+        "version": "1.0.0",
+      },
+    ],
+    "provider_id": "comfyui.local",
+    "result_origins": [],
+    "template_id": "comfyui-local",
+  },
+  {
+    "adapter": {
+      "id": "dashscope-media",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://dashscope.aliyuncs.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.5-plus-2026-02-15",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-02-15",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "wan2.6-t2i",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-01-01",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "wan2.7-image",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-01-01",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "wan2.7-image-pro",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-01-01",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "wan2.6-i2v",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-01-01",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "wan2.7-i2v-2026-04-25",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-04-25",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "wan2.7-r2v-2026-06-12",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-06-12",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "wan2.7-t2v-2026-06-12",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-06-12",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "wan2.7-videoedit",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-01-01",
+      },
+    ],
+    "provider_id": "dashscope",
+    "result_origins": [
+      "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
+    ],
+    "template_id": "dashscope-media",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.deepseek.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "deepseek",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "deepseek",
+    "result_origins": [],
+    "template_id": "deepseek",
+  },
+  {
+    "adapter": {
+      "id": "edge-speech",
+      "version": "1.0.0",
+    },
+    "credential_kind": "none",
+    "endpoint": {
+      "kind": "edge-speech",
+      "origin": "https://speech.platform.bing.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 1,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "edge-read-aloud",
+        "provider_id": "edge-speech",
+        "verified": true,
+        "version": "1.0.0",
+      },
+    ],
+    "provider_id": "edge-speech",
+    "result_origins": [],
+    "template_id": "edge-speech",
+  },
+  {
+    "adapter": {
+      "id": "direct-tts",
+      "version": "1.0.0",
+    },
+    "credential_kind": "api-key",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.elevenlabs.io",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 1,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "eleven_multilingual_v2",
+        "provider_id": "elevenlabs",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "elevenlabs",
+    "result_origins": [],
+    "template_id": "elevenlabs",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://direct.evolink.ai",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "evolink",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "evolink",
+    "result_origins": [],
+    "template_id": "evolink",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "api-key",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://generativelanguage.googleapis.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "google-gemini",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "google-gemini",
+    "result_origins": [],
+    "template_id": "google-gemini",
+  },
+  {
+    "adapter": {
+      "id": "direct-tts",
+      "version": "1.0.0",
+    },
+    "credential_kind": "api-key",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://generativelanguage.googleapis.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 1,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "gemini-3.1-flash-tts-preview",
+        "provider_id": "google-gemini-tts",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "google-gemini-tts",
+    "result_origins": [],
+    "template_id": "google-gemini-tts",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.groq.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "groq",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "groq",
+    "result_origins": [],
+    "template_id": "groq",
+  },
+  {
+    "adapter": {
+      "id": "kling-video",
+      "version": "1.0.0",
+    },
+    "credential_kind": "kling-access-secret",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api-beijing.klingai.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "kling-v3",
+        "provider_id": "kling",
+        "verified": true,
+        "version": "2026-01-01",
+      },
+    ],
+    "provider_id": "kling",
+    "result_origins": [
+      "https://cdn.klingai.com",
+    ],
+    "template_id": "kling-video",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "local-http",
+      "origin": "http://127.0.0.1:4000",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "litellm-proxy",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "litellm-proxy",
+    "result_origins": [],
+    "template_id": "litellm-proxy",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.minimax.io",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "minimax",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "minimax",
+    "result_origins": [],
+    "template_id": "minimax",
+  },
+  {
+    "adapter": {
+      "id": "direct-tts",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.minimax.io",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 1,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "speech-2.8-hd",
+        "provider_id": "minimax-tts",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "minimax-tts",
+    "result_origins": [],
+    "template_id": "minimax-tts",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api-inference.modelscope.cn",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "modelscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "modelscope",
+    "result_origins": [],
+    "template_id": "modelscope",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.moonshot.ai",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "moonshot",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "moonshot",
+    "result_origins": [],
+    "template_id": "moonshot",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "none",
+    "endpoint": {
+      "kind": "local-http",
+      "origin": "http://127.0.0.1:11434",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "ollama",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "ollama",
+    "result_origins": [],
+    "template_id": "ollama",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "local-http",
+      "origin": "http://127.0.0.1:3000",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "oneapi",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "oneapi",
+    "result_origins": [],
+    "template_id": "oneapi",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.openai.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "openai",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "openai",
+    "result_origins": [],
+    "template_id": "openai",
+  },
+  {
+    "adapter": {
+      "id": "openai-compatible",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.openai.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "gpt-4.1-mini",
+        "provider_id": "openai-compatible",
+        "verified": false,
+        "version": "2025-04-14",
+      },
+    ],
+    "provider_id": "openai-compatible",
+    "result_origins": [
+      "https://api.openai.com",
+    ],
+    "template_id": "openai-compatible",
+  },
+  {
+    "adapter": {
+      "id": "openai-image",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.openai.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "gpt-image-2",
+        "provider_id": "openai-image",
+        "verified": true,
+        "version": "2026-04-21",
+      },
+    ],
+    "provider_id": "openai-image",
+    "result_origins": [],
+    "template_id": "openai-image",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://gen.pollinations.ai",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "pollinations",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "pollinations",
+    "result_origins": [],
+    "template_id": "pollinations",
+  },
+  {
+    "adapter": {
+      "id": "runninghub",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://www.runninghub.cn",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 4,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "workflow",
+        ],
+        "model_id": "workflow-runtime",
+        "provider_id": "runninghub",
+        "verified": false,
+        "version": "1.0.0",
+      },
+    ],
+    "provider_id": "runninghub",
+    "result_origins": [
+      "https://www.runninghub.cn",
+    ],
+    "template_id": "runninghub",
+  },
+  {
+    "adapter": {
+      "id": "direct-tts",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.siliconflow.cn",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 1,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "fnlp/MOSS-TTSD-v0.5",
+        "provider_id": "siliconflow-speech",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "siliconflow-speech",
+    "result_origins": [],
+    "template_id": "siliconflow-speech",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://ark.cn-beijing.volces.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "volcengine-ark",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "volcengine-ark",
+    "result_origins": [],
+    "template_id": "volcengine-ark",
+  },
+  {
+    "adapter": {
+      "id": "volcengine-ark-media",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://ark.cn-beijing.volces.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "doubao-seedream-5-0-260128",
+        "provider_id": "volcengine-ark",
+        "verified": true,
+        "version": "260128",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "doubao-seedance-2-0-260128",
+        "provider_id": "volcengine-ark",
+        "verified": true,
+        "version": "260128",
+      },
+    ],
+    "provider_id": "volcengine-ark",
+    "result_origins": [],
+    "template_id": "volcengine-ark-media",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.x.ai",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "xai",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "xai",
+    "result_origins": [],
+    "template_id": "xai",
+  },
+  {
+    "adapter": {
+      "id": "llm-text",
+      "version": "1.0.0",
+    },
+    "credential_kind": "api-key",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.xiaomimimo.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "replace-with-provider-model-id",
+        "provider_id": "xiaomi-mimo",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "xiaomi-mimo",
+    "result_origins": [],
+    "template_id": "xiaomi-mimo",
+  },
+  {
+    "adapter": {
+      "id": "direct-tts",
+      "version": "1.0.0",
+    },
+    "credential_kind": "api-key",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.xiaomimimo.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 1,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "mimo-v2.5-tts",
+        "provider_id": "xiaomi-mimo-tts",
+        "verified": true,
+        "version": "provider-managed",
+      },
+    ],
+    "provider_id": "xiaomi-mimo-tts",
+    "result_origins": [],
+    "template_id": "xiaomi-mimo-tts",
+  },
+]
+`;

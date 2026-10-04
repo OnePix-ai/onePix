@@ -1,0 +1,39 @@
+import {mergeFinalNarration,type FinalNarrationJoin} from "./final-narration.js";
+import { creationDocumentSchema, type CreationArtifactRevisionRef, type CreationDocumentV1 } from "@onepix/domain";
+import { canonicalCreationValue } from "./contracts.js";
+import { assertCreationProposal } from "./session-service.js";
+const key=(ref:CreationArtifactRevisionRef)=>`${ref.id}:${ref.revision}`;
+/** Keep one work identity and immutable alternatives across actual kernel phases. */
+export function deriveProductionDocument(before:CreationDocumentV1,raw:CreationDocumentV1,namespace:string,copies:readonly {generated:CreationArtifactRevisionRef;original:CreationArtifactRevisionRef}[]=[],finalNarration?:FinalNarrationJoin):CreationDocumentV1{
+ const generated=creationDocumentSchema.parse(raw),refs=new Map<string,CreationArtifactRevisionRef>();
+ if(new Set(copies.map(value=>key(value.generated))).size!==copies.length)throw Error("production_document_copy_mapping_conflict");
+ const semantics=({id:_id,revision:_revision,...value}:CreationDocumentV1["artifacts"][number])=>canonicalCreationValue(value);
+ for(const artifact of generated.artifacts){
+  const copied=copies.find(value=>key(value.generated)===key(artifact));
+  if(copied){
+   const original=before.artifacts.find(value=>key(value)===key(copied.original));
+   if(!original||original.kind==="text"||artifact.kind!==original.kind||artifact.digest!==original.digest||"placeholder" in original&&original.placeholder||"placeholder" in artifact&&artifact.placeholder)throw Error("production_document_copy_mapping_mismatch");
+   refs.set(key(artifact),copied.original);continue;
+  }
+  const existing=before.artifacts.find(value=>semantics(value)===semantics(artifact));
+  const ref=existing?{id:existing.id,revision:existing.revision}:{id:`${namespace}_${artifact.id}`,revision:0};
+  if(before.artifacts.some(value=>key(value)===key(ref)&&semantics(value)!==semantics(artifact)))throw Error("production_document_artifact_identity_conflict");
+  refs.set(key(artifact),ref);
+ }
+ if(copies.some(value=>!generated.artifacts.some(artifact=>key(artifact)===key(value.generated))))throw Error("production_document_copy_mapping_missing");
+ const map=(ref:CreationArtifactRevisionRef)=>refs.get(key(ref))??ref;
+ const additions=generated.artifacts.map(artifact=>({...artifact,...map(artifact),dependencies:artifact.dependencies.map(map)})).filter(artifact=>!before.artifacts.some(value=>key(value)===key(artifact)));
+ const audio=generated.audio_tracks.map(track=>({...track,clips:track.clips.map(clip=>({...clip,artifact:map(clip.artifact)}))}));
+ const bindings=[...before.resource_bindings];
+ for(const binding of generated.resource_bindings){
+  if(bindings.some(value=>canonicalCreationValue(value)===canonicalCreationValue(binding)))continue;
+  if(binding.ref.kind!=="style"||binding.target_shot_id!==undefined||bindings.some(value=>value.ref.kind==="style"&&value.target_shot_id===binding.target_shot_id))throw Error("production_document_resource_pin_conflict");
+  bindings.push(binding);
+ }
+ const result=creationDocumentSchema.parse({...generated,...(before.continuity?{continuity:before.continuity}:{}),resource_bindings:bindings,id:before.id,revision:before.revision+1,artifacts:[...before.artifacts,...additions],
+  shots:generated.shots.map(shot=>{const previous=before.shots.find(value=>value.id===shot.id),candidates=[...(previous?.candidates??[]),...shot.candidates.map(map)];return {...shot,...(previous?.continuity?{continuity:previous.continuity}:{}),...(previous?.caption!==undefined?{caption:previous.caption}:{}),...(previous?.caption_timing?{caption_timing:previous.caption_timing}:{}),...(previous?.recipe?{recipe:previous.recipe}:{}),locked:previous?.locked??shot.locked,candidates:candidates.filter((ref,index)=>candidates.findIndex(value=>key(value)===key(ref))===index),selected_visual:shot.selected_visual?map(shot.selected_visual):null};}),
+  timeline:{...generated.timeline,clips:generated.timeline.clips.map(clip=>({...clip,artifact:map(clip.artifact)}))},
+  audio_tracks:finalNarration?mergeFinalNarration(before.audio_tracks,audio,finalNarration,namespace):[...before.audio_tracks.map(track=>audio.find(value=>value.id===track.id)??track),...audio.filter(track=>!before.audio_tracks.some(value=>value.id===track.id))],
+ });
+ assertCreationProposal(before,result);return result;
+}

@@ -1,0 +1,35 @@
+{
+  "differences": [
+    {
+      "id": "explicit-first-image-disclosure",
+      "legacy": "implicit_first_image_only",
+      "pointer": "security_model.first_image_disclosure",
+      "typescript": "explicit_first_image_disclosure"
+    },
+    {
+      "id": "opaque-task-resources",
+      "legacy": "filesystem_paths",
+      "pointer": "security_model.resource_identity",
+      "typescript": "opaque_task_resources"
+    },
+    {
+      "id": "verified-semantic-i2v-catalog",
+      "legacy": "configured_capability_names",
+      "pointer": "security_model.capability_catalog",
+      "typescript": "verified_semantic_i2v_catalog"
+    },
+    {
+      "id": "registered-external-task-recovery",
+      "legacy": "process_local_generation",
+      "pointer": "security_model.recovery",
+      "typescript": "registered_external_task_recovery"
+    },
+    {
+      "id": "verified-task-owned-publication",
+      "legacy": "mutable_output_paths",
+      "pointer": "security_model.publication",
+      "typescript": "verified_task_owned_artifacts"
+    }
+  ],
+  "schema_version": 1
+}

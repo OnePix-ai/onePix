@@ -1,0 +1,390 @@
+import {creationSourceViews} from "./creation-source-views.js";
+import { assertSkillTrialCaseInput, type TrialCommandInputValidator } from "../resources/skill-trial-bindings.js";
+import { currentCreationIntent, intentDigest } from "./creation-intent.js";
+import { FileCreationIntentStore, FileSkillEvaluationTrialStore } from "@onepix/persistence";
+import type { CreationIntentGrantV1 } from "@onepix/agent-contracts";
+import { DesktopCreationLiveStage } from "./creation-live-stage.js";
+import { requireResolvedCreationSelections } from "./creation-resources.js";
+import { z } from "zod";
+import { FileCreationModelPinStore } from "@onepix/persistence";
+import { creationModelIdentitySchema, type CreationModelLease, type CreationModelIdentityV1 } from "../agent/runtime-factory.js";
+import { createHash } from "node:crypto";
+import { CreationRunner, AgentCommandRegistry, agentTaskSchema, agentApprovalGrantSchema, agentAutonomyPolicySchema, agentCommandRequestSchema, type CreationRunnerDependencies, type AgentCommandDefinition, type AgentCommandRunContext, type CreationRunInput, type AgentCommandExecutionContext } from "@onepix/agent-execution";
+import { canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV1 } from "@onepix/application";
+import { resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
+import { creationInitializationSchema, creationAdmissionSchema, type CreationInitializationV1, type CreationAdmissionV1, type CreationJournalEventV1 } from "@onepix/agent-contracts";
+import type { SkillManifestV1 } from "@onepix/skills";
+import { ToolRegistry } from "@onepix/tools";
+import type { SkillRuntimeGrants } from "@onepix/library-management";
+import type { AgentRuntimeFactory } from "../agent/runtime-factory.js";
+import type { DesktopCreationEntry } from "./creation-entry.js";
+const digest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+export interface CreationResourceExecution {
+  readonly task_session_id:string;
+  readonly phase:"execute"|"lookup"|"reconcile";
+  readonly source:"initialization"|"admission"|"intent";
+  readonly original:CreationInitializationV1|CreationAdmissionV1|CreationIntentGrantV1;
+  readonly continuation:CreationJournalEventV1;
+  readonly action:CreationJournalEventV1;
+  readonly decision:CreationJournalEventV1;
+  readonly request:AgentCommandExecutionContext["request"];
+  readonly access:ResourceAccessContext;
+  readonly model:CreationModelIdentityV1;
+  readonly resource_operation_id?:string;
+  revalidate():Promise<void>;
+}
+export interface CreationResourceExecutionBinding {
+  resolve(context:AgentCommandExecutionContext,phase:"execute"|"lookup"|"reconcile"):Promise<CreationResourceExecution>;
+  validateInput:TrialCommandInputValidator;
+  /** Informative snapshot from this runner's actual registration and original owner. */
+  skillGrants(execution:CreationResourceExecution):Promise<SkillRuntimeGrants>;
+}
+const executionDataSchema=z.object({task:agentTaskSchema,approval:agentApprovalGrantSchema,autonomy:agentAutonomyPolicySchema,request:agentCommandRequestSchema}).strict();
+const freezeCopy=<T>(value:T):T=>{const copy=structuredClone(value);const freeze=(node:unknown):void=>{if(node&&typeof node==="object"){Object.values(node).forEach(freeze);Object.freeze(node);}};freeze(copy);return copy;};
+export interface DesktopCreationRunnerFactoryDependencies {
+  entry: DesktopCreationEntry;
+  phaseFeedback?:import("./creation-phase-feedback.js").DesktopCreationPhaseFeedback;
+  runtime: Pick<AgentRuntimeFactory, "beginCreation" | "restoreCreation">;
+  commands(state: CreationStateV1, binding:CreationResourceExecutionBinding): Promise<readonly AgentCommandDefinition<unknown, unknown>[]>;
+  workspaceGrant?(taskSessionId: string): Promise<NonNullable<SkillRuntimeGrants["effect_availability"]>["workspace"] | undefined>;
+  catalogChanges(scope: ResourceScope, afterRevision: number): Promise<ResourceChangesPage>;
+  skills: {
+    resolve(reference: {
+      id: string;
+      version: string;
+    }): SkillManifestV1 | undefined;
+  };
+  verifyArtifact(id: TaskSessionId, ref: ArtifactRef): Promise<unknown>;
+}
+/** A real leased model plus the current registered host commands, never a fixture runtime. */
+export class DesktopCreationRunnerFactory {
+  readonly dependencies: DesktopCreationRunnerFactoryDependencies;
+  constructor(dependencies: DesktopCreationRunnerFactoryDependencies) {
+    this.dependencies = dependencies;
+  }
+  async open(state: CreationStateV1, signal: AbortSignal, originalRun: Readonly<Pick<CreationRunInput,"continuation_id"|"model_call_limit"|"tool_call_limit">>) {
+    const requested=z.object({continuation_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u),model_call_limit:z.number().int().min(1).max(1000),tool_call_limit:z.number().int().min(0).max(1000)}).strict().parse(originalRun);
+    signal.throwIfAborted();
+    const {
+      entry
+    } = this.dependencies;
+    const id = state.session.task_session_id;
+    const metadata = await entry.dependencies.metadata.get(id);
+    const savedInitialization = await entry.initializations.get(id);
+    const intent=await currentCreationIntent(entry,id,requested.continuation_id);
+    let ownership: CreationInitializationV1 | CreationAdmissionV1 | CreationIntentGrantV1 | undefined;
+    let source: "initialization" | "admission" | "intent" = "initialization";
+    if (intent) {source="intent";ownership=intent.grant;}
+    else if (savedInitialization) ownership = creationInitializationSchema.parse(savedInitialization);
+    else {
+      source = "admission";
+      // The first original owned operation is stable across later admissions and restarts.
+      for (const operation of state.operations) {
+        const admission = await entry.admissions.get(operation.id);
+        if (admission) { ownership = creationAdmissionSchema.parse(admission); break; }
+      }
+    }
+    if (!metadata || !ownership) throw Error("creation_initialization_required");
+    requireResolvedCreationSelections(metadata);
+    const original = ownership;
+    const originalBytes = canonicalCreationValue(original);
+    const verifyOwner = async (current: CreationStateV1) => {
+      const latest = await entry.dependencies.metadata.get(id);
+      const stored = source === "intent" ? await new FileCreationIntentStore(entry.dependencies.root).get(original.operation_id) : source === "initialization" ? await entry.initializations.get(id) : await entry.admissions.get(original.operation_id);
+      if (!stored || canonicalCreationValue(stored) !== originalBytes || current.session.task_session_id !== id ||
+          original.task_session_id !== id || latest?.task_session_id !== id ||
+          current.session.scope !== original.scope || current.session.project_id !== original.project_id ||
+          latest.project_id !== original.project_id || current.document.id !== original.document.id) throw Error("creation_local_tool_owner_mismatch");
+      if (source === "intent") {
+        const selected=await currentCreationIntent(entry,id,requested.continuation_id);
+        if(!selected||selected.grant.identity_digest!==original.identity_digest||intentDigest(latest.agent_composition)!==intentDigest(selected.grant.agent_composition))throw Error("creation_intent_owner_changed");
+        await entry.journal.visit(id,event=>{if(event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."&&event.sequence>selected.activation.sequence)throw Error("creation_cancelled_requires_new_intent");});
+      } else if (source === "initialization") {
+        const { schema_version: _schema, identity_digest, created_at: _created, ...input } = creationInitializationSchema.parse(stored);
+        if (digest(input) !== identity_digest) throw Error("creation_local_tool_identity_mismatch");
+      } else {
+        const { schema_version: _schema, identity_digest, input_digest, admitted_at: _at, intent_journal_revision: _journal, source: origin, ...input } = creationAdmissionSchema.parse(stored);
+        if (digest(origin.kind === "direct" ? { kind: "direct", ...input } : { ...input, source: origin }) !== identity_digest || digest(input.request) !== input_digest ||
+            !latest.run_task_ids.includes(input.task_id) || !current.operations.some(op => op.id === original.operation_id)) throw Error("creation_local_tool_identity_mismatch");
+        const document = await entry.sessions.store.getDocument(id, input.document.revision);
+        if (canonicalCreationValue(document) !== canonicalCreationValue(input.document)) throw Error("creation_local_tool_identity_mismatch");
+      }
+    };
+    await verifyOwner(state);
+    const pins=new FileCreationModelPinStore({root:entry.dependencies.root,modelSchema:creationModelIdentitySchema});
+    const binding={task_session_id:id,continuation_id:requested.continuation_id,original_owner_digest:original.identity_digest};
+    let lease:CreationModelLease|undefined;
+    let executionOpen=true;
+    try {
+      const pinned=await pins.get(binding);
+      signal.throwIfAborted();
+      if(pinned) lease=await this.dependencies.runtime.restoreCreation(pinned.model);
+      else {
+        let previouslyUsed=false;
+        await entry.journal.visit(id,event=>{const p=event.payload;if("continuation_id" in p&&p.continuation_id===requested.continuation_id&&(p.type.startsWith("model.")||p.type==="action.intent"||p.type==="auxiliary.model.reserve"))previouslyUsed=true;});
+        signal.throwIfAborted();
+        if(previouslyUsed)throw Error("creation_original_model_pin_missing");
+        lease=await this.dependencies.runtime.beginCreation(metadata.agent_composition?.model_overrides);
+        if(!lease)throw Error("creator_model_unavailable");
+        signal.throwIfAborted();
+        await verifyOwner((await entry.sessions.get(id))!);
+        try { await pins.save({schema_version:1,...binding,created_at:entry.dependencies.clock.now().toISOString(),model:lease.identity}); }
+        catch(error) {
+          // A competing first opener may have committed a different original model.
+          // Release our unused lease and adopt only the actual immutable winner.
+          lease.release();lease=undefined;
+          const winner=await pins.get(binding);if(!winner)throw error;
+          signal.throwIfAborted();
+          lease=await this.dependencies.runtime.restoreCreation(winner.model);
+        }
+      }
+      signal.throwIfAborted();
+      await verifyOwner((await entry.sessions.get(id))!);
+      if (!lease.decisions.fitsContext) throw Error("creator_context_measurement_unavailable");
+      let resolveExecution:CreationResourceExecutionBinding["resolve"]|undefined;
+      let resolveSkillGrants:CreationResourceExecutionBinding["skillGrants"]|undefined;
+      const executionBinding=Object.freeze<CreationResourceExecutionBinding>({validateInput(command,input){return registry.validateInput(command,input);},async resolve(context,phase){if(!resolveExecution)throw Error("creation_resource_execution_not_ready");return resolveExecution(context,phase);},async skillGrants(execution){if(!resolveSkillGrants)throw Error("creation_resource_execution_not_ready");return resolveSkillGrants(execution);}});
+      const registry = new AgentCommandRegistry(await this.dependencies.commands(state,executionBinding));
+      const selected = (metadata.agent_composition && "selected_skills" in metadata.agent_composition ? metadata.agent_composition.selected_skills : []);
+      const references = selected.length ? selected : [{
+        id: "script-to-video",
+        version: "1.0.0"
+      }];
+      const skills = references.map(reference => this.dependencies.skills.resolve(reference));
+      if (skills.some(skill => !skill)) throw Error("creator_skill_unavailable");
+      const available = registry.snapshot();
+      const research="research_authorization" in original?original.research_authorization:undefined;
+      const researchCommands=new Set(available.filter(command=>command.side_effect==="research"&&research?.allowed_actions.some(id=>id===command.id)).map(command=>command.id));
+      const allowed = available.filter(command=>command.side_effect!=="research"||researchCommands.has(command.id)).map(({ id, version }) => ({ id, version }));
+      if (!allowed.length) throw Error("creator_commands_unavailable");
+      const policy = original.local_tool_policy;
+      const stages = new DesktopCreationLiveStage(entry, lease.identity, requested.continuation_id);
+      const approved = available.filter(command => command.side_effect === "local-write" && command.approval === "conditional" && command.idempotency === "keyed" &&
+        [...(policy?.resource_mutations ?? []), ...(policy?.workspace_mutations ?? []), ...(policy?.source_mutations ?? []), ...(policy?.quality_mutations ?? [])].some(ref => ref.id === command.id && ref.version === command.version)).map(({ id, version }) => ({ id, version }));
+      if ("creation_authorization" in original && original.creation_authorization) approved.push(...available.filter(command => ["pipeline.execute","creation.compose","creation.asset.analyze"].includes(command.id) && command.version === "1.0.0").map(({id,version})=>({id,version})));
+      approved.push(...available.filter(command=>researchCommands.has(command.id)).map(({id,version})=>({id,version})));
+      const skillTools = new ToolRegistry();
+      const readSkillGrants = async (access:ResourceAccessContext):Promise<SkillRuntimeGrants> => {
+        const scope=original.project_id===undefined?{kind:"global" as const}:{kind:"project" as const,project_id:original.project_id};
+        if(!executionOpen||access.actor!=="agent"||canonicalCreationValue(access.task_scope)!==canonicalCreationValue(scope))throw Error("creation_skill_original_owner_mismatch");
+        signal.throwIfAborted();await verifyOwner((await entry.sessions.get(id))!);
+        const workspace = await this.dependencies.workspaceGrant?.(id);
+        const current = await entry.journal.readHead(id);
+        if (current?.continuation?.status !== "active" || current.continuation.continuation_id !== requested.continuation_id) throw Error("trial_context_closed");
+        await verifyOwner((await entry.sessions.get(id))!);
+        const permitted = available.filter(command => {
+          if (command.id.startsWith("library.") || command.id.startsWith("render-style.")) return false;
+          if (command.id.startsWith("workspace.") && (!workspace || workspace.revoked || !workspace.operations.includes(command.id.slice("workspace.".length) as typeof workspace.operations[number]))) return false;
+          if (command.side_effect === "research") return researchCommands.has(command.id);
+          if (command.side_effect === "local-write") return approved.some(ref => ref.id === command.id && ref.version === command.version);
+          if (["creation.compose", "pipeline.execute","creation.asset.analyze"].includes(command.id)) return "creation_authorization" in original && !!original.creation_authorization && approved.some(ref => ref.id === command.id && ref.version === command.version);
+          return allowed.some(ref => ref.id === command.id && ref.version === command.version);
+        });
+        const commands = Object.freeze(permitted.map(({id,version})=>Object.freeze({id,version})));
+        const has = (id:string)=>commands.some(command=>command.id===id);
+        const capabilities = Object.freeze(["text", ...(has("web.search")?["research.web"]:[]), ...(has("browser.open")&&has("browser.read")?["research.browser"]:[]), ...(workspace && has("workspace.read")?["authoring.workspace"]:[])]);
+        const availability:NonNullable<SkillRuntimeGrants["effect_availability"]> = {schema_version:1,
+          ...(workspace && !workspace.revoked ? {workspace}:{}),
+          ...(research && permitted.some(command=>command.side_effect==="research") ? {research:{policy_digest:digest(research),network_policy:research.network_policy,allowed_actions:research.allowed_actions.filter(action=>has(action))}}:{}),
+          ...("creation_authorization" in original && original.creation_authorization ? {media:{commands:commands.filter(ref=>ref.id==="creation.compose"||ref.id==="pipeline.execute"||ref.id==="creation.asset.analyze")}}:{}),
+        };
+        return {tools:skillTools,commands,capabilities,permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},effect_availability:availability};
+      };
+      resolveSkillGrants = async execution => {
+        if (!executionOpen || execution.task_session_id !== id || execution.original.identity_digest !== original.identity_digest || execution.continuation.payload.type !== "continuation.start" || execution.continuation.payload.continuation_id !== requested.continuation_id) throw Error("creation_skill_original_owner_mismatch");
+        await execution.revalidate();const grants=await readSkillGrants(execution.access);await execution.revalidate();return grants;
+      };
+      let continuation: CreationJournalEventV1 | undefined;
+      const context: CreationRunnerDependencies["authorization"]["resolve"] = async (current, currentSignal, purpose): Promise<AgentCommandRunContext> => {
+        currentSignal.throwIfAborted();
+        await verifyOwner(current);
+        const head = await entry.journal.readHead(id);
+        const cursor = head?.continuation;
+        if (!cursor || cursor.status !== "active") throw Error("creation_local_tool_continuation_required");
+        if(cursor.continuation_id!==requested.continuation_id)throw Error("creation_local_tool_continuation_mismatch");
+        let start: CreationJournalEventV1 | undefined;
+        const requestPages=new Map<string,Extract<CreationJournalEventV1["payload"],{type:"model.request"}>["applied_resources"]>();
+        const commands = new Map<string, Extract<CreationJournalEventV1["payload"], { type: "model.decision" }>>();
+        let originalAction: CreationJournalEventV1 | undefined;
+        let commandOrdinal: number | undefined;
+        let commandCalls = 0;
+        const isResearch=purpose.kind==="command"&&researchCommands.has(purpose.tool.id);
+        await entry.journal.visit(id, event => {
+          const payload = event.payload;
+          if (!("continuation_id" in payload) || payload.continuation_id !== cursor.continuation_id) return;
+          if(payload.type === "model.request")requestPages.set(event.event_id,payload.applied_resources);
+          if (payload.type === "continuation.start") start = event;
+          if (payload.type === "model.decision" && payload.decision.type === "command") commands.set(event.event_id, payload);
+          if (payload.type === "action.intent" && commands.has(payload.decision_event_id)) {
+            const selected=commands.get(payload.decision_event_id)?.decision;
+            if(selected?.type==="command"&&researchCommands.has(selected.tool.id)===isResearch)commandCalls++;
+            if (purpose.kind === "command" && payload.operation_id === purpose.operation_id) { originalAction = event; commandOrdinal = commandCalls; }
+          }
+        });
+        if (!start || start.payload.type !== "continuation.start" || start.payload.model_call_limit !== cursor.model_call_limit || start.payload.tool_call_limit !== cursor.tool_call_limit) throw Error("creation_local_tool_continuation_mismatch");
+        if (continuation && canonicalCreationValue(start) !== canonicalCreationValue(continuation)) throw Error("creation_local_tool_continuation_mismatch");
+        continuation ??= start;
+        const maxCalls = Math.min(isResearch?research!.budget.max_operations:policy?.max_tool_calls ?? 8, start.payload.tool_call_limit);
+        const maxTime = isResearch?research!.budget.max_time_ms:policy?.max_time_ms ?? 300_000;
+        const deadline = Date.parse(start.timestamp) + maxTime;
+        if (purpose.kind === "command") {
+          const intent = originalAction?.payload;
+          const decision = intent?.type === "action.intent" ? commands.get(intent.decision_event_id)?.decision : undefined;
+          if (!originalAction || cursor.active_action?.event_id !== originalAction.event_id ||
+              decision?.type !== "command" || decision.tool.id !== purpose.tool.id || decision.tool.version !== purpose.tool.version) throw Error("creation_local_tool_command_mismatch");
+          if(decision.skill_trial){
+            const claim=decision.skill_trial,trial=await new FileSkillEvaluationTrialStore(this.dependencies.entry.dependencies.root).read(claim.trial_id);
+            const decisionRecord=intent?.type==="action.intent"?commands.get(intent.decision_event_id):undefined;
+            const pages=decisionRecord?requestPages.get(decisionRecord.request_event_id):undefined;
+            const expected=trial?.cases.find(item=>item.example_id===claim.example_id&&item.check_id===claim.check_id);
+            if(!trial||!expected||trial.task_session_id!==id||trial.original_owner_digest!==original.identity_digest||trial.continuation_id!==cursor.continuation_id||trial.document_revision!==originalAction.document_revision||
+              !pages?.some(page=>page.trial_id===trial.trial_id&&sameResourceRevision(page.ref,trial.candidate_ref)&&page.page_digest===trial.page_digest&&page.source.kind==="skill_file"&&page.source.path==="SKILL.md"&&page.offset===0)||
+              expected.command.id!==decision.tool.id||expected.command.version!==decision.tool.version||expected.input_digest!==claim.input_digest)throw Error("skill_trial_case_binding_mismatch");
+            if(purpose.phase!=="lookup")assertSkillTrialCaseInput(expected,decision.input,(command,input)=>registry.validateInput(command,input));
+          }
+          if (commandOrdinal === undefined || commandOrdinal > maxCalls || !isResearch && purpose.phase === "dispatch" && entry.dependencies.clock.now().getTime() >= deadline) throw Error("creation_local_tool_budget_exhausted");
+        }
+        return {
+          signal: !isResearch && purpose.kind === "command" && purpose.phase === "dispatch" ? AbortSignal.any([currentSignal, AbortSignal.timeout(Math.max(1, Math.ceil(deadline - entry.dependencies.clock.now().getTime())))]) : currentSignal,
+          task: agentTaskSchema.parse({
+            id: `agtask_${digest(id).slice(0, 32)}`,
+            goal: current.document.brief.objective || metadata.display_title,
+            skill: references[0], allowed_commands: allowed, allocated_write_paths: [], depends_on: [],
+            max_retries: 0, max_turns: 8, required_artifact_kinds: [], worker_role: skills[0]!.execution.worker_role
+          }),
+          autonomy: { allow_safe_local_reads: true, allow_safe_local_writes: approved.length > 0, max_parallel_workers: 1 },
+          approval: {
+            approval_id: original.operation_id, bundle_digest: original.identity_digest,
+            approved_commands: approved,
+            budget: { max_approval_points: 0, max_cost_microunits: 0, max_time_ms: maxTime, max_tool_calls: maxCalls }
+          }
+        };
+      };
+      const model=lease;
+      resolveExecution=async(raw,phase)=>{
+        phase=z.enum(["execute","lookup","reconcile"]).parse(phase);
+        const executionSignal=raw.signal;
+        executionSignal.throwIfAborted();
+        if(!executionOpen)throw Error("creation_resource_execution_closed");
+        const owned=snapshotResourceOwnerInput({task:raw.task,approval:raw.approval,autonomy:raw.autonomy,request:raw.request},executionDataSchema);
+        if(!researchCommands.has(owned.request.command.id)&&!owned.request.command.id.startsWith("resources.") && !owned.request.command.id.startsWith("workspace.") && !["creation.source.adopt","creation.source.refresh","creation.quality.review","creation.quality.repair"].includes(owned.request.command.id))throw Error("creation_local_command_required");
+        const current=await entry.sessions.get(id);
+        executionSignal.throwIfAborted();
+        if(!current)throw Error("creation_resource_owner_missing");
+        await verifyOwner(current);
+        const head=await entry.journal.readHead(id),active=head?.continuation;
+        if(!active||active.status!=="active"||active.continuation_id!==requested.continuation_id||!active.active_action)throw Error("creation_resource_continuation_mismatch");
+        let action:CreationJournalEventV1|undefined,decision:CreationJournalEventV1|undefined,start:CreationJournalEventV1|undefined;
+        const requests=new Map<string,number>();let latestIntent=-1;
+        await entry.journal.visit(id,event=>{
+          const p=event.payload;
+          if(p.type==="user.message"||p.type==="control.notice")latestIntent=Math.max(latestIntent,event.sequence);
+          if(p.type==="model.request"&&p.continuation_id===requested.continuation_id)requests.set(event.event_id,event.sequence);
+          if(event.event_id===active.active_action!.event_id)action=event;
+          if(event.event_id===active.active_decision?.event_id)decision=event;
+          if(p.type==="continuation.start"&&p.continuation_id===requested.continuation_id)start=event;
+        });
+        if(!action||action.payload.type!=="action.intent"||!decision||decision.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||!start||start.payload.type!=="continuation.start"||action.payload.decision_event_id!==decision.event_id||action.payload.operation_id!==active.active_action.operation_id)throw Error("creation_resource_action_mismatch");
+        const requestSequence=requests.get(decision.payload.request_event_id);
+        if(requestSequence===undefined||phase!=="lookup"&&latestIntent>requestSequence)throw Error("creation_resource_original_intent_changed");
+        const author=await context(current,executionSignal,{kind:"command",phase:phase==="lookup"?"lookup":"dispatch",operation_id:action.payload.operation_id,tool:decision.payload.decision.tool});
+        const authority={task:author.task,approval:author.approval,autonomy:author.autonomy};
+        if(canonicalCreationValue(authority)!==canonicalCreationValue({task:owned.task,approval:owned.approval,autonomy:owned.autonomy}))throw Error("creation_resource_authority_mismatch");
+        const descriptor=registry.snapshot().find(item=>item.id===owned.request.command.id&&item.version===owned.request.command.version);
+        if(phase==="lookup"&&!descriptor?.has_read_only_lookup)throw Error("creation_resource_lookup_unavailable");
+        if(phase==="reconcile"&&descriptor?.idempotency!=="keyed")throw Error("creation_resource_reconcile_unavailable");
+        const keyed=descriptor?.idempotency==="keyed";
+        const expected=registry.authorize({schema_version:1,command_id:`cmd_${action.event_id.replaceAll("-","")}`,task_id:author.task.id,command:decision.payload.decision.tool,input:decision.payload.decision.input,...(keyed?{idempotency_key:digest({task_session_id:id,operation_id:action.payload.operation_id})}:{})},author);
+        if(canonicalCreationValue(owned.request)!==canonicalCreationValue(expected))throw Error("creation_resource_command_mismatch");
+        if(phase!=="lookup"&&(current.document.revision!==action.document_revision||current.session.current_stage!==action.stage||current.session.phase!=="working"))throw Error("creation_resource_original_work_changed");
+        executionSignal.throwIfAborted();
+        const latest=await entry.journal.readHead(id);
+        if(latest?.continuation?.status!=="active"||latest.continuation.continuation_id!==requested.continuation_id||latest.continuation.active_action?.event_id!==action.event_id||latest.continuation.active_decision?.event_id!==decision.event_id)throw Error("creation_resource_action_changed");
+        const finalState=await entry.sessions.get(id);if(!finalState)throw Error("creation_resource_owner_missing");
+        await verifyOwner(finalState);
+        if(phase!=="lookup") {
+          if(latest.revision!==head!.revision||finalState.revision!==current.revision)throw Error("creation_resource_action_changed");
+          if(!researchCommands.has(owned.request.command.id)&&entry.dependencies.clock.now().getTime()>=Date.parse(start.timestamp)+(policy?.max_time_ms??300_000))throw Error("creation_resource_deadline_exhausted");
+        }
+        executionSignal.throwIfAborted();if(!executionOpen)throw Error("creation_resource_execution_closed");
+        const access:ResourceAccessContext={actor:"agent",task_scope:original.project_id===undefined?{kind:"global"}:{kind:"project",project_id:original.project_id},allow_global:true};
+        const resource_operation_id=owned.request.idempotency_key===undefined?undefined:`resource_operation_${createHash("sha256").update(JSON.stringify(["resource-agent-operation-v1",owned.request.task_id,owned.request.command,owned.request.idempotency_key])).digest("hex")}`;
+        return Object.freeze({task_session_id:id,phase,source,original:freezeCopy(original),continuation:freezeCopy(start),action:freezeCopy(action),decision:freezeCopy(decision),request:freezeCopy(owned.request),access:freezeCopy(access),model:model.identity,...(resource_operation_id?{resource_operation_id}:{}),revalidate:async()=>{await resolveExecution!({...owned,signal:executionSignal},phase);}});
+      };
+      const operations = stages.operations();
+      const trials = new FileSkillEvaluationTrialStore(entry.dependencies.root);
+      const admittedTrial = async (documentRevision:number) => {
+        const decisions = new Map<string,CreationJournalEventV1>();
+        const actions = new Map<string,CreationJournalEventV1>();
+        const settled:CreationJournalEventV1[]=[];
+        await entry.journal.visit(id,event=>{
+          const p=event.payload;
+          if (!("continuation_id" in p) || p.continuation_id!==requested.continuation_id) return;
+          if (p.type==="model.decision") decisions.set(event.event_id,event);
+          if (p.type==="action.intent") actions.set(event.event_id,event);
+          if (p.type==="action.observation"&&p.status==="succeeded") settled.push(event);
+        });
+        for (const observation of settled.reverse()) {
+          const p=observation.payload;
+          if (p.type!=="action.observation"||typeof p.output!=="object"||p.output===null||Array.isArray(p.output)) continue;
+          const output=z.object({trial_id:z.string().regex(/^trial_[a-zA-Z0-9_-]+$/u)}).passthrough().safeParse(p.output);
+          if (!output.success) continue;
+          const action=actions.get(p.action_event_id),decision=action?.payload.type==="action.intent"?decisions.get(action.payload.decision_event_id):undefined;
+          if (!action||action.payload.type!=="action.intent"||action.payload.operation_id!==p.operation_id||!decision||decision.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="resources.skill.trial"||decision.payload.decision.tool.version!=="1.0.0"||action.sequence>=observation.sequence||decision.sequence>=action.sequence) continue;
+          const input=z.object({schema_version:z.literal(1),ref:resourceRevisionRefSchema.refine(ref=>ref.kind==="skill")}).strict().safeParse(decision.payload.decision.input);
+          if (!input.success) continue;
+          const trial=await trials.read(output.data.trial_id);
+          if (!trial||trial.task_session_id!==id||trial.continuation_id!==requested.continuation_id||trial.action_event_id!==action.event_id||trial.action_operation_id!==action.payload.operation_id||trial.document_revision!==documentRevision||!sameResourceRevision(trial.candidate_ref,input.data.ref)||Date.parse(trial.deadline_at)<=entry.dependencies.clock.now().getTime()) continue;
+          return {trial_id:trial.trial_id,candidate_ref:trial.candidate_ref,state_revision:trial.candidate_state_revision,page_digest:trial.page_digest};
+        }
+        return undefined;
+      };
+      // Stage media execution is a separate P3 admission. Existing full-pipeline admissions retain their own owner.
+      const resourcePort:CreationRunnerDependencies["resources"]={
+          resolve: async (current, cursor) => {
+            signal.throwIfAborted();
+            await verifyOwner(current);
+            const latest = await entry.dependencies.metadata.get(id);
+            if (!latest || latest.project_id !== original.project_id) throw Error("creation_session_missing");
+            const trial=await admittedTrial(current.document.revision);
+            const resolved = await entry.dependencies.resources?.resolve(latest, { purpose:"adoption",signal, original: current.session, stage: current.session.current_stage, skillGrants:readSkillGrants, ...(trial?{trial}:{}) });
+            const scope: ResourceScope = original.project_id ? {kind:"project",project_id:original.project_id} : {kind:"global"};
+            const catalog = await this.dependencies.catalogChanges(scope,cursor);
+            signal.throwIfAborted();
+            await verifyOwner(current);
+            const sourceEvents:CreationJournalEventV1[]=[];await entry.journal.visit(id,event=>{if(sourceEvents.length>=10000)throw Error("creation_source_context_limit");sourceEvents.push(event);});
+            const sources=await creationSourceViews(entry.dependencies.root,current,sourceEvents,entry.dependencies.artifacts);
+            return {catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated}};
+          }
+        };
+      const runner = new CreationRunner({
+        ...(this.dependencies.phaseFeedback?{phaseFeedback:this.dependencies.phaseFeedback.forRunner({modelDigest:digest(model.identity),verify:async(current,active)=>{active.throwIfAborted();await verifyOwner(current);if(!executionOpen)throw Error("creation_resource_execution_closed");},resources:resourcePort.resolve})}:{}),
+        sessions: entry.sessions,
+        operations,
+        journal: entry.journal,
+        clock: entry.dependencies.clock,
+        registry,
+        decisions: model.decisions,
+        authorization: {
+          resolve: context
+        },
+        context: {
+          fits: (turn, resources) => model.decisions.fitsContext!(turn, resources)
+        },
+        resources:resourcePort,
+        artifacts: {
+          verify: (session, ref) => this.dependencies.verifyArtifact(session, ref)
+        },
+        generation: { prepare: stages.prepare,project:stages.project }
+      });
+      signal.throwIfAborted();
+      return {
+        runner,
+        release: () => {executionOpen=false;lease!.release();}
+      };
+    } catch (error) {
+      executionOpen=false;lease?.release();
+      throw error;
+    }
+  }
+}

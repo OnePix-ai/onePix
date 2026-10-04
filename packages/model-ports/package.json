@@ -1,0 +1,17 @@
+{
+  "name": "@onepix/model-ports",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "sideEffects": false,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./provider-profile-id": "./src/provider/profile-id.ts"
+  },
+  "dependencies": {
+    "@onepix/application": "workspace:*",
+    "@onepix/domain": "workspace:*",
+    "zod": "4.4.3"
+  }
+}

@@ -1,0 +1,96 @@
+appId: ai.onepix.desktop
+productName: onePix
+asar: true
+beforeBuild: build/before-build.mjs
+afterPack: build/after-pack.mjs
+asarUnpack:
+  - out/renderer/**
+electronDist: ../../node_modules/electron/dist
+electronVersion: 43.1.0
+
+directories:
+  output: ../../release
+
+files:
+  - out/**
+  - "!out/document-runtime/**"
+  - package.json
+  - "!node_modules/**"
+
+extraResources:
+  - from: out/document-runtime
+    to: document-runtime
+  - from: ../../resources/compiled-skills
+    to: compiled-skills
+  - from: ../../resources/third-party/release
+    to: licenses
+    filter:
+      - THIRD_PARTY_NOTICES.md
+      - third-party.cdx.json
+  - from: ../../resources/fonts
+    to: licenses/fonts
+    filter:
+      - LICENSE.json
+      - OFL.txt
+  - from: ../../resources/workflows
+    to: workflows
+    filter:
+      - manifest.json
+      - compiled/catalog.json
+      - compiled/comfyui/*.json
+      - compiled/runninghub/*.json
+  - from: ../../resources/third-party/ws
+    to: third-party/ws
+
+mac:
+  identity: null
+  icon: ../../resources/brand/onepix-icon.icns
+  extraResources:
+    - from: ../../.cache/native-fs-guard/darwin-${arch}
+      to: native/onepix-fs-guard
+      filter:
+        - onepix-fs-guard
+        - manifest.json
+    - from: ../../.cache/ffmpeg/darwin-${arch}
+      to: ffmpeg
+    - from: ../../resources/templates
+      to: templates
+    - from: ../../resources/third-party/ffmpeg
+      to: third-party/ffmpeg
+  target:
+    - target: dmg
+
+win:
+  icon: ../../resources/brand/onepix-icon.ico
+  extraResources:
+    - from: ../../.cache/native-fs-guard/win32-${arch}
+      to: native/onepix-fs-guard
+      filter:
+        - onepix-fs-guard.exe
+        - manifest.json
+    - from: ../../.cache/ffmpeg/win32-${arch}
+      to: ffmpeg
+    - from: ../../resources/templates
+      to: templates
+    - from: ../../resources/third-party/ffmpeg
+      to: third-party/ffmpeg
+  target:
+    - target: nsis
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  deleteAppDataOnUninstall: false
+
+linux:
+  extraResources:
+    - from: ../../.cache/native-fs-guard/linux-${arch}
+      to: native/onepix-fs-guard
+      filter:
+        - onepix-fs-guard
+        - manifest.json
+    - from: ../../resources/templates
+      to: templates
+  target:
+    - target: AppImage

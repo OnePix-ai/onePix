@@ -1,0 +1,709 @@
+{
+  "schema_version": 1,
+  "purpose": "Development evidence from actual isolated Electron rendering; not a durable production style projection receipt.",
+  "source_profile": {
+    "metadata": {
+      "name": "Documentary",
+      "summary": "Actual scenes, independent media and text",
+      "applicability": {
+        "stages": [],
+        "tags": [],
+        "languages": [],
+        "condition": ""
+      },
+      "schema_version": 1,
+      "ref": {
+        "id": "style.documentary",
+        "kind": "style",
+        "scope": {
+          "kind": "global"
+        },
+        "revision": 0,
+        "digest": "644c77b4d272dc7c87eaeccc95cb984e8d80d8705a791567648b33d6f511c06b"
+      },
+      "origin": "user",
+      "dependencies": [],
+      "created_at": "2026-09-08T00:00:00.000Z",
+      "updated_at": "2026-09-08T00:00:00.000Z"
+    },
+    "body": {
+      "schema_version": 1,
+      "description": "Readable independent scene layers",
+      "guidance": {
+        "intent": {
+          "content_focus": "balanced",
+          "moods": [],
+          "use_cases": []
+        },
+        "reference_images": [],
+        "motion": {
+          "amount": "subtle",
+          "transition": "unspecified",
+          "rationale": "Scene-specific movement"
+        }
+      },
+      "rules": {
+        "colors": {
+          "accent": "#FF5A36",
+          "ink": "#171717",
+          "muted": "#6B6B6B",
+          "surface": "#FFFFFF"
+        },
+        "composition": {
+          "density": "balanced",
+          "text_align": "left"
+        },
+        "media": {
+          "corner_radius_px": 0,
+          "fit": "cover",
+          "position": "center"
+        },
+        "typography": {
+          "body_line_height": 1.5,
+          "body_size_px": 28,
+          "letter_spacing_em": 0,
+          "title_line_height": 1.1,
+          "title_size_px": 72,
+          "title_weight": 700
+        },
+        "fonts": [
+          {
+            "kind": "packaged",
+            "id": "noto-sans-sc",
+            "digest": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547"
+          }
+        ],
+        "caption": {
+          "safe_area": {
+            "top": 0.05,
+            "right": 0.06,
+            "bottom": 0.08,
+            "left": 0.06
+          },
+          "max_lines": 3,
+          "background": "#171717",
+          "text_color": "#FFFFFF"
+        }
+      },
+      "locked_rules": [
+        "colors"
+      ],
+      "layout_recipes": []
+    }
+  },
+  "renders": [
+    {
+      "digest": "17660cd572fc69bea5c46b1b84c82d738b6312dbe7ece88129b6f0dad8e66d80",
+      "original_render_task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "shot_id": "shot.first",
+      "style": {
+        "id": "style.documentary",
+        "kind": "style",
+        "scope": {
+          "kind": "global"
+        },
+        "revision": 0,
+        "digest": "644c77b4d272dc7c87eaeccc95cb984e8d80d8705a791567648b33d6f511c06b"
+      },
+      "output": {
+        "width": 640,
+        "height": 360
+      },
+      "measurement": {
+        "field": "title",
+        "content": "山河 · 一素",
+        "bounds": [
+          {
+            "x": 39,
+            "y": 33,
+            "width": 392.6953125,
+            "height": 86.5
+          }
+        ],
+        "box": {
+          "x": 39,
+          "y": 22,
+          "width": 562,
+          "height": 108
+        },
+        "font": {
+          "family": "onePixStyle0",
+          "size_px": 72,
+          "weight": "700",
+          "ready": true
+        },
+        "visible": true,
+        "overflow": false
+      },
+      "request_id": "render_00000000000000000000000000",
+      "correlation_id": "correlation_00000000000000000000000000",
+      "observed_measurement_digest": "4aa10be9004b14396eefd42517bc5c91d2716961e0dbbc1fae8232b2b74c3b7a",
+      "bundle": {
+        "id": "onepix.640x360.style-3ed08151f2605b3ba04229009241f9def9da45704d91754fcd52b81606593983",
+        "version": "1.0.0",
+        "digest": "b065f397c931ffcceb0ea99becc220297f8f8371e12c27e2c3b460b168edd5e0"
+      },
+      "file": "title-640x360.png",
+      "observed_measurement_bytes": "{\n  \"field\": \"title\",\n  \"content\": \"山河 · 一素\",\n  \"bounds\": [\n    {\n      \"x\": 39,\n      \"y\": 33,\n      \"width\": 392.6953125,\n      \"height\": 86.5\n    }\n  ],\n  \"box\": {\n    \"x\": 39,\n    \"y\": 22,\n    \"width\": 562,\n    \"height\": 108\n  },\n  \"font\": {\n    \"family\": \"onePixStyle0\",\n    \"size_px\": 72,\n    \"weight\": \"700\",\n    \"ready\": true\n  },\n  \"visible\": true,\n  \"overflow\": false\n}\n",
+      "resolved_scene": {
+        "profile": {
+          "id": "style.documentary",
+          "kind": "style",
+          "scope": {
+            "kind": "global"
+          },
+          "revision": 0,
+          "digest": "644c77b4d272dc7c87eaeccc95cb984e8d80d8705a791567648b33d6f511c06b"
+        },
+        "input": {
+          "schema_version": 1,
+          "task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "shot_id": "shot.first",
+          "output": {
+            "width": 640,
+            "height": 360
+          },
+          "media": {
+            "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "id": "art_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind": "video",
+            "schema_version": 1,
+            "task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "title": "山河 · 一素",
+          "caption": null,
+          "layout": {
+            "kind": "automatic"
+          }
+        },
+        "background": "#FFFFFF",
+        "media": {
+          "source": {
+            "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "id": "art_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind": "video",
+            "schema_version": 1,
+            "task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "rect": {
+            "x": 0,
+            "y": 0,
+            "width": 640,
+            "height": 360
+          },
+          "corner_radius_px": 0,
+          "fit": "cover",
+          "position": "center"
+        },
+        "layers": [
+          {
+            "kind": "media"
+          },
+          {
+            "kind": "text",
+            "role": "title"
+          }
+        ],
+        "text_planes": [
+          {
+            "role": "title",
+            "content": "山河 · 一素",
+            "region": {
+              "x": 39,
+              "y": 22,
+              "width": 562,
+              "height": 108
+            },
+            "safe_area": {
+              "x": 0,
+              "y": 0,
+              "width": 640,
+              "height": 360
+            },
+            "max_lines": 256,
+            "font_digests": [
+              "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547"
+            ],
+            "bundle": {
+              "id": "onepix.640x360.style-3ed08151f2605b3ba04229009241f9def9da45704d91754fcd52b81606593983",
+              "version": "1.0.0",
+              "digest": "b065f397c931ffcceb0ea99becc220297f8f8371e12c27e2c3b460b168edd5e0"
+            }
+          }
+        ],
+        "note": "Only text plane was rendered here; media is a test fixture input reference and is not proof of actual media resolution."
+      },
+      "renderer": {
+        "electron": "43.1.0",
+        "platform": "darwin",
+        "runtimeArch": "x64"
+      }
+    },
+    {
+      "digest": "15927bf7a5a66d867ca9cee42dd6933382a40f62e5e2bf4f3b163545dfad9a42",
+      "original_render_task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "shot_id": "shot.first",
+      "style": {
+        "id": "style.documentary",
+        "kind": "style",
+        "scope": {
+          "kind": "global"
+        },
+        "revision": 0,
+        "digest": "644c77b4d272dc7c87eaeccc95cb984e8d80d8705a791567648b33d6f511c06b"
+      },
+      "output": {
+        "width": 360,
+        "height": 640
+      },
+      "measurement": {
+        "field": "title",
+        "content": "山河 · 一素",
+        "bounds": [
+          {
+            "x": 22,
+            "y": 50,
+            "width": 232.3515625,
+            "height": 86.5
+          },
+          {
+            "x": 254.3515625,
+            "y": 50,
+            "width": 16.3515625,
+            "height": 86.5
+          },
+          {
+            "x": 22,
+            "y": 129.1953125,
+            "width": 144,
+            "height": 86.5
+          }
+        ],
+        "box": {
+          "x": 22,
+          "y": 39,
+          "width": 316,
+          "height": 192
+        },
+        "font": {
+          "family": "onePixStyle0",
+          "size_px": 72,
+          "weight": "700",
+          "ready": true
+        },
+        "visible": true,
+        "overflow": false
+      },
+      "request_id": "render_00000000000000000000000000",
+      "correlation_id": "correlation_00000000000000000000000000",
+      "observed_measurement_digest": "f18df00eb9f1676a8ac11a3202c3732f4224464027f4dbcc28f7103630fa9ea6",
+      "bundle": {
+        "id": "onepix.360x640.style-525ef2d1e503d275bc4593abd5def726ed5248f9ba36279f761bdb8c46081c62",
+        "version": "1.0.0",
+        "digest": "294d1a4f507a7bf91e24feea2ebdaf1a14599d1e65c82a6b13484643828c2d10"
+      },
+      "file": "title-360x640.png",
+      "observed_measurement_bytes": "{\n  \"field\": \"title\",\n  \"content\": \"山河 · 一素\",\n  \"bounds\": [\n    {\n      \"x\": 22,\n      \"y\": 50,\n      \"width\": 232.3515625,\n      \"height\": 86.5\n    },\n    {\n      \"x\": 254.3515625,\n      \"y\": 50,\n      \"width\": 16.3515625,\n      \"height\": 86.5\n    },\n    {\n      \"x\": 22,\n      \"y\": 129.1953125,\n      \"width\": 144,\n      \"height\": 86.5\n    }\n  ],\n  \"box\": {\n    \"x\": 22,\n    \"y\": 39,\n    \"width\": 316,\n    \"height\": 192\n  },\n  \"font\": {\n    \"family\": \"onePixStyle0\",\n    \"size_px\": 72,\n    \"weight\": \"700\",\n    \"ready\": true\n  },\n  \"visible\": true,\n  \"overflow\": false\n}\n",
+      "resolved_scene": {
+        "profile": {
+          "id": "style.documentary",
+          "kind": "style",
+          "scope": {
+            "kind": "global"
+          },
+          "revision": 0,
+          "digest": "644c77b4d272dc7c87eaeccc95cb984e8d80d8705a791567648b33d6f511c06b"
+        },
+        "input": {
+          "schema_version": 1,
+          "task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "shot_id": "shot.first",
+          "output": {
+            "width": 360,
+            "height": 640
+          },
+          "media": {
+            "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "id": "art_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind": "image",
+            "schema_version": 1,
+            "task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "title": "山河 · 一素",
+          "caption": null,
+          "layout": {
+            "kind": "automatic"
+          }
+        },
+        "background": "#FFFFFF",
+        "media": {
+          "source": {
+            "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "id": "art_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind": "image",
+            "schema_version": 1,
+            "task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "rect": {
+            "x": 0,
+            "y": 0,
+            "width": 360,
+            "height": 640
+          },
+          "corner_radius_px": 0,
+          "fit": "cover",
+          "position": "center"
+        },
+        "layers": [
+          {
+            "kind": "media"
+          },
+          {
+            "kind": "text",
+            "role": "title"
+          }
+        ],
+        "text_planes": [
+          {
+            "role": "title",
+            "content": "山河 · 一素",
+            "region": {
+              "x": 22,
+              "y": 39,
+              "width": 316,
+              "height": 192
+            },
+            "safe_area": {
+              "x": 0,
+              "y": 0,
+              "width": 360,
+              "height": 640
+            },
+            "max_lines": 256,
+            "font_digests": [
+              "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547"
+            ],
+            "bundle": {
+              "id": "onepix.360x640.style-525ef2d1e503d275bc4593abd5def726ed5248f9ba36279f761bdb8c46081c62",
+              "version": "1.0.0",
+              "digest": "294d1a4f507a7bf91e24feea2ebdaf1a14599d1e65c82a6b13484643828c2d10"
+            }
+          }
+        ],
+        "note": "Only text plane was rendered here; media is a test fixture input reference and is not proof of actual media resolution."
+      },
+      "renderer": {
+        "electron": "43.1.0",
+        "platform": "darwin",
+        "runtimeArch": "x64"
+      }
+    },
+    {
+      "digest": "3dc37972964c7fcb51731b784346643692a25e3601d1bca3de01b8c72bb00589",
+      "original_render_task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "request_id": "render_00000000000000000000000000",
+      "correlation_id": "correlation_00000000000000000000000000",
+      "shot_id": "shot.first",
+      "style": {
+        "id": "style.documentary",
+        "kind": "style",
+        "scope": {
+          "kind": "global"
+        },
+        "revision": 0,
+        "digest": "644c77b4d272dc7c87eaeccc95cb984e8d80d8705a791567648b33d6f511c06b"
+      },
+      "output": {
+        "width": 640,
+        "height": 360
+      },
+      "measurement": {
+        "field": "caption",
+        "content": "一素 <&> \"光\" \\\n山河之间",
+        "bounds": [
+          {
+            "x": 39,
+            "y": 203,
+            "width": 190.515625,
+            "height": 33.5
+          },
+          {
+            "x": 229.515625,
+            "y": 203,
+            "width": 0,
+            "height": 33.5
+          },
+          {
+            "x": 39,
+            "y": 245,
+            "width": 112,
+            "height": 33.5
+          }
+        ],
+        "box": {
+          "x": 39,
+          "y": 193,
+          "width": 562,
+          "height": 138
+        },
+        "font": {
+          "family": "onePixStyle0",
+          "size_px": 28,
+          "weight": "400",
+          "ready": true
+        },
+        "visible": true,
+        "overflow": false
+      },
+      "observed_measurement_digest": "10f2ec95a2ffe8243ffd8c212391ea8f081e162a6dad0d2d23677259771df27b",
+      "bundle": {
+        "digest": "7b0e3e03ec65430d44a2d1959f9a4c594cdf572e7b00d0db69e0a3b49bacbb36",
+        "id": "onepix.640x360.style-a7e97ba73c77942569f535c0e219b8fbb2b8f7131b855464fd8443028cb9a518",
+        "version": "1.0.0"
+      },
+      "file": "caption-640x360.png",
+      "observed_measurement_bytes": "{\n  \"field\": \"caption\",\n  \"content\": \"一素 <&> \\\"光\\\" \\\\\\n山河之间\",\n  \"bounds\": [\n    {\n      \"x\": 39,\n      \"y\": 203,\n      \"width\": 190.515625,\n      \"height\": 33.5\n    },\n    {\n      \"x\": 229.515625,\n      \"y\": 203,\n      \"width\": 0,\n      \"height\": 33.5\n    },\n    {\n      \"x\": 39,\n      \"y\": 245,\n      \"width\": 112,\n      \"height\": 33.5\n    }\n  ],\n  \"box\": {\n    \"x\": 39,\n    \"y\": 193,\n    \"width\": 562,\n    \"height\": 138\n  },\n  \"font\": {\n    \"family\": \"onePixStyle0\",\n    \"size_px\": 28,\n    \"weight\": \"400\",\n    \"ready\": true\n  },\n  \"visible\": true,\n  \"overflow\": false\n}\n",
+      "resolved_scene": {
+        "profile": {
+          "metadata": {
+            "name": "Documentary",
+            "summary": "Actual scenes, independent media and text",
+            "applicability": {
+              "stages": [],
+              "tags": [],
+              "languages": [],
+              "condition": ""
+            },
+            "schema_version": 1,
+            "ref": {
+              "id": "style.documentary",
+              "kind": "style",
+              "scope": {
+                "kind": "global"
+              },
+              "revision": 0,
+              "digest": "644c77b4d272dc7c87eaeccc95cb984e8d80d8705a791567648b33d6f511c06b"
+            },
+            "origin": "user",
+            "dependencies": [],
+            "created_at": "2026-09-08T00:00:00.000Z",
+            "updated_at": "2026-09-08T00:00:00.000Z"
+          },
+          "body": {
+            "schema_version": 1,
+            "description": "Readable independent scene layers",
+            "guidance": {
+              "intent": {
+                "content_focus": "balanced",
+                "moods": [],
+                "use_cases": []
+              },
+              "reference_images": [],
+              "motion": {
+                "amount": "subtle",
+                "transition": "unspecified",
+                "rationale": "Scene-specific movement"
+              }
+            },
+            "rules": {
+              "colors": {
+                "accent": "#FF5A36",
+                "ink": "#171717",
+                "muted": "#6B6B6B",
+                "surface": "#FFFFFF"
+              },
+              "composition": {
+                "density": "balanced",
+                "text_align": "left"
+              },
+              "media": {
+                "corner_radius_px": 0,
+                "fit": "cover",
+                "position": "center"
+              },
+              "typography": {
+                "body_line_height": 1.5,
+                "body_size_px": 28,
+                "letter_spacing_em": 0,
+                "title_line_height": 1.1,
+                "title_size_px": 72,
+                "title_weight": 700
+              },
+              "fonts": [
+                {
+                  "kind": "packaged",
+                  "id": "noto-sans-sc",
+                  "digest": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547"
+                }
+              ],
+              "caption": {
+                "safe_area": {
+                  "top": 0.05,
+                  "right": 0.06,
+                  "bottom": 0.08,
+                  "left": 0.06
+                },
+                "max_lines": 3,
+                "background": "#171717",
+                "text_color": "#FFFFFF"
+              }
+            },
+            "locked_rules": [
+              "colors"
+            ],
+            "layout_recipes": []
+          }
+        },
+        "input": {
+          "schema_version": 1,
+          "task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "shot_id": "shot.first",
+          "output": {
+            "width": 640,
+            "height": 360
+          },
+          "media": {
+            "id": "art_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "schema_version": 1,
+            "kind": "video",
+            "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "title": null,
+          "caption": "一素 <&> \"光\" \\\n山河之间",
+          "layout": {
+            "kind": "automatic"
+          }
+        },
+        "bundle": {
+          "digest": "7b0e3e03ec65430d44a2d1959f9a4c594cdf572e7b00d0db69e0a3b49bacbb36",
+          "id": "onepix.640x360.style-a7e97ba73c77942569f535c0e219b8fbb2b8f7131b855464fd8443028cb9a518",
+          "version": "1.0.0"
+        },
+        "manifest": {
+          "agentMetadata": {
+            "compatibleInputs": [],
+            "summary": "Controlled independent text plane",
+            "tags": [
+              "style",
+              "caption"
+            ],
+            "visualTraits": [
+              "transparent-plane"
+            ]
+          },
+          "assets": [],
+          "capabilities": {
+            "inputs": [],
+            "media": []
+          },
+          "canvas": {
+            "dpr": 1,
+            "height": 360,
+            "width": 640
+          },
+          "category": "static",
+          "digest": "7b0e3e03ec65430d44a2d1959f9a4c594cdf572e7b00d0db69e0a3b49bacbb36",
+          "displayName": "Documentary: caption",
+          "entry": "index.html",
+          "files": [
+            {
+              "license": "Apache-2.0",
+              "mediaType": "text/html",
+              "path": "index.html",
+              "sha256": "dc233c29a212ddff1e67311d351b7f82301ae4a87e27e302564d93935088750f",
+              "size": 189
+            },
+            {
+              "license": "Apache-2.0",
+              "mediaType": "text/css",
+              "path": "styles/text.css",
+              "sha256": "ae07530c1dd87bd43c9a96322c4a09d4b801f546e211e4a0fce6eeca1ff3cf31",
+              "size": 606
+            },
+            {
+              "license": "OFL-1.1",
+              "mediaType": "font/woff2",
+              "path": "fonts/a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547.woff2",
+              "sha256": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
+              "size": 7779480
+            }
+          ],
+          "fonts": [
+            {
+              "family": "onePixStyle0",
+              "path": "fonts/a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547.woff2",
+              "style": "normal",
+              "weight": 400
+            }
+          ],
+          "hidden": true,
+          "id": "onepix.640x360.style-a7e97ba73c77942569f535c0e219b8fbb2b8f7131b855464fd8443028cb9a518",
+          "parameters": {
+            "caption": {
+              "enum": [
+                "一素 <&> \"光\" \\\n山河之间"
+              ],
+              "type": "string"
+            }
+          },
+          "schemaVersion": 1,
+          "version": "1.0.0"
+        },
+        "background": "#FFFFFF",
+        "media": {
+          "source": {
+            "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "id": "art_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind": "video",
+            "schema_version": 1,
+            "task_id": "task_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "rect": {
+            "x": 0,
+            "y": 0,
+            "width": 640,
+            "height": 360
+          },
+          "corner_radius_px": 0,
+          "fit": "cover",
+          "position": "center"
+        },
+        "layers": [
+          {
+            "kind": "media"
+          },
+          {
+            "kind": "text",
+            "role": "caption"
+          }
+        ],
+        "plane": {
+          "role": "caption",
+          "content": "一素 <&> \"光\" \\\n山河之间",
+          "region": {
+            "x": 39,
+            "y": 193,
+            "width": 562,
+            "height": 138
+          },
+          "safe_area": {
+            "x": 39,
+            "y": 18,
+            "width": 562,
+            "height": 313
+          },
+          "max_lines": 3,
+          "font_digests": [
+            "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547"
+          ]
+        }
+      },
+      "renderer": {
+        "electron": "43.1.0",
+        "platform": "darwin",
+        "runtimeArch": "x64"
+      }
+    }
+  ]
+}

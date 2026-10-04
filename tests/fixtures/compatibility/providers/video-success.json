@@ -1,0 +1,16 @@
+{
+  "submit": {
+    "id": "task-fixture"
+  },
+  "poll": [
+    {
+      "status": "processing"
+    },
+    {
+      "status": "succeeded",
+      "content": {
+        "video_url": "https://fixture.invalid/video.mp4"
+      }
+    }
+  ]
+}

@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "provenance": "Generated for onePix with OpenAI built-in image generation from the fixed prompts below; project-owned outputs normalized locally to WebP with the reviewed onePix FFmpeg runtime.",
+  "assets": [
+    {
+      "file": "botanical-close-up-4x5.webp",
+      "sha256": "294a65e94ce29361be5ad72049604093902adc40eee6183fb272e79c85eb8dae",
+      "theme": "botanical-close-up",
+      "aspectRatio": "4:5",
+      "width": 960,
+      "height": 1200,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: photorealistic-natural. Asset type: onePix editorial template source image, 4:5 portrait composition. Primary request: Botanical close-up of a living plant with distinctive leaf structure, stems, and subtle new growth in a real daylight interior garden. Scene: bright neutral conservatory edge with a simple ceramic planter and quiet architectural line. Style: contemporary botanical editorial photography with scientific clarity, graceful composition, crisp leaf layers, deliberate negative space, soft directional daylight, natural greens, neutral white and charcoal, and a very small coral detail. No text, no logos, no watermark, no artificial fantasy species, no heavy mist, and no atmospheric blur-only image; preserve inspectable veins, edges, and surface texture."
+    },
+    {
+      "file": "cinema-still-composition-16x9.webp",
+      "sha256": "c34fc8a9901724c047bcc0ca0eec67135a7c0280fb6784efc96a78d7c924d0d4",
+      "theme": "cinema-still-composition",
+      "aspectRatio": "16:9",
+      "width": 1280,
+      "height": 720,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: photorealistic-natural. Asset type: onePix editorial template source image, 16:9 landscape composition. Primary request: Cinema still composition of two East Asian adults waiting at opposite ends of a quiet modern transit platform, with clear architectural perspective and an unresolved but calm narrative. Scene: contemporary above-ground train platform at blue-hour daylight without visible transit branding or destination signs. Style: original cinematic editorial photography, realistic production design, subtle film grain, crisp focal plane, strong vanishing point, figures separated across thirds, and negative space for captions. No text, no logos, no watermark, no legible signage, no recognizable actors or film references, no brand marks, and no atmospheric blur-only image."
+    },
+    {
+      "file": "coastal-wellness-16x9.webp",
+      "sha256": "00280a0ca27d3d0cd2f04876645936b5232f66e3aab517d6448c38bc1c17b162",
+      "theme": "coastal-wellness",
+      "aspectRatio": "16:9",
+      "width": 1280,
+      "height": 720,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: photorealistic-natural. Asset type: onePix editorial template source image, 16:9 landscape composition. Primary request: Coastal wellness moment showing a real person walking slowly beside a clean shoreline with visible rock, sand, water texture, and a folded exercise mat carried under one arm. Scene: open contemporary coast without resort architecture or famous landmarks. Style: natural lifestyle editorial photography with long horizontal layers, an off-center figure, clear sky and shore negative space, bright early daylight, neutral sand, blue-green water, charcoal clothing, and a restrained coral mat. No text, no logos, no watermark, no brand marks, no posed fitness advertising, no sunset cliché, and no atmospheric blur-only image."
+    },
+    {
+      "file": "contemporary-chinese-city-detail-4x5.webp",
+      "sha256": "1a08e485aa79e4db34e5d087b50bee673a545dbb1a9e00e42220de4d6ef98c88",
+      "theme": "contemporary-chinese-city-detail",
+      "aspectRatio": "4:5",
+      "width": 960,
+      "height": 1200,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: photorealistic-natural. Asset type: onePix editorial template source image, 4:5 portrait composition. Primary request: Contemporary Chinese city detail showing a real street corner with layered modern and older architecture, bicycles, tactile shopfront materials, and everyday urban rhythm. Scene: a clean daylight neighborhood streetscape in a contemporary Chinese city. Style: high-end documentary editorial photography with natural texture, crisp inspectable detail, strong vertical geometry, foreground-to-background depth, soft morning daylight, bright neutral concrete, muted green, and restrained coral accents. No text, no logos, no watermark, no legible signage, no famous landmark, no trademarked product, and no atmospheric blur-only image."
+    },
+    {
+      "file": "daylight-portrait-4x5.webp",
+      "sha256": "000e1652c59a7e18d26b57c2c3150913e2aedc14513d3770b5565b0e1c0648f3",
+      "theme": "daylight-portrait",
+      "aspectRatio": "4:5",
+      "width": 960,
+      "height": 1200,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: photorealistic-natural. Asset type: onePix editorial template source image, 4:5 portrait composition. Primary request: A natural daylight portrait of an East Asian adult with calm direct presence, contemporary understated clothing, and real unretouched skin texture. Scene: bright simple studio-home edge with a pale wall and one quiet architectural shadow. Style: modern independent-magazine portrait photography, respectful and realistic, subject slightly off-center with ample negative space, soft directional window light, bright neutral background, charcoal clothing, and restrained green detail. No text, no logos, no watermark, no jewelry branding, no glamour retouching, no celebrity resemblance, and no atmospheric blur-only image."
+    },
+    {
+      "file": "fashion-textile-detail-4x5.webp",
+      "sha256": "98f29fcb219b31831fd6fe0bef033207a9415a93719cf0a052f84ef5d8eac5f9",
+      "theme": "fashion-textile-detail",
+      "aspectRatio": "4:5",
+      "width": 960,
+      "height": 1200,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: photorealistic-natural. Asset type: onePix editorial template source image, 4:5 portrait composition. Primary request: Fashion textile detail focused on layered natural fabrics, precise tailoring, stitching, folds, and hands arranging a garment sample. Scene: bright independent design studio worktable with understated tools and material swatches. Style: tactile contemporary fashion editorial photography with museum-level material detail, diagonal textile layers, clear north-window daylight, off-white, charcoal, moss green, and restrained coral thread. No text, no logos, no watermark, no labels, no monograms, no brand marks, and no atmospheric blur-only image; fibers and stitching must be sharply inspectable."
+    },
+    {
+      "file": "hand-drawn-social-satire-16x9.webp",
+      "sha256": "63368ccf3b5afa4b58e52ed66d8f0620a1bb252a8c5519df7c7ee15bd43fc263",
+      "theme": "hand-drawn-social-satire",
+      "aspectRatio": "16:9",
+      "width": 1280,
+      "height": 720,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: illustration-story. Asset type: onePix editorial template source image, 16:9 landscape composition. Primary request: Hand-drawn social satire showing a crowd of ordinary office commuters all carefully carrying identical empty picture frames while one person quietly plants a small seedling beside the path. Scene: simplified contemporary public walkway with benches and geometric buildings. Style: original ink-and-gouache editorial cartoon on textured white paper, lively humane linework, rhythmic wide composition, black ink, muted green, and restrained coral. No text, no speech balloons, no logos, no watermark, no political symbols, no recognizable public figures, no brand marks, no named-artist imitation, and no atmospheric blur-only image."
+    },
+    {
+      "file": "healthy-food-preparation-4x5.webp",
+      "sha256": "020e806ec2088069b5ff17a84b852764b4aa7c977b9a4256f9b65e3c7178e799",
+      "theme": "healthy-food-preparation",
+      "aspectRatio": "4:5",
+      "width": 960,
+      "height": 1200,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: photorealistic-natural. Asset type: onePix editorial template source image, 4:5 portrait composition. Primary request: Healthy food preparation in progress on a real kitchen work surface, with fresh vegetables, grains, herbs, a knife safely at rest, and hands arranging ingredients. Scene: bright practical home kitchen, uncluttered but lived-in. Style: contemporary food editorial photography with honest texture, top-down three-quarter framing, a clear ingredient grid, clean side daylight, leaf green, tomato coral, neutral stone, and dark metal. No text, no logos, no watermark, no packaging, no brand marks, no unsafe knife action, and no atmospheric blur-only image."
+    },
+    {
+      "file": "modern-technology-workspace-16x9.webp",
+      "sha256": "58fcb33390272b55bff59ae7b8dc09cf13127eebf60f504fe3c11045450b81af",
+      "theme": "modern-technology-workspace",
+      "aspectRatio": "16:9",
+      "width": 1280,
+      "height": 720,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: photorealistic-natural. Asset type: onePix editorial template source image, 16:9 landscape composition. Primary request: Modern technology workspace built around a compact desktop computer, modular electronics, tactile controls, a notebook with blank pages, and a small prototype device being adjusted by a person's hands. Scene: bright independent creative engineering studio, practical rather than futuristic. Style: high-end technology editorial photography with truthful materials, a disciplined modular grid, abstract non-text monitor shapes, daylight, charcoal hardware, and restrained green and coral controls. No text, no logos, no watermark, no brand-specific device design, no readable code, no neon cyberpunk, and no atmospheric blur-only image."
+    },
+    {
+      "file": "monochrome-line-art-16x9.webp",
+      "sha256": "2562fd4541c4b4b4d2020788d75a986d34c5c31d5c91ed728c0986edd5775bb8",
+      "theme": "monochrome-line-art",
+      "aspectRatio": "16:9",
+      "width": 1280,
+      "height": 720,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: illustration-story. Asset type: onePix editorial template source image, 16:9 landscape composition. Primary request: Monochrome line art of a person at a long table assembling scattered everyday fragments into one clear geometric composition, suggesting ideas becoming a story. Scene: minimal open studio indicated only by a few architectural lines. Style: original black ink line drawing on warm-white paper with varied line weight, a strong horizontal table, airy negative space, and one tiny coral square. No text, no logos, no watermark, no readable symbols, no brand marks, no imitation of a named artist, and no atmospheric blur-only image."
+    },
+    {
+      "file": "psychology-desk-objects-16x9.webp",
+      "sha256": "542672ea26a75fb82fad3808b471007c25114aa624a8e980199cf5a0b5469265",
+      "theme": "psychology-desk-objects",
+      "aspectRatio": "16:9",
+      "width": 1280,
+      "height": 720,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: photorealistic-natural. Asset type: onePix editorial template source image, 16:9 landscape composition. Primary request: Psychology desk objects arranged as a thoughtful working scene: neutral notebook with blank pages, wooden blocks, two miniature chairs, smooth stones, pencil, and a small plant. Scene: real therapist or researcher desk in bright daylight without clinical branding. Style: intelligent contemporary editorial still-life photography, asymmetrical clusters, clear visual path, generous headline space, soft daylight, bright neutral paper and wood, deep green, charcoal, and one coral object. No text, no logos, no watermark, no readable writing, no medical symbols, no brand marks, and no atmospheric blur-only image."
+    },
+    {
+      "file": "quiet-home-reading-4x5.webp",
+      "sha256": "e17124299087b25d175014c36153f3233cebc30c8660eadeac2927cac8b4a006",
+      "theme": "quiet-home-reading",
+      "aspectRatio": "4:5",
+      "width": 960,
+      "height": 1200,
+      "license": "Project-owned",
+      "tool": "OpenAI built-in image generation",
+      "prompt": "Use case: photorealistic-natural. Asset type: onePix editorial template source image, 4:5 portrait composition. Primary request: Quiet home reading scene centered on an open book, a simple chair, and a reader's hands in a bright contemporary home. Scene: calm lived-in reading corner with wood, linen, and a small side table. Style: refined natural editorial photography with realistic materials, layered asymmetrical composition, generous bright negative space, gentle window daylight, clean whites, charcoal, soft green, and one restrained coral object. No text, no logos, no watermark, no legible book content, no brand marks, no staged stock-photo smile, and no atmospheric blur-only image."
+    }
+  ]
+}

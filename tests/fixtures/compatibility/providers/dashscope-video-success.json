@@ -1,0 +1,8 @@
+{
+  "submitted": {"task_id": "task-fixture", "task_status": "submitted"},
+  "completed": {
+    "task_id": "task-fixture",
+    "task_status": "succeeded",
+    "video_url": "https://fixture.invalid/video.mp4?signature=fixture-signature"
+  }
+}

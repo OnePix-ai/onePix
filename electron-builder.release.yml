@@ -1,0 +1,34 @@
+extends: ../../electron-builder.yml
+
+directories:
+  output: ../../release/protected
+
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+
+publish:
+  provider: github
+  owner: OnePix-ai
+  repo: onePix
+
+mac:
+  identity: ${env.MAC_CODE_SIGN_IDENTITY}
+  hardenedRuntime: true
+  entitlements: ../../build/entitlements.mac.plist
+  entitlementsInherit: ../../build/entitlements.mac.plist
+  signIgnore:
+    - '[/\\]native[/\\]onepix-fs-guard[/\\]onepix-fs-guard$'
+  notarize: true
+  target:
+    - target: dmg
+    - target: zip
+
+win:
+  certificateSubjectName: ${env.WINDOWS_CERTIFICATE_SUBJECT}
+  signAndEditExecutable: true
+  signExts:
+    - .exe
+  target:
+    - target: nsis
+linux:
+  target:
+    - target: AppImage

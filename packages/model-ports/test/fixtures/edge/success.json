@@ -1,0 +1,20 @@
+{
+  "frames": [
+    {
+      "data": "Path:turn.start\r\nContent-Type:application/json\r\n\r\n{\"context\":{\"serviceTag\":\"fixture\"}}",
+      "kind": "text"
+    },
+    {
+      "data_base64": "ACRQYXRoOmF1ZGlvDQpDb250ZW50LVR5cGU6YXVkaW8vd2F2DQpSSUZGJgAAAFdBVkVmbXQgEAAAAAEAAQCAPgAAAH0AAAIAEABkYXRhAgAAAAAA",
+      "kind": "binary"
+    },
+    {
+      "data": "Path:audio.metadata\r\nContent-Type:application/json\r\n\r\n{\"Metadata\":[{\"Type\":\"WordBoundary\",\"Data\":{\"Offset\":0,\"Duration\":625}}]}",
+      "kind": "text"
+    },
+    {
+      "data": "Path:turn.end\r\n\r\n",
+      "kind": "text"
+    }
+  ]
+}

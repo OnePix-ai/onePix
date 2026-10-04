@@ -1,0 +1,419 @@
+import {
+  creationAppliedResourceProof,
+  agentContextV2Schema,
+  agentPlanBundleSchema,
+  agentPlanCandidateV2Schema,
+  agentPlanRequestV2Schema,
+  preflightSafeJsonValue,
+  type AgentContextV2,
+  type AgentCapabilityCatalogEntryV1,
+  type AgentExecutionModelCapability,
+  type AgentPlanBundleV1,
+  type AgentPlanRequestV2,
+  type JsonPreflightOptions,
+} from "@onepix/agent-contracts";
+import { sha256Utf8 } from "@onepix/retrieval";
+import { z } from "zod";
+
+import { canonicalJson, canonicalSha256 } from "./canonical.js";
+import {
+  projectAgentExecutionCapabilities,
+  type AgentExecutionCapabilityProjection,
+} from "./execution-capability-projection.js";
+import {
+  parseAgentExecutionRequest,
+  type AgentExecutionRequestV1,
+} from "./execution-request.js";
+import { validateRegistrySnapshot } from "./registry-snapshot.js";
+
+const validationContextSafetyOptions: JsonPreflightOptions = {
+  maxArrayItems: 8_192,
+  maxDepth: 128,
+  maxNodes: 131_072,
+  maxObjectKeys: 4_096,
+  maxSerializedBytes: 3 * 1_024 * 1_024,
+  maxStringBytes: 1024 * 1_024,
+};
+
+const validationContextDataSchema = z
+  .object({
+    context: agentContextV2Schema,
+    expected_model_digest: z.string().regex(/^[a-f0-9]{64}$/u),
+    request: agentPlanRequestV2Schema,
+  })
+  .strict();
+
+export type PlanValidationContext = z.output<typeof validationContextDataSchema>;
+export type ValidatedAgentPlanBundleV1 = Omit<AgentPlanBundleV1, "execution_request"> & {
+  readonly execution_request: AgentExecutionRequestV1;
+};
+
+export class AgentExecutionModelUnavailableError extends Error {
+  readonly capability: AgentExecutionModelCapability;
+
+  constructor(capability: AgentExecutionModelCapability) {
+    super(`Execution model unavailable for ${capability} capability`);
+    this.capability = capability;
+    Object.defineProperty(this, "name", {
+      configurable: true,
+      value: "AgentExecutionModelUnavailableError",
+    });
+    this.stack = `${this.name}: ${this.message}`;
+    Object.freeze(this);
+  }
+}
+
+function parseValidationContext(value: unknown): PlanValidationContext {
+  const snapshot = preflightSafeJsonValue(value, validationContextSafetyOptions);
+  if (!snapshot.ok) {
+    throw new Error("Invalid plan validation context");
+  }
+  const parsed = validationContextDataSchema.safeParse(snapshot.value);
+  if (!parsed.success) {
+    throw new Error("Invalid plan validation context");
+  }
+  return parsed.data;
+}
+
+function referenceKey(reference: { readonly id: string; readonly version: string }): string {
+  return `${reference.id}@${reference.version}`;
+}
+
+function artifactKey(artifact: { readonly kind: string; readonly path: string }): string {
+  return `${artifact.kind}\u0000${artifact.path}`;
+}
+
+function sameSet(left: readonly string[], right: readonly string[]): boolean {
+  const leftSet = new Set(left);
+  const rightSet = new Set(right);
+  return leftSet.size === rightSet.size && [...leftSet].every((value) => rightSet.has(value));
+}
+
+function pipelineForExecution(request: AgentExecutionRequestV1): string {
+  return request.kind === "batch" ? "standard" : request.kind;
+}
+
+interface ExactCapabilitySelectionValue {
+  readonly model_id: string;
+  readonly profile_id: string;
+  readonly provider_id: string;
+  readonly workflow_id?: string | undefined;
+}
+
+function selectionMatchesCatalogEntry(
+  selection: ExactCapabilitySelectionValue,
+  entry: AgentCapabilityCatalogEntryV1,
+): boolean {
+  return entry.profile_id === selection.profile_id &&
+    entry.provider_id === selection.provider_id &&
+    entry.model_id === selection.model_id &&
+    entry.workflow?.workflow_id === selection.workflow_id;
+}
+
+function sameExactSelection(
+  left: ExactCapabilitySelectionValue,
+  right: ExactCapabilitySelectionValue,
+): boolean {
+  return left.profile_id === right.profile_id &&
+    left.provider_id === right.provider_id &&
+    left.model_id === right.model_id &&
+    left.workflow_id === right.workflow_id;
+}
+
+function unavailableCapability(
+  use: AgentExecutionCapabilityProjection,
+  context: AgentContextV2,
+  candidates: ReadonlySet<AgentExecutionModelCapability> = new Set(),
+): AgentExecutionModelCapability {
+  const policy = context.resolved_model_policy?.execution;
+  const exactPolicyCapability = use.candidate_capabilities.find((capability) => {
+    const configured = policy?.[capability];
+    return configured !== undefined && sameExactSelection(use.selection, configured);
+  });
+  return exactPolicyCapability ??
+    use.candidate_capabilities.find((capability) => candidates.has(capability)) ??
+    use.candidate_capabilities.find((capability) => policy?.[capability] !== undefined) ??
+    use.candidate_capabilities[0]!;
+}
+
+function assertCapabilityPolicy(
+  use: AgentExecutionCapabilityProjection,
+  context: AgentContextV2,
+): void {
+  const catalogCapabilities = new Set<AgentExecutionModelCapability>();
+  for (const entry of context.capability_catalog) {
+    if (!selectionMatchesCatalogEntry(use.selection, entry)) continue;
+    for (const capability of use.candidate_capabilities) {
+      if (entry.capabilities.includes(capability)) catalogCapabilities.add(capability);
+    }
+  }
+  if (catalogCapabilities.size === 0) {
+    throw new AgentExecutionModelUnavailableError(
+      unavailableCapability(use, context, catalogCapabilities),
+    );
+  }
+  const policy = context.resolved_model_policy?.execution;
+  const configured = [...catalogCapabilities].filter((capability) =>
+    policy?.[capability] !== undefined
+  );
+  if (configured.some((capability) =>
+    sameExactSelection(use.selection, policy![capability]!)
+  )) {
+    return;
+  }
+  const automatic = context.resolved_model_policy?.schema_version === 2
+    ? new Set(context.resolved_model_policy.automatic_execution)
+    : new Set<AgentExecutionModelCapability>();
+  if ([...catalogCapabilities].some((capability) => automatic.has(capability))) {
+    return;
+  }
+  throw new AgentExecutionModelUnavailableError(
+    unavailableCapability(use, context, catalogCapabilities),
+  );
+}
+
+function assertExecutionSelectionsMatchPolicy(
+  execution: AgentExecutionRequestV1,
+  context: AgentContextV2,
+): void {
+  const uses = projectAgentExecutionCapabilities(execution);
+  if (context.resolved_model_policy === undefined) {
+    for (const use of uses) {
+      if (!context.capability_catalog.some((entry) =>
+        selectionMatchesCatalogEntry(use.selection, entry) &&
+        use.candidate_capabilities.some((capability) =>
+          entry.capabilities.includes(capability)
+        )
+      )) {
+        throw new AgentExecutionModelUnavailableError(
+          unavailableCapability(use, context),
+        );
+      }
+    }
+    return;
+  }
+  for (const use of uses) {
+    assertCapabilityPolicy(use, context);
+  }
+}
+
+function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
+  if (value === null || typeof value !== "object" || visited.has(value)) {
+    return value;
+  }
+  visited.add(value);
+  for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
+    if ("value" in descriptor) {
+      deepFreeze(descriptor.value, visited);
+    }
+  }
+  return Object.freeze(value);
+}
+
+function assertRequestAndContextMatch(
+  request: AgentPlanRequestV2,
+  context: AgentContextV2,
+): void {
+  if (request.agent_session_id !== context.agent_session_id) {
+    throw new Error("Agent session does not match the planning context");
+  }
+  if (!context.available_pipelines.some((pipeline) => referenceKey(pipeline) === referenceKey(request.pipeline))) {
+    throw new Error("Requested pipeline is not registered in the planning context");
+  }
+  if (!sameSet(
+    request.target_artifacts.map(artifactKey),
+    context.allocated_target_artifacts.map(artifactKey),
+  )) {
+    throw new Error("Allocated artifact snapshot does not match the planning request");
+  }
+  if (
+    canonicalJson(request.resolved_model_policy ?? null) !==
+    canonicalJson(context.resolved_model_policy ?? null)
+  ) {
+    throw new Error("Resolved model policy does not match the planning context");
+  }
+}
+
+export class PlanValidator {
+  async revalidateBundle(
+    rawBundle: unknown,
+    validation: PlanValidationContext,
+  ): Promise<ValidatedAgentPlanBundleV1> {
+    const bundle = agentPlanBundleSchema.parse(rawBundle);
+    const parsedValidation = parseValidationContext(validation);
+    const persistedPolicy = bundle.resolved_model_policy;
+    const requestPolicy = parsedValidation.request.resolved_model_policy;
+    const contextPolicy = parsedValidation.context.resolved_model_policy;
+    if (
+      (persistedPolicy === undefined) !== (requestPolicy === undefined) ||
+      (persistedPolicy === undefined) !== (contextPolicy === undefined) ||
+      (persistedPolicy !== undefined && (
+        canonicalJson(persistedPolicy) !== canonicalJson(requestPolicy) ||
+        canonicalJson(persistedPolicy) !== canonicalJson(contextPolicy)
+      ))
+    ) {
+      throw new Error("Persisted Agent plan bundle is stale");
+    }
+    const revalidated = await this.validate({
+      citations: bundle.citations,
+      execution_request: bundle.execution_request,
+      model_digest: bundle.model_digest,
+      plan: bundle.plan,
+      schema_version: 2,
+      skill: bundle.skill,
+    }, parsedValidation);
+    if (canonicalJson(revalidated) !== canonicalJson(bundle)) {
+      throw new Error("Persisted Agent plan bundle is stale");
+    }
+    return revalidated;
+  }
+
+  async validate(
+    rawCandidate: unknown,
+    rawValidationContext: PlanValidationContext,
+  ): Promise<ValidatedAgentPlanBundleV1> {
+    const validation = parseValidationContext(rawValidationContext);
+    const candidateResult = agentPlanCandidateV2Schema.safeParse(rawCandidate);
+    if (!candidateResult.success) {
+      throw new Error("Invalid Agent planning candidate");
+    }
+    const candidate = candidateResult.data;
+    assertRequestAndContextMatch(validation.request, validation.context);
+    await validateRegistrySnapshot(validation.context);
+
+    if (candidate.model_digest !== validation.expected_model_digest) {
+      throw new Error("Model digest does not match the selected planning model");
+    }
+    const selectedSkill = validation.context.skill_manifests.find(
+      (skill) => referenceKey(skill) === referenceKey(candidate.skill),
+    );
+    if (selectedSkill === undefined) {
+      throw new Error("Selected Skill is not registered in the planning context");
+    }
+
+    const execution = parseAgentExecutionRequest(candidate.execution_request);
+    assertExecutionSelectionsMatchPolicy(execution, validation.context);
+    const expectedPipelineId = pipelineForExecution(execution);
+    if (
+      referenceKey(candidate.plan.pipeline) !== referenceKey(validation.request.pipeline) ||
+      candidate.plan.pipeline.id !== expectedPipelineId
+    ) {
+      throw new Error("Candidate Pipeline does not match the request and typed execution request");
+    }
+    if (!sameSet(
+      candidate.plan.target_artifacts.map(artifactKey),
+      validation.request.target_artifacts.map(artifactKey),
+    )) {
+      throw new Error("Candidate artifacts do not match Utility-allocated artifacts");
+    }
+    if (canonicalJson(candidate.plan.budget) !== canonicalJson(validation.request.budget)) {
+      throw new Error("Candidate budget does not match the caller-selected budget");
+    }
+    if (canonicalJson(candidate.plan.constraints) !== canonicalJson(validation.request.constraints)) {
+      throw new Error("Candidate constraints do not match the planning request");
+    }
+    if (!sameSet(
+      candidate.plan.capability_requirements,
+      validation.request.capability_requirements,
+    )) {
+      throw new Error("Candidate capabilities do not match the planning request");
+    }
+
+    const registeredTools = new Map(
+      validation.context.available_tools.map((tool) => [referenceKey(tool), tool]),
+    );
+    const allowedTools = new Set(selectedSkill.allowed_tools.map(referenceKey));
+    const approvalStages = new Set(candidate.plan.approval_points.map((point) => point.stage));
+    let actualToolCalls = 0;
+    for (const step of candidate.plan.steps) {
+      for (const toolReference of step.tools) {
+        actualToolCalls += 1;
+        const key = referenceKey(toolReference);
+        const tool = registeredTools.get(key);
+        if (tool === undefined) {
+          throw new Error(`Candidate Tool is not registered: ${key}`);
+        }
+        if (!allowedTools.has(key)) {
+          throw new Error(`Candidate Tool is not allowed by the selected Skill: ${key}`);
+        }
+        if (tool.stages !== undefined && !tool.stages.includes(step.stage)) {
+          throw new Error(`Candidate Tool is not allowed in plan stage ${step.stage}: ${key}`);
+        }
+        const approvalRequired =
+          tool.approval !== "never" ||
+          tool.side_effect !== "none" ||
+          tool.idempotency === "unsafe";
+        if (approvalRequired && !approvalStages.has(step.stage)) {
+          throw new Error(`Candidate Tool requires an approval point at stage ${step.stage}: ${key}`);
+        }
+      }
+    }
+    if (candidate.plan.estimates.tool_calls !== actualToolCalls) {
+      throw new Error("Candidate Tool-call estimate does not match the plan");
+    }
+    if (candidate.plan.estimates.approval_points !== candidate.plan.approval_points.length) {
+      throw new Error("Candidate approval estimate does not match the plan");
+    }
+
+    for (const item of validation.context.context_items) {
+      const citation = item.citation;
+      if (!citation || !("kind" in citation)) continue;
+      if (item.content !== canonicalJson(citation) || await sha256Utf8(item.content) !== item.content_digest) throw Error("Shared resource citation differs from retained context bytes");
+      const proof = citation.proof;
+      if (await sha256Utf8(citation.supplied_text) !== (proof.kind === "indexed_excerpt" ? proof.chunk_digest : proof.page.page_digest)) throw Error("Shared resource citation text does not match its owner proof");
+      if (proof.kind === "section_page" && !(validation.context.source_guidance ?? []).some(page => canonicalJson(creationAppliedResourceProof(page)) === canonicalJson(proof.page) && page.text === citation.supplied_text)) throw Error("Shared section citation is absent from retained source guidance");
+    }
+    const availableCitations = new Set(
+      validation.context.context_items.flatMap((item) =>
+        item.citation === undefined ? [] : [canonicalJson(item.citation)]
+      ),
+    );
+    for (const citation of candidate.citations) {
+      if (!availableCitations.has(canonicalJson(citation))) {
+        throw new Error("Candidate citation is absent from the assembled context");
+      }
+    }
+
+    const candidateDigest = await canonicalSha256(candidate);
+    const planId = `pln_${(await sha256Utf8(`${validation.request.agent_session_id}:${candidateDigest}`)).slice(0, 32)}`;
+    const bundleWithoutDigest = {
+      agent_session_id: validation.request.agent_session_id,
+      citations: candidate.citations,
+      context_digest: validation.context.context_digest,
+      execution_request: execution,
+      model_digest: candidate.model_digest,
+      plan: candidate.plan,
+      plan_id: planId,
+      prompt_digest: validation.context.prompt_digest,
+      ...(validation.context.planning_methods ? { planning_methods: validation.context.planning_methods } : {}),
+      ...(validation.context.planning_skill_selection ? { planning_skill_selection: validation.context.planning_skill_selection } : {}),
+      ...(validation.context.analysis_scope?{analysis_scope:validation.context.analysis_scope}:{}),
+      ...(validation.context.planning_research_owner ? { planning_research_owner: validation.context.planning_research_owner } : {}),
+      ...(() => {
+        const researchContextItems = validation.context.context_items.filter((item) =>
+          item.scope.kind === "episodic" && item.scope.id === "external-research" &&
+          item.stable_id.startsWith("research.")
+        );
+        return researchContextItems.length === 0
+          ? {}
+          : { research_context_items: researchContextItems };
+      })(),
+      registry_digest: validation.context.registry_digest,
+      ...(validation.context.resolved_model_policy === undefined
+        ? {}
+        : { resolved_model_policy: validation.context.resolved_model_policy }),
+      schema_version: 1 as const,
+      skill: candidate.skill,
+      skill_set_digest: validation.context.skill_set_digest,
+      status: "awaiting_approval" as const,
+    };
+    const parsedBundle = agentPlanBundleSchema.parse({
+      ...bundleWithoutDigest,
+      bundle_digest: await canonicalSha256(bundleWithoutDigest),
+    });
+    return deepFreeze({
+      ...parsedBundle,
+      execution_request: execution,
+    }) as ValidatedAgentPlanBundleV1;
+  }
+}

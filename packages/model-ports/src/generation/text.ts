@@ -1,0 +1,194 @@
+import { z } from "zod";
+
+import {
+  adapterIdentitySchema,
+  correlationIdSchema,
+  generationCapabilitySelectionSchema,
+  generationDiagnosticSchema,
+  generationTaskIdSchema,
+  strictJsonValueSchema,
+  type StrictJsonValue,
+} from "./common.js";
+import {
+  managedToolNameSchema,
+  type ManagedToolName,
+} from "../provider/managed-tool.js";
+
+export { managedToolNameSchema, type ManagedToolName };
+
+export const MAX_TEXT_GENERATION_PROMPT_CHARACTERS = 512 * 1_024;
+export const MAX_TEXT_GENERATION_STREAM_DELTA_BYTES = 64 * 1_024;
+const maxOutputTokens = 32_768;
+
+export const textTokenUsageSchema = z.object({
+  input_tokens: z.number().int().safe().nonnegative(),
+  output_tokens: z.number().int().safe().nonnegative(),
+  total_tokens: z.number().int().safe().nonnegative(),
+}).strict().superRefine((usage, context) => {
+  if (usage.total_tokens !== usage.input_tokens + usage.output_tokens) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Total tokens must equal input plus output tokens",
+      path: ["total_tokens"],
+    });
+  }
+});
+export type TextTokenUsage = z.infer<typeof textTokenUsageSchema>;
+
+export const textResponseFormatSchema = z.enum(["text", "json"]);
+export type TextResponseFormat = z.infer<typeof textResponseFormatSchema>;
+
+export const textGenerationRequestSchema = z.object({
+  correlation_id: correlationIdSchema,
+  max_output_tokens: z.number().int().positive().max(maxOutputTokens),
+  prompt: z.string().min(1).max(MAX_TEXT_GENERATION_PROMPT_CHARACTERS),
+  response_format: textResponseFormatSchema,
+  selection: generationCapabilitySelectionSchema,
+  task_id: generationTaskIdSchema,
+  temperature: z.number().finite().min(0).max(2),
+}).strict();
+export type TextGenerationRequest = z.infer<typeof textGenerationRequestSchema>;
+
+const textGenerationResultShape = {
+  adapter: adapterIdentitySchema,
+  diagnostics: z.array(generationDiagnosticSchema),
+  usage: textTokenUsageSchema.optional(),
+};
+const nonStringJsonValueSchema = strictJsonValueSchema.refine(
+  (value): value is Exclude<StrictJsonValue, string> => typeof value !== "string",
+  "Expected a non-string JSON response",
+);
+
+export const textGenerationResultSchema = z.discriminatedUnion("response_format", [
+  z.object({
+    ...textGenerationResultShape,
+    response: z.string(),
+    response_format: z.literal("text"),
+  }).strict(),
+  z.object({
+    ...textGenerationResultShape,
+    response: nonStringJsonValueSchema,
+    response_format: z.literal("json"),
+  }).strict(),
+]);
+export type TextGenerationResult = z.infer<typeof textGenerationResultSchema>;
+
+const textGenerationStreamDeltaSchema = z.object({
+  sequence: z.number().int().safe().nonnegative(),
+  text: z.string().min(1).refine(
+    (value) => new TextEncoder().encode(value).byteLength <=
+      MAX_TEXT_GENERATION_STREAM_DELTA_BYTES,
+    "Text generation stream delta is too large",
+  ),
+  type: z.literal("text.delta"),
+}).strict();
+
+const textGenerationStreamCompletedSchema = z.object({
+  result: textGenerationResultSchema,
+  type: z.literal("response.completed"),
+}).strict();
+
+export const textGenerationStreamEventSchema = z.discriminatedUnion("type", [
+  textGenerationStreamDeltaSchema,
+  textGenerationStreamCompletedSchema,
+]);
+export type TextGenerationStreamEvent = z.infer<
+  typeof textGenerationStreamEventSchema
+>;
+
+export interface TextGenerationPort {
+  generate(
+    request: TextGenerationRequest,
+    signal: AbortSignal,
+  ): Promise<TextGenerationResult>;
+  stream?(
+    request: TextGenerationRequest,
+    signal: AbortSignal,
+  ): AsyncIterable<TextGenerationStreamEvent>;
+}
+
+export const managedToolBudgetSchema = z.object({
+  max_calls: z.number().int().min(1).max(8),
+}).strict();
+export type ManagedToolBudget = z.infer<typeof managedToolBudgetSchema>;
+
+const managedCitationTitleSchema = z.string().min(1).max(256)
+  .refine((value) => !/[\r\n\p{Cc}\p{Cf}]/u.test(value), {
+    message: "Managed tool citation title must be single-line text",
+  });
+const managedCitationUrlSchema = z.string().min(1).max(2_048)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" &&
+        url.username === "" &&
+        url.password === "" &&
+        url.hostname !== "" &&
+        url.hash === "";
+    } catch {
+      return false;
+    }
+  }, { message: "Managed tool citation URL must be a safe HTTPS URL" });
+
+export const managedToolCitationSchema = z.object({
+  title: managedCitationTitleSchema,
+  url: managedCitationUrlSchema,
+}).strict();
+export type ManagedToolCitation = z.infer<typeof managedToolCitationSchema>;
+
+export const managedToolTraceEntrySchema = z.object({
+  citations: z.array(managedToolCitationSchema).max(32),
+  elapsed_ms: z.number().int().safe().nonnegative().max(300_000),
+  result_count: z.number().int().safe().nonnegative().max(100),
+  status: z.enum(["completed", "failed"]),
+  tool: managedToolNameSchema,
+}).strict();
+export type ManagedToolTraceEntry = z.infer<
+  typeof managedToolTraceEntrySchema
+>;
+
+export const managedTextGenerationRequestSchema = textGenerationRequestSchema.extend({
+  managed_tool_budget: managedToolBudgetSchema,
+  managed_tools: z.array(managedToolNameSchema).min(1).max(5),
+}).strict().superRefine((request, context) => {
+  if (new Set(request.managed_tools).size !== request.managed_tools.length) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Managed text tools must be unique",
+      path: ["managed_tools"],
+    });
+  }
+});
+export type ManagedTextGenerationRequest = z.infer<
+  typeof managedTextGenerationRequestSchema
+>;
+
+const managedTextGenerationResultShape = {
+  ...textGenerationResultShape,
+  managed_tool_trace: z.array(managedToolTraceEntrySchema).max(8),
+};
+export const managedTextGenerationResultSchema = z.discriminatedUnion(
+  "response_format",
+  [
+    z.object({
+      ...managedTextGenerationResultShape,
+      response: z.string(),
+      response_format: z.literal("text"),
+    }).strict(),
+    z.object({
+      ...managedTextGenerationResultShape,
+      response: nonStringJsonValueSchema,
+      response_format: z.literal("json"),
+    }).strict(),
+  ],
+);
+export type ManagedTextGenerationResult = z.infer<
+  typeof managedTextGenerationResultSchema
+>;
+
+export interface ManagedTextGenerationPort extends TextGenerationPort {
+  generateManaged(
+    request: ManagedTextGenerationRequest,
+    signal: AbortSignal,
+  ): Promise<ManagedTextGenerationResult>;
+}

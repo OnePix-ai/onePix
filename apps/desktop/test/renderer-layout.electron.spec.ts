@@ -1,0 +1,1620 @@
+import { existsSync, realpathSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import type { ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+import { _electron, type ElectronApplication, type Page } from "@playwright/test";
+import react from "@vitejs/plugin-react";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createServer, type Plugin, type ViteDevServer } from "vite";
+
+const projectRequire = createRequire(import.meta.url);
+const electronPackageManifest = projectRequire.resolve("electron/package.json");
+const electronPackageRoot = dirname(electronPackageManifest);
+const electronDistRoot = realpathSync(join(electronPackageRoot, "dist"));
+const electronExecutable = realpathSync(projectRequire("electron") as string);
+const executableWithinDist = relative(electronDistRoot, electronExecutable);
+const electronPackageVersion = (
+  projectRequire(electronPackageManifest) as { version?: unknown }
+).version;
+
+if (
+  executableWithinDist === "" ||
+  executableWithinDist === ".." ||
+  executableWithinDist.startsWith(`..${sep}`) ||
+  isAbsolute(executableWithinDist)
+) {
+  throw new Error("Renderer layout Electron executable is outside the package dist directory");
+}
+if (electronPackageVersion !== "43.1.0") {
+  throw new Error("Renderer layout Electron package version is not pinned to 43.1.0");
+}
+const testDirectory = dirname(fileURLToPath(import.meta.url));
+const desktopRoot = join(testDirectory, "..");
+const repositoryRoot = join(desktopRoot, "..", "..");
+const electronMain = join(testDirectory, "fixtures", "renderer-layout-electron-main.cjs");
+const longAction = `Rendering ${"long-status-".repeat(30)}frames`;
+const taskEventChannel = "onepix-test:layout-task-event";
+const electronLaunchTimeout = 10_000;
+const electronCloseTimeout = 2_000;
+const filmStillFixturePath = "/__onepix-test/film-still.html";
+const filmStillBaseCssPath = "/__onepix-test/film-still-base.css";
+const filmStillVariantCssPath = "/__onepix-test/film-still-variant.css";
+const filmStillLatinFontPath = "/__onepix-test/NotoSans.woff2";
+const filmStillChineseFontPath = "/__onepix-test/NotoSansSC.woff2";
+const filmStillImagePath = "/__onepix-test/film-still.webp";
+const lineDrawingFixturePath = "/__onepix-test/line-drawing.html";
+const lineDrawingVariantCssPath = "/__onepix-test/line-drawing-variant.css";
+const lineDrawingImagePath = "/__onepix-test/line-drawing.webp";
+const historyFrameImagePath = "/__onepix-test/history-frame.webp";
+const historyFinalVideoPath = "/__onepix-test/history-final.mp4";
+const longProviderModelId = `model_${"x".repeat(120)}`;
+const viewports = [
+  { height: 844, layout: "compact", width: 390 },
+  { height: 900, layout: "compact", width: 759 },
+  { height: 800, layout: "medium", width: 900 },
+  { height: 800, layout: "wide", width: 1280 },
+] as const;
+
+interface LayoutRuntime {
+  readonly application: ElectronApplication;
+  readonly page: Page;
+  readonly userDataDirectory: string;
+}
+
+let origin: string;
+let server: ViteDevServer | undefined;
+
+function stressFilmStillFrame(frame: string): string {
+  const replacements = [
+    ["./styles/base.css", filmStillBaseCssPath],
+    ["./styles/variant.css", filmStillVariantCssPath],
+    ["./assets/editorial.webp", filmStillImagePath],
+    [">onePix</span>", ">onePix Agent Studio</span>"],
+    [">01</span>", ">Agent / 31</span>"],
+    [
+      ">让每一帧，都有明确的表达</h1>",
+      ">把零散灵感整理成可被理解、编辑与持续延展的完整视觉叙事</h1>",
+    ],
+    [
+      ">把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。</p>",
+      ">从素材语义、镜头节奏到版式层级，让 Memory、RAG、Tools 与 Skills 在同一个可追溯流程里协作，并保留创作者最终判断。</p>",
+    ],
+    [">@onePix</span>", ">@onepix-agent-workspace</span>"],
+    [
+      ">Agent-ready visual storytelling</span>",
+      ">Memory · RAG · Tools · Skills</span>",
+    ],
+  ] as const;
+  return replacements.reduce(
+    (source, [search, replacement]) =>
+      replaceRequired(source, search, replacement),
+    frame,
+  );
+}
+
+function replaceRequired(source: string, search: string, replacement: string): string {
+  const first = source.indexOf(search);
+  if (first < 0 || source.indexOf(search, first + search.length) >= 0) {
+    throw new Error(`Film-still fixture expected exactly one match for ${search}`);
+  }
+  return `${source.slice(0, first)}${replacement}${source.slice(first + search.length)}`;
+}
+
+function stressFilmStillBaseCss(baseCss: string): string {
+  return replaceRequired(
+    replaceRequired(
+      baseCss,
+      "../fonts/NotoSans.woff2",
+      filmStillLatinFontPath,
+    ),
+    "../fonts/NotoSansSC.woff2",
+    filmStillChineseFontPath,
+  );
+}
+
+function lineDrawingFrame(frame: string): string {
+  return [
+    ["./styles/base.css", filmStillBaseCssPath],
+    ["./styles/variant.css", lineDrawingVariantCssPath],
+    ["./assets/editorial.webp", lineDrawingImagePath],
+  ].reduce(
+    (source, [search, replacement]) =>
+      replaceRequired(source, search!, replacement!),
+    frame,
+  );
+}
+
+const filmStillFixturePlugin: Plugin = {
+  configureServer(viteServer) {
+    viteServer.middlewares.use(async (request, response, next) => {
+      const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+      try {
+        if (pathname === filmStillFixturePath) {
+          const frame = await readFile(
+            join(repositoryRoot, "resources", "template-sources", "shared", "frame.html"),
+            "utf8",
+          );
+          response.setHeader("Content-Type", "text/html; charset=utf-8");
+          response.end(stressFilmStillFrame(frame));
+          return;
+        }
+        if (pathname === lineDrawingFixturePath) {
+          const frame = await readFile(
+            join(repositoryRoot, "resources", "template-sources", "shared", "frame.html"),
+            "utf8",
+          );
+          response.setHeader("Content-Type", "text/html; charset=utf-8");
+          response.end(lineDrawingFrame(frame));
+          return;
+        }
+        if (pathname === filmStillBaseCssPath) {
+          const baseCss = await readFile(
+            join(repositoryRoot, "resources", "template-sources", "shared", "base.css"),
+            "utf8",
+          );
+          response.setHeader("Content-Type", "text/css; charset=utf-8");
+          response.end(stressFilmStillBaseCss(baseCss));
+          return;
+        }
+        if (pathname === filmStillVariantCssPath) {
+          response.setHeader("Content-Type", "text/css; charset=utf-8");
+          response.end(await readFile(
+            join(repositoryRoot, "resources", "template-sources", "variants", "film-still.css"),
+            "utf8",
+          ));
+          return;
+        }
+        if (pathname === lineDrawingVariantCssPath) {
+          response.setHeader("Content-Type", "text/css; charset=utf-8");
+          response.end(await readFile(
+            join(repositoryRoot, "resources", "template-sources", "variants", "line-drawing.css"),
+            "utf8",
+          ));
+          return;
+        }
+        if (pathname === filmStillLatinFontPath || pathname === filmStillChineseFontPath) {
+          response.setHeader("Content-Type", "font/woff2");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "fonts",
+            pathname === filmStillLatinFontPath
+              ? "noto-sans-variable.woff2"
+              : "noto-sans-sc-variable.woff2",
+          )));
+          return;
+        }
+        if (pathname === filmStillImagePath) {
+          response.setHeader("Content-Type", "image/webp");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "template-sources",
+            "images",
+            "cinema-still-composition-16x9.webp",
+          )));
+          return;
+        }
+        if (pathname === lineDrawingImagePath) {
+          response.setHeader("Content-Type", "image/webp");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "template-sources",
+            "images",
+            "monochrome-line-art-16x9.webp",
+          )));
+          return;
+        }
+        if (pathname === historyFrameImagePath) {
+          response.setHeader("Content-Type", "image/webp");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "template-sources",
+            "images",
+            "cinema-still-composition-16x9.webp",
+          )));
+          return;
+        }
+        if (pathname === historyFinalVideoPath) {
+          response.setHeader("Accept-Ranges", "bytes");
+          response.setHeader("Content-Type", "video/mp4");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "tests",
+            "fixtures",
+            "media",
+            "input.mp4",
+          )));
+          return;
+        }
+        next();
+      } catch (error) {
+        next(error);
+      }
+    });
+  },
+  name: "onepix-film-still-layout-fixture",
+};
+
+function childExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+async function waitForChildExit(child: ChildProcess, timeout: number): Promise<boolean> {
+  if (childExited(child)) return true;
+  const exited = new Promise<boolean>((resolve) => child.once("exit", () => resolve(true)));
+  if (childExited(child)) return true;
+  return Promise.race([exited, delay(timeout, false)]);
+}
+
+async function closeApplication(
+  application: ElectronApplication,
+  userDataDirectory: string,
+): Promise<void> {
+  const child = application.process();
+  const gracefulClose = application.close().catch(() => undefined);
+  await Promise.race([gracefulClose, delay(electronCloseTimeout)]);
+  if (!childExited(child)) {
+    child.kill("SIGTERM");
+    await waitForChildExit(child, electronCloseTimeout);
+  }
+  if (!childExited(child)) {
+    child.kill("SIGKILL");
+    await waitForChildExit(child, electronCloseTimeout);
+  }
+  await rm(userDataDirectory, {
+    force: true,
+    maxRetries: 3,
+    recursive: true,
+    retryDelay: 50,
+  });
+  if (!childExited(child)) {
+    throw new Error("Renderer layout Electron process did not exit");
+  }
+}
+
+async function closeRuntime(runtime: LayoutRuntime | undefined): Promise<void> {
+  if (runtime !== undefined) {
+    await closeApplication(runtime.application, runtime.userDataDirectory);
+  }
+}
+
+async function launchRuntime(width: number, height: number): Promise<LayoutRuntime> {
+  const userDataDirectory = await mkdtemp(join(tmpdir(), "onepix-renderer-layout-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await _electron.launch({
+      args: [electronMain, origin, userDataDirectory, String(width), String(height)],
+      chromiumSandbox: true,
+      cwd: desktopRoot,
+      executablePath: electronExecutable,
+      timeout: electronLaunchTimeout,
+    });
+    const page = await application.firstWindow({ timeout: electronLaunchTimeout });
+    await page.waitForLoadState("domcontentloaded");
+    return { application, page, userDataDirectory };
+  } catch (error) {
+    if (application !== undefined) {
+      await closeApplication(application, userDataDirectory);
+    } else {
+      await rm(userDataDirectory, { force: true, recursive: true });
+    }
+    throw error;
+  }
+}
+
+async function navigateCentralSurface(
+  runtime: LayoutRuntime,
+  target: "History task" | "New task" | "Settings",
+  width: number,
+  height: number,
+): Promise<void> {
+  const { page } = runtime;
+  const compact = width < 760;
+  if (compact) {
+    await page.setViewportSize({ height, width: 800 });
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await expect.poll(() => page.locator("main").getAttribute("data-layout"))
+      .toBe("medium");
+  }
+  if (target === "History task") {
+    await page.locator(".project-task-label").filter({
+      hasText: "Legacy launch reel",
+    }).click();
+  } else {
+    await page.getByRole("button", { exact: true, name: target }).click();
+  }
+  if (compact) {
+    await page.setViewportSize({ height, width });
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await expect.poll(() => page.locator("main").getAttribute("data-layout"))
+      .toBe("compact");
+  }
+}
+
+async function overlappingRects(
+  page: Page,
+  selectors: readonly string[],
+): Promise<string[]> {
+  return page.evaluate((candidateSelectors) => {
+    const elements = candidateSelectors.flatMap((selector) =>
+      [...document.querySelectorAll<HTMLElement>(selector)].map((element) => ({
+        element,
+        name: `${selector}:${element.textContent?.trim() ?? ""}`,
+        rect: element.getBoundingClientRect(),
+      }))
+    );
+    const overlaps: string[] = [];
+    for (const [index, first] of elements.entries()) {
+      for (const second of elements.slice(index + 1)) {
+        if (
+          first.element.contains(second.element) ||
+          second.element.contains(first.element)
+        ) {
+          continue;
+        }
+        const horizontal =
+          Math.min(first.rect.right, second.rect.right) -
+          Math.max(first.rect.left, second.rect.left);
+        const vertical =
+          Math.min(first.rect.bottom, second.rect.bottom) -
+          Math.max(first.rect.top, second.rect.top);
+        if (horizontal > 0.5 && vertical > 0.5) {
+          overlaps.push(`${first.name} / ${second.name}`);
+        }
+      }
+    }
+    return overlaps;
+  }, [...selectors]);
+}
+
+async function localizedLayoutGeometry(
+  page: Page,
+  viewportWidth: number,
+): Promise<{
+  readonly clipped: readonly string[];
+  readonly documentOverflow: boolean;
+  readonly ellipsized: readonly string[];
+  readonly lang: string;
+  readonly listOverflow: readonly string[];
+  readonly order: readonly string[];
+  readonly outOfViewport: readonly string[];
+  readonly sectionOverlaps: readonly string[];
+}> {
+  return page.evaluate((width) => {
+    const visible = (element: HTMLElement): boolean => {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.display !== "none" && style.visibility !== "hidden" &&
+        rect.width > 0 && rect.height > 0;
+    };
+    const named = (element: HTMLElement): string =>
+      element.getAttribute("aria-label") ??
+      element.getAttribute("name") ??
+      element.className ??
+      element.tagName;
+    const candidates = [
+      ...document.querySelectorAll<HTMLElement>(
+        ".band-content, button, input, select, textarea, output, " +
+          ".template-grid, .history-detail, .provider-editor__fields",
+      ),
+    ].filter(visible);
+    const lists = [
+      ...document.querySelectorAll<HTMLElement>(
+        ".batch-progress-list, .provider-list, .history-list, .history-frames",
+      ),
+    ].filter(visible);
+    const sections = [
+      ...document.querySelectorAll<HTMLElement>("main > .workbench-band"),
+    ].filter(visible);
+    const overflowed = candidates.filter(
+      (element) => element.scrollWidth > element.clientWidth + 1,
+    );
+    return {
+      clipped: overflowed
+        .filter((element) => getComputedStyle(element).textOverflow !== "ellipsis")
+        .map(named),
+      documentOverflow:
+        document.documentElement.scrollWidth >
+          document.documentElement.clientWidth,
+      ellipsized: overflowed
+        .filter((element) => getComputedStyle(element).textOverflow === "ellipsis")
+        .map(named),
+      lang: document.documentElement.lang,
+      listOverflow: lists
+        .filter((element) => element.scrollWidth > element.clientWidth + 1)
+        .map(named),
+      order: [
+        ...document.querySelectorAll<HTMLElement>("main section[id]"),
+      ].map(({ id }) => id),
+      outOfViewport: candidates
+        .filter((element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.left < -0.5 || rect.right > width + 0.5;
+        })
+        .map(named),
+      sectionOverlaps: sections.flatMap((section, index) => {
+        const next = sections[index + 1];
+        if (next === undefined) return [];
+        return next.getBoundingClientRect().top <
+            section.getBoundingClientRect().bottom - 0.5
+          ? [`${named(section)} / ${named(next)}`]
+          : [];
+      }),
+    };
+  }, viewportWidth);
+}
+
+beforeAll(async () => {
+  const candidate = await createServer({
+    configFile: false,
+    logLevel: "silent",
+    plugins: [filmStillFixturePlugin, react()],
+    root: desktopRoot,
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  try {
+    await candidate.listen();
+    const address = candidate.httpServer?.address();
+    if (address === null || address === undefined || typeof address === "string") {
+      throw new Error("Renderer layout server has no TCP address");
+    }
+    origin = `http://127.0.0.1:${address.port}`;
+    server = candidate;
+  } catch (error) {
+    await candidate.close();
+    throw error;
+  }
+}, 30_000);
+
+afterAll(async () => {
+  await server?.close();
+}, 30_000);
+
+describe("onePix renderer Electron layout fixture", () => {
+  it("fails closed when fixture font substitutions are missing or ambiguous", () => {
+    expect(() => stressFilmStillBaseCss("body {}")).toThrow(
+      /NotoSans\.woff2/u,
+    );
+    expect(() =>
+      stressFilmStillBaseCss(
+        [
+          'src: url("../fonts/NotoSans.woff2")',
+          'src: url("../fonts/NotoSans.woff2")',
+          'src: url("../fonts/NotoSansSC.woff2")',
+        ].join("\n"),
+      )
+    ).toThrow(/NotoSans\.woff2/u);
+  });
+
+  it("fully tears down Electron and its isolated profile", async () => {
+    const runtime = await launchRuntime(320, 844);
+    const child = runtime.application.process();
+    try {
+      await closeRuntime(runtime);
+
+      expect(childExited(child)).toBe(true);
+      expect(runtime.page.isClosed()).toBe(true);
+      expect(existsSync(runtime.userDataDirectory)).toBe(false);
+    } finally {
+      if (!childExited(child)) {
+        const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+        child.kill("SIGTERM");
+        await Promise.race([
+          exited,
+          new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+        ]);
+      }
+      await rm(runtime.userDataDirectory, { force: true, recursive: true });
+    }
+  }, 20_000);
+
+  it("centers the new Agent task composer at the task-detail content width", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1_920, 1_080);
+      await navigateCentralSurface(runtime, "New task", 1_920, 1_080);
+      await runtime.page.getByRole("button", { exact: true, name: "Start" }).waitFor();
+
+      const geometry = await runtime.page.evaluate(() => {
+        const composer = document.querySelector<HTMLElement>(
+          ".new-task-workspace .agent-composer",
+        )!;
+        const content = composer.closest<HTMLElement>(".band-content")!;
+        const composerBox = composer.getBoundingClientRect();
+        const contentBox = content.getBoundingClientRect();
+        return {
+          documentOverflows:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          leftInset: composerBox.left - contentBox.left,
+          rightInset: contentBox.right - composerBox.right,
+          width: composerBox.width,
+        };
+      });
+
+      expect(geometry.documentOverflows).toBe(false);
+      expect(geometry.width).toBeLessThanOrEqual(1_040);
+      expect(geometry.leftInset).toBeGreaterThan(0);
+      expect(Math.abs(geometry.leftInset - geometry.rightInset)).toBeLessThanOrEqual(1);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it.each(viewports)(
+    "renders nonblank contained geometry at $width px",
+    async ({ height, layout, width }) => {
+      let runtime: LayoutRuntime | undefined;
+      try {
+        runtime = await launchRuntime(width, height);
+        const { application, page } = runtime;
+        await navigateCentralSurface(runtime, "Settings", width, height);
+        const languageSelect = page.getByRole("combobox", {
+          name: "Interface language",
+        });
+        await languageSelect.waitFor();
+        await languageSelect.selectOption("en-US");
+        await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+          .toBe("en-US");
+        await page.getByText("Utility ready").waitFor();
+        await page.getByRole("button", {
+          name: "OpenAI-compatible Text",
+        }).click();
+        expect(await page.locator("[data-provider-settings]").count()).toBe(1);
+        expect(await page.locator("[role=dialog]").count()).toBe(0);
+        expect(
+          await page.evaluate(() =>
+            document.documentElement.scrollWidth === document.documentElement.clientWidth
+          ),
+        ).toBe(true);
+        expect(await overlappingRects(page, [
+          "[data-provider-row]",
+          "[data-provider-actions]",
+        ])).toEqual([]);
+        const settingsGeometry = await page.evaluate(() => {
+          const modelControl = document.querySelector<
+            HTMLInputElement | HTMLTextAreaElement
+          >('[name="model_id"]');
+          return {
+            bodyText: document.body.innerText,
+            modelControl: modelControl === null ? undefined : {
+                clientHeight: modelControl.clientHeight,
+                clientWidth: modelControl.clientWidth,
+                scrollHeight: modelControl.scrollHeight,
+                scrollWidth: modelControl.scrollWidth,
+                tagName: modelControl.tagName,
+                value: modelControl.value,
+            },
+          };
+        });
+        await navigateCentralSurface(runtime, "New task", width, height);
+        const visitedSurfaces = ["tasks"];
+        await page.getByRole("button", { exact: true, name: "Start" }).waitFor();
+        const agentComposerGeometry = await page.evaluate(() => {
+          const footer = document.querySelector<HTMLElement>(".agent-planning-actions");
+          const toolbar = document.querySelector<HTMLElement>(".agent-composer-toolbar");
+          const context = document.querySelector<HTMLElement>(
+            '.agent-attachment-button[title="Add context"]',
+          );
+          const skill = document.querySelector<HTMLElement>(
+            '.agent-attachment-button[title="Add skill"]',
+          );
+          const run = document.querySelector<HTMLElement>(".agent-run-control");
+          const runRect = run?.getBoundingClientRect();
+          return {
+            controlsShareFooter: footer !== null && toolbar !== null &&
+              context !== null && skill !== null && run !== null &&
+              footer.contains(toolbar) && toolbar.contains(context) &&
+              toolbar.contains(skill) && footer.contains(run),
+            documentOverflow:
+              document.documentElement.scrollWidth >
+                document.documentElement.clientWidth,
+            runControlIsCompact: runRect !== undefined &&
+              runRect.width <= 40 && runRect.height <= 40 &&
+              run?.textContent?.trim() === "",
+          };
+        });
+        expect(agentComposerGeometry).toEqual({
+          controlsShareFooter: true,
+          documentOverflow: false,
+          runControlIsCompact: true,
+        });
+        await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
+        await page.getByRole("combobox", { exact: true, name: "Rendering style" }).waitFor();
+        await page.getByRole("button", { exact: true, name: "Batch" }).click();
+        const layoutTopics = Array.from(
+          { length: 100 },
+          (_, index) =>
+            `Topic ${String(index + 1).padStart(3, "0")} keeps its status readable inside the bounded Batch row`,
+        );
+        await page.getByRole("textbox", { name: "Topics" }).fill(
+          layoutTopics.join("\n"),
+        );
+        await page.getByRole("combobox", { exact: true, name: "Visual" })
+          .selectOption({ index: 1 });
+        await expect.poll(() =>
+          page.getByRole("button", { exact: true, name: "Create" }).isEnabled()
+        ).toBe(true);
+        await page.getByRole("button", { exact: true, name: "Create" }).click();
+        await page.getByRole("list", { name: "Batch items" }).waitFor();
+        await expect.poll(() =>
+          page.locator(".batch-progress-row").count()
+        ).toBe(100);
+        await page.locator(".batch-progress-status--running").waitFor();
+        const batchGeometry = await page.evaluate((viewportWidth) => {
+          const source = document.querySelector<HTMLElement>(".source-type-control");
+          const create = document.querySelector<HTMLElement>(
+            ".batch-create-form .action-button",
+          );
+          const cancel = document.querySelector<HTMLElement>(
+            'button[aria-label="Cancel batch"]',
+          );
+          const list = document.querySelector<HTMLElement>(".batch-progress-list");
+          const activity = document.querySelector<HTMLElement>(".batch-activity");
+          const history = document.querySelector<HTMLElement>("#history");
+          const rows = [...document.querySelectorAll<HTMLElement>(
+            ".batch-progress-row",
+          )];
+          const inside = (child: DOMRect, parent: DOMRect): boolean =>
+            child.left >= parent.left - 0.5 &&
+            child.right <= parent.right + 0.5 &&
+            child.top >= parent.top - 0.5 &&
+            child.bottom <= parent.bottom + 0.5;
+          const horizontallyContained = (element: HTMLElement | null): boolean => {
+            if (element === null) return false;
+            const rect = element.getBoundingClientRect();
+            return rect.width > 0 && rect.left >= -0.5 &&
+              rect.right <= viewportWidth + 0.5;
+          };
+          return {
+            historyNotStacked: activity !== null && history === null,
+            cancelContained: horizontallyContained(cancel),
+            createContained: horizontallyContained(create),
+            documentOverflow:
+              document.documentElement.scrollWidth >
+                document.documentElement.clientWidth,
+            listScrolls: list !== null &&
+              list.scrollHeight > list.clientHeight + 1 &&
+              getComputedStyle(list).overflowY === "auto",
+            rowContentContained: rows.every((row) => {
+              const rowRect = row.getBoundingClientRect();
+              const topic = row.querySelector<HTMLElement>(".batch-progress-topic");
+              const status = row.querySelector<HTMLElement>(".batch-progress-status");
+              return topic !== null && status !== null &&
+                inside(topic.getBoundingClientRect(), rowRect) &&
+                inside(status.getBoundingClientRect(), rowRect);
+            }),
+            rowsDoNotOverlap: rows.every((row, index) => index === 0 ||
+              row.getBoundingClientRect().top >=
+                rows[index - 1]!.getBoundingClientRect().bottom - 0.5),
+            sourceContained: horizontallyContained(source) &&
+              source!.scrollWidth <= source!.clientWidth + 1,
+          };
+        }, width);
+        expect(batchGeometry).toEqual({
+          historyNotStacked: true,
+          cancelContained: true,
+          createContained: true,
+          documentOverflow: false,
+          listScrolls: true,
+          rowContentContained: true,
+          rowsDoNotOverlap: true,
+          sourceContained: true,
+        });
+        await page.getByRole("button", { name: "Cancel batch" }).click();
+        await page.locator(".batch-activity .task-status").filter({
+          hasText: "cancelled",
+        }).waitFor();
+        await page.getByRole("button", { exact: true, name: "Script" }).click();
+        await page.getByRole("combobox", { exact: true, name: "Rendering style" })
+          .selectOption({ index: 1 });
+        await expect.poll(() =>
+          page.getByRole("button", { exact: true, name: "Create" }).isEnabled()
+        ).toBe(true);
+        await page.getByRole("textbox", { exact: true, name: "Script" }).fill("Renderer layout task");
+        await page.getByRole("button", { exact: true, name: "Create" }).click();
+        await page.getByRole("heading", { name: "Task started" }).waitFor();
+        await application.evaluate(({ BrowserWindow }, { action, channel }) => {
+          BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
+            action,
+            event_type: "progress",
+            progress: 0.42,
+          });
+        }, { action: longAction, channel: taskEventChannel });
+        await page.getByText(longAction, { exact: true }).waitFor();
+        const taskGeometry = await page.evaluate(() => ({
+          bodyText: document.body.innerText,
+          documentOverflow:
+            document.documentElement.scrollWidth >
+              document.documentElement.clientWidth,
+          historyPresent: document.querySelector("#history") !== null,
+          settingsPresent: document.querySelector("#settings") !== null,
+        }));
+        await application.evaluate(({ BrowserWindow }, channel) => {
+          BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
+            action: "Pipeline completed",
+            event_type: "completed",
+            output: { warnings: [] },
+            progress: 1,
+          });
+        }, taskEventChannel);
+        await expect.poll(() =>
+          page.getByRole("button", { exact: true, name: "Create" }).isEnabled()
+        ).toBe(true);
+        await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
+        await page.getByTestId("render-style-workbench").waitFor();
+        visitedSurfaces.push("styles");
+        expect(await page.locator(".workspace-main .render-style-detail").count()).toBe(0);
+        if (layout === "wide") {
+          await page.locator(".workspace-context .template-context-preview").waitFor();
+          expect(await page.locator(".workspace-context .render-style-detail").count()).toBe(1);
+          expect(await page.locator(".workspace-context .system-band").count()).toBe(0);
+          expect(await page.locator(
+            ".workspace-context .render-style-detail-actions button",
+          ).count()).toBe(0);
+        } else {
+          expect(await page.locator(".template-context-preview").count()).toBe(0);
+          const styleTrigger = page.getByRole("button", { name: "Open Styles" });
+          await styleTrigger.click();
+          const styleDrawer = page.getByRole("dialog", { name: "Styles" });
+          await styleDrawer.locator(".template-context-preview").waitFor();
+          expect(await styleDrawer.locator(".render-style-detail").count()).toBe(1);
+          expect(await styleDrawer.locator(".render-style-detail-actions button").count())
+            .toBe(0);
+          await styleDrawer.getByRole("button", { name: "Collapse detail panel" }).click();
+          await expect.poll(() => styleDrawer.count()).toBe(0);
+          await expect.poll(() => styleTrigger.evaluate((element) =>
+            element === document.activeElement
+          )).toBe(true);
+        }
+        await navigateCentralSurface(runtime, "History task", width, height);
+        visitedSurfaces.push("history");
+        const historyRow = page.getByRole("button", {
+          name: /Open Legacy launch reel/u,
+        });
+        let historyListGeometry: {
+          clipped: boolean;
+          height: number;
+          left: number;
+          right: number;
+          selector: string;
+          width: number;
+        }[] = [];
+        if (layout !== "compact") {
+          await historyRow.waitFor();
+          historyListGeometry = await page.evaluate((viewportWidth) => {
+            const selectors = [
+              ".history-toolbar",
+              ".history-stats",
+              ".history-search",
+              ".history-list-pane",
+              ".history-row",
+            ] as const;
+            return selectors.map((selector) => {
+              const element = document.querySelector<HTMLElement>(selector);
+              const rect = element?.getBoundingClientRect();
+              return {
+                clipped: element === null
+                  ? true
+                  : element.scrollWidth > element.clientWidth + 1,
+                height: rect?.height ?? 0,
+                left: rect?.left ?? -1,
+                right: rect?.right ?? viewportWidth + 1,
+                selector,
+                width: rect?.width ?? 0,
+              };
+            });
+          }, width);
+          expect(await overlappingRects(page, [
+            ".history-query-controls > *",
+            ".history-stats > *",
+            ".history-row > *",
+          ])).toEqual([]);
+          await historyRow.click();
+        }
+        await page.locator(".history-detail").waitFor();
+        await page.locator(".task-resource-status").waitFor();
+        expect(await page.locator(".history-final-media").count()).toBe(0);
+        expect(await page.locator(".history-frame").count()).toBe(0);
+        if (layout === "wide") {
+          await page.locator('.history-preview-panel video[aria-label="Final video"]')
+            .waitFor();
+          await page.locator(".history-preview-frames img").first()
+            .scrollIntoViewIfNeeded();
+          await expect.poll(async () => page.evaluate(() => ({
+            imageReady: (() => {
+              const image = document.querySelector<HTMLImageElement>(
+                ".history-preview-frames img",
+              );
+              return image?.complete === true && image.naturalWidth > 0;
+            })(),
+            videoReady: (
+              document.querySelector<HTMLVideoElement>(
+                '.history-preview-panel video[aria-label="Final video"]',
+              )?.readyState ?? 0
+            ) >= 1,
+          }))).toEqual({ imageReady: true, videoReady: true });
+        } else {
+          expect(await page.locator(".history-preview-panel").count()).toBe(0);
+        }
+        expect(await overlappingRects(page, [
+          ".history-detail-actions > *",
+          ".history-detail-timestamps > *",
+          ".task-resource-metrics > *",
+          ".history-preview-frames > *",
+        ])).toEqual([]);
+
+        const security = await application.evaluate(() => {
+          const preferences = Reflect.get(globalThis, "__onePixLayoutWebPreferences") as {
+            contextIsolation: boolean;
+            nodeIntegration: boolean;
+            sandbox: boolean;
+          };
+          return {
+            contextIsolation: preferences.contextIsolation,
+            nodeIntegration: preferences.nodeIntegration,
+            sandbox: preferences.sandbox,
+          };
+        });
+        const runtimeIdentity = await application.evaluate(() => ({
+          electronVersion: process.versions.electron,
+          executablePath: process.execPath,
+        }));
+        const windowContentWidth = await application.evaluate(
+          ({ BrowserWindow }) =>
+            BrowserWindow.getAllWindows()[0]?.getContentSize()[0],
+        );
+        const geometry = await page.evaluate(({ expectedLayout, viewportWidth }) => {
+          type Box = { bottom: number; height: number; left: number; right: number; top: number; width: number };
+          const box = (element: Element | null): Box | undefined => {
+            if (element === null) return undefined;
+            const rect = element.getBoundingClientRect();
+            return {
+              bottom: rect.bottom,
+              height: rect.height,
+              left: rect.left,
+              right: rect.right,
+              top: rect.top,
+              width: rect.width,
+            };
+          };
+          const main = document.querySelector("main");
+          const bandContents = [...document.querySelectorAll<HTMLElement>(".band-content")];
+          const historyFrames = [
+            ...document.querySelectorAll(".history-preview-frames > *"),
+          ];
+          const historyRequired = [
+            document.querySelector(".history-detail"),
+            document.querySelector(".history-detail-actions"),
+            document.querySelector(".task-resource-status"),
+            document.querySelector(".history-preview-panel > video"),
+            ...document.querySelectorAll(".history-detail-actions button"),
+            ...historyFrames,
+            ...(viewportWidth <= 859
+              ? [document.querySelector(".history-back-button")]
+              : []),
+          ];
+          const required = [
+            main,
+            ...historyRequired,
+            ...document.querySelectorAll("button, input, select, textarea"),
+          ];
+          const zeroGeometry = required
+            .filter((element) => element?.closest("details:not([open])") === null)
+            .map((element) => ({ box: box(element), name: element?.getAttribute("aria-label") ?? element?.textContent?.trim() ?? "missing" }))
+            .filter(({ box: value }) => value === undefined || value.width <= 0 || value.height <= 0)
+            .map(({ name }) => name);
+          const clipped = [
+            main,
+            ...bandContents,
+            ...historyRequired,
+          ]
+            .filter((element): element is HTMLElement => element instanceof HTMLElement)
+            .filter((element) => element.scrollWidth > element.clientWidth + 1)
+            .map((element) => element.className || element.tagName);
+          const outOfViewport = bandContents
+            .map((element) => ({ box: box(element), name: element.className }))
+            .filter(({ box: value }) => value === undefined || value.left < -0.5 || value.right > viewportWidth + 0.5)
+            .map(({ name }) => name);
+          const overlapNames: string[] = [];
+          const mainBox = box(main);
+          const expectedContentWidth = mainBox?.width ?? 0;
+          const contentBox = box(document.querySelector(
+            ".workspace-main .workbench-band .band-content",
+          ));
+          return {
+            apiKeys: Object.keys(window.onePix).sort(),
+            bodyWidth: document.body.clientWidth,
+            bodyText: document.body.innerText,
+            clipped,
+            columns: {
+              center: box(document.querySelector(".workspace-center")),
+              context: box(document.querySelector(".workspace-context")),
+              layout: box(document.querySelector(".workspace-layout")),
+              sidebar: box(document.querySelector(".workspace-sidebar")),
+              taskStatus: box(document.querySelector(".workspace-task-status")),
+            },
+            contentWidth: contentBox?.width ?? 0,
+            documentWidth: document.documentElement.clientWidth,
+            expectedContentWidth,
+            hasProcess: Reflect.has(window, "process"),
+            hasRequire: Reflect.has(window, "require"),
+            history: {
+              actions: document.querySelectorAll(".history-detail-actions button").length,
+              back: box(document.querySelector(".history-back-button")),
+              detail: box(document.querySelector(".history-detail")),
+              finalMedia: box(document.querySelector(
+                ".history-preview-panel > video",
+              )),
+              frameItems: historyFrames.map((frame) => box(frame)),
+              frames: historyFrames.length,
+              toolbar: box(document.querySelector(".history-toolbar")),
+            },
+            layout: main?.getAttribute("data-layout"),
+            main: mainBox,
+            outOfViewport,
+            overlapNames,
+            zeroGeometry,
+            viewportWidth: window.innerWidth,
+            widthMatchesViewport:
+              document.documentElement.scrollWidth === document.documentElement.clientWidth,
+            expectedLayout,
+          };
+        }, { expectedLayout: layout, viewportWidth: width });
+
+        expect(security).toEqual({ contextIsolation: true, nodeIntegration: false, sandbox: true });
+        expect(runtimeIdentity.electronVersion).toBe(electronPackageVersion);
+        expect(realpathSync(runtimeIdentity.executablePath)).toBe(electronExecutable);
+        expect(geometry.apiKeys).toEqual([
+          "agent",
+          "app",
+          "batch",
+          "health",
+          "history",
+          "library",
+          "project",
+          "providers",
+          "renderStyles",
+          "resource",
+          "settings",
+          "task",
+          "templates",
+          "updates",
+        ]);
+        expect(geometry.hasProcess).toBe(false);
+        expect(geometry.hasRequire).toBe(false);
+        expect(geometry.layout).toBe(layout);
+        expect(geometry.expectedLayout).toBe(layout);
+        expect(windowContentWidth).toBe(width);
+        expect(geometry.viewportWidth).toBeGreaterThan(0);
+        expect(geometry.viewportWidth).toBeLessThanOrEqual(width);
+        expect(geometry.documentWidth).toBeGreaterThan(0);
+        expect(geometry.documentWidth).toBeLessThanOrEqual(
+          geometry.bodyWidth,
+        );
+        expect(geometry.documentWidth).toBeLessThanOrEqual(
+          geometry.viewportWidth,
+        );
+        expect(geometry.bodyWidth).toBeGreaterThan(0);
+        expect(geometry.bodyWidth).toBeLessThanOrEqual(
+          geometry.viewportWidth,
+        );
+        if (layout === "compact") {
+          expect(geometry.main?.width).toBe(geometry.bodyWidth);
+        } else if (layout === "medium") {
+          expect(geometry.main?.width).toBe(geometry.bodyWidth - 220);
+        } else {
+          expect(geometry.main?.width).toBe(geometry.bodyWidth - 480);
+        }
+        expect(geometry.main?.width).toBeLessThanOrEqual(
+          geometry.viewportWidth,
+        );
+        expect(geometry.main?.height).toBeGreaterThan(400);
+        expect(settingsGeometry.modelControl?.tagName).toBe("TEXTAREA");
+        expect(settingsGeometry.modelControl?.value).toBe(longProviderModelId);
+        expect(settingsGeometry.modelControl?.scrollWidth).toBeLessThanOrEqual(
+          (settingsGeometry.modelControl?.clientWidth ?? 0) + 1,
+        );
+        expect(settingsGeometry.modelControl?.scrollHeight).toBeLessThanOrEqual(
+          (settingsGeometry.modelControl?.clientHeight ?? 0) + 1,
+        );
+        expect(settingsGeometry.modelControl?.clientHeight).toBeGreaterThanOrEqual(
+          width <= 720 ? 44 : 38,
+        );
+        expect(geometry.contentWidth).toBeCloseTo(geometry.expectedContentWidth, 0);
+        expect(geometry.widthMatchesViewport).toBe(true);
+        for (const item of historyListGeometry) {
+          expect(item.width, item.selector).toBeGreaterThan(0);
+          expect(item.height, item.selector).toBeGreaterThan(0);
+          expect(item.left, item.selector).toBeGreaterThanOrEqual(-0.5);
+          expect(item.right, item.selector).toBeLessThanOrEqual(width + 0.5);
+          expect(item.clipped, item.selector).toBe(false);
+        }
+        expect(geometry.history.detail?.width).toBeGreaterThan(0);
+        expect(geometry.history.detail?.height).toBeGreaterThan(0);
+        expect(geometry.history.actions).toBe(4);
+        if (layout === "wide") {
+          expect(geometry.columns.sidebar?.top).toBe(geometry.columns.layout?.top);
+          expect(geometry.columns.sidebar?.bottom).toBe(geometry.columns.layout?.bottom);
+          expect(geometry.columns.center?.top).toBe(geometry.columns.layout?.top);
+          expect(geometry.columns.center?.bottom).toBe(geometry.columns.layout?.bottom);
+          expect(geometry.columns.context?.top).toBe(geometry.columns.layout?.top);
+          expect(geometry.columns.context?.bottom).toBe(geometry.columns.layout?.bottom);
+          expect(geometry.columns.taskStatus?.left).toBeGreaterThanOrEqual(
+            geometry.columns.center?.left ?? Number.POSITIVE_INFINITY,
+          );
+          expect(geometry.columns.taskStatus?.right).toBeLessThanOrEqual(
+            geometry.columns.center?.right ?? Number.NEGATIVE_INFINITY,
+          );
+          expect(geometry.history.finalMedia?.width).toBeGreaterThan(0);
+          expect(geometry.history.finalMedia?.height).toBeGreaterThan(0);
+          expect(geometry.history.frames).toBe(24);
+          expect(geometry.history.frameItems).toHaveLength(24);
+          for (const frame of geometry.history.frameItems) {
+            expect(frame?.width).toBeGreaterThan(0);
+            expect(frame?.height).toBeGreaterThan(0);
+          }
+        } else {
+          expect(geometry.history.finalMedia).toBeUndefined();
+          expect(geometry.history.frames).toBe(0);
+          expect(geometry.history.frameItems).toEqual([]);
+        }
+        if (width <= 859) {
+          expect(geometry.history.back?.width).toBeGreaterThan(0);
+          expect(geometry.history.toolbar).toBeUndefined();
+        } else {
+          expect(geometry.history.back).toBeUndefined();
+          expect(geometry.history.toolbar?.width).toBeGreaterThan(0);
+        }
+        expect(geometry.zeroGeometry).toEqual([]);
+        expect(geometry.clipped).toEqual([]);
+        expect(geometry.outOfViewport).toEqual([]);
+        expect(geometry.overlapNames).toEqual([]);
+        expect(geometry.bodyText).not.toContain("onePix / 一素");
+        expect(geometry.bodyText).not.toMatch(/\/canonical|provider-secret/);
+        expect(taskGeometry.bodyText).toContain(longAction);
+        expect(taskGeometry.documentOverflow).toBe(false);
+        expect(taskGeometry.historyPresent).toBe(false);
+        expect(taskGeometry.settingsPresent).toBe(false);
+        expect(settingsGeometry.bodyText).toContain("Providers");
+        expect(geometry.bodyText).toContain("Legacy launch reel");
+        expect(await localizedLayoutGeometry(page, width)).toEqual({
+          clipped: [],
+          documentOverflow: false,
+          ellipsized: layout === "compact" ? [] : ["project-task-label"],
+          lang: "en-US",
+          listOverflow: [],
+          order: ["history"],
+          outOfViewport: [],
+          sectionOverlaps: [],
+        });
+        await navigateCentralSurface(runtime, "Settings", width, height);
+        visitedSurfaces.push("settings");
+        expect(visitedSurfaces).toEqual(["tasks", "styles", "history", "settings"]);
+        const chineseLanguageSelect = page.getByRole("combobox", {
+          name: "Interface language",
+        });
+        await chineseLanguageSelect.waitFor();
+        await chineseLanguageSelect.selectOption("zh-CN");
+        await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+          .toBe("zh-CN");
+        await page.getByText("执行服务已就绪").waitFor();
+        await page.getByRole("heading", { exact: true, name: "服务商" }).waitFor();
+        expect(await localizedLayoutGeometry(page, width)).toEqual({
+          clipped: [],
+          documentOverflow: false,
+          ellipsized: layout === "compact" ? [] : ["project-task-label"],
+          lang: "zh-CN",
+          listOverflow: [],
+          order: ["settings"],
+          outOfViewport: [],
+          sectionOverlaps: [],
+        });
+        expect(await overlappingRects(page, [
+          ".provider-editor__fields > *",
+        ])).toEqual([]);
+        expect(await application.evaluate(
+          ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,
+        )).toBe(1);
+        const screenshot = await page.locator("main").screenshot();
+        expect(screenshot.byteLength).toBeGreaterThan(5_000);
+      } finally {
+        await closeRuntime(runtime);
+      }
+    },
+    45_000,
+  );
+
+  it("keeps project rename inside one 184px sidebar row", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1280, 800);
+      const { page } = runtime;
+      await page.getByRole("button", { name: "Create folder project" }).click();
+      const createDialog = page.getByRole("dialog", { name: "Create folder project" });
+      await createDialog.waitFor();
+      await createDialog.getByRole("button", { name: "Create and open" }).click();
+      await page.getByRole("button", { name: "More actions for Spring launch" }).waitFor();
+
+      const sidebarResize = page.getByRole("separator", {
+        name: "Resize project sidebar",
+      });
+      await sidebarResize.focus();
+      await sidebarResize.press("Home");
+      expect(await sidebarResize.getAttribute("aria-valuenow")).toBe("184");
+      const baseRowHeight = await page.locator("[data-project-id] > .project-row")
+        .evaluate((row) =>
+        row.getBoundingClientRect().height
+      );
+
+      await page.getByRole("button", { name: "More actions for Spring launch" }).click();
+      await page.getByRole("menuitem", { name: "Rename project" }).click();
+      await page.getByRole("textbox", { name: "Rename Spring launch" }).waitFor();
+
+      const geometry = await page.evaluate(() => {
+        const sidebar = document.querySelector<HTMLElement>(".workspace-sidebar")!
+          .getBoundingClientRect();
+        const row = document.querySelector<HTMLElement>("[data-project-id] > .project-row")!
+          .getBoundingClientRect();
+        const input = document.querySelector<HTMLInputElement>(".inline-rename input")!
+          .getBoundingClientRect();
+        return {
+          documentOverflow:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          inputInsideSidebar: input.left >= sidebar.left - 0.5 &&
+            input.right <= sidebar.right + 0.5,
+          inputWidth: input.width,
+          rowHeight: row.height,
+          sidebarWidth: sidebar.width,
+        };
+      });
+
+      expect(geometry.sidebarWidth).toBeCloseTo(184, 0);
+      expect(baseRowHeight).toBeLessThanOrEqual(34);
+      expect(geometry.rowHeight).toBeLessThanOrEqual(34);
+      expect(geometry.inputWidth).toBeGreaterThan(0);
+      expect(geometry.inputInsideSidebar).toBe(true);
+      expect(geometry.documentOverflow).toBe(false);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 45_000);
+
+  it("centers and bounds the compact create-project dialog at 390px", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(390, 844);
+      const { page } = runtime;
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { name: "Create folder project" }).click();
+      await page.getByRole("dialog", { name: "Create folder project" }).waitFor();
+      await page.getByRole("textbox", { name: "Project name" }).waitFor();
+
+      const geometry = await page.evaluate(() => {
+        const dialog = document.querySelector<HTMLDialogElement>(".compact-dialog")!;
+        const control = dialog.querySelector<HTMLInputElement>("input")!;
+        const dialogRect = dialog.getBoundingClientRect();
+        const controlRect = control.getBoundingClientRect();
+        return {
+          centerDelta: Math.abs(
+            (dialogRect.top + dialogRect.bottom) / 2 - window.innerHeight / 2,
+          ),
+          controlContained: controlRect.left >= dialogRect.left - 0.5 &&
+            controlRect.right <= dialogRect.right + 0.5,
+          controlHeight: controlRect.height,
+          dialogContained: dialogRect.left >= 15.5 && dialogRect.right <= 374.5 &&
+            dialogRect.top >= 15.5 && dialogRect.bottom <= 828.5,
+          documentOverflow:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      });
+
+      expect(geometry.centerDelta).toBeLessThanOrEqual(1);
+      expect(geometry.controlContained).toBe(true);
+      expect(geometry.controlHeight).toBeGreaterThanOrEqual(32);
+      expect(geometry.controlHeight).toBeLessThanOrEqual(36);
+      expect(geometry.dialogContained).toBe(true);
+      expect(geometry.documentOverflow).toBe(false);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it("bounds library controls at 390px", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(390, 844);
+      const { page } = runtime;
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { name: "Create folder project" }).click();
+      await page.getByRole("dialog", { name: "Create folder project" })
+        .getByRole("button", { name: "Create and open" }).click();
+
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { exact: true, name: "Memory" }).click();
+      await page.locator("[data-testid=library-workbench]").waitFor();
+      const libraryGeometry = await page.locator("[data-testid=library-workbench]")
+        .evaluate((workbench) => {
+          const owner = workbench.getBoundingClientRect();
+          const controls = [...workbench.querySelectorAll<HTMLElement>(
+            "input, select, textarea, button",
+          )].filter((control) => {
+            const style = getComputedStyle(control);
+            const rect = control.getBoundingClientRect();
+            return style.display !== "none" && style.visibility !== "hidden" &&
+              rect.width > 0 && rect.height > 0;
+          });
+          return {
+            outside: controls.flatMap((control) => {
+              const rect = control.getBoundingClientRect();
+              return rect.left >= owner.left - 0.5 && rect.right <= owner.right + 0.5
+                ? []
+                : [{
+                    label: control.getAttribute("aria-label") ??
+                      control.textContent?.trim() ?? control.tagName,
+                    left: rect.left,
+                    ownerLeft: owner.left,
+                    ownerRight: owner.right,
+                    right: rect.right,
+                  }];
+            }),
+            documentOverflow:
+              document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          };
+        });
+      expect(libraryGeometry).toEqual({
+        documentOverflow: false,
+        outside: [],
+      });
+
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { exact: true, name: "Skill library" }).click();
+      await page.getByRole("heading", { exact: true, name: "Skill library" }).waitFor();
+      await page.getByRole("button", { name: "Select library-management" }).click();
+      await page.getByRole("button", { name: "Open Skill library" }).click();
+      const skillDetails = page.getByRole("form", { name: "Skill details" });
+      await skillDetails.waitFor();
+      const executionPolicy = skillDetails.getByRole("textbox", {
+        name: "Execution policy (JSON)",
+      });
+      expect(JSON.parse(await executionPolicy.inputValue())).toEqual({
+        allowed_commands: [
+          { id: "library.read", version: "1.0.0" },
+          { id: "library.draft-upsert", version: "1.0.0" },
+          { id: "library.change-request", version: "1.0.0" },
+        ],
+        completion_artifact_kinds: ["configuration-receipt"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "library-management-worker",
+      });
+
+      await executionPolicy.fill(JSON.stringify({
+        allowed_commands: [{ id: "shell.exec", version: "1.0.0" }],
+        completion_artifact_kinds: ["configuration-receipt"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "library-management-worker",
+      }));
+      await skillDetails.getByRole("button", { name: "Save Skill draft" }).click();
+      await skillDetails.getByText("Invalid manifest").waitFor();
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 30_000);
+
+  it("bounds unified render-style management controls at 390px", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(390, 844);
+      const { page } = runtime;
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { exact: true, name: "Styles" }).click();
+      const workbench = page.getByTestId("render-style-workbench");
+      await workbench.getByRole("heading", { name: "Render styles" }).waitFor();
+
+      const workbenchGeometry = await workbench.evaluate((surface) => {
+        const owner = surface.getBoundingClientRect();
+        const controls = [...surface.querySelectorAll<HTMLElement>("button")]
+          .filter((control) => {
+            const rect = control.getBoundingClientRect();
+            const style = getComputedStyle(control);
+            return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden";
+          });
+        return {
+          controlsContained: controls.every((control) => {
+            const rect = control.getBoundingClientRect();
+            return rect.left >= owner.left - 0.5 && rect.right <= owner.right + 0.5;
+          }),
+          documentOverflow:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          cardColumns: getComputedStyle(
+            surface.querySelector<HTMLElement>(".render-style-catalog")!,
+          ).gridTemplateColumns.split(" ").length,
+          centerDetails: surface.querySelectorAll(".render-style-detail").length,
+        };
+      });
+      expect(workbenchGeometry).toEqual({
+        controlsContained: true,
+        documentOverflow: false,
+        cardColumns: 1,
+        centerDetails: 0,
+      });
+
+      await workbench.getByRole("button", { name: "Copy Editorial" }).click();
+      const editor = page.getByRole("dialog", { name: "Create style" });
+      await editor.waitFor();
+      const editorGeometry = await editor.evaluate((dialog) => {
+        const owner = dialog.getBoundingClientRect();
+        const controls = [...dialog.querySelectorAll<HTMLElement>(
+          "input, select, textarea, button",
+        )].filter((control) => control.getBoundingClientRect().width > 0);
+        return {
+          contained: owner.left >= 15.5 && owner.right <= 374.5 &&
+            owner.top >= 15.5 && owner.bottom <= 828.5,
+          controlsContained: controls.every((control) => {
+            const rect = control.getBoundingClientRect();
+            return rect.left >= owner.left - 0.5 && rect.right <= owner.right + 0.5;
+          }),
+          documentOverflow:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          moodControlHeights: [...dialog.querySelectorAll<HTMLElement>(
+            ".render-style-moods label",
+          )].map((control) => control.getBoundingClientRect().height),
+          ordinaryControlHeights: controls
+            .filter((control) => control.tagName !== "TEXTAREA" &&
+              !(control instanceof HTMLInputElement && control.type === "checkbox"))
+            .map((control) => control.getBoundingClientRect().height),
+        };
+      });
+      expect(editorGeometry.contained).toBe(true);
+      expect(editorGeometry.controlsContained).toBe(true);
+      expect(editorGeometry.documentOverflow).toBe(false);
+      expect(editorGeometry.moodControlHeights.every((height) =>
+        height >= 30 && height <= 40
+      )).toBe(true);
+      expect(
+        editorGeometry.ordinaryControlHeights.every((height) =>
+          height >= 30 && height <= 40
+        ),
+        JSON.stringify(editorGeometry.ordinaryControlHeights),
+      ).toBe(true);
+      await editor.getByRole("button", { name: "Cancel" }).click();
+      expect(await workbench.getByRole("button", { name: "Agent manage" }).count()).toBe(0);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 30_000);
+
+  it("keeps film-still Agent-length copy clear of the footer", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1920, 1080);
+      await runtime.page.goto(`${origin}${filmStillFixturePath}`, { waitUntil: "load" });
+      const geometry = await runtime.page.evaluate(async () => {
+        await globalThis.document.fonts.ready;
+        const canvas = globalThis.document.querySelector(".onepix-canvas");
+        const copy = globalThis.document.querySelector(".onepix-copy")?.getBoundingClientRect();
+        const text = globalThis.document.querySelector(".onepix-text")?.getBoundingClientRect();
+        const footer = globalThis.document.querySelector(".onepix-footer")?.getBoundingClientRect();
+        return {
+          copyBottom: copy?.bottom,
+          copyHeight: copy?.height,
+          copyTop: copy?.top,
+          footerTop: footer?.top,
+          fontReady: globalThis.document.fonts.check('400 24px "onePix Sans SC"', "智能 Agent"),
+          gridRows: canvas === null ? undefined : getComputedStyle(canvas).gridTemplateRows,
+          imageReady: [...globalThis.document.images].every(
+            (image) => image.complete && image.naturalWidth > 0,
+          ),
+          textContent: globalThis.document.querySelector(".onepix-text")?.textContent,
+          textBottom: text?.bottom,
+          titleContent: globalThis.document.querySelector("h1")?.textContent,
+        };
+      });
+
+      expect(geometry.fontReady).toBe(true);
+      expect(geometry.imageReady).toBe(true);
+      expect(geometry.titleContent).toBe(
+        "把零散灵感整理成可被理解、编辑与持续延展的完整视觉叙事",
+      );
+      expect(geometry.textContent).toContain("Memory、RAG、Tools 与 Skills");
+      expect(geometry.textBottom).toBeDefined();
+      expect(geometry.footerTop).toBeDefined();
+      expect(
+        geometry.footerTop! - geometry.textBottom!,
+        JSON.stringify(geometry),
+      ).toBeGreaterThanOrEqual(32);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it("keeps line-drawing text and footer inside the 94px horizontal safe area", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1080, 1920);
+      await runtime.page.goto(`${origin}${lineDrawingFixturePath}`, {
+        waitUntil: "load",
+      });
+      const geometry = await runtime.page.evaluate(async () => {
+        await globalThis.document.fonts.ready;
+        const selectors = [
+          ".onepix-kicker",
+          ".onepix-copy h1",
+          ".onepix-text",
+          ".onepix-footer",
+        ] as const;
+        return Object.fromEntries(
+          selectors.map((selector) => {
+            const rect = globalThis.document
+              .querySelector(selector)
+              ?.getBoundingClientRect();
+            return [
+              selector,
+              rect === undefined
+                ? undefined
+                : { left: rect.left, right: rect.right },
+            ];
+          }),
+        );
+      });
+
+      for (const [selector, box] of Object.entries(geometry)) {
+        expect(box, selector).toBeDefined();
+        expect(box!.left, `${selector} left`).toBeGreaterThanOrEqual(94);
+        expect(box!.right, `${selector} right`).toBeLessThanOrEqual(986);
+      }
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it("keeps both wide workspace separators keyboard-operable without consuming the 640px center", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1280, 800);
+      await runtime.page.getByRole("button", { name: "Collapse file panel" }).click();
+      expect(await runtime.page.evaluate(() => ({
+        contextPresent: document.querySelector(".workspace-context") !== null,
+        contextWidth: document.querySelector(".workspace-context-rail")
+          ?.getBoundingClientRect().width,
+        layoutWidth: getComputedStyle(
+          document.querySelector<HTMLElement>(".workspace-layout")!,
+        ).getPropertyValue("--workspace-context-column-width").trim(),
+        separatorCount: document.querySelectorAll('[role="separator"]').length,
+      }))).toEqual({
+        contextPresent: false,
+        contextWidth: 40,
+        layoutWidth: "40px",
+        separatorCount: 1,
+      });
+      await runtime.page.getByRole("button", { name: "Expand context panel" }).click();
+      expect(await runtime.page.evaluate(() => {
+        const layout = document.querySelector<HTMLElement>(".workspace-layout")!;
+        const sidebarBox = document.querySelector(".workspace-sidebar")!.getBoundingClientRect();
+        const centerBox = document.querySelector(".workspace-center")!.getBoundingClientRect();
+        const contextBox = document.querySelector(".workspace-context")!.getBoundingClientRect();
+        const layoutBox = layout.getBoundingClientRect();
+        return {
+          contextWidth: contextBox.width,
+          fullHeight: [sidebarBox, centerBox, contextBox].every((box) =>
+            box.top === layoutBox.top && box.bottom === layoutBox.bottom
+          ),
+          layoutWidth: getComputedStyle(layout)
+            .getPropertyValue("--workspace-context-column-width").trim(),
+          separatorCount: document.querySelectorAll('[role="separator"]').length,
+        };
+      })).toEqual({
+        contextWidth: 260,
+        fullHeight: true,
+        layoutWidth: "260px",
+        separatorCount: 2,
+      });
+      const sidebar = runtime.page.getByRole("separator", {
+        name: "Resize project sidebar",
+      });
+      const context = runtime.page.getByRole("separator", {
+        name: "Resize context panel",
+      });
+      await sidebar.focus();
+      await sidebar.press("Shift+ArrowRight");
+      await context.focus();
+      await context.press("Shift+ArrowLeft");
+      expect(await sidebar.getAttribute("aria-valuenow")).toBe("252");
+      expect(await context.getAttribute("aria-valuenow")).toBe("292");
+      expect(await runtime.page.evaluate(() => ({
+        center: document.querySelector("main")?.getBoundingClientRect().width ?? 0,
+        overflows: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      }))).toEqual({ center: 736, overflows: false });
+      await context.focus();
+      await context.press("End");
+      await sidebar.focus();
+      await sidebar.press("End");
+      await context.focus();
+      await context.press("Home");
+      expect(await sidebar.getAttribute("aria-valuenow")).toBe("360");
+      expect(await context.getAttribute("aria-valuenow")).toBe("278");
+      expect(await runtime.page.evaluate(() => {
+        const sidebarWidth = Number(document.querySelector(
+          "[aria-label='Resize project sidebar']",
+        )?.getAttribute("aria-valuenow"));
+        const contextWidth = Number(document.querySelector(
+          "[aria-label='Resize context panel']",
+        )?.getAttribute("aria-valuenow"));
+        return {
+          centralBudget: innerWidth - sidebarWidth - contextWidth - 2,
+          centerAtLeastMinimum:
+            (document.querySelector("main")?.getBoundingClientRect().width ?? 0) >= 640,
+          overflows: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      })).toEqual({ centralBudget: 640, centerAtLeastMinimum: true, overflows: false });
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it("keeps the project sidebar separator behind the opaque Skill picker shield", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1280, 800);
+      await navigateCentralSurface(runtime, "New task", 1280, 800);
+      await runtime.page.locator(".agent-planning-workspace").evaluate((workspace) => {
+        workspace.classList.add("agent-planning-workspace--conversation");
+      });
+      await runtime.page.getByRole("button", { exact: true, name: "Add skill" }).click();
+      await runtime.page.getByRole("dialog", { exact: true, name: "Skill picker" }).waitFor();
+
+      const initialValue = await runtime.page.getByRole("separator", {
+        name: "Resize project sidebar",
+      }).getAttribute("aria-valuenow");
+      const layering = await runtime.page.evaluate(() => {
+        const dialog = document.querySelector<HTMLElement>(".agent-skill-picker__popup")!;
+        const separator = document.querySelector<HTMLElement>(
+          ".workspace-resize-handle--sidebar",
+        )!;
+        const dialogBox = dialog.getBoundingClientRect();
+        const separatorBox = separator.getBoundingClientRect();
+        const intersectionTop = Math.max(dialogBox.top, separatorBox.top);
+        const intersectionBottom = Math.min(dialogBox.bottom, separatorBox.bottom);
+        const topmost = document.elementFromPoint(
+          separatorBox.left + (separatorBox.width / 2),
+          intersectionTop + ((intersectionBottom - intersectionTop) / 2),
+        );
+        return {
+          background: getComputedStyle(dialog).backgroundColor,
+          dialogCoversSeparator: topmost !== null && dialog.contains(topmost),
+          intersects: intersectionBottom > intersectionTop,
+        };
+      });
+      expect(layering.intersects).toBe(true);
+      expect(layering.dialogCoversSeparator).toBe(true);
+      expect(layering.background).not.toMatch(/rgba\([^)]*,\s*(?:0|0?\.\d+)\s*\)$/u);
+      expect(layering.background).not.toBe("transparent");
+
+      const separatorBox = await runtime.page.getByRole("separator", {
+        name: "Resize project sidebar",
+      }).boundingBox();
+      expect(separatorBox).not.toBeNull();
+      await runtime.page.mouse.move(
+        separatorBox!.x + (separatorBox!.width / 2),
+        100,
+      );
+      await runtime.page.mouse.down();
+      await runtime.page.mouse.move(separatorBox!.x + 80, 100);
+      await runtime.page.mouse.up();
+      expect(await runtime.page.getByRole("separator", {
+        name: "Resize project sidebar",
+      }).getAttribute("aria-valuenow")).toBe(initialValue);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+});

@@ -1,0 +1,24 @@
+{
+  "collection_id": "video-storytelling",
+  "description": "Practical guidance for planning clear, purposeful short-form video stories.",
+  "display_name": "Video storytelling",
+  "documents": [
+    {
+      "content": "Build the story around a visible change. Establish the starting condition, introduce the pressure or question, show the decisive action, and land on a concrete result. For short videos, earn attention with relevant motion or information rather than an unrelated hook. Make every beat advance meaning, emotion, or evidence.",
+      "display_name": "Narrative arc.md",
+      "document_id": "story.arc"
+    },
+    {
+      "content": "Plan shots by function: orientation, evidence, action, reaction, transition, or payoff. Vary scale and angle only when the change helps comprehension. Preserve screen direction and subject continuity across cuts. Reserve the clearest composition and longest readable hold for the key claim or final action.",
+      "display_name": "Shot purpose and continuity.md",
+      "document_id": "story.shots"
+    },
+    {
+      "content": "Treat voice, music, effects, captions, and image as cooperating layers. Do not make every layer repeat the same information. Leave enough time for captions to be read, keep important text inside safe areas, and check the result without sound. Use silence or reduced density to create emphasis before adding more effects.",
+      "display_name": "Rhythm and accessibility.md",
+      "document_id": "story.rhythm"
+    }
+  ],
+  "schema_version": 1,
+  "version": "1.0.0"
+}

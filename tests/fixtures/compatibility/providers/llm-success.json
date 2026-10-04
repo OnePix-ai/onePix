@@ -1,0 +1,11 @@
+{
+  "id": "chatcmpl-fixture",
+  "choices": [
+    {
+      "message": {
+        "role": "assistant",
+        "content": "Fixture response"
+      }
+    }
+  ]
+}

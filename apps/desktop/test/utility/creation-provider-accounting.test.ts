@@ -1,0 +1,87 @@
+import {z} from "zod";
+import {templateBundleRefSchema,pipelineRequestSchema} from "@onepix/domain";
+import {createHash} from "node:crypto";
+import {CreationController} from "@onepix/agent-execution";
+import {canonicalCreationValue,createBatchChildRequest,createStandardInput} from "@onepix/application";
+import {join,resolve} from "node:path";
+import {expect,it} from "vitest";
+import {FsTaskStore,FsTaskWorkspaceStore,FileTaskSessionStore,FileTaskMetadataInitializer,TaskResourceStore,FsTaskResourceUsageStore} from "@onepix/persistence";
+import {createProviderConfigSnapshot} from "@onepix/provider-adapters/snapshot";
+import type {ProviderRegistryLease} from "@onepix/model-ports";
+import {DesktopCreationEntry} from "../../src/utility/task-session/creation-entry.js";
+import {createCreationProviderAccounting} from "../../src/utility/task-session/creation-provider-accounting.js";
+import {TaskResourceUsageRecorder,createTaskResourceUsageProviderHost} from "../../src/utility/task-resource-usage.js";
+import {creationModelFixture} from "./creation-model-fixture.js";
+import {installCleanupNativeEvidence,runCleanupOwnerOperation} from "../../../../tests/support/configuration-cleanup-native-evidence.js";
+const clock={now:()=>new Date("2026-10-01T00:00:00.000Z")};
+const forbidden=():never=>{throw Error("Unrelated effect");};
+it("charges actual wrapped calls to the admitted one-click owner and reprojects only saved success",async()=>{
+ const evidence=await installCleanupNativeEvidence("provider-accounting",{evidence_root:resolve(".superpowers/sdd/2026-09-07-creation-resource-integration/asset-understanding/provider-fixtures")});
+ await runCleanupOwnerOperation(evidence,async signal=>{
+  const root=evidence.path,tasksRoot=join(root,"tasks"),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),resources=new TaskResourceStore(tasksRoot);
+  const initial=creationModelFixture({decide:forbidden,capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true}).state.current;
+  const {snapshot_id:_snapshot,...body}=initial,selection=initial.agent_defaults.planning!;
+  const snapshot=createProviderConfigSnapshot({...body,defaults:{text:selection}});
+  const taskId="task_provider_original",at=clock.now().toISOString();
+  await workspaces.create({schema_version:1,task_id:taskId,display_title:"One-click provider fixture",output_policy:"global",created_at:at,updated_at:at});
+  const entry=new DesktopCreationEntry({root,sourceTasksRoot:tasksRoot,clock,tasks,workspaces,metadata,artifacts:{list:async()=>[],get:async()=>undefined},snapshots:{retainForTasks:async()=>({snapshot,activate:async()=>{},release:async()=>{}})},kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{
+   const accepted=(async()=>{const run={schema_version:1 as const,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running" as const,origin:options?.origin,provider_invocation_scope:"direct" as const,created_at:at,updated_at:at};await tasks.saveRun(run);await new FileTaskMetadataInitializer(tasksRoot).initialize({run,request,scope:{kind:"global"}});})();return {accepted,completion:accepted};
+  }}});
+  await entry.start(taskId,{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"source film"}});
+  let dispatches=0,unknown=false;
+  const lease={snapshot,snapshot_id:snapshot.snapshot_id,defaults:snapshot.defaults,catalog:[],workflow_catalog:[],release(){},resolveText:()=>({generate:async()=>{dispatches++;if(unknown)throw Error("Original provider response lost");return {adapter:{id:"controlled-text",version:"1.0.0"},diagnostics:[],response_format:"text",response:"Observed output"};}})} as unknown as ProviderRegistryLease;
+  const recorder=new TaskResourceUsageRecorder({clock:{now:()=>1},epoch_id:`task_usage_epoch_${"a".repeat(26)}`,store:new FsTaskResourceUsageStore(tasksRoot)});
+  const wrap=()=>createTaskResourceUsageProviderHost({accounting:createCreationProviderAccounting({entry:()=>entry,resources}),recorder,host:{retainCurrent:()=>lease,retainAgentCurrent:()=>lease,restore:async()=>lease}}).retainCurrent().resolveText(selection);
+  const request={task_id:taskId,correlation_id:`correlation_${"a".repeat(26)}`,selection,prompt:"Use admitted source",response_format:"text" as const,max_output_tokens:32,temperature:0};
+  expect(await wrap().generate(request,signal)).toMatchObject({response:"Observed output"});
+  expect(await wrap().generate(request,signal)).toMatchObject({response:"Observed output"});expect(dispatches).toBe(1);
+  await wrap().generate({...request,correlation_id:`correlation_${"b".repeat(26)}`},signal);expect(dispatches).toBe(2);
+  const admission=(await entry.originalAdmission(taskId))!,state=(await entry.sessions.get(admission.task_session_id))!;
+  expect(state.parent_allowance?.max_calls).toBe(1000);expect(state.session.confirmations).toEqual([]);expect(state.operations[0]?.provider_calls).toHaveLength(2);
+  expect(state.operations[0]?.provider_calls?.every(call=>call.status==="succeeded"&&call.result_ref?.task_id===taskId)).toBe(true);
+  unknown=true;const lost={...request,correlation_id:`correlation_${"c".repeat(26)}`};await expect(wrap().generate(lost,signal)).rejects.toThrow("Original provider response lost");await expect(wrap().generate(lost,signal)).rejects.toThrow("creation_provider_outcome_unknown");expect(dispatches).toBe(3);
+  await expect(wrap().generate({...request,task_id:"task_missing_run"},signal)).rejects.toThrow("creation_provider_run_missing");
+  await expect(createCreationProviderAccounting({entry:()=>entry,resources}).run({capability:"text",request:{...request,correlation_id:`correlation_${"e".repeat(26)}`},snapshot:{...snapshot,revision:99}},signal,async()=>{dispatches++;return {}; })).rejects.toThrow("creation_provider_snapshot_changed");
+  const current=(await entry.sessions.get(admission.task_session_id))!;
+  await expect(entry.sessions.reviseDocument({task_session_id:admission.task_session_id,expected_revision:current.revision,operation_id:"user_changes_work",document:{...current.document,revision:current.document.revision+1,brief:{...current.document.brief,title:"New user work revision"}}})).rejects.toThrow("ACTIVE_OPERATION");
+  await entry.cancel(taskId);await expect(wrap().generate({...request,correlation_id:`correlation_${"d".repeat(26)}`},signal)).rejects.toThrow();expect(dispatches).toBe(3);
+ },{deadline_ms:90000});
+},110000);
+
+it("keeps both actual approved batch parent and child cancellation boundaries",async()=>{
+ const evidence=await installCleanupNativeEvidence("provider-batch",{evidence_root:resolve(".superpowers/sdd/2026-09-07-creation-resource-integration/asset-understanding/provider-fixtures")});
+ await runCleanupOwnerOperation(evidence,async signal=>{
+  const root=evidence.path,tasksRoot=join(root,"tasks"),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),resources=new TaskResourceStore(tasksRoot);
+  const initial=creationModelFixture({decide:forbidden,capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true}).state.current;
+  const {snapshot_id:_snapshot,...body}=initial,selection=initial.agent_defaults.planning!,snapshot=createProviderConfigSnapshot({...body,defaults:{text:selection}});
+  const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex"),at=clock.now().toISOString();
+  const entry=new DesktopCreationEntry({root,sourceTasksRoot:tasksRoot,clock,tasks,workspaces,metadata,artifacts:{list:async()=>[],get:async()=>undefined},snapshots:{retainForTasks:async()=>({snapshot,activate:async()=>{},release:async()=>{}})},kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{
+   const accepted=(async()=>{const run={schema_version:1 as const,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running" as const,origin:options?.origin,provider_invocation_scope:"agent-interactive" as const,created_at:at,updated_at:at};await tasks.saveRun(run);await new FileTaskMetadataInitializer(tasksRoot).initialize({run,request,scope:{kind:"global"}});})();return {accepted,completion:accepted};
+  }}});
+  const batchId="task_original_batch",operationId=`plan_${hash(batchId).slice(0,40)}`,bundleDigest="b".repeat(64),template=templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"f".repeat(64)});
+  const configuration={template,authoring:{schema_version:1 as const,narration:false,visual_kind:"image" as const},text_selection:selection,visual:selection};
+  const batch={schema_version:2 as const,configuration,topics:["First","Second"]},budget={max_approval_points:0,max_cost_microunits:0,max_time_ms:10000,max_tool_calls:8};
+  await workspaces.create({schema_version:1,task_id:batchId,display_title:"Approved batch",output_policy:"global",created_at:at,updated_at:at});
+  const original=await entry.prepareApproved({task_id:batchId,operation_id:operationId,request:{kind:"batch",input:z.record(z.string(),z.json()).parse(batch)},budget:{max_calls:8,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},estimated_cost:{kind:"unknown"}});
+  const bundle={schema_version:1,agent_session_id:`agt_${"a".repeat(32)}`,bundle_digest:bundleDigest,context_digest:"b".repeat(64),model_digest:"c".repeat(64),prompt_digest:"d".repeat(64),registry_digest:"e".repeat(64),skill_set_digest:"f".repeat(64),plan_id:`pln_${"a".repeat(32)}`,status:"awaiting_approval",citations:[],execution_request:{kind:"batch",input:batch},skill:{id:"creator",version:"1.0.0"},plan:{schema_version:1,approval_points:[],budget,capability_requirements:["batch"],constraints:{},estimates:{approval_points:0,cost_microunits:0,time_ms:100,tool_calls:1},max_steps:1,pipeline:{id:"standard",version:"1.0.0"},steps:[{description:"Create",id:"generate",stage:"generate_content",tools:[{id:"content.generate",version:"1.0.0"}],version:"1.0.0"}],target_artifacts:[{kind:"video",path:"output.mp4"}]}};
+  const controller=new CreationController({sessions:entry.sessions,clock,admissions:entry.admissions,journal:entry.journal,plans:{resolve:async()=>({plan_revision:0,bundle,input:{...original,provider_snapshot:{id:snapshot.snapshot_id,digest:hash(snapshot)}}})},kernel:{id:"desktop_pipeline",submit:async()=>({status:"running",provider_receipt:batchId}),lookup:async()=>({status:"running",provider_receipt:batchId})}});
+  await controller.approvePlan({task_session_id:original.task_session_id,operation_id:operationId,expected_revision:(await entry.sessions.get(original.task_session_id))!.revision,plan_id:bundle.plan_id,plan_revision:0,approval_id:"human_approval"});
+  const ids=batch.topics.map((_,index)=>`task_${createHash("sha256").update(`${bundleDigest}:child-${index}`).digest("hex").slice(0,26)}`),grant=entry.prepareBatchChildren(ids,snapshot,"agent-interactive",batchId);
+  for(const [index,id] of ids.entries()){
+   await workspaces.create({schema_version:1,task_id:id,display_title:batch.topics[index]!,output_policy:"global",created_at:at,updated_at:at});
+   const request=pipelineRequestSchema.parse({schema_version:1 as const,pipeline_id:"standard",pipeline_version:"1.0.0",input:createStandardInput(createBatchChildRequest(configuration,batch.topics[index]!,undefined),{defaultTemplate:template})});
+   if(index===0)await expect(entry.startBatchChild(id,{...request,input:{...request.input,text:"Forged child"}},grant)).rejects.toThrow("approved_batch_child_request_mismatch");
+   await entry.startBatchChild(id,request,grant);
+  }
+  let dispatches=0;const accounting=createCreationProviderAccounting({entry:()=>entry,resources});
+  const call=(id:string,correlation:string)=>accounting.run({capability:"text",snapshot,request:{task_id:id,correlation_id:correlation,selection}},signal,async()=>{dispatches++;return {observed:true};});
+  await call(ids[0]!,"original_child_1");await entry.cancel(ids[0]!);
+  await expect(call(ids[0]!,"cancelled_child_1")).rejects.toThrow();
+  await call(ids[1]!,"original_child_2");
+  await controller.cancel({task_session_id:original.task_session_id,operation_id:"human_cancel_parent"});
+  await expect(call(ids[1]!,"cancelled_parent_child_2")).rejects.toThrow();expect(dispatches).toBe(2);
+  const state=(await entry.sessions.get(original.task_session_id))!;
+  expect(state.operations[0]!.provider_calls?.map(call=>call.provider_task_id)).toEqual(ids);
+  expect(state.operations[0]!.provider_calls?.every(call=>call.result_ref?.task_id===call.provider_task_id)).toBe(true);
+ },{deadline_ms:90000});
+},110000);

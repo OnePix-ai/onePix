@@ -1,0 +1,549 @@
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type {
+  ModelDescriptor,
+  ProviderConfigSnapshot,
+  SafeProviderProfileV4,
+} from "@onepix/model-ports";
+import {
+  assertProfileMatchesTemplate,
+  createProfileFromTemplate,
+  createProviderConfigSnapshot,
+  dashScopeImageParameterValidator,
+  dashScopeVideoParameterValidator,
+  dashScopeVisionParameterValidator,
+  klingVideoParameterValidator,
+  listTokenPlanReviewedModelDescriptors,
+  openAiImageParameterValidator,
+  ProviderConcurrencyRegistry,
+  seedanceVideoParameterValidator,
+  seedreamImageParameterValidator,
+  type DirectMediaResultMaterializer,
+  type DirectMediaTaskBindingStore,
+  type ProviderSemaphoreClock,
+} from "@onepix/provider-adapters";
+import type {
+  ProviderHttpTransport,
+  ProviderMediaHttpTransport,
+} from "@onepix/provider-adapters/node";
+import { FsArtifactStore } from "@onepix/persistence";
+import { describe, expect, it, vi } from "vitest";
+
+import { createUtilityDirectMediaComposition } from "../src/utility/provider/direct-media-composition.js";
+import {
+  createUtilityDirectMediaResultMaterializer,
+} from "../src/utility/provider/direct-media-resources.js";
+import {
+  createVerifiedDirectMediaOutputRetriever,
+} from "../src/utility/provider/workflow-resources.js";
+
+const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
+const PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
+const LIMITS = {
+  concurrency: 2,
+  connect_timeout_ms: 100,
+  first_byte_timeout_ms: 100,
+  idle_timeout_ms: 100,
+  max_attempts: 2,
+  retry_base_delay_ms: 1,
+  retry_max_delay_ms: 10,
+  total_timeout_ms: 1_000,
+} as const;
+
+describe("Utility direct-media composition", () => {
+  it("constructs all exact production registrations without network I/O", () => {
+    const profiles = [
+      openAiProfile(),
+      dashScopeProfile(),
+      arkProfile(),
+      klingProfile(),
+      tokenPlanProfile(),
+    ] as const;
+    const policies: string[] = [];
+    const request = vi.fn();
+    const composition = createUtilityDirectMediaComposition({
+      bindings: bindingStore(),
+      clock: providerClock(),
+      createMaterializer(_profile, policyId) {
+        policies.push(policyId);
+        return materializer();
+      },
+      media: { request } as unknown as ProviderMediaHttpTransport,
+      observations: {
+        async observeFailure() {
+          throw new Error("not called during registration");
+        },
+      },
+      poll_interval_ms: 1,
+      recovery: {
+        async discoverForTaskSnapshot() {
+          return undefined;
+        },
+      },
+      resources: {
+        async resolve() {
+          throw new Error("not called during registration");
+        },
+      },
+      sleeper: {
+        async sleep() {},
+      },
+    });
+
+    const registrations = profiles.map((source, index) => {
+      const selectedSnapshot = providerSnapshot(source, index + 1);
+      const profile = selectedSnapshot.profiles[0]!;
+      const registration = composition.createRegistration({
+        concurrency: new ProviderConcurrencyRegistry(providerClock()),
+        http: { request } as unknown as ProviderHttpTransport,
+        profile,
+        snapshot: selectedSnapshot,
+      });
+      composition.validate(profile, selectedSnapshot);
+      return registration;
+    });
+
+    expect(registrations.map(({ descriptor }) => descriptor.provider_id)).toEqual([
+      "openai-image",
+      "dashscope",
+      "volcengine-ark",
+      "kling",
+      "aliyun-token-plan",
+    ]);
+    expect(registrations.map(({ connection }) => connection.mode)).toEqual([
+      "remote-safe",
+      "local-validation",
+      "local-validation",
+      "local-validation",
+      "remote-safe",
+    ]);
+    expect(registrations.map(({ directMediaBindings }) =>
+      directMediaBindings?.map(({ protocol }) => protocol.capability)
+    )).toEqual([
+      ["image"],
+      ["vision", "image", "video"],
+      ["image", "video"],
+      ["video"],
+      [
+        "vision", "vision", "vision",
+        "image", "image", "image",
+        "video", "video", "video",
+      ],
+    ]);
+    expect(registrations.at(-1)?.createTranscription).toBeTypeOf("function");
+    expect(policies).toEqual([
+      "base64-only",
+      "base64-only",
+      "dashscope-managed",
+      "dashscope-managed",
+      "ark-managed",
+      "ark-managed",
+      "kling-managed",
+      "kling-managed",
+      "dashscope-managed",
+    ]);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps a disabled exact profile catalogued but non-runnable", () => {
+    const disabled: SafeProviderProfileV4 = { ...openAiProfile(), enabled: false };
+    const selectedSnapshot = providerSnapshot(disabled, 10);
+    const composition = compositionFixture();
+
+    const registration = composition.createRegistration({
+      concurrency: {} as never,
+      http: {} as ProviderHttpTransport,
+      profile: selectedSnapshot.profiles[0]!,
+      snapshot: selectedSnapshot,
+    });
+
+    expect(registration.directMediaBindings).toHaveLength(1);
+    expect(registration.createImage).toBeTypeOf("function");
+    expect(() => composition.validate(
+      selectedSnapshot.profiles[0]!,
+      selectedSnapshot,
+    )).toThrow(TypeError);
+  });
+
+  it("keeps a disabled Token Plan profile dormant without constructing media resources", () => {
+    const profile = createProfileFromTemplate({
+      alias: "Token Plan",
+      profile_id: PROFILE_ID,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const selectedSnapshot = providerSnapshot(profile, 11);
+    const createMaterializer = vi.fn(() => materializer());
+    const composition = createUtilityDirectMediaComposition({
+      bindings: bindingStore(),
+      clock: providerClock(),
+      createMaterializer,
+      media: { async request() { throw new Error("unexpected HTTP"); } },
+      observations: {
+        async observeFailure() {
+          throw new Error("unexpected observation");
+        },
+      },
+      poll_interval_ms: 1,
+      recovery: { async discoverForTaskSnapshot() { return undefined; } },
+      resources: {
+        async resolve() {
+          throw new Error("unexpected resource resolution");
+        },
+      },
+      sleeper: { async sleep() {} },
+    });
+
+    const registration = composition.createRegistration({
+      concurrency: new ProviderConcurrencyRegistry(providerClock()),
+      http: {
+        async request() { throw new Error("unexpected HTTP"); },
+      } as unknown as ProviderHttpTransport,
+      profile: selectedSnapshot.profiles[0]!,
+      snapshot: selectedSnapshot,
+    });
+
+    expect(registration.directMediaBindings).toHaveLength(0);
+    expect(createMaterializer).not.toHaveBeenCalled();
+  });
+
+  it("defers enabled Token Plan media materialization until a provider result exists", () => {
+    const selectedSnapshot = providerSnapshot(tokenPlanProfile(), 12);
+    const createMaterializer = vi.fn(() => materializer());
+    const composition = createUtilityDirectMediaComposition({
+      bindings: bindingStore(),
+      clock: providerClock(),
+      createMaterializer,
+      media: { async request() { throw new Error("unexpected HTTP"); } },
+      observations: {
+        async observeFailure() {
+          throw new Error("unexpected observation");
+        },
+      },
+      poll_interval_ms: 1,
+      recovery: { async discoverForTaskSnapshot() { return undefined; } },
+      resources: {
+        async resolve() {
+          throw new Error("unexpected resource resolution");
+        },
+      },
+      sleeper: { async sleep() {} },
+    });
+
+    const registration = composition.createRegistration({
+      concurrency: new ProviderConcurrencyRegistry(providerClock()),
+      http: { async request() { throw new Error("unexpected HTTP"); } } as unknown as ProviderHttpTransport,
+      profile: selectedSnapshot.profiles[0]!,
+      snapshot: selectedSnapshot,
+    });
+
+    expect(registration.directMediaBindings).toHaveLength(9);
+    expect(createMaterializer).not.toHaveBeenCalled();
+  });
+
+  it("constructs the concrete Token Plan output resources used by Utility", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-token-plan-media-"));
+    const tasksRoot = join(root, "tasks");
+    const mediaRoot = join(root, "media");
+    await mkdir(tasksRoot, { recursive: true });
+    await mkdir(mediaRoot, { recursive: true });
+    try {
+      const profile = tokenPlanProfile();
+      const urlRetriever = createVerifiedDirectMediaOutputRetriever({
+        outputPolicy: {
+          endpoint_origin: profile.endpoint.origin,
+          policy_id: "dashscope-managed",
+          result_origins: profile.result_origins,
+        },
+        utilityRoot: mediaRoot,
+      });
+
+      expect(() => createUtilityDirectMediaResultMaterializer({
+        artifactStore: new FsArtifactStore(tasksRoot, { now: () => new Date(0) }),
+        ids: {
+          nextArtifactId: () => "art_01j00000000000000000000000",
+          nextCorrelationId: () => "correlation_01j00000000000000000000000",
+        },
+        async resolveRuntime(): Promise<never> {
+          throw new Error("runtime resolution is outside construction");
+        },
+        urlRetriever,
+        utilityRoot: mediaRoot,
+      })).not.toThrow();
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("delegates restart discovery with the complete original snapshot", async () => {
+    const selectedSnapshot = providerSnapshot(klingProfile(), 20);
+    const discover = vi.fn(async () => undefined);
+    const composition = compositionFixture(discover);
+
+    await expect(composition.recover(
+      "task_01j00000000000000000000000",
+      selectedSnapshot,
+    )).resolves.toBeUndefined();
+    expect(discover).toHaveBeenCalledWith({
+      snapshot: selectedSnapshot,
+      task_id: "task_01j00000000000000000000000",
+    });
+  });
+});
+
+function compositionFixture(
+  discoverForTaskSnapshot = async () => undefined,
+) {
+  return createUtilityDirectMediaComposition({
+    bindings: bindingStore(),
+    clock: providerClock(),
+    createMaterializer: () => materializer(),
+    media: { async request() { throw new Error("unexpected HTTP"); } },
+    observations: {
+      async observeFailure() {
+        throw new Error("unexpected observation");
+      },
+    },
+    poll_interval_ms: 1,
+    recovery: { discoverForTaskSnapshot },
+    resources: {
+      async resolve() {
+        throw new Error("unexpected resource resolution");
+      },
+    },
+    sleeper: { async sleep() {} },
+  });
+}
+
+function providerClock(): ProviderSemaphoreClock {
+  return {
+    clearTimeout() {},
+    now: () => 0,
+    setTimeout: () => 1,
+  };
+}
+
+function bindingStore(): DirectMediaTaskBindingStore {
+  const unexpected = async (): Promise<never> => {
+    throw new Error("unexpected binding operation");
+  };
+  return {
+    bind: unexpected,
+    complete: unexpected,
+    require: unexpected,
+    transition: unexpected,
+  };
+}
+
+function materializer(): DirectMediaResultMaterializer {
+  return {
+    async materialize() {
+      throw new Error("unexpected materialization");
+    },
+  };
+}
+
+function providerSnapshot(
+  profile: SafeProviderProfileV4,
+  revision: number,
+): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    defaults: {},
+    profiles: [profile],
+    revision,
+    agent_defaults: {},
+    schema_version: 6,
+  });
+}
+
+function model(input: Omit<ModelDescriptor, "verified">): ModelDescriptor {
+  return { ...input, verified: true };
+}
+
+function tokenPlanProfile(): SafeProviderProfileV4 {
+  const created = createProfileFromTemplate({
+    alias: "Token Plan",
+    profile_id: PROFILE_ID,
+    template_id: "aliyun-token-plan-personal",
+  });
+  return assertProfileMatchesTemplate({
+    ...created,
+    credential_ref: CREDENTIAL_REF,
+    enabled: true,
+    models: listTokenPlanReviewedModelDescriptors(),
+  });
+}
+
+function openAiProfile(): SafeProviderProfileV4 {
+  const adapter = { id: "openai-image", version: "1.0.0" } as const;
+  return {
+    adapter,
+    alias: "OpenAI Image",
+    config: {},
+    credential_kind: "bearer",
+    credential_ref: CREDENTIAL_REF,
+    display_name: "OpenAI Image",
+    enabled: true,
+    endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
+    limits: LIMITS,
+    models: [model({
+      adapter,
+      capabilities: ["image"],
+      input_modalities: ["text", "image"],
+      model_id: "gpt-image-2",
+      output_modalities: ["image"],
+      parameter_schema: openAiImageParameterValidator.parameter_schema,
+      provider_id: "openai-image",
+      version: "2026-04-21",
+    })],
+    profile_id: PROFILE_ID,
+    provider_id: "openai-image",
+    result_origins: [],
+    template_id: "openai-image",
+    template_version: 1,
+  };
+}
+
+function dashScopeProfile(): SafeProviderProfileV4 {
+  const adapter = { id: "dashscope-media", version: "1.0.0" } as const;
+  const visionParameters = dashScopeVisionParameterValidator(
+    "qwen3.5-plus-2026-02-15",
+  )!;
+  const imageParameters = dashScopeImageParameterValidator("wan2.7-image")!;
+  const videoParameters = dashScopeVideoParameterValidator(
+    "wan2.7-t2v-2026-06-12",
+  )!;
+  return {
+    adapter,
+    alias: "DashScope",
+    config: {},
+    credential_kind: "bearer",
+    credential_ref: CREDENTIAL_REF,
+    display_name: "DashScope",
+    enabled: true,
+    endpoint: {
+      kind: "https",
+      origin: "https://dashscope.aliyuncs.com",
+      proxy: null,
+    },
+    limits: LIMITS,
+    models: [
+      model({
+        adapter,
+        capabilities: ["vision"],
+        input_modalities: ["text", "image", "video"],
+        model_id: "qwen3.5-plus-2026-02-15",
+        output_modalities: ["text", "json"],
+        parameter_schema: visionParameters.parameter_schema,
+        provider_id: "dashscope",
+        version: "2026-02-15",
+      }),
+      model({
+        adapter,
+        capabilities: ["image"],
+        input_modalities: ["text", "image"],
+        model_id: "wan2.7-image",
+        output_modalities: ["image"],
+        parameter_schema: imageParameters.parameter_schema,
+        provider_id: "dashscope",
+        version: "2026-01-01",
+      }),
+      model({
+        adapter,
+        capabilities: ["video"],
+        input_modalities: ["text", "audio"],
+        model_id: "wan2.7-t2v-2026-06-12",
+        output_modalities: ["video"],
+        parameter_schema: videoParameters.parameter_schema,
+        provider_id: "dashscope",
+        version: "2026-06-12",
+      }),
+    ],
+    profile_id: PROFILE_ID,
+    provider_id: "dashscope",
+    result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"],
+    template_id: "dashscope-media",
+    template_version: 1,
+  };
+}
+
+function arkProfile(): SafeProviderProfileV4 {
+  const adapter = { id: "volcengine-ark-media", version: "1.0.0" } as const;
+  return {
+    adapter,
+    alias: "Volcengine Ark",
+    config: {},
+    credential_kind: "bearer",
+    credential_ref: CREDENTIAL_REF,
+    display_name: "Volcengine Ark",
+    enabled: true,
+    endpoint: {
+      kind: "https",
+      origin: "https://ark.cn-beijing.volces.com",
+      proxy: null,
+    },
+    limits: LIMITS,
+    models: [
+      model({
+        adapter,
+        capabilities: ["image"],
+        input_modalities: ["text", "image"],
+        model_id: "doubao-seedream-5-0-260128",
+        output_modalities: ["image"],
+        parameter_schema: seedreamImageParameterValidator.parameter_schema,
+        provider_id: "volcengine-ark",
+        version: "260128",
+      }),
+      model({
+        adapter,
+        capabilities: ["video"],
+        input_modalities: ["text", "image"],
+        model_id: "doubao-seedance-2-0-260128",
+        output_modalities: ["video"],
+        parameter_schema: seedanceVideoParameterValidator.parameter_schema,
+        provider_id: "volcengine-ark",
+        version: "260128",
+      }),
+    ],
+    profile_id: PROFILE_ID,
+    provider_id: "volcengine-ark",
+    result_origins: ["https://ark.cn-beijing.volces.com"],
+    template_id: "volcengine-ark-media",
+    template_version: 1,
+  };
+}
+
+function klingProfile(): SafeProviderProfileV4 {
+  const adapter = { id: "kling-video", version: "1.0.0" } as const;
+  return {
+    adapter,
+    alias: "Kling Video",
+    config: {},
+    credential_kind: "kling-access-secret",
+    credential_ref: CREDENTIAL_REF,
+    display_name: "Kling Video",
+    enabled: true,
+    endpoint: {
+      kind: "https",
+      origin: "https://api-beijing.klingai.com",
+      proxy: null,
+    },
+    limits: LIMITS,
+    models: [model({
+      adapter,
+      capabilities: ["video"],
+      input_modalities: ["text", "image"],
+      model_id: "kling-v3",
+      output_modalities: ["video"],
+      parameter_schema: klingVideoParameterValidator.parameter_schema,
+      provider_id: "kling",
+      version: "2026-01-01",
+    })],
+    profile_id: PROFILE_ID,
+    provider_id: "kling",
+    result_origins: ["https://cdn.klingai.com"],
+    template_id: "kling-video",
+    template_version: 1,
+  };
+}

@@ -1,0 +1,1015 @@
+import {NativeSourceClient} from "../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
+import {testRecordLeaseResolver} from "../../../tests/support/configure-record-lease.js";
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  type FileHandle,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+import {
+  agentDocumentViewSchema,
+  projectFilePageSchema,
+  projectFilePreviewSchema,
+  projectResourceValueSchema,
+  type AgentDocumentViewV1,
+  type WorkspaceFileScopeV1,
+} from "@onepix/contracts";
+import { resourceRefSchema, type ResourceRef } from "@onepix/domain";
+import type {
+  ProjectRepository,
+  StoredProjectV1,
+  TaskResourceImportSource,
+} from "@onepix/persistence";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  createProjectDirectoryScanLimiter,
+  ProjectFileService,
+  ProjectFileServiceError,
+} from "../src/main/project-file-service.js";
+import { ProjectPreviewProtocol } from "../src/main/project-preview-protocol.js";
+
+const nativeSource=new NativeSourceClient(testRecordLeaseResolver);
+let originalProjectIdentity="";
+let globalRootIdentity="";
+const PROJECT_ID = "project_01k00000000000000000000000";
+const TASK_ID = "task_01k00000000000000000000000";
+const PNG = Uint8Array.from(Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+));
+const execFileAsync = promisify(execFile);
+
+function project(rootPath: string, revision = 0): StoredProjectV1 {
+  return Object.freeze({
+    created_at: "2026-08-13T00:00:00.000Z",
+    display_name: "Launch",
+    project_id: PROJECT_ID,
+    revision,
+    root_path: rootPath,
+    root_identity:originalProjectIdentity,
+    schema_version: 1,
+    updated_at: "2026-08-13T00:00:00.000Z",
+  });
+}
+
+describe("ProjectFileService", () => {
+  let temporaryRoot = "";
+  let projectRoot = "";
+  let globalRoot = "";
+  let currentProject: StoredProjectV1;
+  let now = Date.parse("2026-08-13T00:00:00.000Z");
+  let nextNode = 0;
+  let nextCursor = 0;
+  let nextPreview = 0;
+  let imported: { readonly source: TaskResourceImportSource; readonly taskId: string }[];
+  let ingested: Array<{
+    readonly bytes: Uint8Array;
+    readonly display_name: string;
+    readonly scope: string;
+  }>;
+  const openPath = vi.fn(async () => "");
+
+  beforeEach(async () => {
+    temporaryRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-project-files-")));
+    projectRoot = join(temporaryRoot, "project");
+    globalRoot = join(temporaryRoot, "global");
+    await mkdir(join(projectRoot, "素材"), { recursive: true });
+    await mkdir(globalRoot);
+    await mkdir(join(projectRoot, ".onepix"));
+    await writeFile(join(projectRoot, "brief.txt"), "Project brief");
+    await writeFile(join(projectRoot, ".hidden.txt"), "hidden");
+    await writeFile(join(projectRoot, ".onepix.json"), "{}");
+    await writeFile(join(projectRoot, ".onepix", "private.txt"), "private");
+    await writeFile(join(projectRoot, "素材", "frame.png"), PNG);
+    await writeFile(join(globalRoot, "brief.txt"), "Global brief");
+    await mkdir(join(globalRoot, "素材"));
+    originalProjectIdentity=await nativeSource.root(projectRoot);globalRootIdentity=await nativeSource.root(globalRoot);
+    currentProject = project(projectRoot);
+    now = Date.parse("2026-08-13T00:00:00.000Z");
+    nextNode = 0;
+    nextCursor = 0;
+    nextPreview = 0;
+    imported = [];
+    ingested = [];
+    openPath.mockClear();
+  });
+
+  afterEach(async () => {
+    // Preserve original fixture bytes, including failures.
+    vi.restoreAllMocks();
+  });
+
+  function repository(): ProjectRepository {
+    return {
+      create: vi.fn(),
+      get: vi.fn(async (projectId) =>
+        projectId === PROJECT_ID ? currentProject : undefined
+      ),
+      list: vi.fn(async () => [currentProject]),
+      relocate: vi.fn(),
+      remove: vi.fn(),
+      rename: vi.fn(),
+    };
+  }
+
+  function id(prefix: string, value: number): string {
+    return `${prefix}_${value.toString(36).padStart(26, "0")}`;
+  }
+
+  function harness(serviceOverrides: Record<string, unknown> = {}) {
+    const projects = repository();
+    const previewProtocol = new ProjectPreviewProtocol({
+      clock: { now: () => new Date(now) },
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
+      nextPreviewId: () => id("project_preview", nextPreview++),
+      projects,
+    });
+    const service = new ProjectFileService({
+      agentDocuments: {
+        deleteIfOwned: async () => false,
+        ingest: async (input) => {
+          ingested.push(input);
+          return { ownership: Object.freeze({}), view: agentDocumentViewSchema.parse({
+            display_label: input.display_name,
+            document_id: `doc_${"d".repeat(32)}`,
+            scope: input.scope === "user:global"
+              ? { id: "global", kind: "user" }
+              : { id: PROJECT_ID, kind: "project" },
+            source_sha256: createHash("sha256").update(input.bytes).digest("hex"),
+          }) };
+        },
+      },
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
+      nextCursorId: () => id("project_cursor", nextCursor++),
+      nextNodeId: () => id("project_node", nextNode++),
+      previewProtocol,
+      projects,
+      resources: {
+        import: async (taskId, source) => {
+          imported.push({ source, taskId });
+          await source.assertIdentity();
+          const metadata = await source.handle.stat();
+          const bytes = new Uint8Array(metadata.size);
+          await source.handle.read(bytes, 0, bytes.byteLength, 0);
+          await source.assertIdentity();
+          return resourceRefSchema.parse({
+            digest: createHash("sha256").update(bytes).digest("hex"),
+            id: `res_${"r".repeat(26)}`,
+            schema_version: 1,
+            task_id: taskId,
+          });
+        },
+      },
+      shell: { openPath },
+      ...serviceOverrides,
+    } as ConstructorParameters<typeof ProjectFileService>[0]);
+    return { previewProtocol, service };
+  }
+
+  async function list(
+    service: ProjectFileService,
+    scope: WorkspaceFileScopeV1 = { kind: "project", project_id: PROJECT_ID },
+    parentNodeId: string | null = null,
+    cursor: string | null = null,
+  ) {
+    return service.list({ cursor, parent_node_id: parentNodeId, scope });
+  }
+
+  it("resolves relative stat and ranged text through the existing panel authority", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    const panel = await list(service, scope);
+    const stat = await service.statRelative({ scope, relative_path: "brief.txt" });
+    expect(stat.node.node_id).toBe(panel.items.find((node) => node.label === "brief.txt")?.node_id);
+    expect(stat.sha256).toBe(createHash("sha256").update("Project brief").digest("hex"));
+    expect(await service.readRelativeText({ scope, relative_path: "brief.txt", offset: 8, length: 5 }))
+      .toMatchObject({ text: "brief", offset: 8, byte_length: 5, total_bytes: 13, sha256: stat.sha256 });
+    expect(await service.readRelativeText({ scope: { kind: "global" }, relative_path: "brief.txt", offset: 0, length: 6 }))
+      .toMatchObject({ text: "Global", total_bytes: 12 });
+  });
+
+  it("retains an unrelated directory cursor while retiring the changed parent cursor", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    for (const name of ["A", "B"]) {
+      await mkdir(join(projectRoot, name));
+      await Promise.all(Array.from({ length: 201 }, (_, index) => writeFile(join(projectRoot, name, `${index.toString().padStart(3, "0")}.txt`), "text")));
+    }
+    const root = await list(service, scope), a = root.items.find(node => node.label === "A")!, b = root.items.find(node => node.label === "B")!;
+    const firstA = await list(service, scope, a.node_id), firstB = await list(service, scope, b.node_id);
+    service.invalidatePaths(scope, ["A/000.txt"]);
+    await expect(list(service, scope, null, firstA.cursor)).rejects.toBeInstanceOf(ProjectFileServiceError);
+    expect((await list(service, scope, null, firstB.cursor)).items).toHaveLength(1);
+  });
+
+  it("bounds whole-source digest work for tiny ranges and observes cancellation within hashing", async () => {
+    const { service } = harness(); const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    await expect(service.statRelative({ scope, relative_path: "brief.txt", max_bytes: 4 })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    await expect(service.readRelativeText({ scope, relative_path: "brief.txt", offset: 0, length: 1, max_bytes: 4 })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    const { open } = await import("node:fs/promises");
+    const handle = await open(join(projectRoot, "cancel.txt"), "w+"); await handle.truncate(262144);
+    const controller = new AbortController(); let digestReads = 0;
+    const originalOpen = nativeSource.openFile.bind(nativeSource);
+    const spy = vi.spyOn(nativeSource, "openFile").mockImplementation(async request => {
+      expect(request.signal).toBe(controller.signal);
+      const reader=await originalOpen(request);
+      return {...reader,read:async(...args:Parameters<typeof reader.read>)=>{const result=await reader.read(...args);digestReads++;controller.abort();return result;}};
+    });
+    try { await expect(service.statRelative({ scope, relative_path: "cancel.txt", max_bytes: 262144, signal: controller.signal })).rejects.toBeInstanceOf(ProjectFileServiceError); expect(digestReads).toBe(1); }
+    finally { spy.mockRestore(); await handle.close(); }
+  });
+
+  it("invalidates only changed path identities while retaining unaffected discovery nodes", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    await writeFile(join(projectRoot, "untouched.txt"), "untouched");
+    const before = await list(service, scope);
+    const original = before.items.find(node => node.relative_path === "brief.txt")!;
+    const untouched = before.items.find(node => node.relative_path === "untouched.txt")!;
+    await writeFile(join(projectRoot, "brief.txt"), "changed original");
+    service.invalidatePaths(scope, ["brief.txt"]);
+    const after = await list(service, scope);
+    expect(after.items.find(node => node.relative_path === "brief.txt")?.node_id).not.toBe(original.node_id);
+    expect(after.items.find(node => node.relative_path === "untouched.txt")?.node_id).toBe(untouched.node_id);
+    await expect(service.preview({ scope, node_id: original.node_id })).rejects.toBeInstanceOf(ProjectFileServiceError);
+  });
+
+  it("rejects private, escaping, linked and oversized relative reads", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    await symlink(join(globalRoot, "brief.txt"), join(projectRoot, "linked.txt"));
+    await link(join(globalRoot, "brief.txt"), join(projectRoot, "hard.txt"));
+    for (const relative_path of ["../global/brief.txt", "/brief.txt", ".onepix/private.txt", "linked.txt", "hard.txt", "素材/../brief.txt"]) {
+      await expect(service.statRelative({ scope, relative_path })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    }
+    await expect(service.readRelativeText({ scope, relative_path: "brief.txt", offset: 0, length: 262145 }))
+      .rejects.toBeInstanceOf(ProjectFileServiceError);
+  });
+
+  it("bounds recursive discovery and refreshes changed panel identities without rebinding old ids", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    const original = await service.statRelative({ scope, relative_path: "brief.txt" });
+    await writeFile(join(projectRoot, "brief.txt"), "Changed source");
+    const refreshed = await list(service, scope);
+    expect(refreshed.items.find((node) => node.label === "brief.txt")?.node_id).not.toBe(original.node.node_id);
+    await expect(service.preview({ scope, node_id: original.node.node_id })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    const result = await service.searchRelative({ scope, relative_path: "", query: "frame", max_entries: 10, max_results: 2 });
+    expect(result.matches.map((entry) => entry.relative_path)).toEqual(["素材/frame.png"]);
+    expect(result.truncated).toBe(false);
+    expect((await service.searchRelative({ scope, relative_path: "", query: "", max_entries: 1, max_results: 1 })).truncated).toBe(true);
+  });
+
+  async function writeNumberedFiles(directory: string, count: number): Promise<void> {
+    for (let start = 0; start < count; start += 200) {
+      await Promise.all(Array.from(
+        { length: Math.min(200, count - start) },
+        (_, offset) => writeFile(
+          join(directory, `entry-${String(start + offset).padStart(4, "0")}.txt`),
+          "x",
+        ),
+      ));
+    }
+  }
+
+  async function boundEnumeration(directory: string) {
+    const metadata = await import("node:fs/promises").then(({ lstat }) => lstat(directory));
+    return {
+      identity: { dev: metadata.dev, ino: metadata.ino },
+      names: await readdir(directory),
+    };
+  }
+
+  function observedDirectoryScanLimiter(limit: number) {
+    const productionLimiter = createProjectDirectoryScanLimiter(limit);
+    let releaseCalls = 0;
+    let reservations = 0;
+    return {
+      counts: () => ({ releaseCalls, reservations }),
+      limiter: {
+        reserve: () => {
+          const release = productionLimiter.reserve();
+          reservations += 1;
+          return () => {
+            releaseCalls += 1;
+            release();
+          };
+        },
+      },
+    };
+  }
+
+  it("projects only safe visible regular files and directories in both scopes", async () => {
+    const outside = join(temporaryRoot, "outside.txt");
+    await writeFile(outside, "outside");
+    await symlink(outside, join(projectRoot, "outside-link.txt"));
+    await link(outside, join(projectRoot, "outside-hard.txt"));
+    const { service } = harness();
+
+    const projectPage = await list(service);
+    const globalPage = await list(service, { kind: "global" });
+
+    expect(projectFilePageSchema.parse(projectPage).items.map(({ relative_path }) => relative_path))
+      .toEqual(["素材", "brief.txt"]);
+    expect(globalPage.items.map(({ relative_path }) => relative_path))
+      .toEqual(["素材", "brief.txt"]);
+    expect(JSON.stringify([projectPage, globalPage])).not.toContain(temporaryRoot);
+  });
+
+  it("sorts directories before files and paginates 201 entries with opaque bound cursors", async () => {
+    await rm(join(projectRoot, ".hidden.txt"));
+    await rm(join(projectRoot, "brief.txt"));
+    for (let index = 0; index < 200; index += 1) {
+      await writeFile(join(projectRoot, `file-${String(index).padStart(3, "0")}.txt`), "x");
+    }
+    const enumerateDirectory = vi.fn(boundEnumeration);
+    const { service } = harness({ enumerateDirectory });
+
+    const first = await list(service);
+    expect(first.items).toHaveLength(200);
+    expect(first.items[0]?.relative_path).toBe("素材");
+    expect(first.cursor).toMatch(/^project_cursor_[a-z0-9]{26}$/u);
+    const second = await list(service, { kind: "project", project_id: PROJECT_ID }, null, first.cursor);
+    expect(second.items.map(({ relative_path }) => relative_path)).toEqual(["file-199.txt"]);
+    expect(second.cursor).toBeNull();
+
+    await expect(list(service, { kind: "global" }, null, first.cursor))
+      .rejects.toMatchObject({ code: "PROJECT_FILE_INVALID_NODE" });
+    expect(enumerateDirectory).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds unconsumed cursor snapshots and recovers after one is consumed", async () => {
+    await rm(join(projectRoot, ".hidden.txt"));
+    await rm(join(projectRoot, "brief.txt"));
+    await writeNumberedFiles(projectRoot, 200);
+    const { service } = harness({ enumerateDirectory: boundEnumeration });
+    const cursors: string[] = [];
+
+    for (let index = 0; index < 32; index += 1) {
+      const page = await list(service);
+      expect(page.cursor).not.toBeNull();
+      cursors.push(page.cursor!);
+    }
+    await expect(list(service)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
+
+    await expect(list(
+      service,
+      { kind: "project", project_id: PROJECT_ID },
+      null,
+      cursors[0],
+    )).resolves.toMatchObject({ cursor: null, items: { length: 1 } });
+    await expect(list(service)).resolves.toMatchObject({
+      cursor: expect.stringMatching(/^project_cursor_/u),
+      items: { length: 200 },
+    });
+  });
+
+  it("never replays a cursor capability when the entropy source repeats", async () => {
+    await rm(join(projectRoot, ".hidden.txt"));
+    await rm(join(projectRoot, "brief.txt"));
+    await writeNumberedFiles(projectRoot, 200);
+    const repeatedCandidate = `project_cursor_${"c".repeat(26)}`;
+    const { service } = harness({ nextCursorId: () => repeatedCandidate });
+
+    const first = await list(service);
+    expect(first.cursor).not.toBeNull();
+    expect(first.cursor).not.toBe(`project_cursor_${"c".repeat(18)}00000000`);
+    await expect(list(
+      service,
+      { kind: "project", project_id: PROJECT_ID },
+      null,
+      first.cursor,
+    )).resolves.toMatchObject({ cursor: null });
+
+    const second = await list(service);
+    expect(second.cursor).not.toBe(first.cursor);
+    expect(second.cursor).not.toBe(`project_cursor_${"c".repeat(18)}00000001`);
+    await expect(list(
+      service,
+      { kind: "project", project_id: PROJECT_ID },
+      null,
+      first.cursor,
+    )).rejects.toMatchObject({ code: "PROJECT_FILE_INVALID_NODE" });
+    await expect(list(
+      service,
+      { kind: "project", project_id: PROJECT_ID },
+      null,
+      second.cursor,
+    )).resolves.toMatchObject({ cursor: null });
+  });
+
+  it("accepts exactly 5,000 directory entries and rejects 5,001 before issuing a page", async () => {
+    await rm(projectRoot, { recursive: true });
+    await mkdir(projectRoot);
+    originalProjectIdentity=await nativeSource.root(projectRoot);currentProject=project(projectRoot);
+    await writeNumberedFiles(projectRoot, 5_000);
+    const enumerateDirectory = vi.fn(boundEnumeration);
+    const first = harness({ enumerateDirectory }).service;
+
+    let page = await list(first);
+    expect(page.items).toHaveLength(200);
+    while (page.cursor !== null) {
+      page = await list(first, { kind: "project", project_id: PROJECT_ID }, null, page.cursor);
+    }
+    expect(enumerateDirectory).toHaveBeenCalledTimes(1);
+    await expect(list(first, { kind: "global" })).resolves.toMatchObject({
+      items: { length: 2 },
+    });
+
+    await writeFile(join(projectRoot, "overflow.txt"), "x");
+    const second = harness().service;
+    await expect(list(second)).rejects.toMatchObject({
+      code: "PROJECT_FILE_SCAN_LIMIT",
+    });
+  }, 60_000);
+
+  it("counts distinct indexed nodes instead of exhausting the cap on repeated listings", async () => {
+    await rm(projectRoot, { recursive: true });
+    await mkdir(projectRoot);
+    originalProjectIdentity=await nativeSource.root(projectRoot);currentProject=project(projectRoot);
+    await writeNumberedFiles(projectRoot, 201);
+    const { service } = harness();
+
+    const first = await list(service);
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const repeated = await list(service);
+      expect(repeated.items.map(({ node_id }) => node_id))
+        .toEqual(first.items.map(({ node_id }) => node_id));
+    }
+  }, 60_000);
+
+  it("binds cursor continuation to the enumerated nested directory identity", async () => {
+    await rm(join(projectRoot, "素材"), { recursive: true });
+    await mkdir(join(projectRoot, "素材"));
+    await writeNumberedFiles(join(projectRoot, "素材"), 201);
+    const { service } = harness();
+    const directory = (await list(service)).items.find(({ kind }) => kind === "directory")!;
+    const first = await list(service, undefined, directory.node_id);
+    expect(first.cursor).not.toBeNull();
+
+    await rename(join(projectRoot, "素材"), join(projectRoot, "素材-original"));
+    await mkdir(join(projectRoot, "素材"));
+    await writeFile(join(projectRoot, "素材", "zzzz.txt"), "replacement");
+
+    await expect(list(service, undefined, null, first.cursor)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
+  });
+
+  it("fails closed when the directory is swapped between handle verification and enumeration", async () => {
+    const original = join(temporaryRoot, "project-original");
+    const replacement = join(temporaryRoot, "project-replacement");
+    await mkdir(replacement);
+    await writeFile(join(replacement, "attacker.txt"), "attacker");
+    const nextNodeId = vi.fn(() => id("project_node", nextNode++));
+    let swapped = false;
+    const { service } = harness({
+      beforeDirectoryEnumeration: async () => {
+        if (swapped) return;
+        swapped = true;
+        await rename(projectRoot, original);
+        await rename(replacement, projectRoot);
+      },
+      nextNodeId,
+    });
+
+    await expect(list(service)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+      message: "Project file operation failed",
+    });
+    expect(nextNodeId).not.toHaveBeenCalled();
+  });
+
+  it("rejects scan overflow immediately without opening or spawning another helper", async () => {
+    let entered = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const enumerateDirectory = vi.fn(boundEnumeration);
+    const beforeDirectoryOpen = vi.fn();
+    const beforeDirectoryEnumeration = vi.fn(async () => {
+      entered += 1;
+      if (entered <= 2) await gate;
+    });
+    const nextNodeId = vi.fn(() => id("project_node", nextNode++));
+    const nextCursorId = vi.fn(() => id("project_cursor", nextCursor++));
+    const { service } = harness({
+      beforeDirectoryEnumeration,
+      beforeDirectoryOpen,
+      directoryScanLimiter: createProjectDirectoryScanLimiter(2),
+      enumerateDirectory,
+      nextCursorId,
+      nextNodeId,
+    });
+
+    const active = [list(service), list(service, { kind: "global" })];
+    await vi.waitFor(() => expect(beforeDirectoryEnumeration).toHaveBeenCalledTimes(2));
+    await expect(list(service)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
+    expect(beforeDirectoryEnumeration).toHaveBeenCalledTimes(2);
+    expect(beforeDirectoryOpen).toHaveBeenCalledTimes(2);
+    expect(enumerateDirectory).not.toHaveBeenCalled();
+    expect(nextNodeId).not.toHaveBeenCalled();
+    expect(nextCursorId).not.toHaveBeenCalled();
+
+    release();
+    await Promise.all(active);
+    await expect(list(service)).resolves.toMatchObject({ items: { length: 2 } });
+    expect(enumerateDirectory).toHaveBeenCalledTimes(3);
+  });
+
+  it("shares the production scan bound across service instances at N/N+1 and recovers capacity", async () => {
+    let entered = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const enumerateDirectory = vi.fn(boundEnumeration);
+    const beforeDirectoryOpen = vi.fn();
+    const beforeDirectoryEnumeration = vi.fn(async () => {
+      entered += 1;
+      if (entered <= 4) await gate;
+    });
+    const nextNodeId = vi.fn(() => id("project_node", nextNode++));
+    const nextCursorId = vi.fn(() => id("project_cursor", nextCursor++));
+    const first = harness({
+      beforeDirectoryEnumeration,
+      beforeDirectoryOpen,
+      enumerateDirectory,
+      nextCursorId,
+      nextNodeId,
+    }).service;
+    const second = harness({
+      beforeDirectoryEnumeration,
+      beforeDirectoryOpen,
+      enumerateDirectory,
+      nextCursorId,
+      nextNodeId,
+    }).service;
+
+    const active = [
+      list(first),
+      list(first, { kind: "global" }),
+      list(second),
+      list(second, { kind: "global" }),
+    ];
+    let overflow: unknown;
+    let callsBeforeRelease: Record<string, number> = {};
+    try {
+      await vi.waitFor(() => expect(beforeDirectoryEnumeration).toHaveBeenCalledTimes(4));
+      overflow = await list(second).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      callsBeforeRelease = {
+        cursorGrants: nextCursorId.mock.calls.length,
+        enumerations: enumerateDirectory.mock.calls.length,
+        nodeGrants: nextNodeId.mock.calls.length,
+        opens: beforeDirectoryOpen.mock.calls.length,
+      };
+    } finally {
+      release();
+      await Promise.allSettled(active);
+    }
+    const recovered = await list(second);
+
+    expect(overflow).toBeInstanceOf(ProjectFileServiceError);
+    expect(overflow).toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+      message: "Project file operation failed",
+    });
+    expect(callsBeforeRelease).toEqual({
+      cursorGrants: 0,
+      enumerations: 0,
+      nodeGrants: 0,
+      opens: 4,
+    });
+    expect(recovered.items).toHaveLength(2);
+    expect(enumerateDirectory).toHaveBeenCalledTimes(5);
+  });
+
+  it("rejects cursor overflow before opening and preserves the cursor for capacity recovery", async () => {
+    await rm(join(projectRoot, "brief.txt"));
+    await writeNumberedFiles(projectRoot, 200);
+    const cursorOpen = vi.fn();
+    const cursorEnumeration = vi.fn(boundEnumeration);
+    const cursorNodeId = vi.fn(() => id("project_node", nextNode++));
+    const cursorId = vi.fn(() => id("project_cursor", nextCursor++));
+    const cursorService = harness({
+      beforeDirectoryOpen: cursorOpen,
+      enumerateDirectory: cursorEnumeration,
+      nextCursorId: cursorId,
+      nextNodeId: cursorNodeId,
+    }).service;
+    const firstPage = await list(cursorService);
+    expect(firstPage.cursor).not.toBeNull();
+    cursorOpen.mockClear();
+    cursorEnumeration.mockClear();
+    cursorNodeId.mockClear();
+    cursorId.mockClear();
+
+    let entered = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const beforeDirectoryEnumeration = vi.fn(async () => {
+      entered += 1;
+      if (entered <= 4) await gate;
+    });
+    const firstBlocker = harness({ beforeDirectoryEnumeration }).service;
+    const secondBlocker = harness({ beforeDirectoryEnumeration }).service;
+    const active = [
+      list(firstBlocker),
+      list(firstBlocker, { kind: "global" }),
+      list(secondBlocker),
+      list(secondBlocker, { kind: "global" }),
+    ];
+    let overflow: unknown;
+    let callsBeforeRelease: Record<string, number> = {};
+    try {
+      await vi.waitFor(() => expect(beforeDirectoryEnumeration).toHaveBeenCalledTimes(4));
+      overflow = await list(
+        cursorService,
+        { kind: "project", project_id: PROJECT_ID },
+        null,
+        firstPage.cursor,
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      callsBeforeRelease = {
+        cursorGrants: cursorId.mock.calls.length,
+        enumerations: cursorEnumeration.mock.calls.length,
+        nodeGrants: cursorNodeId.mock.calls.length,
+        opens: cursorOpen.mock.calls.length,
+      };
+    } finally {
+      release();
+      await Promise.allSettled(active);
+    }
+    const recovered = await list(
+      cursorService,
+      { kind: "project", project_id: PROJECT_ID },
+      null,
+      firstPage.cursor,
+    );
+
+    expect(overflow).toBeInstanceOf(ProjectFileServiceError);
+    expect(overflow).toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+      message: "Project file operation failed",
+    });
+    expect(callsBeforeRelease).toEqual({
+      cursorGrants: 0,
+      enumerations: 0,
+      nodeGrants: 0,
+      opens: 0,
+    });
+    expect(recovered.items.map(({ relative_path }) => relative_path))
+      .toEqual(["entry-0199.txt"]);
+    expect(cursorOpen).toHaveBeenCalledTimes(1);
+    expect(cursorEnumeration).not.toHaveBeenCalled();
+    expect(cursorNodeId).toHaveBeenCalledTimes(1);
+    expect(cursorId).not.toHaveBeenCalled();
+  });
+
+  it("releases exactly one permit when a directory handle close fails", async () => {
+    const observed = observedDirectoryScanLimiter(1);
+    let failedHandle: FileHandle | undefined;
+    let injected = false;
+    const { service } = harness({
+      beforeDirectoryEnumeration: async (handle: FileHandle) => {
+        if (injected) return;
+        injected = true;
+        failedHandle = handle;
+        vi.spyOn(handle, "close").mockRejectedValueOnce(
+          Object.assign(new Error("close failed"), { code: "EIO" }),
+        );
+      },
+      directoryScanLimiter: observed.limiter,
+      enumerateDirectory: boundEnumeration,
+    });
+
+    try {
+      await expect(list(service)).resolves.toMatchObject({ items: { length: 2 } });
+      await expect(list(service)).resolves.toMatchObject({ items: { length: 2 } });
+      expect(observed.counts()).toEqual({ releaseCalls: 2, reservations: 2 });
+    } finally {
+      await failedHandle?.close().catch(() => undefined);
+    }
+  });
+
+  it.each([
+    ["helper error", Object.assign(new Error("failed"), { code: "EIO" })],
+    ["helper timeout", Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })],
+    ["helper cancellation", Object.assign(new Error("cancelled"), { code: "ABORT_ERR" })],
+  ])("releases scan capacity after %s", async (_name, failure) => {
+    const observed = observedDirectoryScanLimiter(1);
+    const enumerateDirectory = vi.fn()
+      .mockRejectedValueOnce(failure)
+      .mockImplementation(boundEnumeration);
+    const { service } = harness({
+      directoryScanLimiter: observed.limiter,
+      enumerateDirectory,
+    });
+
+    await expect(list(service)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
+    await expect(list(service)).resolves.toMatchObject({ items: { length: 2 } });
+    expect(enumerateDirectory).toHaveBeenCalledTimes(2);
+    expect(observed.counts()).toEqual({ releaseCalls: 2, reservations: 2 });
+  });
+
+  it("binds directory and file node grants to the exact scope revision", async () => {
+    const { service } = harness();
+    const root = await list(service);
+    const directory = root.items.find(({ kind }) => kind === "directory")!;
+    expect((await list(service, undefined, directory.node_id)).items[0]?.relative_path)
+      .toBe("素材/frame.png");
+
+    currentProject = project(projectRoot, 1);
+    await expect(service.preview({
+      node_id: directory.node_id,
+      scope: { kind: "project", project_id: PROJECT_ID },
+    })).rejects.toMatchObject({ code: "PROJECT_FILE_INVALID_NODE" });
+    await expect(list(service, undefined, `project_node_${"z".repeat(26)}`))
+      .rejects.toMatchObject({ code: "PROJECT_FILE_INVALID_NODE" });
+  });
+
+  it("returns bounded text, unsupported large text, and an expiring media URL without paths", async () => {
+    await writeFile(join(projectRoot, "large.md"), "x".repeat(65_537));
+    const { service } = harness();
+    const root = await list(service);
+    const brief = root.items.find(({ relative_path }) => relative_path === "brief.txt")!;
+    const large = root.items.find(({ relative_path }) => relative_path === "large.md")!;
+    const directory = root.items.find(({ kind }) => kind === "directory")!;
+    const image = (await list(service, undefined, directory.node_id)).items[0]!;
+
+    expect(projectFilePreviewSchema.parse(await service.preview({
+      node_id: brief.node_id,
+      scope: { kind: "project", project_id: PROJECT_ID },
+    }))).toMatchObject({ kind: "text", text: "Project brief" });
+    expect(await service.preview({
+      node_id: large.node_id,
+      scope: { kind: "project", project_id: PROJECT_ID },
+    })).toMatchObject({ kind: "unsupported" });
+    const media = await service.preview({
+      node_id: image.node_id,
+      scope: { kind: "project", project_id: PROJECT_ID },
+    });
+    expect(media).toMatchObject({ kind: "media", media_type: "image/png" });
+    expect(media.kind === "media" ? media.url : "").toMatch(/^onepix-project:\/\//u);
+    expect(JSON.stringify(media)).not.toContain(projectRoot);
+  });
+
+  it("rejects link and hard-link replacement before preview or reference", async () => {
+    const { service } = harness();
+    const root = await list(service);
+    const brief = root.items.find(({ relative_path }) => relative_path === "brief.txt")!;
+    const outside = join(temporaryRoot, "outside.txt");
+    await writeFile(outside, "outside");
+    await rename(join(projectRoot, "brief.txt"), join(projectRoot, "brief-original.txt"));
+    await symlink(outside, join(projectRoot, "brief.txt"));
+
+    await expect(service.preview({
+      node_id: brief.node_id,
+      scope: { kind: "project", project_id: PROJECT_ID },
+    })).rejects.toMatchObject({ code: "PROJECT_FILE_UNAVAILABLE" });
+
+    await rm(join(projectRoot, "brief.txt"));
+    await link(outside, join(projectRoot, "brief.txt"));
+    await expect(service.reference({
+      node_id: brief.node_id,
+      scope: { kind: "project", project_id: PROJECT_ID },
+      task_id: TASK_ID,
+    })).rejects.toMatchObject({ code: "PROJECT_FILE_UNAVAILABLE" });
+  });
+
+  it("streams an authorized file into the task resource port and returns only a ResourceRef", async () => {
+    const { service } = harness();
+    const directory = (await list(service)).items.find(({ kind }) => kind === "directory")!;
+    const image = (await list(service, undefined, directory.node_id)).items[0]!;
+
+    const result = await service.reference({
+      node_id: image.node_id,
+      scope: { kind: "project", project_id: PROJECT_ID },
+      task_id: TASK_ID,
+    });
+
+    expect(projectResourceValueSchema.parse(result)).toMatchObject({ display_name: "frame.png" });
+    expect((result.resource as ResourceRef).task_id).toBe(TASK_ID);
+    expect(imported).toHaveLength(1);
+    expect(imported[0]?.source.displayName).toBe("frame.png");
+    expect(JSON.stringify(result)).not.toContain(projectRoot);
+  });
+
+  it("rejects empty or extension-mismatched media before invoking the resource import port", async () => {
+    await writeFile(join(projectRoot, "empty.png"), new Uint8Array());
+    await writeFile(join(projectRoot, "wrong.mp4"), PNG);
+    const { service } = harness();
+    const page = await list(service);
+    const empty = page.items.find(({ relative_path }) => relative_path === "empty.png")!;
+    const wrong = page.items.find(({ relative_path }) => relative_path === "wrong.mp4")!;
+
+    for (const node of [empty, wrong]) {
+      await expect(service.reference({
+        node_id: node.node_id,
+        scope: { kind: "project", project_id: PROJECT_ID },
+        task_id: TASK_ID,
+      })).rejects.toMatchObject({ code: "PROJECT_FILE_UNAVAILABLE" });
+    }
+    expect(imported).toEqual([]);
+  });
+
+  it.each([
+    [{ kind: "global" } as const, "user:global"],
+    [{ kind: "project", project_id: PROJECT_ID } as const, `project:${PROJECT_ID}`],
+  ])("ingests an authorized document with its selected %o scope", async (scope, expectedScope) => {
+    const { service } = harness();
+    const brief = (await list(service, scope)).items.find(({ relative_path }) => relative_path === "brief.txt")!;
+
+    const result = (await service.referenceForAgent({ node_id: brief.node_id, scope })).view;
+
+    expect(agentDocumentViewSchema.parse(result) satisfies AgentDocumentViewV1).toStrictEqual(result);
+    expect(ingested).toHaveLength(1);
+    expect(ingested[0]).toMatchObject({ display_name: "brief.txt", scope: expectedScope });
+    expect(JSON.stringify(result)).not.toContain(temporaryRoot);
+  });
+
+  it.each([
+    ["display label", { display_label: "other.txt" }],
+    ["source digest", { source_sha256: "f".repeat(64) }],
+  ])("rejects an Agent result with a mismatched authorized %s", async (_name, override) => {
+    const projects = repository();
+    const previewProtocol = new ProjectPreviewProtocol({
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
+      nextPreviewId: () => `project_preview_${"p".repeat(26)}`,
+      projects,
+    });
+    const ownership = Object.freeze({ receipt: "exact-ingestion" });
+    const deleteIfOwned = vi.fn(async () => true);
+    const service = new ProjectFileService({
+      agentDocuments: {
+        deleteIfOwned,
+        ingest: async (input) => ({ ownership, view: agentDocumentViewSchema.parse({
+          display_label: input.display_name,
+          document_id: `doc_${"d".repeat(32)}`,
+          scope: { id: PROJECT_ID, kind: "project" },
+          source_sha256: createHash("sha256").update(input.bytes).digest("hex"),
+          ...override,
+        }) }),
+      },
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
+      nextCursorId: () => id("project_cursor", nextCursor++),
+      nextNodeId: () => id("project_node", nextNode++),
+      previewProtocol,
+      projects,
+      resources: { import: vi.fn() },
+      shell: { openPath },
+    });
+    const brief = (await list(service)).items.find(({ relative_path }) => relative_path === "brief.txt")!;
+
+    await expect(service.referenceForAgent({
+      node_id: brief.node_id,
+      scope: { kind: "project", project_id: PROJECT_ID },
+    })).rejects.toMatchObject({ code: "PROJECT_FILE_UNAVAILABLE" });
+    expect(deleteIfOwned).toHaveBeenCalledWith(ownership);
+  });
+
+  it("opens only the canonical selected scope root and returns no path", async () => {
+    const { service } = harness();
+
+    await expect(service.openFolder({ kind: "project", project_id: PROJECT_ID }))
+      .resolves.toBeUndefined();
+    expect(openPath).toHaveBeenCalledWith(await realpath(projectRoot));
+    await expect(service.openFolder({ kind: "global" })).resolves.toBeUndefined();
+    expect(openPath).toHaveBeenLastCalledWith(await realpath(globalRoot));
+  });
+
+  it("uses closed errors that never disclose a root or candidate path", async () => {
+    const { service } = harness();
+    currentProject = project(join(temporaryRoot, "missing"));
+
+    const error = await list(service).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ProjectFileServiceError);
+    expect(error).toMatchObject({ code: "PROJECT_FILE_UNAVAILABLE" });
+    expect((error as Error).message).toBe("Project file operation failed");
+    expect(JSON.stringify(error)).not.toContain(temporaryRoot);
+  });
+
+  it("rejects a root replacement that keeps the same project revision", async () => {
+    const { service } = harness();
+    await list(service);
+    const original = join(temporaryRoot, "project-original");
+    await rename(projectRoot, original);
+    await mkdir(projectRoot);
+    await writeFile(join(projectRoot, "replacement.txt"), "replacement");
+
+    await expect(list(service)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
+  });
+
+  it("refreshes a root listing after project output advances the revision", async () => {
+    const { service } = harness();
+    const first = await list(service);
+    await writeFile(join(projectRoot, "generated-video.mp4"), "generated");
+    currentProject = project(projectRoot, 1);
+
+    const refreshed = await list(service);
+
+    expect(refreshed.scope_revision).toBe(1);
+    expect(refreshed.items.map(({ relative_path }) => relative_path))
+      .toContain("generated-video.mp4");
+    expect(refreshed.items.find(({ relative_path }) => relative_path === "brief.txt")?.node_id)
+      .not.toBe(first.items.find(({ relative_path }) => relative_path === "brief.txt")?.node_id);
+  });
+
+  it("never reuses an opaque node ID after scope invalidation", async () => {
+    await rm(join(projectRoot, ".hidden.txt"));
+    await rm(join(projectRoot, ".onepix.json"));
+    await rm(join(projectRoot, ".onepix"), { recursive: true });
+    await rm(join(projectRoot, "素材"), { recursive: true });
+    const projects = repository();
+    const previewProtocol = new ProjectPreviewProtocol({
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
+      nextPreviewId: () => `project_preview_${"p".repeat(26)}`,
+      projects,
+    });
+    const repeatedId = `project_node_${"n".repeat(26)}`;
+    const service = new ProjectFileService({
+      agentDocuments: { deleteIfOwned: async () => false, ingest: vi.fn() },
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
+      nextCursorId: () => `project_cursor_${"c".repeat(26)}`,
+      nextNodeId: () => repeatedId,
+      previewProtocol,
+      projects,
+      resources: { import: vi.fn() },
+      shell: { openPath },
+    });
+    await list(service);
+    service.invalidateScope({ kind: "project", project_id: PROJECT_ID });
+
+    await expect(list(service)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
+  });
+
+  it("skips unsafe control-character labels without failing the safe projection", async () => {
+    await writeFile(join(projectRoot, "bad\nname.txt"), "bad");
+    await writeFile(join(projectRoot, `bad${String.fromCharCode(0x85)}name.txt`), "bad");
+    const { service } = harness();
+
+    const page = await list(service);
+
+    expect(page.items.map(({ relative_path }) => relative_path))
+      .toEqual(["素材", "brief.txt"]);
+  });
+
+  it.runIf(process.platform !== "win32" && process.platform !== "aix")(
+    "excludes a FIFO special file from the projection",
+    async () => {
+      await execFileAsync("mkfifo", [join(projectRoot, "pipe.txt")]);
+      const { service } = harness();
+
+      expect((await list(service)).items.map(({ relative_path }) => relative_path))
+        .toEqual(["素材", "brief.txt"]);
+    },
+  );
+
+  it("returns unsupported for invalid UTF-8 and C0/C1 control text", async () => {
+    await writeFile(join(projectRoot, "invalid.txt"), Uint8Array.of(0xc3, 0x28));
+    await writeFile(join(projectRoot, "c0.txt"), `safe${String.fromCharCode(1)}bad`);
+    await writeFile(join(projectRoot, "c1.txt"), `safe${String.fromCharCode(0x85)}bad`);
+    const { service } = harness();
+    const page = await list(service);
+
+    for (const name of ["invalid.txt", "c0.txt", "c1.txt"]) {
+      const node = page.items.find(({ relative_path }) => relative_path === name)!;
+      await expect(service.preview({
+        node_id: node.node_id,
+        scope: { kind: "project", project_id: PROJECT_ID },
+      })).resolves.toMatchObject({ kind: "unsupported" });
+    }
+  });
+});

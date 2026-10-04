@@ -1,0 +1,21 @@
+import {afterEach,expect,it,vi} from "vitest";
+import {FileSystemStylePreparationStore} from "@onepix/persistence";
+import {DesktopSystemStylePreparation} from "../../src/utility/resources/system-style-preparation.js";
+import {compositionDigest} from "../../src/utility/media/creation-composition-authority.js";
+vi.mock("../../src/utility/resources/host.js",()=>({createDesktopStyleResourceServices:()=>({projections:{},owner:{}})}));
+afterEach(()=>vi.restoreAllMocks());
+function fixture(){
+ const style={kind:"style" as const,id:"selected-custom",scope:{kind:"global" as const},revision:1,digest:"a".repeat(64)},run={task_id:"task_original",created_at:"2026-10-02T00:00:00Z",pipeline_id:"standard",pipeline_version:"1.0.0",origin:{kind:"standalone"},provider_invocation_scope:"direct"},request={schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{}},choice={schema_version:1,id:`pipeline_style_${compositionDigest(run)}`,run,request,request_digest:compositionDigest(request),style,policy:{kind:"explicit"}};
+ const revision={metadata:{ref:style}},current={content:revision,state:{status:{lifecycle:"live",requested_enabled:true,effective_ref:style,validation:{state:"passed"},projection:{state:"ready"}}}};
+ const read=vi.spyOn(FileSystemStylePreparationStore.prototype,"getChoice").mockResolvedValue(choice as never),source={readRevision:vi.fn(async()=>({status:"ok",value:revision})),get:vi.fn(async()=>({status:"ok",value:current}))},inventory={isSystemId:vi.fn(()=>false)};
+ const host=new DesktopSystemStylePreparation({root:"/private/tmp/quality-style-choice-constructor",tasksRoot:"/private/tmp/quality-style-choice-constructor/tasks",workspaces:{load:async()=>({output_policy:"global"})},sources:{repositories:{style:source},inventory,policies:{style:"d".repeat(64)}},clock:{now:()=>new Date()}} as never);
+ return {host,run,request,style,choice,read,current,source,inventory};
+}
+it("authenticates the retained exact choice and immutable custom revision without preparation",async()=>{
+ const h=fixture();await expect(h.host.verifyChoice(h.run as never,h.request as never,h.style,new AbortController().signal)).resolves.toBeUndefined();expect(h.source.readRevision).toHaveBeenCalledTimes(1);
+});
+it.each(["missing","run","request","style","readiness","system-receipt"])("refuses %s choice proof",async mode=>{
+ const h=fixture();if(mode==="missing")h.read.mockResolvedValue(undefined);if(mode==="run")h.choice.run={...h.choice.run,task_id:"task_foreign"};if(mode==="request")h.choice.request_digest="b".repeat(64);if(mode==="style")h.choice.style={...h.style,digest:"c".repeat(64)};if(mode==="readiness")h.current.state.status.projection.state="failed";
+ if(mode==="system-receipt"){h.inventory.isSystemId.mockReturnValue(true);vi.spyOn(FileSystemStylePreparationStore.prototype,"get").mockResolvedValue(undefined);}
+ await expect(h.host.verifyChoice(h.run as never,h.request as never,h.style,new AbortController().signal)).rejects.toThrow();
+});

@@ -1,0 +1,395 @@
+import type {
+  TaskSessionDetailViewV1,
+  TaskSessionSubscriptionEventV1,
+} from "@onepix/contracts";
+import type { TaskSessionId } from "@onepix/domain";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { TaskSessionApi } from "../../../preload/task-session-api.js";
+
+export type TaskSessionOperation =
+  | "approving"
+  | "cancelling"
+  | "generating"
+  | "loading"
+  | "rejecting"
+  | "sending"
+  | "updating";
+
+export interface TaskSessionState {
+  readonly detail: TaskSessionDetailViewV1 | undefined;
+  readonly error: { readonly code: string; readonly retryable: boolean } | undefined;
+  readonly operation: TaskSessionOperation | undefined;
+  readonly refresh: () => Promise<void>;
+  readonly run: (
+    operation: Exclude<TaskSessionOperation, "loading">,
+    invoke: (detail: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>,
+  ) => Promise<TaskSessionDetailViewV1 | undefined>;
+  readonly streamingReply: TaskSessionStreamingReply | undefined;
+}
+
+export interface TaskSessionStreamingReply {
+  readonly operationId: string;
+  readonly text: string;
+  readonly turnSequence: number;
+}
+
+interface TaskSessionStreamingReplyState extends TaskSessionStreamingReply {
+  readonly deltaSequence: number;
+}
+
+export function useTaskSession(
+  api: TaskSessionApi,
+  taskSessionId: TaskSessionId,
+  utilityReady: boolean,
+): TaskSessionState {
+  const [detail, setDetail] = useState<TaskSessionDetailViewV1 | undefined>(undefined);
+  const [error, setError] = useState<TaskSessionState["error"]>(undefined);
+  const [operation, setOperation] = useState<TaskSessionOperation | undefined>(undefined);
+  const [streamingReply, setStreamingReply] = useState<
+    TaskSessionStreamingReplyState | undefined
+  >(
+    undefined,
+  );
+  const [refreshRequired, setRefreshRequired] = useState(false);
+  const refreshRequiredRef = useRef(false);
+  const generation = useRef(0);
+  const fullLoad = useRef<{ lifecycle: number; dirty: boolean; promise: Promise<void> } | undefined>(undefined);
+  const operationGeneration = useRef(0);
+  const detailRef = useRef<TaskSessionDetailViewV1 | undefined>(undefined);
+  const streamingReplyRef = useRef<TaskSessionStreamingReplyState | undefined>(undefined);
+
+  const updateStreamingReply = useCallback((
+    next: TaskSessionStreamingReplyState | undefined,
+  ): void => {
+    streamingReplyRef.current = next;
+    setStreamingReply(next);
+  }, []);
+
+  const accept = useCallback((next: TaskSessionDetailViewV1): void => {
+    const current = detailRef.current;
+    if (current !== undefined && next.revision < current.revision) return;
+    if (current?.creation && next.creation && next.creation.aggregate_revision < current.creation.aggregate_revision) return;
+    if (
+      current !== undefined &&
+      next.revision === current.revision &&
+      lastConversationSequence(next) < lastConversationSequence(current)
+    ) return;
+    refreshRequiredRef.current = false;
+    setRefreshRequired(false);
+    detailRef.current = next;
+    setDetail(next);
+    setError(undefined);
+    const live = streamingReplyRef.current;
+    if (live !== undefined) {
+      const terminal = terminalAfterTurn(next, live.turnSequence);
+      if (terminal === "reply" || terminal === "superseded") {
+        updateStreamingReply(undefined);
+      }
+    }
+  }, [updateStreamingReply]);
+
+  const refreshComplete = useCallback((): Promise<void> => {
+    if (!utilityReady) return Promise.resolve();
+    const lifecycle = generation.current;
+    refreshRequiredRef.current = true;
+    setRefreshRequired(true);
+    const running = fullLoad.current;
+    if (running?.lifecycle === lifecycle) {
+      running.dirty = true;
+      return running.promise;
+    }
+    const entry = { lifecycle, dirty: false, promise: Promise.resolve() };
+    fullLoad.current = entry;
+    entry.promise = (async () => {
+      try {
+        do {
+          entry.dirty = false;
+          const next = await loadCompleteTaskSession(api, taskSessionId, () => generation.current === lifecycle);
+          if (generation.current !== lifecycle) return;
+          if (!entry.dirty) accept(next);
+        } while (entry.dirty);
+      } finally {
+        if (fullLoad.current === entry) fullLoad.current = undefined;
+      }
+    })();
+    return entry.promise;
+  }, [accept, api, taskSessionId, utilityReady]);
+
+  const acceptSubscription = useCallback((event: TaskSessionSubscriptionEventV1): void => {
+    if ("detail" in event) {
+      if (hasPages(event.detail)) {
+        const lifecycle = generation.current;
+        void refreshComplete().catch(candidate => {
+          if (generation.current === lifecycle) setError(refreshRequiredRef.current
+            ? { code: "refresh_required", retryable: true }
+            : publicError(candidate));
+        });
+      } else {
+        accept(event.detail);
+      }
+      return;
+    }
+    const currentDetail = detailRef.current;
+    if (currentDetail === undefined || terminalAfterTurn(
+      currentDetail,
+      event.turn_sequence,
+    ) !== undefined) return;
+    const owner = currentDetail.conversation.find(({ sequence, payload }) =>
+      sequence === event.turn_sequence && payload.type === "user.message"
+    );
+    if (owner === undefined) return;
+    const current = streamingReplyRef.current;
+    if (current === undefined || current.operationId !== event.operation_id) {
+      if (event.delta_sequence !== 0) return;
+      updateStreamingReply({
+        deltaSequence: 0,
+        operationId: event.operation_id,
+        text: event.text,
+        turnSequence: event.turn_sequence,
+      });
+      return;
+    }
+    if (
+      current.turnSequence !== event.turn_sequence ||
+      event.delta_sequence !== current.deltaSequence + 1
+    ) return;
+    updateStreamingReply({
+      ...current,
+      deltaSequence: event.delta_sequence,
+      text: `${current.text}${event.text}`,
+    });
+  }, [accept, refreshComplete, updateStreamingReply]);
+
+  const refresh = useCallback(async (): Promise<void> => {
+    if (!utilityReady) {
+      setError({ code: "unavailable", retryable: true });
+      return;
+    }
+    const lifecycle = generation.current;
+    const action = operationGeneration.current;
+    setOperation("loading");
+    setError(undefined);
+    try {
+      await refreshComplete();
+    } catch (candidate) {
+      if (generation.current === lifecycle) setError(refreshRequiredRef.current
+            ? { code: "refresh_required", retryable: true }
+            : publicError(candidate));
+    } finally {
+      if (generation.current === lifecycle && operationGeneration.current === action) setOperation(undefined);
+    }
+  }, [refreshComplete, utilityReady]);
+
+  useEffect(() => {
+    refreshRequiredRef.current = false;
+    setRefreshRequired(false);
+    detailRef.current = undefined;
+    streamingReplyRef.current = undefined;
+    setDetail(undefined);
+    setStreamingReply(undefined);
+    const lifecycle = ++generation.current;
+    let dispose = (): void => undefined;
+    if (utilityReady) {
+      try {
+        dispose = api.subscribe(taskSessionId, (event) => {
+          if (generation.current === lifecycle) acceptSubscription(event);
+        });
+      } catch (candidate) {
+        setError(publicError(candidate));
+      }
+    }
+    void refresh();
+    return () => {
+      generation.current += 1;
+      if (fullLoad.current?.lifecycle === lifecycle) fullLoad.current = undefined;
+      operationGeneration.current += 1;
+      dispose();
+    };
+  }, [acceptSubscription, api, refresh, taskSessionId, utilityReady]);
+
+  const run = useCallback(async (
+    nextOperation: Exclude<TaskSessionOperation, "loading">,
+    invoke: (current: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>,
+  ): Promise<TaskSessionDetailViewV1 | undefined> => {
+    const current = detailRef.current;
+    if (
+      current === undefined ||
+      refreshRequiredRef.current ||
+      (operation !== undefined && nextOperation !== "cancelling")
+    ) return undefined;
+    const lifecycle = generation.current;
+    const request = ++operationGeneration.current;
+    if (nextOperation === "sending" || nextOperation === "generating") {
+      updateStreamingReply(undefined);
+    }
+    setOperation(nextOperation);
+    setError(undefined);
+    try {
+      const next = await invoke(current);
+      if (generation.current === lifecycle && operationGeneration.current === request) {
+        if (hasPages(next)) {
+          try {
+            await refreshComplete();
+          } catch {
+            // The mutation is already committed. Recover by reading, never invoking it again.
+            if (generation.current === lifecycle && operationGeneration.current === request) {
+              setError({ code: "refresh_required", retryable: true });
+            }
+          }
+        } else accept(next);
+      }
+      return next;
+    } catch (candidate) {
+      if (generation.current === lifecycle && operationGeneration.current === request) {
+        if(publicError(candidate).code === "conflict") await refreshComplete().catch(() => undefined);
+        setError(publicError(candidate));
+      }
+      return undefined;
+    } finally {
+      if (generation.current === lifecycle && operationGeneration.current === request) {
+        setOperation(undefined);
+      }
+    }
+  }, [accept, operation, refreshComplete, updateStreamingReply]);
+
+  return { detail, error, operation: operation ?? (refreshRequired ? "loading" : undefined), refresh, run, streamingReply };
+}
+
+function hasPages(detail: TaskSessionDetailViewV1): boolean {
+  return detail.conversation_next_cursor !== undefined ||
+    detail.creation?.artifact_previews.next_cursor !== undefined ||
+    detail.creation?.confirmations.next_cursor !== undefined ||
+    detail.creation?.pending_review?.artifacts.next_cursor !== undefined ||
+    detail.creation?.confirmations.items.some(review => review.artifacts.next_cursor !== undefined) === true;
+}
+
+function lastConversationSequence(detail: TaskSessionDetailViewV1): number {
+  return detail.conversation.reduce(
+    (latest, event) => Math.max(latest, event.sequence),
+    -1,
+  );
+}
+
+function terminalAfterTurn(
+  detail: TaskSessionDetailViewV1,
+  turnSequence: number,
+): "failure" | "reply" | "superseded" | undefined {
+  for (const event of detail.conversation) {
+    if (event.sequence <= turnSequence) continue;
+    if (event.payload.type === "assistant.reply") return "reply";
+    if (event.payload.type === "assistant.failure") return "failure";
+    if (event.payload.type === "user.message") return "superseded";
+  }
+  return undefined;
+}
+
+async function loadCompleteTaskSession(
+  api: TaskSessionApi,
+  taskSessionId: TaskSessionId,
+  current: () => boolean,
+): Promise<TaskSessionDetailViewV1> {
+  const read = async (request: Parameters<TaskSessionApi["get"]>[0]) => {
+    if (!current()) throw Error("task_session_refresh_superseded");
+    const page = await api.get(request);
+    if (!current()) throw Error("task_session_refresh_superseded");
+    return page;
+  };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const first = await read({
+      conversation_page_size: 100,
+      schema_version: 1,
+      task_session_id: taskSessionId,
+    });
+    const conversation = [...first.conversation];
+    const cursors = new Set<number>();
+    let cursor = first.conversation_next_cursor;
+    let consistent = true;
+    while (cursor !== undefined) {
+      if (cursors.has(cursor)) throw new Error("task_session_conversation_cursor_cycle");
+      cursors.add(cursor);
+      const page = await read({
+        conversation_after_sequence: cursor,
+        conversation_page_size: 100,
+        schema_version: 1,
+        task_session_id: taskSessionId,
+      });
+      if (page.revision !== first.revision || page.creation?.aggregate_revision !== first.creation?.aggregate_revision) {
+        consistent = false;
+        break;
+      }
+      conversation.push(...page.conversation);
+      cursor = page.conversation_next_cursor;
+    }
+    if (consistent && first.creation) {
+      const view = first.creation;
+      const readPage = async (extra: Partial<Parameters<TaskSessionApi["get"]>[0]>) => {
+        const page = await read({schema_version:1,task_session_id:taskSessionId,...extra});
+        if(page.revision!==first.revision || page.creation?.aggregate_revision!==view.aggregate_revision) {
+          consistent=false; return undefined;
+        }
+        return page.creation;
+      };
+      const seen = new Set<string>();
+      let previewCursor=view.artifact_previews.next_cursor;
+      while(consistent && previewCursor){
+        const key=`preview:${previewCursor.next_index}`;
+        if(seen.has(key))throw Error("creation_page_cursor_cycle");seen.add(key);
+        const page=await readPage({artifact_preview_cursor:previewCursor});if(!page)break;
+        view.artifact_previews.items.push(...page.artifact_previews.items);
+        previewCursor=page.artifact_previews.next_cursor;
+      }
+      let confirmationPage=view.confirmations;
+      let confirmationLocation: typeof view.confirmations.next_cursor;
+      let includePending=true;
+      while(consistent){
+        const targets=[...(includePending&&view.pending_review?[view.pending_review]:[]),...confirmationPage.items];
+        let cursors=targets.flatMap(review=>review.artifacts.next_cursor?[review.artifacts.next_cursor]:[]);
+        while(consistent&&cursors.length){
+          const key=JSON.stringify(cursors);if(seen.has(key))throw Error("creation_page_cursor_cycle");seen.add(key);
+          const page=await readPage({...(confirmationLocation?{confirmation_cursor:confirmationLocation}:{}),review_artifact_cursors:cursors});if(!page)break;
+          const requested=new Set(cursors.map(cursor=>cursor.review_id));
+          for(const target of targets){
+            if(!requested.has(target.id))continue;
+            const next=[page.pending_review,...page.confirmations.items].find(review=>review?.id===target.id);
+            if(!next)throw Error("creation_review_page_missing");
+            target.artifacts.items.push(...next.artifacts.items);
+            target.artifacts.next_cursor=next.artifacts.next_cursor;
+          }
+          cursors=targets.flatMap(review=>review.artifacts.next_cursor?[review.artifacts.next_cursor]:[]);
+        }
+        if(!consistent||!confirmationPage.next_cursor)break;
+        confirmationLocation=confirmationPage.next_cursor;
+        const key=`confirmation:${confirmationLocation.next_index}`;
+        if(seen.has(key))throw Error("creation_page_cursor_cycle");seen.add(key);
+        const page=await readPage({confirmation_cursor:confirmationLocation});if(!page)break;
+        confirmationPage=page.confirmations;
+        view.confirmations.items.push(...confirmationPage.items);
+        includePending=false;
+      }
+      delete view.artifact_previews.next_cursor;
+      delete view.confirmations.next_cursor;
+    }
+    if (consistent) {
+      const { conversation_next_cursor: _cursor, ...detail } = first;
+      return { ...detail, conversation };
+    }
+  }
+  throw Object.assign(new Error("task_session_conversation_changed"), {
+    code: "conflict",
+    retryable: true,
+  });
+}
+
+function publicError(candidate: unknown): { readonly code: string; readonly retryable: boolean } {
+  if (typeof candidate === "object" && candidate !== null) {
+    const code = "code" in candidate && typeof candidate.code === "string"
+      ? candidate.code
+      : "internal_error";
+    const retryable = "retryable" in candidate && typeof candidate.retryable === "boolean"
+      ? candidate.retryable
+      : true;
+    return { code, retryable };
+  }
+  return { code: "internal_error", retryable: true };
+}

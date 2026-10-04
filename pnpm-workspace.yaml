@@ -1,0 +1,11 @@
+packages:
+  - apps/*
+  - packages/*
+
+allowBuilds:
+  electron: true
+  electron-winstaller: true
+  esbuild: true
+
+overrides:
+  'mammoth@1.13.0>@xmldom/xmldom': '0.8.15'

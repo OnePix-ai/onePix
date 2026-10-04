@@ -1,0 +1,1543 @@
+import {readNativeWorkspaceRegistration} from "@onepix/persistence";
+import {NativeProviderBindingCommitLease} from "./provider/binding-commit-lease.js";
+import {NativeExecutionOwnership} from "../../execution-ownership.js";
+import {OwnedTaskCoordinator} from "../../owned-task-coordinator.js";
+import {createQualityAnalysisReader} from "./composition/quality-analysis-reader.js";
+import {createCreatorQualityCommands} from "./task-session/creation-quality-commands.js";
+import {DesktopPipelineProducedOutput} from "./composition/pipeline-produced-output.js";
+import {createCreationArtifactVerifier} from "./task-session/creation-artifact-verifier.js";
+import {UtilityDocumentExtraction} from "./document-runtime.js";
+import {originalCreationAnalysisScope} from "./task-session/creation-analysis-authority.js";
+import {createUtilityAssetAnalysisTaskServiceFactory,verifyCreationAnalysis} from "./task-session/creation-asset-analysis.js";
+import {createCreationProviderAccounting} from "./task-session/creation-provider-accounting.js";
+import { createCreatorSourceCommands, resolveCreationWorkspaceArtifact } from "./task-session/creation-source-adoption.js";
+import { NullMemoryStore } from "@onepix/memory";
+import type { BrowserResearchBridgeClient } from "./agent/browser-research-client.js";
+import { resolveCreationResearchArtifact } from "./task-session/creation-research-artifacts.js";
+import { createCreatorResearchCommands } from "./task-session/creation-research-commands.js";
+import { configureAgentRecordLeasePort } from "@onepix/persistence";
+import { NativeAgentRecordLeasePort } from "../native-fs-guard/record-client.js";
+import { NativeFsGuardResolver } from "../native-fs-guard/resolver.js";
+import { materializeCreationPreview } from "./task-session/creation-preview.js";
+import { authenticateCreationPreparationOwner } from "./resources/creation-preparation-owner.js";
+import { DesktopSystemKnowledgePreparation } from "./resources/system-knowledge-preparation.js";
+import { DesktopSystemStylePreparation } from "./resources/system-style-preparation.js";
+import { DesktopPipelineTerminalOwner } from "./composition/pipeline-terminal-owner.js";
+import { createCreationComposeCommand,createCreationAnalysisCommand } from "./task-session/creation-live-stage.js";
+import { createDesktopCompositionHost } from "./composition/host.js";
+import { z } from "zod";
+import { createHostWorkspaceCommandDefinitions } from "@onepix/agent-execution";
+import type { WorkspaceBridgeClient } from "./agent/workspace-client.js";
+import { FileCreationJournalStore } from "@onepix/persistence";
+import { DesktopMemoryEvidence } from "./resources/memory-evidence.js";
+import { CreationConversationReader } from "./task-session/creation-conversation.js";
+import { DesktopPlanningGuidance } from "./resources/planning-guidance.js";
+import { DesktopTaskResourceService } from "./resources/task-selection-service.js";
+import { DesktopProducerCheckpointStore } from "./composition/producer-checkpoint-store.js";
+import { DesktopCreationCompositionAuthority } from "./media/creation-composition-authority.js";
+import { retireKnownCreationState, FileProducerCheckpointStore, FileCreationAdmissionStore, FileCreationSessionStore } from "@onepix/persistence";
+import { createCreationCompositionLocalFactory } from "./composition/pipeline.js";
+import { DesktopCreationTaskInitializer } from "./task-session/creation-task-initializer.js";
+import type { CreationCompositionPipelinePort } from "@onepix/pipelines/creation-composition";
+import {DesktopCreationPlanEntry} from "./task-session/creation-plan-entry.js";
+import {CreationTaskSessionService} from "./task-session/creation-service.js";
+import { createCreatorResourceCommands } from "./resources/creator-commands.js";
+import { createSettingsResourceOwners } from "./resources/settings-host.js";
+import { FileSettingsEffectControl } from "./resources/settings-effect-control.js";
+import { createDesktopCreationResourceAccess } from "./resources/creation-access.js";
+import {DesktopCreationRunnerFactory} from "./task-session/creation-runner-factory.js";
+import { DesktopCreationEntry } from "./task-session/creation-entry.js";
+import { createHash, randomBytes } from "node:crypto";
+import { lookup as resolveHostname } from "node:dns/promises";
+import { appendFileSync, readFileSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { isAbsolute, join, normalize } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+import {
+  agentPlanBundleSchema,
+  agentToolMetadataSchema,
+  workspaceOperationSchema,
+  type AgentSessionV1,
+  type AgentToolMetadataV1,
+} from "@onepix/agent-contracts";
+import {
+  createPipelineCommandDefinition,
+} from "@onepix/agent-execution";
+import {
+  AgentPlanningCoordinator,
+  canonicalSha256,
+  ContextAssembler,
+  DeterministicAgentExecutionRequestNormalizer,
+  PlanValidator,
+} from "@onepix/agent-planning";
+import {
+  creationOperationOutcomeSchema,
+  DefaultTaskCoordinator,
+  type JsonValue,
+} from "@onepix/application";
+import {
+  providerRemovalReservationLeaseTimeoutMs,
+  utilityEventSchema,
+  type ProviderUtilityControl,
+} from "@onepix/contracts";
+import {
+  templateBundleRefSchema,
+  type PipelineRequestV1,
+} from "@onepix/domain";
+import {
+  createActionTransferDefinition,
+  createAssetBasedDefinition,
+  createDigitalHumanDefinition,
+  createImageToVideoDefinition,
+  PipelineRunner,
+} from "@onepix/pipelines";
+import {
+  FsArtifactStore,
+  FsAgentBatchAdmissionStore,
+  FsBatchSummaryStore,
+  FsCheckpointStore,
+  FsDirectMediaTaskBindingPersistence,
+  FsEventStore,
+  FileAgentActivityStore,
+  FileAgentSessionStore,
+  FilePlanningAttachmentStore,
+  FileAgentTraceStore,
+  FileDocumentStore,
+  FileLibraryRecordRepository,
+  FileTaskSessionStore,
+  FsHistoryRepository,
+  FsHistoryDeletion,
+  FsProjectOutputIntentStore,
+  FsProjectRepository,
+  FsRenderStyleRepository,
+  FsProviderSnapshotStore,
+  FsTaskStore,
+  FsTaskResourceUsageStore,
+  FsTaskWorkspaceStore,
+  FsWorkflowTaskBindingPersistence,
+  TaskResourceStore,
+} from "@onepix/persistence";
+import {
+  DefaultDirectMediaTaskBindingStore,
+  WorkflowTaskBindingStore,
+  verifyProviderConfigSnapshot,
+} from "@onepix/provider-adapters";
+import {
+  ComfyUiLocalTransport,
+  ProviderEndpointPolicy,
+  ProviderHttpTransport,
+} from "@onepix/provider-adapters/node";
+import { createProviderSpeechHttpBoundary } from
+  "@onepix/provider-adapters/node/utility-speech-http-boundary";
+import {
+  FfmpegRuntimeResolver,
+  VerifiedSpeechAudioProcessor,
+} from "@onepix/media/node";
+import {
+  CompositeTemplateBundleLoader,
+  ImmutableTemplateCatalog,
+  createLocalServiceCapability,
+} from "@onepix/resources/node";
+import { DeterministicTokenRetriever } from "@onepix/retrieval";
+import {
+  DynamicSkillCatalog,
+  SkillRegistry,
+} from "@onepix/skills";
+import {
+  createOnePixUserDataLayoutFromRoot,
+  onePixPathFlavorForPlatform,
+} from "../shared/onepix-user-data-layout.js";
+import type { ExternalSearchBridgeClient } from "./agent/external-search-client.js";
+import { DesktopPlanningResearchPort } from "./agent/planning-research.js";
+import { loadCompiledAgentSkills } from "./agent/compiled-skills.js";
+import {
+  createDesktopAgentPlanningDefaultTemplateResolver,
+  createDesktopAgentPlanningTemplateCategoryResolver,
+} from "./agent/planning-defaults.js";
+import { resolveAgentSpeechVoiceId } from "./agent/speech-voice.js";
+import {
+  createMediaToolDefinitions,
+  ToolRegistry,
+  type AnyToolDefinition,
+} from "@onepix/tools";
+import {
+  PreviewService,
+  type UtilityRenderBridgeClient,
+} from "./media/preview-service.js";
+import {
+  ProviderRemovalReservationBarrier,
+  ProviderRetainedReferenceIndex,
+} from
+  "./provider/profile-references.js";
+import { TemplateRenderService } from "./media/template-render-service.js";
+import {
+  DefaultMediaRecoveryArtifactVerifier,
+  FfmpegMediaRecoveryProbe,
+  MediaRecoveryService,
+} from "./media/recovery.js";
+import {
+  createUtilityTaskEventPublisher,
+  UtilityPipelineExecutionAdapter,
+  type UtilityPort,
+} from "./runtime.js";
+import {
+  createUtilityBatchFixturePolicy,
+  createUtilityBatchService,
+} from "./batch/service.js";
+import {
+  type ProviderCredentialBridgeClient,
+  UtilityProviderHost,
+  UtilityDirectMediaRecoveryService,
+  UtilityDirectMediaTerminalObservationService,
+  createComfyUiWorkflowResultMaterializer,
+  createRunningHubWorkflowResultMaterializer,
+  createUtilityDirectMediaComposition,
+  createUtilityProviderMediaHttpBoundary,
+  createUtilityDirectMediaResourceResolver,
+  createUtilityDirectMediaResultMaterializer,
+  selectUtilityDirectMediaResultMaterializerIds,
+  createUtilityDirectSpeechAudioRetriever,
+  createUtilityDirectMediaTaskResourceStoreAdapter,
+  createUtilityTokenPlanRealtimeSocketFactory,
+  createUtilityWorkflowResourceResolver,
+  createVerifiedDirectMediaOutputRetriever,
+  createVerifiedProviderOutputDownloaderFactory,
+  loadUtilityWorkflowCatalog,
+  publishUtilityWorkflowMappings,
+} from "./provider/index.js";
+import {
+  createUtilityEdgeSpeechProbe,
+  createUtilitySpeechArtifactWriter,
+  createUtilityWorkflowSpeechFinalizer,
+} from "./speech/artifacts.js";
+import { createUtilityEdgeSpeechRuntime } from "./speech/edge-runtime.js";
+import { createUtilityDirectSpeechFinalizer } from "./speech/direct-finalizer.js";
+import { createUtilityStandardServices } from "./standard/services.js";
+import { createDesktopHistoryService } from "./history/services.js";
+import { HistoryExportService } from "./history/export-service.js";
+import { HistoryVideoSaveService } from "./history/video-save-service.js";
+import { prewarmWindowsMediaLauncher } from "./windows-media-launcher.js";
+import {
+  readUtilityAgentFixtureSetting,
+  readUtilityBatchFixtureSetting,
+  readUtilityFixtureCapabilitySetting,
+  readUtilityProviderTaskFixtureSetting,
+} from "../utility-execution-mode.js";
+import { UtilityGenerationMediaStore } from "./asset-based/generation-media-store.js";
+import {
+  createUtilityAssetBasedTaskServiceFactory,
+  createUtilityFixtureAssetBasedServices,
+} from "./asset-based/services.js";
+import { createUtilityDigitalHumanTaskServiceFactory } from
+  "./digital-human/services.js";
+import { createUtilityFixtureDigitalHumanServices } from
+  "./digital-human/fixture-services.js";
+import { UtilityDigitalHumanImageNormalizer } from
+  "./digital-human/image-normalizer.js";
+import { StandardArtifactManifestRegistry } from "./standard/media-service.js";
+import { createUtilityImageToVideoTaskServiceFactory } from
+  "./image-to-video/services.js";
+import {
+  createUtilityFixtureImageToVideoServices,
+  fixtureImageToVideoCapability,
+  type FixtureImageToVideoCapabilityAudit,
+} from "./image-to-video/fixture-services.js";
+import { createUtilityActionTransferTaskServiceFactory } from
+  "./action-transfer/services.js";
+import { createUtilityAudioTranscriptionTaskServiceFactory } from
+  "./transcription/services.js";
+import {
+  createUtilityFixtureActionTransferServices,
+  fixtureActionTransferCapability,
+  type FixtureActionTransferCapabilityAudit,
+} from "./action-transfer/fixture-services.js";
+import {
+  AgentWorkspaceBindingStore,
+  AgentUtilityService,
+  DesktopAgentPlanningPreparer,
+  AgentActivityJournal,
+} from "./agent/service.js";
+import { DesktopAgentExecutionStartPort } from
+  "./agent/execution-start-port.js";
+import { AgentBatchExecutionRuntime, classifyAgentBatchAdmissionRecovery } from
+  "./agent/batch-execution-runtime.js";
+import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
+import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
+import { WorkspacePublicationOwnerResolver } from "./task-session/workspace-publication-owner.js";
+import { ProjectOutputPublisher } from "./project-output-publisher.js";
+import {
+  AgentTaskResourceUsageRecorder,
+  TaskResourceUsageRecorder,
+  createTaskResourceUsageProviderHost,
+} from "./task-resource-usage.js";
+import { NativeFsGuardClient } from "../native-fs-guard/client.js";
+import { nativeFsGuardTarget } from "../native-fs-guard/startup.js";
+
+export interface NodeCreationHostOptions {
+  installation:{onePixRoot:string;resourcesRoot:string;nativeFsGuardResourcesRoot:string;repositoryRoot:string;documentRuntimeRoot:string;executionMode:import("../utility-execution-mode.js").UtilityExecutionMode};
+  events:Pick<UtilityPort,"postMessage">;
+  availableResearch?:boolean;
+  adapters(context:{layout:ReturnType<typeof createOnePixUserDataLayoutFromRoot>;clock:{now():Date};artifactStore:FsArtifactStore;taskResourceStore:TaskResourceStore;bundleLoader:CompositeTemplateBundleLoader;providerRemovals:ProviderRemovalReservationBarrier}):Promise<{
+    render:Pick<UtilityRenderBridgeClient,"render">;
+    credentials:Pick<ProviderCredentialBridgeClient,"resolve"> & {assertSnapshot?(snapshot:import("@onepix/model-ports").ProviderConfigSnapshot):void};
+    workspace:Pick<WorkspaceBridgeClient,"describe"|"skillGrant"|"execute"|"lookup"|"sourceRefresh"|"sourceAdmission">;
+    browser:Pick<BrowserResearchBridgeClient,"open"|"read"|"find"|"follow"|"close"|"creator">;
+    search:Pick<ExternalSearchBridgeClient,"search"|"searchAdmitted"|"available">;
+  }>;
+}
+/** The one Node assembly shared by Desktop Utility and the delivered CLI. */
+export async function createNodeCreationHost(options:NodeCreationHostOptions){
+ if(!options?.installation||![options.installation.onePixRoot,options.installation.resourcesRoot,options.installation.nativeFsGuardResourcesRoot,options.installation.repositoryRoot,options.installation.documentRuntimeRoot].every(isTrustedAbsoluteRoot)||typeof options.adapters!=="function"||typeof options.events?.postMessage!=="function")throw Error("node_host_installation_required");
+ const {onePixRoot}=options.installation;
+ const utilityPort=options.events;
+const layout = createOnePixUserDataLayoutFromRoot(
+  onePixRoot,
+  onePixPathFlavorForPlatform(process.platform),
+);
+const {resourcesRoot,nativeFsGuardResourcesRoot,executionMode,repositoryRoot}=options.installation;
+const isPackaged=executionMode==="packaged";
+const ffmpegRuntimeResolver = new FfmpegRuntimeResolver();
+const resolveFfmpegRuntime = () => ffmpegRuntimeResolver.resolve(
+  isPackaged
+    ? { isPackaged: true as const, resourcesPath: resourcesRoot }
+    : { isPackaged: false as const, repositoryRoot },
+);
+
+void prewarmWindowsMediaLauncher();
+
+const clock = { now: () => new Date() };
+const {
+  agentRoot,
+  batchesRoot,
+  mediaCacheRoot: mediaRoot,
+  projectLeasesRoot: projectLeaseRoot,
+  projectsRoot,
+  renderStylesRoot,
+  tasksRoot,
+} = layout;
+configureAgentRecordLeasePort(new NativeAgentRecordLeasePort(new NativeFsGuardResolver({
+  executionMode, platform: process.platform, resourcesRoot: nativeFsGuardResourcesRoot,
+  target: nativeFsGuardTarget(process.platform, process.arch),
+})));
+// Retire only positively recognized obsolete records before accepting new work.
+await retireKnownCreationState(agentRoot);
+await mkdir(mediaRoot, { mode: 0o700, recursive: true });
+const taskStore = new FsTaskStore(tasksRoot);
+const historyRepository = new FsHistoryRepository(tasksRoot);
+const checkpointStore = new FsCheckpointStore(tasksRoot);
+const eventJournal = new FsEventStore(tasksRoot);
+const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
+  verify: verifyProviderConfigSnapshot,
+});
+const providerReferences = new ProviderRetainedReferenceIndex({
+  snapshots: providerSnapshotStore,
+  taskRuns: taskStore,
+});
+const providerRemovals = new ProviderRemovalReservationBarrier({
+  nextReservationId: () => nextOpaqueId("provider_removal"),
+  references: providerReferences,
+  reservationTimeoutMs: providerRemovalReservationLeaseTimeoutMs,
+  timer: {
+    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
+});
+const artifactStore = new FsArtifactStore(tasksRoot, clock);
+const taskWorkspaceStore = new FsTaskWorkspaceStore(tasksRoot);
+const projectRepository = new FsProjectRepository(projectsRoot);
+const taskResourceUsageStore = new FsTaskResourceUsageStore(tasksRoot);
+const taskResourceUsageClock = { now: () => Math.floor(performance.now()) };
+const taskResourceUsageEpochId = `task_usage_epoch_${randomBytes(13).toString("hex")}`;
+const taskResourceUsageRecorder = new TaskResourceUsageRecorder({
+  clock: taskResourceUsageClock,
+  epoch_id: taskResourceUsageEpochId,
+  store: taskResourceUsageStore,
+});
+const agentTaskResourceUsageRecorder = new AgentTaskResourceUsageRecorder({
+  clock: taskResourceUsageClock,
+  epoch_id: taskResourceUsageEpochId,
+  store: taskResourceUsageStore,
+});
+const historyService = createDesktopHistoryService(
+  historyRepository,
+  new HistoryExportService(tasksRoot, historyRepository),
+  new FsHistoryDeletion(tasksRoot, {
+    cleanup: {
+      deleteResourceUsage: (taskId) => taskResourceUsageStore.delete(taskId),
+      deleteWorkspace: (taskId) => taskWorkspaceStore.delete(taskId),
+    },
+  }),
+  new HistoryVideoSaveService(tasksRoot, historyRepository),
+  {
+    projects: projectRepository,
+    resourceUsage: taskResourceUsageStore,
+    workspaces: taskWorkspaceStore,
+  },
+);
+const projectOutputIntentStore = new FsProjectOutputIntentStore(tasksRoot, clock);
+const nativeFsGuardClient = new NativeFsGuardClient({
+  executionMode,
+  leaseRoot: projectLeaseRoot,
+  resourcesRoot: nativeFsGuardResourcesRoot,
+  target: nativeFsGuardTarget(process.platform, process.arch),
+});
+const projectOutputPublisher = new ProjectOutputPublisher({
+  globalRootIdentity:async()=>{const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("workspace_registration_unavailable");return registration.root_identity;},
+  globalWorkspaceRoot: layout.workspaceRoot,
+  outputOwner: new WorkspacePublicationOwnerResolver({ root: agentRoot, tasksRoot }),
+  artifacts: artifactStore,
+  intents: projectOutputIntentStore,
+  nativeClient: nativeFsGuardClient,
+  projects: projectRepository,
+  warning: (warning) => process.stderr.write(`${JSON.stringify({
+    event: "project.output_unavailable",
+    level: "warn",
+    task_id: warning.task_id,
+  })}\n`),
+  workspaces: taskWorkspaceStore,
+});
+const taskResourceStore = new TaskResourceStore(tasksRoot);
+const artifactManifest = new StandardArtifactManifestRegistry();
+const renderStyles = new FsRenderStyleRepository(renderStylesRoot);
+const bundleLoader = new CompositeTemplateBundleLoader(resourcesRoot, renderStylesRoot);
+const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
+const adapters=await options.adapters({layout,clock,artifactStore,taskResourceStore,bundleLoader,providerRemovals});
+const {render:renderBridge,credentials:credentialBridge,workspace:creatorWorkspace,browser:browserResearch,search:externalSearch}=adapters;
+const standardIds = {
+  nextArtifactId: () => nextOpaqueId("art"),
+  nextCorrelationId: () => nextOpaqueId("correlation"),
+  nextExternalTaskRef: () =>
+    `fixture.${randomBytes(16).toString("hex").slice(0, 26)}`,
+  nextRenderRequestId: () => nextOpaqueId("render"),
+};
+const directMediaMaterializerIds = selectUtilityDirectMediaResultMaterializerIds(standardIds);
+const speechAudioProcessor = new VerifiedSpeechAudioProcessor({
+  resolveRuntime: resolveFfmpegRuntime,
+  utilityRoot: mediaRoot,
+});
+const directSpeechFinalizer = createUtilityDirectSpeechFinalizer({
+  artifactStore,
+  ids: standardIds,
+  processor: speechAudioProcessor,
+});
+const speechArtifactWriter = createUtilitySpeechArtifactWriter(
+  artifactStore,
+  standardIds,
+);
+const workflowSpeechFinalizer = createUtilityWorkflowSpeechFinalizer({
+  artifactStore,
+  ids: standardIds,
+  processor: speechAudioProcessor,
+});
+const taskResourceResolver = {
+  async resolve(reference: Parameters<TaskResourceStore["resolve"]>[0], signal: AbortSignal) {
+    return taskResourceStore.resolve(reference, signal);
+  },
+};
+const generationMediaStore = new UtilityGenerationMediaStore({
+  artifactManifest,
+  artifactStore,
+  resourceStore: taskResourceResolver,
+});
+const workflowResourceResolver = createUtilityWorkflowResourceResolver(
+  generationMediaStore,
+);
+const workflowCatalog = await loadUtilityWorkflowCatalog({
+  onePixRoot: layout.root,
+  resourcesRoot,
+});
+const executionOwnership = new NativeExecutionOwnership(options.installation);
+const bindingCommitLease = new NativeProviderBindingCommitLease({
+  tasksRoot,
+  ownership: executionOwnership,
+  ...options.installation,
+});
+const workflowBindings = new WorkflowTaskBindingStore(
+  new FsWorkflowTaskBindingPersistence(tasksRoot, bindingCommitLease),
+);
+const runningHubMaterializer = createRunningHubWorkflowResultMaterializer({
+  createDownloader: createVerifiedProviderOutputDownloaderFactory({
+    artifactStore,
+    resolveRuntime: resolveFfmpegRuntime,
+    utilityRoot: mediaRoot,
+  }),
+  ids: standardIds,
+});
+const providerClock = {
+  clearTimeout: (handle: unknown) => clearTimeout(handle as NodeJS.Timeout),
+  now: () => Date.now(),
+  setTimeout: (callback: () => void, delayMs: number) =>
+    setTimeout(callback, delayMs),
+};
+const providerEndpointPolicy = new ProviderEndpointPolicy({
+  lookup: async (hostname) => {
+    const answers = await resolveHostname(hostname, {
+      all: true,
+      verbatim: true,
+    });
+    return answers.map(({ address, family }) => {
+      if (family !== 4 && family !== 6) {
+        throw new TypeError("Provider lookup returned an invalid family");
+      }
+      return { address, family };
+    });
+  },
+});
+const createProviderHttpTransport = () => new ProviderHttpTransport({
+  credentialResolver: credentialBridge,
+  endpointPolicy: providerEndpointPolicy,
+});
+const directSpeechHttp = createProviderSpeechHttpBoundary().createTransport({
+  credentialResolver: credentialBridge,
+  endpointPolicy: providerEndpointPolicy,
+});
+const directMediaBoundary = createUtilityProviderMediaHttpBoundary();
+const directMediaTransport = directMediaBoundary.createTransport({
+  credentialResolver: credentialBridge,
+  endpointPolicy: providerEndpointPolicy,
+});
+const directMediaResources = createUtilityDirectMediaResourceResolver({
+  grantIssuer: directMediaBoundary.grantIssuer,
+  store: createUtilityDirectMediaTaskResourceStoreAdapter(generationMediaStore),
+});
+const directMediaObservations = new UtilityDirectMediaTerminalObservationService({
+  artifactStore,
+  clock,
+  eventJournal,
+});
+const directMediaBindings = new DefaultDirectMediaTaskBindingStore(
+  new FsDirectMediaTaskBindingPersistence(tasksRoot, bindingCommitLease),
+  directMediaObservations,
+);
+const directMediaRecovery = new UtilityDirectMediaRecoveryService({
+  bindings: directMediaBindings,
+});
+const directMedia = createUtilityDirectMediaComposition({
+  bindings: directMediaBindings,
+  clock: providerClock,
+  createMaterializer(profile, policyId) {
+    const urlRetriever = policyId === "base64-only" || policyId === "none"
+      ? undefined
+      : createVerifiedDirectMediaOutputRetriever({
+          outputPolicy: {
+            endpoint_origin: profile.endpoint.origin,
+            policy_id: policyId,
+            result_origins: profile.result_origins,
+          },
+          utilityRoot: mediaRoot,
+        });
+    return createUtilityDirectMediaResultMaterializer({
+      artifactStore,
+      ids: directMediaMaterializerIds,
+      resolveRuntime: resolveFfmpegRuntime,
+      utilityRoot: mediaRoot,
+      ...(urlRetriever === undefined ? {} : { urlRetriever }),
+    });
+  },
+  media: directMediaTransport,
+  observations: directMediaObservations,
+  poll_interval_ms: 1_000,
+  recovery: directMediaRecovery,
+  resources: directMediaResources,
+  sleeper: {
+    async sleep(delayMs, signal) {
+      await delay(delayMs, undefined, { signal });
+    },
+  },
+});
+const directRealtime = createUtilityTokenPlanRealtimeSocketFactory({
+  credentialResolver: credentialBridge,
+});
+const providerHost = new UtilityProviderHost({
+  ...(credentialBridge.assertSnapshot?{verifyCredentialSnapshot:(snapshot:import("@onepix/model-ports").ProviderConfigSnapshot)=>credentialBridge.assertSnapshot!(snapshot)}:{}),
+  clock: providerClock,
+  createHttpTransport: createProviderHttpTransport,
+  credentialResolver: credentialBridge,
+  directMedia,
+  directRealtime: { socket_factory: directRealtime },
+  directSpeech: {
+    finalizer: directSpeechFinalizer,
+    http: directSpeechHttp,
+    createRetriever(profile) {
+      return createUtilityDirectSpeechAudioRetriever(
+        createVerifiedDirectMediaOutputRetriever({
+          outputPolicy: {
+            endpoint_origin: profile.endpoint.origin,
+            policy_id: "dashscope-managed",
+            result_origins: profile.result_origins,
+          },
+          utilityRoot: mediaRoot,
+        }),
+      );
+    },
+  },
+  ids: {
+    preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
+  },
+  removalReservations: providerRemovals,
+  speech: {
+    artifactWriter: speechArtifactWriter,
+    createEdgeRuntime(profile) {
+      if (profile.endpoint.kind !== "edge-speech") {
+        throw new TypeError("Edge Speech endpoint is invalid");
+      }
+      return createUtilityEdgeSpeechRuntime({
+        authorizeOrigin: (origin, signal) =>
+          providerEndpointPolicy.authorize(origin, signal),
+        limits: profile.limits,
+      });
+    },
+    probe: createUtilityEdgeSpeechProbe(speechAudioProcessor),
+    workflowFinalizer: workflowSpeechFinalizer,
+  },
+  workflows: {
+    bindings: workflowBindings,
+    catalog: workflowCatalog,
+    clientId: () => nextOpaqueId("client"),
+    createComfyUiRuntime(profile) {
+      if (profile.endpoint.kind !== "comfyui-local") {
+        throw new TypeError("ComfyUI endpoint is invalid");
+      }
+      const endpoint = new URL(profile.endpoint.origin);
+      const capability = createLocalServiceCapability({
+        host: endpoint.hostname,
+        port: Number(endpoint.port),
+        protocol: "http:",
+      });
+      const transport = new ComfyUiLocalTransport({
+        capability,
+        limits: profile.limits,
+        origin: profile.endpoint.origin,
+      });
+      return Object.freeze({
+        materializer: createComfyUiWorkflowResultMaterializer({
+          artifactStore,
+          ids: standardIds,
+          transport,
+        }),
+        transport,
+      });
+    },
+    resources: workflowResourceResolver,
+    runningHubMaterializer,
+    publishRunningHubMappings: (mappings) =>
+      publishUtilityWorkflowMappings(layout.root, mappings),
+  },
+});
+const taskResourceUsageProviderHost = createTaskResourceUsageProviderHost({
+  accounting:createCreationProviderAccounting({entry:()=>creationEntry,resources:taskResourceStore}),
+  host: providerHost,
+  recorder: taskResourceUsageRecorder,
+});
+const renderResourceResolver = {
+  async resolve(reference: Parameters<TaskResourceStore["resolve"]>[0], signal: AbortSignal) {
+    const resolution = await taskResourceResolver.resolve(reference, signal);
+    return {
+      digest: resolution.reference.digest,
+      mediaType: resolution.mediaType,
+      protocol: "resource" as const,
+      size: resolution.size,
+      target: resolution.reference.id,
+    };
+  },
+};
+const templateRenderer = new TemplateRenderService({
+  artifactStore,
+  bridge: renderBridge,
+  bundleLoader,
+  ids: standardIds,
+  resourceResolver: renderResourceResolver,
+});
+const previewService = new PreviewService({
+  artifactStore: {
+    async put(input, signal) {
+      throwIfAborted(signal);
+      // FsArtifactStore.put is the non-cancellable atomic publication point.
+      return artifactStore.put(input);
+    },
+  },
+  bridge: renderBridge,
+  bundleLoader,
+  clock,
+  ids: {
+    nextCorrelationId: () => nextOpaqueId("correlation"),
+    nextPreviewId: () => nextOpaqueId("preview"),
+    nextRenderRequestId: () => nextOpaqueId("render"),
+  },
+  previewTtlMs: 5 * 60_000,
+  resourceResolver: renderResourceResolver,
+  templateRenderer,
+});
+const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
+  executionMode,
+  process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,
+);
+const providerTaskFixtures = readUtilityProviderTaskFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  fixtureCapabilities,
+  process.env.ONEPIX_PROVIDER_TASK_FIXTURES,
+);
+const batchFixtureSetting = readUtilityBatchFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  fixtureCapabilities,
+  process.env.ONEPIX_BATCH_CREATION_FIXTURE_FAILURE_INDEX,
+  process.env.ONEPIX_BATCH_CREATION_FIXTURE_SLOW_SECOND,
+);
+const batchFixturePolicy = batchFixtureSetting === undefined
+  ? undefined
+  : createUtilityBatchFixturePolicy(batchFixtureSetting);
+const fixtureCapabilityAuditPath = join(
+  layout.cacheRoot,
+  "standard-pipeline-fixture-capability-audit.jsonl",
+);
+const fixtureCapabilityAudit = fixtureCapabilities
+  ? (operation: string) => appendFileSync(
+      fixtureCapabilityAuditPath,
+      `${JSON.stringify({
+        network: false,
+        operation,
+        paid: false,
+        provider: "deterministic",
+      })}\n`,
+      "utf8",
+    )
+  : undefined;
+const fixtureImageToVideoCapabilityAudit = fixtureCapabilities
+  ? (entry: FixtureImageToVideoCapabilityAudit) => appendFileSync(
+      fixtureCapabilityAuditPath,
+      `${JSON.stringify(entry)}\n`,
+      "utf8",
+    )
+  : undefined;
+const fixtureActionTransferCapabilityAudit = fixtureCapabilities
+  ? (entry: FixtureActionTransferCapabilityAudit) => appendFileSync(
+      fixtureCapabilityAuditPath,
+      `${JSON.stringify(entry)}\n`,
+      "utf8",
+    )
+  : undefined;
+const fixtureVideoBytes = fixtureCapabilities
+  ? new Uint8Array(readFileSync(
+      join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
+    ))
+  : undefined;
+let productionPhasePort: import("@onepix/application").ProductionPhasePort | undefined;
+let fullPipelineCompositionPort: import("@onepix/pipelines").FullPipelineCompositionPort | undefined;
+const standard = createUtilityStandardServices({
+  productionPhase:{resolveProduction(input,signal){if(!productionPhasePort?.resolveProduction)throw Error("Production phase host is not initialized");return productionPhasePort.resolveProduction(input,signal);},prepare(input,signal){if(!productionPhasePort)throw Error("Production phase host is not initialized");return productionPhasePort.prepare(input,signal);},reconcile(checkpoint,signal){if(!productionPhasePort)throw Error("Production phase host is not initialized");return productionPhasePort.reconcile(checkpoint,signal);}},
+  composition: {
+    prepare(taskId, signal) {
+      if (!fullPipelineCompositionPort?.prepare) throw Error("Original-run style preparation is not initialized");
+      return fullPipelineCompositionPort.prepare(taskId, signal);
+    },
+    materialize(request, signal) {
+      if (!fullPipelineCompositionPort?.materialize) throw Error("Original-run materialization is not initialized");
+      return fullPipelineCompositionPort.materialize(request, signal);
+    },
+    verifyPublication(request, signal) {
+      if (!fullPipelineCompositionPort?.verifyPublication) throw Error("Original-run publication verifier is not initialized");
+      return fullPipelineCompositionPort.verifyPublication(request, signal);
+    },
+    compose(request, signal) {
+    if (!fullPipelineCompositionPort) throw Error("Original-run composition host is not initialized");
+    return fullPipelineCompositionPort.compose(request, signal);
+  } },
+  artifactManifest,
+  artifactStore,
+  bundleLoader,
+  clock,
+  fixtureCapabilities,
+  fixtureCapabilityAudit,
+  fixtureVideoBytes,
+  ids: standardIds,
+  renderBridge,
+  renderResources: renderResourceResolver,
+  resourceBytes: {
+    async resolve(reference, signal) {
+      const resolution = await generationMediaStore.resolve(reference, signal);
+      return {
+        bytes: resolution.bytes,
+        reference,
+      };
+    },
+  },
+  runtimeResolver: resolveFfmpegRuntime,
+  taskStore: fixtureCapabilities
+    ? {
+        async saveMetadata() {
+          throw new Error("Fixture metadata persistence warning");
+        },
+        saveStoryboard: (taskId, value) =>
+          taskStore.saveStoryboard(taskId, value),
+      }
+    : taskStore,
+  templateCatalog,
+  templateRenderer,
+  utilityRoot: mediaRoot,
+});
+const assetBasedTaskServices = createUtilityAssetBasedTaskServiceFactory({
+  producedOutput:lease=>new DesktopPipelineProducedOutput(creationCompositionHost.fullPipeline.options,lease),
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  ids: standardIds,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+});
+const digitalHumanImageNormalizer = new UtilityDigitalHumanImageNormalizer({
+  resolveRuntime: resolveFfmpegRuntime,
+  utilityRoot: mediaRoot,
+});
+const digitalHumanTaskServices = createUtilityDigitalHumanTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  ids: standardIds,
+  imageNormalizer: digitalHumanImageNormalizer,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+});
+const imageToVideoTaskServices = createUtilityImageToVideoTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+  workflows: workflowCatalog,
+});
+const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+  workflows: workflowCatalog,
+});
+const assetAnalysisTaskServices=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>creationEntry,resources:taskResourceStore,media:standard.media,documents:new UtilityDocumentExtraction(options.installation.documentRuntimeRoot)});
+const audioTranscriptionTaskServices =
+  createUtilityAudioTranscriptionTaskServiceFactory({
+    standardTaskServices: standard.taskServices,
+  });
+const fixtureAssetBasedTask = fixtureCapabilities
+  ? Object.freeze({
+      definition: createAssetBasedDefinition(),
+      services: createUtilityFixtureAssetBasedServices({
+        artifactManifest,
+        artifactStore,
+        fixtureCapabilityAudit,
+        generationMedia: generationMediaStore,
+        ids: standardIds,
+        media: standard.media,
+        standard: standard.services,
+        standardTaskServices: standard.taskServices,
+      }),
+    })
+  : undefined;
+const fixtureDigitalHumanTask = fixtureCapabilities
+  ? Object.freeze({
+      definition: createDigitalHumanDefinition(),
+      services: createUtilityFixtureDigitalHumanServices({
+        artifactManifest,
+        artifactStore,
+        fixtureCapabilityAudit,
+        generationMedia: generationMediaStore,
+        ids: standardIds,
+        imageNormalizer: digitalHumanImageNormalizer,
+        media: standard.media,
+        standard: standard.services,
+      }),
+    })
+  : undefined;
+const fixtureImageToVideoTask = fixtureVideoBytes === undefined
+  ? undefined
+  : Object.freeze({
+      definition: createImageToVideoDefinition(),
+      services: createUtilityFixtureImageToVideoServices({
+        artifactManifest,
+        artifactStore,
+        ...(fixtureImageToVideoCapabilityAudit === undefined
+          ? {}
+          : { fixtureCapabilityAudit: fixtureImageToVideoCapabilityAudit }),
+        fixtureVideoBytes,
+        generationMedia: generationMediaStore,
+        media: standard.media,
+        standard: standard.services,
+      }),
+    });
+const fixtureActionTransferTask = fixtureVideoBytes === undefined
+  ? undefined
+  : Object.freeze({
+      definition: createActionTransferDefinition(),
+      services: createUtilityFixtureActionTransferServices({
+        artifactManifest,
+        artifactStore,
+        ...(fixtureActionTransferCapabilityAudit === undefined
+          ? {}
+          : { fixtureCapabilityAudit: fixtureActionTransferCapabilityAudit }),
+        fixtureVideoBytes,
+        generationMedia: generationMediaStore,
+        media: standard.media,
+        standard: standard.services,
+      }),
+    });
+const registry = standard.registry;
+const creationTaskInitializer = new DesktopCreationTaskInitializer({ root: agentRoot, tasksRoot });
+// Root's real creation authority assembly installs this port. Absence fails closed in
+// the registered local definition; it never turns a composition into provider work.
+let creationCompositionHostPort: CreationCompositionPipelinePort | undefined;
+const creationCompositionLocal = createCreationCompositionLocalFactory({
+  initializer: creationTaskInitializer,
+  port: () => creationCompositionHostPort,
+});
+const producerCheckpointCaptures = new FileProducerCheckpointStore(agentRoot);
+const producerCheckpointStore = new DesktopProducerCheckpointStore({
+  checkpoints: checkpointStore,
+  captures: producerCheckpointCaptures,
+  authority: new DesktopCreationCompositionAuthority({
+    workspaceSource: (sessionId,ref) => resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:new FileCreationSessionStore(agentRoot),artifacts:artifactStore},sessionId,ref),
+    researchSource: (sessionId,ref) => resolveCreationResearchArtifact({root:agentRoot,sessions:new FileCreationSessionStore(agentRoot),artifacts:artifactStore},sessionId,ref),
+    admissions: new FileCreationAdmissionStore(agentRoot),
+    journal: new FileCreationJournalStore(agentRoot),
+    sessions: new FileCreationSessionStore(agentRoot),
+    tasks: taskStore,
+    workspaces: taskWorkspaceStore,
+    checkpoints: checkpointStore,
+    producerCheckpoints: producerCheckpointCaptures,
+    artifacts: artifactStore,
+  }),
+});
+const pipelineTerminalOwner = new DesktopPipelineTerminalOwner({ root: agentRoot, tasksRoot, tasks: taskStore, workspaces: taskWorkspaceStore, checkpoints: checkpointStore, artifacts: artifactStore, creationAuthority: producerCheckpointStore.options.authority });
+const execution = new UtilityPipelineExecutionAdapter({
+  clock,
+  createRunner: (observer) => {
+    const runner = new PipelineRunner({
+      terminalCapture: pipelineTerminalOwner,
+      checkpointStore: producerCheckpointStore,
+      clock,
+      pipelineEventSink: {
+        emit: (event) => observer.onEvent({ event, kind: "pipeline" }),
+      },
+      requestHasher: {
+        hash: async (request: PipelineRequestV1) =>
+          createHash("sha256").update(canonicalJson(request)).digest("hex"),
+      },
+      sleeper: {
+        sleep: async (delayMs, signal) => {
+          await delay(delayMs, undefined, { signal });
+        },
+      },
+      traceSink: {
+        emit: (event) => observer.onEvent({ event, kind: "trace" }),
+      },
+    });
+    return {
+      run: async (request) => runner.run(
+        request as Parameters<PipelineRunner["run"]>[0],
+      ),
+      resume: async (request) => runner.resume(
+        request as Parameters<PipelineRunner["resume"]>[0],
+      ),
+    };
+  },
+  localTasks: {
+    create(id, version) {
+      const composition = creationCompositionLocal.create(id, version);
+      if (composition) return composition;
+      // Preserve the existing fixture-only generation routes and provider selection.
+      if (!fixtureCapabilities || providerTaskFixtures || fixtureAssetBasedTask === undefined || fixtureDigitalHumanTask === undefined || fixtureImageToVideoTask === undefined || fixtureActionTransferTask === undefined) return undefined;
+      if (version !== "1.0.0") return undefined;
+      if (id === "asset-based") return fixtureAssetBasedTask;
+      if (id === "action-transfer") return fixtureActionTransferTask;
+      if (id === "digital-human") return fixtureDigitalHumanTask;
+      if (id === "image-to-video") return fixtureImageToVideoTask;
+      return undefined;
+    },
+  },
+  providerTasks: fixtureCapabilities && !providerTaskFixtures
+    ? undefined
+    : {
+        actionTransferTaskServices,
+        audioTranscriptionTaskServices,
+        assetAnalysisTaskServices,
+        assetBasedTaskServices,
+        digitalHumanTaskServices,
+        imageToVideoTaskServices,
+        bindings: {
+          completeTask: (taskId) => workflowBindings.completeTask(taskId),
+          async hasRecoverableTask(taskId, snapshot) {
+            return (await directMediaRecovery.discoverForTaskSnapshot({
+              snapshot,
+              task_id: taskId,
+            })) !== undefined;
+          },
+        },
+        providers: taskResourceUsageProviderHost,
+        snapshots: providerSnapshotStore,
+        standardTaskServices: standard.taskServices,
+      },
+  registry,
+  resourceUsage: taskResourceUsageRecorder,
+  services: standard.services,
+  taskRuns: taskStore,
+});
+let taskSessionServiceRef: CreationTaskSessionService | undefined;
+const taskEventPublisher = createUtilityTaskEventPublisher(utilityPort, clock);
+
+const coreCoordinator = new DefaultTaskCoordinator({
+  initialization: creationTaskInitializer,
+  clock,
+  completion: {async complete(taskId){await executionOwnership.verifyTask(taskId);await projectOutputPublisher.complete(taskId);}},
+  eventJournal:{read:id=>eventJournal.read(id),async append(id,payload){await executionOwnership.verifyTask(id);return eventJournal.append(id,payload);}},
+  execution,
+  publisher: {
+    async publish(record) {
+      await executionOwnership.verifyTask(record.task_id);
+      await taskEventPublisher.publish(record);
+      if(record.kind==="pipeline"&&record.event.type==="pipeline.awaiting_review")await taskSessionServiceRef?.observePhaseReview(record.task_id);
+      const outcome = record.kind !== "pipeline"
+        ? undefined
+        : record.event.type === "pipeline.completed"
+        ? "completed" as const
+        : record.event.type === "pipeline.failed"
+        ? "failed" as const
+        : record.event.type === "pipeline.cancelled"
+        ? "cancelled" as const
+        : undefined;
+      if (outcome !== undefined) {
+        await taskSessionServiceRef?.observeRunOutcome(record.task_id, outcome);
+      }
+    },
+  },
+  taskStore: {
+    listInterrupted:()=>taskStore.listInterrupted(),loadMetadata:id=>taskStore.loadMetadata(id),loadRun:id=>taskStore.loadRun(id),loadStoryboard:id=>taskStore.loadStoryboard(id),
+    async saveMetadata(id,value){await executionOwnership.verifyTask(id);await taskStore.saveMetadata(id,value);},
+    async saveRun(value){await executionOwnership.verifyTask(value.task_id);await taskStore.saveRun(value);},
+    async saveStoryboard(id,value){await executionOwnership.verifyTask(id);await taskStore.saveStoryboard(id,value);},
+    async saveConfigSnapshot(id,value){await executionOwnership.verifyTask(id);await taskStore.saveConfigSnapshot(id,value);},
+    async markUnfinishedInterrupted(){throw Error("global_interruption_unavailable");},
+  },
+});
+const coordinator=new OwnedTaskCoordinator({ownership:executionOwnership,coordinator:coreCoordinator,tasks:taskStore,clock});
+const taskSessions = new FileTaskSessionStore(agentRoot);
+const creationEntry = new DesktopCreationEntry({ownership:executionOwnership,analysis:{verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
+  analysisSnapshot:async()=>{const lease=providerHost.retainCurrent();try{return lease.snapshot;}finally{lease.release();}},root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);}},savedSnapshots:providerSnapshotStore,resources:{get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style){return creationResourceAccess.observe(taskSession,signal,style);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
+const creationResourceAccess = createDesktopCreationResourceAccess({root:agentRoot,resourcesRoot,metadata:taskSessions,sessions:creationEntry.sessions,now:()=>clock.now().toISOString(),preparation:{
+  owner:(task,signal,operation)=>authenticateCreationPreparationOwner(creationEntry,taskSessions,task,signal,operation),
+  verify:(trigger,access,signal,check)=>trigger.ref.kind==="style"?systemStylePreparation.verifyCreator(trigger,access,signal,check):systemKnowledgePreparation.verifyCreator(trigger,access,signal,check),
+  prepare:(trigger,access,signal,check)=>trigger.ref.kind==="style"?systemStylePreparation.prepareCreator(trigger,access,signal,check):systemKnowledgePreparation.prepareCreator(trigger,access,signal,check),
+}});
+const compositionSources = await creationResourceAccess.sources();
+const systemStylePreparation = new DesktopSystemStylePreparation({
+  root: agentRoot, tasksRoot, sources: compositionSources, tasks: taskStore, workspaces: taskWorkspaceStore, checkpoints: checkpointStore,
+  resourcesRoot, managedPlaneRoot: renderStylesRoot, artifacts: artifactStore, resources: taskResourceStore, projects: projectRepository,
+  runtime: await resolveFfmpegRuntime(), utilityRoot: mediaRoot, clock, bridge: renderBridge, ids: { ...standardIds, nextTaskId: () => `task_${randomBytes(13).toString("hex")}` }, creationAuthority: producerCheckpointStore.options.authority,
+});
+const systemKnowledgePreparation = new DesktopSystemKnowledgePreparation({root:agentRoot,sources:compositionSources,clock});
+const creationCompositionHost = createDesktopCompositionHost({
+  stylePreparation: systemStylePreparation, recipeBundles: bundleLoader,
+  root: agentRoot, tasksRoot, utilityRoot: mediaRoot, tasks: taskStore, workspaces: taskWorkspaceStore,
+  checkpoints: checkpointStore, admissions: creationEntry.admissions, sessions: creationEntry.sessions.store,
+  artifacts: artifactStore, resources: taskResourceStore, runtime: await resolveFfmpegRuntime(), runtimeResolver: resolveFfmpegRuntime,
+  styles: compositionSources.repositories.style, catalog: compositionSources.catalog, files: compositionSources.files,
+  packagedResourcesRoot: resourcesRoot, managedPlaneRoot: renderStylesRoot, bridge: renderBridge, ids: standardIds, clock,
+});
+creationCompositionHostPort = creationCompositionHost.pipeline;
+fullPipelineCompositionPort = creationCompositionHost.fullPipeline;
+productionPhasePort = creationCompositionHost.productionPhase;
+creationEntry.dependencies.composition = creationCompositionHost.completed;
+creationEntry.dependencies.quality = creationCompositionHost.quality;
+ creationCompositionHost.quality.options.readAnalysis=createQualityAnalysisReader(creationEntry);
+creationEntry.dependencies.productionPhase = {verifyVoice:(admission,state,input,signal)=>creationCompositionHost.phaseFeedback.verifyVoice(admission,state,input,signal),verify:(admission,state,mode,signal)=>creationCompositionHost.phaseFeedback.verifyProduction(admission,state,mode,signal)};
+creationEntry.dependencies.phaseResume = (id,state,signal)=>creationCompositionHost.phaseFeedback.verifyResume(id,state,signal);
+creationEntry.dependencies.phasePreview = (id,revision,artifact,signal)=>creationCompositionHost.phaseFeedback.verifyPreview(id,revision,artifact,signal);
+creationEntry.dependencies.completedWork = (taskId,signal)=>creationCompositionHost.fullPipeline.readCompletedWork(taskId,signal);
+creationEntry.dependencies.compositionPreparation = creationCompositionHost.preparation;
+const defaultBatchTemplateCandidate = (await templateCatalog.list()).find(
+  (template) => !template.hidden,
+);
+if (defaultBatchTemplateCandidate === undefined) {
+  throw new Error("Utility Batch template is unavailable");
+}
+const batchSummaryStore = new FsBatchSummaryStore(batchesRoot);
+const batchService = createUtilityBatchService({
+  creation: {cancel:(id)=>creationEntry.cancel(id),prepare:(ids,snapshot,scope,batchId)=>creationEntry.prepareBatchChildren(ids,snapshot,scope,batchId),start:(id,input,grant)=>creationEntry.startBatchChild(id,input,grant)},
+  coordinator,
+  defaultTemplate: templateBundleRefSchema.parse({
+    digest: defaultBatchTemplateCandidate.digest,
+    id: defaultBatchTemplateCandidate.id,
+    version: defaultBatchTemplateCandidate.version,
+  }),
+  ...(batchFixturePolicy === undefined ? {} : { fixturePolicy: batchFixturePolicy }),
+  providerSnapshots: execution,
+  runIndex: {
+    put: (run) => historyRepository.putDerivedRun(run),
+  },
+  summaries: batchSummaryStore,
+  taskStore,
+});
+let agentSessionsForBatchRecovery: FileAgentSessionStore | undefined;
+const agentBatchExecution = new AgentBatchExecutionRuntime({
+  admissions: new FsAgentBatchAdmissionStore(batchesRoot),
+  async authorizeRecovery(admission) {
+    const source = admission.source;
+    const sessions = agentSessionsForBatchRecovery;
+    if (sessions === undefined) {
+      throw new Error("Agent session recovery store is unavailable");
+    }
+    const session = await sessions.get(source.agent_session_id);
+    return classifyAgentBatchAdmissionRecovery(session, admission);
+  },
+  clock,
+  publish: (event) => utilityPort.postMessage(event),
+  service: batchService,
+  summaries: batchSummaryStore,
+});
+let recoveryRuntime: ReturnType<FfmpegRuntimeResolver["resolve"]> | undefined;
+const recoveryProbe = new FfmpegMediaRecoveryProbe({
+  resolveRuntime: () => {
+    recoveryRuntime ??= ffmpegRuntimeResolver.resolve(
+      isPackaged
+        ? { isPackaged: true, resourcesPath: resourcesRoot }
+        : {
+            isPackaged: false,
+            repositoryRoot,
+          },
+    );
+    return recoveryRuntime;
+  },
+  utilityRoot: mediaRoot,
+});
+const mediaRecovery = new MediaRecoveryService({
+  artifactStore,
+  artifactVerifier: new DefaultMediaRecoveryArtifactVerifier({
+    mediaProbe: recoveryProbe,
+  }),
+  checkpointStore,
+  clock,
+  taskStore,
+  utilityRoot: mediaRoot,
+});
+const runtimeProviderHost = fixtureCapabilities
+  ? fixtureProviderControl(providerHost)
+  : providerHost;
+
+const agentWorkspacesRoot = join(agentRoot, "workspaces");
+await mkdir(agentWorkspacesRoot, { mode: 0o700, recursive: true });
+const agentActivityStore = new FileAgentActivityStore(agentRoot);
+const agentActivityJournal = new AgentActivityJournal({
+  clock: { now: () => clock.now().toISOString() },
+  publish: (event) => utilityPort.postMessage(utilityEventSchema.parse(event)),
+  store: agentActivityStore,
+});
+const agentSessions = new FileAgentSessionStore(agentRoot);
+agentSessionsForBatchRecovery = agentSessions;
+const agentTraces = new FileAgentTraceStore(agentRoot);
+const agentDocuments = new FileDocumentStore(agentRoot);
+const agentMemory = new NullMemoryStore();
+const libraryRecords = new FileLibraryRecordRepository(agentRoot);
+const compiledAgentSkills = await loadCompiledAgentSkills(resourcesRoot);
+const builtinAgentSkills = compiledAgentSkills.manifests;
+const agentToolDefinitions = Object.freeze(createMediaToolDefinitions());
+const agentTools = new ToolRegistry(agentToolDefinitions);
+const registeredExecutionCommands = Object.freeze([
+  { id: "pipeline.execute", version: "1.0.0" as const },
+  { id: "workspace.list", version: "1.0.0" as const },
+  { id: "workspace.read-text", version: "1.0.0" as const },
+  { id: "workspace.write-text", version: "1.0.0" as const },
+  { id: "workspace.create-directory", version: "1.0.0" as const },
+  { id: "workspace.move", version: "1.0.0" as const },
+  { id: "workspace.remove", version: "1.0.0" as const },
+  { id: "web.search", version: "1.0.0" as const },
+  { id: "browser.open", version: "1.0.0" as const },
+  { id: "browser.read", version: "1.0.0" as const },
+  { id: "browser.find", version: "1.0.0" as const },
+  { id: "browser.follow", version: "1.0.0" as const },
+  { id: "browser.close", version: "1.0.0" as const },
+]);
+const agentSkills = new DynamicSkillCatalog(new SkillRegistry(
+  agentTools,
+  builtinAgentSkills,
+  registeredExecutionCommands,
+  compiledAgentSkills.bundles,
+));
+const agentPipelines = Object.freeze([
+  { id: "action-transfer", version: "1.0.0" },
+  {id:"asset.analysis",version:"1.0.0"},
+  { id: "audio-transcription", version: "1.0.0" },
+  { id: "asset-based", version: "1.0.0" },
+  { id: "digital-human", version: "1.0.0" },
+  { id: "image-to-video", version: "1.0.0" },
+  { id: "standard", version: "1.0.0" },
+] as const);
+const agentToolMetadata = await createAgentToolMetadata(agentToolDefinitions);
+const agentContext = new ContextAssembler({
+  activities: agentActivityJournal,
+  documents: agentDocuments,
+  memory: agentMemory,
+  retriever: new DeterministicTokenRetriever(agentDocuments),
+  skills: agentSkills,
+  tools: agentTools,
+});
+const agentFixtureEnabled = readUtilityAgentFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  process.env.ONEPIX_AGENT_CREATION_FIXTURE,
+);
+const agentRuntime = createAgentRuntimeFactory({
+  executionMode,
+  ...(agentFixtureEnabled
+    ? {
+        fixtureCatalogDrifted: () =>
+          process.env.ONEPIX_E2E_AGENT_CATALOG_DRIFT === "1",
+        fixtureRuntime: createE2eAgentRuntime(),
+        useFixture: true,
+      }
+    : {}),
+  providerHost,
+  resourceUsage: agentTaskResourceUsageRecorder,
+});
+const creatorResourcePublication = new AbortController();
+const settingsResourcePublication = new AbortController();
+const planningGuidance=new DesktopPlanningGuidance({analysisScope:id=>originalCreationAnalysisScope(creationEntry,id),attachments:new FilePlanningAttachmentStore(agentRoot),documents:agentDocuments,sessions:agentSessions,sources:()=>creationResourceAccess.sources(),tasks:taskSessions,projectExists:async id=>Boolean(await projectRepository.get(id)),signal:creatorResourcePublication.signal});
+const agentPlanningResearch = new DesktopPlanningResearchPort({
+  browser: browserResearch,
+  search: externalSearch,
+});
+const agentPreparer = new DesktopAgentPlanningPreparer({
+  sourceGuidance:planningGuidance,
+  research: agentPlanningResearch,
+  activities: agentActivityJournal,
+  context: agentContext,
+  pipelines: agentPipelines,
+  promptDigest: await canonicalSha256({
+    adapter: "openai-agents",
+    prompt_version: "1.0.0",
+    schema_version: 1,
+  }),
+  resourceUsage: agentTaskResourceUsageRecorder,
+  runtime: agentRuntime,
+  searchConnectors: externalSearch,
+  toolMetadata: agentToolMetadata,
+});
+
+const agentWorkspaceBindings = new AgentWorkspaceBindingStore({
+  clock: { now: () => clock.now().toISOString() },
+  sessions: agentSessions,
+  workspaces: taskWorkspaceStore,
+});
+const agentStart = new DesktopAgentExecutionStartPort({
+  batches: {
+    start(request, signal) {
+      const operation=agentBatchExecution.start(request, signal);
+      void operation.completion.catch(()=>undefined).then(async()=>{
+        const id=`plan_${createHash("sha256").update(JSON.stringify(request.batch_id)).digest("hex").slice(0,40)}`;
+        const admission=await creationEntry.admissions.get(id);
+        if(admission)await creationEntry.controller.recover(admission.task_session_id,id);
+      }).catch(()=>undefined);
+      return operation;
+    },
+  },
+  resourceUsage: agentTaskResourceUsageRecorder,
+  tasks: {
+    async cancel(taskId) {
+      await coordinator.cancel(taskId);
+    },
+    start(taskId, request, options) {
+      return creationEntry.startApprovedKernel(taskId, request, options);
+    },
+  },
+  workspace: agentWorkspaceBindings,
+});
+const agentValidator = new PlanValidator();
+const agentNormalizer = new DeterministicAgentExecutionRequestNormalizer({
+  resolveDefaultTemplate:
+    createDesktopAgentPlanningDefaultTemplateResolver(templateCatalog),
+  resolveTemplateCategory:
+    createDesktopAgentPlanningTemplateCategoryResolver(templateCatalog),
+  resolveSpeechVoiceId: agentFixtureEnabled
+    ? async (_selection, requestedVoiceId) => requestedVoiceId ?? "fixture-voice"
+    : (selection, requestedVoiceId) =>
+      resolveAgentSpeechVoiceId(providerHost, selection, requestedVoiceId),
+});
+let agentServiceRef: { publishTransition(session: AgentSessionV1): void } | undefined;
+const agentCoordinator = new AgentPlanningCoordinator({
+  activities: agentActivityJournal,
+  clock: { now: () => clock.now().toISOString() },
+  ids: {
+    nextSessionId: () => `agt_${randomBytes(16).toString("hex")}`,
+  },
+  normalizer: agentNormalizer,
+  onTransition: (session) => agentServiceRef?.publishTransition(session),
+  preparer: agentPreparer,
+  research: agentPlanningResearch,
+  runtime: agentRuntime.runtime,
+  sessions: agentSessions,
+  start: {async start(){throw new Error("creation_operation_required");},async retryPending(){throw new Error("creation_operation_required");}},
+  trace: agentTraces,
+  validation: {
+    current: (session) => agentPreparer.current(session),
+  },
+  validator: agentValidator,
+});
+const creationPlanEntry = new DesktopCreationPlanEntry({
+  entry:creationEntry,sessions:agentSessions,workspace:agentWorkspaceBindings,delegate:agentStart,
+  async restore(session,signal){
+    await agentWorkspaceBindings.restorePlan(session,planningGuidance,signal);
+    agentTaskResourceUsageRecorder.restoreAuthenticatedPlan(session.agent_session_id,session.bundle!.bundle_digest);
+  },
+  async revalidate(session){return agentPlanBundleSchema.parse(await agentValidator.revalidateBundle(session.bundle!,await agentPreparer.current(session)));},
+  batch:{
+    async lookup(admission){
+      if(admission.source.kind!=="approved_plan"||!("kind"in admission.request))throw new Error("creation_batch_admission_required");
+      const summary=await batchSummaryStore.load(admission.task_id);
+      if(!summary)return {status:"unknown",provider_receipt:admission.task_id};
+      const artifacts=[];
+      for(const item of summary.items){
+        if(item.task_id===null)continue;
+        const expected=`task_${createHash("sha256").update(`${admission.source.bundle.bundle_digest}:child-${item.index}`).digest("hex").slice(0,26)}`;
+        if(item.task_id!==expected)throw new Error("creation_batch_child_identity_mismatch");
+        if(item.status!=="succeeded")continue;
+        const child=await creationEntry.admissions.get(`direct_${createHash("sha256").update(JSON.stringify(item.task_id)).digest("hex").slice(0,40)}`);
+        if(!child||child.batch_parent?.operation_id!==admission.operation_id||child.batch_parent.task_id!==admission.task_id||child.batch_parent.bundle_digest!==admission.source.bundle.bundle_digest||child.batch_parent.child_index!==item.index)return {status:"unknown",provider_receipt:admission.task_id};
+        const outcome=creationOperationOutcomeSchema.parse(await creationEntry.lookup(child));
+        if(outcome.status!=="succeeded")return {status:"unknown",provider_receipt:admission.task_id};
+        artifacts.push(...(outcome.artifacts??[]));
+      }
+      return {status:summary.counts.cancelled||summary.counts.not_started?"cancelled":summary.counts.failed?"failed":"succeeded",provider_receipt:admission.task_id,artifacts};
+    },
+    async cancel(admission){agentBatchExecution.cancel(admission.task_id);return {status:"running",provider_receipt:admission.task_id};},
+  },
+});
+const agentService = new AgentUtilityService({
+  sourceGuidance:planningGuidance,
+  creationApproval: creationPlanEntry,
+  activities: agentActivityJournal,
+  clock: { now: () => clock.now().toISOString() },
+  coordinator: agentCoordinator,
+  documents: agentDocuments,
+  execution: agentStart,
+  nextOwnerToken: () => `agt_owner_${randomBytes(32).toString("hex")}`,
+  publish: (event) => utilityPort.postMessage(utilityEventSchema.parse(event)),
+  resourceUsage: agentTaskResourceUsageRecorder,
+  runtime: agentRuntime,
+  sessions: agentSessions,
+  workspace: agentWorkspaceBindings,
+});
+agentServiceRef = agentService;
+
+// Original response evidence may settle after its caller cancels; storage lives with the utility.
+creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory({
+  entry: creationEntry, runtime: agentRuntime, skills: agentSkills,phaseFeedback:creationCompositionHost.phaseFeedback,
+  async workspaceGrant(id) {
+    const raw = await creatorWorkspace.skillGrant(id, new AbortController().signal);
+    const parsed = z.object({schema_version:z.literal(1),root_id:z.string().min(1),grant_id:z.string().min(1),revision:z.number().int().nonnegative(),revoked:z.boolean(),output_prefix:z.string().min(1),readable_prefixes:z.array(z.string()),writable_prefixes:z.array(z.string()),protected_prefixes:z.array(z.string()),operations:z.array(workspaceOperationSchema)}).strict().parse(raw);
+    const {schema_version:_schema,...grant}=parsed;return grant;
+  },
+  async catalogChanges(scope, afterRevision) {
+    const sources = await creationResourceAccess.sources();
+    const result = await sources.catalog.changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:afterRevision,limit:64});
+    if(result.status !== "ok") throw new Error(result.error.code);
+    return result.value;
+  },
+  async commands(state, binding) {
+    const workspace = await creatorWorkspace.describe(state.session.task_session_id, new AbortController().signal);
+    const workspaceInfo = z.object({ schema_version: z.literal(1), root_id: z.string(), task_id: z.string(), output_prefix: z.string() }).strict().parse(workspace);
+    const workspaceCommands = createHostWorkspaceCommandDefinitions({
+      async execute(input, context) {
+        const owned = await binding.resolve(context, "execute"); await owned.revalidate();
+        return creatorWorkspace.execute({ session_id: owned.task_session_id, action_id: owned.action.event_id, command: input }, context.signal);
+      },
+      async lookup(input, context) {
+        const owned = await binding.resolve(context, "lookup");
+        return creatorWorkspace.lookup({ session_id: owned.task_session_id, action_id: owned.action.event_id, command: input }, context.signal);
+      },
+    }).map(command => ({ ...command, description: `${command.description} Root ID: ${workspaceInfo.root_id}. Default output directory: ${workspaceInfo.output_prefix}/. The media/ subtree belongs to completed video publication.` }));
+    const resourceCommands = await createCreatorResourceCommands({
+      binding, sources: await creationResourceAccess.sources(), entry: creationEntry, agentRuntime,
+      root: agentRoot, tasksRoot, resourcesRoot, managedPlaneRoot: renderStylesRoot,
+      artifacts: artifactStore, resources: taskResourceStore, projects: projectRepository,
+      runtime: await resolveFfmpegRuntime(), utilityRoot: mediaRoot, clock, bridge: renderBridge,
+      workspaceLookup: (request, signal) => creatorWorkspace.lookup(request, signal),
+      researchLookup: (request, signal) => browserResearch.creator(request as Parameters<typeof browserResearch.creator>[0], "lookup", signal),
+      ids: { ...standardIds, nextTaskId: () => `task_${randomBytes(13).toString("hex")}` },
+      publicationSignal: creatorResourcePublication.signal,
+    });
+    return [...createCreatorQualityCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,quality:creationCompositionHost.quality,scope:creationCompositionHost.repairScope.resolve.bind(creationCompositionHost.repairScope)}),...createCreatorSourceCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,resources:taskResourceStore,artifacts:artifactStore,sourceRefresh:(request,signal)=>creatorWorkspace.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>creatorWorkspace.sourceAdmission(request,signal)}),...resourceCommands, ...workspaceCommands,...(options.availableResearch===false?[]:createCreatorResearchCommands(binding,browserResearch)),createCreationComposeCommand(),createCreationAnalysisCommand(),createPipelineCommandDefinition({async start(){throw new Error("creation_operation_required");}})];
+  },
+  verifyArtifact: createCreationArtifactVerifier({entry:creationEntry,workspaces:taskWorkspaceStore,artifacts:artifactStore,manifest:artifactManifest,
+    workspace:(id,ref)=>resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
+    research:(id,ref)=>resolveCreationResearchArtifact({root:agentRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
+  }),
+});
+const verifyCreationPreviewArtifact=createCreationArtifactVerifier({entry:creationEntry,workspaces:taskWorkspaceStore,artifacts:artifactStore,manifest:artifactManifest,
+  workspace:(id,ref)=>resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
+  research:(id,ref)=>resolveCreationResearchArtifact({root:agentRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
+});
+const taskSessionService = new CreationTaskSessionService({
+  ownership:executionOwnership,
+  entry: creationEntry, clock, metadata: taskSessions,
+  async preview(id,ref,revision){return materializeCreationPreview({artifacts:artifactStore,clock,async verifyOwner(){
+    await verifyCreationPreviewArtifact(id,ref,revision);
+  }},ref);},
+  histories: {async delete(taskId,signal){await historyService.deleteTask(taskId,signal);}},
+  planner: {
+    async approve(agentSessionId,signal){signal?.throwIfAborted();return agentService.approveForTask(agentSessionId);},
+    async cancel(agentSessionId,signal){signal?.throwIfAborted();return agentService.cancelForTask(agentSessionId);},
+    async get(agentSessionId,signal){signal?.throwIfAborted();return agentService.getForTask(agentSessionId);},
+    async plan(request,signal,origin){signal?.throwIfAborted();return agentService.planForTask(request,signal,origin);},
+    async recoverGenerate(request,signal,origin){signal?.throwIfAborted();return agentService.recoverForGenerate(request,signal,origin);},
+    async reject(agentSessionId,_reason,signal){signal?.throwIfAborted();return agentService.rejectForTask(agentSessionId);},
+  },
+});
+taskSessionServiceRef = taskSessionService;
+const taskResources = new DesktopTaskResourceService({
+ prepareSystem:(trigger,signal,check)=>trigger.action.ref.kind==="style"?systemStylePreparation.prepareSettings(trigger,signal,check):systemKnowledgePreparation.prepareSettings(trigger,signal,check),
+ settingsRecovery:{list:()=>libraryRecords.list(),get:id=>libraryRecords.get(id),styles:renderStyles},
+ previewResources:taskResourceStore,
+ effectControl:new FileSettingsEffectControl(agentRoot),
+ settingsEvidence:new DesktopMemoryEvidence({sessions:taskSessions,conversations:new CreationConversationReader(new FileCreationJournalStore(agentRoot))}),
+ settingsOwners:async (sources,context,signal,check)=>createSettingsResourceOwners({
+  sources,context,signal,check,control:new FileSettingsEffectControl(agentRoot),
+  root:agentRoot,tasksRoot,resourcesRoot,managedPlaneRoot:renderStylesRoot,
+  artifacts:artifactStore,resources:taskResourceStore,projects:projectRepository,
+  runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot,clock,bridge:renderBridge,
+  ids:{...standardIds,nextTaskId:()=>`task_${randomBytes(13).toString("hex")}`},
+  agentRuntime,publicationSignal:settingsResourcePublication.signal,
+ }),
+ sources:()=>creationResourceAccess.sources(),
+ emit:event=>utilityPort.postMessage(utilityEventSchema.parse(event)),
+ async resolve(target){
+  const task=target.kind==="task"?await taskSessions.get(target.task_session_id):undefined;
+  if(target.kind==="task"&&!task)throw Error("task_resource_owner_missing");
+  const projectId=target.kind==="workspace"?target.project_id:task?.project_id;
+  if(projectId && !await projectRepository.get(projectId))throw Error("task_resource_project_missing");
+  return projectId?{kind:"project",project_id:projectId}:{kind:"global"};
+ }
+});
+return {
+  layout, clock, taskStore, artifactStore, taskWorkspaceStore, projectRepository, taskResourceStore,projectOutputIntentStore,
+  settleOwnedWork:async()=>{await executionOwnership.settle();await coordinator.settle();},
+  publishOutput:async(taskId:import("@onepix/domain").TaskId,signal:AbortSignal,verify:()=>Promise<void>)=>executionOwnership.withTask(taskId,signal,async()=>{await verify();await executionOwnership.verifyTask(taskId);await projectOutputPublisher.complete(taskId);}),
+  taskSessions, creationEntry, taskSessionService, taskResources, creationCompositionHost, creationResourceAccess,
+  agentRuntime, agentSkills, registeredExecutionCommands, providerHost, providerSnapshotStore,
+  runtimeOptions:{settleOwnedWork:async()=>{await executionOwnership.settle();await coordinator.settle();},creation:creationEntry,agentBatches:agentBatchExecution,agentService,batchService,coordinator,
+    historyService,mediaRecovery,previewService,providerHost:runtimeProviderHost,providerRemovals,providerReferences,taskResources},
+  async close(originalDrain?:Promise<PromiseSettledResult<void>[]>) {
+    const originalResults=await originalDrain;
+    await coordinator.close();
+    const executionResult=await Promise.allSettled([executionOwnership.settle()]);
+    creatorResourcePublication.abort(new Error("host_shutdown"));
+    settingsResourcePublication.abort(new Error("host_shutdown"));
+    const results=await Promise.allSettled([systemStylePreparation.close(),systemKnowledgePreparation.close()]);
+    if([...executionResult,...results].some(result=>result.status==="rejected")||originalResults?.some(result=>result.status==="rejected"))throw Error("node_host_drain_failed");
+  },
+};
+
+}
+
+async function createAgentToolMetadata(
+  definitions: readonly AnyToolDefinition[],
+): Promise<readonly AgentToolMetadataV1[]> {
+  const descriptions: Readonly<Record<string, string>> = {
+    "media.process": "Process bounded local media through the existing Pipeline Tool boundary.",
+    "media.render": "Render a bounded preview through the existing Pipeline Tool boundary.",
+    "speech.synthesize": "Synthesize approved speech through the existing Pipeline Tool boundary.",
+  };
+  const metadata = await Promise.all(definitions.map(async (definition) =>
+    agentToolMetadataSchema.parse({
+      approval: definition.approval,
+      description: descriptions[definition.id],
+      id: definition.id,
+      idempotency: definition.idempotency,
+      input_schema_digest: await canonicalSha256({
+        direction: "input",
+        tool: { id: definition.id, version: definition.version },
+      }),
+      output_schema_digest: await canonicalSha256({
+        direction: "output",
+        tool: { id: definition.id, version: definition.version },
+      }),
+      side_effect: definition.sideEffect,
+      version: definition.version,
+    })
+  ));
+  return Object.freeze(metadata.sort((left, right) =>
+    left.id.localeCompare(right.id) || left.version.localeCompare(right.version)
+  ));
+}
+
+
+
+function fixtureProviderControl(
+  host: ProviderUtilityControl & { dispose?(): void },
+): ProviderUtilityControl & { dispose?(): void } {
+  const control: ProviderUtilityControl & { dispose?(): void } = {
+    activatePrepared: (preparedId) => host.activatePrepared(preparedId),
+    applyStartupSnapshot: (snapshot) => host.applyStartupSnapshot(snapshot),
+    discardPrepared: (preparedId) => host.discardPrepared(preparedId),
+    dispose: () => host.dispose?.(),
+    listActionTransferCapabilities: async () =>
+      Object.freeze([fixtureActionTransferCapability]),
+    listConnectionCapabilities: () => host.listConnectionCapabilities(),
+    listImageToVideoCapabilities: async () =>
+      Object.freeze([fixtureImageToVideoCapability]),
+    listWorkflowCatalog: () => host.listWorkflowCatalog(),
+    listVoices: (profileId, modelId) => host.listVoices(profileId, modelId),
+    prepareSnapshot: (snapshot) => host.prepareSnapshot(snapshot),
+    refreshModels: (profileId, signal) => host.refreshModels(profileId, signal),
+    refreshVoices: (profileId, modelId, signal) =>
+      host.refreshVoices(profileId, modelId, signal),
+    prepareWorkflowRefresh: (profileId, snapshot, signal) =>
+      host.prepareWorkflowRefresh(profileId, snapshot, signal),
+    testConnection: (profileId, signal) => host.testConnection(profileId, signal),
+  };
+  return Object.freeze(control);
+}
+
+function isTrustedAbsoluteRoot(value: string | undefined): value is string {
+  return (
+    value !== undefined &&
+    isAbsolute(value) &&
+    normalize(value) === value &&
+    !value.includes("\u0000")
+  );
+}
+
+function nextOpaqueId(
+  prefix:
+    | "art"
+    | "client"
+    | "correlation"
+    | "credential_request"
+    | "preview"
+    | "provider_removal"
+    | "provider_prepared"
+    | "render",
+): string {
+  return `${prefix}_${randomBytes(16).toString("hex").slice(0, 26)}`;
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException("Preview was cancelled", "AbortError");
+  }
+}
+
+function canonicalJson(value: JsonValue | PipelineRequestV1): string {
+  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((nested) => canonicalJson(nested)).join(",")}]`;
+  }
+  const object = value as Readonly<Record<string, JsonValue>>;
+  return `{${Object.keys(object)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key] as JsonValue)}`)
+    .join(",")}}`;
+}

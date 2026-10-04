@@ -1,0 +1,21 @@
+{
+  "character": {
+    "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "id": "res_00000000000000000000000003",
+    "schema_version": 1,
+    "task_id": "task_digital_human_product"
+  },
+  "mode": "product",
+  "product": {
+    "digest": "4444444444444444444444444444444444444444444444444444444444444444",
+    "id": "res_00000000000000000000000004",
+    "schema_version": 1,
+    "task_id": "task_digital_human_product"
+  },
+  "product_name": "Product fixture",
+  "scenario_id": "digital-human.product",
+  "schema_version": 1,
+  "script": "",
+  "task_id": "task_digital_human_product",
+  "user_direction": ""
+}

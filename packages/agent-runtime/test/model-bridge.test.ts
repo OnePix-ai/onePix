@@ -1,0 +1,339 @@
+import type {
+  ModelRequest,
+  ModelResponse,
+} from "@openai/agents";
+import {
+  type ManagedTextGenerationPort,
+  type ManagedTextGenerationRequest,
+  type ManagedTextGenerationResult,
+  type TextGenerationPort,
+  type TextGenerationRequest,
+  type TextGenerationResult,
+  type TextGenerationStreamEvent,
+} from "@onepix/model-ports";
+import {
+  createOnePixAgentsModelProvider,
+} from "@onepix/agent-runtime";
+import { describe, expect, test } from "vitest";
+
+const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+
+class FixtureTextGenerationPort implements TextGenerationPort {
+  readonly calls: TextGenerationRequest[] = [];
+  readonly signals: AbortSignal[] = [];
+
+  constructor(readonly result: TextGenerationResult) {}
+
+  async generate(
+    request: TextGenerationRequest,
+    signal: AbortSignal,
+  ): Promise<TextGenerationResult> {
+    this.calls.push(request);
+    this.signals.push(signal);
+    return this.result;
+  }
+}
+
+class FixtureManagedTextGenerationPort extends FixtureTextGenerationPort implements ManagedTextGenerationPort {
+  readonly managedCalls: ManagedTextGenerationRequest[] = [];
+
+  constructor(readonly managedResult: ManagedTextGenerationResult) {
+    super(managedResult);
+  }
+
+  async generateManaged(
+    request: ManagedTextGenerationRequest,
+    signal: AbortSignal,
+  ): Promise<ManagedTextGenerationResult> {
+    this.managedCalls.push(request);
+    this.signals.push(signal);
+    return this.managedResult;
+  }
+}
+
+class FixtureStreamingTextGenerationPort extends FixtureTextGenerationPort {
+  readonly streamCalls: TextGenerationRequest[] = [];
+  readonly streamEvents: readonly TextGenerationStreamEvent[];
+
+  constructor(result: TextGenerationResult, deltas: readonly string[]) {
+    super(result);
+    this.streamEvents = [
+      ...deltas.map((text, sequence) => ({
+        sequence,
+        text,
+        type: "text.delta" as const,
+      })),
+      { result, type: "response.completed" as const },
+    ];
+  }
+
+  async *stream(
+    request: TextGenerationRequest,
+    signal: AbortSignal,
+  ): AsyncIterable<TextGenerationStreamEvent> {
+    this.streamCalls.push(request);
+    this.signals.push(signal);
+    for (const event of this.streamEvents) yield event;
+  }
+}
+
+const jsonOutput: ModelRequest["outputType"] = {
+  name: "agent_plan",
+  schema: {
+    additionalProperties: false,
+    properties: { answer: { type: "string" } },
+    required: ["answer"],
+    type: "object",
+  },
+  strict: true,
+  type: "json_schema",
+};
+
+function request(overrides: Partial<ModelRequest> = {}): ModelRequest {
+  return {
+    handoffs: [],
+    input: [{
+      content: [{ text: "Create the reviewed plan.", type: "input_text" }],
+      role: "user",
+      type: "message",
+    }],
+    modelSettings: { maxTokens: 50_000, temperature: 0.25 },
+    outputType: jsonOutput,
+    signal: new AbortController().signal,
+    systemInstructions: "Return only the requested JSON object.",
+    tools: [],
+    tracing: false,
+    ...overrides,
+  };
+}
+
+function fixture() {
+  const textPort = new FixtureTextGenerationPort({
+    adapter: { id: "fixture-text", version: "1.0.0" },
+    diagnostics: [],
+    response: { answer: "approved" },
+    response_format: "json",
+    usage: {
+      input_tokens: 12,
+      output_tokens: 5,
+      total_tokens: 17,
+    },
+  });
+  const provider = createOnePixAgentsModelProvider({
+    max_output_tokens: 40_000,
+    model_id: "explicit-model-id",
+    profile_id: PROFILE_ID,
+    provider_id: "fixture-provider",
+    text_generation: textPort,
+  });
+  return { provider, textPort };
+}
+
+describe("OnePix Agents model bridge", () => {
+  test("maps bounded text and JSON requests into TextGenerationPort", async () => {
+    const { provider, textPort } = fixture();
+    const sdkRequest = request();
+    const model = provider.getModel("explicit-model-id");
+    const result: ModelResponse = await model.getResponse(sdkRequest);
+
+    expect(textPort.calls).toHaveLength(1);
+    expect(textPort.calls[0]).toMatchObject({
+      max_output_tokens: 32_768,
+      response_format: "json",
+      selection: {
+        model_id: "explicit-model-id",
+        profile_id: PROFILE_ID,
+        provider_id: "fixture-provider",
+      },
+      temperature: 0.25,
+    });
+    expect(textPort.calls[0]?.prompt).toContain("Return only the requested JSON object.");
+    expect(textPort.calls[0]?.prompt).toContain("Create the reviewed plan.");
+    expect(textPort.signals[0]).toBe(sdkRequest.signal);
+    expect(result.output).toEqual([{
+      content: [{ text: '{"answer":"approved"}', type: "output_text" }],
+      role: "assistant",
+      status: "completed",
+      type: "message",
+    }]);
+    expect(result.usage).toMatchObject({
+      inputTokens: 12,
+      outputTokens: 5,
+      requests: 1,
+      totalTokens: 17,
+    });
+    expect(result.providerData).toBeUndefined();
+  });
+
+  test("accepts only text message history and rejects SDK authority-bearing variants", async () => {
+    const { provider } = fixture();
+    const model = provider.getModel();
+    await expect(model.getResponse(request({
+      input: [{
+        content: [{ image: "opaque-image", type: "input_image" }],
+        role: "user",
+      }],
+    }))).rejects.toThrow("agent_input_unsupported");
+    await expect(model.getResponse(request({
+      tools: [{ name: "shell", type: "hosted_tool" }],
+    }))).rejects.toThrow("agent_tools_unsupported");
+    await expect(model.getResponse(request({
+      modelSettings: { providerData: { endpoint: "unreviewed" } },
+    }))).rejects.toThrow("agent_provider_data_unsupported");
+    await expect(model.getResponse(request({ outputType: "text" })))
+      .rejects.toThrow("agent_output_type_unsupported");
+  });
+
+  test("invokes managed generation only through explicit provider-managed selection", async () => {
+    const managedPort = new FixtureManagedTextGenerationPort({
+      adapter: { id: "fixture-managed", version: "1.0.0" },
+      diagnostics: [],
+      managed_tool_trace: [{
+        citations: [{ title: "Official source", url: "https://example.test/source" }],
+        elapsed_ms: 12,
+        result_count: 1,
+        status: "completed",
+        tool: "web_search",
+      }],
+      response: { answer: "researched" },
+      response_format: "json",
+      usage: { input_tokens: 20, output_tokens: 8, total_tokens: 28 },
+    });
+    const provider = createOnePixAgentsModelProvider({
+      managed_text_generation: managedPort,
+      max_output_tokens: 4_096,
+      model_id: "managed-model",
+      profile_id: PROFILE_ID,
+      provider_id: "fixture-provider",
+      text_generation: managedPort,
+    });
+
+    const model = provider.getManagedModel({
+      max_calls: 2,
+      tools: ["web_search"],
+    });
+    const response = await model.getResponse(request());
+
+    expect(managedPort.managedCalls).toHaveLength(1);
+    expect(managedPort.managedCalls[0]).toMatchObject({
+      managed_tool_budget: { max_calls: 2 },
+      managed_tools: ["web_search"],
+    });
+    expect(response.providerData).toBeUndefined();
+    expect(provider.consumeManagedToolTrace()).toEqual([{
+      citations: [{ title: "Official source", url: "https://example.test/source" }],
+      elapsed_ms: 12,
+      result_count: 1,
+      status: "completed",
+      tool: "web_search",
+    }]);
+    expect(provider.consumeManagedToolTrace()).toEqual([]);
+
+    await expect(model.getResponse(request({
+      tools: [{ name: "shell", type: "hosted_tool" }],
+    }))).rejects.toThrow("agent_tools_unsupported");
+  });
+
+  test("fails managed selection closed without a managed generation port", () => {
+    const { provider } = fixture();
+    expect(() => provider.getManagedModel({
+      max_calls: 1,
+      tools: ["web_search"],
+    })).toThrow("agent_managed_tools_unavailable");
+  });
+
+  test("honours pre-cancellation and falls back to one immediate final response", async () => {
+    const { provider, textPort } = fixture();
+    const model = provider.getModel();
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(model.getResponse(request({ signal: controller.signal })))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(textPort.calls).toHaveLength(0);
+    const events = [];
+    for await (const event of model.getStreamedResponse(request())) events.push(event);
+    expect(events.map(({ type }) => type)).toEqual(["response_started", "response_done"]);
+    expect(textPort.calls).toHaveLength(1);
+  });
+
+  test("maps ordered model-port deltas into SDK stream events and one final response", async () => {
+    const result: TextGenerationResult = {
+      adapter: { id: "fixture-text", version: "1.0.0" },
+      diagnostics: [],
+      response: { answer: "approved" },
+      response_format: "json",
+      usage: { input_tokens: 12, output_tokens: 5, total_tokens: 17 },
+    };
+    const textPort = new FixtureStreamingTextGenerationPort(
+      result,
+      ['{"answer":', '"approved"}'],
+    );
+    const provider = createOnePixAgentsModelProvider({
+      max_output_tokens: 4_096,
+      model_id: "explicit-model-id",
+      profile_id: PROFILE_ID,
+      provider_id: "fixture-provider",
+      text_generation: textPort,
+    });
+    const events = [];
+    for await (const event of provider.getModel().getStreamedResponse(request())) {
+      events.push(event);
+    }
+
+    expect(events.map(({ type }) => type)).toEqual([
+      "response_started",
+      "output_text_delta",
+      "output_text_delta",
+      "response_done",
+    ]);
+    expect(events.filter((event) => event.type === "output_text_delta"))
+      .toEqual([
+        { delta: '{"answer":', type: "output_text_delta" },
+        { delta: '"approved"}', type: "output_text_delta" },
+      ]);
+    expect(events.at(-1)).toMatchObject({
+      response: {
+        output: [{ content: [{ text: '{"answer":"approved"}' }] }],
+        usage: { inputTokens: 12, outputTokens: 5, totalTokens: 17 },
+      },
+      type: "response_done",
+    });
+    expect(textPort.streamCalls).toHaveLength(1);
+    expect(textPort.calls).toHaveLength(0);
+  });
+
+  test("rejects an oversized UTF-8 prompt before calling the Provider", async () => {
+    const { provider, textPort } = fixture();
+    const model = provider.getModel();
+
+    await expect(model.getResponse(request({
+      systemInstructions: "界".repeat(175_000),
+    }))).rejects.toMatchObject({
+      code: "invalid_request",
+      diagnostic: {
+        reason: "prompt_too_large",
+        schema_version: 1,
+        stage: "model_planning",
+      },
+      retryable: false,
+    });
+    expect(textPort.calls).toHaveLength(0);
+  });
+
+  test("bounds output and rejects unreviewed public configuration fields", () => {
+    const { provider, textPort } = fixture();
+    expect(() => provider.parseOutput({ payload: "x".repeat(1024 * 1024) }))
+      .toThrow("agent_output_too_large");
+    expect(() => createOnePixAgentsModelProvider({
+      api_key: "not-accepted",
+      max_output_tokens: 1_000,
+      model_id: "explicit-model-id",
+      profile_id: PROFILE_ID,
+      provider_id: "fixture-provider",
+      text_generation: textPort,
+    } as never)).toThrow("agent_model_bridge_config_invalid");
+    expect(() => provider.getModel("different-model-id"))
+      .toThrow("agent_model_id_mismatch");
+  });
+});

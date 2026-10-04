@@ -1,0 +1,35 @@
+{
+  "differences": [
+    {
+      "id": "opaque-scene-asset-reference",
+      "legacy": "absolute_path",
+      "pointer": "security_model.scene_asset_reference",
+      "typescript": "opaque_resource_id"
+    },
+    {
+      "id": "imported-resource-fail-closed",
+      "legacy": "skip_or_warn",
+      "pointer": "security_model.missing_resource",
+      "typescript": "fail_closed_imported_resource"
+    },
+    {
+      "id": "structured-audio-concat",
+      "legacy": "shell_file_list",
+      "pointer": "security_model.audio_concat",
+      "typescript": "structured_media_job"
+    },
+    {
+      "id": "owned-tail-frame-artifact",
+      "legacy": "mutable_task_path",
+      "pointer": "security_model.tail_frame_reference",
+      "typescript": "owned_artifact"
+    },
+    {
+      "id": "snapshot-pinned-provider-selection",
+      "legacy": "source_and_workflow_paths",
+      "pointer": "security_model.provider_selection",
+      "typescript": "snapshot_pinned_registry_selection"
+    }
+  ],
+  "schema_version": 1
+}

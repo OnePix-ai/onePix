@@ -1,0 +1,91 @@
+import { authoredEffects } from "./pipeline-effects.js";
+import { canonicalCreationValue, type PipelineAuthoring, type StandardInputV2 } from "@onepix/application";
+import { creationDocumentSchema, type ArtifactRef, type CreationDocumentV1, type ResourceRevisionRef } from "@onepix/domain";
+import type { NormalizedProbe } from "@onepix/media";
+import { authoredMusic } from "./pipeline-music.js";
+import type { resolvePipelineAuthoringPlan } from "./authoring-plan.js";
+
+export interface AuthoredSourceFact {
+  readonly artifact: ArtifactRef;
+  readonly inputs?: readonly ArtifactRef[] | undefined;
+  readonly probe?: NormalizedProbe | undefined;
+}
+export interface AuthoredFrameFact {
+  readonly index: number;
+  readonly narration: string;
+  /** Actual ordered synthesis parts; the single-part default is the exact spoken frame text. */
+  readonly narration_parts?: readonly string[] | undefined;
+  readonly visual: AuthoredSourceFact;
+  readonly speech?: AuthoredSourceFact | undefined;
+  readonly graphicCaption: boolean;
+}
+export interface AuthoredWorkFacts {
+  readonly taskId: string;
+  readonly title: string;
+  readonly objective: string;
+  readonly plan: ReturnType<typeof resolvePipelineAuthoringPlan>;
+  readonly frames: readonly AuthoredFrameFact[];
+  readonly sources: readonly AuthoredSourceFact[];
+  readonly recipes?: readonly { readonly target_shot_id: string | null; readonly recipe: NonNullable<CreationDocumentV1["shots"][number]["recipe"]> }[] | undefined;
+  readonly style?: ResourceRevisionRef | undefined;
+  readonly bgm: StandardInputV2["bgm"];
+  readonly inventory: Parameters<typeof authoredEffects>[2];
+  readonly authoring?: PipelineAuthoring | undefined;
+}
+/** Shared pure translation: producer adapters supply facts, never a second timing/audio policy. */
+export function buildAuthoredWork(input: AuthoredWorkFacts): CreationDocumentV1 {
+  const artifacts: CreationDocumentV1["artifacts"] = [];
+  const shots: CreationDocumentV1["shots"] = [];
+  const clips: CreationDocumentV1["timeline"]["clips"] = [];
+  const narration: CreationDocumentV1["audio_tracks"][number]["clips"] = [];
+  const sourceTracks: CreationDocumentV1["audio_tracks"] = [];
+  const key = (artifact: ArtifactRef) => canonicalCreationValue(artifact);
+  const facts = new Map(input.sources.map(source => [key(source.artifact), source]));
+  const refs = new Map<string, { id: string; revision: number }>();
+  for (const frame of input.frames) {
+    if (!refs.has(key(frame.visual.artifact))) refs.set(key(frame.visual.artifact), { id: `visual_${frame.index}`, revision: 0 });
+    if (frame.speech && !refs.has(key(frame.speech.artifact))) refs.set(key(frame.speech.artifact), { id: `narration_${frame.index}`, revision: 0 });
+  }
+  const visiting = new Set<string>(), added = new Set<string>();
+  const add = (fact: AuthoredSourceFact): { id: string; revision: number } => {
+    const identity = key(fact.artifact);
+    const ref = refs.get(identity) ?? { id: `source_${refs.size}`, revision: 0 };
+    refs.set(identity, ref);
+    if (added.has(identity)) return ref;
+    if (visiting.has(identity)) throw Error("Producer dependency cycle");
+    visiting.add(identity);
+    const dependencies = (fact.inputs ?? []).map(artifact => {
+      const dependency = facts.get(key(artifact));
+      if (!dependency) throw Error("Original producer dependency is missing");
+      return add(dependency);
+    });
+    artifacts.push({ ...ref, kind: fact.artifact.kind as "image" | "video" | "audio", digest: fact.artifact.digest, content: fact.artifact, dependencies });
+    visiting.delete(identity); added.add(identity); return ref;
+  };
+  let start = 0;
+  for (const frame of input.frames) {
+    const authored = input.plan.shots[frame.index]!;
+    if (!authored || !["image", "video"].includes(frame.visual.artifact.kind)) throw Error("Authored selected visual is missing");
+    const visualRef = add(frame.visual), duration = authored.duration_frames, shotId = authored.id;
+    const recipe = input.recipes?.find(item => item.target_shot_id === shotId)?.recipe ?? input.recipes?.find(item => item.target_shot_id === null)?.recipe;
+    shots.push({ ...(recipe ? { recipe, caption: recipe.caption ?? frame.narration } : frame.graphicCaption ? { caption: frame.narration } : {}), id: shotId, intent: frame.narration, duration_frames: duration, candidates: [visualRef], selected_visual: visualRef, visual_motion: authored.visual_motion ?? { kind: frame.visual.artifact.kind === "video" ? "native_video" : "still" }, locked: { visual: false, duration: false, caption: false } });
+    clips.push({ id: `clip_${frame.index}`, shot_id: shotId, artifact: visualRef, start_frame: start, duration_frames: duration, source_in_frame: authored.source_in_frame ?? 0 });
+    if (authored.source_audio) sourceTracks.push({ id: `source_${shotId}`, role: "source", locked: authored.source_audio.locked, clips: [{ id: `source_clip_${shotId}`, artifact: visualRef, start_frame: start, duration_frames: duration, source_in_frame: authored.source_in_frame ?? 0, gain: authored.source_audio.gain }] });
+    if (frame.speech) {
+      const speech = frame.speech, ref = add(speech);
+      if (!speech.probe?.streams.some(stream => stream.codec_type === "audio")) throw Error("Narration requires original measured audio evidence");
+      const speechFrames = Math.floor(speech.probe.format.duration * input.plan.output.fps.numerator / input.plan.output.fps.denominator);
+      if (speechFrames < 1 || start + speechFrames > input.plan.output.duration_frames) throw Error("Narration exceeds authored output; extend the clock or revise narration");
+      const parts=[...(frame.narration_parts??[frame.narration])];
+      if(parts.join(" ")!==frame.narration)throw Error("Narration binding differs from actual producer text");
+      narration.push({ narration_binding:{schema_version:1,shot_id:shotId,parts}, id: `narration_clip_${frame.index}`, artifact: ref, start_frame: start, duration_frames: speechFrames, source_in_frame: 0, gain: 1 });
+    }
+    start += duration;
+  }
+  const effects = authoredEffects(input.authoring, input.plan.output, input.inventory);
+  const music = authoredMusic(input.bgm, input.plan.output, input.inventory);
+  return creationDocumentSchema.parse({ schema_version: 1, id: `work_${input.taskId}`, revision: 0,
+    brief: { title: input.title, objective: input.objective, language: "zh-CN", output: input.plan.output }, artifacts: [...artifacts, ...music.artifacts, ...effects.artifacts], shots, timeline: { clips },
+    audio_tracks: [...(narration.length ? [{ id: "narration", role: "narration", locked: true, clips: narration }] : []), ...sourceTracks, ...music.tracks, ...effects.tracks], resource_bindings: input.style ? [{ ref: input.style }] : [],
+  });
+}

@@ -1,0 +1,35 @@
+{
+  "differences": [
+    {
+      "id": "single-image-per-role",
+      "legacy": "path_lists",
+      "pointer": "security_model.role_input",
+      "typescript": "single_resource_per_role"
+    },
+    {
+      "id": "opaque-task-resources",
+      "legacy": "filesystem_paths",
+      "pointer": "security_model.resource_identity",
+      "typescript": "opaque_task_resources"
+    },
+    {
+      "id": "separate-product-text-and-image-operations",
+      "legacy": "combined_generation",
+      "pointer": "security_model.product_operations",
+      "typescript": "separate_text_and_image"
+    },
+    {
+      "id": "unified-direct-and-workflow-stage-order",
+      "legacy": "branch_specific",
+      "pointer": "security_model.provider_paths",
+      "typescript": "unified_stage_order"
+    },
+    {
+      "id": "verified-task-owned-publication",
+      "legacy": "mutable_output_paths",
+      "pointer": "security_model.publication",
+      "typescript": "verified_task_owned_artifacts"
+    }
+  ],
+  "schema_version": 1
+}

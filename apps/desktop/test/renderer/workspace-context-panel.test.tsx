@@ -1,0 +1,534 @@
+// @vitest-environment happy-dom
+
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type {
+  AgentDocumentViewV1,
+  ProjectFileNodeV1,
+  ProjectFilePreviewV1,
+  WorkspaceFileScopeV1,
+} from "@onepix/contracts";
+import type { ResourceRef, TaskId } from "@onepix/domain";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { OnePixApi } from "../../src/preload/api.js";
+import type { TaskFileReferenceTarget } from
+  "../../src/renderer/src/features/tasks/task-file-reference.js";
+import { WorkspaceContextPanel } from
+  "../../src/renderer/src/features/workspace/WorkspaceContextPanel.js";
+import { LocaleProvider } from
+  "../../src/renderer/src/localization/LocaleProvider.js";
+
+const PROJECT_ID = `project_${"a".repeat(26)}`;
+const SCOPE: WorkspaceFileScopeV1 = Object.freeze({
+  kind: "project",
+  project_id: PROJECT_ID,
+});
+const TASK_ID = "task_context_prepared" as TaskId;
+const DIGEST = "d".repeat(64);
+
+function node(
+  sequence: string,
+  label: string,
+  mediaType?: string,
+): ProjectFileNodeV1 {
+  return {
+    expandable: false,
+    kind: "file",
+    label,
+    ...(mediaType === undefined ? {} : { media_type: mediaType }),
+    node_id: `project_node_${sequence.repeat(26).slice(0, 26)}`,
+    relative_path: `素材/${label}`,
+    schema_version: 1,
+    size: 128,
+  };
+}
+
+function resource(): ResourceRef {
+  return {
+    digest: DIGEST,
+    id: `res_${"r".repeat(26)}`,
+    schema_version: 1,
+    task_id: TASK_ID,
+  } as ResourceRef;
+}
+
+function deferred<Value>() {
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function apiHarness(preview: ProjectFilePreviewV1 = {
+  kind: "text",
+  label: "说明.txt",
+  node_id: `project_node_${"t".repeat(26)}`,
+  schema_version: 1,
+  text: "<script>不会被执行</script>",
+}) {
+  const project = {
+    listFiles: vi.fn<OnePixApi["project"]["listFiles"]>(async () => ({
+      cursor: null,
+      items: [],
+      schema_version: 1,
+      scope: SCOPE,
+      scope_revision: 7,
+    })),
+    openFolder: vi.fn<OnePixApi["project"]["openFolder"]>(async () => undefined),
+    previewFile: vi.fn<OnePixApi["project"]["previewFile"]>(async () => preview),
+    referenceFile: vi.fn<OnePixApi["project"]["referenceFile"]>(async () => ({
+      display_name: "参考图.png",
+      resource: resource(),
+    })),
+    referenceFileForAgent:
+      vi.fn<OnePixApi["project"]["referenceFileForAgent"]>(async () => ({
+        display_label: "创作说明.md",
+        document_id: "document-context",
+        scope: { id: PROJECT_ID, kind: "project" },
+        source_sha256: DIGEST,
+      })),
+  } as Pick<OnePixApi["project"],
+    "listFiles" | "openFolder" | "previewFile" | "referenceFile" |
+    "referenceFileForAgent">;
+  return { project };
+}
+
+function localized(element: React.ReactNode): React.JSX.Element {
+  return (
+    <LocaleProvider
+      settings={{
+        get: async () => ({ ui_language: "zh-CN" }),
+        update: async (settings) => settings,
+      }}
+      systemLanguages={["zh-CN"]}
+    >
+      {element}
+    </LocaleProvider>
+  );
+}
+
+function renderPanel(options: {
+  readonly api?: ReturnType<typeof apiHarness>["project"];
+  readonly onCollapse?: () => void;
+  readonly scope?: WorkspaceFileScopeV1;
+  readonly target?: TaskFileReferenceTarget;
+} = {}) {
+  const api = options.api ?? apiHarness().project;
+  const scope = options.scope ?? SCOPE;
+  return {
+    api,
+    ...render(localized(
+      <WorkspaceContextPanel
+        api={api}
+        available
+        onCollapse={options.onCollapse ?? (() => undefined)}
+        referenceTarget={options.target}
+        scope={scope}
+        scopeRevision={7}
+      />,
+    )),
+  };
+}
+
+afterEach(() => cleanup());
+
+describe("WorkspaceContextPanel", () => {
+  it("shows project/global titles and keeps icon-only FolderOpen before collapse", async () => {
+    const project = apiHarness().project;
+    const onCollapse = vi.fn();
+    const { rerender } = renderPanel({ api: project, onCollapse });
+    const heading = screen.getByRole("heading", { name: "项目文件" });
+    const actions = heading.parentElement?.querySelector(".context-panel-actions");
+    expect(actions).toBeDefined();
+    const buttons = within(actions as HTMLElement).getAllByRole("button");
+    expect(buttons.map((button) => button.getAttribute("aria-label")))
+      .toEqual(["打开项目文件夹", "收起文件面板"]);
+    expect(buttons[0]?.childElementCount).toBe(1);
+    expect(buttons[0]?.textContent).toBe("");
+    await userEvent.click(buttons[0]!);
+    expect(project.openFolder).toHaveBeenCalledWith(SCOPE);
+    await userEvent.click(buttons[1]!);
+    expect(onCollapse).toHaveBeenCalledTimes(1);
+
+    const globalScope: WorkspaceFileScopeV1 = Object.freeze({ kind: "global" });
+    rerender(localized(
+      <WorkspaceContextPanel
+        api={project}
+        available
+        onCollapse={() => undefined}
+        scope={globalScope}
+        scopeRevision={2}
+      />,
+    ));
+    expect(screen.getByRole("heading", { name: "全局文件" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "打开全局文件夹" })).toBeDefined();
+  });
+
+  it("renders text as text content, returned media URLs only, unsupported and closed errors", async () => {
+    const textNode = node("t", "说明.txt");
+    const textApi = apiHarness({
+      kind: "text",
+      label: textNode.label,
+      node_id: textNode.node_id,
+      schema_version: 1,
+      text: "<script>不会被执行</script>",
+    }).project;
+    const { rerender } = renderPanel({ api: textApi });
+    rerender(localized(
+      <WorkspaceContextPanel
+        api={textApi}
+        available
+        initialSelection={textNode}
+        onCollapse={() => undefined}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+    const pre = await screen.findByText("<script>不会被执行</script>");
+    expect(pre.tagName).toBe("PRE");
+    expect(pre.querySelector("script")).toBeNull();
+
+    const mediaNode = node("m", "参考图.png", "image/png");
+    const mediaUrl = `onepix-project://project_preview_${"p".repeat(26)}/${DIGEST}.png`;
+    const mediaApi = apiHarness({
+      digest: DIGEST,
+      expires_at: "2099-01-01T00:00:00.000Z",
+      kind: "media",
+      label: mediaNode.label,
+      media_type: "image/png",
+      node_id: mediaNode.node_id,
+      preview_id: `project_preview_${"p".repeat(26)}`,
+      schema_version: 1,
+      size: 128,
+      url: mediaUrl,
+    }).project;
+    rerender(localized(
+      <WorkspaceContextPanel
+        api={mediaApi}
+        available
+        initialSelection={mediaNode}
+        onCollapse={() => undefined}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+    expect((await screen.findByRole("img", { name: "参考图.png" }))
+      .getAttribute("src")).toBe(mediaUrl);
+
+    const unsupportedApi = apiHarness({
+      kind: "unsupported",
+      label: textNode.label,
+      node_id: textNode.node_id,
+      schema_version: 1,
+    }).project;
+    rerender(localized(
+      <WorkspaceContextPanel
+        api={unsupportedApi}
+        available
+        initialSelection={textNode}
+        onCollapse={() => undefined}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+    expect(await screen.findByText("暂不支持预览")).toBeDefined();
+
+    vi.mocked(unsupportedApi.previewFile).mockRejectedValueOnce(new Error("closed"));
+    rerender(localized(
+      <WorkspaceContextPanel
+        api={unsupportedApi}
+        available
+        initialSelection={node("e", "失败.txt")}
+        onCollapse={() => undefined}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+    expect((await screen.findByRole("alert")).textContent).toContain("文件预览失败");
+  });
+
+  it("requires a prepared compatible direct target and references exactly once", async () => {
+    const receive = vi.fn();
+    const target: TaskFileReferenceTarget = {
+      accepts: (mediaType) => mediaType.startsWith("image/"),
+      kind: "direct",
+      receive,
+      taskId: TASK_ID,
+    };
+    const api = apiHarness().project;
+    const compatible = node("i", "参考图.png", "image/png");
+    render(localized(
+      <WorkspaceContextPanel
+        api={api}
+        available
+        initialSelection={compatible}
+        onCollapse={() => undefined}
+        referenceTarget={target}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+
+    const reference = await screen.findByRole("button", { name: "引用到当前任务" });
+    expect((reference as HTMLButtonElement).disabled).toBe(false);
+    await userEvent.click(reference);
+    await waitFor(() => {
+      expect(api.referenceFile).toHaveBeenCalledTimes(1);
+      expect(api.referenceFile).toHaveBeenCalledWith(SCOPE, compatible.node_id, TASK_ID);
+      expect(receive).toHaveBeenCalledWith({
+        displayName: "参考图.png",
+        mediaType: "image/png",
+        resource: expect.objectContaining({ task_id: TASK_ID }),
+      });
+    });
+
+    cleanup();
+    render(localized(
+      <WorkspaceContextPanel
+        api={api}
+        available
+        initialSelection={node("v", "参考视频.mp4", "video/mp4")}
+        onCollapse={() => undefined}
+        referenceTarget={target}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+    expect((await screen.findByRole("button", { name: "引用到当前任务" }) as HTMLButtonElement)
+      .disabled).toBe(true);
+    expect(api.referenceFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds an explicitly referenced project document to the visible Agent context target", async () => {
+    const receive = vi.fn<(document: AgentDocumentViewV1) => void>();
+    const target: TaskFileReferenceTarget = {
+      kind: "agent", receive,
+      planning: { workspace: { display_title: "Plan", output_policy: "project", project_id: PROJECT_ID } },
+    };
+    const api = apiHarness().project;
+    const documentNode = node("d", "创作说明.md");
+    render(localized(
+      <WorkspaceContextPanel
+        api={api}
+        available
+        initialSelection={documentNode}
+        onCollapse={() => undefined}
+        referenceTarget={target}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+
+    await userEvent.click(await screen.findByRole("button", { name: "引用到 Agent 上下文" }));
+    await waitFor(() => {
+      expect(api.referenceFileForAgent).toHaveBeenCalledWith(SCOPE, documentNode.node_id, {
+        ...target.planning, operation_id: expect.stringMatching(/^planning_import_[a-f0-9]{32}$/u),
+      });
+      expect(receive).toHaveBeenCalledWith(expect.objectContaining({
+        display_label: "创作说明.md",
+        document_id: "document-context",
+      }));
+    });
+  });
+
+  it("reconciles the original project import identity after an unknown response without minting another operation", async () => {
+    const receive = vi.fn<(document: AgentDocumentViewV1) => void>();
+    const target: TaskFileReferenceTarget = {
+      kind: "agent", receive,
+      planning: { workspace: { display_title: "Plan", output_policy: "project", project_id: PROJECT_ID } },
+    };
+    const api = apiHarness().project;
+    vi.mocked(api.referenceFileForAgent).mockRejectedValue(Object.assign(Error("unknown"), { code: "operation_unknown" }));
+    render(localized(<WorkspaceContextPanel api={api} available
+      initialSelection={node("d", "创作说明.md")} onCollapse={() => undefined}
+      referenceTarget={target} scope={SCOPE} scopeRevision={7} />));
+    const button = await screen.findByRole("button", { name: "引用到 Agent 上下文" });
+    await userEvent.click(button);
+    await screen.findByRole("alert");
+    await userEvent.click(button);
+    await waitFor(() => expect(api.referenceFileForAgent).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.referenceFileForAgent).mock.calls[1]).toEqual(vi.mocked(api.referenceFileForAgent).mock.calls[0]);
+    expect(receive).not.toHaveBeenCalled();
+  });
+
+  it("discards a reference completion after the active task target changes", async () => {
+    const pending = deferred<Awaited<ReturnType<OnePixApi["project"]["referenceFile"]>>>();
+    const api = apiHarness().project;
+    vi.mocked(api.referenceFile).mockReturnValueOnce(pending.promise);
+    const oldReceive = vi.fn();
+    const nextReceive = vi.fn();
+    const compatible = node("s", "参考图.png", "image/png");
+    const rendered = render(localized(
+      <WorkspaceContextPanel
+        api={api}
+        available
+        initialSelection={compatible}
+        onCollapse={() => undefined}
+        referenceTarget={{
+          accepts: () => true,
+          kind: "direct",
+          receive: oldReceive,
+          taskId: TASK_ID,
+        }}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+
+    await userEvent.click(await screen.findByRole("button", { name: "引用到当前任务" }));
+    rendered.rerender(localized(
+      <WorkspaceContextPanel
+        api={api}
+        available
+        initialSelection={compatible}
+        onCollapse={() => undefined}
+        referenceTarget={{
+          accepts: () => true,
+          kind: "direct",
+          receive: nextReceive,
+          taskId: "task_context_next",
+        }}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+    await act(async () => pending.resolve({
+      display_name: "参考图.png",
+      resource: resource(),
+    }));
+
+    expect(oldReceive).not.toHaveBeenCalled();
+    expect(nextReceive).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unavailable project closed without listing or referencing", async () => {
+    const api = apiHarness().project;
+    render(localized(
+      <WorkspaceContextPanel
+        api={api}
+        available={false}
+        onCollapse={() => undefined}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+    expect(screen.getByText("目录不可用")).toBeDefined();
+    expect(api.listFiles).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "打开项目文件夹" }) as HTMLButtonElement)
+      .disabled).toBe(true);
+  });
+});
+
+it("lets the user grant and revoke original-file edits inside the existing file panel", async () => {
+  const sessionId = "task_session_01k00000000000000000000000";
+  const selected = node("t", "说明.txt");
+  const view = { schema_version: 1 as const, root_id: "root_project", task_id: "task_01k00000000000000000000000", output_prefix: "onepix-output/task_01k00000000000000000000000", writable_prefixes: [] as string[], revoked: false, revision: 0 };
+  const updateWorkspaceGrant = vi.fn(async (_id: string, revision: number, prefixes: string[], revoked: boolean) => ({ ...view, revision: revision + 1, writable_prefixes: prefixes, revoked }));
+  const api = { ...apiHarness().project, getWorkspaceGrant: async () => view, updateWorkspaceGrant };
+  render(localized(<WorkspaceContextPanel api={api} available initialSelection={selected} onCollapse={() => undefined} scope={SCOPE} taskSessionId={sessionId} />));
+  await userEvent.click(await screen.findByRole("button", { name: "允许 Agent 修改所选文件或目录" }));
+  expect(updateWorkspaceGrant).toHaveBeenCalledWith(sessionId, 0, [selected.relative_path], false);
+  await userEvent.click(await screen.findByRole("button", { name: "撤销额外文件授权" }));
+  expect(updateWorkspaceGrant).toHaveBeenLastCalledWith(sessionId, 1, [], false);
+});
+
+it("refreshes the same file tree when the controlled host reports a scope change", async () => {
+  let changed: (() => void) | undefined;
+  const api = { ...apiHarness().project, onFilesChanged: (_scope: WorkspaceFileScopeV1, listener: () => void) => { changed = listener; return () => { changed = undefined; }; } };
+  renderPanel({ api });
+  await waitFor(() => expect(api.listFiles).toHaveBeenCalledTimes(1));
+  expect(changed).toBeTypeOf("function");
+  await act(async () => changed!());
+  await waitFor(() => expect(api.listFiles).toHaveBeenCalledTimes(2));
+});
+
+it("authorizes the clicked directory instead of a previously selected file", async () => {
+  const selected = node("t", "old.txt"), folder = { ...node("d", "Folder"), kind: "directory" as const, expandable: true, relative_path: "Folder" };
+  const view = { schema_version: 1 as const, root_id: "root_project", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: [] as string[], revoked: false, revision: 0 };
+  const updateWorkspaceGrant = vi.fn(async (_id: string, _revision: number, writable_prefixes: string[]) => ({ ...view, writable_prefixes, revision: 1 }));
+  const api = { ...apiHarness().project, getWorkspaceGrant: async () => view, updateWorkspaceGrant };
+  vi.mocked(api.listFiles).mockImplementation(async (_scope, parent) => ({ schema_version: 1, scope: SCOPE, scope_revision: 7, cursor: null, items: parent === null ? [folder, selected] : [] }));
+  render(localized(<WorkspaceContextPanel api={api} available initialSelection={selected} onCollapse={() => undefined} scope={SCOPE} taskSessionId="task_session_original" />));
+  await userEvent.click(await screen.findByRole("button", { name: "Folder" }));
+  await userEvent.click(await screen.findByRole("button", { name: "允许 Agent 修改所选文件或目录" }));
+  expect(updateWorkspaceGrant).toHaveBeenCalledWith("task_session_original", 0, ["Folder"], false);
+});
+
+it("keeps two real paginated branches usable while Main creates the first owner output folder", async () => {
+  const { mkdtemp, realpath, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path"); const { tmpdir } = await import("node:os"); const { createHash } = await import("node:crypto");
+  const { ProjectFileService } = await import("../../src/main/project-file-service.js");
+  const { ProjectPreviewProtocol } = await import("../../src/main/project-preview-protocol.js");
+  const { WorkspaceHost } = await import("../../src/main/workspace-host.js");
+  const root = await realpath(await mkdtemp(join(tmpdir(), "workspace-tree-refresh-")));
+  const scope = { kind: "global" as const }, ownerId = "task_first_owner";
+  const listeners = new Set<(paths?: readonly string[]) => void>();
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  try {
+    for (const folder of ["A", "B", "onepix-output"]) await mkdir(join(root, folder));
+    for (const folder of ["A", "B"]) await Promise.all(Array.from({ length: 201 }, (_, i) => writeFile(join(root, folder, `${String(i).padStart(3, "0")}.txt`), "text")));
+    const projects = { get: async () => undefined } as never;
+    const files = new ProjectFileService({ globalWorkspaceRoot: root, projects, previewProtocol: new ProjectPreviewProtocol({ globalWorkspaceRoot: root, projects }), resources: { import: async () => { throw Error("unexpected import"); } }, agentDocuments: { ingest: async () => { throw Error("unexpected ingestion"); }, deleteIfOwned: async () => false }, shell: { openPath: async () => "" } });
+    const identity = await files.workspaceRoot(scope);
+    const records = new Map<string, import("@onepix/persistence").WorkspaceOperationEvidence>();
+    const host = new WorkspaceHost({ files, now: () => 0, evidence: { get: async id => records.get(id), create: async record => { records.set(record.operation_id, records.get(record.operation_id) ?? record); return records.get(record.operation_id)!; } },
+      authenticate: async request => ({ scope, operation_id: hash(request.action_id), lease_id: "project_00000000000000000000000000", grant: { schema_version: 1, grant_id: "grant_tree", root_id: "root_global", root_identity: `${identity.dev}:${identity.ino}`, root_revision: identity.revision, task_id: ownerId, session_id: "creation_tree", readable_prefixes: [""], writable_prefixes: ["A", `onepix-output/${ownerId}`], operations: ["write"], expires_at: "2050-01-01T00:00:00.000Z", revision: 0, max_operations: 8, max_bytes: 1024 } }),
+      changed: (_scope, paths) => { for (const listener of listeners) listener(paths); },
+      native: { mutate: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceMutation, admit: () => Promise<void>) => { await admit(); if (input.operation === "mkdir") await mkdir(join(root, input.path)); else await writeFile(join(root, input.path), input.text!); return { schema_version: 1, operation_id: input.operation_id, binding_sha256: input.binding_sha256, status: "committed", sha256: input.text ? hash(input.text) : null, byte_count: input.text?.length ?? 0 }; } } as never });
+    const api = { ...apiHarness().project, listFiles: (value: WorkspaceFileScopeV1, parent: string | null, cursor: string | null) => files.list({ scope: value, parent_node_id: parent, cursor }), onFilesChanged: (_scope: WorkspaceFileScopeV1, listener: (paths?: readonly string[]) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
+    render(localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={scope} />));
+    for (const folder of ["A", "B", "onepix-output"]) await userEvent.click(await screen.findByRole("button", { name: folder }));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "加载更多" })).toHaveLength(2));
+    const before = await files.statRelative({ scope, relative_path: "onepix-output" });
+    await act(async () => { await host.execute({ session_id: "creation_tree", action_id: "change_a", command: { schema_version: 1, root_id: "root_global", operation: "write", path: "A/000.txt", text: "changed", expected_sha256: hash("text") } }, new AbortController().signal); });
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "加载更多" })).toHaveLength(2));
+    await userEvent.click(screen.getAllByRole("button", { name: "加载更多" })[1]!);
+    expect(await screen.findByRole("button", { name: "200.txt" })).toBeDefined();
+    await act(async () => { await host.execute({ session_id: "creation_tree", action_id: "first_owner", command: { schema_version: 1, root_id: "root_global", operation: "write", path: `onepix-output/${ownerId}/notes.txt`, text: "notes", expected_sha256: null } }, new AbortController().signal); });
+    expect((await files.statRelative({ scope, relative_path: "onepix-output" })).node.node_id).toBe(before.node.node_id);
+    await userEvent.click(await screen.findByRole("button", { name: ownerId }));
+    expect(await screen.findByRole("button", { name: "notes.txt" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "B" }).getAttribute("aria-expanded")).toBe("true");
+  } finally { cleanup(); await rm(root, { recursive: true, force: true }); }
+}, 60000);
+
+it("keeps whole-work revocation and exact prefixes when the human toggles source reads",async()=>{
+ const sessionId=`task_session_${"a".repeat(26)}`,view={schema_version:1 as const,root_id:"root_project",task_id:TASK_ID,output_prefix:`onepix-output/${TASK_ID}`,writable_prefixes:["kept"],revoked:true,source_read_revoked:false,revision:7};
+ const pending=deferred<typeof view>(),updateWorkspaceGrant=vi.fn(()=>pending.promise);
+ const api={...apiHarness().project,getWorkspaceGrant:async()=>view,updateWorkspaceGrant};render(localized(<WorkspaceContextPanel api={api} available onCollapse={()=>undefined} scope={SCOPE} taskSessionId={sessionId}/>));
+ const control=await screen.findByRole("checkbox",{name:"允许 Agent 读取工作区来源"});expect(control).toHaveProperty("checked",true);await userEvent.click(control);expect(updateWorkspaceGrant).toHaveBeenCalledWith(sessionId,7,["kept"],true,true);expect(control).toHaveProperty("disabled",true);
+ await act(async()=>pending.resolve({...view,source_read_revoked:true,revision:8}));expect(control).toHaveProperty("checked",false);expect(control).toHaveProperty("disabled",false);
+});
+
+it.each(["resolved", "rejected"] as const)("ignores an old task grant %s after the panel changes scope", async outcome => {
+  const oldId = "task_session_old", nextId = "task_session_next";
+  const oldView = { schema_version: 1 as const, root_id: "root_project", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: ["old"], revoked: true, source_read_revoked: false, revision: 7 };
+  const nextView = { ...oldView, root_id: "root_global", writable_prefixes: ["next"], revoked: false, revision: 19 };
+  let resolveOld!: (value: typeof oldView) => void, rejectOld!: (error: Error) => void;
+  const oldPending = new Promise<typeof oldView>((resolve, reject) => { resolveOld = resolve; rejectOld = reject; });
+  const nextPending = deferred<typeof nextView>();
+  const getWorkspaceGrant = vi.fn(async (id: string) => id === oldId ? oldView : nextView);
+  const updateWorkspaceGrant = vi.fn((id: string) => id === oldId ? oldPending : nextPending.promise);
+  const api = { ...apiHarness().project, getWorkspaceGrant, updateWorkspaceGrant };
+  const panel = (taskSessionId: string, scope: WorkspaceFileScopeV1) => localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={scope} taskSessionId={taskSessionId} />);
+  const rendered = render(panel(oldId, SCOPE));
+  await userEvent.click(await screen.findByRole("checkbox", { name: "允许 Agent 读取工作区来源" }));
+  rendered.rerender(panel(nextId, { kind: "global" }));
+  const current = await screen.findByRole("checkbox", { name: "允许 Agent 读取工作区来源" });
+  expect(current).toHaveProperty("disabled", false);
+  await userEvent.click(current);
+  expect(updateWorkspaceGrant).toHaveBeenLastCalledWith(nextId, 19, ["next"], false, true);
+  await act(async () => { if (outcome === "resolved") resolveOld({ ...oldView, source_read_revoked: true, revision: 8 }); else rejectOld(Error("old CAS conflict")); });
+  expect(current).toHaveProperty("checked", true);
+  expect(current).toHaveProperty("disabled", true);
+  expect(getWorkspaceGrant).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  await act(async () => nextPending.resolve({ ...nextView, source_read_revoked: true, revision: 20 }));
+  expect(current).toHaveProperty("checked", false);
+  expect(current).toHaveProperty("disabled", false);
+  await userEvent.click(current);
+  expect(updateWorkspaceGrant).toHaveBeenLastCalledWith(nextId, 20, ["next"], false, false);
+  expect(updateWorkspaceGrant).toHaveBeenNthCalledWith(1, oldId, 7, ["old"], true, true);
+});

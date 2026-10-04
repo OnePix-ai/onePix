@@ -1,0 +1,110 @@
+{
+  "artifacts": [],
+  "implementation": "python-0.3.0",
+  "input": {
+    "expected_capabilities": [
+      "llm",
+      "speech",
+      "image",
+      "video-compose"
+    ],
+    "input": [
+      "first",
+      "fixture failure",
+      "third"
+    ],
+    "mode": "batch",
+    "params": {
+      "max_items": 100
+    },
+    "pipeline": "standard",
+    "tags": [
+      "batch",
+      "error"
+    ]
+  },
+  "media_probes": [],
+  "metadata": {
+    "errors": [
+      {
+        "index": 2,
+        "status": "failed",
+        "topic": "fixture failure"
+      }
+    ],
+    "failed_count": 1,
+    "pipeline": "batch",
+    "results": [
+      {
+        "index": 1,
+        "status": "success",
+        "topic": "first"
+      },
+      {
+        "index": 3,
+        "status": "success",
+        "topic": "third"
+      }
+    ],
+    "seed": 1,
+    "status": "completed",
+    "success_count": 2,
+    "total_count": 3
+  },
+  "progress_events": [],
+  "scenario_id": "batch.continue-after-failure",
+  "schema_version": 1,
+  "storyboard": {},
+  "trace": [
+    {
+      "args": {
+        "topic": "first"
+      },
+      "error": null,
+      "kind": "batch",
+      "name": "batch.generate.start",
+      "result": null,
+      "sequence": 0
+    },
+    {
+      "args": {
+        "topic": "first"
+      },
+      "error": null,
+      "kind": "batch",
+      "name": "batch.generate.complete",
+      "result": null,
+      "sequence": 1
+    },
+    {
+      "args": {
+        "topic": "fixture failure"
+      },
+      "error": null,
+      "kind": "batch",
+      "name": "batch.generate.start",
+      "result": null,
+      "sequence": 2
+    },
+    {
+      "args": {
+        "topic": "third"
+      },
+      "error": null,
+      "kind": "batch",
+      "name": "batch.generate.start",
+      "result": null,
+      "sequence": 3
+    },
+    {
+      "args": {
+        "topic": "third"
+      },
+      "error": null,
+      "kind": "batch",
+      "name": "batch.generate.complete",
+      "result": null,
+      "sequence": 4
+    }
+  ]
+}

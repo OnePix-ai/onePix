@@ -1,0 +1,31 @@
+import {expect,it} from "vitest";
+const ref=`credential_${"a".repeat(26)}`,profile=`provider_profile_${"b".repeat(26)}`;
+const purpose={kind:"provider-http" as const,authorization:"api-key" as const,profile_id:profile,provider_id:"openai"};
+const source=()=>new TextEncoder().encode(JSON.stringify({schema_version:1,records:[{credential_ref:ref,purpose,secret:"synthetic-test-token"}]}));
+it("resolves only the supplied original credential purpose and clears each consumed byte lease",async()=>{
+ const {EphemeralCredentials}=await import("../src/credentials.js");
+ const credentials=await EphemeralCredentials.parse(source());
+ expect(await credentials.configured(ref)).toBe(true);
+ const lease=await credentials.resolve(ref,purpose,new AbortController().signal);let held:Uint8Array|undefined;
+ expect(await lease.use(async bytes=>{held=bytes;return bytes.length;})).toBe(20);
+ expect(held?.every(byte=>byte===0)).toBe(true);
+ await expect(credentials.resolve(ref,{...purpose,profile_id:`provider_profile_${"c".repeat(26)}`},new AbortController().signal)).rejects.toMatchObject({code:"CREDENTIAL_INVALID"});
+ await expect(credentials.resolve(ref,{...purpose,authorization:"bearer"},new AbortController().signal)).rejects.toMatchObject({code:"CREDENTIAL_INVALID"});
+ credentials.dispose();await expect(credentials.resolve(ref,purpose,new AbortController().signal)).rejects.toMatchObject({code:"CREDENTIAL_HOST_UNAVAILABLE"});
+});
+it("refuses duplicate references, empty secrets and unrecognized authority fields",async()=>{
+ const {EphemeralCredentials}=await import("../src/credentials.js");
+ const text=new TextDecoder().decode(source()),value=JSON.parse(text);
+ for(const raw of [{...value,approval:true},{...value,records:[value.records[0],value.records[0]]},{...value,records:[{...value.records[0],secret:""}]}])await expect(EphemeralCredentials.parse(new TextEncoder().encode(JSON.stringify(raw)))).rejects.toMatchObject({code:"CREDENTIAL_INVALID"});
+ await expect(EphemeralCredentials.parse(new TextEncoder().encode(text.replace('"schema_version":1','"schema_version":1,"schema_version":1')))).rejects.toMatchObject({code:"CREDENTIAL_INVALID"});
+});
+it("binds dispatch to a restored original snapshot even after live profiles are removed",async()=>{
+ const {EphemeralCredentials,bindCredentialSnapshot}=await import("../src/credentials.js");
+ const credentials=await EphemeralCredentials.parse(source());
+ const original={profiles:[{profile_id:profile,provider_id:"openai",credential_ref:ref}]} as never;
+ let calls=0;const lease={snapshot:original,resolveText(){calls++;return{};}};
+ const restored=bindCredentialSnapshot(lease as never,snapshot=>credentials.assertSnapshot(snapshot));
+ expect(()=>restored.resolveText({} as never)).not.toThrow();expect(calls).toBe(1);
+ const current=bindCredentialSnapshot({...lease,snapshot:{profiles:[]}} as never,snapshot=>credentials.assertSnapshot(snapshot));
+ expect(()=>current.resolveText({} as never)).toThrow();expect(calls).toBe(1);credentials.dispose();
+});

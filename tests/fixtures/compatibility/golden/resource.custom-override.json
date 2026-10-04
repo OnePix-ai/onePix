@@ -1,0 +1,50 @@
+{
+  "artifacts": [
+    {
+      "kind": "template",
+      "path": "$ROOT/resource-root/data/templates/1080x1920/image_default.html",
+      "sha256": "024aeb02c9307e8caee9bef5a699330eef3fa2d4203cf7f7e6ca94b2ae40002f",
+      "size": 14
+    }
+  ],
+  "implementation": "python-0.3.0",
+  "input": {
+    "expected_capabilities": [
+      "resource-resolution"
+    ],
+    "input": "templates/1080x1920/image_default.html",
+    "mode": "resolve",
+    "params": {
+      "custom_root": "fixtures/custom-data"
+    },
+    "pipeline": "resource",
+    "tags": [
+      "resource",
+      "override"
+    ]
+  },
+  "media_probes": [],
+  "metadata": {
+    "pipeline": "resource",
+    "resolved_source": "custom",
+    "seed": 1,
+    "status": "completed"
+  },
+  "progress_events": [],
+  "scenario_id": "resource.custom-override",
+  "schema_version": 1,
+  "storyboard": {},
+  "trace": [
+    {
+      "args": {
+        "custom_root": "fixtures/custom-data",
+        "path": "templates/1080x1920/image_default.html"
+      },
+      "error": null,
+      "kind": "resource",
+      "name": "get_resource_path",
+      "result": "$ROOT/resource-root/data/templates/1080x1920/image_default.html",
+      "sequence": 0
+    }
+  ]
+}

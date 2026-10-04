@@ -1,0 +1,30 @@
+{
+  "capabilities": ["writing.screenplay"],
+  "dependencies": {
+    "commands": [
+      { "id": "workspace.list", "version": "1.0.0" },
+      { "id": "workspace.read-text", "version": "1.0.0" },
+      { "id": "workspace.write-text", "version": "1.0.0" }
+    ],
+    "skills": [
+      { "id": "workspace-authoring", "version": "1.0.0" }
+    ]
+  },
+  "description": "Turn an approved creative brief into a timed, attributable video screenplay.",
+  "execution": {
+    "completion_artifact_kinds": ["screenplay"],
+    "max_retries": 1,
+    "max_turns": 10,
+    "worker_role": "screenplay-writing-worker"
+  },
+  "id": "screenplay-writing",
+  "permissions": {
+    "browser": false,
+    "credential_slots": [],
+    "network_hosts": [],
+    "scripts": false,
+    "workspace_prefixes": ["briefs", "research", "scripts"]
+  },
+  "schema_version": 2,
+  "version": "1.0.0"
+}

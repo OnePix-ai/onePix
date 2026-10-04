@@ -1,0 +1,10 @@
+{
+  "status_code": 200,
+  "output": {
+    "results": [
+      {
+        "url": "https://fixture.invalid/image.png"
+      }
+    ]
+  }
+}

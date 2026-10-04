@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "reviewedPackageMismatch": {
+    "package": "@fontsource-variable/noto-sans-sc",
+    "version": "5.2.8",
+    "reason": "The reviewed npm package contains only Latin, Latin Extended, Cyrillic, and Vietnamese WOFF2 files; it contains no CJK or Han font bytes and cannot provide Simplified Chinese coverage."
+  },
+  "fonts": [
+    {
+      "file": "noto-sans-variable.woff2",
+      "package": "@fontsource-variable/noto-sans",
+      "version": "5.2.8",
+      "source": "node_modules/.pnpm/@fontsource-variable+noto-sans@5.2.8/node_modules/@fontsource-variable/noto-sans/files/noto-sans-latin-wght-normal.woff2",
+      "sha256": "086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add",
+      "unicodeCoverage": "Latin subset, 232 cmap entries, variable wght axis 100-900.",
+      "license": "OFL-1.1"
+    },
+    {
+      "file": "noto-sans-sc-variable.woff2",
+      "package": "notofonts/noto-cjk",
+      "version": "f8d157532fbfaeda587e826d4cd5b21a49186f7c",
+      "source": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/Variable/TTF/Subset/NotoSansSC-VF.ttf",
+      "sourceGitBlob": "5371a543be5fc670c7cdee9760c03554ee3e9b8e",
+      "sourceSha256": "d68bafcb48a2707749396aa12bbbd833cb70401f3a9a689fd2902c7e0d295964",
+      "sha256": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
+      "unicodeCoverage": "Simplified Chinese regional CJK/Han subset, 30,890 cmap entries, variable wght axis 100-900.",
+      "conversion": {
+        "tool": "fonttools ttLib.woff2 compress",
+        "version": "4.59.2"
+      },
+      "license": "OFL-1.1"
+    }
+  ]
+}

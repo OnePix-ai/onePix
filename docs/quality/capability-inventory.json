@@ -1,0 +1,105 @@
+{
+  "schema_version": 2,
+  "capability_groups": [
+    {
+      "id": "compatibility-baseline",
+      "capabilities": ["compatibility-baseline"],
+      "owners": ["tests/fixtures"],
+      "tests": ["tests/contract/deterministic-core-golden.contract.test.ts", "tests/unit/semantic-comparator.test.ts"],
+      "gates": ["pnpm test:deterministic-core"],
+      "verification": {
+        "local_status": "PASS"
+      }
+    },
+    {
+      "id": "desktop-foundation",
+      "capabilities": ["electron-foundation"],
+      "owners": ["apps/desktop/src/main", "apps/desktop/src/preload"],
+      "tests": ["apps/desktop/test/security-policy.test.ts"],
+      "gates": ["pnpm build"],
+      "verification": {
+        "local_status": "PASS"
+      }
+    },
+    {
+      "id": "deterministic-core",
+      "capabilities": ["deterministic-kernel"],
+      "owners": ["packages/domain", "packages/application", "packages/pipelines", "packages/persistence"],
+      "tests": ["tests/contract/deterministic-core-golden.contract.test.ts"],
+      "gates": ["pnpm test:deterministic-core"],
+      "verification": {
+        "local_status": "PASS"
+      }
+    },
+    {
+      "id": "media-resources",
+      "capabilities": ["media-template-rendering"],
+      "owners": ["packages/media", "packages/resources"],
+      "tests": ["tests/contract/media-resources-golden.contract.test.ts"],
+      "gates": ["pnpm test:media-resources"],
+      "verification": {
+        "local_status": "PASS"
+      }
+    },
+    {
+      "id": "standard-pipeline",
+      "capabilities": ["standard-pipeline"],
+      "owners": ["apps/desktop/src/utility/standard"],
+      "tests": ["tests/contract/standard-pipeline-golden.contract.test.ts"],
+      "gates": ["pnpm test:standard-pipeline"],
+      "verification": {
+        "local_status": "PASS"
+      }
+    },
+    {
+      "id": "provider-platform",
+      "capabilities": ["provider-adapters", "speech-providers"],
+      "owners": ["packages/provider-adapters", "apps/desktop/src/utility/provider", "apps/desktop/src/utility/speech"],
+      "tests": ["packages/provider-adapters/test/dashscope-image.test.ts", "packages/provider-adapters/test/openai-compatible-text.test.ts", "packages/provider-adapters/test/edge-speech-registration.test.ts"],
+      "gates": ["pnpm provider-verification:gate"],
+      "verification": {
+        "local_status": "PASS"
+      }
+    },
+    {
+      "id": "specialized-pipelines",
+      "capabilities": ["specialized-pipelines"],
+      "owners": ["apps/desktop/src/utility/asset-based", "apps/desktop/src/utility/digital-human", "apps/desktop/src/utility/image-to-video", "apps/desktop/src/utility/action-transfer"],
+      "tests": ["tests/contract/asset-pipeline-characterization.test.ts", "tests/contract/digital-human-pipeline-characterization.test.ts", "tests/contract/image-to-video-pipeline-characterization.test.ts", "tests/contract/action-transfer-pipeline-characterization.test.ts"],
+      "gates": ["pnpm asset-pipeline:gate", "pnpm digital-human-pipeline:gate", "pnpm image-to-video-pipeline:gate", "pnpm action-transfer-pipeline:gate"],
+      "verification": {
+        "local_status": "PASS"
+      }
+    },
+    {
+      "id": "desktop-workflows",
+      "capabilities": ["history-batch-localization"],
+      "owners": ["apps/desktop/src/renderer/src/features/history", "apps/desktop/src/utility/batch", "apps/desktop/src/renderer/src/localization"],
+      "tests": ["tests/e2e/history-workbench.electron.spec.ts", "tests/e2e/batch-create.electron.spec.ts", "tests/e2e/localization-template.electron.spec.ts"],
+      "gates": ["pnpm desktop-workflows:gate"],
+      "verification": {
+        "local_status": "PASS"
+      }
+    },
+    {
+      "id": "release-hardening",
+      "capabilities": ["release-hardening"],
+      "owners": ["packages/release", "scripts/release", "scripts/quality/release-hardening"],
+      "tests": ["tests/contract/release-hardening-workflow.test.ts"],
+      "gates": ["pnpm release-hardening:gate"],
+      "verification": {
+        "local_status": "PASS"
+      }
+    },
+    {
+      "id": "agent-creation",
+      "capabilities": ["agent-assisted-creation"],
+      "owners": ["packages/agent-contracts", "packages/agent-planning", "packages/agent-runtime"],
+      "tests": ["tests/e2e/agent-planning.electron.spec.ts"],
+      "gates": ["pnpm agent-creation:gate"],
+      "verification": {
+        "local_status": "PASS"
+      }
+    }
+  ]
+}

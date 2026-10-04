@@ -1,0 +1,31 @@
+{
+  "capabilities": ["research.synthesis"],
+  "dependencies": {
+    "commands": [
+      { "id": "workspace.list", "version": "1.0.0" },
+      { "id": "workspace.read-text", "version": "1.0.0" },
+      { "id": "workspace.write-text", "version": "1.0.0" }
+    ],
+    "skills": [
+      { "id": "workspace-authoring", "version": "1.0.0" },
+      { "id": "web-research", "version": "1.0.0" }
+    ]
+  },
+  "description": "Convert attributable source evidence into a bounded creative brief for video planning.",
+  "execution": {
+    "completion_artifact_kinds": ["creative-brief", "research-dossier"],
+    "max_retries": 1,
+    "max_turns": 8,
+    "worker_role": "research-synthesis-worker"
+  },
+  "id": "research-synthesis",
+  "permissions": {
+    "browser": false,
+    "credential_slots": [],
+    "network_hosts": [],
+    "scripts": false,
+    "workspace_prefixes": ["briefs", "research"]
+  },
+  "schema_version": 2,
+  "version": "1.0.0"
+}

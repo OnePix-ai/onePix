@@ -1,0 +1,450 @@
+{
+  "additionalSourceComponents": [
+    "cairo-windows"
+  ],
+  "archive": {
+    "sha256": "e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673",
+    "url": "https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/ffmpeg-8.0.1-essentials_build.zip"
+  },
+  "configuration": "--enable-gpl --enable-version3 --enable-static --disable-w32threads --disable-autodetect --enable-fontconfig --enable-iconv --enable-gnutls --enable-libxml2 --enable-gmp --enable-bzlib --enable-lzma --enable-zlib --enable-libsrt --enable-libssh --enable-libzmq --enable-avisynth --enable-sdl2 --enable-libwebp --enable-libx264 --enable-libx265 --enable-libxvid --enable-libaom --enable-libopenjpeg --enable-libvpx --enable-mediafoundation --enable-libass --enable-libfreetype --enable-libfribidi --enable-libharfbuzz --enable-libvidstab --enable-libvmaf --enable-libzimg --enable-amf --enable-cuda-llvm --enable-cuvid --enable-dxva2 --enable-d3d11va --enable-d3d12va --enable-ffnvcodec --enable-libvpl --enable-nvdec --enable-nvenc --enable-vaapi --enable-openal --enable-libgme --enable-libopenmpt --enable-libopencore-amrwb --enable-libmp3lame --enable-libtheora --enable-libvo-amrwbenc --enable-libgsm --enable-libopencore-amrnb --enable-libopus --enable-libspeex --enable-libvorbis --enable-librubberband",
+  "configurationSha256": "5847a695f3609eb65ea0a561ffae13227e8b3c06f2669d4e1b64cb138a6b4be6",
+  "embeddedSourceEvidence": [
+    {
+      "component": "onevpl-windows",
+      "providerName": "libvpl",
+      "providerVersion": "VPL 2.15",
+      "sourceVersion": "2.15.0",
+      "symbols": [
+        "MFXCreateConfig",
+        "MFXEnumImplementations",
+        "ONEVPL_DISPATCHER_LOG"
+      ]
+    }
+  ],
+  "excludedExternalLibraries": [
+    {
+      "category": "operating-system-interface",
+      "configurationFlags": [
+        "--enable-mediafoundation"
+      ],
+      "providerName": "mediafoundation",
+      "reason": "Windows operating system media interface; not a statically linked third-party library."
+    }
+  ],
+  "excludedHardwareInterfaces": [
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [
+        "--enable-amf"
+      ],
+      "providerName": "amf",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [],
+      "providerName": "cuda",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [
+        "--enable-cuda-llvm"
+      ],
+      "providerName": "cuda_llvm",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [
+        "--enable-cuvid"
+      ],
+      "providerName": "cuvid",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [
+        "--enable-d3d11va"
+      ],
+      "providerName": "d3d11va",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [
+        "--enable-d3d12va"
+      ],
+      "providerName": "d3d12va",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [
+        "--enable-dxva2"
+      ],
+      "providerName": "dxva2",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [
+        "--enable-ffnvcodec"
+      ],
+      "providerName": "ffnvcodec",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [],
+      "providerName": "libmfx",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [
+        "--enable-nvdec"
+      ],
+      "providerName": "nvdec",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [
+        "--enable-nvenc"
+      ],
+      "providerName": "nvenc",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    },
+    {
+      "category": "hardware-interface",
+      "configurationFlags": [
+        "--enable-vaapi"
+      ],
+      "providerName": "vaapi",
+      "reason": "Hardware, driver, or SDK interface; not a statically linked third-party library."
+    }
+  ],
+  "executableVersionEvidence": [
+    {
+      "component": "openjpeg-windows",
+      "name": "OpenJPEG JPEG 2000",
+      "version": "2.5.4"
+    }
+  ],
+  "externalLibraries": [
+    {
+      "configurationFlags": [
+        "--enable-avisynth"
+      ],
+      "providerName": "avisynth",
+      "sourceComponent": "avisynthplus-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-bzlib"
+      ],
+      "providerName": "bzlib",
+      "sourceComponent": "bzip2-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-gmp"
+      ],
+      "providerName": "gmp",
+      "sourceComponent": "gmp-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-gnutls"
+      ],
+      "providerName": "gnutls",
+      "sourceComponent": "gnutls-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-iconv"
+      ],
+      "providerName": "iconv",
+      "sourceComponent": "libiconv-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libaom"
+      ],
+      "providerName": "libaom",
+      "sourceComponent": "aom-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libass"
+      ],
+      "providerName": "libass",
+      "sourceComponent": "libass-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-fontconfig"
+      ],
+      "providerName": "libfontconfig",
+      "sourceComponent": "fontconfig-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libfreetype"
+      ],
+      "providerName": "libfreetype",
+      "sourceComponent": "freetype-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libfribidi"
+      ],
+      "providerName": "libfribidi",
+      "sourceComponent": "fribidi-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libgme"
+      ],
+      "providerName": "libgme",
+      "sourceComponent": "libgme-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libgsm"
+      ],
+      "providerName": "libgsm",
+      "sourceComponent": "gsm-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libharfbuzz"
+      ],
+      "providerName": "libharfbuzz",
+      "sourceComponent": "harfbuzz-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libmp3lame"
+      ],
+      "providerName": "libmp3lame",
+      "sourceComponent": "lame-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libopencore-amrnb"
+      ],
+      "providerName": "libopencore_amrnb",
+      "sourceComponent": "libopencore-amrnb-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libopencore-amrwb"
+      ],
+      "providerName": "libopencore_amrwb",
+      "sourceComponent": "libopencore-amrwb-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libopenjpeg"
+      ],
+      "providerName": "libopenjpeg",
+      "sourceComponent": "openjpeg-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libopenmpt"
+      ],
+      "providerName": "libopenmpt",
+      "sourceComponent": "openmpt-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libopus"
+      ],
+      "providerName": "libopus",
+      "sourceComponent": "opus-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-librubberband"
+      ],
+      "providerName": "librubberband",
+      "sourceComponent": "rubberband-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libspeex"
+      ],
+      "providerName": "libspeex",
+      "sourceComponent": "speex-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libsrt"
+      ],
+      "providerName": "libsrt",
+      "sourceComponent": "srt-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libssh"
+      ],
+      "providerName": "libssh",
+      "sourceComponent": "libssh-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libtheora"
+      ],
+      "providerName": "libtheora",
+      "sourceComponent": "libtheora-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libvidstab"
+      ],
+      "providerName": "libvidstab",
+      "sourceComponent": "vidstab-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libvmaf"
+      ],
+      "providerName": "libvmaf",
+      "sourceComponent": "vmaf-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libvo-amrwbenc"
+      ],
+      "providerName": "libvo_amrwbenc",
+      "sourceComponent": "vo-amrwbenc-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libvorbis"
+      ],
+      "providerName": "libvorbis",
+      "sourceComponent": "vorbis-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libvpl"
+      ],
+      "providerName": "libvpl",
+      "sourceComponent": "onevpl-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libvpx"
+      ],
+      "providerName": "libvpx",
+      "sourceComponent": "vpx-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libwebp"
+      ],
+      "providerName": "libwebp",
+      "sourceComponent": "libwebp-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libx264"
+      ],
+      "providerName": "libx264",
+      "sourceComponent": "x264-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libx265"
+      ],
+      "providerName": "libx265",
+      "sourceComponent": "x265-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libxml2"
+      ],
+      "providerName": "libxml2",
+      "sourceComponent": "libxml2-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libxvid"
+      ],
+      "providerName": "libxvid",
+      "sourceComponent": "xvid-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libzimg"
+      ],
+      "providerName": "libzimg",
+      "sourceComponent": "zimg-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-libzmq"
+      ],
+      "providerName": "libzmq",
+      "sourceComponent": "zeromq-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-lzma"
+      ],
+      "providerName": "lzma",
+      "sourceComponent": "xz-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-openal"
+      ],
+      "providerName": "openal",
+      "sourceComponent": "openal-soft-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-sdl2"
+      ],
+      "providerName": "sdl2",
+      "sourceComponent": "sdl-windows"
+    },
+    {
+      "configurationFlags": [
+        "--enable-zlib"
+      ],
+      "providerName": "zlib",
+      "sourceComponent": "zlib-ng-windows"
+    }
+  ],
+  "ffmpegSourceCommit": "894da5ca7d",
+  "ffmpegVersion": "8.0.1",
+  "providerBuildRecord": {
+    "asset": {
+      "apiUrl": "https://api.github.com/repos/GyanD/codexffmpeg/releases/assets/318696612",
+      "digest": "sha256:e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673",
+      "id": 318696612,
+      "name": "ffmpeg-8.0.1-essentials_build.zip",
+      "size": 106259850
+    },
+    "limitation": "Gyan's content-addressed 8.0.1 release asset and archive README/configuration are preserved here, but Gyan publishes no public provider orchestration scripts; component buildScript records identify upstream source build controls and do not claim to reproduce the provider build.",
+    "release": {
+      "apiUrl": "https://api.github.com/repos/GyanD/codexffmpeg/releases/263880071",
+      "id": 263880071,
+      "name": "ffmpeg 8.0.1 builds",
+      "publishedAt": "2025-11-20T07:15:48Z",
+      "tag": "8.0.1"
+    }
+  },
+  "providerFiles": [
+    {
+      "path": "ffmpeg-8.0.1-essentials_build/README.txt",
+      "sha256": "a0e976df3cf1d781264c41db8ee3421978c1278be92ed00edbc96337529670be"
+    }
+  ],
+  "schemaVersion": 1
+}

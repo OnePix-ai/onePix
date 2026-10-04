@@ -1,0 +1,139 @@
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { creationDocumentSchema, taskSessionSchema } from "@onepix/domain";
+import { creationJournalEventSchema } from "@onepix/agent-contracts";
+import { FileTaskSessionStore, FileCreationModelPinStore } from "@onepix/persistence";
+import { recordFileName } from "../../../../packages/persistence/src/agent-record-file.js";
+import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
+import { creationModelFixture } from "../utility/creation-model-fixture.js";
+import { creationModelIdentitySchema } from "../../src/creation-model-identity.js";
+import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
+const roots:string[]=[];afterEach(async()=>{for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
+const authorization={schema_version:1 as const,allowed_actions:["browser.open" as const,"browser.download" as const,"browser.screenshot" as const],connectors:[],network_policy:"public_only" as const,budget:{max_operations:32,max_network_requests:128,max_bytes:16777216,max_time_ms:300000,cost_policy:{kind:"bounded" as const,max_cost_microunits:0}}};
+async function fixture(authorized=true,tool="browser.open",requestedInput:unknown={url:"https://example.com/"}){
+ const root=await realpath(await mkdtemp(join(tmpdir(),"main-research-authority-")));roots.push(root);const clock={now:()=>new Date("2026-09-27T00:00:00Z")},id=`task_session_${"d".repeat(26)}`;
+ const metadata=new FileTaskSessionStore(root);
+ const entry=new DesktopCreationEntry({root,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("unexpected paid call");}},snapshots:{retainForTasks:async()=>{throw Error("unexpected provider pin");}}});
+ const document=creationDocumentSchema.parse({schema_version:1,id:"research-work",revision:0,brief:{title:"Research",objective:"Research",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
+ await entry.controller.create({operation_id:"original-research",task_session_id:id,kind:"agent",display_title:"Research",output_policy:"global",scope:"global",document,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},...(authorized?{research_authorization:authorization}:{})});
+ await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Research",output_policy:"global",agent_session_ids:[],run_task_ids:[]}),null);
+ await entry.controller.send({task_session_id:id,event_id:"user",text:"Research the public web"});
+ const owner=(await entry.initializations.get(id))!;
+ const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async()=>{throw Error("not called");}});
+ const lease=(await model.runtime.beginCreation())!;
+ await new FileCreationModelPinStore({root,modelSchema:creationModelIdentitySchema}).save({schema_version:1,task_session_id:id,continuation_id:"research-run",original_owner_digest:owner.identity_digest,created_at:clock.now().toISOString(),model:lease.identity});lease.release();
+ const command={id:tool,version:"1.0.0"},input=requestedInput;
+ const append=async(event_id:string,payload:unknown)=>{const head=await entry.journal.readHead(id);await entry.journal.append(creationJournalEventSchema.parse({schema_version:1,task_session_id:id,event_id,sequence:head?.event_count??0,timestamp:clock.now().toISOString(),document_revision:0,stage:"brief",payload}),head?.revision??null);};
+ await append("start",{type:"continuation.start",continuation_id:"research-run",model_call_limit:2,tool_call_limit:2});
+ await append("request",{type:"model.request",continuation_id:"research-run",resource_catalog:catalogFixture(0),applied_resources:[],resource_context_issues:[]});
+ await append("decision",{type:"model.decision",continuation_id:"research-run",request_event_id:"request",decision:{schema_version:1,type:"command",assistant_message:"Read",tool:command,input}});
+ await append("action",{type:"action.intent",continuation_id:"research-run",decision_event_id:"decision",operation_id:"research-action"});
+ const request={schema_version:1,task_session_id:id,action_event_id:"action",command,input};
+ return {root,entry,id,append,request};
+}
+it("Main derives research authority from original files and rejects substituted commands and new user boundaries",async()=>{
+ const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");const authority=new CreatorResearchAuthority(f.root);
+ const original=await authority.resolve(f.request,"dispatch");expect(original.authorization).toEqual(authorization);expect(original.owner.kind).toBe("initialization");expect(original.work_id).toBe("research-work");
+ await expect(authority.resolve({...f.request,input:{url:"https://other.example/"}},"dispatch")).rejects.toThrow("research_command_mismatch");
+ await f.append("new-user",{type:"user.message",text:"Changed instructions"});
+ await expect(authority.resolve(f.request,"dispatch")).rejects.toThrow("research_original_intent_changed");
+ expect((await authority.resolve(f.request,"lookup")).operation_id).toBe(original.operation_id);
+});
+it("Main never grants research to historical tasks with only browser availability",async()=>{
+ const f=await fixture(false);const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
+ await expect(new CreatorResearchAuthority(f.root).resolve(f.request,"dispatch")).rejects.toThrow("research_authorization_required");
+});
+it("Main fences corrupt original user evidence instead of replacing authority",async()=>{
+ const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
+ await writeFile(join(f.root,"creation-initializations-v1",recordFileName(f.id)),"{broken");
+ await expect(new CreatorResearchAuthority(f.root).resolve(f.request,"dispatch")).rejects.toThrow(/quarantined/);
+});
+
+it("Main commits a durable original receipt, restores it without redispatch, and accounts before each network request",async()=>{
+ const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
+ const {CreatorResearchHost}=await import("../../src/main/creator-research-host.js");const {FileCreationResearchStore}=await import("@onepix/persistence");
+ const clock={now:()=>new Date("2026-09-27T00:00:00Z")},store=new FileCreationResearchStore(f.root,clock);let calls=0;
+ const browser={perform:async(context:{consume:(usage:{network_requests:number;bytes:number})=>Promise<void>})=>{await context.consume({network_requests:1,bytes:24});calls++;return {text:"Actual host fixture observation"};}};
+ const options={authority:new CreatorResearchAuthority(f.root),store,clock,browser,search:{pinConnectors:async()=>{throw Error("browser requires no connector");},searchPinned:async()=>{throw Error("not search");}}};
+ const host=new CreatorResearchHost(options),first=await host.execute(f.request,new AbortController().signal);expect(first).toMatchObject({status:"succeeded",output:{text:"Actual host fixture observation"}});
+ const restored=new CreatorResearchHost(options);expect(await restored.execute(f.request,new AbortController().signal)).toEqual(first);expect(calls).toBe(1);
+ await f.append("changed",{type:"user.message",text:"Stop researching"});expect(await restored.lookup(f.request)).toEqual(first);
+ await expect(restored.execute(f.request,new AbortController().signal)).rejects.toThrow("research_original_intent_changed");
+ const owner=await options.authority.resolve(f.request,"lookup");expect((await store.get(owner.grant_id))?.usage).toMatchObject({operations:1,network_requests:1,bytes:24});
+});
+
+it("Main rechecks a changed user boundary immediately before browser network dispatch",async()=>{
+ const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");const {CreatorResearchHost}=await import("../../src/main/creator-research-host.js");const {FileCreationResearchStore}=await import("@onepix/persistence");
+ let network=0;const clock={now:()=>new Date("2026-09-27T00:00:00Z")};
+ const host=new CreatorResearchHost({authority:new CreatorResearchAuthority(f.root),store:new FileCreationResearchStore(f.root,clock),clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{
+  await f.append("cancel-before-network",{type:"user.message",text:"Stop"});await context.consume({network_requests:1,bytes:0});network++;return {};
+ }}});
+ expect(await host.execute(f.request,new AbortController().signal)).toMatchObject({status:"failed"});expect(network).toBe(0);
+ expect(await host.lookup(f.request)).toMatchObject({status:"failed"});
+});
+
+it("keeps a dispatched effect with lost observation unknown and never repeats it",async()=>{
+ const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");const {CreatorResearchHost}=await import("../../src/main/creator-research-host.js");const {FileCreationResearchStore}=await import("@onepix/persistence");
+ let calls=0;const clock={now:()=>new Date("2026-09-27T00:00:00Z")},store=new FileCreationResearchStore(f.root,clock);
+ const host=new CreatorResearchHost({authority:new CreatorResearchAuthority(f.root),store,clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{await context.consume({network_requests:1,bytes:0});calls++;throw Error("observation_lost_after_effect");}}});
+ expect(await host.execute(f.request,new AbortController().signal)).toMatchObject({status:"unknown"});expect(await host.lookup(f.request)).toMatchObject({status:"unknown"});
+ expect(await host.execute(f.request,new AbortController().signal)).toMatchObject({status:"unknown"});expect(calls).toBe(1);
+ const owner=await host.options.authority.resolve(f.request,"lookup");expect((await store.get(owner.grant_id))?.operations[0]?.status).toBe("reserved");
+});
+
+it("preserves and returns the successful receipt when the following ledger write fails",async()=>{
+ const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");const {CreatorResearchHost}=await import("../../src/main/creator-research-host.js");const {FileCreationResearchStore}=await import("@onepix/persistence");
+ const records=await import("../../../../packages/persistence/src/agent-record-file.js");const originalWrite=records.writeAgentRecord;
+ const clock={now:()=>new Date("2026-09-27T00:00:00Z")},store=new FileCreationResearchStore(f.root,clock);let calls=0;
+ const host=new CreatorResearchHost({authority:new CreatorResearchAuthority(f.root),store,clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async()=>{calls++;return {text:"Committed"};}}});
+ const failure=vi.spyOn(records,"writeAgentRecord").mockImplementation(async(...args)=>{if(args[1]==="creation-research-v1"&&(args[3] as {operations?:{status:string}[]}).operations?.[0]?.status==="succeeded")throw Error("ledger_write_lost");return originalWrite(...args);});
+ try{expect(await host.execute(f.request,new AbortController().signal)).toMatchObject({status:"succeeded",output:{text:"Committed"}});}finally{failure.mockRestore();}
+ expect(await host.lookup(f.request)).toMatchObject({status:"succeeded"});expect(calls).toBe(1);
+});
+
+it.each(["normal", "lost outcome"])("%s: publishes downloaded bytes through real native Workspace and Artifact owners without a fake pipeline run",async(mode)=>{
+ const observed={page_id:`page_${"a".repeat(32)}`,snapshot_epoch:1,viewport_epoch:1};
+ const f=await fixture(true,"browser.download",{schema_version:1,observed,element_id:"element_1"});
+ const {mkdir,readFile}=await import("node:fs/promises"),{resolve}=await import("node:path"),{createHash}=await import("node:crypto");
+ const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js"),{CreatorResearchHost,CommittedResearchResult}=await import("../../src/main/creator-research-host.js"),{CreatorResearchImportHost}=await import("../../src/main/creator-research-import.js");
+ const {FileCreationResearchStore,FsArtifactStore,TaskResourceStore,FsProjectRepository,FsTaskStore}=await import("@onepix/persistence");
+ const {ProjectFileService}=await import("../../src/main/project-file-service.js"),{ProjectPreviewProtocol}=await import("../../src/main/project-preview-protocol.js"),{WorkspaceAuthority}=await import("../../src/main/workspace-authority.js");
+ const {NativeWorkspaceClient}=await import("../../src/native-fs-guard/workspace-client.js"),{testRecordLeaseResolver}=await import("../../../../tests/support/configure-record-lease.js");
+ const tasksRoot=join(f.root,"tasks"),globalRoot=join(f.root,"global"),leaseRoot=join(f.root,"leases");await mkdir(globalRoot);await mkdir(leaseRoot);
+ const clock={now:()=>new Date("2026-09-27T00:00:00Z")},artifacts=new FsArtifactStore(tasksRoot,clock),resources=new TaskResourceStore(tasksRoot),projects=new FsProjectRepository(join(f.root,"projects"));
+ const files=new ProjectFileService({globalWorkspaceRoot:globalRoot,projects,resources,previewProtocol:new ProjectPreviewProtocol({globalWorkspaceRoot:globalRoot,projects,clock,nextPreviewId:()=>`project_preview_${"a".repeat(26)}`}),agentDocuments:{deleteIfOwned:async()=>false,ingest:async()=>{throw Error("not a document");}},shell:{openPath:async()=>""}});
+ const authority=new CreatorResearchAuthority(f.root),store=new FileCreationResearchStore(f.root,clock),workspaces=new WorkspaceAuthority({root:f.root,tasksRoot,files,now:()=>clock.now().getTime()});
+ const imports=new CreatorResearchImportHost({root:f.root,authority,store,workspaces,files,artifacts,clock,native:new NativeWorkspaceClient({leaseRoot,resolver:testRecordLeaseResolver})});
+ const bytes=await readFile(resolve("packages/media/test/fixtures/composition-style/title-360x640.png"));const source={kind:"download" as const,source_url:"https://example.com/asset.png",observed,retrieved_at:clock.now().toISOString(),content_digest:createHash("sha256").update(bytes).digest("hex"),content_type:"image/png",rights:"unknown" as const};
+ let calls=0,nativeEffectMarks=0;let importError:unknown;const host=new CreatorResearchHost({authority,store,clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{calls++;await context.consume({network_requests:1,bytes:bytes.length});try{return new CommittedResearchResult(await imports.commit({...context,markDispatched(){nativeEffectMarks++;context.markDispatched();}},bytes,source));}catch(error){importError=error;throw error;}}}});
+ const records=await import("../../../../packages/persistence/src/agent-record-file.js"),originalWrite=records.writeAgentRecord;let lostWrites=0;
+ const drop=mode==="lost outcome"?vi.spyOn(records,"writeAgentRecord").mockImplementation(async(...args)=>{if(args[1]==="creation-research-v1"&&(args[3] as any).outcome){lostWrites++;throw Error("first_outcome_write_lost");}return originalWrite(...args);}):undefined;
+ let result;try{result=await host.execute(f.request,new AbortController().signal);}finally{drop?.mockRestore();}
+ if(mode==="lost outcome")expect(lostWrites).toBe(1);
+ if(importError)throw importError;expect(result.status).toBe("succeeded");if(result.status!=="succeeded")throw Error(JSON.stringify(result));
+ const {creationResearchImportSchema}=await import("@onepix/agent-contracts");const publication=creationResearchImportSchema.parse((result.output as any).imported??result.output);expect(nativeEffectMarks).toBe(1);
+ expect(await readFile(join(globalRoot,publication.workspace.path))).toEqual(bytes);expect((await resources.resolve(publication.resource)).bytes).toEqual(new Uint8Array(bytes));
+ expect(Buffer.from((await artifacts.get(publication.task_id,publication.media!.record.path))!)).toEqual(bytes);expect(await new FsTaskStore(tasksRoot).loadRun(publication.task_id)).toBeUndefined();
+ const beforeLookup=await store.get(publication.grant_id);
+ expect(await host.lookup(f.request)).toEqual(result);expect(await host.execute(f.request,new AbortController().signal)).toEqual(result);expect(calls).toBe(1);
+ if(mode==="lost outcome"){
+  expect(await store.get(publication.grant_id)).toEqual(beforeLookup);
+  expect(await records.readAgentRecord(f.root,"creation-research-v1",`${publication.grant_id}:${publication.operation_id}`,value=>value,()=>`${publication.grant_id}:${publication.operation_id}`)).toBeUndefined();
+  const action=beforeLookup!.operations[0]!;const {started_at,deadline,time_reserved_ms,status,...originalAction}=action;
+  await store.reserve(beforeLookup!.grant,{...originalAction,operation_id:"f".repeat(64),action_id:"next-admission"},async()=>{});
+  const after=await store.get(publication.grant_id);expect(after!.operations[0]!.status).toBe("succeeded");expect(after!.operations[0]!.deadline).toBe(deadline);expect(after!.usage.time_ms).toBeLessThan(time_reserved_ms+60000);
+ }
+
+ const {resolveCreationResearchArtifact}=await import("../../src/utility/task-session/creation-research-artifacts.js"),{materializeCreationPreview}=await import("../../src/utility/task-session/creation-preview.js");
+ const resolveImported=()=>resolveCreationResearchArtifact({root:f.root,sessions:f.entry.sessions.store,artifacts},f.id,publication.media!.artifact);
+ expect(await resolveImported()).toEqual(publication);
+ const current=(await f.entry.sessions.get(f.id))!,document={...current.document,revision:current.document.revision+1,artifacts:[...current.document.artifacts,{id:"imported-source",revision:0,digest:publication.source.content_digest,kind:"image" as const,content:publication.media!.artifact,dependencies:[]}]};
+ await f.entry.sessions.reviseDocument({task_session_id:f.id,operation_id:"adopt-original-research",expected_revision:current.revision,document});
+ expect((await f.entry.sessions.get(f.id))?.document.artifacts.at(-1)?.digest).toBe(publication.source.content_digest);
+ const preview=await materializeCreationPreview({artifacts,clock,verifyOwner:async()=>{if(!await resolveImported())throw Error("missing import");}},publication.media!.artifact);
+ expect(Buffer.from((await artifacts.get(preview.task_id,`previews/${preview.digest}.png`))!)).toEqual(bytes);
+ await expect(resolveCreationResearchArtifact({root:f.root,sessions:f.entry.sessions.store,artifacts},`task_session_${"e".repeat(26)}`,publication.media!.artifact)).rejects.toThrow("owner_mismatch");
+
+});

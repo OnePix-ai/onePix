@@ -1,0 +1,126 @@
+{
+  "agentMetadata": {
+    "compatibleInputs": [],
+    "summary": "舒缓影像地平线 / A light video composition organized by a calm horizon.",
+    "tags": [
+      "onepix",
+      "production",
+      "video",
+      "video-wellness"
+    ],
+    "visualTraits": [
+      "composition:video-wellness-horizon",
+      "accent:#13a07c",
+      "video",
+      "wellness",
+      "horizon"
+    ]
+  },
+  "assets": [
+    {
+      "path": "assets/editorial.webp",
+      "role": "decoration"
+    }
+  ],
+  "capabilities": {
+    "inputs": [],
+    "media": []
+  },
+  "canvas": {
+    "dpr": 1,
+    "height": 1920,
+    "width": 1080
+  },
+  "category": "video",
+  "displayName": "舒缓影像",
+  "entry": "index.html",
+  "files": [
+    {
+      "license": "Project-owned",
+      "mediaType": "image/webp",
+      "path": "assets/editorial.webp",
+      "sha256": "00280a0ca27d3d0cd2f04876645936b5232f66e3aab517d6448c38bc1c17b162",
+      "size": 154870
+    },
+    {
+      "license": "OFL-1.1",
+      "mediaType": "font/woff2",
+      "path": "fonts/NotoSans.woff2",
+      "sha256": "086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add",
+      "size": 35840
+    },
+    {
+      "license": "OFL-1.1",
+      "mediaType": "font/woff2",
+      "path": "fonts/NotoSansSC.woff2",
+      "sha256": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
+      "size": 7779480
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/html",
+      "path": "index.html",
+      "sha256": "944f097b37687b7dc8a8ffb691e096d05eff2dfb32a1611a9d2c7217b96814bb",
+      "size": 1197
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/css",
+      "path": "styles/base.css",
+      "sha256": "87385b389c3e2b2faae010122d6f3ba93b8ccb8163965f617af551a71ab9ccd2",
+      "size": 2138
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/css",
+      "path": "styles/variant.css",
+      "sha256": "e0c526f91a48b89d211e7ed8dcda11ed589f3ef13be757e79b88fb396a68a59d",
+      "size": 340
+    }
+  ],
+  "fonts": [
+    {
+      "family": "onePix Sans",
+      "path": "fonts/NotoSans.woff2",
+      "style": "normal",
+      "weight": 400
+    },
+    {
+      "family": "onePix Sans SC",
+      "path": "fonts/NotoSansSC.woff2",
+      "style": "normal",
+      "weight": 400
+    }
+  ],
+  "hidden": false,
+  "id": "onepix.1080x1920.video-healing",
+  "parameters": {
+    "author": {
+      "default": "@onePix",
+      "type": "string"
+    },
+    "brand": {
+      "default": "onePix",
+      "type": "string"
+    },
+    "describe": {
+      "default": "Agent-ready visual storytelling",
+      "type": "string"
+    },
+    "index": {
+      "default": "01",
+      "type": "string"
+    },
+    "text": {
+      "default": "把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。",
+      "type": "string"
+    },
+    "title": {
+      "default": "让每一帧，都有明确的表达",
+      "type": "string"
+    }
+  },
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "digest": "eaf4a0ec18a983dfda6386e9c17286a7b3f4416e19304c5bf1655bf6f6b74dfe"
+}

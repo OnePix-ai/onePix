@@ -1,0 +1,19 @@
+{
+  "name": "@onepix/testing",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./provider-fixture": "./src/provider-fixture/index.ts"
+  },
+  "dependencies": {
+    "@onepix/provider-adapters": "workspace:*",
+    "ws": "8.21.0",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1"
+  }
+}

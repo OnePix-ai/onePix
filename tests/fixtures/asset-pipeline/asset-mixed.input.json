@@ -1,0 +1,57 @@
+{
+  "assets": [
+    {
+      "asset_id": "asset:image:1",
+      "display_name": "image.png",
+      "kind": "image",
+      "resource": {
+        "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "id": "res_00000000000000000000000001",
+        "schema_version": 1,
+        "task_id": "task_asset_characterization"
+      }
+    },
+    {
+      "asset_id": "asset:video:2",
+      "display_name": "video.mp4",
+      "kind": "video",
+      "resource": {
+        "digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "id": "res_00000000000000000000000002",
+        "schema_version": 1,
+        "task_id": "task_asset_characterization"
+      }
+    }
+  ],
+  "descriptions": {
+    "asset:image:1": "A bright cover",
+    "asset:video:2": "Video asset (analysis failed)"
+  },
+  "intent": "Introduce the collection",
+  "now": "2026-08-03T12:13:14.000Z",
+  "scenario_id": "asset.mixed",
+  "schema_version": 1,
+  "script": [
+    {
+      "asset_reference": "res_00000000000000000000000001",
+      "duration_seconds": 6,
+      "narrations": ["First narration.", "Second narration."],
+      "scene_number": 1
+    },
+    {
+      "asset_reference": "video.mp4",
+      "duration_seconds": 5,
+      "narrations": ["Third narration."],
+      "scene_number": 2
+    },
+    {
+      "asset_reference": "missing.png",
+      "duration_seconds": 4,
+      "narrations": ["Fourth narration."],
+      "scene_number": 3
+    }
+  ],
+  "target_duration_seconds": 15,
+  "task_id": "task_asset_characterization",
+  "title": "Collection"
+}

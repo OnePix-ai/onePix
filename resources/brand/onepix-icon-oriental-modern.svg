@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">onePix / 一素 oriental-modern icon preview</title>
+  <desc id="desc">A vermilion square pixel floats above a flat ink-black horizontal stroke on a warm paper-gray field.</desc>
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#DED9D0"/>
+      <stop offset="1" stop-color="#D1CAC0"/>
+    </linearGradient>
+    <linearGradient id="pixel-highlight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="pixel-shadow" x="-30%" y="-30%" width="160%" height="180%" color-interpolation-filters="sRGB">
+      <feDropShadow in="SourceGraphic" dx="0" dy="16" stdDeviation="18" flood-color="#5B3029" flood-opacity="0.20" result="ambient"/>
+      <feDropShadow in="SourceGraphic" dx="0" dy="3" stdDeviation="4" flood-color="#3A221E" flood-opacity="0.18" result="contact"/>
+      <feMerge>
+        <feMergeNode in="ambient"/>
+        <feMergeNode in="contact"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <clipPath id="pixel-clip">
+      <rect x="368" y="368" width="288" height="288"/>
+    </clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#paper)"/>
+  <rect y="452" width="1024" height="120" fill="#1B1B19"/>
+  <g filter="url(#pixel-shadow)">
+    <rect x="368" y="368" width="288" height="288" fill="#D94B3D"/>
+    <rect x="368" y="368" width="288" height="72" fill="url(#pixel-highlight)" clip-path="url(#pixel-clip)"/>
+  </g>
+</svg>

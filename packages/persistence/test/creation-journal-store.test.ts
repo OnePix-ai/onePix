@@ -1,0 +1,186 @@
+import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
+import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
+import { mkdtemp, readFile, rm, unlink, writeFile, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { creationAppliedResourceProof, creationJournalEventSchema } from "@onepix/agent-contracts";
+import { FileCreationJournalStore } from "../src/creation-journal-store.js";
+import { recordFileName, withAgentRecordLease } from "../src/agent-record-file.js";
+const task = `task_session_${"a".repeat(26)}`;
+const ns = "creation-journals-v1";
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
+async function setup() { const root = await mkdtemp(join(tmpdir(), "creation-journal-")); roots.push(root); return { root, store: new FileCreationJournalStore(root) }; }
+const event = (sequence: number, payload: unknown, id = `event:${sequence}`) => creationJournalEventSchema.parse({ schema_version: 1, task_session_id: task, event_id: id, sequence, timestamp: "2026-09-07T00:00:00Z", document_revision: 1, stage: "brief", payload });
+const message = (sequence: number, text = "hello", id?: string) => event(sequence, { type: "user.message", text }, id);
+const path = (root: string, sequence: number) => join(root, ns, recordFileName(`${task}:event:${sequence}`));
+const headPath = (root: string) => join(root, ns, recordFileName(`${task}:head`));
+describe("guarded creator journal", () => {
+  it("compares and swaps concurrently; identical replay wins with stale revision but changed IDs conflict", async () => {
+    const { root, store } = await setup();
+    const results = await Promise.allSettled([store.append(message(0), null), new FileCreationJournalStore(root).append(message(0, "other", "other"), null)]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const committed = (await store.page(task)).items[0]!;
+    expect((await store.append(committed, null)).appended).toBe(false);
+    await expect(store.append({ ...committed, payload: { type: "user.message", text: "changed" } }, null)).rejects.toMatchObject({ code: "journal_id_conflict" });
+    expect((await store.readHead(task))?.revision).toBe(1);
+  });
+  it("stores more than 1 MiB of cumulative history with ordered bounded pages", async () => {
+    const { store } = await setup();
+    for (let i = 0; i < 6; i++) await store.append(message(i, "界".repeat(65000)), i === 0 ? null : i);
+    const first = await store.page(task, { limit: 2 });
+    expect(first.items.map((e) => e.sequence)).toEqual([0, 1]);
+    expect(first.next_cursor).toBe(1);
+    expect((await store.page(task, { after_sequence: 1, limit: 4 })).items.map((e) => e.sequence)).toEqual([2, 3, 4, 5]);
+  });
+  it("hides unpublished events and replaces their orphan slots under the lease", async () => {
+    const { root, store } = await setup();
+    await store.append(message(0), null);
+    const head = await readFile(headPath(root));
+    await store.append(message(1, "interrupted"), 1);
+    await writeFile(headPath(root), head);
+    expect((await store.page(task)).items).toHaveLength(1);
+    await store.append(message(1, "replacement", "replacement"), 1);
+    expect((await store.page(task)).items[1]?.payload).toEqual({ type: "user.message", text: "replacement" });
+  });
+  it("detaches input before waiting on the record lease", async () => {
+    const { root, store } = await setup();
+    let release!: () => void; let locked!: () => void;
+    const acquired = new Promise<void>((r) => { locked = r; });
+    const lock = withAgentRecordLease(root, ns, task, async () => { locked(); await new Promise<void>((r) => { release = r; }); });
+    await acquired;
+    const input = message(0);
+    const pending = store.append(input, null);
+    if (input.payload.type === "user.message") input.payload.text = "mutated";
+    release(); await lock; await pending;
+    expect((await store.page(task)).items[0]?.payload).toEqual({ type: "user.message", text: "hello" });
+  });
+  it("distinguishes missing journal from missing or corrupt committed records", async () => {
+    const { root, store } = await setup();
+    expect(await store.readHead(task)).toBeUndefined();
+    await store.append(message(0), null);
+    await unlink(path(root, 0));
+    await expect(store.page(task)).rejects.toMatchObject({ code: "journal_committed_event_missing" });
+    const second = await setup();
+    await second.store.append(message(0), null);
+    await writeFile(path(second.root, 0), "{broken");
+    await expect(second.store.page(task)).rejects.toMatchObject({ code: "record_quarantined" });
+  });
+  it("rejects traversal and symlink namespace escapes", async () => {
+    const { root, store } = await setup();
+    await expect(store.page("../escape")).rejects.toThrow();
+    const outside = await setup();
+    await symlink(outside.root, join(root, ns));
+    await expect(store.append(message(0), null)).rejects.toThrow();
+  });
+  it("retains admitted decision and exact action reference with budgets across restart", async () => {
+    const { root, store } = await setup();
+    const payloads = [
+      { type: "continuation.start", continuation_id: "run:1", model_call_limit: 2, tool_call_limit: 1 },
+      { type: "model.request", continuation_id: "run:1", resource_catalog: catalogFixture(5), applied_resources: [creationAppliedResourceProof(sourcePage())], resource_context_issues: [] },
+      { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 1, type: "command", assistant_message: "go", tool: { id: "test.tool", version: "1.0.0" }, input: { prompt: "exact" } } },
+      { type: "action.intent", continuation_id: "run:1", decision_event_id: "event:2", operation_id: "operation:original" },
+    ];
+    for (const [i, payload] of payloads.entries()) await store.append(event(i, payload), i === 0 ? null : i);
+    const restarted = new FileCreationJournalStore(root);
+    expect((await restarted.readHead(task))?.continuation).toMatchObject({ model_calls: 1, tool_calls: 1, active_action: { operation_id: "operation:original", decision_event_id: "event:2" } });
+    expect((await restarted.page(task)).items.map((e) => e.payload)).toEqual(payloads);
+  });
+});
+it("keeps a corrupt head fail-closed across repeated reads and attempted replacement", async () => {
+  const { root, store } = await setup();
+  await store.append(message(0), null);
+  await writeFile(headPath(root), "{broken");
+  await expect(store.readHead(task)).rejects.toThrow();
+  await expect(new FileCreationJournalStore(root).readHead(task)).rejects.toThrow();
+  await expect(store.append(message(0, "replacement"), null)).rejects.toThrow();
+});
+it("rejects oversized publication explicitly before creating any committed head", async () => {
+  const { store } = await setup();
+  const huge = { ...message(0), payload: { type: "user.message" as const, text: "x".repeat(1_048_576) } };
+  await expect(store.append(huge, null)).rejects.toMatchObject({ code: "journal_event_too_large" });
+  expect(await store.readHead(task)).toBeUndefined();
+});
+it("preserves unknown request on restart and does not allow a second call or silent replacement", async () => {
+  const { root, store } = await setup();
+  await store.append(event(0, { type: "continuation.start", continuation_id: "run:1", model_call_limit: 3, tool_call_limit: 2 }), null);
+  const request = event(1, { type: "model.request", continuation_id: "run:1", resource_catalog: catalogFixture(), applied_resources: [] });
+  await store.append(request, 1);
+  const restarted = new FileCreationJournalStore(root);
+  expect((await restarted.append(request, 1)).appended).toBe(false);
+  expect((await restarted.readHead(task))?.continuation).toMatchObject({ model_calls: 1, active_request: { status: "unknown" } });
+  await expect(restarted.append(event(2, request.payload), 2)).rejects.toThrow();
+  await expect(restarted.append(event(2, { type: "continuation.start", continuation_id: "run:2", model_call_limit: 3, tool_call_limit: 2 }), 2)).rejects.toThrow();
+});
+it("preflights deeply nested caller data before canonical serialization and never invokes accessors", async () => {
+  const { store } = await setup();
+  let nested: unknown = null;
+  for (let i = 0; i < 10000; i++) nested = { next: nested };
+  const input = { ...message(0), unexpected: nested };
+  await expect(store.append(input, null)).rejects.toMatchObject({ code: "journal_invalid" });
+  let reads = 0;
+  const accessor = { ...message(0), get unexpected() { reads++; return "never"; } };
+  await expect(store.append(accessor, null)).rejects.toMatchObject({ code: "journal_invalid" });
+  expect(reads).toBe(0);
+});
+it("returns the original replay head after later events without rewriting immutable committed records", async () => {
+  const { root, store } = await setup();
+  const original = await store.append(message(0), null);
+  const bytes = await readFile(path(root, 0));
+  await store.append(message(1), 1);
+  expect(await store.append(message(0), null)).toEqual({ ...original, appended: false });
+  expect(await readFile(path(root, 0))).toEqual(bytes);
+  expect((await store.readHead(task))?.revision).toBe(2);
+});
+it("recovers an identical uncommitted append and rejects reuse of an older continuation ID", async () => {
+  const { root, store } = await setup();
+  const start = (sequence: number, run: string) => event(sequence, { type: "continuation.start", continuation_id: run, model_call_limit: 1, tool_call_limit: 0 });
+  await store.append(start(0, "run:1"), null);
+  const bytes = await readFile(headPath(root));
+  const ended = event(1, { type: "continuation.finish", continuation_id: "run:1", reason: "done" });
+  await store.append(ended, 1);
+  await writeFile(headPath(root), bytes);
+  expect((await store.append(ended, 1)).head.revision).toBe(2);
+  await store.append(start(2, "run:2"), 2);
+  await store.append(event(3, { type: "continuation.finish", continuation_id: "run:2", reason: "done" }), 3);
+  await expect(store.append(start(4, "run:1"), 4)).rejects.toMatchObject({ code: "journal_id_conflict" });
+});
+it("restarts between completed review submission and assistant preview publication without re-execution", async () => {
+  const { root, store } = await setup();
+  const payloads = [
+    { type: "continuation.start", continuation_id: "run:1", model_call_limit: 2, tool_call_limit: 1 },
+    { type: "model.request", continuation_id: "run:1", resource_catalog: catalogFixture(), applied_resources: [] },
+    { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 1, type: "submit_review", assistant_message: "Please review", stage: "brief", document_revision: 1, artifacts: [], summary: "Brief ready" } },
+    { type: "action.intent", continuation_id: "run:1", decision_event_id: "event:2", operation_id: "review:1" },
+    { type: "application.receipt", continuation_id: "run:1", action_event_id: "event:3", operation_id: "review:1", receipt_revision: 2 },
+    { type: "action.observation", continuation_id: "run:1", action_event_id: "event:3", operation_id: "review:1", status: "succeeded", output: null },
+  ];
+  for (const [i, payload] of payloads.entries()) await store.append(event(i, payload), i === 0 ? null : i);
+  const restarted = new FileCreationJournalStore(root);
+  expect((await restarted.readHead(task))?.continuation?.active_decision).toMatchObject({ event_id: "event:2", action_status: "completed" });
+  await expect(restarted.append(event(6, payloads[1]), 6)).rejects.toThrow();
+  await expect(restarted.append(event(6, { ...payloads[3], operation_id: "duplicate" }), 6)).rejects.toThrow();
+  const response = event(6, { type: "assistant.response", continuation_id: "run:1", decision_event_id: "event:2", text: "Please review", verified_previews: [{ schema_version: 1, task_id: "render-task", id: `art_${"b".repeat(26)}`, digest: "c".repeat(64), kind: "image" }] });
+  await restarted.append(response, 6);
+  await restarted.append(event(7, { type: "continuation.yield", continuation_id: "run:1", reason: "application awaiting review" }), 7);
+  expect((await restarted.page(task, { after_sequence: 5 })).items[0]).toEqual(response);
+  expect((await restarted.readHead(task))?.continuation).toMatchObject({ status: "yielded", model_calls: 1, tool_calls: 1 });
+});
+it("streams committed ordered detached events and excludes an unpublished tail", async () => {
+  const { root, store } = await setup(); await store.append(message(0), null);
+  const head = await readFile(headPath(root)); await store.append(message(1, "orphan"), 1); await writeFile(headPath(root), head);
+  const texts: string[] = [];
+  await store.visit(task, event => {
+    if (event.payload.type !== "user.message") return;
+    texts.push(event.payload.text);
+    try { event.payload.text = "visitor mutation"; } catch { /* immutable projection */ }
+  });
+  expect(texts).toEqual(["hello"]);
+  expect((await store.page(task)).items[0]!.payload).toEqual({ type: "user.message", text: "hello" });
+});
+it("fails a streaming collection when later committed history is missing", async () => {
+  const { root, store } = await setup(); await store.append(message(0), null); await store.append(message(1), 1);
+  await unlink(path(root, 1));
+  await expect(store.visit(task, () => {})).rejects.toMatchObject({ code: "journal_committed_event_missing" });
+});

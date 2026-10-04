@@ -1,0 +1,83 @@
+import { createHash } from "node:crypto";
+import { lstat, realpath } from "node:fs/promises";
+import { isAbsolute, normalize } from "node:path";
+import { canonicalCreationValue } from "@onepix/application";
+import type { PlanningAttachmentOwnerV1 } from "@onepix/agent-contracts";
+import type { ProjectRepository } from "@onepix/persistence";
+import type { TaskSessionDetailViewV1, TaskSessionGetRequestV1 } from "@onepix/contracts";
+import type { ResourceScope } from "@onepix/domain";
+import type { PlanningDraftRequest } from "./agent-document-import-service.js";
+interface Dependencies {
+  readonly globalWorkspaceRoot: string;
+  readonly projects: Pick<ProjectRepository, "get">;
+  readonly tasks: {
+    get(request: TaskSessionGetRequestV1, signal?: AbortSignal): Promise<Pick<TaskSessionDetailViewV1, "task_session_id" | "project_id">>;
+  };
+}
+
+/** Scope is authenticated from retained host roots and actual task records, never a renderer hash. */
+export async function resolvePlanningWorkspace(dependencies: Dependencies, request: PlanningDraftRequest | PlanningAttachmentOwnerV1, signal: AbortSignal): Promise<Pick<PlanningAttachmentOwnerV1, "scope" | "workspace_digest" | "task_session_id">> {
+  const projectId = "workspace" in request ? request.workspace.project_id : request.scope.kind === "project" ? request.scope.project_id : undefined;
+  const scope: ResourceScope = projectId ? {
+    kind: "project",
+    project_id: projectId
+  } : {
+    kind: "global"
+  };
+  const taskId = request.task_session_id;
+  const readRoot = async () => {
+    signal.throwIfAborted();
+    const project = projectId ? await dependencies.projects.get(projectId) : undefined;
+    if (projectId && !project) throw Error("planning_attachment_workspace_denied");
+    const root = project?.root_path ?? dependencies.globalWorkspaceRoot;
+    if (!isAbsolute(root) || normalize(root) !== root) {
+      throw Error("planning_attachment_workspace_denied");
+    }
+    const identity = await lstat(root, {
+      bigint: true
+    });
+    if (!identity.isDirectory() || identity.isSymbolicLink() || (await realpath(root)) !== root) {
+      throw Error("planning_attachment_workspace_denied");
+    }
+    signal.throwIfAborted();
+    return {
+      scope,
+      root,
+      dev: identity.dev.toString(10),
+      ino: identity.ino.toString(10),
+      ...(project ? {
+        project_created_at: project.created_at
+      } : {}),
+      domain: taskId ? "task" : "standalone",
+      ...(taskId ? {
+        task_session_id: taskId
+      } : {})
+    };
+  };
+  const before = await readRoot();
+  const checkTask = async () => {
+    if (!taskId) return;
+    const task = await dependencies.tasks.get({
+      schema_version: 1,
+      task_session_id: taskId
+    }, signal);
+    if (task.task_session_id !== taskId || task.project_id !== projectId) {
+      throw Error("planning_attachment_workspace_denied");
+    }
+    signal.throwIfAborted();
+  };
+  await checkTask();
+  const after = await readRoot();
+  await checkTask();
+  const final = await readRoot();
+  if (canonicalCreationValue(before) !== canonicalCreationValue(after) || canonicalCreationValue(before) !== canonicalCreationValue(final)) {
+    throw Error("planning_attachment_workspace_changed");
+  }
+  return {
+    scope,
+    workspace_digest: createHash("sha256").update(canonicalCreationValue(before)).digest("hex"),
+    ...(taskId ? {
+      task_session_id: taskId
+    } : {})
+  };
+}

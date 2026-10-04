@@ -1,0 +1,461 @@
+import { creationParentAllowanceSchema, resourceRevisionRefSchema } from "@onepix/domain";
+import { creationResearchAuthorizationSchema, creationAuthorizationSchema } from "@onepix/domain";
+import {
+  agentConversationDecisionSchema,
+  creationCurrentWorkViewSchema,
+  creationViewPageCursorSchema,
+  creationReviewArtifactPageCursorSchema,
+  planningAttachmentSelectionSchema,
+} from "@onepix/agent-contracts";
+import {
+  creationSourceLinkViewSchema, artifactRefSchema, previewRefSchema, creationDocumentSchema,
+  isoDateTimeSchema,
+  creationEditSchema,
+  currentTaskAgentCompositionSchema,
+  creationStageSchema,
+  manualTaskCreationDraftSchema,
+  projectIdSchema,
+  taskAgentCompositionSchema,
+  taskConversationEventSchema,
+  taskDisplayTitleSchema,
+  taskIdSchema,
+  taskOutputPolicySchema,
+  taskSessionIdSchema,
+  taskSessionOutcomeSchema,
+  taskSessionPhaseSchema,
+} from "@onepix/domain";
+import { z } from "zod";
+
+import { agentPlanSummarySchema } from "./agent.js";
+
+const expectedRevisionSchema = z.number().int().safe().nonnegative();
+const creationIdentifierSchema = z.string().min(1).max(128)
+  .regex(/^[a-zA-Z0-9_-]+$/u);
+const pageSizeSchema = z.number().int().safe().min(1).max(100);
+const boundedMessageSchema = z.string().min(1).superRefine((value, context) => {
+  if (
+    new TextEncoder().encode(value).byteLength > 64 * 1_024 ||
+    /[\u0000\u000b\u000c\u000e-\u001f\u007f]/u.test(value)
+  ) {
+    context.addIssue({ code: "custom", message: "Unsafe or oversized task message" });
+  }
+});
+const boundedSearchSchema = z.string().max(256).refine(
+  (value) => !/[\u0000-\u001f\u007f]/u.test(value),
+);
+const taskSessionAgentAttemptIdSchema = z.string().regex(/^agt_[a-f0-9]{32}$/u);
+
+export const taskSessionOperationIdSchema = z.string()
+  .regex(/^task_session_operation_[a-z0-9]{26}$/u);
+
+export const taskSessionIpcChannels = {
+  creationBudgetExpand: "task-session:creation-budget-expand",
+  creationNewIntent: "task-session:creation-new-intent",
+
+  creationPolicy: "task-session:creation-policy",
+  creationContinue: "task-session:creation-continue",
+  creationEdit: "task-session:creation-edit",
+  creationUndo: "task-session:creation-undo",
+  creationRedo: "task-session:creation-redo",
+  creationConfirmReview: "task-session:creation-confirm-review",
+
+  approve: "task-session:approve",
+  cancel: "task-session:cancel",
+  createAgent: "task-session:create-agent",
+  createManual: "task-session:create-manual",
+  delete: "task-session:delete",
+  generate: "task-session:generate",
+  get: "task-session:get",
+  list: "task-session:list",
+  reject: "task-session:reject",
+  send: "task-session:send",
+  subscribe: "task-session:subscribe",
+  update: "task-session:update",
+} as const;
+
+export const taskSessionChannelNames = Object.freeze(
+  Object.values(taskSessionIpcChannels).sort(),
+);
+
+const taskSessionWorkspaceFields = {
+  display_title: taskDisplayTitleSchema,
+  output_policy: taskOutputPolicySchema,
+  project_id: projectIdSchema.optional(),
+};
+
+export const taskSessionCreateAgentRequestSchema = z.object({
+  ...taskSessionWorkspaceFields,
+  agent_composition: taskAgentCompositionSchema.optional(),
+  creation_authorization: creationAuthorizationSchema.optional(),
+  research_authorization: creationResearchAuthorizationSchema.optional(),
+  idempotency_key: taskSessionOperationIdSchema,
+  initial_message: boundedMessageSchema.optional(),
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+}).strict().superRefine((request, context) => {
+  if (request.output_policy === "project" && request.project_id === undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Project output requires a project binding",
+      path: ["project_id"],
+    });
+  }
+});
+
+export const taskSessionCreateManualRequestSchema = z.object({
+  ...taskSessionWorkspaceFields,
+  draft: manualTaskCreationDraftSchema,
+  idempotency_key: taskSessionOperationIdSchema,
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+}).strict().superRefine((request, context) => {
+  if (request.output_policy === "project" && request.project_id === undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Project output requires a project binding",
+      path: ["project_id"],
+    });
+  }
+});
+
+export const taskSessionListRequestSchema = z.object({
+  cursor: taskSessionIdSchema.optional(),
+  kind: z.enum(["agent", "manual"]).optional(),
+  page_size: pageSizeSchema.optional(),
+  phase: taskSessionPhaseSchema.optional(),
+  project_id: projectIdSchema.nullable().optional(),
+  schema_version: z.literal(1),
+  search: boundedSearchSchema.optional(),
+}).strict();
+
+export const taskSessionGetRequestSchema = z.object({
+  creation_preview: z.object({ document_revision: expectedRevisionSchema, artifact: artifactRefSchema }).strict().optional(),
+  artifact_preview_cursor: creationViewPageCursorSchema.optional(),
+  confirmation_cursor: creationViewPageCursorSchema.optional(),
+  review_artifact_cursors: z.array(creationReviewArtifactPageCursorSchema).max(100).optional(),
+  conversation_after_sequence: z.number().int().safe().nonnegative().optional(),
+  conversation_page_size: pageSizeSchema.optional(),
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+}).strict();
+
+export const taskSessionUpdateRequestSchema = z.object({
+  agent_composition: taskAgentCompositionSchema.optional(),
+  display_title: taskDisplayTitleSchema.optional(),
+  draft: manualTaskCreationDraftSchema.optional(),
+  expected_revision: expectedRevisionSchema,
+  idempotency_key: taskSessionOperationIdSchema,
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+  run_task_id: taskIdSchema.optional(),
+}).strict().refine(
+  (request) => request.agent_composition !== undefined ||
+    request.display_title !== undefined || request.draft !== undefined ||
+    request.run_task_id !== undefined,
+  "Task session update requires a replacement field",
+);
+
+export const taskSessionSendRequestSchema = z.object({
+  expected_revision: expectedRevisionSchema,
+  idempotency_key: taskSessionOperationIdSchema,
+  message: boundedMessageSchema,
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+}).strict();
+
+const taskSessionRevisionRequestFields = {
+  expected_revision: expectedRevisionSchema,
+  idempotency_key: taskSessionOperationIdSchema,
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+};
+
+const taskSessionCreationRequestFields = {
+  expected_revision: expectedRevisionSchema,
+  operation_id: taskSessionOperationIdSchema,
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+};
+
+const taskSessionCreationDocumentRequestFields = {
+  ...taskSessionCreationRequestFields,
+  document_revision: expectedRevisionSchema,
+};
+
+const requestedCreationPolicySchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("direct") }).strict(),
+  z.object({ mode: z.literal("plan_review") }).strict(),
+  z.object({
+    auto_advance_through: creationStageSchema.optional(),
+    mode: z.literal("interactive"),
+  }).strict(),
+]);
+
+export const taskSessionCreationBudgetExpandRequestSchema=z.object({...taskSessionCreationRequestFields,expected_allowance_version:expectedRevisionSchema,...creationAuthorizationSchema.shape.budget.shape}).strict();
+export type TaskSessionCreationBudgetExpandRequestV1=z.infer<typeof taskSessionCreationBudgetExpandRequestSchema>;
+
+export const taskSessionCreationNewIntentRequestSchema = z.object({
+  ...taskSessionCreationDocumentRequestFields,
+  expected_metadata_revision: expectedRevisionSchema,
+  message: boundedMessageSchema,
+  agent_composition: currentTaskAgentCompositionSchema,
+  creation_authorization: creationAuthorizationSchema,
+  research_authorization: creationResearchAuthorizationSchema.optional(),
+}).strict();
+export type TaskSessionCreationNewIntentRequestV1 = z.infer<typeof taskSessionCreationNewIntentRequestSchema>;
+
+export const taskSessionCreationPolicyRequestSchema = z.object({
+  ...taskSessionCreationRequestFields,
+  requested_policy: requestedCreationPolicySchema,
+}).strict();
+
+export const taskSessionCreationContinueRequestSchema = z.object({
+  ...taskSessionCreationDocumentRequestFields,
+}).strict();
+
+export const taskSessionCreationEditRequestSchema = z.object({
+  ...taskSessionCreationDocumentRequestFields,
+  edit: creationEditSchema,
+}).strict().superRefine((request, context) => {
+  if (request.edit.expected_revision !== request.document_revision) {
+    context.addIssue({
+      code: "custom",
+      message: "Creation edit revision must match the document revision",
+      path: ["edit", "expected_revision"],
+    });
+  }
+});
+
+export const taskSessionCreationUndoRequestSchema = z.object({
+  ...taskSessionCreationDocumentRequestFields,
+}).strict();
+
+export const taskSessionCreationRedoRequestSchema = z.object({
+  ...taskSessionCreationDocumentRequestFields,
+}).strict();
+
+export const taskSessionCreationConfirmReviewRequestSchema = z.object({
+  ...taskSessionCreationDocumentRequestFields,
+  review_id: creationIdentifierSchema,
+  stage: creationStageSchema,
+}).strict();
+
+export const taskSessionGenerateRequestSchema = z.object({
+  ...taskSessionRevisionRequestFields,
+}).strict();
+
+export const taskSessionGenerateHostRequestSchema = taskSessionGenerateRequestSchema.extend({
+  host_selection: planningAttachmentSelectionSchema,
+}).strict().superRefine((request, context) => {
+  const original = request.host_selection.host_request;
+  if (
+    original.kind !== "task_session_generate" ||
+    original.generate.task_session_id !== request.task_session_id ||
+    original.generate.idempotency_key !== request.idempotency_key ||
+    original.generate.expected_revision !== request.expected_revision
+  ) {
+    context.addIssue({ code: "custom", message: "Original generate identity mismatch" });
+  }
+});
+
+export const taskSessionApproveRequestSchema = z.object({
+  ...taskSessionRevisionRequestFields,
+}).strict();
+
+export const taskSessionRejectRequestSchema = z.object({
+  ...taskSessionRevisionRequestFields,
+  reason: z.string().trim().min(1).max(1_024),
+}).strict();
+
+export const taskSessionCancelRequestSchema = z.object({
+  ...taskSessionRevisionRequestFields,
+}).strict();
+
+export const taskSessionDeleteRequestSchema = z.object({
+  expected_revision: expectedRevisionSchema,
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+}).strict();
+
+export const taskSessionSubscribeRequestSchema = z.object({
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+}).strict();
+
+export const taskSessionRunSummarySchema = z.object({
+  artifact_available: z.boolean(),
+  ordinal: z.number().int().safe().positive(),
+  selected: z.boolean(),
+  status: z.enum(["queued", "running", "awaiting_review", "completed", "failed", "cancelled"]),
+  task_id: taskIdSchema,
+  updated_at: isoDateTimeSchema,
+}).strict();
+
+export const taskSessionSummaryViewSchema = z.object({
+  created_at: isoDateTimeSchema,
+  display_title: taskDisplayTitleSchema,
+  kind: z.enum(["agent", "manual"]),
+  last_outcome: taskSessionOutcomeSchema.optional(),
+  latest_run: taskSessionRunSummarySchema.optional(),
+  output_policy: taskOutputPolicySchema,
+  persistence_warning: z.boolean().optional(),
+  phase: taskSessionPhaseSchema,
+  project_id: projectIdSchema.optional(),
+  revision: expectedRevisionSchema,
+  run_count: z.number().int().safe().nonnegative(),
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+  updated_at: isoDateTimeSchema,
+}).strict();
+
+export const taskSessionDetailViewSchema = z.object({
+  agent_attempt_ids: z.array(taskSessionAgentAttemptIdSchema).max(128),
+  agent_composition: taskAgentCompositionSchema.optional(),
+  conversation: z.array(taskConversationEventSchema).max(500),
+  conversation_next_cursor: z.number().int().safe().nonnegative().optional(),
+  created_at: isoDateTimeSchema,
+  creation: creationCurrentWorkViewSchema.optional(),
+  creation_parent_allowance:creationParentAllowanceSchema.optional(),
+  creation_budget: creationAuthorizationSchema.shape.budget.optional(),
+  creation_analysis: creationAuthorizationSchema.shape.analysis,
+  creation_document: creationDocumentSchema.optional(),
+  creation_source_links:z.array(creationSourceLinkViewSchema).max(128).optional(),
+  creation_source_links_truncated:z.boolean().optional(),
+  creation_style_provenance:z.object({ref:resourceRevisionRefSchema.refine(ref=>ref.kind==="style"),source:z.enum(["explicit","default","product_fallback"]),automatic_context_suppressed:z.boolean()}).strict().optional(),
+  creation_preview: previewRefSchema.optional(),
+  current_agent_attempt_id: taskSessionAgentAttemptIdSchema.optional(),
+  display_title: taskDisplayTitleSchema,
+  kind: z.enum(["agent", "manual"]),
+  last_outcome: taskSessionOutcomeSchema.optional(),
+  manual_draft: manualTaskCreationDraftSchema.optional(),
+  output_policy: taskOutputPolicySchema,
+  persistence_warning: z.boolean().optional(),
+  phase: taskSessionPhaseSchema,
+  plan: agentPlanSummarySchema.optional(),
+  project_id: projectIdSchema.optional(),
+  revision: expectedRevisionSchema,
+  runs: z.array(taskSessionRunSummarySchema).max(256),
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+  updated_at: isoDateTimeSchema,
+}).strict().superRefine((detail, context) => {
+  if (
+    detail.creation !== undefined &&
+    detail.creation.task_session_id !== detail.task_session_id
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Creation view ownership mismatch",
+      path: ["creation", "task_session_id"],
+    });
+  }
+});
+
+export const taskSessionPageViewSchema = z.object({
+  items: z.array(taskSessionSummaryViewSchema).max(100),
+  next_cursor: taskSessionIdSchema.optional(),
+  schema_version: z.literal(1),
+}).strict();
+
+export const taskSessionDeleteResultSchema = z.object({
+  removed: z.literal(true),
+  task_session_id: taskSessionIdSchema,
+}).strict();
+
+export const taskSessionDetailSubscriptionEventSchema = z.object({
+  detail: taskSessionDetailViewSchema,
+  schema_version: z.literal(1),
+  sequence: z.number().int().safe().nonnegative(),
+  task_session_id: taskSessionIdSchema,
+  timestamp: isoDateTimeSchema,
+}).strict().superRefine((event, context) => {
+  if (event.detail.task_session_id !== event.task_session_id) {
+    context.addIssue({
+      code: "custom",
+      message: "Task session event ownership mismatch",
+      path: ["detail", "task_session_id"],
+    });
+  }
+});
+
+export const taskSessionReplyDeltaSubscriptionEventSchema = z.object({
+  delta_sequence: z.number().int().safe().nonnegative(),
+  operation_id: taskSessionOperationIdSchema,
+  schema_version: z.literal(1),
+  sequence: z.number().int().safe().nonnegative(),
+  task_session_id: taskSessionIdSchema,
+  text: agentConversationDecisionSchema.shape.assistant_message,
+  timestamp: isoDateTimeSchema,
+  turn_sequence: z.number().int().safe().nonnegative(),
+  type: z.literal("reply.delta"),
+}).strict();
+
+export const taskSessionSubscriptionEventSchema = z.union([
+  taskSessionDetailSubscriptionEventSchema,
+  taskSessionReplyDeltaSubscriptionEventSchema,
+]);
+
+export const taskSessionDesktopErrorSchema = z.object({
+  code: z.enum([
+    "cancelled",
+    "conflict",
+    "denied",
+    "internal_error",
+    "invalid_request",
+    "not_found",
+    "storage_error",
+    "unavailable",
+    "untrusted_sender",
+  ]),
+  retryable: z.boolean(),
+}).strict();
+
+export type TaskSessionIpcChannel =
+  (typeof taskSessionIpcChannels)[keyof typeof taskSessionIpcChannels];
+export type TaskSessionCreateAgentRequestV1 = z.infer<
+  typeof taskSessionCreateAgentRequestSchema
+>;
+export type TaskSessionCreateManualRequestV1 = z.infer<
+  typeof taskSessionCreateManualRequestSchema
+>;
+export type TaskSessionListRequestV1 = z.infer<typeof taskSessionListRequestSchema>;
+export type TaskSessionGetRequestV1 = z.infer<typeof taskSessionGetRequestSchema>;
+export type TaskSessionUpdateRequestV1 = z.infer<typeof taskSessionUpdateRequestSchema>;
+export type TaskSessionCreationPolicyRequestV1 = z.infer<
+  typeof taskSessionCreationPolicyRequestSchema
+>;
+export type TaskSessionCreationContinueRequestV1 = z.infer<
+  typeof taskSessionCreationContinueRequestSchema
+>;
+export type TaskSessionCreationEditRequestV1 = z.infer<
+  typeof taskSessionCreationEditRequestSchema
+>;
+export type TaskSessionCreationUndoRequestV1 = z.infer<
+  typeof taskSessionCreationUndoRequestSchema
+>;
+export type TaskSessionCreationRedoRequestV1 = z.infer<
+  typeof taskSessionCreationRedoRequestSchema
+>;
+export type TaskSessionCreationConfirmReviewRequestV1 = z.infer<
+  typeof taskSessionCreationConfirmReviewRequestSchema
+>;
+export type TaskSessionSendRequestV1 = z.infer<typeof taskSessionSendRequestSchema>;
+export type TaskSessionGenerateRequestV1 = z.infer<typeof taskSessionGenerateRequestSchema>;
+export type TaskSessionGenerateHostRequestV1 = z.infer<typeof taskSessionGenerateHostRequestSchema>;
+export type TaskSessionApproveRequestV1 = z.infer<typeof taskSessionApproveRequestSchema>;
+export type TaskSessionRejectRequestV1 = z.infer<typeof taskSessionRejectRequestSchema>;
+export type TaskSessionCancelRequestV1 = z.infer<typeof taskSessionCancelRequestSchema>;
+export type TaskSessionDeleteRequestV1 = z.infer<typeof taskSessionDeleteRequestSchema>;
+export type TaskSessionSubscribeRequestV1 = z.infer<typeof taskSessionSubscribeRequestSchema>;
+export type TaskSessionSummaryViewV1 = z.infer<typeof taskSessionSummaryViewSchema>;
+export type TaskSessionRunSummaryV1 = z.infer<typeof taskSessionRunSummarySchema>;
+export type TaskSessionDetailViewV1 = z.infer<typeof taskSessionDetailViewSchema>;
+export type TaskSessionPageViewV1 = z.infer<typeof taskSessionPageViewSchema>;
+export type TaskSessionDeleteResultV1 = z.infer<typeof taskSessionDeleteResultSchema>;
+export type TaskSessionSubscriptionEventV1 = z.infer<
+  typeof taskSessionSubscriptionEventSchema
+>;
+export type TaskSessionReplyDeltaSubscriptionEventV1 = z.infer<
+  typeof taskSessionReplyDeltaSubscriptionEventSchema
+>;
+export type TaskSessionDesktopErrorV1 = z.infer<typeof taskSessionDesktopErrorSchema>;

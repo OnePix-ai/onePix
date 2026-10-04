@@ -1,0 +1,14 @@
+---
+name: video-production-planning
+description: Convert a screenplay into a deterministic shot, asset, audio, and generation plan for onePix Pipelines.
+---
+# Video production planning
+
+Enter only after the screenplay’s timing and factual attribution checks pass.
+
+- Break every scene into shots with stable IDs, durations, framing, movement, subject/action, environment, transition, audio, required assets, and generation intent.
+- Reuse character, wardrobe, location, lighting, palette, aspect ratio, and camera rules to preserve continuity.
+- Map each shot to registered onePix Pipeline capabilities. Do not invent providers, model IDs, Tools, paths, or execution authority.
+- Distinguish source assets, generated assets, and post-production operations. Include fallbacks for unavailable capabilities and mark approval/cost boundaries.
+- Write strict `plans/shot-plan.json` from [shot-plan.json](templates/shot-plan.json) and a concise `plans/generation-plan.md`.
+- Exit only when shot durations cover the screenplay, inputs are allocated, and the plan can be normalized and validated before user approval.

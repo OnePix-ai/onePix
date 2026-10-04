@@ -1,0 +1,112 @@
+import { canonicalCreationValue, resolveAssetShotStrategy, resolveAssetShotAnimation } from "@onepix/application";
+import type { PipelineAuthoring, CapabilitySelection } from "@onepix/application";
+import type {
+  AgentExactModelSelectionV1,
+  AgentExecutionModelCapability,
+} from "@onepix/agent-contracts";
+
+import type { AgentExecutionRequestV1 } from "./execution-request.js";
+
+export type AgentExecutionCapabilityPurpose =
+  | "analysis"
+  | "animation"
+  | "presenter"
+  | "speech"
+  | "text"
+  | "transcription"
+  | "video"
+  | "visual";
+
+export interface AgentExecutionCapabilityProjection {
+  readonly candidate_capabilities: readonly AgentExecutionModelCapability[];
+  readonly purpose: AgentExecutionCapabilityPurpose;
+  readonly selection: AgentExactModelSelectionV1;
+}
+
+function projection(
+  purpose: AgentExecutionCapabilityPurpose,
+  candidateCapabilities: readonly AgentExecutionModelCapability[],
+  selection: AgentExactModelSelectionV1,
+): AgentExecutionCapabilityProjection {
+  return Object.freeze({
+    candidate_capabilities: Object.freeze([...candidateCapabilities]),
+    purpose,
+    selection: Object.freeze({
+      model_id: selection.model_id,
+      profile_id: selection.profile_id,
+      provider_id: selection.provider_id,
+      ...(selection.workflow_id === undefined
+        ? {}
+        : { workflow_id: selection.workflow_id }),
+    }),
+  });
+}
+
+function authoredCapabilities(input: { readonly authoring?: PipelineAuthoring | undefined; readonly speech?: { readonly selection: CapabilitySelection } | null | undefined; readonly visual: CapabilitySelection | { readonly mode: "none" } }): AgentExecutionCapabilityProjection[] {
+  const result: AgentExecutionCapabilityProjection[] = [];
+  if (input.authoring?.narration !== false) {
+    if (!input.speech) throw Error("Narration requires original speech capability");
+    result.push(projection("speech", ["speech"], input.speech.selection));
+  }
+  const shots = input.authoring?.shots ?? [{ visual_kind: input.authoring?.visual_kind ?? "image" }];
+  for (const shot of shots) {
+    if (shot.visual_kind === "graphic" || "source" in shot && shot.source || "source_artifact" in shot && shot.source_artifact) continue;
+    const selected = "selection" in shot && shot.selection ? shot.selection : "mode" in input.visual ? undefined : input.visual;
+    if (!selected) throw Error("Generated shot requires original capability selection");
+    result.push(projection("visual", [shot.visual_kind], selected));
+  }
+  return result;
+}
+
+export function projectAgentExecutionCapabilities(
+  execution: AgentExecutionRequestV1,
+): readonly AgentExecutionCapabilityProjection[] {
+  switch (execution.kind) {
+    case "standard":
+      return Object.freeze([
+        projection("text", ["text"], execution.input.text_selection),
+        ...authoredCapabilities(execution.input),
+      ]);
+    case "batch":
+      return Object.freeze([
+        projection("text", ["text"], execution.input.configuration.text_selection),
+        ...authoredCapabilities(execution.input.configuration),
+      ]);
+    case "asset-based":
+      return Object.freeze([
+        projection("analysis", ["vision"], execution.input.analysis_selection),
+        projection("text", ["text"], execution.input.text_selection),
+        ...(execution.input.speech ? [projection("speech", ["speech"], execution.input.speech.selection)] : []),
+        ...(execution.input.authoring?.shots
+          ? execution.input.authoring.shots.flatMap(shot => {
+            const asset = shot.source ? execution.input.assets.find(asset => canonicalCreationValue(asset.resource) === canonicalCreationValue(shot.source)) : undefined;
+            if (shot.source && !asset) throw Error("Asset shot source is not selected");
+            if (asset) {
+              const strategy = resolveAssetShotStrategy(asset, shot, execution.input.animation);
+              return strategy.kind === "animate" ? [projection("animation", ["video"], strategy.selection)] : [];
+            }
+            const animation = resolveAssetShotAnimation(shot, execution.input.animation);
+            return animation.mode === "provider" ? [projection("animation", ["video"], animation.selection)] : [];
+          })
+          : execution.input.animation.mode === "provider" ? [projection("animation", ["video"], execution.input.animation.selection)] : []),
+      ]);
+    case "digital-human":
+      return Object.freeze([
+        projection("text", ["text"], execution.input.text_selection),
+        projection("speech", ["speech"], execution.input.speech.selection),
+        projection("video", ["video"], execution.input.video.selection),
+        ...(execution.input.mode === "product"
+          ? [projection("presenter", ["image"], execution.input.presenter.selection)]
+          : []),
+      ]);
+    case "image-to-video":
+    case "action-transfer":
+      return Object.freeze([
+        projection("video", ["video"], execution.input.selection),
+      ]);
+    case "audio-transcription":
+      return Object.freeze([
+        projection("transcription", ["transcription"], execution.input.selection),
+      ]);
+  }
+}

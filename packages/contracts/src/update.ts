@@ -1,0 +1,57 @@
+import { z } from "zod";
+
+const stableVersionPattern =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
+const rcVersionPattern =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-rc\.[1-9]\d*$/u;
+
+const updateReleaseVersionSchema = z.string().max(128).refine(
+  (version) =>
+    stableVersionPattern.test(version) || rcVersionPattern.test(version),
+  "Update version must be a stable SemVer or an rc prerelease",
+);
+
+export const updateErrorCodeSchema = z.enum([
+  "NETWORK",
+  "INTEGRITY",
+  "SIGNATURE",
+  "CHANNEL",
+  "STATE",
+  "UNAVAILABLE",
+]);
+
+const commonStatus = {
+  current_version: updateReleaseVersionSchema,
+  schema_version: z.literal(1),
+};
+const versionedStatus = {
+  ...commonStatus,
+  version: updateReleaseVersionSchema,
+};
+
+export const updateStatusV1Schema = z.discriminatedUnion("state", [
+  z.object({ ...commonStatus, state: z.literal("idle") }).strict(),
+  z.object({ ...commonStatus, state: z.literal("checking") }).strict(),
+  z.object({ ...commonStatus, state: z.literal("not_available") }).strict(),
+  z.object({ ...versionedStatus, state: z.literal("available") }).strict(),
+  z.object({
+    ...versionedStatus,
+    percent: z.number().finite().min(0).max(100),
+    state: z.literal("downloading"),
+  }).strict(),
+  z.object({ ...versionedStatus, state: z.literal("ready") }).strict(),
+  z.object({
+    ...versionedStatus,
+    reason: z.literal("active_tasks"),
+    state: z.literal("deferred"),
+  }).strict(),
+  z.object({
+    ...commonStatus,
+    code: updateErrorCodeSchema,
+    retryable: z.boolean(),
+    state: z.literal("error"),
+  }).strict(),
+]);
+
+export type UpdateErrorCode = z.infer<typeof updateErrorCodeSchema>;
+export type UpdateStatusV1 = z.infer<typeof updateStatusV1Schema>;

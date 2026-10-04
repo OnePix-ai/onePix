@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "scenarios": {
+    "batch.continue-after-failure": {
+      "path": "batch.continue-after-failure.json",
+      "sha256": "21f100075a70febf5323db1930fc4f6792481cfe33dd52fee61999d10850c8e5"
+    },
+    "error.cancel": {
+      "path": "error.cancel.json",
+      "sha256": "b5596cab72795a94ca34318c9e0ff6fb2b1407e86078c04b3a542ced9d565ead"
+    },
+    "history.legacy-v1": {
+      "path": "history.legacy-v1.json",
+      "sha256": "564dacfc04eadd7b2321a6c43274717558f0ec84f5e85a0cfc02d67449cf3dd3"
+    },
+    "resource.custom-override": {
+      "path": "resource.custom-override.json",
+      "sha256": "b3da2ea916e5a59614071653fd4edc1f4835c7ff8a9fc6a48c7ab398ef23c692"
+    },
+    "standard.bgm.loop": {
+      "path": "standard.bgm.loop.json",
+      "sha256": "37c1dacf8cce436da32f19fc77cc0a6a63797d266dd1e93b4029c86a1b86baae"
+    },
+    "standard.bgm.none": {
+      "path": "standard.bgm.none.json",
+      "sha256": "8718394b812995d3bc9905bad559b388d37e1ff4b2445c4d90011b9fa7e655ed"
+    },
+    "standard.bgm.truncate": {
+      "path": "standard.bgm.truncate.json",
+      "sha256": "f507be9e394f3eeac6d74f8f4b03ceadb2b8063af1703237e96fb82560628cf4"
+    },
+    "standard.fixed.empty": {
+      "path": "standard.fixed.empty.json",
+      "sha256": "405e44a6763e80462af57b54c3ed54b0422a558a0c0b71ea4fd86a9495c2a928"
+    },
+    "standard.fixed.line": {
+      "path": "standard.fixed.line.json",
+      "sha256": "f54fdd489f4fae3a8b1232d7e5d12a037befa4897c525c9d3c0022aab013f684"
+    },
+    "standard.fixed.paragraph": {
+      "path": "standard.fixed.paragraph.json",
+      "sha256": "801e2b5a7e1f8d1b851debf10492b50d083ed0ebc1c84abf1a5b244e1cbbc0c1"
+    },
+    "standard.fixed.sentence": {
+      "path": "standard.fixed.sentence.json",
+      "sha256": "c99a7172cceb6c63a3fdc615f12924e7f29e8483de6a530d4e6dc4c86018f66c"
+    },
+    "standard.generate.single": {
+      "path": "standard.generate.single.json",
+      "sha256": "7e65a15dfb4c803fb28616689d69d5f61670488252a9ac93633cc3f6bd31ab1a"
+    },
+    "standard.persistence-warning": {
+      "path": "standard.persistence-warning.json",
+      "sha256": "b5e941411669fb4b2987af7e2f0c1d65124c9d1bd3434fad7fb154ea883bd2c3"
+    },
+    "standard.runninghub.concurrent": {
+      "path": "standard.runninghub.concurrent.json",
+      "sha256": "0806794892ae8af88478bf6f3122f2184e4aafe08a75cbe0e9355fd8ddca5b85"
+    },
+    "template.image.landscape": {
+      "path": "template.image.landscape.json",
+      "sha256": "70e71dda04b6a5ecf5abb9e56169dad0815655edd3289ba18a2e3f4da94d6ff7"
+    },
+    "template.static.portrait": {
+      "path": "template.static.portrait.json",
+      "sha256": "b54f0e55eadda2f1e327219ecbc8fca01983c5a4fd3c6f7e795305f2389c03f1"
+    },
+    "template.video.square": {
+      "path": "template.video.square.json",
+      "sha256": "63b9d478adad831de0740e41fa2f7195bad5fac06651ae87e50e31f381ca8290"
+    }
+  }
+}

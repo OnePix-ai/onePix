@@ -1,0 +1,35 @@
+{
+  "fixtures": {
+    "input": {
+      "path": "asset-mixed.input.json",
+      "sha256": "23c430aa9fbc48b6cde6c7c7541b71c8eead76514fde8adb923014d33f4b993c"
+    },
+    "output": {
+      "path": "asset-mixed.output.json",
+      "sha256": "3896960541802ee2d45c816edb6aa66241c358b5ad4bad6d17f0c9ad8ed2bacc"
+    },
+    "security_differences": {
+      "path": "security-differences.json",
+      "sha256": "3467a214275dbfdcacfa683ecdd65c90c1b5e99b9e7681d8dcf01791c232eee1"
+    },
+    "trace": {
+      "path": "asset-mixed.trace.json",
+      "sha256": "43366c7b8b61c95d4ddfad0296bac6fbf78e6b609ebcfb1bbb3193e5d44f56ac"
+    }
+  },
+  "pipeline": "asset-based@1.0.0",
+  "runs": {
+    "legacy": {
+      "repeat_sha256": "f5b327399448f54e409f048ba35cd48edf257b9344dd517e92bb38f91a6929d7"
+    },
+    "typescript": {
+      "repeat_sha256": "3434c5d343898fa71bfaa936372a6e0adbb852fb18bb707ee7632031e3f6808e"
+    }
+  },
+  "safety": {
+    "network_calls": 0,
+    "paid_provider_calls": 0
+  },
+  "scenario_id": "asset.mixed",
+  "schema_version": 1
+}

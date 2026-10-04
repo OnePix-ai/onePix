@@ -1,0 +1,31 @@
+{
+  "network_calls": 0,
+  "paid_provider_calls": 0,
+  "pipeline": "action-transfer@1.0.0",
+  "scenarios": [
+    {
+      "id": "action-transfer.duration-limit",
+      "input": {
+        "path": "action-transfer.duration-limit.input.json",
+        "sha256": "535913d05842e37c96e200b75927c7737f4d57ef51164d02fbda43096540de56"
+      },
+      "output": {
+        "path": "action-transfer.duration-limit.output.json",
+        "sha256": "b154eba6978c6eb72e57b7f9f12fbb6f26b06f663ba8977296f7ec55bac9cf8f"
+      },
+      "runs": {
+        "legacy": {
+          "repeat_sha256": "a78ceed49f5beb528d6ac198b3833a4ab97b2866952541dc2374d99bfeae90a7"
+        },
+        "typescript": {
+          "repeat_sha256": "4060966d86e4db539b92700922c1c1e7b701d920e630e2cda7d077e06ee08fac"
+        }
+      }
+    }
+  ],
+  "schema_version": 1,
+  "security_differences": {
+    "path": "security-differences.json",
+    "sha256": "a14a2cd263a4deb85b2c574d42ce66ccf3f09692251d106602f921f59236dc8c"
+  }
+}

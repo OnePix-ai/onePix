@@ -1,0 +1,144 @@
+// @vitest-environment happy-dom
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { TaskSessionDetailViewV1, TaskSessionSubscriptionEventV1 } from "@onepix/contracts";
+import { artifactRefSchema } from "@onepix/domain";
+import type { TaskSessionApi } from "../../src/preload/task-session-api.js";
+import { useTaskSession } from "../../src/renderer/src/hooks/useTaskSession.js";
+
+const ID = `task_session_${"a".repeat(26)}`;
+afterEach(cleanup);
+function detail(aggregate = 1): TaskSessionDetailViewV1 {
+ return {
+  schema_version: 1, task_session_id: ID, kind: "agent", revision: 1,
+  created_at: "2026-09-02T00:00:00.000Z", updated_at: "2026-09-02T00:00:00.000Z",
+  display_title: "Paged work", output_policy: "global", phase: "conversing", agent_attempt_ids: [], runs: [],
+  conversation: Array.from({ length: 101 }, (_, sequence) => ({
+   schema_version: 1, task_session_id: ID, event_id: `event_${sequence}`, sequence,
+   timestamp: "2026-09-02T00:00:00.000Z", payload: { type: "user.message", message: `Feedback ${sequence}` },
+  })),
+  creation: { schema_version: 1, task_session_id: ID, creation_id: "work", aggregate_revision: aggregate,
+   document_revision: aggregate, current_stage: "script", current_mode: "interactive", phase: "working",
+   recoverable_status: { code: "working", label: "Creation in progress" }, artifact_previews: { items: [], offset: 0, total_count: 0 },
+   confirmations: { items: [], offset: 0, total_count: 0 } },
+ };
+}
+function deferred<T>() {
+ let resolve!: (value: T) => void;
+ const promise = new Promise<T>(done => { resolve = done; });
+ return { promise, resolve };
+}
+function partial(value: TaskSessionDetailViewV1) {
+ return { ...value, conversation: value.conversation.slice(0, 50), conversation_next_cursor: 49 };
+}
+
+it("keeps a successful paged mutation busy until its complete authoritative revision is accepted", async () => {
+ const tail = deferred<TaskSessionDetailViewV1>(), latest = detail(2);
+ const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(detail()).mockResolvedValueOnce(partial(latest)).mockImplementationOnce(() => tail.promise);
+ const api = { get, subscribe: () => () => undefined } as unknown as TaskSessionApi;
+ const { result } = renderHook(() => useTaskSession(api, ID, true));
+ await waitFor(() => expect(result.current.operation).toBeUndefined());
+ await waitFor(() => expect(result.current.detail?.creation?.aggregate_revision).toBe(1));
+ const mutation = vi.fn(async () => partial(latest));
+ let pending!: ReturnType<typeof result.current.run>;
+ await act(async () => { pending = result.current.run("updating", mutation); });
+ await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+ try {
+  expect(result.current.operation).toBe("updating");
+  expect(mutation).toHaveBeenCalledTimes(1);
+ } finally {
+  await act(async () => { tail.resolve({ ...latest, conversation: latest.conversation.slice(50) }); await pending; });
+ }
+ await waitFor(() => expect(result.current.operation).toBeUndefined());
+ expect(result.current.detail?.creation?.aggregate_revision).toBe(2);
+ expect(result.current.detail?.conversation).toHaveLength(101);
+ expect(new Set(result.current.detail?.conversation.map(event => event.event_id)).size).toBe(101);
+});
+
+it("coalesces paged subscription bursts and follows the dirty latest revision with one inflight load", async () => {
+ const blocked = deferred<TaskSessionDetailViewV1>();
+ let receive!: (event: TaskSessionSubscriptionEventV1) => void;
+ const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(detail()).mockImplementationOnce(() => blocked.promise).mockResolvedValue(detail(3));
+ const api = { get, subscribe: (_id: string, callback: typeof receive) => { receive = callback; return () => undefined; } } as unknown as TaskSessionApi;
+ const { result } = renderHook(() => useTaskSession(api, ID, true));
+ await waitFor(() => expect(result.current.detail).toBeDefined());
+ await act(async () => { for (let index = 0; index < 10; index++) receive({ detail: partial(detail(2)), schema_version: 1, task_session_id: ID } as TaskSessionSubscriptionEventV1); });
+ try { expect(get).toHaveBeenCalledTimes(2); }
+ finally { await act(async () => blocked.resolve(detail(2))); }
+ await waitFor(() => expect(result.current.detail?.creation?.aggregate_revision).toBe(3));
+ expect(get).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a committed mutation successful but blocks stale edits until an explicit read-only refresh recovers", async () => {
+ const latest = detail(2);
+ const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(detail()).mockRejectedValueOnce(new Error("read disconnected")).mockResolvedValue(latest);
+ const api = { get, subscribe: () => () => undefined } as unknown as TaskSessionApi;
+ const { result } = renderHook(() => useTaskSession(api, ID, true));
+ await waitFor(() => expect(result.current.detail).toBeDefined());
+ const mutation = vi.fn(async () => partial(latest));
+ let committed: TaskSessionDetailViewV1 | undefined;
+ await act(async () => { committed = await result.current.run("updating", mutation); });
+ expect(committed?.creation?.aggregate_revision).toBe(2);
+ expect(result.current.error?.code).toBe("refresh_required");
+ const staleEdit = vi.fn(async () => latest);
+ await act(async () => { await result.current.run("updating", staleEdit); });
+ expect(staleEdit).not.toHaveBeenCalled();
+ await act(async () => { await result.current.refresh(); });
+ expect(result.current.error).toBeUndefined();
+ expect(result.current.detail?.creation?.aggregate_revision).toBe(2);
+ expect(mutation).toHaveBeenCalledTimes(1);
+ await act(async () => { await result.current.run("updating", staleEdit); });
+ expect(staleEdit).toHaveBeenCalledTimes(1);
+});
+
+it("isolates a changed task from an old in-flight page and stops reading its remaining cursors", async () => {
+ const oldPage = deferred<TaskSessionDetailViewV1>();
+ const nextId = `task_session_${"b".repeat(26)}`;
+ const next = { ...detail(5), task_session_id: nextId };
+ const get = vi.fn<TaskSessionApi["get"]>().mockImplementationOnce(() => oldPage.promise).mockResolvedValue(next);
+ const api = { get, subscribe: () => () => undefined } as unknown as TaskSessionApi;
+ const { result, rerender } = renderHook(({ id }) => useTaskSession(api, id, true), { initialProps: { id: ID } });
+ await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+ rerender({ id: nextId });
+ await waitFor(() => expect(result.current.detail?.task_session_id).toBe(nextId));
+ await act(async () => oldPage.resolve(partial(detail())));
+ expect(get).toHaveBeenCalledTimes(2);
+ expect(result.current.detail?.task_session_id).toBe(nextId);
+ expect(result.current.error).toBeUndefined();
+});
+
+it.each(["preview", "confirmation", "pending artifacts", "confirmed artifacts"] as const)(
+ "loads a subscription containing only a %s cursor before accepting it", async kind => {
+  let receive!: (event: TaskSessionSubscriptionEventV1) => void;
+  const first = detail(2);
+  const creation = first.creation!;
+  const cursor = { schema_version: 1 as const, task_session_id: ID, aggregate_revision: 2, document_revision: 2, next_index: 0 };
+  const review = { id: "review-2", stage: "script" as const, document_revision: 2, artifacts: { items: [], offset: 0, total_count: 1, next_cursor: { ...cursor, review_id: "review-2" } } };
+  if (kind === "preview") creation.artifact_previews = { items: [], offset: 0, total_count: 1, next_cursor: cursor };
+  if (kind === "confirmation") creation.confirmations = { items: [], offset: 0, total_count: 1, next_cursor: cursor };
+  if (kind === "pending artifacts") creation.pending_review = structuredClone(review);
+  if (kind === "confirmed artifacts") creation.confirmations = { items: [{ ...structuredClone(review), confirmed_at: first.updated_at }], offset: 0, total_count: 1 };
+  const tail = deferred<TaskSessionDetailViewV1>();
+  const last = detail(2);
+  if (kind === "preview") last.creation!.artifact_previews = { items: [{ artifact: { id: "caption-2", revision: 2 }, preview: artifactRefSchema.parse({ schema_version: 1, id: `art_${"c".repeat(26)}`, task_id: `task_${"d".repeat(26)}`, digest: "a".repeat(64), kind: "image" }) }], offset: 0, total_count: 1 };
+  if (kind === "confirmation" || kind === "confirmed artifacts") last.creation!.confirmations = { items: [{ ...review, confirmed_at: first.updated_at, artifacts: { items: [{ id: "caption-2", revision: 2 }], offset: 0, total_count: 1 } }], offset: 0, total_count: 1 };
+  if (kind === "pending artifacts") last.creation!.pending_review = { ...review, artifacts: { items: [{ id: "caption-2", revision: 2 }], offset: 0, total_count: 1 } };
+  const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(detail()).mockResolvedValueOnce(structuredClone(first)).mockImplementationOnce(() => tail.promise);
+  const api = { get, subscribe: (_id: string, callback: typeof receive) => { receive = callback; return () => undefined; } } as unknown as TaskSessionApi;
+  const { result } = renderHook(() => useTaskSession(api, ID, true));
+  await waitFor(() => expect(result.current.detail).toBeDefined());
+  await act(async () => receive({ schema_version: 1, task_session_id: ID, detail: first } as TaskSessionSubscriptionEventV1));
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+  expect(result.current.detail?.creation?.aggregate_revision).toBe(1);
+  expect(result.current.operation).toBe("loading");
+  const request = get.mock.calls[2]![0];
+  if (kind === "preview") expect(request.artifact_preview_cursor).toEqual(cursor);
+  else if (kind === "confirmation") expect(request.confirmation_cursor).toEqual(cursor);
+  else expect(request.review_artifact_cursors).toEqual([{ ...cursor, review_id: "review-2" }]);
+  await act(async () => tail.resolve(last));
+  await waitFor(() => expect(result.current.detail?.creation?.aggregate_revision).toBe(2));
+  expect(result.current.operation).toBeUndefined();
+  if (kind === "preview") expect(result.current.detail?.creation?.artifact_previews.items).toEqual(last.creation!.artifact_previews.items);
+  if (kind === "pending artifacts") expect(result.current.detail?.creation?.pending_review?.artifacts.items).toEqual([{ id: "caption-2", revision: 2 }]);
+  if (kind === "confirmed artifacts") expect(result.current.detail?.creation?.confirmations.items[0]?.artifacts.items).toEqual([{ id: "caption-2", revision: 2 }]);
+ });

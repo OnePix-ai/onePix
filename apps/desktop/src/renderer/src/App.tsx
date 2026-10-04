@@ -1,0 +1,668 @@
+import type {
+  HistoryDetailV1,
+  HistoryProjectGroupV1,
+  RendererProjectSummaryV1,
+  TaskCreationPresetV1,
+  TaskSessionDetailViewV1,
+  WorkspaceFileScopeV1,
+} from "@onepix/contracts";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { TaskSourceSelections } from "@onepix/domain";
+import type { TemplateEntryRequest } from "./features/templates/template-entry.js";
+
+import type { OnePixApi } from "../../preload/api.js";
+
+import { HistoryPreviewPanel } from "./features/history/HistoryPreviewPanel.js";
+import {
+  HistoryWorkbench,
+  type HistoryDetailState,
+} from "./features/history/HistoryWorkbench.js";
+import { ProjectSidebar } from "./features/projects/ProjectSidebar.js";
+import { RenderStyleWorkbench } from
+  "./features/render-styles/RenderStyleWorkbench.js";
+import { KnowledgeWorkbench } from "./features/libraries/KnowledgeWorkbench.js";
+import { MemoryWorkbench } from "./features/libraries/MemoryWorkbench.js";
+import { SkillWorkbench } from "./features/libraries/SkillWorkbench.js";
+import { ProjectInformation } from
+  "./features/settings/ProjectInformation.js";
+import { SettingsPanel } from "./features/settings/SettingsPanel.js";
+import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
+import { NewTaskWorkspace } from "./features/tasks/NewTaskWorkspace.js";
+import { TaskSessionRoute } from "./features/tasks/TaskSessionRoute.js";
+import { TaskResourceStatus } from "./features/tasks/TaskResourceStatus.js";
+import type { TaskFileReferenceTarget } from "./features/tasks/task-file-reference.js";
+import { WorkspaceContextPanel } from "./features/workspace/WorkspaceContextPanel.js";
+import { WorkspaceShell } from "./features/workspace/WorkspaceShell.js";
+import { WorkspaceTaskContextPanel } from
+  "./features/workspace/WorkspaceTaskContextPanel.js";
+import {
+  clampWorkspacePanelWidths,
+  initialWorkspaceState,
+  reduceWorkspaceState,
+  WORKSPACE_PANEL_DEFAULTS,
+  workspacePanelWidthsFromSettings,
+  type WorkspaceDestination,
+  type WorkspacePanel,
+} from "./features/workspace/workspace-state.js";
+import { LocaleProvider, useI18n } from "./localization/LocaleProvider.js";
+import { SettingsProvider, useSettings } from "./settings/SettingsProvider.js";
+import { ThemeProvider } from "./theme/ThemeProvider.js";
+
+function Workbench(): React.JSX.Element {
+  const api = window.onePix;
+  const taskSessionApi = (api as Partial<OnePixApi>).taskSession;
+  const durableTasksAvailable =
+    typeof taskSessionApi?.approve === "function" &&
+    typeof taskSessionApi.cancel === "function" &&
+    typeof taskSessionApi?.createAgent === "function" &&
+    typeof taskSessionApi.createManual === "function" &&
+    typeof taskSessionApi.delete === "function" &&
+    typeof taskSessionApi.generate === "function" &&
+    typeof taskSessionApi.get === "function" &&
+    typeof taskSessionApi.list === "function" &&
+    typeof taskSessionApi.reject === "function" &&
+    typeof taskSessionApi.send === "function" &&
+    typeof taskSessionApi.subscribe === "function" &&
+    typeof taskSessionApi.update === "function";
+  const { t } = useI18n();
+  const settings = useSettings();
+  const [health, setHealth] = useState<HealthState>("loading");
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [workspace, dispatchWorkspace] = useReducer(
+    reduceWorkspaceState,
+    { viewportWidth: window.innerWidth },
+    initialWorkspaceState,
+  );
+  const [styleEntry, setStyleEntry] = useState<NonNullable<TaskSourceSelections["styles"]>[number]>();
+  const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
+  const [creationPreset, setCreationPreset] = useState<TaskCreationPresetV1>();
+  const [editingManualSession, setEditingManualSession] =
+    useState<TaskSessionDetailViewV1>();
+  const [projects, setProjects] = useState<readonly RendererProjectSummaryV1[]>([]);
+  const [fileReferenceTarget, setFileReferenceTarget] =
+    useState<TaskFileReferenceTarget>();
+  const [historyDetail, setHistoryDetail] = useState<HistoryDetailV1>();
+  const [historyDetailState, setHistoryDetailState] = useState<{
+    readonly state: HistoryDetailState;
+    readonly taskId: HistoryDetailV1["summary"]["task_id"] | undefined;
+  }>({ state: "empty", taskId: undefined });
+  const [historyRefreshRevision, setHistoryRefreshRevision] = useState(0);
+  const [libraryDetail, setLibraryDetail] = useState<React.ReactNode>();
+  const [renderStyleDetail, setRenderStyleDetail] = useState<React.ReactNode>();
+  const [taskSessionDetailState, setTaskSessionDetailState] = useState<{
+    readonly detail: TaskSessionDetailViewV1 | undefined;
+    readonly taskSessionId: TaskSessionDetailViewV1["task_session_id"];
+  }>();
+  const [workflowActive, setWorkflowActive] = useState(false);
+  const [workflowCatalogRevision, setWorkflowCatalogRevision] = useState(0);
+  const healthGeneration = useRef(0);
+  const mounted = useRef(false);
+  const workflowWasActive = useRef(false);
+  const selectedTaskSubscriptionGeneration = useRef(0);
+
+  const refreshHealth = useCallback(async () => {
+    const generation = ++healthGeneration.current;
+    if (mounted.current) {
+      setHealth("loading");
+    }
+    try {
+      await api.health.get();
+      if (mounted.current && generation === healthGeneration.current) {
+        setHealth("ready");
+      }
+    } catch {
+      if (mounted.current && generation === healthGeneration.current) {
+        setHealth("failed");
+      }
+    }
+  }, [api]);
+
+  useEffect(() => {
+    mounted.current = true;
+    void refreshHealth();
+    return () => {
+      mounted.current = false;
+      healthGeneration.current += 1;
+    };
+  }, [refreshHealth]);
+
+  useEffect(() => {
+    const updateLayout = (): void => {
+      const width = window.innerWidth;
+      setViewportWidth(width);
+      dispatchWorkspace({
+        type: "panels.viewport-resized",
+        viewport_width: width,
+      });
+    };
+    window.addEventListener("resize", updateLayout);
+    return () => window.removeEventListener("resize", updateLayout);
+  }, []);
+
+  useEffect(() => {
+    if (settings.state !== "ready") return;
+    dispatchWorkspace({
+      type: "panels.preferences-restored",
+      values: workspacePanelWidthsFromSettings(settings.snapshot),
+      viewport_width: viewportWidth,
+    });
+  }, [
+    settings.snapshot.workspace_context_width,
+    settings.snapshot.workspace_sidebar_width,
+    settings.state,
+    viewportWidth,
+  ]);
+
+  const persistPanelResize = useCallback((
+    panel: WorkspacePanel,
+    value: number,
+  ): void => {
+    const next = clampWorkspacePanelWidths(
+      { ...workspace.panelWidths, [panel]: value },
+      viewportWidth,
+      panel,
+    );
+    dispatchWorkspace({ panel, type: "panels.resize", value, viewport_width: viewportWidth });
+    void settings.patch({
+      workspace_context_width: next.context,
+      workspace_sidebar_width: next.sidebar,
+    });
+  }, [settings.patch, viewportWidth, workspace.panelWidths]);
+
+  const resetPanelWidths = useCallback((): void => {
+    const next = clampWorkspacePanelWidths(WORKSPACE_PANEL_DEFAULTS, viewportWidth);
+    dispatchWorkspace({ type: "panels.reset", viewport_width: viewportWidth });
+    void settings.patch({
+      workspace_context_width: next.context,
+      workspace_sidebar_width: next.sidebar,
+    });
+  }, [settings.patch, viewportWidth]);
+
+  const workflowCatalogChanged = useCallback(() => {
+    setWorkflowCatalogRevision((revision) => revision + 1);
+  }, []);
+  const taskSessionDetailChanged = useCallback((
+    taskSessionId: TaskSessionDetailViewV1["task_session_id"],
+    detail: TaskSessionDetailViewV1 | undefined,
+  ): void => {
+    setTaskSessionDetailState({ detail, taskSessionId });
+  }, []);
+
+  const useStyle = useCallback((ref: NonNullable<TaskSourceSelections["styles"]>[number]) => {
+    if (workflowActive || workspace.newTask.locked) return;
+    setEditingManualSession(undefined);
+    setCreationPreset(undefined);
+    setTemplateEntry(undefined);
+    setStyleEntry(ref);
+    dispatchWorkspace({ destination: { kind: "new-task" }, type: "destination.navigate" });
+    window.location.hash = "tasks";
+  }, [workflowActive, workspace.newTask.locked]);
+
+  const navigate = useCallback((destination: WorkspaceDestination) => {
+    setEditingManualSession(undefined);
+    dispatchWorkspace({ destination, type: "destination.navigate" });
+    switch (destination.kind) {
+      case "new-task":
+      case "task-session":
+        window.location.hash = "tasks";
+        break;
+      case "configuration":
+        if (destination.section === "settings") window.location.hash = "settings";
+        break;
+      case "other":
+      case "project":
+      case "task":
+        window.location.hash = "history";
+        break;
+    }
+  }, []);
+
+  const resetNewTask = useCallback(() => {
+    setEditingManualSession(undefined);
+    setCreationPreset(undefined);
+    setTemplateEntry(undefined);
+    setStyleEntry(undefined);
+    dispatchWorkspace({ type: "new-task.reset" });
+    window.location.hash = "tasks";
+  }, []);
+
+  const newTaskForProject = useCallback((projectId: RendererProjectSummaryV1["project_id"]) => {
+    if (workflowActive) return;
+    setEditingManualSession(undefined);
+    setTemplateEntry(undefined);
+    setStyleEntry(undefined);
+    setCreationPreset(undefined);
+    dispatchWorkspace({
+      display_title: t("workspace.newTask"),
+      project_id: projectId,
+      type: "new-task.started-for-project",
+    });
+    window.location.hash = "tasks";
+  }, [t, workflowActive]);
+
+  const createSimilarTask = useCallback((preset: TaskCreationPresetV1): boolean => {
+    if (workflowActive) return false;
+    const projectId = preset.project_id;
+    if (
+      projectId !== undefined &&
+      !projects.some((project) => project.project_id === projectId &&
+        project.availability === "available")
+    ) {
+      return false;
+    }
+    setEditingManualSession(undefined);
+    setTemplateEntry(undefined);
+    setStyleEntry(undefined);
+    setCreationPreset(preset);
+    const localizedSuffix = t("workspace.newTask.similarTitle", { title: "" });
+    const boundedSourceTitle = [...preset.source_display_title]
+      .slice(0, Math.max(0, 256 - [...localizedSuffix].length))
+      .join("");
+    dispatchWorkspace({
+      display_title: t("workspace.newTask.similarTitle", { title: boundedSourceTitle }),
+      ...(projectId === undefined ? {} : { project_id: projectId }),
+      type: "new-task.started-from-history",
+    });
+    window.location.hash = "tasks";
+    return true;
+  }, [projects, t, workflowActive]);
+
+  const editManualTask = useCallback((
+    detail: TaskSessionDetailViewV1,
+    preset: TaskCreationPresetV1 | undefined,
+  ): void => {
+    if (workflowActive || detail.kind !== "manual" || detail.manual_draft === undefined) return;
+    setTemplateEntry(undefined);
+    setStyleEntry(undefined);
+    setCreationPreset(preset);
+    setEditingManualSession(detail);
+    dispatchWorkspace({
+      display_title: detail.display_title,
+      output_policy: detail.output_policy,
+      ...(detail.project_id === undefined ? {} : { project_id: detail.project_id }),
+      type: "manual-task.edit-started",
+    });
+    window.location.hash = "tasks";
+  }, [workflowActive]);
+
+  const workflowActiveChanged = useCallback((active: boolean) => {
+    setWorkflowActive(active);
+    if (workflowWasActive.current && !active) {
+      setHistoryRefreshRevision((revision) => revision + 1);
+    }
+    workflowWasActive.current = active;
+  }, []);
+
+  const taskSessionChanged = useCallback(() => {
+    setHistoryRefreshRevision((revision) => revision + 1);
+  }, []);
+
+  const navigation = (
+    <ProjectSidebar
+      api={api}
+      destination={workspace.destination}
+      historyRefreshRevision={historyRefreshRevision}
+      newTaskDisabled={workflowActive}
+      onCreateSimilar={createSimilarTask}
+      onNavigate={navigate}
+      onNewTask={resetNewTask}
+      onNewTaskForProject={newTaskForProject}
+      onProjectRemoved={(projectId) => dispatchWorkspace({
+        project_id: projectId,
+        type: "project.removed",
+      })}
+      onProjectsChanged={setProjects}
+    />
+  );
+  const historyGroup = useMemo<HistoryProjectGroupV1>(() => {
+    const destination = workspace.destination;
+    if (destination.kind === "project") {
+      return { kind: "project", project_id: destination.project_id };
+    }
+    if (destination.kind === "task") return destination.group;
+    return { kind: "other" };
+  }, [workspace.destination]);
+  const selectedTaskId = workspace.destination.kind === "task"
+    ? workspace.destination.task_id
+    : undefined;
+  const selectedHistoryDetail = selectedTaskId !== undefined &&
+      historyDetail?.summary.task_id === selectedTaskId
+    ? historyDetail
+    : undefined;
+  const onHistoryDetailStateChange = useCallback((
+    taskId: HistoryDetailV1["summary"]["task_id"] | undefined,
+    state: HistoryDetailState,
+  ) => setHistoryDetailState({ state, taskId }), []);
+  useEffect(() => {
+    const generation = ++selectedTaskSubscriptionGeneration.current;
+    if (selectedTaskId === undefined) return;
+    let dispose = (): void => undefined;
+    try {
+      dispose = api.task.subscribe(selectedTaskId, () => {
+        if (
+          mounted.current &&
+          generation === selectedTaskSubscriptionGeneration.current
+        ) {
+          setHistoryRefreshRevision((revision) => revision + 1);
+        }
+      });
+    } catch {
+      return;
+    }
+    return () => {
+      if (generation === selectedTaskSubscriptionGeneration.current) {
+        selectedTaskSubscriptionGeneration.current += 1;
+      }
+      dispose();
+    };
+  }, [api.task, selectedTaskId]);
+  const onHistoryTaskSelected = useCallback((taskId: typeof selectedTaskId) => {
+    if (taskId === undefined) {
+      navigate(historyGroup.kind === "other"
+        ? { kind: "other" }
+        : { kind: "project", project_id: historyGroup.project_id });
+      return;
+    }
+    navigate({ group: historyGroup, kind: "task", task_id: taskId });
+  }, [historyGroup, navigate]);
+
+  const activeTaskSessionDetail = workspace.destination.kind === "task-session" &&
+      editingManualSession?.task_session_id !== workspace.destination.task_session_id &&
+      taskSessionDetailState?.taskSessionId === workspace.destination.task_session_id
+    ? taskSessionDetailState.detail
+    : undefined;
+  const fileProjectId = workspace.destination.kind === "project"
+    ? workspace.destination.project_id
+    : workspace.destination.kind === "new-task" || (
+      workspace.destination.kind === "task-session" &&
+      editingManualSession?.task_session_id === workspace.destination.task_session_id
+    )
+    ? workspace.newTask.project_id
+    : activeTaskSessionDetail?.project_id;
+  const fileProject = fileProjectId === undefined
+    ? undefined
+    : projects.find(({ project_id }) => project_id === fileProjectId);
+  const fileScope: WorkspaceFileScopeV1 = fileProject === undefined
+    ? { kind: "global" }
+    : { kind: "project", project_id: fileProject.project_id };
+  const taskProject = historyGroup.kind === "project"
+    ? projects.find(({ project_id }) => project_id === historyGroup.project_id)
+    : undefined;
+
+  const newTaskSurface = (
+    <NewTaskWorkspace
+      api={api}
+      {...(creationPreset === undefined ? {} : { creationPreset })}
+      {...(styleEntry === undefined ? {} : { initialStyleRef: styleEntry })}
+      {...(templateEntry === undefined ? {} : { templateEntry })}
+      {...(editingManualSession === undefined ? {} : { existingManualSession: editingManualSession })}
+      key={workspace.newTask.draftRevision}
+      onActiveChange={workflowActiveChanged}
+      onFileReferenceTargetChange={setFileReferenceTarget}
+      onOpenTemplates={() => navigate({ kind: "configuration", section: "styles" })}
+      {...(durableTasksAvailable ? {
+        onTaskSessionCreated: (taskSessionId) => {
+          setEditingManualSession(undefined);
+          setHistoryRefreshRevision((revision) => revision + 1);
+          navigate({ kind: "task-session", task_session_id: taskSessionId });
+        },
+      } : {})}
+      onOutputSelected={(outputPolicy) => dispatchWorkspace({
+        output_policy: outputPolicy,
+        type: "new-task.output-selected",
+      })}
+      onProjectCleared={() => dispatchWorkspace({ type: "new-task.project-cleared" })}
+      onProjectSelected={(projectId) => dispatchWorkspace({
+        project_id: projectId,
+        type: "new-task.project-selected",
+      })}
+      onTitleChanged={(title) => dispatchWorkspace({
+        display_title: title,
+        type: "new-task.title-changed",
+      })}
+      onWorkspaceLocked={() => dispatchWorkspace({ type: "draft.locked" })}
+      projects={projects}
+      selection={workspace.newTask}
+      utilityReady={health === "ready"}
+      workflowCatalogRevision={workflowCatalogRevision}
+    />
+  );
+  const historySurface = (
+    <div className="history-route">
+      <HistoryWorkbench
+        agentApi={api.agent}
+        api={api.history}
+        group={historyGroup}
+        onCreateSimilar={createSimilarTask}
+        onDetailChange={setHistoryDetail}
+        onDetailStateChange={onHistoryDetailStateChange}
+        onTaskSelected={onHistoryTaskSelected}
+        refreshKey={historyRefreshRevision}
+        selectedTaskId={selectedTaskId}
+        utilityReady={health === "ready"}
+      />
+    </div>
+  );
+  const currentSurface = workspace.destination.kind === "new-task"
+      || (
+        workspace.destination.kind === "task-session" &&
+        editingManualSession?.task_session_id === workspace.destination.task_session_id
+      )
+    ? newTaskSurface
+    : workspace.destination.kind === "task-session"
+    ? (
+      <TaskSessionRoute
+        api={api}
+        onChanged={taskSessionChanged}
+        onDetailChange={taskSessionDetailChanged}
+        onEditManual={editManualTask}
+        taskSessionId={workspace.destination.task_session_id}
+        utilityReady={health === "ready"}
+      />
+    )
+    : workspace.destination.kind === "configuration" &&
+        workspace.destination.section === "styles"
+    ? (
+      <RenderStyleWorkbench
+        active={workflowActive}
+        api={api}
+        projects={projects}
+        onDetailChange={setRenderStyleDetail}
+        onUseStyle={useStyle}
+        useDisabled={workflowActive || workspace.newTask.locked}
+        utilityReady={health === "ready"}
+      />
+    )
+    : workspace.destination.kind === "project" ||
+        workspace.destination.kind === "other" ||
+        workspace.destination.kind === "task"
+    ? historySurface
+    : workspace.destination.section === "settings"
+    ? (
+      <SettingsPanel
+        api={api}
+        onWorkflowCatalogChanged={workflowCatalogChanged}
+      />
+    )
+    : workspace.destination.section === "memory"
+    ? (
+      <MemoryWorkbench
+        api={api.taskResources}
+        onDetailChange={setLibraryDetail}
+        projects={projects}
+        utilityReady={health === "ready"}
+      />
+    )
+    : workspace.destination.section === "knowledge"
+    ? (
+      <KnowledgeWorkbench
+        api={api.taskResources}
+        onDetailChange={setLibraryDetail}
+        projects={projects}
+        utilityReady={health === "ready"}
+      />
+    )
+    : (
+      <SkillWorkbench
+        api={api.taskResources}
+        onDetailChange={setLibraryDetail}
+        projects={projects}
+        utilityReady={health === "ready"}
+      />
+    );
+  const currentSurfaces = (
+    <>
+      {workspace.viewport === "wide" || selectedTaskId !== undefined ? null : (
+        <SystemStatus onRetry={() => void refreshHealth()} state={health} />
+      )}
+      {currentSurface}
+    </>
+  );
+  const closeContext = (): void => dispatchWorkspace(
+    workspace.viewport === "wide"
+      ? { type: "context.collapse" }
+      : { type: "drawer.close" },
+  );
+  const fileContext = (
+    <WorkspaceContextPanel
+      api={api.project}
+      available={fileProject === undefined || fileProject.availability === "available"}
+      onCollapse={closeContext}
+      {...(workspace.destination.kind === "new-task" && fileReferenceTarget !== undefined
+        ? { referenceTarget: fileReferenceTarget }
+        : {})}
+      scope={fileScope}
+      scopeRevision={fileProject?.revision}
+    />
+  );
+  const currentContext = workspace.destination.kind === "task"
+    ? (
+      <HistoryPreviewPanel
+        detail={selectedHistoryDetail}
+        onMediaFailure={() => setHistoryRefreshRevision((revision) => revision + 1)}
+        state={historyDetailState.taskId === selectedTaskId
+          ? historyDetailState.state
+          : "loading"}
+      />
+    )
+    : workspace.destination.kind === "configuration" &&
+        workspace.destination.section === "settings"
+    ? (
+      <div className="settings-context">
+        <SystemStatus onRetry={() => void refreshHealth()} state={health} />
+        <ProjectInformation
+          onOpenRepository={api.app.openRepository}
+          updateApi={api.updates}
+        />
+      </div>
+    )
+    : workspace.destination.kind === "configuration"
+    ? (
+      <WorkspaceContextPanel
+        detail={(workspace.destination.section === "styles"
+          ? renderStyleDetail
+          : libraryDetail) ?? <p className="library-detail-state">{t("library.detail.empty")}</p>}
+        onCollapse={closeContext}
+        title={configurationLabel(workspace.destination.section, t)}
+        variant="library"
+      />
+    )
+    : activeTaskSessionDetail !== undefined && activeTaskSessionDetail.runs.length > 0
+    ? (
+      <WorkspaceTaskContextPanel
+        api={api}
+        available={fileProject === undefined || fileProject.availability === "available"}
+        detail={activeTaskSessionDetail}
+        onCollapse={closeContext}
+        scope={fileScope}
+        scopeRevision={fileProject?.revision}
+      />
+    )
+    : fileContext;
+  const taskStatus = selectedTaskId === undefined ? undefined : (
+    <TaskResourceStatus
+      api={api.history}
+      projectName={taskProject?.display_name}
+      refreshKey={`${historyRefreshRevision}:${selectedHistoryDetail?.summary.updated_at ?? "loading"}`}
+      taskId={selectedTaskId}
+      taskTitle={selectedHistoryDetail?.summary.title ?? selectedTaskId}
+    />
+  );
+  const contextLabel = workspace.destination.kind === "task"
+    ? t("history.previewHeading")
+    : workspace.destination.kind === "configuration"
+    ? workspace.destination.section === "settings"
+      ? t("system.heading")
+      : configurationLabel(workspace.destination.section, t)
+    : fileProject === undefined
+    ? t("workspace.files.globalTitle")
+    : t("workspace.files.projectTitle");
+  const contextOpenLabel = workspace.destination.kind === "task" ||
+      workspace.destination.kind === "configuration"
+    ? t("workspace.context.openNamed", { name: contextLabel })
+    : t("workspace.files.open");
+
+  return (
+    <WorkspaceShell
+      appLabel={t("app.label")}
+      context={currentContext}
+      contextCollapsed={workspace.contextCollapsed}
+      contextLabel={contextLabel}
+      contextOpenLabel={contextOpenLabel}
+      drawer={workspace.drawer}
+      main={currentSurfaces}
+      onContextExpand={() => dispatchWorkspace({
+        type: "context.expand",
+        viewport_width: viewportWidth,
+      })}
+      onDrawerClose={() => dispatchWorkspace({ type: "drawer.close" })}
+      onOpenContext={() => dispatchWorkspace({ drawer: "files", type: "drawer.open" })}
+      onOpenProjects={() => dispatchWorkspace({ drawer: "projects", type: "drawer.open" })}
+      onPanelReset={resetPanelWidths}
+      onPanelResize={(panel, value) => dispatchWorkspace({
+        panel,
+        type: "panels.resize",
+        value,
+        viewport_width: viewportWidth,
+      })}
+      onPanelResizeCommit={persistPanelResize}
+      panelResizeDisabled={settings.state !== "ready"}
+      panelWidths={workspace.panelWidths}
+      sidebar={navigation}
+      taskStatus={taskStatus}
+      viewport={workspace.viewport}
+      viewportWidth={viewportWidth}
+    />
+  );
+}
+
+function configurationLabel(
+  section: "knowledge" | "memory" | "settings" | "skills" | "styles",
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  switch (section) {
+    case "knowledge":
+      return t("workspace.configuration.knowledge");
+    case "memory":
+      return t("workspace.configuration.memory");
+    case "settings":
+      return t("workspace.configuration.settings");
+    case "skills":
+      return t("workspace.configuration.skills");
+    case "styles":
+      return t("workspace.configuration.styles");
+  }
+}
+
+export default function App(): React.JSX.Element {
+  const api = window.onePix;
+  return (
+    <SettingsProvider settings={api.settings}>
+      <LocaleProvider>
+        <ThemeProvider>
+          <Workbench />
+        </ThemeProvider>
+      </LocaleProvider>
+    </SettingsProvider>
+  );
+}

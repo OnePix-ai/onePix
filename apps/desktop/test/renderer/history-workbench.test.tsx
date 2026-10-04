@@ -1,0 +1,283 @@
+// @vitest-environment happy-dom
+
+import {
+  agentActivitySnapshotViewSchema,
+  historyDetailSchema,
+  historyPageSchema,
+  historyTaskSummarySchema,
+  type AgentActivitySnapshotViewV1,
+  type HistoryDetailV1,
+} from "@onepix/contracts";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { OnePixApi } from "../../src/preload/api.js";
+import { HistoryWorkbench } from
+  "../../src/renderer/src/features/history/HistoryWorkbench.js";
+
+const NOW = "2026-08-28T01:00:00.000Z";
+const FIRST_TASK = "task_history_agent_first";
+const SECOND_TASK = "task_history_agent_second";
+const FIRST_SESSION = `agt_${"a".repeat(32)}`;
+const SECOND_SESSION = `agt_${"b".repeat(32)}`;
+
+function summary(taskId: string) {
+  return historyTaskSummarySchema.parse({
+    completed_at: NOW,
+    created_at: NOW,
+    diagnostic_code: null,
+    duration_seconds: 5,
+    export_available: true,
+    frame_count: 0,
+    has_final_video: false,
+    persistence_warning: false,
+    pipeline_id: "standard",
+    resumable: false,
+    schema_version: 1,
+    status: "completed",
+    task_id: taskId,
+    title: taskId === FIRST_TASK ? "First Agent task" : "Second Agent task",
+    updated_at: NOW,
+  });
+}
+
+function detail(taskId: string) {
+  return historyDetailSchema.parse({
+    delete_eligible: true,
+    export_eligible: true,
+    facts: [],
+    frames: [],
+    schema_version: 1,
+    summary: summary(taskId),
+    terminal_diagnostic: null,
+    warnings: [],
+  });
+}
+
+function page() {
+  return historyPageSchema.parse({
+    items: [summary(FIRST_TASK), summary(SECOND_TASK)],
+    page: 1,
+    page_size: 20,
+    schema_version: 1,
+    stats: {
+      cancelled: 0,
+      completed: 2,
+      failed: 0,
+      interrupted: 0,
+      pending: 0,
+      running: 0,
+      schema_version: 1,
+      total: 2,
+    },
+    total: 2,
+    total_pages: 1,
+  });
+}
+
+function activity(
+  sessionId: string,
+  count = 1,
+): AgentActivitySnapshotViewV1 {
+  const activities = Array.from({ length: count }, (_, index) => ({
+    activity_id: index === 0 ? "activity_memory_loading" : "activity_plan_generation",
+    agent_session_id: sessionId,
+    detail: index === 0
+      ? { item_count: 2, scopes: [] }
+      : { request_count: 1 },
+    duration_ms: 5,
+    kind: index === 0 ? "memory_loading" : "plan_generation",
+    schema_version: 1,
+    sequence: index + 1,
+    status: "completed",
+    timestamp: NOW,
+  }));
+  return agentActivitySnapshotViewSchema.parse({
+    record_status: "available",
+    snapshot: {
+      activities,
+      agent_session_id: sessionId,
+      last_sequence: count,
+      schema_version: 1,
+    },
+  });
+}
+
+function failedActivity(sessionId: string): AgentActivitySnapshotViewV1 {
+  return agentActivitySnapshotViewSchema.parse({
+    record_status: "available",
+    snapshot: {
+      activities: [{
+        activity_id: "activity_plan_generation",
+        agent_session_id: sessionId,
+        error: {
+          code: "provider_error",
+          diagnostic: {
+            reason: "provider_request_failed",
+            schema_version: 1,
+            stage: "model_planning",
+          },
+          retryable: true,
+        },
+        kind: "plan_generation",
+        schema_version: 1,
+        sequence: 1,
+        status: "failed",
+        timestamp: NOW,
+      }],
+      agent_session_id: sessionId,
+      last_sequence: 1,
+      schema_version: 1,
+    },
+  });
+}
+
+function historyApi(): OnePixApi["history"] {
+  return {
+    deleteTask: vi.fn(async () => ({ status: "deleted" as const, task_id: FIRST_TASK })),
+    exportTask: vi.fn(async () => ({
+      display_name: "task.onepix-history.json",
+      status: "exported" as const,
+    })),
+    get: vi.fn(async (taskId) => detail(taskId)),
+    list: vi.fn(async () => page()),
+    resourceUsage: vi.fn(async () => ({ record_status: "unavailable" as const })),
+    saveVideo: vi.fn(async () => ({ status: "cancelled" as const })),
+  } as unknown as OnePixApi["history"];
+}
+
+function renderHistory(
+  selectedTaskId: string,
+  activityForTask: OnePixApi["agent"]["activityForTask"],
+) {
+  return render(
+    <HistoryWorkbench
+      agentApi={{ activityForTask }}
+      api={historyApi()}
+      group={{ kind: "other" }}
+      onDetailChange={vi.fn()}
+      onTaskSelected={vi.fn()}
+      selectedTaskId={selectedTaskId}
+      utilityReady
+    />,
+  );
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, reject, resolve };
+}
+
+afterEach(() => cleanup());
+
+describe("History Agent process", () => {
+  it("restores an Agent-created task as a collapsed read-only process", async () => {
+    renderHistory(FIRST_TASK, vi.fn(async () => activity(FIRST_SESSION, 2)));
+
+    expect(await screen.findByRole("heading", { name: "Agent process" })).toBeDefined();
+    const toggle = screen.getByRole("button", { name: /Process complete · 2 steps/u });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("omits the Agent section for a direct-created task", async () => {
+    renderHistory(FIRST_TASK, vi.fn(async () => null));
+
+    await screen.findByRole("heading", { name: "First Agent task" });
+    expect(screen.queryByRole("heading", { name: "Agent process" })).toBeNull();
+  });
+
+  it("keeps a historical Agent failure collapsed by default", async () => {
+    renderHistory(FIRST_TASK, vi.fn(async () => failedActivity(FIRST_SESSION)));
+
+    const toggle = await screen.findByRole("button", { name: /Failed during Model planning/u });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows bounded unavailable copy when lookup fails without breaking detail", async () => {
+    renderHistory(FIRST_TASK, vi.fn(async () => {
+      throw new Error("Authorization: Bearer private-token");
+    }));
+
+    expect(await screen.findByRole("heading", { name: "First Agent task" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Process details unavailable" }))
+      .toBeDefined();
+    expect(document.body.textContent).not.toContain("private-token");
+  });
+
+  it("ignores stale lookup responses and resets disclosure state between tasks", async () => {
+    const first = deferred<AgentActivitySnapshotViewV1 | null>();
+    const second = deferred<AgentActivitySnapshotViewV1 | null>();
+    const activityForTask = vi.fn((taskId: string) =>
+      taskId === FIRST_TASK ? first.promise : second.promise
+    );
+    const { rerender } = renderHistory(FIRST_TASK, activityForTask);
+    rerender(
+      <HistoryWorkbench
+        agentApi={{ activityForTask }}
+        api={historyApi()}
+        group={{ kind: "other" }}
+        onDetailChange={vi.fn()}
+        onTaskSelected={vi.fn()}
+        selectedTaskId={SECOND_TASK}
+        utilityReady
+      />,
+    );
+    second.resolve(activity(SECOND_SESSION));
+    expect(await screen.findByRole("button", { name: /Process complete · 1 step/u }))
+      .toBeDefined();
+
+    await userEvent.click(screen.getByRole("button", { name: /Process complete · 1 step/u }));
+    expect(screen.getByRole("region", { name: "Agent process details" })).toBeDefined();
+    first.resolve(activity(FIRST_SESSION, 2));
+
+    await waitFor(() => expect(
+      screen.queryByRole("button", { name: /Process complete · 2 steps/u }),
+    ).toBeNull());
+    expect(screen.getByRole("heading", { name: "Second Agent task" })).toBeDefined();
+  });
+
+  it("does not display the next task process under the previous task detail", async () => {
+    const secondDetail = deferred<HistoryDetailV1>();
+    const secondActivity = deferred<AgentActivitySnapshotViewV1 | null>();
+    const api = historyApi();
+    api.get = vi.fn((taskId: string) => taskId === FIRST_TASK
+      ? Promise.resolve(detail(FIRST_TASK))
+      : secondDetail.promise) as OnePixApi["history"]["get"];
+    const activityForTask = vi.fn((taskId: string) => taskId === FIRST_TASK
+      ? Promise.resolve(activity(FIRST_SESSION))
+      : secondActivity.promise);
+    const props = {
+      agentApi: { activityForTask },
+      api,
+      group: { kind: "other" as const },
+      onDetailChange: vi.fn(),
+      onTaskSelected: vi.fn(),
+      utilityReady: true,
+    };
+    const { rerender } = render(
+      <HistoryWorkbench {...props} selectedTaskId={FIRST_TASK} />,
+    );
+    expect(await screen.findByRole("heading", { name: "First Agent task" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: /Process complete · 1 step/u }))
+      .toBeDefined();
+
+    rerender(<HistoryWorkbench {...props} selectedTaskId={SECOND_TASK} />);
+    secondActivity.resolve(activity(SECOND_SESSION));
+    await waitFor(() => expect(activityForTask).toHaveBeenCalledWith(SECOND_TASK));
+    await Promise.resolve();
+    expect(screen.getByRole("heading", { name: "First Agent task" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Agent process" })).toBeNull();
+
+    secondDetail.resolve(detail(SECOND_TASK));
+    expect(await screen.findByRole("heading", { name: "Second Agent task" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: /Process complete · 1 step/u }))
+      .toBeDefined();
+  });
+});

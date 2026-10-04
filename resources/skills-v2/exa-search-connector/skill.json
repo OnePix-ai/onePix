@@ -1,0 +1,42 @@
+{
+  "capabilities": [
+    "research.search.exa"
+  ],
+  "dependencies": {
+    "commands": [
+      {
+        "id": "web.search",
+        "version": "1.0.0"
+      }
+    ],
+    "skills": [
+      {
+        "id": "web-research",
+        "version": "1.0.0"
+      }
+    ]
+  },
+  "description": "Use when an enabled Exa search connection should supply public web evidence to a onePix planning or research task.",
+  "execution": {
+    "completion_artifact_kinds": [
+      "research-dossier"
+    ],
+    "max_retries": 1,
+    "max_turns": 8,
+    "worker_role": "exa-search-connector-worker"
+  },
+  "id": "exa-search-connector",
+  "permissions": {
+    "browser": false,
+    "credential_slots": [
+      "exa.api-key"
+    ],
+    "network_hosts": [
+      "api.exa.ai"
+    ],
+    "scripts": false,
+    "workspace_prefixes": []
+  },
+  "schema_version": 2,
+  "version": "1.0.0"
+}

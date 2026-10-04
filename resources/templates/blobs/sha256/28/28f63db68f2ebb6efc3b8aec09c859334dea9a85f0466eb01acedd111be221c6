@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>onePix production template</title>
+    <link rel="stylesheet" href="./styles/base.css">
+    <link rel="stylesheet" href="./styles/variant.css">
+  </head>
+  <body>
+    <main class="onepix-canvas">
+      <i class="onepix-pixel" aria-hidden="true"></i>
+      <figure class="onepix-visual" aria-hidden="true">
+        <img data-onepix-field="visual" src="./assets/editorial.webp" alt="">
+      </figure>
+      <section class="onepix-copy">
+        <p class="onepix-kicker">
+          <span data-onepix-field="brand">onePix</span>
+          <span class="onepix-index" data-onepix-field="index">01</span>
+        </p>
+        <h1 data-onepix-field="title">让每一帧，都有明确的表达</h1>
+        <p class="onepix-text" data-onepix-field="text">把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。</p>
+      </section>
+      <footer class="onepix-footer">
+        <span data-onepix-field="author">@onePix</span>
+        <span data-onepix-field="describe">Agent-ready visual storytelling</span>
+      </footer>
+    </main>
+  </body>
+</html>

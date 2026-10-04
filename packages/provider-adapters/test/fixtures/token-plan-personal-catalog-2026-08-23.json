@@ -1,0 +1,150 @@
+{
+  "catalog_date": "2026-08-23",
+  "models": [
+    {
+      "capabilities": ["text", "vision"],
+      "harness_tools": ["code_interpreter", "image_search", "web_extractor", "web_search", "web_search_image"],
+      "input_modalities": ["text", "image", "video"],
+      "model_id": "qwen3.8-max",
+      "output_modalities": ["text", "json"],
+      "protocols": ["chat-completions", "responses"]
+    },
+    {
+      "capabilities": ["text"],
+      "harness_tools": ["code_interpreter", "web_extractor", "web_search"],
+      "input_modalities": ["text"],
+      "model_id": "qwen3.7-max",
+      "output_modalities": ["text", "json"],
+      "protocols": ["chat-completions", "responses"]
+    },
+    {
+      "capabilities": ["text", "vision"],
+      "harness_tools": ["code_interpreter", "image_search", "web_extractor", "web_search", "web_search_image"],
+      "input_modalities": ["text", "image", "video"],
+      "model_id": "qwen3.7-plus",
+      "output_modalities": ["text", "json"],
+      "protocols": ["chat-completions", "responses"]
+    },
+    {
+      "capabilities": ["text", "vision"],
+      "harness_tools": [],
+      "input_modalities": ["text", "image", "video"],
+      "model_id": "qwen3.6-flash",
+      "output_modalities": ["text", "json"],
+      "protocols": ["chat-completions"]
+    },
+    {
+      "capabilities": ["text"],
+      "harness_tools": [],
+      "input_modalities": ["text"],
+      "model_id": "deepseek-v4-pro",
+      "output_modalities": ["text", "json"],
+      "protocols": ["chat-completions"]
+    },
+    {
+      "capabilities": ["text"],
+      "harness_tools": [],
+      "input_modalities": ["text"],
+      "model_id": "deepseek-v4-pro-0813",
+      "output_modalities": ["text", "json"],
+      "protocols": ["chat-completions"]
+    },
+    {
+      "capabilities": ["text"],
+      "harness_tools": [],
+      "input_modalities": ["text"],
+      "model_id": "deepseek-v4-flash-0731",
+      "output_modalities": ["text", "json"],
+      "protocols": ["chat-completions"]
+    },
+    {
+      "capabilities": ["text"],
+      "harness_tools": [],
+      "input_modalities": ["text"],
+      "model_id": "glm-5.2",
+      "output_modalities": ["text", "json"],
+      "protocols": ["chat-completions"]
+    },
+    {
+      "capabilities": ["image"],
+      "harness_tools": [],
+      "input_modalities": ["text", "image"],
+      "model_id": "qwen-image-3.0-pro",
+      "output_modalities": ["image"],
+      "protocols": ["dashscope-multimodal-generation"]
+    },
+    {
+      "capabilities": ["image"],
+      "harness_tools": [],
+      "input_modalities": ["text", "image"],
+      "model_id": "wan2.7-image",
+      "output_modalities": ["image"],
+      "protocols": ["dashscope-multimodal-generation"]
+    },
+    {
+      "capabilities": ["image"],
+      "harness_tools": [],
+      "input_modalities": ["text", "image"],
+      "model_id": "wan2.7-image-pro",
+      "output_modalities": ["image"],
+      "protocols": ["dashscope-multimodal-generation"]
+    },
+    {
+      "capabilities": ["speech"],
+      "harness_tools": [],
+      "input_modalities": ["text"],
+      "model_id": "qwen-audio-3.0-tts-plus",
+      "output_modalities": ["audio"],
+      "protocols": ["dashscope-speech-synthesizer"]
+    },
+    {
+      "capabilities": ["transcription"],
+      "harness_tools": [],
+      "input_modalities": ["audio"],
+      "model_id": "qwen-audio-3.0-asr-flash",
+      "output_modalities": ["text"],
+      "protocols": ["dashscope-multimodal-generation"]
+    },
+    {
+      "capabilities": ["realtime-speech"],
+      "harness_tools": [],
+      "input_modalities": ["text", "audio"],
+      "model_id": "qwen-audio-3.0-realtime-plus",
+      "output_modalities": ["text", "audio"],
+      "protocols": ["dashscope-realtime"]
+    },
+    {
+      "capabilities": ["video"],
+      "harness_tools": [],
+      "input_modalities": ["text", "image"],
+      "model_id": "happyhorse-1.1-i2v",
+      "output_modalities": ["video"],
+      "protocols": ["dashscope-video-generation"]
+    },
+    {
+      "capabilities": ["video"],
+      "harness_tools": [],
+      "input_modalities": ["text"],
+      "model_id": "happyhorse-1.1-t2v",
+      "output_modalities": ["video"],
+      "protocols": ["dashscope-video-generation"]
+    },
+    {
+      "capabilities": ["video"],
+      "harness_tools": [],
+      "input_modalities": ["text", "image", "video"],
+      "model_id": "happyhorse-1.1-r2v",
+      "output_modalities": ["video"],
+      "protocols": ["dashscope-video-generation"]
+    }
+  ],
+  "origin": "https://token-plan.cn-beijing.maas.aliyuncs.com",
+  "schema_version": 1,
+  "sources": [
+    "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+    "https://help.aliyun.com/zh/model-studio/token-plan-personal-quick-start",
+    "https://help.aliyun.com/zh/model-studio/token-plan-harness-tool",
+    "https://help.aliyun.com/zh/model-studio/token-plan-multimodal-gen",
+    "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-responses"
+  ]
+}

@@ -1,0 +1,134 @@
+import { z } from "zod";
+import { sameResourceRevision, creationClipHandles, creationDocumentSchema, creationTransitionWindow } from "@onepix/domain";
+import { compositionJobFields, compositionLimits, compositionSampleBoundary, CompositionError, type CompositionScene, type CompositionSourceBinding } from "../contracts/composition.js";
+import { intendedArtifactSchema, mediaJobSchema, type MediaJob } from "../contracts/media-job.js";
+import { exactSourceRangeFits } from "../contracts/exact-timing.js";
+
+export type CompositionJob = Extract<MediaJob, { kind: "composition" }>;
+const inputSchema = z.object({ document: creationDocumentSchema, sources: compositionJobFields.sources, scenes: compositionJobFields.scenes.optional(), output: intendedArtifactSchema }).strict();
+export type CompositionPlanInput = z.input<typeof inputSchema>;
+const key = (ref: { id: string; revision: number }) => `${ref.id}@${ref.revision}`;
+const fail = (code: ConstructorParameters<typeof CompositionError>[0], ids: string[], detail: string): never => { throw new CompositionError(code, ids, detail); };
+function freeze<T>(value: T): T { if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); } return value; }
+
+export function videoCoverage(source: CompositionSourceBinding): { duration_ticks: string; time_base: { numerator: number; denominator: number } } {
+  if (source.evidence.kind !== "video") return fail("MISSING_CONTENT", [source.original.id], "Selected source has no video stream");
+  const { frames, time_base } = source.evidence;
+  let end = BigInt(frames[0]!.pts);
+  const start = end;
+  for (const [index, frame] of frames.entries()) {
+    // With reordered codecs, packet duration can belong to a different presentation frame.
+    // A decoded VFR picture covers up to the next observed PTS; only the final picture uses
+    // its measured duration. Limit any presentation hold to one second instead of padding
+    // arbitrary missing timestamps or extending coverage past the final decoded picture.
+    const next = frames[index + 1];
+    const extent = next ? BigInt(next.pts) - BigInt(frame.pts) : BigInt(frame.duration);
+    if (extent <= 0n || extent * BigInt(time_base.numerator) > BigInt(time_base.denominator)) fail("SOURCE_TIMING", [source.original.id], "Decoded presentation timestamps are unordered or exceed the one-second sampling interval");
+    end = BigInt(frame.pts) + BigInt(frame.duration);
+  }
+  return { duration_ticks: String(end - start), time_base };
+}
+
+export function planComposition(raw: unknown): CompositionJob {
+  const parsed = inputSchema.safeParse(raw);
+  if (!parsed.success) return fail("INVALID", [], "Invalid composition input");
+  const { document, sources, output } = parsed.data;
+  const { width, height, fps, duration_frames } = document.brief.output;
+  const output_spec = { width, height, fps, duration_frames };
+  if (!compositionJobFields.output_spec.safeParse(output_spec).success || document.timeline.clips.length > compositionLimits.maxClips) fail("LIMIT", [document.id], "Composition exceeds frame, clip or canvas capacity");
+  if (document.audio_tracks.reduce((sum, track) => sum + track.clips.length, 0) > compositionLimits.maxAudioClips) fail("LIMIT", document.audio_tracks.map(track => track.id), "Composition exceeds finite audio clip capacity");
+  for (const track of document.audio_tracks) {
+    if ((track.ducking?.ranges.length ?? 0) > compositionLimits.maxDuckingRanges) fail("LIMIT", [track.id], "Scheduled ducking exceeds range capacity");
+    for (const clip of track.clips) if ((clip.gain_envelope?.length ?? 0) > compositionLimits.maxEnvelopePoints) fail("LIMIT", [clip.id], "Audio envelope exceeds point capacity");
+  }
+  if (new Set(sources.map(source => key(source.original))).size !== sources.length) fail("INVALID", [], "Duplicate source binding");
+  const bindings = new Map(sources.map(source => [key(source.original), source]));
+  const used = new Set<string>();
+  const resolve = (ref: { id: string; revision: number }, owner: string) => {
+    const source = bindings.get(key(ref));
+    const original = document.artifacts.find(artifact => key(artifact) === key(ref));
+    if (!source || !original || original.digest !== source.original.digest || source.artifact.task_id !== output.task_id) return fail("MISSING_CONTENT", [owner, ref.id], "Exact task-owned source binding is missing");
+    if (original.kind !== source.artifact.kind || source.evidence.kind !== source.artifact.kind) fail("SOURCE_TIMING", [owner, ref.id], "Selected source kind differs from its decoded media evidence");
+    used.add(key(ref)); return source;
+  };
+  for (const shot of document.shots) if (!shot.selected_visual || !document.timeline.clips.some(clip => clip.shot_id === shot.id)) fail("MISSING_CONTENT", [shot.id], "Authored shot has no materialized selected visual");
+  let end = 0;
+  const prefixes = new Map<string, number>();
+  const clips = document.timeline.clips.map((clip, index) => {
+    if (clip.start_frame !== end) fail("GAP", [document.timeline.clips[index - 1]?.id, clip.id].filter((id): id is string => id !== undefined), "Timeline has an unrenderable gap");
+    end = clip.start_frame + clip.duration_frames;
+    const source = resolve(clip.artifact, clip.id);
+    const handles = creationClipHandles(document.timeline.transitions ?? [], clip.id);
+    if (source.evidence.kind === "audio") fail("MISSING_CONTENT", [clip.id], "Visual source has no picture");
+    if (source.evidence.kind === "video") {
+      const coverage = videoCoverage(source);
+      if (clip.source_in_frame < handles.before_frames || !exactSourceRangeFits({ schema_version: 1, stream_index: 0, ...coverage }, {
+        source_in_frame: clip.source_in_frame - handles.before_frames,
+        duration_frames: clip.duration_frames + handles.before_frames + handles.after_frames, fps,
+      })) fail("SOURCE_RANGE", [clip.id], "Selected video source cannot supply its core and transition handles");
+    }
+    const shot_prefix_frames = prefixes.get(clip.shot_id) ?? 0;
+    prefixes.set(clip.shot_id, shot_prefix_frames + clip.duration_frames);
+    return { id: clip.id, shot_id: clip.shot_id, source_id: key(clip.artifact), start_frame: clip.start_frame, duration_frames: clip.duration_frames, source_in_frame: clip.source_in_frame, ...handles, shot_prefix_frames };
+  });
+  if (end !== duration_frames) fail("GAP", [clips.at(-1)?.id ?? document.id], "Timeline does not cover the requested output duration");
+  const audio = document.audio_tracks.flatMap(track => track.clips.map(clip => {
+    const source = resolve(clip.artifact, clip.id);
+    const evidence = source.evidence.kind === "image" ? undefined : source.evidence.audio;
+    const source_start_sample = compositionSampleBoundary(clip.source_in_frame, fps);
+    const sourceEnd = compositionSampleBoundary(clip.source_in_frame + clip.duration_frames, fps);
+    const start_sample = compositionSampleBoundary(clip.start_frame, fps);
+    const duration_samples = compositionSampleBoundary(clip.start_frame + clip.duration_frames, fps) - start_sample;
+    const source_samples = sourceEnd - source_start_sample;
+    if (!evidence || sourceEnd > evidence.samples) fail("SOURCE_RANGE", [clip.id], "Selected audio source cannot supply its full finite source range");
+    return { id: clip.id, track_id: track.id, source_id: key(clip.artifact), start_sample, duration_samples, source_start_sample, source_samples, terminal_adjustment_samples: duration_samples - source_samples };
+  }));
+  const scenes: CompositionScene[] = parsed.data.scenes ?? document.shots.map(shot => ({ shot_id: shot.id, background: "#000000", media: { rect: { x: 0, y: 0, width, height }, fit: "contain", position: "center", corner_radius_px: 0 }, layers: [{ kind: "media" }] }));
+  if (new Set(scenes.map(scene => scene.shot_id)).size !== scenes.length || scenes.length !== document.shots.length) fail("INVALID", [], "Every shot requires one scene plane definition");
+  let titleMeasured = document.brief.title.length === 0;
+  const planeIds = new Set<string>();
+  for (const scene of scenes) {
+    const shot = document.shots.find(shot => shot.id === scene.shot_id);
+    if (!shot) fail("INVALID", [scene.shot_id], "Scene references missing shot");
+    const rect = scene.media.rect;
+    if (rect.x + rect.width > width || rect.y + rect.height > height || scene.media.corner_radius_px > Math.min(rect.width, rect.height) / 2) fail("LIMIT", [scene.shot_id], "Media geometry is outside output canvas");
+    let captionMeasured = !shot!.caption;
+    let recipeTitleMeasured = !shot!.recipe?.title;
+    for (const plane of scene.layers) {
+      if (plane.kind === "media") continue;
+      if (planeIds.has(plane.id)) fail("INVALID", [plane.id], "Raster identity must be unique");
+      planeIds.add(plane.id);
+      if (plane.artifact.task_id !== output.task_id || plane.start_frame + plane.duration_frames > (plane.coordinate_space === "scene" ? shot!.duration_frames : duration_frames)) fail("INVALID", [plane.id], "Raster ownership or visibility is invalid");
+      if (!plane.text) continue;
+      const { measurement: m, measurement_ref } = plane.text;
+      const expected = m.role === "title" ? shot!.recipe?.title ?? document.brief.title : shot!.caption;
+      const safe = m.safe_area;
+      if (!document.resource_bindings.some(binding => sameResourceRevision(binding.ref, m.style) && (binding.target_shot_id === undefined || binding.target_shot_id === shot!.id))) fail("TEXT_EVIDENCE", [plane.id], "Measured text style differs from the authored shot resource binding");
+      if (measurement_ref.task_id !== output.task_id || m.raster_digest !== plane.artifact.digest || m.work.id !== document.id || m.work.revision !== document.revision || m.shot_id !== shot!.id || m.content !== expected || m.width !== width || m.height !== height || safe.x + safe.width > width || safe.y + safe.height > height || m.bounds.some(bound => bound.x < safe.x || bound.y < safe.y || bound.x + bound.width > safe.x + safe.width || bound.y + bound.height > safe.y + safe.height)) fail("TEXT_EVIDENCE", [plane.id], "Text measurement does not match current work, raster or safe area");
+      if (m.role === "caption") {
+        const timing = shot!.caption_timing ?? { start_frame: 0, duration_frames: shot!.duration_frames };
+        if (plane.coordinate_space !== "scene" || plane.start_frame !== timing.start_frame || plane.duration_frames !== timing.duration_frames) fail("TEXT_EVIDENCE", [plane.id], "Caption visibility must match the single authored caption clock");
+        captionMeasured = true;
+      } else { titleMeasured = true; recipeTitleMeasured = true; }
+    }
+    if (!recipeTitleMeasured) fail("TEXT_EVIDENCE", [shot!.id], "Shot recipe title needs an actual measured raster");
+    if (!captionMeasured) fail("TEXT_EVIDENCE", [shot!.id], "Caption needs an actual measured raster");
+  }
+  if (!titleMeasured) fail("TEXT_EVIDENCE", [document.id], "Title needs an actual measured raster");
+  if (planeIds.size > compositionLimits.maxRasterPlanes) fail("LIMIT", [...planeIds], "Composition exceeds raster plane capacity");
+  const visualSources = new Set(clips.map(clip => clip.source_id)); const audioSources = new Set(audio.map(clip => clip.source_id));
+  if (visualSources.size * 2 + audioSources.size * 8 + planeIds.size * 2 > compositionLimits.maxInputArguments) fail("LIMIT", [...clips.map(clip => clip.id), ...audio.map(clip => clip.id)], "Composition inputs exceed supervised argument capacity");
+  const transitions = (document.timeline.transitions ?? []).map(transition => {
+    const right = clips.find(clip => clip.id === transition.right_clip_id)!;
+    const window = creationTransitionWindow(transition, right.start_frame);
+    return { id: transition.id, left_clip_id: transition.left_clip_id, right_clip_id: transition.right_clip_id, duration_frames: transition.duration_frames, start_frame: window.start_frame, end_frame: window.end_frame };
+  });
+  const job = mediaJobSchema.safeParse({
+    schema_version: 1, kind: "composition", operation: "compose_exact_timeline", document,
+    work: { id: document.id, revision: document.revision }, output_spec, gap_policy: "reject", output,
+    sources: sources.filter(source => used.has(key(source.original))), scenes, clips, transitions, audio,
+    audio_policy: { sample_rate: 48000, channels: 2, channel_conversion: "duplicate_mono_preserve_stereo", normalize: false, limiter: { limit: 0.95, attack_ms: 5, release_ms: 50, auto_level: false, compensate_latency: true } },
+  });
+  if (!job.success || job.data.kind !== "composition") fail("LIMIT", [document.id], "Compiled job exceeds strict numeric capacity");
+  return freeze(job.data as CompositionJob);
+}

@@ -1,0 +1,57 @@
+{
+  "analyzed_assets": [
+    {
+      "asset_id": "asset:image:1",
+      "description": "A bright cover",
+      "kind": "image"
+    },
+    {
+      "asset_id": "asset:video:2",
+      "description": "Video asset (analysis failed)",
+      "kind": "video"
+    }
+  ],
+  "duration_seconds": 4,
+  "frame_count": 3,
+  "pipeline": "asset-based@1.0.0",
+  "resolved_assets": [
+    "asset:image:1",
+    "asset:video:2",
+    "asset:image:1"
+  ],
+  "storyboard": {
+    "canvas": {
+      "height": 1920,
+      "width": 1080
+    },
+    "frames": [
+      {
+        "asset_id": "asset:image:1",
+        "duration_seconds": 2,
+        "index": 0,
+        "media_type": "image",
+        "narration": "First narration. Second narration."
+      },
+      {
+        "asset_id": "asset:video:2",
+        "duration_seconds": 1,
+        "index": 1,
+        "media_type": "video",
+        "narration": "Third narration."
+      },
+      {
+        "asset_id": "asset:image:1",
+        "duration_seconds": 1,
+        "index": 2,
+        "media_type": "image",
+        "narration": "Fourth narration."
+      }
+    ],
+    "template": "1080x1920/asset_default.html",
+    "total_duration_seconds": 4
+  },
+  "title": "Collection",
+  "warnings": [
+    "storyboard"
+  ]
+}

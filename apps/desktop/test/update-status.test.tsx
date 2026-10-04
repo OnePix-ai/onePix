@@ -1,0 +1,295 @@
+// @vitest-environment happy-dom
+
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { UpdateStatusV1 } from "@onepix/contracts";
+
+import type { UpdatesApi } from "../src/preload/update-api.js";
+import { UpdateStatus } from "../src/renderer/src/features/settings/UpdateStatus.js";
+import { LocaleProvider } from "../src/renderer/src/localization/LocaleProvider.js";
+
+const CURRENT = "0.1.0";
+
+function updateHarness(initial: UpdateStatusV1) {
+  const listeners = new Set<(status: UpdateStatusV1) => void>();
+  const api: UpdatesApi = {
+    check: vi.fn(async () => initial),
+    download: vi.fn(async () => initial),
+    get: vi.fn(async () => initial),
+    restartAndInstall: vi.fn(async () => initial),
+    subscribe: vi.fn((listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    }),
+  };
+  return {
+    api,
+    emit(status: UpdateStatusV1) {
+      for (const listener of [...listeners]) listener(status);
+    },
+    listeners,
+  };
+}
+
+const states: ReadonlyArray<{
+  readonly action?: string;
+  readonly sentence: RegExp;
+  readonly status: UpdateStatusV1;
+}> = [
+  {
+    action: "Check for updates",
+    sentence: /ready to check/iu,
+    status: { current_version: CURRENT, schema_version: 1, state: "idle" },
+  },
+  {
+    sentence: /checking for updates/iu,
+    status: { current_version: CURRENT, schema_version: 1, state: "checking" },
+  },
+  {
+    action: "Check again",
+    sentence: /up to date/iu,
+    status: { current_version: CURRENT, schema_version: 1, state: "not_available" },
+  },
+  {
+    action: "Download update",
+    sentence: /version 0\.2\.0 is available/iu,
+    status: {
+      current_version: CURRENT,
+      schema_version: 1,
+      state: "available",
+      version: "0.2.0",
+    },
+  },
+  {
+    sentence: /downloading version 0\.2\.0/iu,
+    status: {
+      current_version: CURRENT,
+      percent: 42.25,
+      schema_version: 1,
+      state: "downloading",
+      version: "0.2.0",
+    },
+  },
+  {
+    action: "Restart and install",
+    sentence: /version 0\.2\.0 is ready/iu,
+    status: {
+      current_version: CURRENT,
+      schema_version: 1,
+      state: "ready",
+      version: "0.2.0",
+    },
+  },
+  {
+    action: "Restart and install",
+    sentence: /active tasks finish/iu,
+    status: {
+      current_version: CURRENT,
+      reason: "active_tasks",
+      schema_version: 1,
+      state: "deferred",
+      version: "0.2.0",
+    },
+  },
+  {
+    action: "Retry",
+    sentence: /network/iu,
+    status: {
+      code: "NETWORK",
+      current_version: CURRENT,
+      retryable: true,
+      schema_version: 1,
+      state: "error",
+    },
+  },
+];
+
+afterEach(() => cleanup());
+
+describe("UpdateStatus", () => {
+  it.each(states)("renders the $status.state state with at most one action", async ({
+    action,
+    sentence,
+    status,
+  }) => {
+    const fixture = updateHarness(status);
+    render(<UpdateStatus api={fixture.api} />);
+
+    expect(await screen.findByRole("heading", { name: "Updates" })).toBeDefined();
+    expect(screen.getByText(`Current version ${CURRENT}`)).toBeDefined();
+    expect(screen.getByText(sentence)).toBeDefined();
+    const buttons = screen.queryAllByRole("button");
+    expect(buttons).toHaveLength(action === undefined ? 0 : 1);
+    if (action !== undefined) {
+      expect(screen.getByRole("button", { name: action }).getAttribute("title"))
+        .toBe(action);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("clamps progress for both the meter and visible percentage", async () => {
+    const fixture = updateHarness({
+      current_version: CURRENT,
+      percent: 142,
+      schema_version: 1,
+      state: "downloading",
+      version: "0.2.0",
+    } as UpdateStatusV1);
+    render(<UpdateStatus api={fixture.api} />);
+
+    const progress = await screen.findByRole("progressbar", {
+      name: "Update download progress",
+    });
+    expect(progress.getAttribute("value")).toBe("100");
+    expect(screen.getByText(/100%/u)).toBeDefined();
+
+    fixture.emit({
+      current_version: CURRENT,
+      percent: -8,
+      schema_version: 1,
+      state: "downloading",
+      version: "0.2.0",
+    } as UpdateStatusV1);
+    await waitFor(() => {
+      expect(progress.getAttribute("value")).toBe("0");
+      expect(screen.getByText(/0%/u)).toBeDefined();
+    });
+  });
+
+  it.each([
+    [
+      { current_version: CURRENT, schema_version: 1, state: "idle" },
+      "Check for updates",
+      "check",
+    ],
+    [
+      {
+        current_version: CURRENT,
+        schema_version: 1,
+        state: "available",
+        version: "0.2.0",
+      },
+      "Download update",
+      "download",
+    ],
+    [
+      {
+        current_version: CURRENT,
+        reason: "active_tasks",
+        schema_version: 1,
+        state: "deferred",
+        version: "0.2.0",
+      },
+      "Restart and install",
+      "restartAndInstall",
+    ],
+    [
+      {
+        code: "NETWORK",
+        current_version: CURRENT,
+        retryable: true,
+        schema_version: 1,
+        state: "error",
+      },
+      "Retry",
+      "check",
+    ],
+  ] as const)("dispatches only the state-owned action", async (status, label, method) => {
+    const fixture = updateHarness(status as UpdateStatusV1);
+    render(<UpdateStatus api={fixture.api} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: label }));
+    expect(fixture.api[method]).toHaveBeenCalledTimes(1);
+    for (const name of ["check", "download", "restartAndInstall"] as const) {
+      if (name !== method) expect(fixture.api[name]).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps a newer subscription event over a late initial read and cleans up", async () => {
+    let resolveGet!: (status: UpdateStatusV1) => void;
+    const fixture = updateHarness({
+      current_version: CURRENT,
+      schema_version: 1,
+      state: "idle",
+    });
+    fixture.api.get = vi.fn(() => new Promise<UpdateStatusV1>((resolve) => {
+      resolveGet = resolve;
+    }));
+    const view = render(<UpdateStatus api={fixture.api} />);
+    expect(fixture.listeners.size).toBe(1);
+
+    fixture.emit({
+      current_version: CURRENT,
+      schema_version: 1,
+      state: "checking",
+    });
+    expect(await screen.findByText(/checking for updates/iu)).toBeDefined();
+    resolveGet({ current_version: CURRENT, schema_version: 1, state: "idle" });
+    await waitFor(() => {
+      expect(screen.queryByText(/ready to check/iu)).toBeNull();
+    });
+
+    view.unmount();
+    expect(fixture.listeners.size).toBe(0);
+    fixture.emit({
+      current_version: CURRENT,
+      schema_version: 1,
+      state: "not_available",
+    });
+  });
+
+  it("renders the same update workflow in Simplified Chinese", async () => {
+    const fixture = updateHarness({
+      current_version: CURRENT,
+      schema_version: 1,
+      state: "available",
+      version: "0.2.0",
+    });
+    render(
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "zh-CN" }),
+          update: async (settings) => settings,
+        }}
+      >
+        <UpdateStatus api={fixture.api} />
+      </LocaleProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "更新" })).toBeDefined();
+    expect(screen.getByText(`当前版本 ${CURRENT}`)).toBeDefined();
+    expect(screen.getByText("发现新版本 0.2.0。")).toBeDefined();
+    expect(screen.getByRole("button", { name: "下载更新" })).toBeDefined();
+  });
+
+  it("shows unavailable builds honestly without a retry action", async () => {
+    const fixture = updateHarness({
+      code: "UNAVAILABLE",
+      current_version: CURRENT,
+      retryable: false,
+      schema_version: 1,
+      state: "error",
+    });
+    render(<UpdateStatus api={fixture.api} />);
+
+    expect(await screen.findByText(/unavailable in this build/iu)).toBeDefined();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("fails closed when status events cannot be subscribed", async () => {
+    const fixture = updateHarness({
+      current_version: CURRENT,
+      schema_version: 1,
+      state: "idle",
+    });
+    fixture.api.subscribe = vi.fn(() => {
+      throw new Error("subscription unavailable");
+    });
+    render(<UpdateStatus api={fixture.api} />);
+
+    expect(await screen.findByText(/update status is unavailable/iu)).toBeDefined();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});

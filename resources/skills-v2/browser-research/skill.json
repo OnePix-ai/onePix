@@ -1,0 +1,54 @@
+{
+  "capabilities": [
+    "research.browser"
+  ],
+  "dependencies": {
+    "commands": [
+      {
+        "id": "browser.open",
+        "version": "1.0.0"
+      },
+      {
+        "id": "browser.read",
+        "version": "1.0.0"
+      },
+      {
+        "id": "browser.find",
+        "version": "1.0.0"
+      },
+      {
+        "id": "browser.follow",
+        "version": "1.0.0"
+      },
+      {
+        "id": "browser.close",
+        "version": "1.0.0"
+      }
+    ],
+    "skills": [
+      {
+        "id": "web-research",
+        "version": "1.0.0"
+      }
+    ]
+  },
+  "description": "Open and inspect public HTTPS sources in an isolated, read-only research browser.",
+  "execution": {
+    "completion_artifact_kinds": [
+      "research-dossier"
+    ],
+    "max_retries": 1,
+    "max_turns": 12,
+    "worker_role": "browser-research-worker"
+  },
+  "id": "browser-research",
+  "permissions": {
+    "browser": true,
+    "credential_slots": [],
+    "network_hosts": [],
+    "scripts": false,
+    "workspace_prefixes": []
+  },
+  "schema_version": 2,
+  "version": "1.0.0"
+}

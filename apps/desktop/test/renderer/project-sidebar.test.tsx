@@ -1,0 +1,555 @@
+// @vitest-environment happy-dom
+
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import {
+  historyPageSchema,
+  historyTaskSummarySchema,
+  type HistoryProjectGroupV1,
+  type HistoryTaskSummaryV1,
+  type RendererProjectSummaryV1,
+  type TaskCreationPresetV1,
+} from "@onepix/contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { OnePixApi } from "../../src/preload/api.js";
+import { ProjectSidebar } from "../../src/renderer/src/features/projects/ProjectSidebar.js";
+import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
+
+const testDirectory = dirname(fileURLToPath(import.meta.url));
+const appCss = readFileSync(join(testDirectory, "../../src/renderer/src/app.css"), "utf8");
+const PROJECT_A = `project_${"a".repeat(26)}`;
+const PROJECT_B = `project_${"b".repeat(26)}`;
+const SELECTION = `project_selection_${"c".repeat(26)}`;
+const SIMILAR_PRESET: TaskCreationPresetV1 = {
+  configuration: {
+    kind: "motion",
+    parameters: { duration: 5 },
+    selection: {
+      model_id: "motion-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "motion-provider",
+    },
+  },
+  draft: { kind: "motion", prompt: "缓慢推近" },
+  kind: "motion",
+  project_id: PROJECT_A,
+  schema_version: 1,
+  source_task_id: "task_sidebar_completed",
+  source_display_title: "品牌短片 v2",
+  warnings: ["images_omitted"],
+};
+
+function deferred<Value>(): {
+  readonly promise: Promise<Value>;
+  readonly resolve: (value: Value) => void;
+} {
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function project(
+  projectId: string,
+  displayName: string,
+  availability: RendererProjectSummaryV1["availability"] = "available",
+  revision = 1,
+): RendererProjectSummaryV1 {
+  return {
+    availability,
+    display_name: displayName,
+    project_id: projectId,
+    revision,
+    schema_version: 1,
+  } as RendererProjectSummaryV1;
+}
+
+function task(overrides: Partial<HistoryTaskSummaryV1> = {}): HistoryTaskSummaryV1 {
+  return historyTaskSummarySchema.parse({
+    completed_at: "2026-08-14T02:01:00.000Z",
+    created_at: "2026-08-14T02:00:00.000Z",
+    diagnostic_code: null,
+    duration_seconds: 60,
+    export_available: true,
+    frame_count: 3,
+    has_final_video: true,
+    persistence_warning: false,
+    pipeline_id: "standard",
+    resumable: false,
+    schema_version: 1,
+    status: "completed",
+    task_id: "task_sidebar_completed",
+    title: "品牌短片 v2",
+    updated_at: "2026-08-14T02:01:00.000Z",
+    ...overrides,
+  });
+}
+
+function page(items: readonly HistoryTaskSummaryV1[]) {
+  const counts = {
+    cancelled: 0,
+    completed: items.filter(({ status }) => status === "completed").length,
+    failed: items.filter(({ status }) => status === "failed").length,
+    interrupted: items.filter(({ status }) => status === "interrupted").length,
+    pending: items.filter(({ status }) => status === "pending").length,
+    running: items.filter(({ status }) => status === "running").length,
+  };
+  return historyPageSchema.parse({
+    items,
+    page: 1,
+    page_size: 20,
+    schema_version: 1,
+    stats: {
+      ...counts,
+      schema_version: 1,
+      total: Object.values(counts).reduce((sum, value) => sum + value, 0),
+    },
+    total: items.length,
+    total_pages: items.length === 0 ? 0 : 1,
+  });
+}
+
+function harness(options: {
+  readonly projects?: readonly RendererProjectSummaryV1[];
+  readonly listFailure?: boolean;
+} = {}) {
+  const projects = options.projects ?? [
+    project(PROJECT_A, "春季新品"),
+    project(PROJECT_B, "失联目录", "missing", 4),
+  ];
+  const taskByGroup = new Map<string, readonly HistoryTaskSummaryV1[]>([
+    [`project:${PROJECT_A}`, [task({
+      project_id: PROJECT_A,
+      similar_task_available: true,
+    })]],
+    ["other", [task({
+      completed_at: null,
+      duration_seconds: null,
+      export_available: false,
+      frame_count: 0,
+      has_final_video: false,
+      project_id: undefined,
+      status: "running",
+      task_id: "task_sidebar_running",
+      title: "临时口播测试",
+      updated_at: "2026-08-14T02:00:30.000Z",
+    })]],
+  ]);
+  const groupKey = (group: HistoryProjectGroupV1 | undefined): string =>
+    group?.kind === "project" ? `project:${group.project_id}` : "other";
+  const api = {
+    history: {
+      deleteTask: vi.fn<OnePixApi["history"]["deleteTask"]>(async (taskId) => ({
+        schema_version: 1,
+        status: "deleted",
+        task_id: taskId,
+      })),
+      list: vi.fn<OnePixApi["history"]["list"]>(async (query) =>
+        page(taskByGroup.get(groupKey(query.group)) ?? [])
+      ),
+      get: vi.fn<OnePixApi["history"]["get"]>(async () => ({
+        creation_preset: SIMILAR_PRESET,
+      } as never)),
+    } as unknown as OnePixApi["history"],
+    project: {
+      create: vi.fn<OnePixApi["project"]["create"]>(async (_selection, name) =>
+        project(`project_${"d".repeat(26)}`, name)
+      ),
+      list: vi.fn<OnePixApi["project"]["list"]>(async () => {
+        if (options.listFailure === true) throw new Error("closed failure");
+        return projects;
+      }),
+      pickFolder: vi.fn<OnePixApi["project"]["pickFolder"]>(async () => ({
+        derived_display_name: "新目录项目",
+        expires_at: "2099-01-01T00:00:00.000Z",
+        selection_id: SELECTION,
+      })),
+      relocate: vi.fn<OnePixApi["project"]["relocate"]>(async (id) =>
+        project(id, "失联目录", "available", 5)
+      ),
+      remove: vi.fn<OnePixApi["project"]["remove"]>(async () => ({ removed: true })),
+      rename: vi.fn<OnePixApi["project"]["rename"]>(async (id, name, revision) =>
+        project(id, name, "available", revision + 1)
+      ),
+      renameTask: vi.fn<OnePixApi["project"]["renameTask"]>(async (taskId, title) => ({
+        created_at: "2026-08-14T02:00:00.000Z",
+        display_title: title,
+        output_policy: "global",
+        revision: 2,
+        schema_version: 1,
+        task_id: taskId,
+        updated_at: "2026-08-14T02:02:00.000Z",
+      })),
+    } as unknown as OnePixApi["project"],
+  };
+  return { api, taskByGroup };
+}
+
+function renderSidebar(
+  api: ReturnType<typeof harness>["api"],
+  overrides: Partial<React.ComponentProps<typeof ProjectSidebar>> = {},
+) {
+  const props: React.ComponentProps<typeof ProjectSidebar> = {
+    api,
+    destination: { kind: "new-task" },
+    newTaskDisabled: false,
+    onNavigate: vi.fn(),
+    onNewTask: vi.fn(),
+    onNewTaskForProject: vi.fn(),
+    onProjectRemoved: vi.fn(),
+    onProjectsChanged: vi.fn(),
+    ...overrides,
+  };
+  const localized = (
+    nextProps: React.ComponentProps<typeof ProjectSidebar>,
+  ): React.JSX.Element => (
+    <LocaleProvider
+      settings={{
+        get: async () => ({ ui_language: "zh-CN" }),
+        update: async (settings) => settings,
+      }}
+      systemLanguages={["zh-CN"]}
+    >
+      <ProjectSidebar {...nextProps} />
+    </LocaleProvider>
+  );
+  const rendered = render(localized(props));
+  return {
+    ...props,
+    rerenderSidebar: (
+      next: Partial<React.ComponentProps<typeof ProjectSidebar>>,
+    ) => rendered.rerender(localized({ ...props, ...next })),
+  };
+}
+
+afterEach(() => cleanup());
+
+describe("ProjectSidebar", () => {
+  it("searches the durable task index and keeps group labels non-navigable", async () => {
+    const { api } = harness();
+    const firstId = `task_session_${"e".repeat(26)}` as const;
+    const secondId = `task_session_${"f".repeat(26)}` as const;
+    const list = vi.fn<OnePixApi["taskSession"]["list"]>(async (request) => ({
+      items: [request.cursor === undefined ? {
+        created_at: "2026-09-02T00:00:00.000Z",
+        display_title: "兔子短片",
+        kind: "agent" as const,
+        output_policy: "global" as const,
+        phase: "conversing" as const,
+        project_id: PROJECT_A,
+        revision: 1,
+        run_count: 0,
+        schema_version: 1 as const,
+        task_session_id: firstId,
+        updated_at: "2026-09-02T00:00:01.000Z",
+      } : {
+        created_at: "2026-09-02T00:00:02.000Z",
+        display_title: "兔子短片续集",
+        kind: "manual" as const,
+        output_policy: "global" as const,
+        phase: "idle" as const,
+        revision: 2,
+        run_count: 1,
+        schema_version: 1 as const,
+        task_session_id: secondId,
+        updated_at: "2026-09-02T00:00:03.000Z",
+      }],
+      ...(request.cursor === undefined ? { next_cursor: firstId } : {}),
+      schema_version: 1 as const,
+    }));
+    Object.assign(api, { taskSession: { list } });
+    const rendered = renderSidebar(api);
+
+    expect(await screen.findByText("春季新品")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "春季新品" })).toBeNull();
+    await userEvent.type(screen.getByRole("searchbox", { name: "搜索任务" }), "兔子");
+    const results = await screen.findByRole("region", { name: "任务搜索结果" });
+    expect(await within(results).findByText("春季新品")).toBeDefined();
+    expect(within(results).queryByRole("button", { name: "春季新品" })).toBeNull();
+    expect(within(results).getByText("其他")).toBeDefined();
+    expect(within(results).queryByRole("button", { name: "其他" })).toBeNull();
+    expect(within(results).getByRole("button", { name: "兔子短片" })).toBeDefined();
+    expect(within(results).getByRole("button", { name: "兔子短片续集" })).toBeDefined();
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({
+      cursor: firstId,
+      search: "兔子",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "兔子短片" }));
+    expect(rendered.onNavigate).toHaveBeenCalledWith({
+      kind: "task-session",
+      task_session_id: firstId,
+    });
+  });
+
+  it("keeps project and Other group labels static while preserving row controls", async () => {
+    const { api } = harness();
+    const rendered = renderSidebar(api);
+
+    const projectLabel = await screen.findByText("春季新品");
+    const otherLabel = screen.getByText("其他");
+    expect(projectLabel.closest(".project-row-label")?.tagName).toBe("SPAN");
+    expect(otherLabel.closest(".project-row-label")?.tagName).toBe("SPAN");
+    expect(screen.queryByRole("button", { name: "春季新品" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "其他" })).toBeNull();
+    expect(screen.getByRole("button", { name: "展开春季新品" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "收起其他" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "在春季新品中新建任务" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "春季新品更多操作" })).toBeDefined();
+    expect(appCss).toMatch(/\.project-row-label\s*\{[^}]*cursor:\s*default;/u);
+    expect(rendered.onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("places task search directly between New Task and the project heading", async () => {
+    const { api } = harness();
+    renderSidebar(api);
+
+    const sidebar = await screen.findByTestId("project-sidebar");
+    expect([...sidebar.children].slice(0, 3).map((element) => element.className)).toEqual([
+      "new-task-button",
+      "task-search-field",
+      "project-section-heading",
+    ]);
+  });
+
+  it("disables global and project quick creation while a task workflow is active", async () => {
+    const { api } = harness();
+    renderSidebar(api, { newTaskDisabled: true });
+
+    expect((await screen.findByRole("button", { name: "新任务" }) as HTMLButtonElement).disabled)
+      .toBe(true);
+    expect((screen.getByRole("button", {
+      name: "在春季新品中新建任务",
+    }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", {
+      name: "在失联目录中新建任务",
+    }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("loads projects and keeps New Task, the maximum scroll tree, Other, and bottom configuration in exact order", async () => {
+    const { api } = harness();
+    renderSidebar(api);
+
+    const sidebar = await screen.findByTestId("project-sidebar");
+    expect(within(sidebar).getByRole("button", { name: "新任务" })).toBeDefined();
+    expect(within(sidebar).getByText("项目")).toBeDefined();
+    expect(within(sidebar).getByText("春季新品")).toBeDefined();
+    expect(within(sidebar).getByText("其他")).toBeDefined();
+    const configuration = within(sidebar).getByTestId("configuration-nav");
+    expect([...configuration.querySelectorAll("button")].map(({ textContent }) => textContent))
+      .toEqual(["样式", "记忆", "知识", "技能", "设置"]);
+    expect(within(sidebar).queryByText("配置")).toBeNull();
+    expect(sidebar.children[3]?.classList.contains("project-scroll-region")).toBe(true);
+    expect(sidebar.children[4]).toBe(configuration);
+    expect(api.project.list).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps loading, empty, and bounded failure states inside the project scroll region", async () => {
+    const empty = harness({ projects: [] });
+    const rendered = renderSidebar(empty.api);
+    const region = await screen.findByTestId("project-scroll-region");
+    expect(within(region).getByText("还没有项目")).toBeDefined();
+    cleanup();
+
+    const failed = harness({ listFailure: true });
+    renderSidebar(failed.api);
+    expect((await screen.findByRole("alert")).textContent).toContain("项目暂时不可用");
+    expect(screen.getByTestId("project-scroll-region").contains(screen.getByRole("alert")))
+      .toBe(true);
+    expect(screen.getByText("其他")).toBeDefined();
+    expect(await screen.findByText("临时口播测试")).toBeDefined();
+    expect(rendered).toBeDefined();
+  });
+
+  it("loads only expanded groups through the real grouped History query before pagination", async () => {
+    const { api } = harness();
+    renderSidebar(api);
+
+    await screen.findByText("春季新品");
+    await waitFor(() => expect(api.history.list).toHaveBeenCalledWith({
+      group: { kind: "other" },
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort: "created_desc",
+    }));
+    expect(await screen.findByText("临时口播测试")).toBeDefined();
+    expect(api.history.list).not.toHaveBeenCalledWith(expect.objectContaining({
+      group: { kind: "project", project_id: PROJECT_A },
+    }));
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "展开春季新品" }));
+    expect(await screen.findByText("品牌短片 v2")).toBeDefined();
+    expect(api.history.list).toHaveBeenCalledWith({
+      group: { kind: "project", project_id: PROJECT_A },
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort: "created_desc",
+    });
+  });
+
+  it("places reusable-task creation before the overflow menu and loads the exact preset", async () => {
+    const { api } = harness();
+    const onCreateSimilar = vi.fn(() => true);
+    renderSidebar(api, { onCreateSimilar });
+
+    await userEvent.click(await screen.findByRole("button", { name: "展开春季新品" }));
+    const create = await screen.findByRole("button", {
+      name: "基于 品牌短片 v2 新建同类任务",
+    });
+    const menu = screen.getByRole("button", { name: "品牌短片 v2更多操作" });
+    const menuShell = menu.closest(".row-action-menu");
+    const row = create.closest(".project-task-row");
+    expect(row).not.toBeNull();
+    expect(menuShell).not.toBeNull();
+    expect([...row!.children].indexOf(create)).toBeLessThan(
+      [...row!.children].indexOf(menuShell!),
+    );
+
+    await userEvent.click(create);
+    await waitFor(() => expect(api.history.get).toHaveBeenCalledWith(
+      "task_sidebar_completed",
+    ));
+    expect(onCreateSimilar).toHaveBeenCalledWith(SIMILAR_PRESET);
+  });
+
+  it("creates a folder project only after confirmation and opens a new task for it", async () => {
+    const { api } = harness();
+    const props = renderSidebar(api);
+    const user = userEvent.setup();
+    await screen.findByText("春季新品");
+
+    await user.click(screen.getByRole("button", { name: "新建文件夹项目" }));
+    expect(api.project.pickFolder).toHaveBeenCalledTimes(1);
+    const name = await screen.findByRole("textbox", { name: "项目名称" });
+    expect((name as HTMLInputElement).value).toBe("新目录项目");
+    await user.clear(name);
+    await user.type(name, "发布会项目");
+    await user.click(screen.getByRole("button", { name: "创建并打开" }));
+
+    await waitFor(() => expect(api.project.create).toHaveBeenCalledTimes(1));
+    expect(api.project.create).toHaveBeenCalledWith(SELECTION, "发布会项目");
+    expect(props.onNewTaskForProject).toHaveBeenCalledWith(`project_${"d".repeat(26)}`);
+    expect(props.onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("does not let a stale initial project list overwrite a newly created project", async () => {
+    const { api } = harness();
+    const initialList = deferred<readonly RendererProjectSummaryV1[]>();
+    const existing = project(PROJECT_A, "春季新品");
+    const created = project(`project_${"d".repeat(26)}`, "新目录项目");
+    vi.mocked(api.project.list)
+      .mockReturnValueOnce(initialList.promise)
+      .mockResolvedValueOnce([existing, created]);
+    renderSidebar(api);
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "新建文件夹项目" }));
+    await user.click(await screen.findByRole("button", { name: "创建并打开" }));
+    expect(await screen.findByText("新目录项目")).toBeDefined();
+
+    await act(async () => {
+      initialList.resolve([existing]);
+      await initialList.promise;
+    });
+    expect(await screen.findByText("春季新品")).toBeDefined();
+    expect(screen.getByText("新目录项目")).toBeDefined();
+    expect(api.project.list).toHaveBeenCalledTimes(2);
+  });
+
+  it("reloads expanded grouped history when a completed execution advances the refresh revision", async () => {
+    const { api, taskByGroup } = harness({ projects: [] });
+    const rendered = renderSidebar(api, { historyRefreshRevision: 0 });
+    expect(await screen.findByText("临时口播测试")).toBeDefined();
+    const completed = task({
+      project_id: undefined,
+      task_id: "task_sidebar_newly_completed",
+      title: "刚完成的全局任务",
+    });
+    taskByGroup.set("other", [completed]);
+
+    rendered.rerenderSidebar({ historyRefreshRevision: 1 });
+
+    expect(await screen.findByText("刚完成的全局任务")).toBeDefined();
+    expect(api.history.list).toHaveBeenCalledTimes(2);
+  });
+
+  it("picker cancellation creates nothing and expired selection returns one inline error", async () => {
+    const cancelled = harness();
+    vi.mocked(cancelled.api.project.pickFolder).mockResolvedValueOnce(undefined);
+    renderSidebar(cancelled.api);
+    await screen.findByText("春季新品");
+    await userEvent.setup().click(screen.getByRole("button", { name: "新建文件夹项目" }));
+    await waitFor(() => expect(cancelled.api.project.pickFolder).toHaveBeenCalledTimes(1));
+    expect(cancelled.api.project.create).not.toHaveBeenCalled();
+    cleanup();
+
+    const expired = harness();
+    vi.mocked(expired.api.project.create).mockRejectedValueOnce({
+      code: "PROJECT_INVALID_SELECTION",
+    });
+    renderSidebar(expired.api);
+    const user = userEvent.setup();
+    await screen.findByText("春季新品");
+    await user.click(screen.getByRole("button", { name: "新建文件夹项目" }));
+    await user.click(await screen.findByRole("button", { name: "创建并打开" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("文件夹选择已过期");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "重新选择文件夹" })).toBeDefined();
+  });
+
+  it("keeps an unavailable project visible and relocates only its matching revision", async () => {
+    const { api } = harness();
+    renderSidebar(api);
+    const user = userEvent.setup();
+    await screen.findByText("失联目录");
+    expect(screen.getByText("目录不可用")).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "重新定位失联目录" }));
+    expect(api.project.relocate).toHaveBeenCalledWith(PROJECT_B, 4);
+    await waitFor(() => expect(screen.queryByText("目录不可用")).toBeNull());
+  });
+
+  it("preserves an unavailable record when relocation is cancelled", async () => {
+    const { api } = harness();
+    vi.mocked(api.project.relocate).mockResolvedValueOnce(undefined);
+    renderSidebar(api);
+
+    await screen.findByText("失联目录");
+    await userEvent.setup().click(screen.getByRole("button", {
+      name: "重新定位失联目录",
+    }));
+
+    await waitFor(() => expect(api.project.relocate).toHaveBeenCalledWith(PROJECT_B, 4));
+    expect(screen.getByText("失联目录")).toBeDefined();
+    expect(screen.getByText("目录不可用")).toBeDefined();
+  });
+
+  it("ignores a stale relocation result after a successful project rename advances revision", async () => {
+    const { api } = harness();
+    const pendingRelocation = deferred<RendererProjectSummaryV1 | undefined>();
+    vi.mocked(api.project.relocate).mockReturnValueOnce(pendingRelocation.promise);
+    renderSidebar(api);
+    const user = userEvent.setup();
+
+    await screen.findByText("失联目录");
+    await user.click(screen.getByRole("button", { name: "重新定位失联目录" }));
+    await user.click(screen.getByRole("button", { name: "失联目录更多操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "重命名项目" }));
+    const input = screen.getByRole("textbox", { name: "重命名失联目录" });
+    await user.clear(input);
+    await user.type(input, "重新命名项目");
+    await user.click(screen.getByRole("button", { name: "保存项目名称" }));
+    expect(await screen.findByText("重新命名项目")).toBeDefined();
+
+    pendingRelocation.resolve(project(PROJECT_B, "失联目录", "available", 5));
+    await pendingRelocation.promise;
+    await waitFor(() => expect(screen.getByText("重新命名项目")).toBeDefined());
+    expect(screen.queryByText("失联目录")).toBeNull();
+  });
+});

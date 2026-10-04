@@ -1,0 +1,66 @@
+{
+  "audit": {
+    "network_calls": 0,
+    "paid_provider_calls": 0,
+    "video_generate": {
+      "capability": "first_frame_i2v",
+      "operation": "video.generate",
+      "resource_ids": [
+        "resource:first"
+      ],
+      "selection": {
+        "model_id": "fixture-i2v",
+        "provider_id": "fixture"
+      }
+    }
+  },
+  "output": {
+    "first_image": "resource:first",
+    "ignored_image_count": 1,
+    "pipeline": "image-to-video@1.0.0",
+    "prompt": "Fixture motion",
+    "selected_image_count": 2,
+    "selection": {
+      "model_id": "fixture-i2v",
+      "provider_id": "fixture"
+    },
+    "video": "video/final.mp4",
+    "warnings": []
+  },
+  "scenario_id": "i2v.first-image-only",
+  "schema_version": 1,
+  "trace": [
+    {
+      "operations": [
+        "workspace.prepare",
+        "image.validate:resource:first",
+        "image.validate:resource:ignored"
+      ],
+      "stage": "setup_environment"
+    },
+    {
+      "operations": [
+        "capability.resolve:first_frame_i2v"
+      ],
+      "stage": "resolve_capability"
+    },
+    {
+      "operations": [
+        "video.generate:resource:first"
+      ],
+      "stage": "generate_video"
+    },
+    {
+      "operations": [
+        "video.publish"
+      ],
+      "stage": "verify_and_publish"
+    },
+    {
+      "operations": [
+        "persistence.metadata"
+      ],
+      "stage": "finalize"
+    }
+  ]
+}

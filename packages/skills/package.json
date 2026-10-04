@@ -1,0 +1,16 @@
+{
+  "name": "@onepix/skills",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@onepix/agent-contracts": "workspace:*",
+    "@onepix/domain": "workspace:*",
+    "@onepix/tools": "workspace:*",
+    "zod": "4.4.3"
+  }
+}

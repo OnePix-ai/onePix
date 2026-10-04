@@ -1,0 +1,19 @@
+{
+  "name": "@onepix/library-management",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@onepix/agent-contracts": "workspace:*",
+    "@onepix/application": "workspace:*",
+    "@onepix/domain": "workspace:*",
+    "@onepix/memory": "workspace:*",
+    "@onepix/retrieval": "workspace:*",
+    "@onepix/skills": "workspace:*",
+    "zod": "4.4.3"
+  }
+}

@@ -1,0 +1,478 @@
+import {
+  modelDescriptorSchema,
+  modelIdSchema,
+  providerTemplateSchema,
+  type ModelDescriptor,
+  type ModelModality,
+  type ProviderCapability,
+  type ProviderTemplate,
+} from "@onepix/model-ports";
+import { z } from "zod";
+
+import {
+  tokenPlanModelBindingSchema,
+  type TokenPlanHarnessTool,
+  type TokenPlanModelBinding,
+  type TokenPlanProtocol,
+} from "./contracts.js";
+import {
+  tokenPlanImageParameterValidator,
+  tokenPlanTtsParameterValidator,
+  tokenPlanVideoParameterValidator,
+} from "./media-parameters.js";
+import { parseBoundedProviderJson } from "../llm/response.js";
+
+export const TOKEN_PLAN_ORIGIN =
+  "https://token-plan.cn-beijing.maas.aliyuncs.com" as const;
+export const TOKEN_PLAN_CHAT_BASE_PATH = "/compatible-mode/v1" as const;
+export const TOKEN_PLAN_IMAGE_PATH =
+  "/api/v1/services/aigc/multimodal-generation/generation" as const;
+export const TOKEN_PLAN_VIDEO_PATH =
+  "/api/v1/services/aigc/video-generation/video-synthesis" as const;
+export const TOKEN_PLAN_TASK_PATH = "/api/v1/tasks" as const;
+export const TOKEN_PLAN_TTS_PATH =
+  "/api/v1/services/audio/tts/SpeechSynthesizer" as const;
+export const TOKEN_PLAN_ADAPTER = Object.freeze({
+  id: "aliyun-token-plan",
+  version: "1.0.0",
+} as const);
+
+const TOKEN_PLAN_PROVIDER_ID = "aliyun-token-plan";
+export const TOKEN_PLAN_CATALOG_VERSION = "2026-08-23" as const;
+export const TOKEN_PLAN_PENDING_MODEL_ID = "token-plan-catalog-pending" as const;
+const TOKEN_PLAN_PARAMETER_SCHEMA = Object.freeze({
+  additionalProperties: false,
+  properties: Object.freeze({}),
+  type: "object",
+} as const);
+const TOKEN_PLAN_LIMITS = Object.freeze({
+  concurrency: 2,
+  connect_timeout_ms: 5_000,
+  first_byte_timeout_ms: 120_000,
+  idle_timeout_ms: 120_000,
+  max_attempts: 3,
+  retry_base_delay_ms: 250,
+  retry_max_delay_ms: 5_000,
+  total_timeout_ms: 180_000,
+} as const);
+
+function binding(
+  modelId: string,
+  capabilities: TokenPlanModelBinding["capabilities"],
+  inputModalities: TokenPlanModelBinding["input_modalities"],
+  protocols: readonly TokenPlanProtocol[],
+  harnessTools: readonly TokenPlanHarnessTool[] = [],
+  outputModalities: TokenPlanModelBinding["output_modalities"] = ["text", "json"],
+): TokenPlanModelBinding {
+  const chat = protocols.includes("chat-completions");
+  return tokenPlanModelBindingSchema.parse({
+    base_path: chat ? TOKEN_PLAN_CHAT_BASE_PATH : "/api/v1",
+    capabilities,
+    chat_path: chat ? "/chat/completions" : null,
+    harness_tools: harnessTools,
+    input_modalities: inputModalities,
+    model_id: modelId,
+    output_modalities: outputModalities,
+    protocols,
+  });
+}
+
+const FULL_HARNESS_TOOLS = [
+  "code_interpreter",
+  "image_search",
+  "web_extractor",
+  "web_search",
+  "web_search_image",
+] as const;
+const TEXT_HARNESS_TOOLS = [
+  "code_interpreter",
+  "web_extractor",
+  "web_search",
+] as const;
+
+const tokenPlanModelBindings = Object.freeze([
+  binding("deepseek-v4-flash-0731", ["text"], ["text"], ["chat-completions"]),
+  binding("deepseek-v4-pro", ["text"], ["text"], ["chat-completions"]),
+  binding("deepseek-v4-pro-0813", ["text"], ["text"], ["chat-completions"]),
+  binding("glm-5.2", ["text"], ["text"], ["chat-completions"]),
+  binding(
+    "happyhorse-1.1-i2v",
+    ["video"],
+    ["text", "image"],
+    ["dashscope-video-generation"],
+    [],
+    ["video"],
+  ),
+  binding(
+    "happyhorse-1.1-r2v",
+    ["video"],
+    ["text", "image", "video"],
+    ["dashscope-video-generation"],
+    [],
+    ["video"],
+  ),
+  binding(
+    "happyhorse-1.1-t2v",
+    ["video"],
+    ["text"],
+    ["dashscope-video-generation"],
+    [],
+    ["video"],
+  ),
+  binding(
+    "qwen-audio-3.0-asr-flash",
+    ["transcription"],
+    ["audio"],
+    ["dashscope-multimodal-generation"],
+    [],
+    ["text"],
+  ),
+  binding(
+    "qwen-audio-3.0-realtime-plus",
+    ["realtime-speech"],
+    ["text", "audio"],
+    ["dashscope-realtime"],
+    [],
+    ["text", "audio"],
+  ),
+  binding(
+    "qwen-audio-3.0-tts-plus",
+    ["speech"],
+    ["text"],
+    ["dashscope-speech-synthesizer"],
+    [],
+    ["audio"],
+  ),
+  binding(
+    "qwen-image-3.0-pro",
+    ["image"],
+    ["text", "image"],
+    ["dashscope-multimodal-generation"],
+    [],
+    ["image"],
+  ),
+  binding(
+    "qwen3.6-flash",
+    ["text", "vision"],
+    ["text", "image", "video"],
+    ["chat-completions"],
+  ),
+  binding(
+    "qwen3.7-max",
+    ["text"],
+    ["text"],
+    ["chat-completions", "responses"],
+    TEXT_HARNESS_TOOLS,
+  ),
+  binding(
+    "qwen3.7-plus",
+    ["text", "vision"],
+    ["text", "image", "video"],
+    ["chat-completions", "responses"],
+    FULL_HARNESS_TOOLS,
+  ),
+  binding(
+    "qwen3.8-max",
+    ["text", "vision"],
+    ["text", "image", "video"],
+    ["chat-completions", "responses"],
+    FULL_HARNESS_TOOLS,
+  ),
+  binding(
+    "wan2.7-image",
+    ["image"],
+    ["text", "image"],
+    ["dashscope-multimodal-generation"],
+    [],
+    ["image"],
+  ),
+  binding(
+    "wan2.7-image-pro",
+    ["image"],
+    ["text", "image"],
+    ["dashscope-multimodal-generation"],
+    [],
+    ["image"],
+  ),
+]);
+
+const bindingsByModelId = new Map(
+  tokenPlanModelBindings.map((modelBinding) => [
+    modelBinding.model_id,
+    modelBinding,
+  ]),
+);
+
+function descriptor(modelBinding: TokenPlanModelBinding): ModelDescriptor {
+  const parameterSchema = parameterSchemaFor(modelBinding);
+  return {
+    adapter: TOKEN_PLAN_ADAPTER,
+    capabilities: modelBinding.capabilities,
+    input_modalities: modelBinding.input_modalities,
+    ...(modelBinding.harness_tools.length === 0
+      ? {}
+      : { managed_tools: [...modelBinding.harness_tools] }),
+    model_id: modelBinding.model_id,
+    output_modalities: modelBinding.output_modalities,
+    parameter_schema: parameterSchema,
+    provider_id: TOKEN_PLAN_PROVIDER_ID,
+    verified: true,
+    version: TOKEN_PLAN_CATALOG_VERSION,
+  };
+}
+
+export function listTokenPlanModelBindings(): readonly TokenPlanModelBinding[] {
+  return tokenPlanModelBindings;
+}
+
+export function listTokenPlanReviewedModelDescriptors(): readonly ModelDescriptor[] {
+  return Object.freeze(tokenPlanModelBindings.map(descriptor));
+}
+
+export function tokenPlanModelBindingFor(modelId: string): TokenPlanModelBinding {
+  const modelBinding = bindingsByModelId.get(modelId);
+  if (modelBinding === undefined) throw new TypeError("Unknown Token Plan model");
+  return modelBinding;
+}
+
+export function tokenPlanModelBindingForDescriptor(
+  modelValue: ModelDescriptor,
+): TokenPlanModelBinding {
+  const model = modelDescriptorSchema.parse(modelValue);
+  if (
+    model.adapter.id !== TOKEN_PLAN_ADAPTER.id ||
+    model.adapter.version !== TOKEN_PLAN_ADAPTER.version ||
+    model.provider_id !== TOKEN_PLAN_PROVIDER_ID ||
+    !model.verified
+  ) {
+    throw new TypeError("Unknown Token Plan model");
+  }
+  const protocols: TokenPlanProtocol[] = [];
+  if (model.capabilities.some((capability) =>
+    capability === "text" || capability === "vision"
+  )) {
+    protocols.push("chat-completions");
+    if (model.managed_tools !== undefined && model.managed_tools.length > 0) {
+      protocols.push("responses");
+    }
+  } else if (model.capabilities.includes("image") ||
+    model.capabilities.includes("transcription")) {
+    protocols.push("dashscope-multimodal-generation");
+  } else if (model.capabilities.includes("video")) {
+    protocols.push("dashscope-video-generation");
+  } else if (model.capabilities.includes("speech")) {
+    protocols.push("dashscope-speech-synthesizer");
+  } else if (model.capabilities.includes("realtime-speech")) {
+    protocols.push("dashscope-realtime");
+  }
+  if (protocols.length === 0) throw new TypeError("Unknown Token Plan model");
+  const harnessTools = (model.managed_tools ?? []).flatMap((tool) =>
+    tokenPlanHarnessTools.has(tool as TokenPlanHarnessTool)
+      ? [tool as TokenPlanHarnessTool]
+      : []
+  );
+  return binding(
+    model.model_id,
+    model.capabilities,
+    model.input_modalities,
+    protocols,
+    harnessTools,
+    model.output_modalities,
+  );
+}
+
+export function tokenPlanPersonalTemplate(): ProviderTemplate {
+  return providerTemplateSchema.parse({
+    capabilities: [
+      "text",
+      "vision",
+      "image",
+      "video",
+      "speech",
+      "transcription",
+      "realtime-speech",
+    ],
+    display_name: "Alibaba Cloud Model Studio Token Plan Personal",
+    editable_fields: [
+      { kind: "model-id", name: "model_id" },
+      {
+        kind: "integer",
+        maximum: 300_000,
+        minimum: 30_000,
+        name: "first_byte_timeout_ms",
+      },
+      {
+        kind: "integer",
+        maximum: 300_000,
+        minimum: 30_000,
+        name: "idle_timeout_ms",
+      },
+      {
+        kind: "integer",
+        maximum: 600_000,
+        minimum: 60_000,
+        name: "total_timeout_ms",
+      },
+    ],
+    invocation_scopes: ["agent-interactive", "direct"],
+    model_catalog: {
+      descriptor_source: "provider",
+      max_models: 10_000,
+      mode: "refreshable",
+    },
+    profile_defaults: {
+      adapter: TOKEN_PLAN_ADAPTER,
+      credential_kind: "bearer",
+      enabled: false,
+      endpoint: {
+        kind: "https",
+        origin: TOKEN_PLAN_ORIGIN,
+        proxy: null,
+      },
+      limits: TOKEN_PLAN_LIMITS,
+      models: [{
+        adapter: TOKEN_PLAN_ADAPTER,
+        capabilities: ["text"],
+        input_modalities: ["text"],
+        model_id: TOKEN_PLAN_PENDING_MODEL_ID,
+        output_modalities: ["text"],
+        parameter_schema: TOKEN_PLAN_PARAMETER_SCHEMA,
+        provider_id: TOKEN_PLAN_PROVIDER_ID,
+        verified: false,
+        version: TOKEN_PLAN_CATALOG_VERSION,
+      }],
+      result_origins: [
+        "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
+      ],
+    },
+    provider_id: TOKEN_PLAN_PROVIDER_ID,
+    template_id: "aliyun-token-plan-personal",
+    template_version: 1,
+  });
+}
+
+const tokenPlanHarnessTools = new Set<TokenPlanHarnessTool>([
+  "code_interpreter",
+  "image_search",
+  "web_extractor",
+  "web_search",
+  "web_search_image",
+]);
+
+const tokenPlanOpenAiModelSchema = z.object({
+  id: modelIdSchema,
+  object: z.literal("model"),
+  owned_by: z.string().min(1).max(256).optional(),
+}).passthrough();
+
+const tokenPlanOpenAiCatalogSchema = z.object({
+  data: z.array(tokenPlanOpenAiModelSchema).min(1).max(10_000),
+  object: z.literal("list"),
+}).passthrough();
+
+const nativeOnlyReviewedModelIds = Object.freeze([
+  "deepseek-v4-pro-0813",
+  "happyhorse-1.1-i2v",
+  "happyhorse-1.1-r2v",
+  "happyhorse-1.1-t2v",
+  "qwen-audio-3.0-asr-flash",
+  "qwen-image-3.0-pro",
+] as const);
+
+export function parseTokenPlanOpenAiModelCatalog(
+  body: Uint8Array,
+): readonly ModelDescriptor[] {
+  const parsed = tokenPlanOpenAiCatalogSchema.parse(
+    parseBoundedProviderJson(body),
+  );
+  const byId = new Map<string, ModelDescriptor>();
+  for (const source of parsed.data) {
+    if (byId.has(source.id)) throw new TypeError("Duplicate Token Plan model");
+    byId.set(source.id, descriptorForDiscoveredModel(source.id));
+  }
+  for (const modelId of nativeOnlyReviewedModelIds) {
+    const modelBinding = bindingsByModelId.get(modelId);
+    if (modelBinding === undefined) throw new TypeError("Unknown Token Plan model");
+    byId.set(modelId, descriptor(modelBinding));
+  }
+  return Object.freeze([...byId.values()].sort((left, right) =>
+    left.model_id.localeCompare(right.model_id, "en")
+  ));
+}
+
+function descriptorForDiscoveredModel(modelId: string): ModelDescriptor {
+  const reviewed = bindingsByModelId.get(modelId);
+  if (reviewed !== undefined) return descriptor(reviewed);
+  const capabilities = inferCapabilitiesFromModelId(modelId);
+  const modalities = defaultModalities(capabilities);
+  const preliminary = modelDescriptorSchema.parse({
+    adapter: TOKEN_PLAN_ADAPTER,
+    capabilities,
+    input_modalities: modalities.input,
+    model_id: modelId,
+    output_modalities: modalities.output,
+    parameter_schema: TOKEN_PLAN_PARAMETER_SCHEMA,
+    provider_id: TOKEN_PLAN_PROVIDER_ID,
+    verified: true,
+    version: TOKEN_PLAN_CATALOG_VERSION,
+  });
+  return modelDescriptorSchema.parse({
+    ...preliminary,
+    parameter_schema: parameterSchemaFor(
+      tokenPlanModelBindingForDescriptor(preliminary),
+    ),
+  });
+}
+
+function inferCapabilitiesFromModelId(
+  modelId: string,
+): readonly ProviderCapability[] {
+  const category = (value: string): boolean =>
+    new RegExp(`(?:^|[-_.])${value}(?:$|[-_.])`, "u").test(modelId);
+  if (category("realtime")) return ["realtime-speech"];
+  if (category("asr") || category("transcription")) return ["transcription"];
+  if (category("tts") || category("speech")) return ["speech"];
+  if (category("image")) return ["image"];
+  if (category("video") || category("[irt]2v")) return ["video"];
+  if (category("vision") || category("vl") || category("omni")) {
+    return ["text", "vision"];
+  }
+  return ["text"];
+}
+
+function defaultModalities(capabilities: readonly ProviderCapability[]): {
+  readonly input: readonly ModelModality[];
+  readonly output: readonly ModelModality[];
+} {
+  if (capabilities.includes("realtime-speech")) {
+    return { input: ["text", "audio"], output: ["text", "audio"] };
+  }
+  if (capabilities.includes("speech")) return { input: ["text"], output: ["audio"] };
+  if (capabilities.includes("transcription")) {
+    return { input: ["audio"], output: ["text"] };
+  }
+  if (capabilities.includes("video")) return { input: ["text"], output: ["video"] };
+  if (capabilities.includes("image")) {
+    return { input: ["text", "image"], output: ["image"] };
+  }
+  if (capabilities.includes("vision")) {
+    return { input: ["text", "image", "video"], output: ["text"] };
+  }
+  return { input: ["text"], output: ["text"] };
+}
+
+function parameterSchemaFor(
+  modelBinding: TokenPlanModelBinding,
+): ModelDescriptor["parameter_schema"] {
+  if (modelBinding.capabilities.includes("image")) {
+    return tokenPlanImageParameterValidator(modelBinding).parameter_schema;
+  }
+  if (modelBinding.capabilities.includes("video")) {
+    return tokenPlanVideoParameterValidator(modelBinding)
+      .parameters.parameter_schema;
+  }
+  if (modelBinding.capabilities.includes("speech")) {
+    return tokenPlanTtsParameterValidator(modelBinding).parameter_schema;
+  }
+  return TOKEN_PLAN_PARAMETER_SCHEMA;
+}

@@ -1,0 +1,36 @@
+node_modules/
+.pnpm-store/
+dist/
+out/
+coverage/
+playwright-report/
+test-results/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+
+# Local migration and agent scratch data
+.superpowers/
+.codex/
+.worktrees/
+
+# Provisioned audited media runtimes
+.cache/ffmpeg/
+
+# Template compiler transaction workspaces
+/resources/.templates-build-*/
+/resources/.templates-backup/
+
+# Desktop build output and signing material
+/release/
+*.dmg
+*.exe
+*.blockmap
+*.p12
+*.pfx
+
+# Native filesystem guard build output
+/native/onepix-fs-guard/target/
+/.cache/native-fs-guard/

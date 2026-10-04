@@ -1,0 +1,22 @@
+import { describe, expect, it } from "vitest";
+import { executionPolicySchema, canAdvanceCreationStage } from "@onepix/domain";
+
+describe("creation execution policy", () => {
+  it("keeps direct and approved plan execution free of stage gates", () => {
+    expect(canAdvanceCreationStage({ schema_version: 1, mode: "direct", submitted_input_revision: 0 }, "final", 3, undefined)).toBe(true);
+    expect(canAdvanceCreationStage({ schema_version: 1, mode: "plan_review", approved_plan_revision: null }, "script", 3, undefined)).toBe(false);
+    expect(canAdvanceCreationStage({ schema_version: 1, mode: "plan_review", approved_plan_revision: 0 }, "final", 3, undefined)).toBe(true);
+  });
+  it("requires exact interactive stage revision or inclusive auto interval", () => {
+    const p = executionPolicySchema.parse({ schema_version: 1, mode: "interactive", auto_advance_through: "script" });
+    expect(canAdvanceCreationStage(p, "brief", 3, undefined)).toBe(true);
+    expect(canAdvanceCreationStage(p, "script", 3, undefined)).toBe(true);
+    expect(canAdvanceCreationStage(p, "assets", 3, { stage: "assets", revision: 2 })).toBe(false);
+    expect(canAdvanceCreationStage(p, "assets", 3, { stage: "script", revision: 3 })).toBe(false);
+    expect(canAdvanceCreationStage(p, "assets", 3, { stage: "assets", revision: 3 })).toBe(true);
+    expect(canAdvanceCreationStage({ schema_version: 1, mode: "interactive" }, "script", 3, { stage: "script", revision: 2 })).toBe(false);
+  });
+  it.each([{ schema_version: 1, mode: "direct" }, { schema_version: 1, mode: "plan_review" }, { schema_version: 1, mode: "interactive", approved_plan_revision: 0 }, { schema_version: 1, mode: "direct", submitted_input_revision: -1 }])("rejects incomplete or mixed authorization", (p) => {
+    expect(executionPolicySchema.safeParse(p).success).toBe(false);
+  });
+});

@@ -1,0 +1,442 @@
+import { PNG } from "pngjs";
+import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { artifactRefSchema } from "@onepix/domain";
+import { planComposition, type CompositionPlanInput } from "../src/index.js";
+import { context, digest, harness, imageBytes, imagePlan, rasterBytes, taskId } from "./composition-fixture.js";
+
+const roots: string[] = [];
+afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+it("respects ordered transparent planes, actual rounded media and output visibility", async () => {
+  const h = await harness(); roots.push(h.root);
+  const source = imageBytes([240, 0, 0]); const raw = imagePlan([source]);
+  h.values.set(raw.sources[0]!.artifact.digest, source);
+  const under = rasterBytes([0, 0, 240], { x: 0, y: 0, width: 159, height: 89 });
+  const flash = rasterBytes([0, 240, 0], { x: 70, y: 35, width: 20, height: 20 });
+  const raster = (id: string, bytes: Uint8Array, coordinate_space: "scene" | "output", start_frame: number, duration_frames: number) => {
+    const artifact = artifactRefSchema.parse({ schema_version: 1, id: `art_${id.repeat(26)}`, task_id: taskId, kind: "image", digest: digest(bytes) });
+    h.values.set(artifact.digest, bytes);
+    return { kind: "raster" as const, id, artifact, revision: 0, coordinate_space, start_frame, duration_frames };
+  };
+  const scenes = [{ shot_id: "shot_1", background: "#000000", media: { rect: { x: 40, y: 20, width: 80, height: 40 }, fit: "cover", position: "center", corner_radius_px: 10 }, layers: [raster("u", under, "scene", 0, 30), { kind: "media" }, raster("f", flash, "output", 2, 2)] }];
+  const result = await h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output, scenes }), context);
+  if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+  const path = join(h.workspace.inputs, "planes.mp4"); await writeFile(path, h.published.get(result.artifact.digest)!);
+  const decoded = await h.run(["-i", path, "-an", "-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo"], "rgb");
+  const pixel = (frame: number, x: number, y: number) => [...decoded.bytes.subarray((frame * 160 * 90 + y * 160 + x) * 3, (frame * 160 * 90 + y * 160 + x) * 3 + 3)];
+  for (const frame of [0, 1, 4, 29]) expect(pixel(frame, 80, 45)[0]).toBeGreaterThan(220);
+  for (const frame of [2, 3]) expect(pixel(frame, 80, 45)[1]).toBeGreaterThan(220);
+  expect(pixel(0, 41, 21)[2]).toBeGreaterThan(200);
+  expect(pixel(0, 10, 10)[2]).toBeGreaterThan(220);
+  expect(result.evidence.rasters.map(plane => plane.id)).toEqual(["u", "f"]);
+}, 60_000);
+
+it("publishes nothing for cancellation or source bytes with the wrong digest", async () => {
+  const h = await harness(); roots.push(h.root);
+  const source = imageBytes([240, 0, 0]); const raw = imagePlan([source]);
+  const controller = new AbortController(); controller.abort();
+  await expect(h.executor.execute(raw.job, { ...context, signal: controller.signal })).rejects.toMatchObject({ diagnostic: { code: "MEDIA_CANCELLED" } });
+  h.values.set(raw.sources[0]!.artifact.digest, imageBytes([0, 0, 240]));
+  await expect(h.executor.execute(raw.job, context)).rejects.toMatchObject({ diagnostic: { code: "MEDIA_INPUT_INVALID" } });
+  expect(h.records).toHaveLength(0);
+}, 60_000);
+it("publishes a real exact-frame silent composition", async () => {
+  const h = await harness(); roots.push(h.root);
+  const bytes = [imageBytes([240, 0, 0]), imageBytes([0, 0, 240])];
+  const { job } = imagePlan(bytes);
+  job.sources.forEach((source, i) => h.values.set(source.artifact.digest, bytes[i]!));
+  const result = await h.executor.execute(job, context);
+  expect(result.kind).toBe("composition-artifact");
+  if (result.kind !== "composition-artifact") throw new Error("Expected measured composition");
+  expect(result.evidence.video).toMatchObject({ width: 160, height: 90, frames: 60, fps: { numerator: 30, denominator: 1 } });
+  expect(result.evidence.audio).toBeNull();
+  expect(h.records).toHaveLength(1);
+}, 60_000);
+
+it.each(["jpeg", "webp", "oriented-jpeg"])("decodes actual %s still pixels while retaining the original source bytes", async format => {
+  const h = await harness(); roots.push(h.root);
+  const png = imageBytes([25, 45, 60], 192, 96, true); const inputPath = join(h.workspace.inputs, "source.png"); await writeFile(inputPath, png);
+  const encoded = await h.run(["-i", inputPath, "-frames:v", "1", ...(format === "webp" ? ["-c:v", "libwebp", "-lossless", "1"] : ["-c:v", "mjpeg", "-q:v", "2", "-update", "1"])], format === "webp" ? "webp" : "jpg");
+  let bytes = encoded.bytes;
+  if (format === "oriented-jpeg") {
+    const exif = Buffer.alloc(32); exif.write("Exif\0\0", 0, "binary"); exif.write("II", 6); exif.writeUInt16LE(42, 8); exif.writeUInt32LE(8, 10); exif.writeUInt16LE(1, 14); exif.writeUInt16LE(0x112, 16); exif.writeUInt16LE(3, 18); exif.writeUInt32LE(1, 20); exif.writeUInt16LE(6, 24);
+    bytes = Buffer.concat([bytes.subarray(0, 2), Buffer.from([255, 225, 0, 34]), exif, bytes.subarray(2)]);
+  }
+  const raw = imagePlan([png]); const artifact = artifactRefSchema.parse({ ...raw.sources[0]!.artifact, digest: digest(bytes) });
+  h.values.set(artifact.digest, bytes);
+  const inspected = await h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: artifact }, context);
+  if (inspected.kind !== "composition-source") throw new Error("Expected still evidence");
+  const width = format === "oriented-jpeg" ? 96 : 192; const height = format === "oriented-jpeg" ? 192 : 96;
+  expect(inspected.evidence).toMatchObject({ kind: "image", width, height, orientation: format === "oriented-jpeg" ? 6 : 1 });
+  raw.document.brief.output = { ...raw.document.brief.output, width, height };
+  raw.document.artifacts[0] = { ...raw.document.artifacts[0]!, kind: "image", content: artifact, digest: artifact.digest };
+  raw.sources[0] = { original: { ...raw.sources[0]!.original, digest: artifact.digest }, artifact, evidence: inspected.evidence };
+  const result = await h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output }), context);
+  if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+  expect(result.evidence.sources[0]!.artifact.digest).toBe(digest(bytes));
+  const path = join(h.workspace.inputs, "still.mp4"); await writeFile(path, h.published.get(result.artifact.digest)!);
+  const decoded = await h.run(["-i", path, "-frames:v", "1", "-an", "-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo"], "rgb");
+  const x = format === "oriented-jpeg" ? 47 : 75; const y = format === "oriented-jpeg" ? 75 : 48;
+  expect(decoded.bytes[(y * width + x) * 3]).toBeGreaterThan(230);
+}, 60_000);
+
+it("rejects actual animated WebP and corrupt still containers without publication", async () => {
+  const h = await harness(); roots.push(h.root);
+  const animated = await h.run(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=2", "-frames:v", "2", "-c:v", "libwebp_anim", "-loop", "0"], "webp");
+  const artifact = (bytes: Uint8Array) => artifactRefSchema.parse({ schema_version: 1, id: `art_${"b".repeat(26)}`, task_id: taskId, kind: "image", digest: digest(bytes) });
+  const animationRef = artifact(animated.bytes); h.values.set(animationRef.digest, animated.bytes);
+  await expect(h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: animationRef }, context)).rejects.toMatchObject({ diagnostic: { composition_code: "MISSING_CONTENT", affected_ids: [animationRef.id] } });
+  for (const bytes of [Buffer.from([255, 216, 255, 225, 127, 255, 1]), Buffer.from("RIFF\xff\xff\xff\x7fWEBPVP8X", "binary")]) {
+    const ref = artifact(bytes); h.values.set(ref.digest, bytes);
+    await expect(h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: ref }, context)).rejects.toMatchObject({ diagnostic: { composition_code: "SOURCE_TIMING", affected_ids: [ref.id] } });
+  }
+  expect(h.records).toHaveLength(0);
+}, 60_000);
+
+it.each([{ numerator: 30, denominator: 1 }, { numerator: 30000, denominator: 1001 }])("renders exact odd crossfade weights and internal dual handles at $numerator/$denominator", async fps => {
+  const h = await harness(); roots.push(h.root);
+  const bytes = [imageBytes([240, 0, 0]), imageBytes([0, 0, 240]), imageBytes([0, 240, 0])];
+  const raw = imagePlan(bytes, fps);
+  raw.document.timeline.transitions = [
+    { id: "fade_1", kind: "crossfade", left_clip_id: "clip_1", right_clip_id: "clip_2", duration_frames: 5 },
+    { id: "fade_2", kind: "crossfade", left_clip_id: "clip_2", right_clip_id: "clip_3", duration_frames: 7 },
+  ];
+  raw.sources.forEach((source, i) => h.values.set(source.artifact.digest, bytes[i]!));
+  const result = await h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output }), context);
+  if (result.kind !== "composition-artifact") throw new Error("Expected measured composition");
+  expect(result.evidence.video.frames).toBe(90);
+  const path = join(h.workspace.inputs, "composed.mp4"); await writeFile(path, h.published.get(result.artifact.digest)!);
+  const decoded = await h.run(["-i", path, "-an", "-vf", "select='between(n,27,33)'", "-fps_mode", "passthrough", "-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo"], "rgb");
+  expect(decoded.bytes.length).toBe(7 * 160 * 90 * 3);
+  for (const [i, incoming] of [0, 0, 0.2, 0.4, 0.6, 0.8, 1].entries()) {
+    const offset = i * 160 * 90 * 3 + (45 * 160 + 80) * 3;
+    expect(Math.abs(decoded.bytes[offset]! - 240 * (1 - incoming))).toBeLessThan(8);
+    expect(Math.abs(decoded.bytes[offset + 2]! - 240 * incoming)).toBeLessThan(8);
+  }
+}, 60_000);
+
+it.each([false, true])("measures actual image movement before overlays (marker=$0)", async marker => {
+  const h = await harness(); roots.push(h.root);
+  const bytes = imageBytes([25, 45, 60], 192, 96, marker);
+  const raw = imagePlan([bytes]);
+  raw.document.shots[0]!.visual_requirement = { motion: "required", description: "Move across the marker" };
+  raw.document.shots[0]!.visual_motion = { kind: "image_pan_zoom", interpolation: "linear", from: { center_x: 0.5, center_y: 0.5, zoom: 1 }, to: { center_x: 0.65, center_y: 0.5, zoom: 2 } };
+  h.values.set(raw.sources[0]!.artifact.digest, bytes);
+  const execute = h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output }), context);
+  if (!marker) {
+    await expect(execute).rejects.toMatchObject({ diagnostic: { composition_code: "MOTION_UNFULFILLED", affected_ids: ["clip_1"] } });
+    expect(h.records).toHaveLength(0);
+  } else {
+    const result = await execute; if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+    expect(result.evidence.motion[0]).toMatchObject({ moving: true, compared_frames: 30, sample_width: 64, sample_height: 64 });
+  }
+}, 60_000);
+
+it.each(["#FFFFFF", "#000000"])("measures transparent black subject movement against the authored %s background", async background => {
+  const h = await harness(); roots.push(h.root);
+  const png = new PNG({ width: 192, height: 96 });
+  for (let y = 30; y < 66; y++) for (let x = 65; x < 90; x++) png.data.set([0, 0, 0, 255], (y * 192 + x) * 4);
+  const bytes = PNG.sync.write(png); const raw = imagePlan([bytes]);
+  h.values.set(raw.sources[0]!.artifact.digest, bytes);
+  raw.document.shots[0]!.visual_requirement = { motion: "required", description: "Visible black subject movement" };
+  raw.document.shots[0]!.visual_motion = { kind: "image_pan_zoom", interpolation: "linear", from: { center_x: 0.5, center_y: 0.5, zoom: 1 }, to: { center_x: 0.65, center_y: 0.5, zoom: 2 } };
+  const scenes = [{ shot_id: "shot_1", background, media: { rect: { x: 0, y: 0, width: 160, height: 90 }, fit: "contain", position: "center", corner_radius_px: 0 }, layers: [{ kind: "media" }] }];
+  const execute = h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output, scenes }), context);
+  if (background === "#000000") {
+    await expect(execute).rejects.toMatchObject({ diagnostic: { composition_code: "MOTION_UNFULFILLED", affected_ids: ["clip_1"] } });
+    expect(h.records).toHaveLength(0); return;
+  }
+  const result = await execute; if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+  expect(result.evidence.motion[0]).toMatchObject({ moving: true, compared_frames: 30, threshold: 0.5 });
+  expect(result.evidence.motion[0]!.max_mean_difference).toBeGreaterThan(0.5);
+  const path = join(h.workspace.inputs, "alpha-motion.mp4"); await writeFile(path, h.published.get(result.artifact.digest)!);
+  const decoded = await h.run(["-i", path, "-an", "-c:v", "rawvideo", "-pix_fmt", "gray", "-f", "rawvideo"], "gray");
+  const pixels = 160 * 90; expect(decoded.bytes.length).toBe(30 * pixels);
+  let maximum = 0;
+  for (let frame = 1; frame < 30; frame++) {
+    let difference = 0;
+    for (let pixel = 0; pixel < pixels; pixel++) difference += Math.abs(decoded.bytes[frame * pixels + pixel]! - decoded.bytes[(frame - 1) * pixels + pixel]!);
+    maximum = Math.max(maximum, difference / pixels);
+  }
+  expect(maximum).toBeGreaterThan(0.5);
+}, 60_000);
+
+it("fulfills shot movement when the authored image shot is split into one-frame clips", async () => {
+  const h = await harness(); roots.push(h.root);
+  const bytes = imageBytes([25, 45, 60], 192, 96, true); const raw = imagePlan([bytes]);
+  raw.document.shots[0]!.visual_requirement = { motion: "required", description: "Move across the marker" };
+  raw.document.shots[0]!.visual_motion = { kind: "image_pan_zoom", interpolation: "linear", from: { center_x: 0.5, center_y: 0.5, zoom: 1 }, to: { center_x: 0.65, center_y: 0.5, zoom: 2 } };
+  raw.document.timeline.clips = Array.from({ length: 30 }, (_, frame) => ({ ...raw.document.timeline.clips[0]!, id: `split_${frame}`, start_frame: frame, duration_frames: 1 }));
+  h.values.set(raw.sources[0]!.artifact.digest, bytes);
+  const result = await h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output }), context);
+  if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+  expect(result.evidence.motion[0]).toMatchObject({ shot_id: "shot_1", compared_frames: 30, moving: true });
+}, 60_000);
+
+it.each([false, true])("uses real video source offsets for both independent transition handles (one frame short=$0)", async short => {
+  const h = await harness(); roots.push(h.root);
+  const bytes = [imageBytes([0, 0, 240]), imageBytes([0, 0, 0]), imageBytes([0, 240, 0])];
+  const raw = imagePlan(bytes);
+  const generated = await h.run(["-f", "lavfi", "-i", "nullsrc=s=160x90:r=30,format=rgb24,geq=r='N*5':g=0:b=0", "-frames:v", short ? "37" : "45", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p"], "mp4");
+  const artifact = artifactRefSchema.parse({ ...raw.sources[1]!.artifact, kind: "video", digest: digest(generated.bytes) });
+  h.values.set(artifact.digest, generated.bytes);
+  const inspected = await h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: artifact }, context);
+  if (inspected.kind !== "composition-source") throw new Error("Expected source evidence");
+  raw.document.artifacts[1] = { ...raw.document.artifacts[1]!, kind: "video", content: artifact, digest: artifact.digest };
+  raw.sources[1] = { original: { ...raw.sources[1]!.original, digest: artifact.digest }, artifact, evidence: inspected.evidence };
+  raw.document.timeline.clips[1]!.source_in_frame = 4;
+  raw.document.shots[1]!.visual_motion = { kind: "native_video" };
+  raw.document.timeline.transitions = [
+    { id: "fade_in", kind: "crossfade", left_clip_id: "clip_1", right_clip_id: "clip_2", duration_frames: 5 },
+    { id: "fade_out", kind: "crossfade", left_clip_id: "clip_2", right_clip_id: "clip_3", duration_frames: 7 },
+  ];
+  h.values.set(raw.sources[0]!.artifact.digest, bytes[0]!); h.values.set(raw.sources[2]!.artifact.digest, bytes[2]!);
+  if (short) {
+    expect(() => planComposition({ document: raw.document, sources: raw.sources, output: raw.output })).toThrow(expect.objectContaining({ code: "SOURCE_RANGE", affected_ids: ["clip_2"] }));
+    expect(h.records).toHaveLength(0); return;
+  }
+  const result = await h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output }), context);
+  if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+  const path = join(h.workspace.inputs, "handles.mp4"); await writeFile(path, h.published.get(result.artifact.digest)!);
+  const decoded = await h.run(["-i", path, "-an", "-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo"], "rgb");
+  for (const [frame, rgb] of [[29, [3, 0, 192]], [30, [8, 0, 144]], [31, [15, 0, 96]], [32, [24, 0, 48]], [33, [35, 0, 0]], [59, [118, 69, 0]], [60, [97, 103, 0]]] as const) {
+    const offset = (frame * 160 * 90 + 45 * 160 + 80) * 3;
+    for (let channel = 0; channel < 3; channel++) expect(Math.abs(decoded.bytes[offset + channel]! - rgb[channel]!)).toBeLessThan(9);
+  }
+  expect(result.evidence.video.frames).toBe(90);
+}, 60_000);
+
+it("preserves actual video-source audio through a visual-only replacement", async () => {
+  const h = await harness(); roots.push(h.root);
+  const generated = await h.run(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=30", "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=1.2", "-t", "1.2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"], "mp4");
+  const raw = imagePlan([imageBytes([20, 30, 40])]);
+  const artifact = artifactRefSchema.parse({ ...raw.sources[0]!.artifact, kind: "video", digest: digest(generated.bytes) });
+  h.values.set(artifact.digest, generated.bytes);
+  const inspected = await h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: artifact }, context);
+  if (inspected.kind !== "composition-source") throw new Error("Expected source evidence");
+  raw.document.artifacts[0] = { ...raw.document.artifacts[0]!, kind: "video", content: artifact, digest: artifact.digest };
+  raw.sources[0] = { original: { ...raw.sources[0]!.original, digest: artifact.digest }, artifact, evidence: inspected.evidence };
+  raw.document.audio_tracks = [{ id: "source_audio", role: "source", locked: true, clips: [{ id: "source_audio_clip", artifact: { id: raw.sources[0]!.original.id, revision: 0 }, start_frame: 0, source_in_frame: 0, duration_frames: 30, gain: 1 }] }];
+  const first = await h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output }), context);
+  if (first.kind !== "composition-artifact" || !first.evidence.audio) throw new Error("Expected audio composition");
+  const replacementBytes = imageBytes([0, 0, 240]);
+  const replacement = artifactRefSchema.parse({ ...artifact, kind: "image", id: `art_${"r".repeat(26)}`, digest: digest(replacementBytes) });
+  h.values.set(replacement.digest, replacementBytes);
+  raw.document.artifacts.push({ id: "replacement", revision: 0, kind: "image", content: replacement, digest: replacement.digest, dependencies: [] });
+  raw.sources.push({ original: { id: "replacement", revision: 0, digest: replacement.digest }, artifact: replacement, evidence: { kind: "image", width: 160, height: 90, orientation: 1, pixel_digest: digest(PNG.sync.read(Buffer.from(replacementBytes)).data) } });
+  raw.document.shots[0]!.candidates.push({ id: "replacement", revision: 0 });
+  raw.document.shots[0]!.selected_visual = { id: "replacement", revision: 0 };
+  raw.document.timeline.clips[0]!.artifact = { id: "replacement", revision: 0 };
+  const second = await h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: { ...raw.output, id: `art_${"q".repeat(26)}` } }), context);
+  if (second.kind !== "composition-artifact" || !second.evidence.audio) throw new Error("Expected audio composition");
+  expect(second.evidence.audio.pre_encode_digest).toBe(first.evidence.audio.pre_encode_digest);
+  expect(second.evidence.sources.find(source => source.original.id === raw.sources[0]!.original.id)).toEqual(first.evidence.sources[0]);
+  const before = await decodeAudio(h, h.published.get(first.artifact.digest)!, "source-before");
+  const after = await decodeAudio(h, h.published.get(second.artifact.digest)!, "source-after");
+  expect(after).toEqual(before);
+}, 60_000);
+
+async function addAudio(h: Awaited<ReturnType<typeof harness>>, raw: CompositionPlanInput, frames = 60) {
+  const generated = await h.run(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.2", "-c:a", "pcm_s16le"], "wav");
+  const artifact = artifactRefSchema.parse({ schema_version: 1, id: `art_${"a".repeat(26)}`, task_id: taskId, kind: "audio", digest: digest(generated.bytes) });
+  h.values.set(artifact.digest, generated.bytes);
+  const inspected = await h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: artifact }, context);
+  if (inspected.kind !== "composition-source") throw new Error("Expected source evidence");
+  raw.document.artifacts.push({ id: "sound", revision: 0, kind: "audio", digest: artifact.digest, content: artifact, dependencies: [] });
+  raw.sources.push({ original: { id: "sound", revision: 0, digest: artifact.digest }, artifact, evidence: inspected.evidence });
+  raw.document.audio_tracks = [{ id: "music", role: "music", locked: true, clips: [{ id: "music_clip", artifact: { id: "sound", revision: 0 }, start_frame: 0, source_in_frame: 0, duration_frames: frames, gain: 0.5 }] }];
+}
+
+it("renders finite music without narration and records rational audio sample extent", async () => {
+  const h = await harness(); roots.push(h.root);
+  const bytes = [imageBytes([60, 0, 0]), imageBytes([0, 0, 60])]; const raw = imagePlan(bytes, { numerator: 30000, denominator: 1001 });
+  raw.sources.forEach((source, i) => h.values.set(source.artifact.digest, bytes[i]!));
+  const input: CompositionPlanInput = { document: raw.document, sources: raw.sources, output: raw.output };
+  await addAudio(h, input);
+  const result = await h.executor.execute(planComposition(input), context);
+  if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+  expect(result.evidence.audio).toMatchObject({ content_samples: 96096, sample_rate: 48000, channels: 2 });
+  expect(result.evidence.audio).toMatchObject({ pre_encode_samples: 96096 });
+  expect(result.evidence.audio!.padding_rms).toBeGreaterThanOrEqual(0);
+  expect(result.evidence.audio!.terminal_padding_samples).toBeLessThan(1024);
+}, 60_000);
+
+it("compensates limiter latency and trims the exact rational source/destination sample phase", async () => {
+  const h = await harness(); roots.push(h.root);
+  const source = imageBytes([30, 0, 0]); const raw = imagePlan([source], { numerator: 30000, denominator: 1001 });
+  h.values.set(raw.sources[0]!.artifact.digest, source);
+  const input: CompositionPlanInput = { document: raw.document, sources: raw.sources, output: raw.output };
+  await addAudio(h, input, 27);
+  const clip = input.document.audio_tracks[0]!.clips[0]!; clip.start_frame = 3; clip.gain = 4;
+  input.document.audio_tracks.push({ id: "second", role: "effect", locked: false, clips: [{ ...clip, id: "second_clip" }] });
+  const job = planComposition(input);
+  expect(job.audio[0]).toMatchObject({ start_sample: 4805, duration_samples: 43243, source_samples: 43244, terminal_adjustment_samples: -1 });
+  const result = await h.executor.execute(job, context);
+  if (result.kind !== "composition-artifact" || !result.evidence.audio) throw new Error("Expected controlled audio");
+  const pcm = h.capturedPcms.get(result.evidence.audio.pre_encode_digest)!;
+  expect(pcm.length).toBe(48048 * 8);
+  expect(pcm.subarray(0, 4805 * 8).every(byte => byte === 0)).toBe(true);
+  expect(Math.abs(pcm.readFloatLE(4806 * 8))).toBeGreaterThan(0.001);
+  let peak = 0; for (let offset = 0; offset < pcm.length; offset += 4) peak = Math.max(peak, Math.abs(pcm.readFloatLE(offset)));
+  expect(peak).toBeGreaterThan(0.94); expect(peak).toBeLessThanOrEqual(0.95001);
+  const decoded = await decodeAudio(h, h.published.get(result.artifact.digest)!, "rational-onset");
+  expect(rms(decoded, 7000, 14000)).toBeGreaterThan(0.5);
+  expect(rms(decoded, 0, 3500)).toBeLessThan(0.001);
+}, 60_000);
+
+it("allows exactly one explicit terminal zero sample after a sufficient finite source interval", async () => {
+  const h = await harness(); roots.push(h.root);
+  const source = imageBytes([30, 0, 0]); const raw = imagePlan([source], { numerator: 30000, denominator: 1001 });
+  h.values.set(raw.sources[0]!.artifact.digest, source);
+  const input: CompositionPlanInput = { document: raw.document, sources: raw.sources, output: raw.output };
+  await addAudio(h, input, 29); input.document.audio_tracks[0]!.clips[0]!.source_in_frame = 1;
+  const job = planComposition(input);
+  expect(job.audio[0]).toMatchObject({ start_sample: 0, duration_samples: 46447, source_start_sample: 1602, source_samples: 46446, terminal_adjustment_samples: 1 });
+  const result = await h.executor.execute(job, context);
+  if (result.kind !== "composition-artifact" || !result.evidence.audio) throw new Error("Expected controlled audio");
+  const pcm = h.capturedPcms.get(result.evidence.audio.pre_encode_digest)!;
+  expect(rms(pcm, 44000, 46400)).toBeGreaterThan(0.04);
+  expect(pcm.subarray(46446 * 8).every(byte => byte === 0)).toBe(true);
+}, 60_000);
+
+it("measures gain-envelope interpolation and endpoint holds in controlled PCM", async () => {
+  const h = await harness(); roots.push(h.root);
+  const sources = [imageBytes([30, 0, 0]), imageBytes([0, 30, 0])]; const raw = imagePlan(sources);
+  raw.sources.forEach((source, i) => h.values.set(source.artifact.digest, sources[i]!));
+  const input: CompositionPlanInput = { document: raw.document, sources: raw.sources, output: raw.output };
+  await addAudio(h, input);
+  input.document.audio_tracks[0]!.clips[0]!.gain_envelope = [{ frame: 12, gain: 0.25 }, { frame: 24, gain: 1 }, { frame: 36, gain: 1 }, { frame: 48, gain: 0.5 }];
+  const result = await h.executor.execute(planComposition(input), context);
+  if (result.kind !== "composition-artifact" || !result.evidence.audio) throw new Error("Expected controlled audio");
+  const pcm = h.capturedPcms.get(result.evidence.audio.pre_encode_digest)!;
+  const plateau = rms(pcm, 40000, 56000);
+  expect(rms(pcm, 4000, 16000) / plateau).toBeCloseTo(0.25, 2);
+  expect(rms(pcm, 81000, 94000) / plateau).toBeCloseTo(0.5, 2);
+  expect(rms(pcm, 28000, 29600) / plateau).toBeCloseTo(0.625, 1);
+}, 60_000);
+
+async function videoInput(h: Awaited<ReturnType<typeof harness>>, mode: "vfr" | "short" | "frozen") {
+  const generated = await h.run(["-f", "lavfi", "-i", mode === "frozen" ? "color=c=red:s=160x90:r=30" : "testsrc2=s=160x90:r=30",
+    ...(mode === "vfr" ? ["-vf", "setpts='if(lt(N,10),N,10+2*(N-10))/(30*TB)'", "-fps_mode", "vfr"] : []),
+    "-frames:v", mode === "short" ? "12" : "35", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-video_track_timescale", "30000"], "mp4");
+  const raw = imagePlan([imageBytes([20, 30, 40])]);
+  const artifact = artifactRefSchema.parse({ ...raw.sources[0]!.artifact, kind: "video", digest: digest(generated.bytes) });
+  h.values.set(artifact.digest, generated.bytes);
+  const inspected = await h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: artifact }, context);
+  if (inspected.kind !== "composition-source" || inspected.evidence.kind !== "video") throw new Error("Expected decoded video evidence");
+  raw.document.artifacts[0] = { ...raw.document.artifacts[0]!, kind: "video", content: artifact, digest: artifact.digest };
+  raw.document.shots[0]!.visual_motion = { kind: "native_video" };
+  raw.document.shots[0]!.visual_requirement = { motion: "required", description: "Visible source movement" };
+  raw.sources[0] = { original: { ...raw.sources[0]!.original, digest: artifact.digest }, artifact, evidence: inspected.evidence };
+  return { document: raw.document, sources: raw.sources, output: raw.output };
+}
+
+it("does not admit AAC terminal padding as authored source content", async () => {
+  const h = await harness(); roots.push(h.root);
+  const generated = await h.run(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.99", "-c:a", "aac"], "m4a");
+  const artifact = artifactRefSchema.parse({ schema_version: 1, id: `art_${"a".repeat(26)}`, task_id: taskId, kind: "audio", digest: digest(generated.bytes) });
+  h.values.set(artifact.digest, generated.bytes);
+  const inspected = await h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: artifact }, context);
+  if (inspected.kind !== "composition-source" || inspected.evidence.kind !== "audio") throw new Error("Expected audio evidence");
+  expect(inspected.evidence.audio.samples).toBe(47_520);
+}, 60_000);
+
+it("normalizes a genuinely varying-PTS source while preserving decoded coverage", async () => {
+  const h = await harness(); roots.push(h.root);
+  const raw = await videoInput(h, "vfr");
+  const evidence = raw.sources[0]!.evidence;
+  if (evidence.kind !== "video") throw new Error("Expected video");
+  expect(new Set(evidence.frames.map(frame => frame.duration)).size).toBeGreaterThan(1);
+  const result = await h.executor.execute(planComposition(raw), context);
+  if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+  expect(result.evidence.video.frames).toBe(30);
+  expect(result.evidence.motion[0]!.moving).toBe(true);
+}, 60_000);
+
+it("measures contiguous native trims as one shot while preserving every authored clip", async () => {
+  const h = await harness(); roots.push(h.root);
+  const raw = await videoInput(h, "vfr");
+  raw.document.timeline.clips = Array.from({ length: 30 }, (_, frame) => ({ ...raw.document.timeline.clips[0]!, id: `native_${frame}`, start_frame: frame, source_in_frame: frame, duration_frames: 1 }));
+  const result = await h.executor.execute(planComposition(raw), context);
+  if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+  expect(result.evidence.motion[0]).toMatchObject({ shot_id: "shot_1", compared_frames: 30, moving: true });
+  expect(result.evidence.motion[0]!.clip_ids).toHaveLength(30);
+  expect(result.evidence.video.frames).toBe(30);
+}, 60_000);
+
+it("rejects a short actual source despite forged longer numeric admission evidence", async () => {
+  const h = await harness(); roots.push(h.root);
+  const raw = await videoInput(h, "short");
+  expect(() => planComposition(raw)).toThrow(expect.objectContaining({ code: "SOURCE_RANGE", affected_ids: ["clip_1"] }));
+  const source = raw.sources[0]!;
+  if (source.evidence.kind !== "video") throw new Error("Expected video");
+  source.evidence.frames = Array.from({ length: 35 }, (_, i) => ({ pts: String(i * 1000), duration: "1000" }));
+  await expect(h.executor.execute(planComposition(raw), context)).rejects.toMatchObject({ diagnostic: { composition_code: "SOURCE_RANGE", affected_ids: ["clip_1"] } });
+  expect(h.records).toHaveLength(0);
+}, 60_000);
+
+it("rejects a frozen native video as unmet required movement", async () => {
+  const h = await harness(); roots.push(h.root);
+  await expect(h.executor.execute(planComposition(await videoInput(h, "frozen")), context))
+    .rejects.toMatchObject({ diagnostic: { composition_code: "MOTION_UNFULFILLED", affected_ids: ["clip_1"] } });
+  expect(h.records).toHaveLength(0);
+}, 60_000);
+
+it("does not count native movement cropped out of the visible media rectangle", async () => {
+  const h = await harness(); roots.push(h.root);
+  const raw = await videoInput(h, "vfr");
+  const generated = await h.run(["-f", "lavfi", "-i", "testsrc2=s=40x90:r=30", "-vf", "pad=160:90:0:0:black", "-frames:v", "35", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p"], "mp4");
+  const artifact = artifactRefSchema.parse({ ...raw.sources[0]!.artifact, digest: digest(generated.bytes) });
+  h.values.set(artifact.digest, generated.bytes);
+  const inspected = await h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: artifact }, context);
+  if (inspected.kind !== "composition-source") throw new Error("Expected source evidence");
+  raw.sources[0] = { original: { ...raw.sources[0]!.original, digest: artifact.digest }, artifact, evidence: inspected.evidence };
+  raw.document.artifacts[0] = { ...raw.document.artifacts[0]!, kind: "video", digest: artifact.digest, content: artifact };
+  const scenes = structuredClone(planComposition(raw).scenes);
+  scenes[0]!.media = { rect: { x: 50, y: 0, width: 40, height: 90 }, fit: "cover", position: "center", corner_radius_px: 0 };
+  await expect(h.executor.execute(planComposition({ ...raw, scenes }), context)).rejects.toMatchObject({ diagnostic: { composition_code: "MOTION_UNFULFILLED", affected_ids: ["clip_1"] } });
+  expect(h.records).toHaveLength(0);
+}, 60_000);
+
+async function decodeAudio(h: Awaited<ReturnType<typeof harness>>, bytes: Uint8Array, name: string) {
+  const path = join(h.workspace.inputs, `${name}.mp4`); await writeFile(path, bytes);
+  return (await h.run(["-i", path, "-map", "0:a:0", "-vn", "-c:a", "pcm_f32le", "-f", "f32le"], "f32")).bytes;
+}
+function rms(bytes: Uint8Array, start: number, end: number) {
+  const pcm = Buffer.from(bytes); let squares = 0;
+  for (let sample = start; sample < end; sample++) squares += pcm.readFloatLE(sample * 8) ** 2;
+  return Math.sqrt(squares / (end - start));
+}
+
+it("preserves explicit mono gain and does not attenuate music when a silent track is added", async () => {
+  const h = await harness(); roots.push(h.root);
+  const bytes = [imageBytes([60, 0, 0]), imageBytes([0, 0, 60])]; const raw = imagePlan(bytes);
+  raw.sources.forEach((source, i) => h.values.set(source.artifact.digest, bytes[i]!));
+  const input: CompositionPlanInput = { document: raw.document, sources: raw.sources, output: raw.output }; await addAudio(h, input);
+  const first = await h.executor.execute(planComposition(input), context); if (first.kind !== "composition-artifact") throw new Error("Expected composition");
+  const pcm = await decodeAudio(h, h.published.get(first.artifact.digest)!, "gain");
+  // The generated mono sine has peak 0.125. Gain 0.5 and duplication preserve 0.0625 peak per channel.
+  expect(rms(pcm, 24000, 48000)).toBeCloseTo(0.0442, 2);
+  input.document.audio_tracks.push({ id: "silent", role: "effect", locked: false, clips: [{ ...input.document.audio_tracks[0]!.clips[0]!, id: "silent_clip", gain: 0 }] });
+  input.output = { ...input.output, id: `art_${"y".repeat(26)}` };
+  const second = await h.executor.execute(planComposition(input), context); if (second.kind !== "composition-artifact") throw new Error("Expected composition");
+  const added = await decodeAudio(h, h.published.get(second.artifact.digest)!, "silent-track");
+  expect(Math.abs(rms(added, 24000, 48000) - rms(pcm, 24000, 48000))).toBeLessThan(0.001);
+}, 60_000);
+
+it("measures independent fades and scheduled ducking in decoded PCM", async () => {
+  const h = await harness(); roots.push(h.root);
+  const bytes = [imageBytes([60, 0, 0]), imageBytes([0, 0, 60])]; const raw = imagePlan(bytes);
+  raw.sources.forEach((source, i) => h.values.set(source.artifact.digest, bytes[i]!));
+  const input: CompositionPlanInput = { document: raw.document, sources: raw.sources, output: raw.output }; await addAudio(h, input);
+  const music = input.document.audio_tracks[0]!; music.clips[0]!.fade_in_frames = 6; music.clips[0]!.fade_out_frames = 6;
+  input.document.audio_tracks.push({ id: "voice", role: "narration", locked: false, clips: [{ ...music.clips[0]!, id: "voice_clip", start_frame: 10, duration_frames: 40, gain: 0 }] });
+  music.ducking = { source_track_ids: ["voice"], ranges: [{ start_frame: 10, duration_frames: 40 }], gain: 0.25, attack_frames: 3, release_frames: 3 };
+  const result = await h.executor.execute(planComposition(input), context); if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+  const pcm = await decodeAudio(h, h.published.get(result.artifact.digest)!, "ducking");
+  const normal = rms(pcm, 11200, 14400);
+  expect(rms(pcm, 32000, 48000) / normal).toBeCloseTo(0.25, 1);
+  expect(rms(pcm, 0, 1200)).toBeLessThan(normal * 0.2);
+  expect(rms(pcm, 94800, 96000)).toBeLessThan(normal * 0.2);
+}, 60_000);

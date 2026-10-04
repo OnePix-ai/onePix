@@ -1,0 +1,11 @@
+.onepix-canvas {
+  --accent: #22a27d;
+  --title-size: 70px;
+  grid-template: 110px 610px 1fr 94px / 96px 1fr 96px;
+}
+.onepix-visual { border-radius: 8px; grid-area: 2 / 2; }
+.onepix-visual img { object-position: 68% center; }
+.onepix-copy { grid-area: 3 / 2; padding-top: 70px; text-align: center; }
+.onepix-kicker { justify-content: center; }
+.onepix-text { margin-left: auto; margin-right: auto; }
+.onepix-footer { grid-area: 4 / 2; }

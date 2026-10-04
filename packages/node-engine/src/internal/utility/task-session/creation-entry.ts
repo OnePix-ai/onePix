@@ -1,0 +1,794 @@
+import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
+import { canAdvanceCreationStage } from "@onepix/domain";
+import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
+import { ONE_CLICK_PROVIDER_CALL_LIMIT } from "./creation-one-click-budget.js";
+import { creationAdmissionIdentity, creationAdmissionAuthorization } from "@onepix/agent-contracts";
+import { FileWorkspaceOwnerStore } from "@onepix/persistence";
+import { creationStyleBindings, requireResolvedCreationSelections, type CreationResourceBoundary, type CreationResolvedResources } from "./creation-resources.js";
+import { creationAppliedResourceProof } from "@onepix/agent-contracts";
+import type { DesktopCompletedCompositionPublication } from "../composition/completed-publication.js";
+import { creationCompositionOutputSchema, isCreationCompositionPipeline } from "@onepix/pipelines/creation-composition";
+import { canonicalJson } from "@onepix/agent-planning";
+import { adoptCompletedMedia, completedCreationArtifacts, adoptCompletedVideo, completedCreationVideo, completedCreationTranscription } from "./creation-output.js";
+import { createHash } from "node:crypto";
+import { CreationController } from "@onepix/agent-execution";
+import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort } from "@onepix/application";
+import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, type TaskWorkspaceStore } from "@onepix/persistence";
+import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
+import { defaultCreationLocalToolPolicy, creationPlanInputSchema, type CreationPlanningAttemptV1, type CreationAdmissionV1, type CreationPlanInput } from "@onepix/agent-contracts";
+import type { ProviderConfigSnapshot } from "@onepix/model-ports";
+import type { DefaultTaskCoordinator } from "@onepix/application";
+const originalDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
+export interface DesktopCreationEntryDependencies {
+  ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
+  root: string;
+  analysis?: {verify(admission:CreationAdmissionV1,output:unknown):Promise<import("@onepix/application").CreationAssetAnalysisEvidence>};
+  analysisSnapshot?:()=>Promise<ProviderConfigSnapshot|undefined>;
+  sourceTasksRoot?: string;
+  clock: {
+    now(): Date;
+  };
+  metadata: TaskSessionStore;
+  workspaces: Pick<TaskWorkspaceStore, "load"> & Partial<Pick<TaskWorkspaceStore, "create">>;
+  tasks: Pick<TaskStore, "loadRun" | "loadMetadata">;
+  artifacts: Pick<ArtifactStore, "list" | "get">;
+  approved?: {
+    submit(admission: CreationAdmissionV1): Promise<unknown>;
+    lookup(admission: CreationAdmissionV1): Promise<unknown>;
+    cancel(admission: CreationAdmissionV1): Promise<unknown>;
+  };
+  events?: Pick<EventJournalPort, "read">;
+  composition?: Pick<DesktopCompletedCompositionPublication, "verify">;
+  productionPhase?: {verifyVoice?(admission:CreationAdmissionV1,state:import("@onepix/application").CreationStateV1,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;verify(admission:CreationAdmissionV1,state:import("@onepix/application").CreationStateV1,mode:"live"|"terminal",signal:AbortSignal):Promise<import("@onepix/application").ProductionPlan>};
+  phaseResume?: (sessionId:import("@onepix/domain").TaskSessionId,state:import("@onepix/application").CreationStateV1,signal:AbortSignal)=>Promise<void>;
+  phasePreview?: (sessionId:import("@onepix/domain").TaskSessionId,revision:number,artifact:ArtifactRef,signal:AbortSignal)=>Promise<boolean>;
+  quality?:Pick<import("../composition/creation-quality.js").DesktopCreationQuality,"completed"|"current">&Partial<Pick<import("../composition/creation-quality.js").DesktopCreationQuality,"analysisSource"|"verifyAnalysisSource"|"publishAnalysis">>;
+  completedWork?: (taskId:TaskId, signal:AbortSignal)=>Promise<import("@onepix/domain").CreationDocumentV1>;
+  compositionPreparation?: import("../composition/preparation.js").DesktopCompositionPreparation;
+  inputs?: {
+    verify(ref: ResourceRef): Promise<void>;
+  };
+  resources?: {
+    readonly signal?:AbortSignal;
+    observe?(metadata:TaskSessionV1,signal?:AbortSignal,requestedStyle?:ResourceRevisionRef):Promise<import("@onepix/agent-contracts").CreationResourceSelectionIntent>;
+    recheck?(metadata:TaskSessionV1,boundary:CreationResourceBoundary):Promise<void>;
+    resolve(metadata: TaskSessionV1, boundary?: CreationResourceBoundary): Promise<CreationResolvedResources>;
+  };
+  kernel: Pick<DefaultTaskCoordinator, "startWithAcceptance" | "cancel"> & Partial<Pick<DefaultTaskCoordinator, "resume">>;
+  savedSnapshots?: {
+    loadForTask(id: TaskId): Promise<ProviderConfigSnapshot | undefined>;
+  };
+  snapshots: {
+    retainForTasks(ids: readonly TaskId[], scope?: ProviderInvocationScope, options?: {
+      recoverySnapshot?: unknown;
+    }): Promise<{
+      snapshot?: ProviderConfigSnapshot;
+      activate(): Promise<void>;
+      release(options?: {
+        preserveSnapshots?: boolean;
+      }): Promise<void>;
+    }>;
+  };
+}
+/** Desktop owner of the existing direct facade; the raw coordinator remains an internal kernel port. */
+export class DesktopCreationEntry {
+  readonly sessions: CreationSessionService;
+  readonly admissions: FileCreationAdmissionStore;
+  readonly controller: CreationController;
+  readonly journal: FileCreationJournalStore;
+  readonly initializations: FileCreationInitializationStore;
+  readonly planning: FileCreationPlanningStore;
+  readonly #batchPins = new WeakMap<object, {
+    tasks: ReadonlySet<TaskId>;
+    snapshot: ProviderConfigSnapshot | undefined;
+    scope: ProviderInvocationScope;
+    batchId?: TaskId;
+  }>();
+  readonly #dispatchScopes = new Map<TaskId, ProviderInvocationScope>();
+  readonly #ownedPins = new Set<TaskId>();
+  readonly #cancelled = new Set<TaskId>();
+  readonly #approvedPins = new Map<TaskId, Awaited<ReturnType<DesktopCreationEntryDependencies["snapshots"]["retainForTasks"]>>>();
+  readonly #completion = new Map<TaskId, Promise<void>>();
+  readonly dependencies: DesktopCreationEntryDependencies;
+  constructor(dependencies: DesktopCreationEntryDependencies) {
+    this.dependencies = dependencies;
+    const d = dependencies;
+    this.sessions = new CreationSessionService({
+      store: new FileCreationSessionStore(d.root, d.ownership ? () => d.ownership!.admission() : undefined),
+      clock: d.clock
+    });
+    this.admissions = new FileCreationAdmissionStore(d.root);
+    this.journal = new FileCreationJournalStore(d.root);
+    this.initializations = new FileCreationInitializationStore(d.root);
+    this.planning = new FileCreationPlanningStore(d.root);
+    this.controller = new CreationController({
+      sessions: this.sessions,
+      admissions: this.admissions,
+      journal: this.journal,
+      initializations: this.initializations,
+      clock: d.clock,
+      preparation:{prepare:async admission=>{
+        if(await this.cancelled(admission))throw Error("creation_cancelled_before_preparation");
+        const signal=d.resources?.signal??new AbortController().signal;
+        const metadata=await d.metadata.get(admission.task_session_id),state=await this.sessions.get(admission.task_session_id);
+        if(!metadata||!state)throw Error("creation_preparation_original_missing");
+        const resolved=await d.resources?.resolve(metadata,{purpose:"selection",original:state.session,stage:state.session.current_stage,admissionOperationId:admission.operation_id,signal});
+        if(originalDigest(creationStyleBindings(resolved?.pages??[],resolved?.stylePins))!==originalDigest(admission.document.resource_bindings))throw Error("creation_preparation_binding_mismatch");
+        const check=async()=>{signal.throwIfAborted();if(await this.cancelled(admission))throw Error("creation_cancelled_before_dispatch");await d.resources?.recheck?.(metadata,{admissionOperationId:admission.operation_id,signal});signal.throwIfAborted();if(await this.cancelled(admission))throw Error("creation_cancelled_before_dispatch");};
+        await check();return check;
+      }},
+      adoption: {
+        published:async admission=>{await d.quality?.completed(admission,d.resources?.signal??new AbortController().signal);},
+        verifyPhase: async (admission, operation, state) => {
+          if (!d.productionPhase || operation.id !== admission.operation_id) throw Error("creation_terminal_phase_authority_unavailable");
+          return d.productionPhase.verify(admission, state, "terminal", d.resources?.signal ?? new AbortController().signal);
+        },
+        resolve: async (admission, _operation, phase) => {
+          if (!("kind" in admission.request) && admission.request.pipeline_id === "asset.analysis") {if(!await this.completedAnalysis(admission))throw Error("creation_analysis_output_unavailable");return undefined;}
+          if (!("kind" in admission.request) && admission.request.pipeline_id === "audio-transcription") {
+            if (!(await this.completedTranscription(admission))) throw Error("creation_transcription_output_unavailable");
+            return undefined;
+          }
+          const output = await this.completedVideo(admission);
+          if (!output) throw Error("creation_final_output_unavailable");
+          let original = admission.document;
+          if (phase) {
+            if (!d.completedWork) throw Error("creation_completed_phase_work_unavailable");
+            const completed = await d.completedWork(admission.task_id, d.resources?.signal ?? new AbortController().signal);
+            assertCreationProposal(phase.document, completed);
+            // The kernel's completed work already owns the next revision. Adding the
+            // authenticated final artifact adopts that same revision in this CAS.
+            original = {...completed, revision: phase.work.revision};
+          }
+          const document = adoptCompletedVideo(original, output.ref, output.probe);
+          return admission.source.kind === "stage" ? adoptCompletedMedia(document, await this.completedArtifacts(admission) ?? []) : document;
+        }
+      },
+      kernel: {
+        id: "desktop_pipeline",
+        submit: async admission => {
+          if (await this.cancelled(admission)) return {
+            status: "cancelled"
+          };
+          if (admission.source.kind === "approved_plan") {
+            if (!d.approved) throw Error("approved_execution_owner_unavailable");
+            return d.approved.submit(admission);
+          }
+          if (await d.tasks.loadRun(admission.task_id)) return this.lookup(admission);
+          if ("kind" in admission.request) throw Error("approved_batch_owner_unavailable");
+          await this.ensureOriginalPin(admission, admission.source.kind === "stage" ? "agent-interactive" : "direct");
+          if (await this.cancelled(admission)) return {
+            status: "cancelled"
+          };
+          const operation = d.kernel.startWithAcceptance(admission.task_id, admission.request, {
+            provider_invocation_scope: this.#dispatchScopes.get(admission.task_id) ?? (admission.source.kind === "stage" ? "agent-interactive" : "direct"),
+            origin: { kind: "creation", operation_id: admission.operation_id, task_session_id: admission.task_session_id }
+          });
+          this.#completion.set(admission.task_id, operation.completion);
+          void operation.completion.catch(() => undefined).then(async () => {
+            if (this.#approvedPins.has(admission.task_id)) {
+              await this.#approvedPins.get(admission.task_id)!.release({
+                preserveSnapshots: true
+              });
+              this.#approvedPins.delete(admission.task_id);
+            }
+          }).catch(() => undefined);
+          await operation.accepted;
+          if(admission.request.pipeline_id==="asset.analysis"){await operation.completion;return this.lookup(admission);}
+          return {
+            status: "running",
+            provider_receipt: admission.task_id
+          };
+        },
+        lookup: async admission => !this.isLocal(admission) && admission.source.kind === "approved_plan" && d.approved ? d.approved.lookup(admission) : this.lookup(admission),
+        cancel: async admission => {
+          if (admission.source.kind === "approved_plan" && d.approved) return d.approved.cancel(admission);
+          await d.kernel.cancel(admission.task_id);
+          return this.lookup(admission);
+        }
+      }
+    });
+  }
+  private async ensureOriginalPin(admission: CreationAdmissionV1, scope: ProviderInvocationScope) {
+    if (this.isLocal(admission)) return;
+    if (this.#ownedPins.has(admission.task_id) || this.#approvedPins.has(admission.task_id)) return;
+    const snapshot = await this.dependencies.savedSnapshots?.loadForTask(admission.task_id);
+    if (!snapshot || !admission.provider_snapshot || snapshot.snapshot_id !== admission.provider_snapshot.id || hash(snapshot) !== admission.provider_snapshot.digest) throw Error("creation_original_provider_snapshot_unavailable");
+    const retained = await this.dependencies.snapshots.retainForTasks([admission.task_id], scope, {
+      recoverySnapshot: snapshot
+    });
+    try {
+      await retained.activate();
+      this.#approvedPins.set(admission.task_id, retained);
+    } catch (error) {
+      await retained.release({
+        preserveSnapshots: true
+      });
+      throw error;
+    }
+  }
+  recoveryAdmission(){return this.dependencies.ownership?.admission();}
+  private isLocal(admission: CreationAdmissionV1) { return !("kind" in admission.request) && isCreationCompositionPipeline(admission.request.pipeline_id, admission.request.pipeline_version); }
+  private async cancelled(admission: CreationAdmissionV1) {
+    if (this.#cancelled.has(admission.task_id)) return true;
+    const event_id = `control_${hash(`cancel_${hash(admission.task_id).slice(0, 40)}`)}`;
+    let cancelled = false;
+    await this.journal.visit(admission.task_session_id, event => {
+      if (event.event_id === event_id && event.payload.type === "control.notice") cancelled = true;
+    });
+    return cancelled;
+  }
+  async originalAdmission(taskId: TaskId) {
+    const run = await this.dependencies.tasks.loadRun(taskId);
+    if (run) {
+      if (run.origin?.kind !== "creation") return undefined;
+      const admission = await this.admissions.get(run.origin.operation_id);
+      if (!admission || admission.task_id !== taskId || admission.task_session_id !== run.origin.task_session_id) throw Error("creation_original_origin_mismatch");
+      return admission;
+    }
+    // A stage has an immutable task association even before the first run exists.
+    // No mutable cursor, latest session, or paginated metadata search owns it.
+    const stage = await this.admissions.getForTask(taskId);
+    if (stage) return stage;
+    for (const operationId of [`direct_${hash(taskId).slice(0,40)}`, `plan_${hash(taskId).slice(0,40)}`]) {
+      const admission = await this.admissions.get(operationId);
+      if (admission && admission.source.kind !== "stage") {
+        if (admission.task_id !== taskId) throw Error("creation_original_origin_mismatch");
+        return admission;
+      }
+    }
+    return undefined;
+  }
+  async lookup(admission: CreationAdmissionV1) {
+    if(admission.identity_digest!==originalDigest(creationAdmissionIdentity(admission))||admission.input_digest!==originalDigest(admission.request))throw Error("creation_original_admission_mismatch");
+    const state=await this.sessions.get(admission.task_session_id),operation=state?.operations.find(item=>item.id===admission.operation_id);
+    if(operation&&(operation.provider_id!=="desktop_pipeline"||operation.input_digest!==admission.input_digest||hash(operation.authorization)!==hash(creationAdmissionAuthorization(admission))||admission.source.kind==="stage"&&operation.admission_digest!==admission.identity_digest))throw Error("creation_original_operation_mismatch");
+    const run = await this.dependencies.tasks.loadRun(admission.task_id);
+    if (run && (run.origin?.kind !== "creation" || run.origin.operation_id !== admission.operation_id || run.origin.task_session_id !== admission.task_session_id)) throw Error("creation_original_origin_mismatch");
+    if (!run || run.status === "interrupted" || this.isLocal(admission) && run.status === "failed") return {
+      status: "unknown",
+      provider_receipt: admission.task_id
+    };
+    if (run.status !== "completed") return {
+      status: run.status === "pending" || run.status === "awaiting_review" ? "running" : run.status,
+      provider_receipt: admission.task_id
+    };
+    if (await this.completedAnalysis(admission)||await this.completedTranscription(admission)) return {
+      status: "succeeded",
+      provider_receipt: admission.task_id,
+      artifacts: []
+    };
+    const output = await this.completedVideo(admission);
+    if (!output) return {
+      status: "unknown",
+      provider_receipt: admission.task_id
+    };
+    return {
+      status: "succeeded",
+      provider_receipt: admission.task_id,
+      artifacts: admission.source.kind === "stage" ? await this.completedArtifacts(admission) ?? [output.ref] : [output.ref]
+    };
+  }
+  async completedAnalysis(admission:CreationAdmissionV1){
+    if("kind" in admission.request||admission.request.pipeline_id!=="asset.analysis"||!this.dependencies.analysis)return undefined;
+    const run=await this.dependencies.tasks.loadRun(admission.task_id);if(run?.status!=="completed"||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id)return undefined;
+    const events=await this.dependencies.events?.read(admission.task_id),terminal=events?.findLast(event=>event.kind==="pipeline"&&event.event.type==="pipeline.completed");
+    if(terminal?.kind!=="pipeline"||terminal.event.type!=="pipeline.completed")return undefined;
+    return this.dependencies.analysis.verify(admission,terminal.event.output);
+  }
+  private async completedTranscription(admission: CreationAdmissionV1) {
+    if ("kind" in admission.request || admission.request.pipeline_id !== "audio-transcription" || !this.dependencies.inputs) return undefined;
+    const events = await this.dependencies.events?.read(admission.task_id);
+    const terminal = events?.findLast(event => event.kind === "pipeline" && event.event.type === "pipeline.completed");
+    if (terminal?.kind !== "pipeline" || terminal.event.type !== "pipeline.completed") return undefined;
+    const output = completedCreationTranscription(admission.task_id, admission.request.input, terminal.event.output);
+    if (!output) return undefined;
+    try {
+      await this.dependencies.inputs.verify(output.audio);
+    } catch {
+      return undefined;
+    }
+    return output;
+  }
+  async verifyOriginalFinalArtifact(ref: ArtifactRef): Promise<boolean> {
+    const admission = await this.originalAdmission(ref.task_id);
+    if (!admission) return false;
+    const refs = await this.completedArtifacts(admission);
+    return refs?.some(value=>hash(value)===hash(ref)) ?? false;
+  }
+  private async completedArtifacts(admission: CreationAdmissionV1) {
+    if("kind" in admission.request)return undefined;
+    if(this.isLocal(admission)){const output=await this.completedVideo(admission);return output?[output.ref]:undefined;}
+    const run=await this.dependencies.tasks.loadRun(admission.task_id);
+    if(run?.status!=="completed"||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id)return undefined;
+    const events=await this.dependencies.events?.read(admission.task_id),terminal=events?.findLast(event=>event.kind==="pipeline"&&event.event.type==="pipeline.completed");
+    if(terminal?.kind!=="pipeline"||terminal.event.type!=="pipeline.completed")return undefined;
+    const refs=completedCreationArtifacts(admission.request.pipeline_id,terminal.event.output);
+    if(!refs)return undefined;
+    const records=await this.dependencies.artifacts.list(admission.task_id);
+    for(const ref of refs){const record=records.find(item=>item.task_id===ref.task_id&&item.kind===ref.kind&&item.sha256===ref.digest);if(!record||ref.task_id!==admission.task_id)return undefined;const bytes=await this.dependencies.artifacts.get(admission.task_id,record.path);if(!bytes||bytes.byteLength!==record.size||createHash("sha256").update(bytes).digest("hex")!==ref.digest)return undefined;}
+    return refs;
+  }
+  private async completedVideo(admission: CreationAdmissionV1) {
+    if ("kind" in admission.request) return undefined;
+    const events = await this.dependencies.events?.read(admission.task_id);
+    const completed = events?.findLast(event => event.kind === "pipeline" && event.event.type === "pipeline.completed");
+    if (completed?.kind !== "pipeline" || completed.event.type !== "pipeline.completed") return undefined;
+    if (isCreationCompositionPipeline(admission.request.pipeline_id, admission.request.pipeline_version)) {
+      if (!this.dependencies.composition) return undefined;
+      const parsed = creationCompositionOutputSchema.safeParse(completed.event.output);
+      if (!parsed.success || parsed.data.task_id !== admission.task_id) return undefined;
+      const verified = creationCompositionOutputSchema.parse(await this.dependencies.composition.verify(admission, parsed.data, new AbortController().signal));
+      if (hash(verified) !== hash(parsed.data)) throw Error("creation_completed_publication_differs");
+      return completedCreationVideo(admission.request.pipeline_id, verified);
+    }
+    const output = completedCreationVideo(admission.request.pipeline_id, completed.event.output);
+    if (!output || output.ref.task_id !== admission.task_id) return undefined;
+    const record = (await this.dependencies.artifacts.list(admission.task_id)).find(value => value.sha256 === output.ref.digest && value.kind === output.ref.kind);
+    if (!record || !(await this.dependencies.artifacts.get(admission.task_id, record.path))) return undefined;
+    return output;
+  }
+  async bind(taskId: TaskId, workspace: TaskWorkspaceRecordV1, binding?: string) {
+    const id = taskSessionIdSchema.parse(binding ?? `task_session_${hash(taskId).slice(0, 26)}`);
+    let current = await this.dependencies.metadata.get(id);
+    if (binding && !current) throw Error("creation_session_binding_missing");
+    if (current) requireResolvedCreationSelections(current);
+    if (current && (current.project_id !== workspace.project_id || current.output_policy !== workspace.output_policy)) throw Error("creation_session_scope_mismatch");
+    if (!current) {
+      const now = this.dependencies.clock.now().toISOString();
+      const created = taskSessionSchema.parse({
+        schema_version: 1,
+        task_session_id: id,
+        kind: "manual",
+        phase: "draft",
+        revision: 0,
+        created_at: now,
+        updated_at: now,
+        display_title: workspace.display_title,
+        output_policy: workspace.output_policy,
+        ...(workspace.project_id ? {
+          project_id: workspace.project_id
+        } : {}),
+        agent_session_ids: [],
+        run_task_ids: []
+      });
+      await this.dependencies.metadata.save(created, null);
+      current = await this.dependencies.metadata.get(id);
+    }
+    if (!current) throw Error("creation_session_binding_missing");
+    if (!current.run_task_ids.includes(taskId)) {
+      const next = taskSessionSchema.parse({
+        ...current,
+        phase: "running",
+        run_task_ids: [...current.run_task_ids, taskId],
+        revision: current.revision + 1,
+        updated_at: this.dependencies.clock.now().toISOString()
+      });
+      if (!(await this.dependencies.metadata.save(next, current.revision))) throw Error("creation_session_binding_conflict");
+    }
+    return id;
+  }
+  async planningOriginCurrent(attempt: CreationPlanningAttemptV1): Promise<boolean> {
+    const state = await this.sessions.get(attempt.task_session_id);
+    return state !== undefined && state.revision === attempt.aggregate_revision && state.session.scope === attempt.scope && state.session.project_id === attempt.project_id && state.session.resource_catalog_revision === attempt.resource_catalog_revision && hash(state.document) === hash(attempt.document) && ((await this.journal.readHead(attempt.task_session_id))?.revision ?? null) === attempt.journal_revision;
+  }
+  async prepareApproved(input: {
+    task_id: TaskId;
+    operation_id: string;
+    request: CreationPlanInput["request"];
+    task_session_id?: string;
+    budget: CreationPlanInput["budget"];
+    estimated_cost: CreationPlanInput["estimated_cost"];
+    analysis_scope?:CreationPlanInput["analysis_scope"];
+  }): Promise<CreationPlanInput> {
+    const previous = await this.admissions.get(input.operation_id);
+    if (previous) {
+      if (previous.source.kind !== "approved_plan" || previous.task_id !== input.task_id || input.task_session_id !== undefined && previous.task_session_id !== input.task_session_id ||
+          hash(previous.request) !== hash(input.request) || hash(previous.budget) !== hash(input.budget) || hash(previous.analysis_scope??null)!==hash(input.analysis_scope??null) || hash(previous.estimated_cost) !== hash(input.estimated_cost)) throw Error("admission_identity_conflict");
+      const { schema_version: _schema, source: _source, input_digest: _input, identity_digest: _identity, admitted_at: _at, intent_journal_revision: _journal, ...original } = previous;
+      return creationPlanInputSchema.parse(original);
+    }
+    const workspace = await this.dependencies.workspaces.load(input.task_id);
+    if (!workspace) throw Error("creation_workspace_missing");
+    const id = await this.bind(input.task_id, workspace, input.task_session_id);
+    let state = await this.sessions.get(id);
+    if (!state) {
+      const document = creationDocumentSchema.parse({
+        schema_version: 1,
+        id: `work_${hash(id).slice(0, 26)}`,
+        revision: 0,
+        brief: {
+          title: workspace.display_title,
+          objective: workspace.display_title,
+          language: "zh-CN",
+          output: {
+            schema_version: 1,
+            width: 1080,
+            height: 1920,
+            fps: {
+              numerator: 30,
+              denominator: 1
+            },
+            duration_frames: 1,
+            duration_tolerance_frames: 0
+          }
+        },
+        shots: [],
+        artifacts: [],
+        timeline: {
+          clips: []
+        },
+        audio_tracks: [],
+        resource_bindings: []
+      });
+      await this.sessions.create({
+        task_session_id: id,
+        scope: workspace.project_id ? "project" : "global",
+        ...(workspace.project_id ? {
+          project_id: workspace.project_id
+        } : {}),
+        document,
+        execution_policy: {
+          schema_version: 1,
+          mode: "plan_review",
+          approved_plan_revision: null
+        },
+        resource_catalog_revision: 0
+      });
+      state = await this.sessions.get(id);
+    }
+    if (!state) throw Error("creation_session_missing");
+    const metadata = await this.dependencies.metadata.get(id);
+    if (!metadata) throw Error("creation_session_binding_missing");
+    const observed=await this.observeOriginal(metadata,input.request,state.document);
+    const resolved = observed?undefined:await this.dependencies.resources?.resolve(metadata, { purpose:"selection",original: state.session, stage: state.session.current_stage });
+    const resources = resolved?.pages ?? [];
+    const initialStyles=observed?this.observedStyles(observed):creationStyleBindings(resources,resolved?.stylePins);
+    if(state.document.revision===0&&state.document.resource_bindings.length===0&&initialStyles.length){
+      await this.sessions.reviseDocument({task_session_id:id,expected_revision:state.revision,operation_id:`style_bind_${hash(id).slice(0,40)}`,document:{...state.document,revision:1,resource_bindings:initialStyles}});
+      state=(await this.sessions.get(id))!;
+    }
+    const root=await this.initializations.get(id)??(state.operations[0]?await this.admissions.get(state.operations[0].id):undefined);
+    const parentAllowance=state.parent_allowance??(root?{schema_version:1 as const,owner_id:root.identity_digest,version:0,...root.budget}:undefined);
+    // Batch children already have a separate retained snapshot under their container owner.
+    let retained = this.#approvedPins.get(input.task_id);
+    if (!("kind" in input.request) && !isCreationCompositionPipeline(input.request.pipeline_id, input.request.pipeline_version) && !retained) {
+      retained = await this.dependencies.snapshots.retainForTasks([input.task_id], "agent-interactive");
+      try {
+        await retained.activate();
+        this.#approvedPins.set(input.task_id, retained);
+      } catch (error) {
+        await retained.release();
+        throw error;
+      }
+    }
+    const models = Object.entries(retained?.snapshot?.defaults ?? {}).flatMap(([capability, selection]) => selection ? [{
+      capability,
+      profile_id: selection.profile_id,
+      model_id: selection.model_id,
+      digest: hash({
+        snapshot_id: retained!.snapshot!.snapshot_id,
+        selection
+      })
+    }] : []);
+    return {
+      ...(retained?.snapshot ? {
+        provider_snapshot: {
+          id: retained.snapshot.snapshot_id,
+          digest: hash(retained.snapshot)
+        }
+      } : {}),
+      operation_id: input.operation_id,
+      ...(parentAllowance?{parent_allowance:parentAllowance}:{}),
+      ...(input.analysis_scope?{analysis_scope:input.analysis_scope}:{}),
+      ...await this.localToolPolicy(id),
+      task_id: input.task_id,
+      task_session_id: id,
+      scope: workspace.project_id ? "project" : "global",
+      ...(workspace.project_id ? {
+        project_id: workspace.project_id
+      } : {}),
+      document: state.document,
+      input_revision: state.document.revision,
+      resource_catalog_revision: state.session.resource_catalog_revision,
+      ...(observed?{resource_selection_intent:observed}:{}),
+      resources: resources.map(creationAppliedResourceProof),
+      models,
+      budget: input.budget,
+      estimated_cost: input.estimated_cost,
+      request: input.request
+    };
+  }
+  private observedStyles(intent:import("@onepix/agent-contracts").CreationResourceSelectionIntent){
+    return creationStyleBindings([],intent.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]).concat(intent.rendering_fallback?[intent.rendering_fallback]:[]));
+  }
+  private observeOriginal(metadata:TaskSessionV1,request:CreationPlanInput["request"],document?:import("@onepix/domain").CreationDocumentV1){
+    const authoring=request.input.authoring,selected=authoring&&typeof authoring==="object"&&!Array.isArray(authoring)?authoring.style:undefined;
+    const style=selected?resourceRevisionRefSchema.parse(selected):document?.resource_bindings.find(binding=>binding.ref.kind==="style")?.ref;
+    return this.dependencies.resources?.observe?.(metadata,this.dependencies.resources.signal,style);
+  }
+  private async localToolPolicy(id: string) {
+    const original = await this.initializations.get(id);
+    const owner = await new FileWorkspaceOwnerStore(this.dependencies.root).get(id);
+    if (owner && (!original || owner.original_sha256 !== original.identity_digest || owner.session_id !== id || owner.scope.kind !== original.scope || (owner.scope.kind === "project" ? owner.scope.project_id : undefined) !== original.project_id)) throw Error("workspace_output_owner_mismatch");
+    return { local_tool_policy: original ? original.local_tool_policy : defaultCreationLocalToolPolicy,
+      ...(owner ? { workspace_output_owner: { schema_version: 1 as const, task_session_id: owner.session_id, task_id: owner.task_id, original_sha256: owner.original_sha256 } } : {}) };
+  }
+  async releaseUnusedApprovalPin(taskId: TaskId) {
+    const retained = this.#approvedPins.get(taskId);
+    if (!retained || this.#completion.has(taskId)) return;
+    this.#approvedPins.delete(taskId);
+    const admission = await this.admissions.get(`plan_${hash(taskId).slice(0, 40)}`);
+    await retained.release({
+      preserveSnapshots: admission !== undefined
+    });
+  }
+  startApprovedKernel(taskId: TaskId, request: PipelineRequestV1, options: {
+    provider_invocation_scope: "agent-interactive";
+  }) {
+    const accepted = this.startApprovedKernelOwned(taskId, request, options);
+    return {
+      accepted: accepted.then(operation => operation.accepted),
+      completion: accepted.then(operation => operation.completion)
+    };
+  }
+  private async startApprovedKernelOwned(taskId: TaskId, request: PipelineRequestV1, options: {
+    provider_invocation_scope: "agent-interactive";
+  }) {
+    const admission = await this.admissions.get(`plan_${hash(taskId).slice(0, 40)}`);
+    if (!admission || admission.source.kind !== "approved_plan" || hash(admission.request) !== hash(request)) throw Error("approved_kernel_admission_missing");
+    const state = await this.sessions.get(admission.task_session_id);
+    if (state?.operations.find(op => op.id === admission.operation_id)?.status !== "dispatched") throw Error("approved_kernel_operation_missing");
+    if (await this.dependencies.tasks.loadRun(taskId)) throw Error("approved_kernel_already_started");
+    await this.ensureOriginalPin(admission, "agent-interactive");
+    if (await this.cancelled(admission)) throw Error("creation_cancelled_before_dispatch");
+    const operation = this.dependencies.kernel.startWithAcceptance(taskId, request, { ...options, origin: { kind: "creation", operation_id: admission.operation_id, task_session_id: admission.task_session_id } });
+    const reconcile = async () => {
+      const recovery = this.recoveryAdmission();
+      try {
+        await operation.completion.catch(error => {if(error && typeof error === "object" && "code" in error && ["TASK_INTERRUPTED","EXECUTION_OWNER_EXPIRED"].includes(String(error.code))) throw error;});
+        await checkCreationCommitAdmission(recovery);
+        await this.controller.recover(admission.task_session_id, admission.operation_id, recovery);
+      } finally {
+        await this.#approvedPins.get(taskId)?.release({preserveSnapshots: true});
+        this.#approvedPins.delete(taskId);
+      }
+    };
+    const owner=this.dependencies.ownership;
+    const completion=owner?owner.withTask(taskId,new AbortController().signal,reconcile):reconcile();
+    this.#completion.set(taskId,completion);
+    owner?.retain(completion);
+    void completion.finally(()=>{if(this.#completion.get(taskId)===completion)this.#completion.delete(taskId);}).catch(()=>undefined);
+    return {accepted:operation.accepted,completion};
+  }
+  prepareBatchChildren(taskIds: readonly TaskId[], snapshot: ProviderConfigSnapshot | undefined, scope: ProviderInvocationScope, batchId?: TaskId): object {
+    const grant = Object.freeze({});
+    this.#batchPins.set(grant, {
+      tasks: new Set(taskIds),
+      snapshot: structuredClone(snapshot),
+      scope,
+      ...(batchId ? {
+        batchId
+      } : {})
+    });
+    return grant;
+  }
+  async startBatchChild(taskId: TaskId, request: PipelineRequestV1, grant: object): Promise<void> {
+    const pin = this.#batchPins.get(grant);
+    if (!pin?.tasks.has(taskId)) throw Error("batch_pin_not_owned");
+    let batch_parent: CreationPlanInput["batch_parent"];
+    if (pin.scope === "agent-interactive") {
+      if (!pin.batchId) throw Error("approved_batch_parent_missing");
+      const parent = await this.admissions.get(`plan_${hash(pin.batchId).slice(0, 40)}`);
+      const child_index = [...pin.tasks].indexOf(taskId);
+      if (!parent || parent.source.kind !== "approved_plan" || !("kind" in parent.request) || parent.task_id !== pin.batchId) throw Error("approved_batch_parent_missing");
+      const expected = `task_${createHash("sha256").update(`${parent.source.bundle.bundle_digest}:child-${child_index}`).digest("hex").slice(0, 26)}`;
+      if (expected !== taskId) throw Error("approved_batch_child_identity_mismatch");
+      assertCreationBatchChildRequest(parent.request,child_index,request);
+      batch_parent = {
+        operation_id: parent.operation_id,
+        task_id: parent.task_id,
+        bundle_digest: parent.source.bundle.bundle_digest,
+        child_index
+      };
+    }
+    this.#dispatchScopes.set(taskId, pin.scope);
+    try {
+      await this.startOwned(taskId, request, undefined, {
+        ...pin,
+        ...(batch_parent ? {
+          batch_parent
+        } : {})
+      });
+    } finally {
+      this.#dispatchScopes.delete(taskId);
+    }
+  }
+  async cancel(taskId:TaskId):Promise<void>{
+    const owner=this.dependencies.ownership;if(!owner)return this.cancelOwned(taskId);
+    const admission=await this.originalAdmission(taskId);if(!admission)throw Error("creation_original_operation_unavailable");
+    return owner.withSessionControl(admission.task_session_id,new AbortController().signal,signal=>owner.withTaskControl(taskId,signal,()=>this.cancelOwned(taskId)));
+  }
+  private async cancelOwned(taskId: TaskId): Promise<void> {
+    this.#cancelled.add(taskId);
+    const admission = await this.originalAdmission(taskId);
+    if (!admission) throw Error("creation_original_operation_unavailable");
+    await this.controller.cancel({
+      task_session_id: admission.task_session_id,
+      operation_id: `cancel_${hash(taskId).slice(0, 40)}`
+    });
+  }
+  async resume(taskId:TaskId,expectedSessionId?:string):Promise<void>{
+    const owner=this.dependencies.ownership;if(!owner)return this.resumeOwned(taskId,expectedSessionId);
+    const admission=await this.originalAdmission(taskId);if(!admission)throw Error("creation_original_operation_unavailable");
+    return owner.withSession(admission.task_session_id,new AbortController().signal,signal=>owner.withTask(taskId,signal,()=>this.resumeOwned(taskId,expectedSessionId)));
+  }
+  private async resumeOwned(taskId: TaskId, expectedSessionId?: string): Promise<void> {
+    const admission = await this.originalAdmission(taskId);
+    if (!admission) throw Error("creation_original_operation_unavailable");
+    if (expectedSessionId !== undefined && admission.task_session_id !== expectedSessionId) throw Error("admission_owner_mismatch");
+    // Join the original yielded execution before requesting the same coordinator run.
+    await this.#completion.get(taskId);
+    const waiting=await this.dependencies.tasks.loadRun(taskId);
+    if(waiting?.status==="awaiting_review"){
+      const state=await this.sessions.get(admission.task_session_id),phase=state?.production_phase,proof=phase?.proof;
+      const operation=state?.operations.find(value=>value.id===admission.operation_id),review=waiting.review;
+      const current=phase?.derivations?.at(-1)?.proof.to??(proof?{revision:proof.prepared_document_revision,digest:proof.prepared_document_digest}:undefined);
+      const confirmed=state&&phase&&(canAdvanceCreationStage(state.session.execution_policy,"rough_cut",state.document.revision)||state.session.confirmations.some(value=>value.id===phase.review.id&&value.stage===phase.review.stage&&value.document_revision===phase.review.document_revision));
+      if(!state||!proof||!review||!confirmed||state.session.pending_review||proof.task_id!==taskId||proof.pipeline_operation_id!==admission.operation_id||proof.request_digest!==admission.input_digest||proof.phase_id!==review.phase_id||proof.checkpoint_digest!==review.checkpoint_digest||proof.request_digest!==review.request_digest||state.document.revision!==current?.revision||originalDigest(state.document)!==current?.digest||review.work.id!==state.document.id||review.work.revision!==proof.prepared_document_revision||!operation?.dispatched_at||!["running","dispatched"].includes(operation.status)||operation.cancel_requested_at||await this.cancelled(admission))throw Error("creation_phase_confirmation_required");
+      if(!this.dependencies.phaseResume)throw Error("creation_phase_resume_authority_unavailable");
+      await this.dependencies.phaseResume(admission.task_session_id,state,new AbortController().signal);
+      if(!this.dependencies.kernel.resume)throw Error("creation_original_resume_unavailable");
+      await this.dependencies.kernel.resume(taskId);
+      await this.controller.recover(admission.task_session_id,admission.operation_id,this.recoveryAdmission());return;
+    }
+    const preparedStage = admission.source.kind === "stage" && !(await this.sessions.get(admission.task_session_id))?.operations.find(operation => operation.id === admission.operation_id)?.dispatched_at;
+    if (this.isLocal(admission) && !preparedStage) {
+      const state = await this.sessions.get(admission.task_session_id);
+      const original = state?.operations.find(operation => operation.id === admission.operation_id);
+      if (!original || !original.dispatched_at || original.cancel_requested_at || ["cancelled", "succeeded", "failed"].includes(original.status) || await this.cancelled(admission)) throw Error("creation_original_operation_not_resumable");
+      const run = await this.dependencies.tasks.loadRun(taskId);
+      if (run?.status === "completed" || run?.status === "cancelled") throw Error("creation_original_run_not_resumable");
+      if (run?.status === "failed" || run?.status === "interrupted") {
+        if (!this.dependencies.kernel.resume) throw Error("creation_local_resume_unavailable");
+        await this.dependencies.kernel.resume(taskId);
+      }
+    }
+    await this.controller.recover(admission.task_session_id, admission.operation_id, this.recoveryAdmission());
+  }
+  start(taskId: TaskId, raw: PipelineRequestV1, binding?: string, options:{signal?:AbortSignal;prepare?:()=>Promise<unknown>}={}): Promise<void> {
+    const operation=async()=>{options.signal?.throwIfAborted();await options.prepare?.();return this.startOwned(taskId,raw,binding);};
+    const owner=this.dependencies.ownership;if(!owner)return operation();
+    const session=taskSessionIdSchema.parse(binding??`task_session_${hash(taskId).slice(0,26)}`);
+    return owner.withSession(session,options.signal??new AbortController().signal,signal=>owner.withTask(taskId,signal,operation));
+  }
+  private async startOwned(taskId: TaskId, raw: PipelineRequestV1, binding?: string, pin?: {
+    snapshot: ProviderConfigSnapshot | undefined;
+    batch_parent?: CreationPlanInput["batch_parent"];
+  }): Promise<void> {
+    const request = pipelineRequestSchema.parse(raw);
+    const operation_id = `direct_${hash(taskId).slice(0, 40)}`;
+    const previous = await this.admissions.get(operation_id);
+    if (previous) {
+      if (hash(previous.request) !== hash(request) || binding && previous.task_session_id !== binding) throw Error("admission_identity_conflict");
+      if (this.isLocal(previous)) await this.resume(taskId, previous.task_session_id);
+      else await this.controller.recover(previous.task_session_id, operation_id, this.recoveryAdmission());
+      return;
+    }
+    const workspace = await this.dependencies.workspaces.load(taskId);
+    if (!workspace) throw Error("creation_workspace_missing");
+    const task_session_id = await this.bind(taskId, workspace, binding);
+    const existing = await this.sessions.get(task_session_id);
+    const firstInitialization=await this.initializations.get(task_session_id);
+    const firstAdmission=existing?.operations[0]?await this.admissions.get(existing.operations[0].id):undefined;
+    const allowanceRoot=firstInitialization??firstAdmission;
+    const parentAllowance=existing?.parent_allowance??(allowanceRoot?{schema_version:1 as const,owner_id:allowanceRoot.identity_digest,version:0,...allowanceRoot.budget}:undefined);
+
+    let document = existing?.document ?? creationDocumentSchema.parse({
+      schema_version: 1,
+      id: `work_${hash(task_session_id).slice(0, 26)}`,
+      revision: 0,
+      brief: {
+        title: workspace.display_title,
+        objective: workspace.display_title,
+        language: "zh-CN",
+        output: {
+          schema_version: 1,
+          width: 1080,
+          height: 1920,
+          fps: {
+            numerator: 30,
+            denominator: 1
+          },
+          duration_frames: 1,
+          duration_tolerance_frames: 0
+        }
+      },
+      shots: [],
+      artifacts: [],
+      timeline: {
+        clips: []
+      },
+      audio_tracks: [],
+      resource_bindings: []
+    });
+    const metadata = await this.dependencies.metadata.get(task_session_id);
+    if (!metadata) throw Error("creation_session_binding_missing");
+    const observed=await this.observeOriginal(metadata,request,existing?.document);
+    const resolved = observed?undefined:await this.dependencies.resources?.resolve(metadata, { purpose:"selection",stage: existing?.session.current_stage ?? "brief", ...(existing ? { original: existing.session } : {}) });
+    const resources = resolved?.pages ?? [];
+    if(!existing)document=creationDocumentSchema.parse({...document,resource_bindings:observed?this.observedStyles(observed):creationStyleBindings(resources,resolved?.stylePins)});
+    if (existing?.session.phase === "completed") {
+      await this.sessions.reviseDocument({
+        task_session_id,
+        expected_revision: existing.revision,
+        operation_id: `rerun_${hash(taskId).slice(0, 40)}`,
+        document: {
+          ...document,
+          revision: document.revision + 1
+        }
+      });
+      document = (await this.sessions.get(task_session_id))!.document;
+    }
+    const retained = isCreationCompositionPipeline(request.pipeline_id, request.pipeline_version) ? undefined : pin === undefined ? await this.dependencies.snapshots.retainForTasks([taskId]) : {
+      ...(pin.snapshot ? {
+        snapshot: pin.snapshot
+      } : {}),
+      async activate() {},
+      async release() {}
+    };
+    try {
+      await retained?.activate();
+      if (retained) this.#ownedPins.add(taskId);
+      const models = Object.entries(retained?.snapshot?.defaults ?? {}).flatMap(([capability, selection]) => selection ? [{
+        capability,
+        profile_id: selection.profile_id,
+        model_id: selection.model_id,
+        digest: hash({
+          snapshot_id: retained!.snapshot!.snapshot_id,
+          selection
+        })
+      }] : []);
+      await this.controller.startDirect({
+        ...(retained?.snapshot ? {
+          provider_snapshot: {
+            id: retained.snapshot.snapshot_id,
+            digest: hash(retained.snapshot)
+          }
+        } : {}),
+        ...(pin?.batch_parent ? {
+          batch_parent: pin.batch_parent
+        } : {}),
+        task_session_id,
+        ...await this.localToolPolicy(task_session_id),
+        task_id: taskId,
+        operation_id,
+        scope: workspace.project_id ? "project" : "global",
+        ...(workspace.project_id ? {
+          project_id: workspace.project_id
+        } : {}),
+        input_revision: document.revision,
+        document,
+        resource_catalog_revision: existing?.session.resource_catalog_revision ?? 0,
+        ...(observed?{resource_selection_intent:observed}:{}),
+        resources: resources.map(creationAppliedResourceProof),
+        models,
+        ...(parentAllowance?{parent_allowance:parentAllowance}:{}),
+        budget: (parentAllowance?{max_calls:parentAllowance.max_calls,max_cost_microunits:parentAllowance.max_cost_microunits,...(parentAllowance.cost_policy?{cost_policy:parentAllowance.cost_policy}:{})}:{max_calls:ONE_CLICK_PROVIDER_CALL_LIMIT,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}),
+        estimated_cost: {
+          kind: "unknown"
+        },
+        request
+      });
+      await this.#completion.get(taskId);
+      await this.controller.recover(task_session_id, operation_id, this.recoveryAdmission());
+    } finally {
+      this.#completion.delete(taskId);
+      this.#ownedPins.delete(taskId);
+      await retained?.release({
+        preserveSnapshots: true
+      });
+    }
+  }
+}

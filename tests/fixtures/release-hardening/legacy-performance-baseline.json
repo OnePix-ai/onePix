@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "source_commit": "848b054e4fae40dabc62ec58e960b573e83793ac",
+  "subjects": [
+    {
+      "id": "offline_pipeline",
+      "median_ms": 6.674601,
+      "p95_ms": 7.506419,
+      "output_sha256": "2d8866232cdb88fac7a0acce6a646619b0eac32ab1e6939fe145880362075d4f"
+    },
+    {
+      "id": "ffmpeg_path",
+      "median_ms": 111.003491,
+      "p95_ms": 116.091908,
+      "output_sha256": "3b99292c3ad6eca6c334445d81c8876c26fc21d0e35b2d28ce74b2260c900195"
+    }
+  ]
+}

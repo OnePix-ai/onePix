@@ -1,0 +1,133 @@
+import { readdir } from "node:fs/promises";
+import { taskSessionIdSchema } from "@onepix/domain";
+import {
+  CreationJournalError, creationJournalEventSchema, creationJournalHeadSchema, reduceCreationJournal,
+  type CreationJournalEventV1, type CreationJournalHeadV1, type CreationJournalStore,
+  type CreationJournalAppendResult, type CreationJournalPage, type CreationJournalPageQuery,
+} from "@onepix/agent-contracts";
+import { DirectoryGuard, MAX_JSON_BYTES } from "./atomic-json.js";
+import { agentRecordNamespaceReference, recordFileName, canonicalAgentJson, readAgentRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
+
+const namespace = "creation-journals-v1";
+const headId = (task: string) => `${task}:head`;
+const eventId = (task: string, sequence: number) => `${task}:event:${sequence}`;
+function assertRecordFits(record: unknown) {
+  // The shared writer emits canonical envelope JSON plus one newline.
+  const envelope = { digest: "0".repeat(64), record, schema_version: 1 };
+  if (Buffer.byteLength(canonicalAgentJson(envelope), "utf8") + 1 > MAX_JSON_BYTES) throw new CreationJournalError("journal_event_too_large");
+}
+async function readHead(root: string, task: string) {
+  const head = await readAgentRecord(root, namespace, headId(task), (value) => creationJournalHeadSchema.parse(value), (head) => headId(head.task_session_id));
+  if (head === undefined) {
+    // Shared reads quarantine corruption. Its durable evidence must not turn into a fresh journal.
+    const directory = await agentRecordNamespaceReference(root, namespace);
+    const guard = await DirectoryGuard.tryOpen(directory.path, directory.identity);
+    if (!guard) throw new CreationJournalError("journal_committed_history_invalid");
+    try {
+      const entries = await readdir(directory.path);
+      await guard.assertStable(true);
+      const prefix = `${recordFileName(headId(task))}.`;
+      if (entries.some((name) => name.startsWith(prefix) && name.endsWith(".bad"))) throw new CreationJournalError("journal_committed_history_invalid");
+    } finally { await guard.close(); }
+  }
+  return head;
+}
+async function readEvent(root: string, task: string, sequence: number) {
+  const event = await readAgentRecord(root, namespace, eventId(task, sequence), (value) => creationJournalEventSchema.parse(value), (value) => eventId(value.task_session_id, value.sequence));
+  if (!event) throw new CreationJournalError("journal_committed_event_missing");
+  return event;
+}
+/** Replay one record at a time: history is never aggregated into a guarded JSON record. */
+async function inspectHistory(root: string, task: string, head: CreationJournalHeadV1, visitor?: (event: CreationJournalEventV1, head: CreationJournalHeadV1) => void) {
+  let reconstructed: CreationJournalHeadV1 | undefined;
+  const ids = new Set<string>();
+  const runs = new Set<string>();
+  const operations = new Set<string>();
+  for (let sequence = 0; sequence < head.event_count; sequence++) {
+    const event = await readEvent(root, task, sequence);
+    if (ids.has(event.event_id)) throw new CreationJournalError("journal_committed_history_invalid");
+    ids.add(event.event_id);
+    if (event.payload.type === "continuation.start") {
+      if (runs.has(event.payload.continuation_id)) throw new CreationJournalError("journal_committed_history_invalid");
+      runs.add(event.payload.continuation_id);
+    }
+    if (event.payload.type === "action.intent") {
+      if (operations.has(event.payload.operation_id)) throw new CreationJournalError("journal_committed_history_invalid");
+      operations.add(event.payload.operation_id);
+    }
+    reconstructed = reduceCreationJournal(reconstructed, event);
+    visitor?.(event, reconstructed);
+  }
+  if (canonicalAgentJson(reconstructed) !== canonicalAgentJson(head)) throw new CreationJournalError("journal_committed_history_invalid");
+  return { runs, operations };
+}
+export class FileCreationJournalStore implements CreationJournalStore {
+  readonly root: string;
+  constructor(root: string) { this.root = root; }
+  async readHead(rawTask: string): Promise<CreationJournalHeadV1 | undefined> {
+    const task = taskSessionIdSchema.parse(rawTask);
+    return withAgentRecordLease(this.root, namespace, task, async () => {
+      const head = await readHead(this.root, task);
+      if (head) await inspectHistory(this.root, task, head);
+      return head;
+    });
+  }
+  async append(rawEvent: CreationJournalEventV1, expectedRevision: number | null): Promise<CreationJournalAppendResult> {
+    // Must detach synchronously before the first await, including while waiting on CAS lease.
+    const parsed = creationJournalEventSchema.safeParse(rawEvent);
+    if (!parsed.success) throw new CreationJournalError(parsed.error.issues.some((issue) => issue.message === "journal_event_too_large") ? "journal_event_too_large" : "journal_invalid");
+    const event = parsed.data;
+    assertRecordFits(event);
+    if (expectedRevision !== null && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) throw new CreationJournalError("journal_conflict");
+    return withAgentRecordLease(this.root, namespace, event.task_session_id, async () => {
+      const head = await readHead(this.root, event.task_session_id);
+      let replay: CreationJournalAppendResult | undefined;
+      const history = head ? await inspectHistory(this.root, event.task_session_id, head, (prior, originalHead) => {
+        if (prior.event_id !== event.event_id) return;
+        if (canonicalAgentJson(prior) !== canonicalAgentJson(event)) throw new CreationJournalError("journal_id_conflict");
+        replay = { appended: false, event: prior, head: originalHead };
+      }) : undefined;
+      if (replay) return replay;
+      if ((head?.revision ?? null) !== expectedRevision || event.sequence !== (head?.event_count ?? 0)) throw new CreationJournalError("journal_conflict");
+      if (event.payload.type === "continuation.start" && history?.runs.has(event.payload.continuation_id)) throw new CreationJournalError("journal_id_conflict");
+      if (event.payload.type === "action.intent" && history?.operations.has(event.payload.operation_id)) throw new CreationJournalError("journal_id_conflict");
+      const next = reduceCreationJournal(head, event);
+      assertRecordFits(next);
+      // Only the uncommitted slot can be replaced. A crash here leaves invisible recoverable intent.
+      await writeAgentRecord(this.root, namespace, eventId(event.task_session_id, event.sequence), event);
+      await writeAgentRecord(this.root, namespace, headId(event.task_session_id), next);
+      return { appended: true, event, head: next };
+    });
+  }
+  async visit(rawTask: string, visitor: (event: Readonly<CreationJournalEventV1>) => void): Promise<void> {
+    const task = taskSessionIdSchema.parse(rawTask);
+    await withAgentRecordLease(this.root, namespace, task, async () => {
+      const head = await readHead(this.root, task);
+      if (head) await inspectHistory(this.root, task, head, event => {
+        // The collector never receives the objects used by validation or admission.
+        const detached = creationJournalEventSchema.parse(event);
+        const freeze = (value: unknown): void => {
+          if (value === null || typeof value !== "object") return;
+          for (const child of Object.values(value)) freeze(child);
+          Object.freeze(value);
+        };
+        freeze(detached);
+        visitor(detached);
+      });
+    });
+  }
+  async page(rawTask: string, query: CreationJournalPageQuery = {}): Promise<CreationJournalPage> {
+    const task = taskSessionIdSchema.parse(rawTask);
+    const limit = query.limit ?? 50;
+    const after = query.after_sequence ?? -1;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(after) || after < -1) throw new CreationJournalError("journal_invalid");
+    return withAgentRecordLease(this.root, namespace, task, async () => {
+      const head = await readHead(this.root, task);
+      if (!head) return { items: [] };
+      const items: CreationJournalEventV1[] = [];
+      await inspectHistory(this.root, task, head, (event) => { if (event.sequence > after && items.length < limit) items.push(event); });
+      const last = items.at(-1)?.sequence;
+      return { items, ...(last !== undefined && last + 1 < head.event_count ? { next_cursor: last } : {}) };
+    });
+  }
+}
