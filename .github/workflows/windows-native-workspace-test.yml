@@ -18,6 +18,24 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Initialize separate preparation evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $preparation = "$env:RUNNER_TEMP\onepix-windows-preparation-${{ github.run_id }}-${{ github.run_attempt }}"
+          if (Test-Path -LiteralPath $preparation) { throw 'preparation evidence namespace already exists' }
+          New-Item -ItemType Directory -Path $preparation -ErrorAction Stop | Out-Null
+          [ordered]@{
+            schema_version = 1
+            run_id = '${{ github.run_id }}'
+            run_attempt = '${{ github.run_attempt }}'
+            source_commit = '${{ github.sha }}'
+            status = 'initialized; preparation and trial not completed'
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $preparation 'initialized.json') -Encoding utf8
+          $source = (Resolve-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\native-fs-guard\windows-job-executor.cs') -ErrorAction Stop).ProviderPath
+          if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'executor source prerequisite unavailable' }
+          [ordered]@{ path = $source; sha256 = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $preparation 'source.json') -Encoding utf8
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
@@ -27,25 +45,95 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          npm install --global pnpm@11.7.0
-          if ($LASTEXITCODE -ne 0) { throw 'fixed pnpm prerequisite failed' }
-          if ((pnpm --version).Trim() -ne '11.7.0') { throw 'pnpm version mismatch' }
-          pnpm install --frozen-lockfile
-          if ($LASTEXITCODE -ne 0) { throw 'pnpm prerequisites failed' }
-          rustup toolchain install 1.85.1-x86_64-pc-windows-msvc --profile minimal
-          if ($LASTEXITCODE -ne 0) { throw 'pinned Rust prerequisite failed' }
-          $env:RUSTUP_TOOLCHAIN = '1.85.1-x86_64-pc-windows-msvc'
-          cargo fetch --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw 'locked crate prerequisites failed' }
-          $executor = "$env:RUNNER_TEMP\onepix-windows-job-executor.exe"
-          $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          if (-not (Test-Path $csc)) { throw 'existing C# compiler prerequisite unavailable' }
-          & $csc /nologo /target:exe /platform:x64 /reference:System.Web.Extensions.dll /out:$executor scripts/native-fs-guard/windows-job-executor.cs
-          if ($LASTEXITCODE -ne 0) { throw 'test-only Job executor compilation failed' }
-          # Existing reviewed hashes pin this development runtime. This is provision,
-          # never adoption, signing, release packaging, or source-manifest refresh.
-          node scripts/provision-ffmpeg.mjs --target win32-x64
-          if ($LASTEXITCODE -ne 0) { throw 'pinned FFmpeg prerequisite failed' }
+          $preparation = "$env:RUNNER_TEMP\onepix-windows-preparation-${{ github.run_id }}-${{ github.run_attempt }}"
+          if (-not (Test-Path -LiteralPath (Join-Path $preparation 'initialized.json') -PathType Leaf)) { throw 'preparation evidence was not initialized' }
+          $stage = 'start-transcript'
+          $succeeded = $false
+          $failure = $null
+          $compilerExitCode = $null
+          $transcribing = $false
+          try {
+            Start-Transcript -LiteralPath (Join-Path $preparation 'transcript.txt') -NoClobber -UseMinimalHeader | Out-Null
+            $transcribing = $true
+            $stage = 'resolve-compiler-input'
+            $source = (Resolve-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\native-fs-guard\windows-job-executor.cs') -ErrorAction Stop).ProviderPath
+            $csc = (Resolve-Path -LiteralPath "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" -ErrorAction Stop).ProviderPath
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'executor source prerequisite unavailable' }
+            if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'existing C# compiler prerequisite unavailable' }
+            $executor = Join-Path $preparation 'onepix-windows-job-executor.exe'
+            $compilerArguments = @('/nologo', '/target:exe', '/platform:x64', '/reference:System.Web.Extensions.dll', "/out:$executor", $source)
+            [ordered]@{
+              source_path = $source
+              source_sha256 = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+              compiler_path = $csc
+              compiler_sha256 = (Get-FileHash -LiteralPath $csc -Algorithm SHA256).Hash
+              compiler_file_version = (Get-Item -LiteralPath $csc).VersionInfo.FileVersion
+              arguments = $compilerArguments
+            } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $preparation 'compiler-input.json') -Encoding utf8
+            $stage = 'node-npm-identity'
+            node --version
+            if ($LASTEXITCODE -ne 0) { throw 'Node identity failed' }
+            npm --version
+            if ($LASTEXITCODE -ne 0) { throw 'npm identity failed' }
+            $stage = 'fixed-pnpm'
+            npm install --global pnpm@11.7.0
+            if ($LASTEXITCODE -ne 0) { throw 'fixed pnpm prerequisite failed' }
+            $pnpmVersion = (pnpm --version).Trim()
+            if ($LASTEXITCODE -ne 0 -or $pnpmVersion -ne '11.7.0') { throw 'pnpm version mismatch' }
+            Write-Output "pnpm: $pnpmVersion"
+            $stage = 'workspace-dependencies'
+            pnpm install --frozen-lockfile
+            if ($LASTEXITCODE -ne 0) { throw 'pnpm prerequisites failed' }
+            $stage = 'fixed-rust'
+            rustup toolchain install 1.85.1-x86_64-pc-windows-msvc --profile minimal
+            if ($LASTEXITCODE -ne 0) { throw 'pinned Rust prerequisite failed' }
+            $env:RUSTUP_TOOLCHAIN = '1.85.1-x86_64-pc-windows-msvc'
+            rustc -vV
+            if ($LASTEXITCODE -ne 0) { throw 'Rust identity failed' }
+            cargo -V
+            if ($LASTEXITCODE -ne 0) { throw 'Cargo identity failed' }
+            $stage = 'locked-crates'
+            cargo fetch --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw 'locked crate prerequisites failed' }
+            $stage = 'compile-job-executor'
+            & $csc @compilerArguments
+            $compilerExitCode = $LASTEXITCODE
+            if ($compilerExitCode -ne 0) { throw "test-only Job executor compilation failed (exit $compilerExitCode)" }
+            if (-not (Test-Path -LiteralPath $executor -PathType Leaf)) { throw 'compiled Job executor missing' }
+            [ordered]@{
+              source_path = $source
+              source_sha256 = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+              binary_path = $executor
+              binary_sha256 = (Get-FileHash -LiteralPath $executor -Algorithm SHA256).Hash
+              binary_bytes = (Get-Item -LiteralPath $executor).Length
+            } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $preparation 'executor.json') -Encoding utf8
+            # Existing reviewed hashes pin this development runtime. This is provision,
+            # never adoption, signing, release packaging, or source-manifest refresh.
+            $stage = 'pinned-ffmpeg'
+            node scripts/provision-ffmpeg.mjs --target win32-x64
+            if ($LASTEXITCODE -ne 0) { throw 'pinned FFmpeg prerequisite failed' }
+            $stage = 'completed'
+            $succeeded = $true
+          } catch {
+            $failure = $_.ToString()
+            throw
+          } finally {
+            try {
+              [ordered]@{
+                schema_version = 1
+                run_id = '${{ github.run_id }}'
+                run_attempt = '${{ github.run_attempt }}'
+                source_commit = '${{ github.sha }}'
+                succeeded = $succeeded
+                stage = $stage
+                compiler_exit_code = $compilerExitCode
+                failure = $failure
+                trial_executed_by_preparation = $false
+              } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $preparation 'result.json') -Encoding utf8
+            } finally {
+              if ($transcribing) { Stop-Transcript | Out-Null }
+            }
+          }
       - name: Run bounded test-only trial
         shell: pwsh
         run: |
@@ -53,13 +141,15 @@ jobs:
           $env:RUSTUP_TOOLCHAIN = '1.85.1-x86_64-pc-windows-msvc'
           $cargo = (rustup which cargo).Trim()
           $rustc = (rustup which rustc).Trim()
-          node scripts/native-fs-guard/windows-workspace-trial.mjs --output "$env:RUNNER_TEMP\onepix-windows-native-${{ github.run_id }}-${{ github.run_attempt }}" --cargo $cargo --rustc $rustc --executor "$env:RUNNER_TEMP\onepix-windows-job-executor.exe"
+          node scripts/native-fs-guard/windows-workspace-trial.mjs --output "$env:RUNNER_TEMP\onepix-windows-native-${{ github.run_id }}-${{ github.run_attempt }}" --cargo $cargo --rustc $rustc --executor "$env:RUNNER_TEMP\onepix-windows-preparation-${{ github.run_id }}-${{ github.run_attempt }}\onepix-windows-job-executor.exe"
           if ($LASTEXITCODE -ne 0) { throw 'Windows native trial failed; preserve original evidence' }
       - name: Retain original development output
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-native-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}\onepix-windows-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}\onepix-windows-preparation-${{ github.run_id }}-${{ github.run_attempt }}
+            ${{ runner.temp }}\onepix-windows-native-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
           retention-days: 7
