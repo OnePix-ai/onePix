@@ -579,7 +579,7 @@ export function QuickCreateForm({
           onChange={setTextSelection}
           value={textSelection}
         />
-        <label className="field-label"><span>{t("tasks.narrationEnabled")}</span><input type="checkbox" checked={narrationEnabled} disabled={controlsDisabled} onChange={event => setNarrationEnabled(event.currentTarget.checked)} /></label>
+        <label className="field-label creation-checkbox-field"><span>{t("tasks.narrationEnabled")}</span><span className="creation-checkbox-control"><input type="checkbox" checked={narrationEnabled} disabled={controlsDisabled} onChange={event => setNarrationEnabled(event.currentTarget.checked)} /></span></label>
         <CapabilityProfileSelect
           capability="speech"
           defaultSelection={resolveTaskCreationSelection({
@@ -602,7 +602,7 @@ export function QuickCreateForm({
           staleLabel={t("providers.voiceCatalogStale")}
           state={voice}
         />
-        <label className="field-label">
+        <label className="field-label creation-short-field">
           <span>{t("tasks.visual")}</span>
           <select disabled={controlsDisabled} onChange={event => setVisualKind(event.currentTarget.value as "image" | "video" | "graphic")} value={visualKind}>
             <option value="image">{t("tasks.visual.image")}</option>
@@ -634,9 +634,9 @@ export function QuickCreateForm({
             <Music aria-hidden="true" size={16} />
             <span>{t("tasks.selectBgm")}</span>
           </button>
-          <output>{bgm?.displayName ?? t("common.none")}</output>
+          <output title={bgm?.displayName}>{bgm?.displayName ?? t("common.none")}</output>
         </div>
-        <label className="field-label">
+        <label className="field-label creation-short-field">
           <span>{t("tasks.bgmMode")}</span>
           <select disabled={controlsDisabled || bgm === undefined} onChange={(event) => setBgmMode(event.currentTarget.value as typeof bgmMode)} value={bgmMode}>
             <option value="loop">{t("tasks.bgm.loop")}</option>
@@ -664,7 +664,7 @@ export function QuickCreateForm({
               <Upload aria-hidden="true" size={16} />
               <span>{t("tasks.selectReferenceAudio")}</span>
             </button>
-            <output>{referenceAudio?.displayName ?? t("common.none")}</output>
+            <output title={referenceAudio?.displayName}>{referenceAudio?.displayName ?? t("common.none")}</output>
           </div>
           <NumberField disabled={controlsDisabled} label={t("tasks.minimumPromptWords")} max={10_000} min={0} onChange={setMinPromptWords} value={minPromptWords} />
           <NumberField disabled={controlsDisabled} label={t("tasks.maximumPromptWords")} max={10_000} min={0} onChange={setMaxPromptWords} value={maxPromptWords} />

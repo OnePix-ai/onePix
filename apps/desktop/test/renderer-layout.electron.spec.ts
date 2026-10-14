@@ -15,6 +15,7 @@ import { defaultRenderStyleIntent, defaultRenderStyleSpec, styleProfileBodySchem
 import { describeResource, skillResourceBodySchema } from "@onepix/library-management";
 import { resourceDescriptor } from "./task-resource-fixtures.js";
 import { taskResourceResultSchema } from "@onepix/contracts";
+import { createTranslate } from "../src/renderer/src/localization/core.js";
 
 const projectRequire = createRequire(import.meta.url);
 const electronPackageManifest = projectRequire.resolve("electron/package.json");
@@ -322,7 +323,7 @@ async function closeRuntime(runtime: LayoutRuntime | undefined): Promise<void> {
   }
 }
 
-async function launchRuntime(width: number, height: number): Promise<LayoutRuntime> {
+async function launchRuntime(width: number, height: number, durableTasks = false): Promise<LayoutRuntime> {
   const userDataDirectory = await mkdtemp(join(tmpdir(), "onepix-renderer-layout-"));
   let application: ElectronApplication | undefined;
   try {
@@ -331,7 +332,7 @@ async function launchRuntime(width: number, height: number): Promise<LayoutRunti
       chromiumSandbox: true,
       cwd: desktopRoot,
       executablePath: electronExecutable,
-      env: { ...process.env, ONEPIX_LAYOUT_RESOURCES: JSON.stringify(layoutResources) },
+      env: { ...process.env, ONEPIX_LAYOUT_RESOURCES: JSON.stringify(layoutResources), ONEPIX_LAYOUT_DURABLE_TASKS: String(durableTasks) },
       timeout: electronLaunchTimeout,
     });
     const page = await application.firstWindow({ timeout: electronLaunchTimeout });
@@ -366,6 +367,7 @@ async function navigateCentralSurface(
   target: "History task" | "New task" | "Settings",
   width: number,
   height: number,
+  newTaskLabel = "New task",
 ): Promise<void> {
   const { page } = runtime;
   const compact = width < 760;
@@ -379,7 +381,7 @@ async function navigateCentralSurface(
     await page.getByRole("button", { name: "More actions for Current launch reel" }).click();
     await page.getByRole("menuitem", { exact: true, name: "View result" }).click();
   } else {
-    await page.getByRole("button", { exact: true, name: target }).click();
+    await page.getByRole("button", { exact: true, name: target === "New task" ? newTaskLabel : target }).click();
   }
   if (compact) {
     await page.setViewportSize({ height, width });
@@ -597,6 +599,109 @@ describe("onePix renderer Electron layout fixture", () => {
       await closeRuntime(runtime);
     }
   }, 20_000);
+
+  it.each([
+    { width: 1_920, locale: "en-US" },
+    { width: 1_920, locale: "zh-CN" },
+    { width: 900, locale: "zh-CN" },
+    { width: 390, locale: "zh-CN" },
+  ] as const)("packs $locale creation options into responsive rows at $width px", async ({ width, locale }) => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(width, 900, true);
+      const { page } = runtime;
+      if (locale === "zh-CN") {
+        await navigateCentralSurface(runtime, "Settings", width, 900);
+        await page.getByRole("combobox", { name: "Interface language" }).selectOption("zh-CN");
+        await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("zh-CN");
+      }
+      const t = createTranslate(locale);
+      await navigateCentralSurface(runtime, "New task", width, 900, t("workspace.newTask"));
+      const research = page.getByRole("checkbox", { name: t("research.allow") });
+      await expect.poll(() => research.isVisible()).toBe(true);
+      expect(await research.isChecked()).toBe(false);
+      const analysis = page.getByRole("checkbox", { name: t("creation.understandMaterials") });
+      const analysisBox = (await analysis.boundingBox())!;
+      const researchBox = (await research.boundingBox())!;
+      expect(analysisBox.width).toBeLessThanOrEqual(18);
+      expect(researchBox.width).toBeLessThanOrEqual(18);
+      if (width === 1_920) {
+        expect(Math.abs(analysisBox.y - researchBox.y)).toBeLessThanOrEqual(1);
+        const mode = (await page.getByRole("combobox", { name: t("creation.mode") }).boundingBox())!;
+        const calls = (await page.getByRole("spinbutton", { name: t("creation.maxCalls") }).boundingBox())!;
+        const cost = (await page.getByRole("combobox", { name: t("creation.costPolicy") }).boundingBox())!;
+        expect(Math.abs(mode.y - calls.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(mode.y - cost.y)).toBeLessThanOrEqual(1);
+        expect(calls.width).toBeLessThanOrEqual(200);
+      }
+      if (process.env.ONEPIX_LAYOUT_SCREENSHOTS === "true") {
+        await page.locator("main").screenshot({ path: join(tmpdir(), `onepix-creation-${locale}-${width}.png`) });
+      }
+      await research.check();
+      await page.getByRole("spinbutton", { name: t("research.operations") }).waitFor();
+      expect(await overlappingRects(page, [".new-agent-task-composer .field-label", ".creation-checkbox"])).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+
+      await page.getByRole("switch", { name: t("agent.mode.manualToggle") }).click();
+      await page.getByRole("combobox", { name: t("tasks.template"), exact: true }).waitFor();
+      await page.locator(".advanced-disclosure > summary").click();
+      const controls = await page.evaluate(() => {
+        const grid = document.querySelector<HTMLElement>(".quick-create-grid")!;
+        const fields = [...grid.children].filter(element => !element.querySelector("textarea"));
+        const rows = fields.map(element => element.getBoundingClientRect().top);
+        const singleLineControls = [...document.querySelectorAll<HTMLElement>(
+          '.quick-create-form .field-label select, .quick-create-form .field-label input:not([type="checkbox"]), .quick-create-form .audio-field button',
+        )].map(element => element.getBoundingClientRect().height);
+        const checkbox = document.querySelector<HTMLInputElement>('.quick-create-grid input[type="checkbox"]')!;
+        return {
+          checkboxWidth: checkbox.getBoundingClientRect().width,
+          columns: Math.max(...rows.map(top => rows.filter(candidate => Math.abs(candidate - top) <= 1).length)),
+          heights: singleLineControls,
+          overflow: grid.scrollWidth > grid.clientWidth,
+          numberWidth: grid.querySelector<HTMLInputElement>('input[type="number"]')!.getBoundingClientRect().width,
+          textareaWidth: grid.querySelector("textarea")!.getBoundingClientRect().width,
+          width: grid.clientWidth,
+        };
+      });
+      expect(controls.checkboxWidth).toBeLessThanOrEqual(18);
+      expect(controls.heights.length).toBeGreaterThan(6);
+      for (const height of controls.heights) expect(height).toBe(38);
+      expect(controls.overflow).toBe(false);
+      expect(Math.abs(controls.textareaWidth - controls.width)).toBeLessThanOrEqual(1);
+      if (width === 1_920) {
+        expect(controls.columns).toBeGreaterThan(2);
+        expect(controls.numberWidth).toBeLessThanOrEqual(200);
+      }
+      expect(await overlappingRects(page, [".quick-create-grid > .field-label", ".advanced-grid > .field-label"])).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+      if (process.env.ONEPIX_LAYOUT_SCREENSHOTS === "true") {
+        await page.locator("main").screenshot({ path: join(tmpdir(), `onepix-manual-${locale}-${width}.png`) });
+      }
+      for (const [kind, selector] of [
+        ["assets", ".asset-create-grid"],
+        ["avatar", ".digital-human-grid"],
+        ["motion", ".image-to-video-grid"],
+        ["transfer", ".action-transfer-grid"],
+        ["batch", ".batch-create-grid"],
+      ] as const) {
+        await page.getByRole("button", { name: t(`tasks.source.${kind}`), exact: true }).click();
+        await page.locator(selector).waitFor();
+        const geometry = await page.locator(selector).evaluate(grid => ({
+          overflow: grid.scrollWidth > grid.clientWidth,
+          textareaWidth: grid.querySelector("textarea")!.getBoundingClientRect().width,
+          width: grid.clientWidth,
+          heights: [...grid.querySelectorAll<HTMLElement>('select, input:not([type="checkbox"]), button')]
+            .map(element => element.getBoundingClientRect().height),
+        }));
+        expect(geometry.overflow).toBe(false);
+        expect(Math.abs(geometry.textareaWidth - geometry.width)).toBeLessThanOrEqual(1);
+        for (const height of geometry.heights) expect(height).toBe(38);
+        expect(await overlappingRects(page, [`${selector} > .field-label`])).toEqual([]);
+      }
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 30_000);
 
   it.each(viewports)(
     "renders nonblank contained geometry at $width px",

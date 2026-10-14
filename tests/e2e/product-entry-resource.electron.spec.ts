@@ -30,6 +30,15 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
  const waitReply=async(text:string,previous:number)=>Promise.race([expect(page!.getByText(text,{exact:true})).toHaveCount(previous+1,{timeout:300000}),model.failure.then(error=>{throw error;})]);
  const detail=async(id:string)=>page!.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
  const save=async(name:string,value:unknown)=>writeFile(join(owned,`${name}.json`),JSON.stringify(value,null,2));
+ // A visible review or reply can precede durable tail writes. A yielded outer
+ // loop can still host a conversation, so observe every captured task as idle.
+ const waitForIdle=async(taskSessionId:string)=>expect.poll(async()=>{
+  const heads=Object.values(await originalCreationRecords(profile)).flatMap(({record})=>{
+   const value=record as {record?:{task_session_id?:string;continuation?:{status?:string;conversation?:unknown}}};
+   return value.record?.continuation?[value.record]:[];
+  });
+  return {current_task_yielded:heads.some(head=>head.task_session_id===taskSessionId&&head.continuation?.status==="yielded"),pending_task_ids:heads.filter(head=>head.continuation?.status==="active"||head.continuation?.conversation).map(head=>head.task_session_id)};
+ },{timeout:20000}).toEqual({current_task_yielded:true,pending_task_ids:[]});
  const snapshot=async(name:string)=>{
   for(const size of [{width:1280,height:900},{width:860,height:760}]){
    await page!.setViewportSize(size);
@@ -46,11 +55,12 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
   await page!.evaluate(async origin=>{const p=await window.onePix.providers.create({alias:"Product entry local text",template_id:"ollama"});await window.onePix.providers.update({profile_id:p.profile_id,enabled:true,endpoint:{origin},model_ids:["entry-model"]});await window.onePix.providers.setDefault({capability:"text",model_id:"entry-model",profile_id:p.profile_id});},model.origin);
   if(["research","files-research"].includes(scenario))await page!.evaluate(async()=>{const api=window.onePix.searchConnectors;if(!api)throw Error("Actual search settings unavailable");await api.setCredential("tavily","synthetic-local-fixture-only");await api.setEnabled("tavily",true);await api.setPrimary("tavily");});
   await page!.locator(".new-task-button").click();await page!.locator('.new-agent-task-composer select:has(option[value="interactive"])').selectOption("interactive");
-  if(["research","files-research"].includes(scenario)){await page!.locator(".creation-research-controls > summary").click();await page!.getByLabel("Allow research for this task",{exact:true}).check();await page!.getByLabel("Search with Tavily",{exact:true}).check();await page!.getByLabel("Allow unknown research costs",{exact:true}).check();}
+  if(["research","files-research"].includes(scenario)){await page!.getByLabel("Allow research for this task",{exact:true}).check();await page!.getByLabel("Search with Tavily",{exact:true}).check();await page!.getByLabel("Allow unknown research costs",{exact:true}).check();}
   await page!.locator("#new-agent-task-message").fill("Create a short video. Review the script before producing any media. Keep source facts accurate.");
   await snapshot("interactive-form");
-  for(const selector of [".new-agent-task-composer .collapsible-settings__summary", ".creation-analysis-toggle input"]){
-   const rects=await page!.locator(selector).evaluateAll(elements=>elements.map(element=>element.getBoundingClientRect().toJSON()));
+  for(const control of [page!.locator(".new-agent-task-composer").getByRole("button",{name:"Task settings",exact:true}),page!.locator(".new-agent-task-composer").getByRole("button",{name:"Model settings",exact:true}),page!.getByRole("checkbox",{name:"Understand selected materials",exact:true}),page!.getByRole("checkbox",{name:"Allow research for this task",exact:true})]){
+   await expect(control).toBeVisible();
+   const rects=await control.evaluateAll(elements=>elements.map(element=>element.getBoundingClientRect().toJSON()));
    expect(rects.length).toBeGreaterThan(0);expect(rects.every(rect=>rect.height>=16&&rect.width>=16)).toBe(true);
   }
   const bindings=(await readFile(join(profile,"home/.onepix/runtime-v1/cache/product-entry-runtime-bindings.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
@@ -66,14 +76,17 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
   expect(creationReply).toMatchObject({ok:true});
   for(const stage of ["brief","research"]){
    await expect.poll(async()=>{const d=await detail(id);return d.creation?.pending_review?.stage;},{timeout:scenario==="script"?90000:60000,intervals:[2000,5000]}).toBe(stage);
+   await waitForIdle(id);
    await page!.getByRole("button",{name:"Confirm this version and continue",exact:true}).click();
   }
   await expect.poll(async()=>{const d=await detail(id);return d.creation?.pending_review?.stage;},{timeout:scenario==="script"?90000:60000,intervals:[2000,5000]}).toBe("script");
+  await waitForIdle(id);
   const initial=await detail(id);await save("script-initial",initial);
   const versions:TaskSessionDetailViewV1[]=[initial];
   for(const [index,text] of (scenario==="script"?["Open with the source fact.","Explain the second sentence more clearly.","End with a concrete next step."]:[]).entries()){
    await page!.locator("#task-session-message").fill(`Revision ${index+1}: ${text}`);await page!.getByRole("button",{name:"Start",exact:true}).click();
    await expect.poll(async()=>{const d=await detail(id);return d.creation?.pending_review?.document_revision;},{timeout:90000,intervals:[2000,5000]}).toBe(initial.creation_document!.revision+index+1);
+   await waitForIdle(id);
    const current=await detail(id);expect(current.creation!.current_stage).toBe("script");expect(current.creation_document!.artifacts.findLast(a=>a.kind==="text")?.content).toBe(`Revision ${index+1}: ${text}`);versions.push(current);await save(`script-feedback-${index+1}`,current);
   }
   await snapshot(scenario==="script"?"three-script-revisions":"pending-script");
@@ -144,6 +157,7 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
    await expect(page!.getByText(`I received this current default memory in the new task context: ${memory.marker}`,{exact:true})).toBeVisible({timeout:90000});
    const rows=readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line)),newId=rows.findLast(row=>row.event==="request"&&row.channel==="task-session:create-agent")?.request.task_session_id;if(!newId||newId===id)throw Error("Actual distinct new task required");await save("new-task-current-memory-context",await detail(newId));await snapshot("new-task-default-memory-context");await page!.locator(`.project-task-item[data-task-session-id="${id}"] .project-task-label`).click();
   }
+  await waitForIdle(id);
   const durableBefore=await originalCreationRecords(profile);await save("durable-before-cold-restart",durableBefore);
   const calls=model.calls.length;await app!.close();app=undefined;await launch();
   await page!.locator(`.project-task-item[data-task-session-id="${id}"] .project-task-label`).click();

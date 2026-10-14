@@ -182,11 +182,15 @@ export function NewAgentTaskComposer({
     <div className="agent-composer new-agent-task-composer" role="group" aria-label={t("agent.composer.label")}>
       <div className="agent-composer__body">
         {contextControls}
-        <label className="field-label"><span>{t("creation.mode")}</span><select disabled={settingsLocked} value={mode} onChange={event=>setMode(event.currentTarget.value as typeof mode)}><option value="plan_review">{t("creation.plan")}</option><option value="interactive">{t("creation.interactive")}</option><option value="direct">{t("creation.direct")}</option></select></label>
-        <label className="field-label creation-analysis-toggle"><input type="checkbox" disabled={settingsLocked} checked={understandMaterials} onChange={event=>setUnderstandMaterials(event.currentTarget.checked)}/>{t("creation.understandMaterials")}</label>
-        <label className="field-label"><span>{t("creation.maxCalls")}</span><input disabled={settingsLocked} type="number" min={1} max={1000} value={maxCalls} onChange={event=>setMaxCalls(Math.max(1,Math.min(1000,Math.floor(Number(event.currentTarget.value)||1))))}/></label>
-        <label className="field-label"><span>{t("creation.costPolicy")}</span><select disabled={settingsLocked} value={boundedCost?"bounded":"unknown_allowed"} onChange={event=>setBoundedCost(event.currentTarget.value==="bounded")}><option value="unknown_allowed">{t("creation.unknownCost")}</option><option value="bounded">{t("creation.boundedCost")}</option></select></label>
-        {boundedCost?<label className="field-label"><span>{t("creation.maxCost")}</span><input disabled={settingsLocked} type="number" min={0} max={1000000} step={0.01} value={maxCost} onChange={event=>setMaxCost(Math.max(0,Math.min(1000000,Number(event.currentTarget.value)||0)))}/><small>{t("creation.boundedHint")}</small></label>:null}
+        <div className="creation-parameter-row">
+          <label className="field-label creation-mode-field"><span>{t("creation.mode")}</span><select disabled={settingsLocked} value={mode} onChange={event=>setMode(event.currentTarget.value as typeof mode)}><option value="plan_review">{t("creation.plan")}</option><option value="interactive">{t("creation.interactive")}</option><option value="direct">{t("creation.direct")}</option></select></label>
+          <label className="field-label"><span>{t("creation.maxCalls")}</span><input disabled={settingsLocked} type="number" min={1} max={1000} value={maxCalls} onChange={event=>setMaxCalls(Math.max(1,Math.min(1000,Math.floor(Number(event.currentTarget.value)||1))))}/></label>
+          <label className="field-label creation-cost-policy-field"><span>{t("creation.costPolicy")}</span><select disabled={settingsLocked} value={boundedCost?"bounded":"unknown_allowed"} onChange={event=>setBoundedCost(event.currentTarget.value==="bounded")}><option value="unknown_allowed">{t("creation.unknownCost")}</option><option value="bounded">{t("creation.boundedCost")}</option></select></label>
+          {boundedCost?<label className="field-label"><span>{t("creation.maxCost")}</span><input disabled={settingsLocked} type="number" min={0} max={1000000} step={0.01} value={maxCost} onChange={event=>setMaxCost(Math.max(0,Math.min(1000000,Number(event.currentTarget.value)||0)))}/><small>{t("creation.boundedHint")}</small></label>:null}
+        </div>
+        <ResearchAuthorizationControls value={researchAuthorization} disabled={settingsLocked} onChange={setResearchAuthorization}>
+          <label className="creation-checkbox"><input type="checkbox" disabled={settingsLocked} checked={understandMaterials} onChange={event=>setUnderstandMaterials(event.currentTarget.checked)}/>{t("creation.understandMaterials")}</label>
+        </ResearchAuthorizationControls>
         <label className="field-label" htmlFor="new-agent-task-message">
           <span>{t("agent.goal.label")}</span>
           <textarea
@@ -214,7 +218,6 @@ export function NewAgentTaskComposer({
       </div>
       <div className="agent-planning-actions">
         <div className="agent-composer-toolbar">
-          <ResearchAuthorizationControls value={researchAuthorization} disabled={settingsLocked} onChange={setResearchAuthorization}/>
           <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}/>
         </div>
         <button

@@ -203,6 +203,19 @@ function cancelledBatchActivity() {
 
 contextBridge.exposeInMainWorld("onePix", {
   taskSession: {
+    // Render the current composer when requested by a layout test. Generation
+    // stays unavailable; layout tests never execute these task mutations.
+    ...(process.argv.includes("--onepix-layout-durable-tasks") ? {
+      approve: async () => { throw new Error("Generation unavailable in layout fixture"); },
+      cancel: async () => { throw new Error("Generation unavailable in layout fixture"); },
+      createAgent: async () => { throw new Error("Generation unavailable in layout fixture"); },
+      createManual: async () => { throw new Error("Generation unavailable in layout fixture"); },
+      generate: async () => { throw new Error("Generation unavailable in layout fixture"); },
+      get: async () => { throw new Error("Task detail unavailable in layout fixture"); },
+      reject: async () => { throw new Error("Generation unavailable in layout fixture"); },
+      send: async () => { throw new Error("Generation unavailable in layout fixture"); },
+      subscribe: () => () => undefined,
+    } : {}),
     list: async request => ipcRenderer.invoke(workspaceFixtureChannel, { operation: "listTaskSessions", request }),
     update: async request => ipcRenderer.invoke(workspaceFixtureChannel, { operation: "updateTaskSession", request }),
     delete: async request => ipcRenderer.invoke(workspaceFixtureChannel, { operation: "deleteTaskSession", request }),

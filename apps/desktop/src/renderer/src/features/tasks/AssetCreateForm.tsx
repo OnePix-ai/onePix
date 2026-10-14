@@ -476,7 +476,7 @@ export function AssetCreateForm({
           onChange={setTextSelection}
           value={textSelection}
         />
-        <label className="field-label"><span>{t("tasks.narrationEnabled")}</span><input type="checkbox" checked={narrationEnabled} disabled={controlsDisabled} onChange={event => setNarrationEnabled(event.currentTarget.checked)} /></label>
+        <label className="field-label creation-checkbox-field"><span>{t("tasks.narrationEnabled")}</span><span className="creation-checkbox-control"><input type="checkbox" checked={narrationEnabled} disabled={controlsDisabled} onChange={event => setNarrationEnabled(event.currentTarget.checked)} /></span></label>
         <CapabilityProfileSelect
           capability="speech"
           defaultSelection={resolveTaskCreationSelection({

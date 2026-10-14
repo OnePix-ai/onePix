@@ -19,6 +19,7 @@ describe("renderer layout runtime", () => {
     const calls: unknown[] = [];
     runInNewContext(source, {
       TextEncoder,
+      process: { argv: [] },
       localStorage: { getItem: () => null, setItem: () => undefined },
       queueMicrotask,
       require(specifier: string) {
@@ -142,14 +143,13 @@ describe("renderer layout runtime", () => {
     expect(taskWorkspace).toContain('aria-label={t("tasks.source.batch")}');
     expect(taskWorkspace).toContain('title={t("tasks.source.batch")}');
     expect(batchActivity).not.toMatch(/TaskActivity|<dialog|<form/);
-    expect(appCss).toMatch(/\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    // Responsive task field geometry is exercised by the Electron layout gate.
     expect(appCss).toMatch(/\.batch-progress-list\s*\{[^}]*max-height:\s*20rem[^}]*overflow:\s*auto/s);
     expect(appCss).toMatch(/\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\) auto/s);
     expect(appCss).toMatch(/\.workspace-main:has\(\.task-session-route--agent\)\s*\{[^}]*overflow:\s*hidden/s);
     expect(appCss).toMatch(/\.task-session-route--agent\s*\{[^}]*height:\s*100%[^}]*min-height:\s*0/s);
     expect(appCss).toMatch(/\.task-session-route--agent \.task-session-conversation\s*\{[^}]*grid-template-rows:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/\.task-run-panel > \.history-status\s*\{[^}]*align-self:\s*start/s);
-    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\)/s);
   });
 });

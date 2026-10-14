@@ -521,6 +521,7 @@ function persistProviderProfiles() {
   fs.renameSync(temporaryPath, providerStatePath);
 }
 const webPreferences = Object.freeze({
+  additionalArguments: process.env.ONEPIX_LAYOUT_DURABLE_TASKS === "true" ? ["--onepix-layout-durable-tasks"] : [],
   backgroundThrottling: false,
   contextIsolation: true,
   nodeIntegration: false,
