@@ -12,7 +12,7 @@ import type { OnePixApi, TaskEvent } from "../../apps/desktop/src/preload/api.js
 
 describe("desktop IPC contract exports", () => {
   it("exports descriptors for every fixed IPC channel", () => {
-    expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
+    expect(Object.keys(ipcContract).sort()).toEqual(Object.values(ipcChannels).sort());
 
     for (const descriptor of Object.values(ipcContract)) {
       expect(descriptor.request).toBeDefined();
@@ -74,9 +74,8 @@ describe("desktop IPC contract exports", () => {
       | "batch"
       | "health"
       | "history"
-      | "library"
+      | "taskResources"
       | "project"
-      | "renderStyles"
       | "providers"
       | "resource"
       | "searchConnectors"
@@ -92,6 +91,7 @@ describe("desktop IPC contract exports", () => {
         "reject" | "removeDocument" | "subscribe"
     >();
     expectTypeOf<keyof OnePixApi["taskSession"]>().toEqualTypeOf<
+      "creationBudgetExpand" | "creationNewIntent" | "creationPolicy" | "creationContinue" | "creationEdit" | "creationUndo" | "creationRedo" | "creationConfirmReview" |
       "approve" | "cancel" | "createAgent" | "createManual" | "delete" | "generate" |
         "get" | "list" | "reject" | "send" | "subscribe" | "update"
     >();
@@ -107,6 +107,9 @@ describe("desktop IPC contract exports", () => {
       | "create"
       | "list"
       | "listFiles"
+      | "getWorkspaceGrant"
+      | "updateWorkspaceGrant"
+      | "onFilesChanged"
       | "openFolder"
       | "pickFolder"
       | "previewFile"

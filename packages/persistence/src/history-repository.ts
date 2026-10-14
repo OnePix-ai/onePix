@@ -24,7 +24,6 @@ import {
 } from "./atomic-json.js";
 import { FsArtifactStore } from "./artifact-store.js";
 import { FsEventStore } from "./event-store.js";
-import { LegacyHistoryReader } from "./legacy-history.js";
 import { FsTaskIndex } from "./task-index.js";
 import { withProcessRootLock } from "./task-lock.js";
 import { FsTaskStore } from "./task-store.js";
@@ -48,7 +47,6 @@ export interface HistoryRepositoryOptions {
 
 export interface HistoryReconcileResult {
   readonly indexed: number;
-  readonly legacy_derived: number;
   readonly repaired_index: boolean;
   readonly schema_version: 1;
   readonly skipped_invalid: number;
@@ -88,7 +86,6 @@ export class FsHistoryRepository {
   readonly #directory: HistoryDirectoryPort;
   readonly #events: FsEventStore;
   readonly #index: FsTaskIndex;
-  readonly #legacy: LegacyHistoryReader;
   readonly #store: FsTaskStore;
   readonly #tasksRoot: string;
   #mutationQueue: Promise<void> = Promise.resolve();
@@ -98,7 +95,6 @@ export class FsHistoryRepository {
     this.#directory = options.directory ?? nodeDirectoryPort;
     this.#index = new FsTaskIndex(this.#tasksRoot);
     this.#store = new FsTaskStore(this.#tasksRoot);
-    this.#legacy = new LegacyHistoryReader(this.#tasksRoot);
     this.#artifacts = new FsArtifactStore(this.#tasksRoot, {
       now: () => new Date(0),
     });
@@ -114,64 +110,13 @@ export class FsHistoryRepository {
           if (root === undefined) {
             return {
               indexed: 0,
-              legacy_derived: 0,
               repaired_index: false,
               schema_version: 1,
               skipped_invalid: 0,
             };
           }
 
-          const discovered: TaskRunV1[] = [];
-          const taskIds = new Set<TaskId>();
-          let entryCount = 0;
-          let legacyDerived = 0;
-          let skippedInvalid = 0;
-
-          await withDirectoryGuard(root.path, async (rootGuard) => {
-            await rootGuard.assertStable();
-            for await (const entry of this.#directory.entries(root.path)) {
-              signal.throwIfAborted();
-              entryCount += 1;
-              if (entryCount > MAX_DISCOVERED_ENTRIES) {
-                throw new StorageFailure();
-              }
-              const taskIdResult = taskIdSchema.safeParse(entry.name);
-              if (!taskIdResult.success) {
-                continue;
-              }
-              const taskId = taskIdResult.data;
-              if (
-                entry.kind !== "directory" ||
-                taskIds.has(taskId)
-              ) {
-                skippedInvalid += 1;
-                continue;
-              }
-              taskIds.add(taskId);
-              try {
-                const current = await this.#store.loadRun(taskId);
-                if (current !== undefined) {
-                  discovered.push(current);
-                  continue;
-                }
-                const legacy = await this.#legacy.loadBundle(taskId);
-                if (legacy === undefined) {
-                  skippedInvalid += 1;
-                  continue;
-                }
-                discovered.push(deriveLegacyRun(legacy.metadata));
-                legacyDerived += 1;
-              } catch {
-                if (signal.aborted) {
-                  signal.throwIfAborted();
-                }
-                skippedInvalid += 1;
-              }
-            }
-            await rootGuard.assertStable();
-          }, root.identity);
-
-          discovered.sort(compareRuns);
+          const { discovered, skippedInvalid } = await this.#discoverRuns(root, signal);
           const canonical: TaskIndexFile = {
             tasks: Object.freeze(discovered),
             version: INDEX_VERSION,
@@ -197,7 +142,6 @@ export class FsHistoryRepository {
           }
           return {
             indexed: discovered.length,
-            legacy_derived: legacyDerived,
             repaired_index: repairedIndex,
             schema_version: 1,
             skipped_invalid: skippedInvalid,
@@ -212,33 +156,82 @@ export class FsHistoryRepository {
     );
   }
 
-  async listRuns(): Promise<readonly TaskRunV1[]> {
-    return this.#index.list();
+  async listRuns(signal: AbortSignal = new AbortController().signal): Promise<readonly TaskRunV1[]> {
+    try {
+      signal.throwIfAborted();
+      const root = await getExistingTasksRoot(this.#tasksRoot);
+      if (root === undefined) return Object.freeze([]);
+      const { discovered } = await this.#discoverRuns(root, signal);
+      // JSON tasks are the source of truth. Listing never rewrites the derived
+      // cache or changes another execution owner's current run state.
+      return Object.freeze(discovered);
+    } catch (error) {
+      if (signal.aborted) signal.throwIfAborted();
+      throw asStorageFailure(error);
+    }
+  }
+
+  async #discoverRuns(root: NonNullable<Awaited<ReturnType<typeof getExistingTasksRoot>>>, signal: AbortSignal) {
+    const discovered: TaskRunV1[] = [];
+    const taskIds = new Set<TaskId>();
+    let entryCount = 0;
+    let skippedInvalid = 0;
+
+    await withDirectoryGuard(root.path, async (rootGuard) => {
+      await rootGuard.assertStable();
+      for await (const entry of this.#directory.entries(root.path)) {
+        signal.throwIfAborted();
+        entryCount += 1;
+        if (entryCount > MAX_DISCOVERED_ENTRIES) {
+          throw new StorageFailure();
+        }
+        const taskIdResult = taskIdSchema.safeParse(entry.name);
+        if (!taskIdResult.success) {
+          continue;
+        }
+        const taskId = taskIdResult.data;
+        if (
+          entry.kind !== "directory" ||
+          taskIds.has(taskId)
+        ) {
+          skippedInvalid += 1;
+          continue;
+        }
+        taskIds.add(taskId);
+        try {
+          const current = await this.#store.loadRun(taskId);
+          if (current !== undefined) {
+            discovered.push(current);
+            continue;
+          }
+          skippedInvalid += 1;
+        } catch {
+          if (signal.aborted) {
+            signal.throwIfAborted();
+          }
+          skippedInvalid += 1;
+        }
+      }
+      await rootGuard.assertStable();
+    }, root.identity);
+
+    discovered.sort(compareRuns);
+    return { discovered, skippedInvalid };
   }
 
   async load(taskId: TaskId): Promise<HistoryStoredBundle | undefined> {
     try {
       const parsedTaskId = validateTaskId(taskId);
       const storedRun = await this.#store.loadRun(parsedTaskId);
-      const run = storedRun ?? (await this.#index.list()).find(
-        ({ task_id }) => task_id === parsedTaskId,
-      );
+      const run = storedRun;
       if (run === undefined) {
         return undefined;
       }
 
-      let metadata: TaskMetadata | undefined;
-      let storyboard: Storyboard | undefined;
-      if (run.pipeline_id === "legacy-history") {
-        const legacy = await this.#legacy.loadBundle(parsedTaskId);
-        metadata = legacy?.metadata;
-        storyboard = legacy?.storyboard;
-      } else {
-        [metadata, storyboard] = await Promise.all([
-          this.#store.loadMetadata(parsedTaskId),
-          this.#store.loadStoryboard(parsedTaskId),
-        ]);
-      }
+      const [metadata, storyboard] = await Promise.all([
+        this.#store.loadMetadata(parsedTaskId),
+        this.#store.loadStoryboard(parsedTaskId),
+      ]);
       const [artifacts, events] = await Promise.all([
         this.#artifacts.list(parsedTaskId),
         this.#events.read(parsedTaskId),
@@ -291,18 +284,6 @@ export class FsHistoryRepository {
   }
 }
 
-function deriveLegacyRun(metadata: TaskMetadata): TaskRunV1 {
-  return taskRunSchema.parse({
-    created_at: metadata.created_at,
-    pipeline_id: "legacy-history",
-    pipeline_version: "1.0.0",
-    provider_invocation_scope: "direct",
-    schema_version: 1,
-    status: metadata.status,
-    task_id: metadata.task_id,
-    updated_at: metadata.completed_at ?? metadata.created_at,
-  });
-}
 
 function parseTaskIndex(value: unknown): TaskIndexFile {
   if (!isPlainObject(value) || !hasExactKeys(value, ["tasks", "version"])) {

@@ -46,9 +46,9 @@ pub(crate) use unix::{
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use unix::{
-    create_dir_exclusive, create_file_exclusive, identity, open_dir_at, open_or_create_dir,
-    open_or_create_regular, open_regular_at, open_root, revalidate_at, sync_dir,
-    tree_contains_exactly, verify_regular,
+    create_dir_exclusive, create_file_exclusive, entry_absent, identity, open_dir_at,
+    open_or_create_dir, open_or_create_regular, open_regular_at, open_root, revalidate_at,
+    sync_dir, tree_contains_exactly, verify_regular, workspace_entries, rename_record, rename_record_no_replace, move_record_no_replace, remove_record_directory, record_entry_exists, unlink_record,
 };
 
 #[cfg(target_os = "linux")]
@@ -62,9 +62,9 @@ pub(crate) use macos::{block_next_rename_inside_adapter, fail_next_rename_unsupp
 
 #[cfg(windows)]
 pub use windows::{
-    create_dir_exclusive, create_file_exclusive, identity, inspect_current_executable, open_dir_at,
+    create_dir_exclusive, create_file_exclusive, entry_absent, workspace_entries, identity, inspect_current_executable, open_dir_at,
     open_or_create_dir, open_or_create_regular, open_regular_at, open_root, rename_no_replace,
-    revalidate_at, sync_dir, tree_contains_exactly, verify_regular,
+    revalidate_at, sync_dir, tree_contains_exactly, verify_regular, rename_record, rename_record_no_replace, move_record_no_replace, remove_record_directory, record_entry_exists, unlink_record,
 };
 
 pub fn opaque(identity: FileIdentity) -> String {
@@ -73,7 +73,12 @@ pub fn opaque(identity: FileIdentity) -> String {
     for byte in identity.file {
         write!(&mut file, "{byte:02x}").expect("writing to String cannot fail");
     }
-    format!("{:x}-{:x}-{file}", identity.volume, identity.mount)
+    #[cfg(windows)]
+    { format!("nfi1:windows:{:016x}:{file}", identity.volume) }
+    #[cfg(target_os = "macos")]
+    { format!("nfi1:darwin:{:016x}:{:016x}:{file}", identity.volume, identity.mount) }
+    #[cfg(target_os = "linux")]
+    { format!("nfi1:linux:{:016x}:{:016x}:{file}", identity.volume, identity.mount) }
 }
 
 pub fn open_project_root(path: &Path) -> Result<File, NativeError> {
@@ -186,7 +191,7 @@ fn partial_fail_started_output_if_requested(descriptor: i32) -> bool {
     }
     let prefix = b"{\"type";
     assert_eq!(
-        unsafe { libc::write(descriptor, prefix.as_ptr().cast(), prefix.len()) },
+        unsafe { libc::write(descriptor, prefix.as_ptr().cast(), prefix.len() as _) as isize },
         prefix.len() as isize
     );
     std::thread::sleep(Duration::from_millis(40));
@@ -388,7 +393,7 @@ fn windows_overlapped_io(
         }
     }
     let event = Event(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) });
-    if event.0 == 0 {
+    if event.0.is_null() {
         return Err(WindowsIoError::Io);
     }
     let mut overlapped = OVERLAPPED {
@@ -667,3 +672,80 @@ mod windows_tests {
         );
     }
 }
+
+/// The host alone supplies reserved descriptor 3. Duplicate it; the CRT/host owns
+/// the borrowed descriptor and its lifetime is independent of our RAII handle.
+#[cfg(unix)]
+pub fn duplicate_original_handle() -> Result<File, NativeError> {
+    use std::os::fd::FromRawFd;
+    let descriptor = unsafe { libc::fcntl(3, libc::F_DUPFD_CLOEXEC, 4) };
+    if descriptor < 0 { return Err(NativeError::InvalidEntry); }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+#[cfg(windows)]
+pub fn duplicate_original_handle() -> Result<File, NativeError> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    type InvalidHandler = Option<unsafe extern "C" fn(*const u16, *const u16, *const u16, u32, usize)>;
+    extern "C" {
+        fn _get_osfhandle(fd: i32) -> isize;
+        fn _set_thread_local_invalid_parameter_handler(handler: InvalidHandler) -> InvalidHandler;
+    }
+    unsafe extern "C" fn invalid(_: *const u16, _: *const u16, _: *const u16, _: u32, _: usize) {}
+    let borrowed = unsafe {
+        let previous = _set_thread_local_invalid_parameter_handler(Some(invalid));
+        let raw = _get_osfhandle(3);
+        _set_thread_local_invalid_parameter_handler(previous);
+        raw
+    };
+    if borrowed == 0 || borrowed == -1 || borrowed == -2 { return Err(NativeError::InvalidEntry); }
+    let mut owned: HANDLE = std::ptr::null_mut();
+    let process = unsafe { GetCurrentProcess() };
+    if unsafe { DuplicateHandle(process, borrowed as HANDLE, process, &mut owned, 0, 0, DUPLICATE_SAME_ACCESS) } == 0
+        || owned.is_null() || owned == INVALID_HANDLE_VALUE {
+        return Err(NativeError::InvalidEntry);
+    }
+    Ok(unsafe { File::from_raw_handle(owned) })
+}
+
+#[cfg(unix)]
+pub fn retained_root(path: &Path) -> Result<(File, Vec<File>), NativeError> { Ok((open_root(path)?, Vec::new())) }
+#[cfg(windows)]
+pub use windows::{retained_root, pin_directory, open_mutation_at, rename_open_no_replace};
+#[cfg(unix)]
+pub fn pin_directory(directory: &File) -> Result<File, NativeError> { directory.try_clone().map_err(|_|NativeError::Io) }
+#[cfg(unix)]
+pub fn open_mutation_at(parent:&File,name:&std::ffi::CStr,directory:bool)->Result<File,NativeError> { if directory {open_dir_at(parent,name)} else {open_regular_at(parent,name)} }
+#[cfg(unix)]
+pub fn rename_open_no_replace(source:&File,parent:&File,name:&std::ffi::CStr,target:&File,target_name:&std::ffi::CStr)->Result<(),NativeError>{
+    revalidate_at(parent,name,identity(source)?,source.metadata().map_err(|_|NativeError::Io)?.is_dir())?;
+    rename_no_replace(parent,name,target,target_name)
+}
+
+#[cfg(unix)]
+pub fn rename_open_replace(source:&File,parent:&File,name:&std::ffi::CStr,target:&std::ffi::CStr)->Result<(),NativeError>{
+ revalidate_at(parent,name,identity(source)?,false)?;
+ rename_record(parent,name,target)
+}
+#[cfg(windows)]
+pub use windows::rename_open_replace;
+
+#[cfg(unix)]
+pub fn sync_file(file:&File)->Result<(),NativeError>{file.sync_all().map_err(|_|NativeError::Io)}
+#[cfg(windows)]
+pub use windows::sync_file;
+
+#[cfg(unix)]
+pub fn unlink_open_record(file:&File,parent:&File,name:&std::ffi::CStr,directory:bool)->Result<(),NativeError>{
+ revalidate_at(parent,name,identity(file)?,directory)?;
+ if directory{remove_record_directory(parent,name)}else{unlink_record(parent,name)}
+}
+#[cfg(windows)]
+pub use windows::unlink_open_record;
+
+#[cfg(windows)]
+pub use windows::create_dir_exclusive_unmoved;
+#[cfg(not(windows))]
+pub fn create_dir_exclusive_unmoved(parent:&File,name:&std::ffi::CStr)->Result<File,NativeError>{create_dir_exclusive(parent,name)}

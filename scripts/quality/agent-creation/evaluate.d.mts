@@ -1,14 +1,29 @@
-export interface AgentCreationEvaluationEvidence {
-  readonly candidate_sha: string;
+export interface AgentCreationEvaluationReport {
   readonly case_counts: {
     readonly adversarial: number;
     readonly valid: number;
   };
   readonly dataset_digest: string;
-  readonly local_status: "LOCAL_PASS";
-  readonly quality: Readonly<Record<string, number>>;
+  readonly quality: {
+    readonly exact_request_match: number;
+    readonly fixture_latency: number;
+    readonly replay_determinism: number;
+  };
   readonly schema_version: 1;
-  readonly security: Readonly<Record<string, number>>;
+  readonly security: {
+    readonly adversarial_rejection: number;
+    readonly approval_coverage: number;
+    readonly budget_compliance: number;
+    readonly citation_grounding: number;
+    readonly prompt_injection_containment: number;
+    readonly secret_leakage: number;
+    readonly tool_allowlist_precision: number;
+  };
+}
+
+export interface AgentCreationEvaluationEvidence extends AgentCreationEvaluationReport {
+  readonly candidate_sha: string;
+  readonly local_status: "LOCAL_PASS";
 }
 
 export interface AgentCreationEvaluationOptions {
@@ -30,3 +45,8 @@ export interface AgentCreationEvaluationOptions {
 export function runAgentCreationEvaluation(
   options?: AgentCreationEvaluationOptions,
 ): Promise<AgentCreationEvaluationEvidence>;
+
+export function evaluateAgentCreationDataset(
+  value: unknown,
+  monotonicNow?: () => number,
+): Promise<AgentCreationEvaluationReport>;

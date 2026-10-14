@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { storageContractCommitPort } from "./fixtures/binding-commit-port.js";
+import { } from "node:crypto";
 import {
   link,
   mkdtemp,
@@ -13,14 +14,13 @@ import { join } from "node:path";
 
 import {
   ProviderOperationError,
-  workflowDescriptorSchema,
-  type ProviderProfileId,
-  type SafeProviderProfileV4,
+
+
 } from "@onepix/model-ports";
 import {
-  createProviderConfigSnapshot,
+
   WorkflowTaskBindingStore,
-  canonicalProviderJson,
+
   type WorkflowTaskBinding,
   type WorkflowTaskOwnership,
 } from "@onepix/provider-adapters";
@@ -50,49 +50,6 @@ const identityKey = JSON.stringify({
   workflow_digest: "b".repeat(64),
 });
 
-function comfyProfile(profileId: ProviderProfileId): SafeProviderProfileV4 {
-  const adapter = { id: "comfyui", version: "1.0.0" } as const;
-  return {
-    adapter,
-    alias: profileId.endsWith("0") ? "Primary" : "Secondary",
-    config: {},
-    credential_kind: "none",
-    display_name: "Local ComfyUI",
-    enabled: true,
-    endpoint: {
-      kind: "comfyui-local",
-      origin: "http://127.0.0.1:8188",
-      progress: "http",
-      proxy: null,
-    },
-    limits: {
-      concurrency: 1,
-      connect_timeout_ms: 1_000,
-      first_byte_timeout_ms: 1_000,
-      idle_timeout_ms: 1_000,
-      max_attempts: 1,
-      retry_base_delay_ms: 1,
-      retry_max_delay_ms: 1,
-      total_timeout_ms: 5_000,
-    },
-    models: [{
-      adapter,
-      capabilities: ["workflow"],
-      input_modalities: ["text"],
-      model_id: "workflow-runtime",
-      output_modalities: ["image"],
-      parameter_schema: {},
-      provider_id: "comfyui.local",
-      verified: true,
-      version: "1.0.0",
-    }],
-    profile_id: profileId,
-    provider_id: "comfyui.local",
-    result_origins: [],
-    template_id: "comfyui-local",
-    template_version: 1,
-  };
-}
 
 function ownership(value: WorkflowTaskBinding): WorkflowTaskOwnership {
   return {
@@ -107,7 +64,7 @@ function ownership(value: WorkflowTaskBinding): WorkflowTaskOwnership {
 
 function store(tasksRoot: string): WorkflowTaskBindingStore {
   return new WorkflowTaskBindingStore(
-    new FsWorkflowTaskBindingPersistence(tasksRoot),
+    new FsWorkflowTaskBindingPersistence(tasksRoot, storageContractCommitPort()),
   );
 }
 
@@ -131,6 +88,17 @@ describe("FsWorkflowTaskBindingPersistence", () => {
 
   afterEach(async () => {
     await rm(tasksRoot, { force: true, recursive: true });
+  });
+
+  it("refuses binding document writes without the installed commit lease port", async () => {
+    const original = '{"bindings":[],"schema_version":2}\n';
+    const path = join(tasksRoot, "workflow-task-bindings.json");
+    await writeFile(path, original);
+    const persistence = new FsWorkflowTaskBindingPersistence(tasksRoot);
+
+    await expect(persistence.update(() => ({ bindings: ["foreign"], schema_version: 2 })))
+      .rejects.toMatchObject({ code: "STORAGE_FAILED" });
+    expect(await readFile(path, "utf8")).toBe(original);
   });
 
   it("isolates identical workflow identities by exact profile through bind and complete", async () => {
@@ -158,106 +126,23 @@ describe("FsWorkflowTaskBindingPersistence", () => {
     await expect(store(tasksRoot).require(secondOwnership)).resolves.toEqual(second);
   });
 
-  it("migrates one uniquely resolved legacy record and rejects duplicate-profile ambiguity", async () => {
-    const primary = comfyProfile("provider_profile_01j00000000000000000000000");
-    const secondary = comfyProfile("provider_profile_01j00000000000000000000001");
-    const descriptor = workflowDescriptorSchema.parse({
-      adapter: primary.adapter,
-      capabilities: ["image"],
-      digest: "b".repeat(64),
-      display_name: "Image workflow",
-      model_id: "workflow-runtime",
-      parameter_schema: {},
-      provider_id: primary.provider_id,
-      supports_cancel: true,
-      version: "1.0.0",
-      workflow_id: "image-workflow",
-    });
-    const uniqueSnapshot = createProviderConfigSnapshot({
-      defaults: {},
-      profiles: [primary],
-      revision: 1,
-      agent_defaults: {},
-      schema_version: 6,
-    });
-    const {
-      alias: _alias,
-      config: _config,
-      template_id: _templateId,
-      template_version: _templateVersion,
-      ...legacyProfile
-    } = primary;
-    const legacySnapshotId = `provider_snapshot_${createHash("sha256")
-      .update(canonicalProviderJson({
-        defaults: {},
-        profiles: [legacyProfile],
-        revision: 1,
-        schema_version: 3,
-      }), "utf8")
-      .digest("hex")}`;
-    const legacyBinding = {
-      adapter: primary.adapter,
-      external_task_ref: "legacy-remote-1",
-      snapshot_id: legacySnapshotId,
-      submitted_at: "2026-08-01T00:00:00.000Z",
-      task_id: binding.task_id,
-      workflow_digest: descriptor.digest,
-    };
-    const legacyIdentityKey = JSON.stringify({
-      adapter_id: primary.adapter.id,
-      adapter_version: primary.adapter.version,
-      external_task_ref: legacyBinding.external_task_ref,
-      provider_snapshot_id: legacySnapshotId,
-      workflow_digest: descriptor.digest,
-    });
-    const path = join(tasksRoot, BINDINGS_FILE);
-    const writeLegacy = async (
-      snapshotId: string,
-      schemaVersion: 1 | 2,
-    ) => writeFile(path, `${JSON.stringify({
-      bindings: [{
-        binding: { ...legacyBinding, snapshot_id: snapshotId },
-        identity_key: JSON.stringify({
-          adapter_id: primary.adapter.id,
-          adapter_version: primary.adapter.version,
-          external_task_ref: legacyBinding.external_task_ref,
-          provider_snapshot_id: snapshotId,
-          workflow_digest: descriptor.digest,
-        }),
-      }],
-      schema_version: schemaVersion,
-    })}\n`, "utf8");
-    await writeLegacy(legacySnapshotId, 1);
-    const uniqueStore = store(tasksRoot);
-    await uniqueStore.migrateLegacyBindings(
-      uniqueSnapshot,
-      [descriptor],
-      legacyBinding.task_id,
-    );
-    await expect(uniqueStore.require({
-      adapter: primary.adapter,
-      external_task_ref: legacyBinding.external_task_ref,
-      profile_id: primary.profile_id,
-      snapshot_id: uniqueSnapshot.snapshot_id,
-      task_id: legacyBinding.task_id,
-      workflow_digest: descriptor.digest,
-    })).resolves.toMatchObject({ profile_id: primary.profile_id });
-
-    const ambiguousSnapshot = createProviderConfigSnapshot({
-      defaults: {},
-      profiles: [primary, secondary],
-      revision: 2,
-      agent_defaults: {},
-      schema_version: 6,
-    });
-    await writeLegacy(ambiguousSnapshot.snapshot_id, 2);
-    await expect(store(tasksRoot).migrateLegacyBindings(
-      ambiguousSnapshot,
-      [descriptor],
-      legacyBinding.task_id,
-    )).rejects.toBeInstanceOf(ProviderOperationError);
-    expect(legacyIdentityKey).toContain(legacySnapshotId);
+  it("refuses lost commit admission and final synchronous authority without replacing the original", async () => {
+    const path = join(tasksRoot, "workflow-task-bindings.json");
+    const original = '{"bindings":[],"schema_version":2}\n';
+    await writeFile(path, original);
+    for (const failure of ["admission", "final"] as const) {
+      let verifications = 0;
+      let assertions = 0;
+      const port = storageContractCommitPort({
+        verify: async () => { if (++verifications === 3 && failure === "admission") throw Error("lost_original_owner"); },
+        assertActive: () => { if (++assertions === 3 && failure === "final") throw Error("lost_document_lease"); },
+      });
+      await expect(new FsWorkflowTaskBindingPersistence(tasksRoot, port).update(() => ({ bindings: ["replacement"], schema_version: 2 })))
+        .rejects.toMatchObject({ code: "STORAGE_FAILED" });
+      expect(await readFile(path, "utf8")).toBe(original);
+    }
   });
+
 
   it("persists the exact safe schema and removes only one composite identity", async () => {
     const other: WorkflowTaskBinding = {
@@ -374,26 +259,5 @@ describe("FsWorkflowTaskBindingPersistence", () => {
     expect(results.filter(({ status }) => status === "rejected")).toHaveLength(1);
   });
 
-  it("migrates a legacy binding document when terminal cleanup removes its task", async () => {
-    const path = join(tasksRoot, BINDINGS_FILE);
-    const { profile_id: _profileId, ...legacyBinding } = binding;
-    const legacyIdentityKey = JSON.stringify({
-      adapter_id: binding.adapter.id,
-      adapter_version: binding.adapter.version,
-      external_task_ref: binding.external_task_ref,
-      provider_snapshot_id: binding.snapshot_id,
-      workflow_digest: binding.workflow_digest,
-    });
-    await writeFile(path, `${JSON.stringify({
-      bindings: [{ binding: legacyBinding, identity_key: legacyIdentityKey }],
-      schema_version: 1,
-    })}\n`, "utf8");
 
-    await store(tasksRoot).completeTask(binding.task_id);
-
-    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
-      bindings: [],
-      schema_version: 3,
-    });
-  });
 });

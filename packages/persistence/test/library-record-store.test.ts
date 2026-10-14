@@ -5,12 +5,11 @@ import { join } from "node:path";
 import {
   FileLibraryApprovalStore,
   FileLibraryRecordRepository,
-  recoverInterruptedAgentStoreWrites,
 } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { recordFileName } from "../src/agent-record-file.js";
-import { writeAgentRecord } from "../src/agent-record-file.js";
+import { seedOriginalLibraryRecord } from "../../../tests/support/configuration-cleanup-source-fixtures.js";
 
 let root: string;
 
@@ -18,7 +17,8 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "onepix-library-records-"));
 });
 
-afterEach(async () => {
+afterEach(async (context) => {
+  if (context.task.result?.state === "fail") { console.log(`Retained failure fixture: ${root}`); return; }
   await chmod(root, 0o700).catch(() => undefined);
   await rm(root, { force: true, recursive: true });
 });
@@ -118,15 +118,18 @@ function skillRecord(overrides: Record<string, unknown> = {}) {
 }
 
 describe("FileLibraryRecordRepository", () => {
-  test("persists a V2 Skill definition without losing bundle bytes", async () => {
-    const repository = new FileLibraryRecordRepository(root);
+  test("reads a V2 Skill definition without losing original bundle bytes", async () => {
     const value = skillRecord();
-
-    await expect(repository.commit(value, null)).resolves.toBe(true);
+    const path = await seedOriginalLibraryRecord(root, value);
+    const original = await readFile(path);
+    const repository = new FileLibraryRecordRepository(root);
     await expect(repository.get(value.id)).resolves.toEqual(value);
+    expect(await readFile(path)).toEqual(original);
+    expect("commit" in repository).toBe(false);
+    expect("delete" in repository).toBe(false);
   });
 
-  test("projects a persisted legacy Skill manifest to the canonical V1 definition", async () => {
+  test("rejects a persisted obsolete Skill record without rewriting its source", async () => {
     const { definition: _definition, ...legacyBase } = skillRecord();
     const legacy = {
       ...legacyBase,
@@ -147,92 +150,37 @@ describe("FileLibraryRecordRepository", () => {
         version: "1.0.0",
       },
     };
-    await writeAgentRecord(root, "managed-libraries", legacy.id, legacy);
+    const path = await seedOriginalLibraryRecord(root, legacy);
+    const original = await readFile(path);
 
-    await expect(new FileLibraryRecordRepository(root).get(legacy.id)).resolves.toMatchObject({
-      definition: { kind: "manifest-v1", manifest: legacy.manifest },
-    });
+    await expect(new FileLibraryRecordRepository(root).get(legacy.id)).rejects.toThrow();
+    expect(await readFile(path)).toEqual(original);
   });
 
-  test("commits only exact revisions across repository instances", async () => {
-    const first = new FileLibraryRecordRepository(root);
-    const second = new FileLibraryRecordRepository(root);
-    const initial = record();
-    const next = record({ revision: 1, updated_at: "2026-08-12T10:01:00.000Z" });
-
-    expect(await first.commit(initial, null)).toBe(true);
-    const results = await Promise.all([
-      first.commit(next, 0),
-      second.commit(next, 0),
-    ]);
-
-    expect(results.sort()).toEqual([false, true]);
-    await expect(first.get(initial.id)).resolves.toEqual(next);
-  });
-
-  test("rejects wrong create and update revisions without changing the record", async () => {
-    const repository = new FileLibraryRecordRepository(root);
-    const initial = record();
-
-    expect(await repository.commit(record({ revision: 1 }), null)).toBe(false);
-    expect(await repository.commit(initial, null)).toBe(true);
-    expect(await repository.commit(record({ revision: 2 }), 0)).toBe(false);
-    await expect(repository.get(initial.id)).resolves.toEqual(initial);
-  });
-
-  test("deletes only at the exact revision", async () => {
-    const repository = new FileLibraryRecordRepository(root);
-    const initial = record();
-    await repository.commit(initial, null);
-
-    expect(await repository.delete(initial.id, 1)).toBe(false);
-    expect(await repository.delete(initial.id, 0)).toBe(true);
-    expect(await repository.delete(initial.id, 0)).toBe(false);
-  });
-
-  test("lists records by kind then ID", async () => {
+  test("lists decoded source records by kind then ID", async () => {
     const repository = new FileLibraryRecordRepository(root);
     const memory = record({ id: "memory.zebra" });
     const collection = {
-      created_at: AT,
-      description: "Guidance.",
-      display_name: "Guidance",
-      id: "knowledge.alpha",
-      kind: "knowledge-collection" as const,
-      origin: "human-created" as const,
-      revision: 0,
-      schema_version: 1 as const,
-      scope: { kind: "global" as const },
-      status: "active" as const,
-      updated_at: AT,
-      version: "1.0.0",
+      created_at: AT, description: "Guidance.", display_name: "Guidance", id: "knowledge.alpha",
+      kind: "knowledge-collection" as const, origin: "human-created" as const,
+      revision: 0, schema_version: 1 as const, scope: { kind: "global" as const },
+      status: "active" as const, updated_at: AT, version: "1.0.0",
     };
-    await repository.commit(memory, null);
-    await repository.commit(collection, null);
-
+    await seedOriginalLibraryRecord(root, memory);
+    await seedOriginalLibraryRecord(root, collection);
     await expect(repository.list()).resolves.toEqual([collection, memory]);
   });
 
-  test("fails closed and quarantines malformed records", async () => {
-    const repository = new FileLibraryRecordRepository(root);
+  test("refuses malformed original records without quarantining or rewriting", async () => {
     const value = record();
-    await repository.commit(value, null);
-    const directory = join(root, "managed-libraries");
-    const path = join(directory, recordFileName(value.id));
-    await writeFile(path, "{\"record\":{}}\n", { mode: 0o600 });
-
-    await expect(repository.get(value.id)).rejects.toThrow("record_quarantined");
-    expect((await readdir(directory)).some((name) => name.endsWith(".bad"))).toBe(true);
-  });
-
-  test("quarantines interrupted artifacts during recovery", async () => {
+    const path = await seedOriginalLibraryRecord(root, value);
+    const original = '{"record":{}}\n';
+    await writeFile(path, original, { mode: 0o600 });
     const repository = new FileLibraryRecordRepository(root);
-    await repository.commit(record(), null);
-    const directory = join(root, "managed-libraries");
-    await writeFile(join(directory, ".interrupted.tmp"), "partial", { mode: 0o600 });
-
-    await expect(recoverInterruptedAgentStoreWrites(root)).resolves.toEqual({ quarantined: 1 });
-    expect((await readdir(directory)).some((name) => name.endsWith(".bad"))).toBe(true);
+    await expect(repository.get(value.id)).rejects.toThrow();
+    await expect(repository.list()).rejects.toThrow();
+    expect(await readFile(path, "utf8")).toBe(original);
+    expect(await readdir(join(root, "managed-libraries"))).toEqual([recordFileName(value.id)]);
   });
 });
 

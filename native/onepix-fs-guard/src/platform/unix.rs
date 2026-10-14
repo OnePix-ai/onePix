@@ -178,9 +178,22 @@ pub fn open_or_create_regular(parent: &File, name: &CStr) -> Result<File, Native
         libc::openat(
             parent.as_raw_fd(),
             name.as_ptr(),
-            libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_NOFOLLOW,
             0o600,
         )
+    };
+    // Separate first creation from opening the winner's file: concurrent
+    // O_CREAT | O_NOFOLLOW opens can return ENOENT on an unchanged macOS parent.
+    let fd = if fd < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST) {
+        unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        }
+    } else {
+        fd
     };
     if fd < 0 {
         return match io::Error::last_os_error().raw_os_error() {
@@ -346,4 +359,115 @@ fn verify_directory(file: &File) -> Result<(), NativeError> {
     } else {
         Err(NativeError::InvalidEntry)
     }
+}
+
+/// Existence inspection never follows the final entry, including dangling links.
+pub fn entry_absent(parent: &File, name: &CStr) -> Result<(), NativeError> {
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::fstatat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } == 0
+    {
+        return Err(NativeError::Exists);
+    }
+    if io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+        Ok(())
+    } else {
+        Err(NativeError::Io)
+    }
+}
+
+/// A fresh directory description avoids sharing the caller's enumeration offset.
+pub fn workspace_entries(directory: &File, limit: usize) -> Result<Vec<String>, NativeError> {
+    let dot = CString::new(".").expect("constant");
+    let descriptor = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            dot.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if descriptor < 0 {
+        return Err(NativeError::Io);
+    }
+    let stream = unsafe { libc::fdopendir(descriptor) };
+    if stream.is_null() {
+        unsafe {
+            libc::close(descriptor);
+        }
+        return Err(NativeError::Io);
+    }
+    let result = (|| {
+        let mut names = Vec::new();
+        loop {
+            #[cfg(target_os = "macos")]
+            unsafe {
+                *libc::__error() = 0;
+            }
+            #[cfg(target_os = "linux")]
+            unsafe {
+                *libc::__errno_location() = 0;
+            }
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                if io::Error::last_os_error().raw_os_error().unwrap_or(0) != 0 {
+                    return Err(NativeError::Io);
+                }
+                break;
+            }
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                continue;
+            }
+            if names.len() == limit {
+                return Err(NativeError::InvalidEntry);
+            }
+            names.push(
+                name.to_str()
+                    .map_err(|_| NativeError::InvalidEntry)?
+                    .to_owned(),
+            );
+        }
+        names.sort();
+        Ok(names)
+    })();
+    unsafe {
+        libc::closedir(stream);
+    }
+    result
+}
+
+/// Called only by the record session while it owns the namespace OS lock.
+pub fn rename_record(parent: &File, source: &CStr, target: &CStr) -> Result<(), NativeError> {
+    if unsafe { libc::renameat(parent.as_raw_fd(), source.as_ptr(), parent.as_raw_fd(), target.as_ptr()) } == 0 {
+        Ok(())
+    } else { Err(NativeError::Io) }
+}
+pub fn unlink_record(parent: &File, name: &CStr) -> Result<(), NativeError> {
+    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } == 0 {
+        Ok(())
+    } else { Err(NativeError::Io) }
+}
+
+pub fn rename_record_no_replace(parent: &File, source: &CStr, target: &CStr) -> Result<(), NativeError> {
+    super::rename_no_replace(parent, source, parent, target)
+}
+
+pub fn move_record_no_replace(source_dir: &File, source: &CStr, target_dir: &File, target: &CStr) -> Result<(), NativeError> {
+    super::rename_no_replace(source_dir, source, target_dir, target)
+}
+pub fn remove_record_directory(parent: &File, name: &CStr) -> Result<(), NativeError> {
+    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } == 0 { Ok(()) }
+    else { Err(NativeError::Io) }
+}
+
+pub fn record_entry_exists(parent: &File, name: &CStr) -> Result<bool, NativeError> {
+    let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstatat(parent.as_raw_fd(), name.as_ptr(), metadata.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } == 0 { return Ok(true); }
+    if io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) { Ok(false) } else { Err(NativeError::Io) }
 }

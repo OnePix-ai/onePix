@@ -1,6 +1,11 @@
+import {productionNarrationEnabled} from "../../production-plan.js";
+import { authoredEffects, selectedEffectSources } from "../../pipeline-effects.js";
+import { matchesAuthoredPublication } from "../../pipeline-publication.js";
+import { standardAuthoredWork } from "../authored-work.js";
+import { authoredMusic } from "../../pipeline-music.js";
+import { standardAuthoringPlan } from "../authoring-plan.js";
 import type { PipelineStepRuntime } from "@onepix/application";
 import type { ArtifactRef } from "@onepix/domain";
-import { isCanonicalVideoProbe } from "@onepix/media";
 
 import {
   standardContextSchema,
@@ -114,16 +119,17 @@ function expectedStoryboardConfig(
   context: StandardSetupContext,
   failure: StandardStateFailure,
 ) {
-  const speechWorkflowId = context.input.speech.mode === "workflow"
+  const speechWorkflowId = context.input.speech?.mode === "workflow"
     ? context.input.speech.selection.workflow_id
     : undefined;
   if (
-    context.input.speech.mode === "workflow" &&
+    context.input.speech?.mode === "workflow" &&
     (speechWorkflowId === undefined ||
       !standardRegistryIdentitySchema.safeParse(speechWorkflowId).success)
   ) {
     invalidState(failure);
   }
+  const plan = standardAuthoringPlan(context);
   return {
     api_video_params: context.template.default_parameters,
     frame_template: context.template.frame_template,
@@ -132,8 +138,8 @@ function expectedStoryboardConfig(
       context.input.mode === "generate"
         ? context.input.narration_max_words
         : 0,
-    media_height: context.template.canvas.height,
-    media_width: context.template.canvas.width,
+    media_height: plan.output.height,
+    media_width: plan.output.width,
     media_workflow: context.template.media_workflow,
     min_image_prompt_words: context.input.visual.min_prompt_words,
     min_narration_words:
@@ -141,14 +147,14 @@ function expectedStoryboardConfig(
         ? context.input.narration_min_words
         : 0,
     n_storyboard: context.narrations.length,
-    ref_audio: context.input.speech.reference_audio?.id ?? null,
+    ref_audio: context.input.speech?.reference_audio?.id ?? null,
     task_id: context.task_id,
     template_params: context.input.template_params,
-    tts_inference_mode: context.input.speech.mode,
-    tts_speed: context.input.speech.speed,
+    tts_inference_mode: context.input.speech?.mode ?? "none",
+    tts_speed: context.input.speech?.speed ?? null,
     tts_workflow: speechWorkflowId ?? null,
-    video_fps: context.input.video_fps,
-    voice_id: context.input.speech.voice_id,
+    video_fps: plan.output.fps.numerator / plan.output.fps.denominator,
+    voice_id: context.input.speech?.voice_id ?? null,
   };
 }
 
@@ -179,17 +185,14 @@ function requirePlanningCorrelation(
     invalidState(failure);
   }
 
-  const expectedMediaType =
-    context.template_category === "static"
-      ? null
-      : context.template_category;
+  const plan = standardAuthoringPlan(context);
   let createdAt: string | undefined;
   for (const [index, frame] of storyboard.frames.entries()) {
     if (
       frame.created_at === undefined ||
       frame.image_prompt !== context.visual_prompts[index] ||
       frame.index !== index ||
-      frame.media_type !== expectedMediaType ||
+      frame.media_type !== (plan.shots[index]!.visual_kind === "graphic" ? null : plan.shots[index]!.visual_kind) ||
       frame.narration !== context.narrations[index] ||
       (createdAt !== undefined && frame.created_at !== createdAt)
     ) {
@@ -315,67 +318,22 @@ export function parseStandardProducedContext(
     runtime,
     failure,
   );
-  const dynamic = context.template_category !== "static";
-  const expectedTotal = storyboard.frames.length * (dynamic ? 5 : 4);
-  if (
-    context.final_probe !== null ||
-    context.final_video !== null ||
-    context.warnings.length !== 0 ||
-    context.progress.completed_work !== expectedTotal ||
-    context.progress.total_work !== expectedTotal ||
-    context.inventory.length !==
-      storyboard.frames.length * (dynamic ? 4 : 3)
-  ) {
-    invalidState(failure);
-  }
-
+  const plan = standardAuthoringPlan(context);
+  const expectedTotal = storyboard.frames.length + plan.shots.filter(shot=>productionNarrationEnabled(context.production_plan,shot.id,plan.narration)).length + Number(context.input.bgm.mode !== "none") + selectedEffectSources(context.input.authoring).length;
+  authoredMusic(context.input.bgm, plan.output, context.inventory);
+  authoredEffects(context.input.authoring, plan.output, context.inventory);
+  if (context.final_probe !== null || context.final_video !== null || context.warnings.length !== 0 || context.progress.completed_work !== expectedTotal || context.progress.total_work !== expectedTotal || context.inventory.length !== expectedTotal) invalidState(failure);
   let totalDuration = 0;
   for (const frame of storyboard.frames) {
-    const expectedOperations = dynamic
-      ? ["speech", "visual", "composed", "segment"] as const
-      : ["speech", "composed", "segment"] as const;
+    const shot = plan.shots[frame.index]!;
+    const narration=productionNarrationEnabled(context.production_plan,shot.id,plan.narration);
+    const expectedOperations = [...(narration ? ["speech" as const] : []), shot.visual_kind === "graphic" ? "composed" as const : "visual" as const];
     const inventory = frameInventory(context, frame.index);
-    const visualPath = frame.media_type === "image"
-      ? frame.image_path
-      : frame.video_path;
-    if (
-      !Number.isFinite(frame.duration) ||
-      frame.duration <= 0 ||
-      frame.audio_path === null ||
-      frame.composed_image_path === null ||
-      frame.video_segment_path === null ||
-      (dynamic && visualPath === null) ||
-      (!dynamic && (frame.image_path !== null || frame.video_path !== null)) ||
-      (frame.media_type === "image" && frame.video_path !== null) ||
-      (frame.media_type === "video" && frame.image_path !== null) ||
-      inventory.length !== expectedOperations.length
-    ) {
-      invalidState(failure);
-    }
+    if (frame.duration !== shot.duration_frames * plan.output.fps.denominator / plan.output.fps.numerator || frame.video_segment_path !== null || (narration ? frame.audio_path === null : frame.audio_path !== null) || (frame.media_type !== "image" && frame.image_path !== null) || (frame.media_type !== "video" && frame.video_path !== null) || (shot.visual_kind !== "graphic" && frame.composed_image_path !== null) || inventory.length !== expectedOperations.length) invalidState(failure);
     for (const [index, operation] of expectedOperations.entries()) {
       const item = inventory[index];
-      const expectedKind = operation === "speech"
-        ? "audio"
-        : operation === "segment" || (
-            operation === "visual" && frame.media_type === "video"
-          )
-        ? "video"
-        : "image";
-      if (
-        item === undefined ||
-        item.operation !== operation ||
-        item.frame_index !== frame.index ||
-        item.artifact.task_id !== context.task_id ||
-        item.artifact.kind !== expectedKind ||
-        item.path !== pathForOperation(frame, operation) ||
-        (operation === "segment" &&
-          !matchesStandardIntendedArtifact(
-            item.artifact,
-            standardSegmentArtifact(frame.index, context.task_id),
-          ))
-      ) {
-        invalidState(failure);
-      }
+      const expectedKind = operation === "speech" ? "audio" : shot.visual_kind === "video" ? "video" : "image";
+      if (!item || item.operation !== operation || item.frame_index !== frame.index || item.artifact.task_id !== context.task_id || item.artifact.kind !== expectedKind || item.path !== pathForOperation(frame, operation) || operation === "speech" && (!item.probe || item.probe.format.duration <= 0 || !item.probe.streams.some(stream => stream.codec_type === "audio"))) invalidState(failure);
     }
     totalDuration += frame.duration;
   }
@@ -440,7 +398,6 @@ export function allocateStandardPostProductionArtifacts(
 }
 
 interface PostProductionState {
-  readonly concatItem: StandardContextV1["inventory"][number];
   readonly context: StandardPostProducedContext;
   readonly finalItem: StandardContextV1["inventory"][number];
   readonly produced: StandardProducedContext;
@@ -462,10 +419,8 @@ function requirePostProductionState(
   ) {
     invalidState(failure);
   }
-  const dynamic = context.template_category !== "static";
-  const producedInventorySize =
-    storyboard.frames.length * (dynamic ? 4 : 3);
-  if (context.inventory.length !== producedInventorySize + 2) {
+  const producedInventorySize = storyboard.frames.length + standardAuthoringPlan(context).shots.filter(shot=>productionNarrationEnabled(context.production_plan,shot.id,standardAuthoringPlan(context).narration)).length + Number(context.input.bgm.mode !== "none") + selectedEffectSources(context.input.authoring).length;
+  if (context.inventory.length !== producedInventorySize + 1) {
     invalidState(failure);
   }
   const producedInventory = context.inventory.slice(0, producedInventorySize);
@@ -473,7 +428,7 @@ function requirePostProductionState(
     (total, frame) => total + frame.duration,
     0,
   );
-  const task6Total = storyboard.frames.length * (dynamic ? 5 : 4);
+  const task6Total = producedInventorySize;
   const produced = parseStandardProducedContext({
     ...context,
     final_probe: null,
@@ -489,38 +444,15 @@ function requirePostProductionState(
     },
     warnings: [],
   }, runtime, failure);
-  const outputs = allocateStandardPostProductionArtifacts(produced, failure);
-  const concatItem = context.inventory[producedInventorySize];
-  const finalItem = context.inventory[producedInventorySize + 1];
-  const expectedProgress = storyboard.frames.length + 3;
-  const expectedAudioChannels = context.input.bgm.mode === "none" ? 1 : 2;
-  if (
-    concatItem === undefined ||
-    finalItem === undefined ||
-    concatItem.operation !== "concat" ||
-    finalItem.operation !== "final" ||
-    !matchesStandardIntendedArtifact(concatItem.artifact, outputs.concat) ||
-    !matchesStandardIntendedArtifact(finalItem.artifact, outputs.final) ||
-    concatItem.path !== `media/${outputs.concat.id}.mp4` ||
-    finalItem.path !== `media/${outputs.final.id}.mp4` ||
-    concatItem.size_bytes <= 0 ||
-    finalItem.size_bytes <= 0 ||
-    !standardJsonEqual(context.final_video, finalItem.artifact) ||
-    context.progress.completed_work !== expectedProgress ||
-    context.progress.total_work !== expectedProgress ||
-    !isCanonicalVideoProbe(context.final_probe, {
-      audio_channels: expectedAudioChannels,
-      duration_ms: Math.round(frameDuration * 1_000),
-    })
-  ) {
-    invalidState(failure);
-  }
-  return {
-    concatItem,
-    context: context as StandardPostProducedContext,
-    finalItem,
-    produced,
-  };
+  const finalItem = context.inventory[producedInventorySize];
+  const composition = context.composition;
+  if (!composition || !finalItem || finalItem.operation !== "final" || finalItem.size_bytes <= 0 ||
+      finalItem.path !== `media/${finalItem.artifact.id}.mp4` || !standardJsonEqual(context.final_video, finalItem.artifact) ||
+      composition.receipt_ref.task_id !== context.task_id || composition.work_ref.task_id !== context.task_id ||
+      context.progress.completed_work !== 1 || context.progress.total_work !== 1) invalidState(failure);
+  if (!matchesAuthoredPublication(composition.document, standardAuthoredWork(produced), context.final_probe)) invalidState(failure);
+  return { context: context as StandardPostProducedContext, finalItem, produced };
+
 }
 
 export function parseStandardPostProducedContext(

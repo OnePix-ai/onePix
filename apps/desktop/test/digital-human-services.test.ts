@@ -497,6 +497,7 @@ describe("Utility Digital Human services", () => {
     });
 
     await expect(factory.create(lease as never).services.content.productScript({
+      task_id: TASK_ID,
       max_output_tokens: 8_192,
       prompt: "DIGITAL_HUMAN_PRODUCT_SCRIPT_V1\nProduct",
       response_format: "text",
@@ -516,12 +517,14 @@ describe("Utility Digital Human services", () => {
     const context = harness.factory.create(harness.lease as never);
     expect(harness.lease.resolveText).not.toHaveBeenCalled();
     await expect(context.services.content.productScript({
+      task_id: TASK_ID,
       max_output_tokens: 8_192,
       prompt: "DIGITAL_HUMAN_PRODUCT_SCRIPT_V1\nProduct",
       response_format: "text",
       selection: harness.lease.snapshot.defaults.text!,
       temperature: 0,
     }, SIGNAL)).resolves.toBe("Generated product narration.");
+    expect(harness.generateText).toHaveBeenCalledWith(expect.objectContaining({ task_id: TASK_ID }), SIGNAL);
     expect(harness.lease.resolveText).toHaveBeenCalledOnce();
     expect(context.definition).toMatchObject({ id: "digital-human", version: "1.0.0" });
     expect(context.lease).toBe(harness.lease);
@@ -598,6 +601,7 @@ describe("Utility Digital Human services", () => {
       provider_id: "fixture",
     } as const;
     await expect(services.content.productScript({
+      task_id: TASK_ID,
       max_output_tokens: 8_192,
       prompt: "DIGITAL_HUMAN_PRODUCT_SCRIPT_V1",
       response_format: "text",

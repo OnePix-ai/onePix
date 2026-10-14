@@ -1,3 +1,5 @@
+import { productionPhasePolicySchema } from "../creation/production-phase-policy.js";
+import { pipelineAuthoringSchema } from "../creation/pipeline-authoring.js";
 import {
   resourceRefSchema,
   templateBundleRefSchema,
@@ -94,7 +96,9 @@ const draftCommonFields = {
   bgm: draftBgmSchema.optional(),
   execution: executionSchema.optional(),
   schema_version: z.literal(2),
-  speech: draftSpeechSchema,
+  authoring: pipelineAuthoringSchema.optional(),
+  production_phase: productionPhasePolicySchema.optional(),
+  speech: draftSpeechSchema.nullable().optional(),
   template: templateBundleRefSchema.optional(),
   template_params: standardSafeJsonRecordSchema.optional(),
   text: boundedNonBlankText(100_000),
@@ -107,7 +111,9 @@ const normalizedCommonFields = {
   bgm: normalizedBgmSchema,
   execution: normalizedExecutionSchema,
   schema_version: z.literal(2),
-  speech: normalizedSpeechSchema,
+  authoring: pipelineAuthoringSchema.optional(),
+  production_phase: productionPhasePolicySchema.optional(),
+  speech: normalizedSpeechSchema.nullable(),
   template: templateBundleRefSchema,
   template_params: standardSafeJsonRecordSchema.nullable(),
   text: boundedNonBlankText(100_000),
@@ -118,8 +124,11 @@ const normalizedCommonFields = {
 };
 
 export const standardGenerateConfigurationSchema = z.object({
+  template: templateBundleRefSchema.optional(),
   ...generateFields,
-  speech: draftSpeechSchema,
+  authoring: pipelineAuthoringSchema.optional(),
+  production_phase: productionPhasePolicySchema.optional(),
+  speech: draftSpeechSchema.nullable().optional(),
   text_selection: textSelectionSchema,
   visual: visualSelectionSchema,
 }).strict().superRefine((value, context) => {
@@ -132,7 +141,7 @@ export const standardGenerateConfigurationSchema = z.object({
   }
 });
 
-export const standardDraftInputSchema = z.discriminatedUnion("mode", [
+const standardDraftShape = z.discriminatedUnion("mode", [
   z.object({
     ...draftCommonFields,
     ...generateFields,
@@ -153,6 +162,11 @@ export const standardDraftInputSchema = z.discriminatedUnion("mode", [
   }).strict(),
 ]);
 
+export const standardDraftInputSchema = standardDraftShape.superRefine((value, context) => {
+  if (value.authoring?.shots?.some(shot => shot.animation !== undefined)) context.addIssue({ code: "custom", path: ["authoring", "shots"], message: "Image animation strategies require the asset-based pipeline" });
+  if (value.authoring?.narration !== false && !value.speech) context.addIssue({ code: "custom", message: "Narration requires an exact speech selection" });
+});
+
 const generateInputSchema = z.object({
   ...normalizedCommonFields,
   ...normalizedGenerateFields,
@@ -168,10 +182,15 @@ const fixedInputSchema = z.object({
   split_mode: z.enum(["paragraph", "line", "sentence"]),
 }).strict();
 
-export const standardInputSchema = z.discriminatedUnion("mode", [
+const standardInputShape = z.discriminatedUnion("mode", [
   generateInputSchema,
   fixedInputSchema,
 ]);
+
+export const standardInputSchema = standardInputShape.superRefine((value, context) => {
+  if (value.authoring?.shots?.some(shot => shot.animation !== undefined)) context.addIssue({ code: "custom", path: ["authoring", "shots"], message: "Image animation strategies require the asset-based pipeline" });
+  if ((value.authoring?.narration !== false) !== (value.speech !== null)) context.addIssue({ code: "custom", message: "Speech presence must match authored narration" });
+});
 
 export type StandardDraftInputV2 = z.output<typeof standardDraftInputSchema>;
 export type StandardInputV2 = z.output<typeof standardInputSchema>;

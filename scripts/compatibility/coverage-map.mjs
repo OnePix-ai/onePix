@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseJsonWithoutDuplicateMembers } from "./frozen-run.mjs";
-const REQUIRED_ENTRY_DIGEST = "fae6bc0fd2ad36bc14482b3a2deb4ede5f8a520c231493c7c980ccf867014d9a";
+const REQUIRED_ENTRY_DIGEST = "fcfd79d8326d5abc4f188c6fe8eb59be6ab2aa9ffa57f9d88ef3072a25820531";
 
 export const requiredCharacterizationMappings = Object.freeze([
   [
@@ -237,13 +237,12 @@ export const requiredCharacterizationMappings = Object.freeze([
     "reference/python/tests/characterization/test_storyboard_models.py",
     [
       "packages/domain/test/domain-schemas.test.ts",
-      "packages/persistence/test/legacy-history-importer.test.ts"
+      "packages/persistence/test/history-repository.test.ts"
     ]
   ],
   [
     "reference/python/tests/characterization/test_template_contract.py",
     [
-      "packages/resources/test/legacy-template-import.test.ts",
       "tests/contract/production-templates.test.ts"
     ]
   ],

@@ -283,7 +283,7 @@ export async function runNativeFsGuardProtocolSelfTest(input) {
   try {
     const windows = input.target === "win32-x64";
     const inputFrames = [
-      { frame_sequence: 0, protocol_version: "1.1", type: "hello" },
+      { frame_sequence: 0, protocol_version: "2.0", type: "hello" },
       { frame_sequence: 1, project_id: "onepix-package-verification", type: "lease" },
       { frame_sequence: 2, type: "release" },
     ].map((frame) => JSON.stringify(frame)).join("\n") + "\n";
@@ -314,7 +314,7 @@ export async function runNativeFsGuardProtocolSelfTest(input) {
       fail("protocol self-test output is malformed");
     }
     if (JSON.stringify(outputFrames) !== JSON.stringify([
-      { type: "ready", frame_sequence: 0, protocol_version: "1.1" },
+      { type: "ready", frame_sequence: 0, protocol_version: "2.0" },
       { type: "lease-acquired", frame_sequence: 1, root_identity: outputFrames[1]?.root_identity },
       { type: "released", frame_sequence: 2 },
     ]) || typeof outputFrames[1]?.root_identity !== "string" ||

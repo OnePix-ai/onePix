@@ -1,13 +1,13 @@
-import type { AgentModelOverrides, AgentSkillReferenceV1 } from "@onepix/agent-contracts";
+import { CreationWork, CreationPreview } from "./CreationWork.js";
+import { ContinueCreationIntent } from "./ContinueCreationIntent.js";
+import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { AgentPlanSummaryV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
-import type { TaskAgentCompositionV1 } from "@onepix/domain";
+import {currentTaskComposition, type TaskAgentCompositionV1 } from "@onepix/domain";
 import {
   Bot,
   LoaderCircle,
-  Paperclip,
   Play,
   Square,
-  Trash2,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -19,7 +19,8 @@ import type {
 } from "../../hooks/useTaskSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentModelSettings, areAgentModelSelectionsValid } from "./AgentModelSettings.js";
-import { AgentSkillPicker } from "./AgentSkillPicker.js";
+import { TaskSourceControls } from "./TaskSourceControls.js";
+import {buildTaskComposition} from "./task-source-composition.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
 import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import {
@@ -53,9 +54,15 @@ export function AgentTaskConversation({
 }): React.JSX.Element {
   const { t } = useI18n();
   const [message, setMessage] = useState("");
+  const [revisePlanAfterMessage, setRevisePlanAfterMessage] = useState(false);
+  const [retryAction,setRetryAction]=useState<(()=>Promise<TaskSessionDetailViewV1>)>();
+  const creationApply=(action:()=>Promise<TaskSessionDetailViewV1>)=>{setRetryAction(()=>action);void run("updating",action).then(result=>{if(result)setRetryAction(undefined);});};
+
   const [composition, setComposition] = useState<TaskAgentCompositionV1>(
     detail.agent_composition ?? emptyComposition,
   );
+  const resolvedComposition=currentTaskComposition(composition);
+  const [savingComposition,setSavingComposition]=useState(false);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
   const timelineRef = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
@@ -64,11 +71,21 @@ export function AgentTaskConversation({
   const turns = useMemo(() => projectTaskConversation(detail.conversation), [detail.conversation]);
   const availability = agent.availability?.available === true ? agent.availability : undefined;
   const modelOverrides = composition.model_overrides as AgentModelOverrides | undefined;
+  const review = detail.creation?.pending_review;
+  const matchingReview = detail.creation?.task_session_id === detail.task_session_id &&
+    detail.creation.phase === "awaiting_review" && review !== undefined &&
+    review.document_revision === detail.creation.document_revision &&
+    review.stage === detail.creation.current_stage &&
+    (!detail.creation_document || detail.creation_document.revision === review.document_revision);
+  const waitingForCurrentReview = matchingReview &&
+    detail.runs.some(run => run.selected && run.status === "awaiting_review") &&
+    !detail.runs.some(run => run.status === "running" || run.status === "queued");
   const active = operation === "sending" || operation === "generating" ||
-    operation === "cancelling" || detail.phase === "planning" || detail.phase === "running" ||
+    operation === "cancelling" || detail.phase === "planning" || (detail.phase === "running" && !waitingForCurrentReview) ||
     turns.at(-1)?.activities.some(({ status }) => status === "running") === true;
-  const settingsBusy = operation !== undefined || active || detail.phase === "awaiting_approval";
-  const canStart = !settingsBusy && selectedSkillsValid && message.trim().length > 0 &&
+  const composerBusy = savingComposition || operation !== undefined || active || detail.phase === "awaiting_approval";
+  const settingsBusy = composerBusy || detail.phase === "running";
+  const canStart = resolvedComposition !== undefined && !composerBusy && selectedSkillsValid && message.trim().length > 0 &&
     availability !== undefined && areAgentModelSelectionsValid(availability, modelOverrides);
   const invoke = (
     nextOperation: Exclude<TaskSessionOperation, "loading">,
@@ -78,6 +95,7 @@ export function AgentTaskConversation({
   useEffect(() => {
     setComposition(detail.agent_composition ?? emptyComposition);
   }, [detail.agent_composition, detail.task_session_id]);
+  useEffect(() => setRevisePlanAfterMessage(false), [detail.task_session_id]);
 
   useLayoutEffect(() => {
     const timeline = timelineRef.current;
@@ -89,7 +107,9 @@ export function AgentTaskConversation({
   }, [detail.task_session_id, operation, streamingReply?.text, turns]);
 
   const persistComposition = async (next: TaskAgentCompositionV1): Promise<void> => {
+    setSavingComposition(true);
     setComposition(next);
+    try {
     const result = await invoke("updating", (revision) => api.taskSession.update({
       agent_composition: next,
       expected_revision: revision,
@@ -98,6 +118,7 @@ export function AgentTaskConversation({
       task_session_id: detail.task_session_id,
     }));
     if (result === undefined) setComposition(detail.agent_composition ?? emptyComposition);
+    } catch {setComposition(detail.agent_composition ?? emptyComposition);} finally {setSavingComposition(false);}
   };
 
   const send = async (): Promise<void> => {
@@ -112,6 +133,12 @@ export function AgentTaskConversation({
       task_session_id: detail.task_session_id,
     }));
     if (result === undefined) setMessage(text);
+    else if (revisePlanAfterMessage) {
+      setRevisePlanAfterMessage(false);
+      const request = {schema_version:1 as const, task_session_id:result.task_session_id,
+        expected_revision:result.revision, idempotency_key:newTaskSessionOperationId()};
+      await run("generating", () => api.taskSession.generate(request));
+    }
   };
 
   const cancel = (): void => {
@@ -121,30 +148,6 @@ export function AgentTaskConversation({
       schema_version: 1,
       task_session_id: detail.task_session_id,
     }));
-  };
-
-  const addContext = async (): Promise<void> => {
-    const document = await agent.importDocument();
-    if (document === undefined) return;
-    await persistComposition({
-      ...composition,
-      context_documents: [
-        ...composition.context_documents.filter(({ document_id }) =>
-          document_id !== document.document_id
-        ),
-        { display_label: document.display_label, document_id: document.document_id },
-      ],
-    });
-  };
-
-  const removeContext = async (documentId: string): Promise<void> => {
-    if (!(await agent.removeDocument(documentId))) return;
-    await persistComposition({
-      ...composition,
-      context_documents: composition.context_documents.filter(({ document_id }) =>
-        document_id !== documentId
-      ),
-    });
   };
 
   const linkedPlanTurn = [...turns].reverse().find((turn) => turn.planLinks.length > 0);
@@ -166,7 +169,7 @@ export function AgentTaskConversation({
       reason: t("agent.rejectReason"),
       schema_version: 1,
       task_session_id: detail.task_session_id,
-    }));
+    })).then(result => { if (result) setRevisePlanAfterMessage(true); });
   };
   return (
     <section className="task-session-conversation" aria-label={t("agent.conversation.label")}>
@@ -186,20 +189,26 @@ export function AgentTaskConversation({
           const transientReply = streamingReply?.turnSequence === turn.user.sequence
             ? streamingReply
             : undefined;
-          const showAssistant = turn.activities.length > 0 || turn.reply !== undefined ||
+          const showAssistant = turn.items.some(item=>item.payload.type==="creation.stage") || turn.activities.length > 0 || turn.reply !== undefined ||
             turn.failure !== undefined || turn.notices.length > 0 || transientReply !== undefined ||
             (latest && active);
           return (
             <div className="task-session-turn" key={turn.key}>
-              <article className="agent-message agent-message--user">
+              {turn.continued?null:<article className="agent-message agent-message--user">
                 <div className="agent-message-bubble"><p>{turn.user.message}</p></div>
-              </article>
+              </article>}
               {!showAssistant ? null : (
                 <article className="agent-message agent-message--assistant">
                   <span aria-hidden="true" className="agent-message-avatar"><Bot size={18} /></span>
                   <div className="agent-message-bubble task-session-assistant-bubble">
-                    <TurnProcessDisclosure activities={turn.activities} live={latest && active} />
-                    {turn.reply === undefined ? null : <p>{turn.reply.message}</p>}
+                    {turn.items.some(item=>item.creation)?null:<TurnProcessDisclosure activities={turn.activities} live={latest && active} />}
+                    {turn.items.map(item=>{
+                      const payload=item.payload;
+                      if(payload.type==="assistant.reply")return <div key={item.event_id}><p>{payload.message}</p>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision}/>)}</div>;
+                      if(payload.type==="creation.stage")return <section className="creation-stage-card" key={item.event_id} data-stage-status={payload.status}><small>{item.creation?.stage} · 第 {item.creation?.document_revision} 版 · {payload.status}</small><p>{payload.label}</p></section>;
+                      if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;
+                      return null;
+                    })}
                     {turn.reply !== undefined || transientReply === undefined ? null : (
                       <p className={`task-session-streaming-reply${turn.failure === undefined
                         ? ""
@@ -226,9 +235,10 @@ export function AgentTaskConversation({
                     {detail.plan === undefined || linkedPlanTurn?.key !== turn.key ? null : (
                       <TaskSessionPlanReview
                         busy={operation !== undefined}
-                        interactive={detail.phase === "awaiting_approval"}
+                        interactive={detail.phase === "awaiting_approval"&&detail.creation_readiness?.status!=="resource_preparation_pending"}
                         onApprove={approvePlan}
                         onReject={rejectPlan}
+                        budget={detail.creation_budget}
                         plan={detail.plan}
                       />
                     )}
@@ -238,24 +248,29 @@ export function AgentTaskConversation({
             </div>
           );
         })}
+        {retryAction?<button disabled={settingsBusy} onClick={()=>creationApply(retryAction)}>重试原操作</button>:null}
+        {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
+        <CreationWork workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={setMessage}/>
       </div>
       {detail.plan === undefined || linkedPlanTurn !== undefined ? null : (
         <TaskSessionPlanReview
           busy={operation !== undefined}
-          interactive={detail.phase === "awaiting_approval"}
+          interactive={detail.phase === "awaiting_approval"&&detail.creation_readiness?.status!=="resource_preparation_pending"}
           onApprove={approvePlan}
           onReject={rejectPlan}
+          budget={detail.creation_budget}
           plan={detail.plan}
         />
       )}
       <div className="agent-composer task-session-composer" role="group" aria-label={t("agent.composer.label")}>
         <div className="agent-composer__body">
           <TaskSettingsSummary detail={detail} />
+          {revisePlanAfterMessage ? <p role="status">{t("taskSession.planRevisionRequested")}</p> : null}
           <label className="field-label" htmlFor="task-session-message">
             <span>{t("taskSession.message.label")}</span>
             <textarea
               aria-label={t("taskSession.message.label")}
-              disabled={settingsBusy}
+              disabled={composerBusy}
               id="task-session-message"
               onChange={(event) => setMessage(event.currentTarget.value)}
               placeholder={t("taskSession.message.placeholder")}
@@ -263,24 +278,8 @@ export function AgentTaskConversation({
               value={message}
             />
           </label>
-          {composition.context_documents.length === 0 ? null : (
-            <ul aria-label={t("agent.context.list")} className="agent-context-list">
-              {composition.context_documents.map((document) => (
-                <li key={document.document_id}>
-                  <span>{document.display_label}</span>
-                  <button
-                    aria-label={t("agent.action.removeContext", { name: document.display_label })}
-                    className="icon-button"
-                    disabled={settingsBusy}
-                    onClick={() => void removeContext(document.document_id)}
-                    type="button"
-                  >
-                    <Trash2 aria-hidden="true" size={16} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          {detail.creation && (detail.conversation.length > 0 || detail.runs.length > 0)?<ContinueCreationIntent api={api} detail={detail} busy={settingsBusy} message={message} onMessageChange={setMessage} run={action=>run("sending",action)}/>:null}
+          {resolvedComposition ? null : <p className="inline-status" role="status">旧上下文已保留。请重新选择或导入知识与技能参考后继续。</p>}
           {availability === undefined ? null : (
             <AgentModelSettings
               availability={availability}
@@ -295,26 +294,8 @@ export function AgentTaskConversation({
         </div>
         <div className="agent-planning-actions">
           <div className="agent-composer-toolbar">
-            <button
-              className="agent-attachment-button"
-              disabled={settingsBusy}
-              onClick={() => void addContext()}
-              title={t("agent.action.addContext")}
-              type="button"
-            >
-              <Paperclip aria-hidden="true" size={16} />
-              {t("agent.action.addContext")}
-            </button>
-            <AgentSkillPicker
-              disabled={settingsBusy}
-              libraryApi={api.library}
-              onChange={(selected: readonly AgentSkillReferenceV1[]) => void persistComposition({
-                ...composition,
-                selected_skills: [...selected],
-              })}
-              onValidityChange={setSelectedSkillsValid}
-              selected={composition.selected_skills}
-            />
+            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>persistComposition(buildTaskComposition(selected,modelOverrides))} onValidityChange={setSelectedSkillsValid}/>
+
           </div>
           <button
             aria-label={t(active ? "taskSession.action.cancel" : "agent.action.start")}
@@ -385,6 +366,7 @@ function TaskSettingsSummary({ detail }: { readonly detail: TaskSessionDetailVie
 }
 
 function TaskSessionPlanReview({
+  budget,
   busy,
   interactive,
   onApprove,
@@ -396,6 +378,7 @@ function TaskSessionPlanReview({
   readonly onApprove: () => void;
   readonly onReject: () => void;
   readonly plan: AgentPlanSummaryV1;
+  readonly budget: TaskSessionDetailViewV1["creation_budget"];
 }): React.JSX.Element {
   const { t } = useI18n();
   return (
@@ -412,6 +395,7 @@ function TaskSessionPlanReview({
         <div><dt>{t("agent.review.tools")}</dt><dd>{plan.estimates.tool_calls}</dd></div>
         <div><dt>{t("agent.review.approvals")}</dt><dd>{plan.estimates.approval_points}</dd></div>
       </dl>
+      <p className="quiet-text">{budget?.cost_policy.kind==="bounded"?`${t("creation.boundedCost")}: ${budget.cost_policy.max_cost_microunits/1000000}. ${t("creation.boundedHint")}`:t("creation.unknownCost")} · {t("creation.maxCalls")}: {Math.min(budget?.max_calls??plan.budget.max_tool_calls,plan.budget.max_tool_calls)}</p>
       <p className="quiet-text agent-plan-estimate-note">{t("agent.review.estimateNote")}</p>
       {!interactive ? null : (
         <div className="agent-plan-actions">

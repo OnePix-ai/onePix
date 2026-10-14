@@ -277,7 +277,7 @@ async function validateNativeFsGuardObservation(value, releaseRoot, target) {
     "state",
     "target",
   ]) || value.target !== target || value.state !== "verified" ||
-      value.protocol_version !== "1.1" || !Number.isSafeInteger(value.byte_size) ||
+      value.protocol_version !== "2.0" || !Number.isSafeInteger(value.byte_size) ||
       value.byte_size <= 0 || !digestPattern.test(value.sha256) ||
       !digestPattern.test(value.manifest_sha256)) {
     fail("native filesystem guard verification observation is invalid");
@@ -326,7 +326,7 @@ async function createNativeFsGuardObservation(releaseRoot, target) {
     manifest.targets[0]?.target !== target ||
     manifest.targets[0]?.byte_size !== helper.bytes.byteLength ||
     manifest.targets[0]?.sha256 !== helperSha256 ||
-    manifest.targets[0]?.protocol_version !== "1.1"
+    manifest.targets[0]?.protocol_version !== "2.0"
   ) {
     fail("native filesystem guard manifest does not bind target bytes");
   }
@@ -339,7 +339,7 @@ async function createNativeFsGuardObservation(releaseRoot, target) {
     helper_file: paths.helper,
     manifest_file: paths.manifest,
     manifest_sha256: manifestSha256,
-    protocol_version: "1.1",
+    protocol_version: "2.0",
     sha256: helperSha256,
     state: "verified",
     target,

@@ -34,6 +34,8 @@ export interface RenderUseCaseRequest {
     readonly width: number;
   };
   readonly parameters: JsonObject;
+  /** Named string parameters measured by the trusted render host after layout. */
+  readonly measure_text?: readonly string[] | undefined;
   readonly purpose: "frame" | "preview";
   readonly resource_grants: Readonly<Record<string, ArtifactRef | ResourceRef>>;
   readonly task_id: TaskId;

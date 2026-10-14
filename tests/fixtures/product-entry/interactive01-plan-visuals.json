@@ -1,0 +1,259 @@
+{
+  "provenance": {
+    "checkpoint": "test-results/playwright/product-entry-interactive-resource-recovery-01/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-f0f7d616-7f26-4396-afaa-3ff4a827056d/profile/home/.onepix/data/tasks/task_d75d2f1337789dd245360a12ad/checkpoint.json",
+    "checkpoint_sha256": "ab64f6542f02def4eb6b7591f834e7b607135246f5dba6cf6dd31889cc4827f7",
+    "model_log": "test-results/playwright/product-entry-interactive-resource-recovery-01/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-f0f7d616-7f26-4396-afaa-3ff4a827056d/model.jsonl.gz",
+    "model_log_sha256": "8011980cc808b3cdf8cdd72f6b8442dfe45bea08a6883b7b696c9e7e0173031e",
+    "scope": "Closed original failure inputs only; not effects, recovered state or a success receipt"
+  },
+  "context": {
+    "prepared_recipes": [
+      {
+        "target_shot_id": "brand_source",
+        "recipe": {
+          "schema_version": 1,
+          "bundle": {
+            "digest": "8d1fceaeacc456fe69592d2e11341c95c02e455ca58eabc9049e1d4dd1a12bfc",
+            "id": "onepix.1080x1920.video-default",
+            "version": "1.0.0"
+          },
+          "parameters": {
+            "text": "Verify the original source date.",
+            "title": "Original source"
+          },
+          "policy": "caption-recipe-v1",
+          "layout": {
+            "id": "video-caption",
+            "description": "Selected media with a dark lower title and caption panel",
+            "regions": {
+              "media": {
+                "x": 0,
+                "y": 0,
+                "width": 1,
+                "height": 1
+              },
+              "title": {
+                "x": 0.07,
+                "y": 0.67,
+                "width": 0.86,
+                "height": 0.11
+              },
+              "caption": {
+                "x": 0.07,
+                "y": 0.78,
+                "width": 0.86,
+                "height": 0.13
+              }
+            },
+            "layers": [
+              "media",
+              "title",
+              "caption"
+            ]
+          },
+          "overrides": {
+            "colors": {
+              "accent": "#EF6754",
+              "ink": "#FFFFFF",
+              "muted": "#DFE6E3",
+              "surface": "#17211F"
+            },
+            "composition": {
+              "density": "balanced",
+              "text_align": "left"
+            },
+            "caption": {
+              "safe_area": {
+                "top": 0.05,
+                "right": 0.06,
+                "bottom": 0.08,
+                "left": 0.06
+              },
+              "max_lines": 4,
+              "background": "#17211F",
+              "text_color": "#FFFFFF"
+            }
+          },
+          "title": "Original source",
+          "caption": "Verify the original source date."
+        }
+      }
+    ],
+    "prepared_style": {
+      "id": "onepix-neutral",
+      "kind": "style",
+      "scope": {
+        "kind": "global"
+      },
+      "revision": 1,
+      "digest": "1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"
+    },
+    "final_probe": null,
+    "final_video": null,
+    "input": {
+      "bgm": {
+        "mode": "none",
+        "music": null,
+        "volume": 0
+      },
+      "execution": {
+        "runninghub_concurrency": 1
+      },
+      "schema_version": 2,
+      "authoring": {
+        "schema_version": 1,
+        "narration": false,
+        "visual_kind": "image",
+        "output": {
+          "schema_version": 1,
+          "width": 1080,
+          "height": 1920,
+          "fps": {
+            "numerator": 30,
+            "denominator": 1
+          },
+          "duration_frames": 180,
+          "duration_tolerance_frames": 0
+        },
+        "shots": [
+          {
+            "id": "brand_source",
+            "visual_kind": "image",
+            "duration_frames": 90,
+            "recipe": {
+              "bundle": {
+                "digest": "8d1fceaeacc456fe69592d2e11341c95c02e455ca58eabc9049e1d4dd1a12bfc",
+                "id": "onepix.1080x1920.video-default",
+                "version": "1.0.0"
+              },
+              "parameters": {
+                "text": "Verify the original source date.",
+                "title": "Original source"
+              }
+            }
+          },
+          {
+            "id": "source_followup",
+            "visual_kind": "image",
+            "duration_frames": 90
+          }
+        ]
+      },
+      "production_phase": {
+        "schema_version": 1,
+        "policy_version": "production-phase-v1",
+        "storyboard_proxy": true,
+        "final_generation": true,
+        "assessment": {
+          "mode": "local"
+        },
+        "automatic_repair": {
+          "max_attempts_per_input": 1,
+          "remedies": [
+            "text",
+            "source-selection",
+            "trim",
+            "timing",
+            "mix"
+          ],
+          "target_selector": {
+            "kind": "original-canonical-shot-set"
+          }
+        },
+        "regeneration": []
+      },
+      "speech": null,
+      "template": {
+        "digest": "732df21df6937ce2aa063cbbc99c2081750a3ee85658f24adeb9b11b99c33b5e",
+        "id": "onepix.1080x1920.image-default",
+        "version": "1.0.0"
+      },
+      "template_params": null,
+      "text": "A silent portrait source-preserving video with two distinct scenes. Use the discovered caption recipe on the source scene and automatic Style layout for the next step.",
+      "text_selection": {
+        "model_id": "entry-model",
+        "profile_id": "provider_profile_3fd72180c45f45f48d1c48b1ab",
+        "provider_id": "ollama"
+      },
+      "video_fps": 30,
+      "visual": {
+        "model_id": "gpt-image-2",
+        "profile_id": "provider_profile_7877949326c848518798226a2e",
+        "provider_id": "openai-image",
+        "max_prompt_words": 60,
+        "min_prompt_words": 30
+      },
+      "n_scenes": 2,
+      "narration_max_words": 20,
+      "narration_min_words": 5,
+      "mode": "generate"
+    },
+    "inventory": [],
+    "narrations": [
+      "A clear source fact leads to a useful next step.",
+      "Compare the preserved original date before sharing the source."
+    ],
+    "progress": {
+      "completed_work": 0,
+      "total_work": 1
+    },
+    "provider_snapshot": {
+      "provider_snapshot_id": "provider_snapshot_ed0a15bb5aba92edc57cebe9938904a36730c34962d46e4bbb99981c6ac5f30e",
+      "provider_snapshot_sha256": "ed0a15bb5aba92edc57cebe9938904a36730c34962d46e4bbb99981c6ac5f30e"
+    },
+    "schema_version": 1,
+    "storyboard": null,
+    "task_id": "task_d75d2f1337789dd245360a12ad",
+    "template": {
+      "bundle": {
+        "digest": "732df21df6937ce2aa063cbbc99c2081750a3ee85658f24adeb9b11b99c33b5e",
+        "id": "onepix.1080x1920.image-default",
+        "version": "1.0.0"
+      },
+      "canvas": {
+        "height": 1920,
+        "width": 1080
+      },
+      "category": "image",
+      "compatible_resource_fields": [
+        "visual"
+      ],
+      "default_parameters": {
+        "author": "@onePix",
+        "brand": "onePix",
+        "describe": "Agent-ready visual storytelling",
+        "index": "01",
+        "text": "把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。",
+        "title": "让每一帧，都有明确的表达"
+      },
+      "frame_template": "onepix.1080x1920.image-default",
+      "media_workflow": "workflow.image.default",
+      "visual_prompt_prefix": ""
+    },
+    "template_category": "image",
+    "title": "Source facts in",
+    "visual_prompts": [
+      null,
+      null
+    ],
+    "warnings": [],
+    "workspace_path": "workspaces/task_d75d2f1337789dd245360a12ad"
+  },
+  "response": [
+    "A quiet library table in morning light with an open notebook and a clear handwritten source note beside a cup of tea, warm natural colors, detailed realistic photographic composition, no typography",
+    "A bright reading room with a large wooden desk and preserved library records beside a sunlit window, natural daylight, detailed photographic composition, no typography"
+  ],
+  "response_at": "2026-10-05T03:53:38.689Z",
+  "failed_observation": {
+    "operation_id": "3b5486a2-8795-4d7b-8c3a-743d23007678",
+    "tool": {
+      "id": "pipeline.execute",
+      "version": "1.0.0"
+    },
+    "status": "failed",
+    "output": {
+      "provider_receipt": "task_d75d2f1337789dd245360a12ad",
+      "status": "failed"
+    }
+  }
+}

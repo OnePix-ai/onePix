@@ -215,3 +215,13 @@ describe("history task creation preset projection", () => {
     })).toBeUndefined();
   });
 });
+
+it("keeps automatic history without a recipe and preserves exact explicit recipe parameters", () => {
+ const automatic=createStandardInput({schema_version:2,mode:"fixed",text:"story",text_selection:SELECTION,speech:{mode:"direct",selection:SELECTION},visual:{mode:"none"}}, {defaultTemplate:TEMPLATE});
+ const first=projectTaskCreationPreset(bundle("task_history_auto","standard",automatic),{});
+ expect(first?.configuration).not.toHaveProperty("template");
+ const recipe={bundle:{...TEMPLATE,id:"onepix.1080x1920.video-default",digest:"f".repeat(64)},parameters:{title:"Exact caption title",text:"Exact text"}};
+ const explicit=createStandardInput({...automatic,template_params:{},authoring:{...automatic.authoring!,recipe}}, {defaultTemplate:TEMPLATE});
+ const second=projectTaskCreationPreset(bundle("task_history_recipe","standard",explicit),{});
+ expect(second?.configuration).toMatchObject({template:recipe.bundle,template_params:recipe.parameters});
+});

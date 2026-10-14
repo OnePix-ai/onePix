@@ -1,0 +1,885 @@
+import { mkdtemp, rm, cp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { creationDocumentSchema } from "@onepix/domain";
+import { CreationSessionService } from "../src/creation/session-service.js";
+import { CreationOperationService, type CreationOperationAuthorization, type CreationOperationPort } from "../src/creation/operation-service.js";
+import { FileCreationSessionStore } from "../../persistence/src/creation-session-store.js";
+import { creationFixture } from "./creation-fixture.js";
+const id = `task_session_${"a".repeat(26)}`;
+const clock = {
+  now: () => new Date("2026-09-07T00:00:00.000Z")
+};
+const roots: string[] = [];
+afterEach(async () => {
+  for(const root of roots.splice(0)) {
+    if(process.env.ONEPIX_ASSET_EVIDENCE_ROOT)await cp(root,resolve(process.env.ONEPIX_ASSET_EVIDENCE_ROOT,root.split("/").pop()!),{recursive:true});
+    await rm(root,{recursive:true,force:true});
+  }
+});
+
+async function setup(options: Partial<CreationOperationPort> = {}) {
+  const root = await mkdtemp(join(tmpdir(), "creation-operations-"));
+  roots.push(root);
+  const store = new FileCreationSessionStore(root);
+  const sessions = new CreationSessionService({
+    store,
+    clock
+  });
+  await sessions.create({
+    task_session_id: id,
+    scope: "global",
+    document: creationDocumentSchema.parse(creationFixture()),
+    execution_policy: {
+      schema_version: 1,
+      mode: "interactive"
+    },
+    resource_catalog_revision: 0
+  });
+  let submissions = 0;
+  const port: CreationOperationPort = {
+    id: "provider",
+    supports_idempotency_lookup: true,
+    submit: async () => {
+      submissions++;
+      return {
+        status: "succeeded",
+        provider_receipt: "receipt-original",
+        artifacts: [creationFixture().artifacts[0]!.content],
+        actual_cost_microunits: 20
+      };
+    },
+    lookup: async () => undefined,
+    ...options
+  };
+  let grant: CreationOperationAuthorization | undefined = {
+    scope: "global",
+    capabilities: ["image.generate"],
+    input_revision: 0,
+    approved_plan_revision: null,
+    max_calls: 2,
+    max_cost_microunits: 100
+  };
+  const authorization = {
+    resolve: async () => grant
+  };
+  const operations = new CreationOperationService({
+    store,
+    clock,
+    port,
+    authorization
+  });
+  const request = {
+    task_session_id: id,
+    operation_id: "generation-1",
+    expected_revision: 0,
+    stage: "brief" as const,
+    document_revision: 0,
+    input_revision: 0,
+    input_digest: "b".repeat(64),
+    capability: "image.generate",
+    resource_versions: creationFixture().resource_bindings,
+    estimated_cost: {
+      kind: "known" as const,
+      microunits: 30
+    }
+  };
+  const command = async (operation_id = request.operation_id) => ({
+    task_session_id: id,
+    operation_id,
+    expected_revision: (await store.get(id))!.revision
+  });
+  return {
+    root,
+    store,
+    sessions,
+    operations,
+    request,
+    command,
+    port,
+    authorization,
+    submissions: () => submissions,
+    setGrant: (value: typeof grant) => {
+      grant = value;
+    }
+  };
+}
+it("durably prepares, dispatches once and preserves the first terminal artifacts and charge", async () => {
+  const x = await setup();
+  const prepared = await x.operations.prepare(x.request);
+  expect(await x.operations.prepare(x.request)).toEqual(prepared);
+  await expect(x.operations.prepare({
+    ...x.request,
+    input_digest: "c".repeat(64)
+  })).rejects.toMatchObject({
+    code: "OPERATION_ID_REUSED"
+  });
+  const result = await x.operations.execute(await x.command());
+  expect(result.status).toBe("succeeded");
+  expect(x.submissions()).toBe(1);
+  expect(await x.operations.execute(await x.command())).toEqual(result);
+  expect(await x.operations.recordOutcome({
+    ...(await x.command()),
+    outcome: {
+      status: "succeeded",
+      artifacts: [],
+      actual_cost_microunits: 90
+    }
+  })).toEqual(result);
+  expect((await new FileCreationSessionStore(x.root).get(id))!.operations[0]).toEqual(result);
+});
+it("recovers persisted dispatch intent without ever submitting, even across restart", async () => {
+  const x = await setup({
+    supports_idempotency_lookup: false
+  });
+  await x.operations.prepare(x.request);
+  await x.operations.markDispatched(await x.command());
+  await x.operations.markDispatched(await x.command());
+  const restarted = new CreationOperationService({
+    store: new FileCreationSessionStore(x.root),
+    clock,
+    port: x.port,
+    authorization: x.authorization
+  });
+  expect((await restarted.recover(await x.command())).status).toBe("unknown");
+  expect((await restarted.execute(await x.command())).status).toBe("unknown");
+  expect(x.submissions()).toBe(0);
+});
+it("retains original receipt on lookup failure and never blindly resubmits", async () => {
+  const keys: unknown[] = [];
+  const x = await setup({
+    submit: async () => ({
+      status: "running",
+      provider_receipt: "original"
+    }),
+    lookup: async key => {
+      keys.push(key);
+      throw new Error("lost");
+    }
+  });
+  await x.operations.prepare(x.request);
+  await x.operations.execute(await x.command());
+  expect(await x.operations.reconcile(await x.command())).toMatchObject({
+    status: "unknown",
+    provider_receipt: "original"
+  });
+  await x.operations.execute(await x.command());
+  expect(keys).toEqual([{
+    provider_receipt: "original"
+  }, {
+    provider_receipt: "original"
+  }]);
+});
+it("lost submit reply reconciles through the same idempotency key", async () => {
+  let calls = 0;
+  const keys: unknown[] = [];
+  const x = await setup({
+    submit: async () => {
+      calls++;
+      throw new Error("lost after payment");
+    },
+    lookup: async key => {
+      keys.push(key);
+      return undefined;
+    }
+  });
+  await x.operations.prepare(x.request);
+  expect((await x.operations.execute(await x.command())).status).toBe("unknown");
+  await x.operations.execute(await x.command());
+  expect(calls).toBe(1);
+  expect(keys).toEqual([{
+    task_session_id: id,
+    operation_id: "generation-1"
+  }]);
+});
+it("checks stage, document, resources, scope, capability and live authorization", async () => {
+  const x = await setup();
+  for (const change of [{
+    stage: "script" as const
+  }, {
+    document_revision: 1
+  }, {
+    resource_versions: []
+  }, {
+    capability: "other"
+  }, {
+    input_revision: 1
+  }]) {
+    await expect(x.operations.prepare({
+      ...x.request,
+      ...change
+    })).rejects.toBeDefined();
+  }
+  x.setGrant({
+    scope: "project",
+    project_id: `project_${"a".repeat(26)}`,
+    capabilities: ["image.generate"],
+    input_revision: 0,
+    approved_plan_revision: null,
+    max_calls: 2,
+    max_cost_microunits: 100
+  });
+  await expect(x.operations.prepare(x.request)).rejects.toMatchObject({
+    code: "AUTHORIZATION_DENIED"
+  });
+  x.setGrant(undefined);
+  await expect(x.operations.prepare(x.request)).rejects.toMatchObject({
+    code: "AUTHORIZATION_DENIED"
+  });
+  expect(x.submissions()).toBe(0);
+});
+it("revocation between preparation and execution prevents dispatch", async () => {
+  const x = await setup();
+  await x.operations.prepare(x.request);
+  x.setGrant(undefined);
+  await expect(x.operations.execute(await x.command())).rejects.toMatchObject({
+    code: "AUTHORIZATION_DENIED"
+  });
+  expect((await x.store.get(id))!.operations[0]!.status).toBe("prepared");
+  expect(x.submissions()).toBe(0);
+});
+it("reserves concurrent budgets atomically and releases undispatched cancellation", async () => {
+  const x = await setup();
+  const results = await Promise.allSettled([x.operations.prepare(x.request), x.operations.prepare({
+    ...x.request,
+    operation_id: "parallel"
+  })]);
+  expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+  const operation = (await x.store.get(id))!.operations[0]!;
+  await x.operations.cancel(await x.command(operation.id));
+  await x.operations.prepare({
+    ...x.request,
+    ...(await x.command("second")),
+    estimated_cost: {
+      kind: "known",
+      microunits: 100
+    }
+  });
+  await expect(x.operations.prepare({
+    ...x.request,
+    ...(await x.command("third"))
+  })).rejects.toMatchObject({
+    code: "BUDGET_EXCEEDED"
+  });
+});
+it("records honest over-estimate costs and preserves call charges for failures", async () => {
+  const x = await setup({
+    submit: async () => ({
+      status: "failed",
+      actual_cost_microunits: 120
+    })
+  });
+  await x.operations.prepare(x.request);
+  const result = await x.operations.execute(await x.command());
+  expect(result.outcome).toMatchObject({
+    actual_cost_microunits: 120
+  });
+  await expect(x.operations.prepare({
+    ...x.request,
+    ...(await x.command("second"))
+  })).rejects.toMatchObject({
+    code: "BUDGET_EXCEEDED"
+  });
+});
+it("unknown estimates remain explicit and consume the finite call limit", async () => {
+  const x = await setup({
+    submit: async () => ({
+      status: "failed"
+    })
+  });
+  for (const operation_id of ["first", "second"]) {
+    await x.operations.prepare({
+      ...x.request,
+      ...(await x.command(operation_id)),
+      estimated_cost: {
+        kind: "unknown"
+      }
+    });
+    expect((await x.operations.execute(await x.command(operation_id))).estimated_cost).toEqual({
+      kind: "unknown"
+    });
+  }
+  await expect(x.operations.prepare({
+    ...x.request,
+    ...(await x.command("third")),
+    estimated_cost: {
+      kind: "unknown"
+    }
+  })).rejects.toMatchObject({
+    code: "BUDGET_EXCEEDED"
+  });
+});
+it("late cancelled success is retained as a candidate on the original pinned document", async () => {
+  const x = await setup({
+    submit: async () => ({
+      status: "running",
+      provider_receipt: "original"
+    }),
+    cancel: async () => ({
+      status: "cancelled",
+      provider_receipt: "original"
+    }),
+    lookup: async () => ({
+      status: "succeeded",
+      provider_receipt: "original",
+      artifacts: [creationFixture().artifacts[0]!.content],
+      actual_cost_microunits: 40
+    })
+  });
+  await x.operations.prepare(x.request);
+  await x.operations.execute(await x.command());
+  await x.operations.cancel(await x.command());
+  const result = await x.operations.reconcile(await x.command());
+  expect(result).toMatchObject({
+    status: "cancelled",
+    document_revision: 0,
+    late_outcome: {
+      status: "succeeded",
+      actual_cost_microunits: 40
+    }
+  });
+  expect((await x.store.get(id))!.document.revision).toBe(0);
+});
+it("blocks pending review and completed work and checks real input/plan approvals", async () => {
+  const x = await setup();
+  const set = async (change: (state: NonNullable<Awaited<ReturnType<typeof x.store.get>>>) => void) => {
+    const state = (await x.store.get(id))!;
+    const revision = state.revision;
+    change(state);
+    state.revision++;
+    await x.store.save(state, revision);
+  };
+  await x.sessions.submitReview({
+    ...(await x.command("review")),
+    stage: "brief",
+    document_revision: 0,
+    artifacts: [],
+    summary: "Review"
+  });
+  await expect(x.operations.prepare({
+    ...x.request,
+    ...(await x.command())
+  })).rejects.toMatchObject({
+    code: "INVALID_STATE"
+  });
+  await set(state => {
+    delete state.session.pending_review;
+    state.session.phase = "completed";
+    state.session.current_stage = "final";
+  });
+  await expect(x.operations.prepare({
+    ...x.request,
+    ...(await x.command()),
+    stage: "final"
+  })).rejects.toMatchObject({
+    code: "INVALID_STATE"
+  });
+  await set(state => {
+    state.session.phase = "working";
+    state.session.current_stage = "brief";
+    state.session.execution_policy = {
+      schema_version: 1,
+      mode: "direct",
+      submitted_input_revision: 1
+    };
+  });
+  await expect(x.operations.prepare({
+    ...x.request,
+    ...(await x.command())
+  })).rejects.toMatchObject({
+    code: "AUTHORIZATION_DENIED"
+  });
+  for (const approved_plan_revision of [null, 1]) {
+    await set(state => {
+      state.session.execution_policy = {
+        schema_version: 1,
+        mode: "plan_review",
+        approved_plan_revision
+      };
+    });
+    await expect(x.operations.prepare({
+      ...x.request,
+      ...(await x.command())
+    })).rejects.toMatchObject({
+      code: "AUTHORIZATION_DENIED"
+    });
+  }
+  x.setGrant({
+    scope: "global",
+    capabilities: ["image.generate"],
+    input_revision: 0,
+    approved_plan_revision: 1,
+    max_calls: 2,
+    max_cost_microunits: 100
+  });
+  await x.operations.prepare({
+    ...x.request,
+    ...(await x.command())
+  });
+  expect((await x.operations.execute(await x.command())).status).toBe("succeeded");
+});
+it("malformed paid replies remain unknown with their validated receipt", async () => {
+  const x = await setup({
+    submit: async () => ({
+      status: "succeeded",
+      provider_receipt: "original",
+      artifacts: "bad",
+      actual_cost_microunits: -1
+    })
+  });
+  await x.operations.prepare(x.request);
+  expect(await x.operations.execute(await x.command())).toMatchObject({
+    status: "unknown",
+    provider_receipt: "original"
+  });
+  expect((await x.store.get(id))!.operations[0]!.outcome).toEqual({
+    status: "unknown",
+    provider_receipt: "original"
+  });
+});
+it("concurrent executors produce exactly one external submission", async () => {
+  let submissions = 0;
+  const x = await setup({
+    submit: async () => {
+      submissions++;
+      return {
+        status: "running"
+      };
+    }
+  });
+  await x.operations.prepare(x.request);
+  const input = await x.command();
+  await Promise.allSettled([x.operations.execute(input), x.operations.execute(input)]);
+  expect(submissions).toBe(1);
+  expect((await x.store.get(id))!.operations[0]!.dispatched_at).toBeDefined();
+});
+it("an in-flight submission cancelled locally retains its late returned receipt and artifacts", async () => {
+  let finish!: (result: unknown) => void;
+  let submitted!: () => void;
+  const started = new Promise<void>(resolve => {
+    submitted = resolve;
+  });
+  const x = await setup({
+    supports_idempotency_lookup: false,
+    submit: () => {
+      submitted();
+      return new Promise(resolve => {
+        finish = resolve;
+      });
+    }
+  });
+  await x.operations.prepare(x.request);
+  const pending = x.operations.execute(await x.command());
+  await started;
+  await x.operations.cancel(await x.command());
+  finish({
+    status: "succeeded",
+    provider_receipt: "late-receipt",
+    artifacts: [creationFixture().artifacts[0]!.content]
+  });
+  const result = await pending;
+  expect(result).toMatchObject({
+    status: "cancelled",
+    provider_receipt: "late-receipt",
+    late_outcome: {
+      status: "succeeded"
+    }
+  });
+});
+it("a running or unknown partial cost cannot release the admitted reservation", async () => {
+  const x = await setup({
+    submit: async () => ({
+      status: "unknown",
+      actual_cost_microunits: 0
+    })
+  });
+  await x.operations.prepare({
+    ...x.request,
+    estimated_cost: {
+      kind: "known",
+      microunits: 100
+    }
+  });
+  await x.operations.execute(await x.command());
+  await expect(x.operations.prepare({
+    ...x.request,
+    ...(await x.command("second"))
+  })).rejects.toMatchObject({
+    code: "BUDGET_EXCEEDED"
+  });
+});
+it("a cancellation lookup acknowledgement does not discard a later successful candidate", async () => {
+  let lookups = 0;
+  const x = await setup({
+    submit: async () => ({
+      status: "running"
+    }),
+    lookup: async () => ++lookups === 1 ? {
+      status: "cancelled"
+    } : {
+      status: "succeeded",
+      artifacts: []
+    }
+  });
+  await x.operations.prepare(x.request);
+  await x.operations.execute(await x.command());
+  await x.operations.cancel(await x.command());
+  await x.operations.reconcile(await x.command());
+  expect((await x.operations.reconcile(await x.command())).late_outcome?.status).toBe("succeeded");
+});
+it("rejects unsafe or unbounded budgets and preparation costs", async () => {
+  const x = await setup();
+  for (const microunits of [-1, 0.1, Number.MAX_SAFE_INTEGER + 1, Infinity]) await expect(x.operations.prepare({
+    ...x.request,
+    estimated_cost: {
+      kind: "known",
+      microunits
+    }
+  })).rejects.toMatchObject({
+    code: "INVALID_STATE"
+  });
+  x.setGrant({
+    scope: "global",
+    capabilities: ["image.generate"],
+    input_revision: 0,
+    approved_plan_revision: null,
+    max_calls: Infinity,
+    max_cost_microunits: 100
+  });
+  await expect(x.operations.prepare(x.request)).rejects.toMatchObject({
+    code: "AUTHORIZATION_DENIED"
+  });
+});
+it("concurrent identical preparation returns the same durable operation to both callers", async () => {
+  const x = await setup();
+  const [first, second] = await Promise.all([x.operations.prepare(x.request), x.operations.prepare(x.request)]);
+  expect(first).toEqual(second);
+  expect((await x.store.get(id))!.operations).toHaveLength(1);
+});
+it("commits dispatch and reservation before the external port observes the request", async () => {
+  const x = await setup();
+  x.port.submit = async ({
+    operation,
+    task_session_id
+  }) => {
+    const persisted = (await new FileCreationSessionStore(x.root).get(task_session_id))!;
+    expect(persisted.operations[0]).toEqual(operation);
+    expect(operation).toMatchObject({
+      status: "dispatched",
+      estimated_cost: {
+        kind: "known",
+        microunits: 30
+      }
+    });
+    expect(operation.dispatched_at).toBeDefined();
+    return {
+      status: "succeeded",
+      artifacts: []
+    };
+  };
+  await x.operations.prepare(x.request);
+  expect((await x.operations.execute(await x.command())).status).toBe("succeeded");
+});
+it("external lifecycle identity is separate from session mutation receipt identity", async () => {
+  const x = await setup();
+  await x.sessions.edit({
+    ...(await x.command()),
+    edit: {
+      type: "set_caption",
+      expected_revision: 0,
+      shot_id: "shot_3",
+      caption: "changed"
+    }
+  });
+  await x.operations.prepare({
+    ...x.request,
+    ...(await x.command()),
+    document_revision: 1
+  });
+  expect((await x.operations.execute(await x.command())).status).toBe("succeeded");
+  expect((await x.store.get(id))!.receipts).toHaveLength(1);
+});
+it("the authoritative store rejects impossible ledger state and terminal artifacts without dispatch", async () => {
+  const x = await setup(); await x.operations.prepare(x.request);
+  const state = (await x.store.get(id))!; state.revision++;
+  state.operations[0]!.status = "succeeded";
+  await expect(x.store.save(state, state.revision - 1)).rejects.toBeDefined();
+  expect((await x.store.get(id))!.operations[0]!.status).toBe("prepared");
+});
+it("concurrent unresolved lookup cannot drop a cancellation reply receipt or its cost", async () => {
+  let finish!: (value: unknown) => void;
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  const x = await setup({ submit: async () => ({ status: "running" }), cancel: () => { started(); return new Promise(resolve => { finish = resolve; }); } });
+  await x.operations.prepare(x.request); await x.operations.execute(await x.command());
+  const cancelling = x.operations.cancel(await x.command()); await waiting;
+  await x.operations.reconcile(await x.command());
+  finish({ status: "cancelled", provider_receipt: "cancel-receipt", actual_cost_microunits: 120 });
+  expect(await cancelling).toMatchObject({ status: "cancelled", provider_receipt: "cancel-receipt", observed_cost_microunits: 120 });
+  await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+});
+it.each([
+  { status: "succeeded", artifacts: "malformed", provider_receipt: "paid" },
+  { status: "malformed", provider_receipt: "paid" },
+  { status: "malformed", provider_receipt: 42 }
+])("retains valid over-budget cost independently of malformed outcome fields: %j", async malformed => {
+  const x = await setup({ submit: async () => ({ ...malformed, actual_cost_microunits: 120 }) });
+  await x.operations.prepare(x.request);
+  const result = await x.operations.execute(await x.command());
+  expect(result).toMatchObject({
+    status: "unknown",
+    observed_cost_microunits: 120,
+    outcome: { status: "unknown", actual_cost_microunits: 120 }
+  });
+  if (typeof malformed.provider_receipt === "string") expect(result.provider_receipt).toBe("paid");
+  else expect(result.provider_receipt).toBeUndefined();
+  expect((await new FileCreationSessionStore(x.root).get(id))!.operations[0]).toEqual(result);
+  await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+});
+it.each([-1, 0.1, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN, "120"])("discards invalid malformed-reply cost %j without losing the receipt", async actual_cost_microunits => {
+  const x = await setup({ submit: async () => ({ status: "malformed", provider_receipt: "paid", actual_cost_microunits }) });
+  await x.operations.prepare(x.request);
+  const result = await x.operations.execute(await x.command());
+  expect(result.outcome).toEqual({ status: "unknown", provider_receipt: "paid" });
+  expect(result.observed_cost_microunits).toBeUndefined();
+  expect(result.estimated_cost).toEqual({ kind: "known", microunits: 30 });
+});
+it.each(["submit-exception", "lookup-exception", "cancel-reply", "cancel-exception"] as const)("retains valid cost and original receipt through %s normalization", async route => {
+  const malformed = { status: "malformed", provider_receipt: "replacement", actual_cost_microunits: 120 };
+  const exception = Object.assign(new Error("provider failure"), malformed);
+  const x = await setup({
+    submit: async () => {
+      if (route === "submit-exception") throw exception;
+      return { status: "running", provider_receipt: "original" };
+    },
+    lookup: async () => { throw exception; },
+    cancel: async () => {
+      if (route === "cancel-exception") throw exception;
+      return malformed;
+    }
+  });
+  await x.operations.prepare(x.request);
+  let result = await x.operations.execute(await x.command());
+  if (route === "lookup-exception") result = await x.operations.reconcile(await x.command());
+  if (route === "cancel-reply" || route === "cancel-exception") result = await x.operations.cancel(await x.command());
+  expect(result.provider_receipt).toBe(route === "submit-exception" ? "replacement" : "original");
+  expect(result.observed_cost_microunits).toBe(120);
+  expect(result.late_outcome ?? result.outcome).toMatchObject({ status: "unknown", actual_cost_microunits: 120 });
+  expect(result.status).toBe(route.startsWith("cancel") ? "cancelled" : "unknown");
+  await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+});
+it("rejects owner admission before reserving new generation", async () => {
+  const s = await setup();
+  await expect(s.operations.prepare(s.request, async () => { throw Error("intent_superseded"); })).rejects.toThrow("intent_superseded");
+  expect((await s.store.get(id))!.operations).toEqual([]); expect(s.submissions()).toBe(0);
+});
+it("checks owner dispatch admission after awaited authorization and releases an unsubmitted reservation", async () => {
+  const s = await setup(); await s.operations.prepare(s.request);
+  let entered!: () => void; let release!: () => void; let current = true;
+  const reached = new Promise<void>(resolve => { entered = resolve; });
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  const original = s.authorization.resolve;
+  s.authorization.resolve = async () => { entered(); await ready; return original(); };
+  const execution = s.operations.execute(await s.command(), async () => { if (!current) throw Error("intent_superseded"); });
+  const result = execution.catch(error => error);
+  await reached; current = false; release();
+  expect(await result).toMatchObject({ message: "intent_superseded" });
+  const operation = (await s.store.get(id))!.operations[0]!;
+  expect(operation.status).toBe("cancelled"); expect(operation.dispatched_at).toBeUndefined(); expect(s.submissions()).toBe(0);
+});
+it("reconciles already dispatched work without treating owner admission as a new submission", async () => {
+  const s = await setup(); await s.operations.prepare(s.request); await s.operations.markDispatched(await s.command());
+  const result = await s.operations.execute(await s.command(), async () => { throw Error("no new admission"); });
+  expect(result.status).toBe("unknown"); expect(s.submissions()).toBe(0);
+});
+
+it("keeps unknown costs under explicit operation count authorization and records later actual cost", async () => {
+  const x = await setup();
+  x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}});
+  const prepared=await x.operations.prepare({...x.request,estimated_cost:{kind:"unknown"}});
+  expect(prepared.estimated_cost).toEqual({kind:"unknown"});
+  expect(prepared.observed_cost_microunits).toBeUndefined();
+  const result=await x.operations.execute(await x.command());
+  expect(result.outcome?.actual_cost_microunits).toBe(20);
+  expect(result.estimated_cost).toEqual({kind:"unknown"});
+  await expect(x.operations.prepare({...x.request,operation_id:"second",expected_revision:(await x.store.get(id))!.revision,estimated_cost:{kind:"unknown"}})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+  expect(x.submissions()).toBe(1);
+});
+it("pauses unknown-cost generation under monetary bounds before durable dispatch",async()=>{
+  const x=await setup();
+  x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:2,max_cost_microunits:100,cost_policy:{kind:"bounded",max_cost_microunits:100}});
+  await expect(x.operations.prepare({...x.request,estimated_cost:{kind:"unknown"}})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+  expect((await x.store.get(id))!.operations).toEqual([]);expect(x.submissions()).toBe(0);
+});
+
+it.each(["succeeded","unknown"] as const)("retains cumulative %s spend under a new intent grant without resetting the original ceiling", async status => {
+ const f=await setup({submit:async()=>status==="succeeded"?{status,artifacts:[],actual_cost_microunits:80}:{status,provider_receipt:"original-unknown"}});
+ const grant={scope:"global" as const,capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:100,grant_digest:"a".repeat(64)};
+ f.setGrant(grant);await f.operations.prepare(f.request);await f.operations.execute(await f.command());
+ f.setGrant({...grant,grant_digest:"b".repeat(64),max_calls:100,max_cost_microunits:10000});
+ const next={...f.request,operation_id:"generation-new",expected_revision:(await f.store.get(id))!.revision};
+ await expect(f.operations.prepare(next)).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+ expect((await f.store.get(id))!.operations).toHaveLength(1);
+});
+it("a new grant cannot dispatch an old reserved action",async()=>{
+ const f=await setup();const grant={scope:"global" as const,capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:2,max_cost_microunits:100,grant_digest:"a".repeat(64)};
+ f.setGrant(grant);await f.operations.prepare(f.request);f.setGrant({...grant,grant_digest:"b".repeat(64)});
+ await expect(f.operations.execute(await f.command())).rejects.toMatchObject({code:"AUTHORIZATION_DENIED"});
+});
+
+
+
+it.each(["unknown", "running", "cancelled"] as const)("does not persist an equivalent normalized %s observation again", async status => {
+  const outcome = { status: status === "running" ? "running" as const : "unknown" as const,
+    provider_receipt: "original-receipt", actual_cost_microunits: 20 };
+  const x = await setup({ lookup: async () => outcome });
+  await x.operations.prepare(x.request);
+  await x.operations.markDispatched(await x.command());
+  if (status === "cancelled") await x.operations.cancel(await x.command());
+  await x.operations.reconcile(await x.command());
+  const before = (await x.store.get(id))!;
+  const restarted = new CreationOperationService({ store: new FileCreationSessionStore(x.root), clock, port: x.port, authorization: x.authorization });
+  const result = await restarted.reconcile(await x.command());
+  expect(await x.store.get(id)).toEqual(before);
+  expect(result).toEqual(before.operations[0]);
+  // A replacement receipt normalizes to the original pinned receipt, not a new write.
+  await restarted.recordOutcome({ ...await x.command(), outcome: { ...outcome, provider_receipt: "replacement" } });
+  expect(await x.store.get(id)).toEqual(before);
+  await expect(restarted.recordOutcome({ ...await x.command(), expected_revision: before.revision - 1, outcome })).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+  expect(x.submissions()).toBe(0);
+});
+
+it.each([false, true])("persists changed normalized evidence and final artifacts while preserving cancelled=%s authority", async cancelled => {
+  const x = await setup();
+  const prepared = await x.operations.prepare(x.request);
+  await x.operations.markDispatched(await x.command());
+  if (cancelled) await x.operations.cancel(await x.command());
+  const cancelledAt = (await x.store.get(id))!.operations[0]!.cancel_requested_at;
+  const outcomes = [
+    { status: "unknown" },
+    { status: "unknown", provider_receipt: "original" },
+    { status: "unknown", actual_cost_microunits: 120 },
+    { status: "running", provider_receipt: "replacement", actual_cost_microunits: 30 },
+    { status: "succeeded", artifacts: [creationFixture().artifacts[0]!.content], actual_cost_microunits: 20 },
+  ];
+  for (const [index, outcome] of outcomes.entries()) {
+    const before = (await x.store.get(id))!;
+    const result = await x.operations.recordOutcome({ ...await x.command(), outcome });
+    expect((await x.store.get(id))!.revision).toBe(before.revision + 1);
+    expect(result.authorization).toEqual(prepared.authorization);
+    expect(result.estimated_cost).toEqual(prepared.estimated_cost);
+    expect(result.cancel_requested_at).toBe(cancelledAt);
+    expect(cancelled ? result.late_outcome?.status : result.status).toBe(outcome.status);
+    if (index > 0) expect(result.provider_receipt).toBe("original");
+    if (index >= 2) expect(result.observed_cost_microunits).toBe(120);
+  }
+  const final = (await x.store.get(id))!;
+  expect(final.operations[0]!.late_outcome ?? final.operations[0]!.outcome).toMatchObject({ status: "succeeded", artifacts: [creationFixture().artifacts[0]!.content], actual_cost_microunits: 20 });
+  await x.operations.reconcile(await x.command());
+  expect(await x.store.get(id)).toEqual(final);
+  expect(x.submissions()).toBe(0);
+});
+
+it.each(["accounting", "terminal"] as const)("reconciles a concurrent %s winner without losing evidence or redispatching", async winner => {
+  let finish!: (value: unknown) => void;
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  const x = await setup({ lookup: () => { started(); return new Promise(resolve => { finish = resolve; }); } });
+  const prepared = await x.operations.prepare(x.request);
+  await x.operations.markDispatched(await x.command());
+  await x.operations.recordOutcome({ ...await x.command(), outcome: { status: "unknown" } });
+  const pending = x.operations.reconcile(await x.command());
+  await waiting;
+  await x.operations.cancel(await x.command());
+  await x.operations.recordOutcome({ ...await x.command(), outcome: winner === "terminal"
+    ? { status: "succeeded", provider_receipt: "concurrent-receipt", actual_cost_microunits: 120, artifacts: [creationFixture().artifacts[0]!.content] }
+    : { status: "unknown", provider_receipt: "concurrent-receipt", actual_cost_microunits: 120 } });
+  const current = (await x.store.get(id))!;
+  finish({ status: "unknown", actual_cost_microunits: 20 });
+  const result = await pending;
+  expect(result).toMatchObject({ status: "cancelled", provider_receipt: "concurrent-receipt", observed_cost_microunits: 120, cancel_requested_at: current.operations[0]!.cancel_requested_at });
+  expect(result.authorization).toEqual(prepared.authorization);
+  expect(result.estimated_cost).toEqual(prepared.estimated_cost);
+  if (winner === "terminal") expect(await x.store.get(id)).toEqual(current);
+  else {
+    expect((await x.store.get(id))!.revision).toBe(current.revision + 1);
+    expect(result.late_outcome).toEqual({ status: "unknown", provider_receipt: "concurrent-receipt", actual_cost_microunits: 20 });
+    // The lower latest observation is retained, but cannot refund the maximum charge.
+    await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+  }
+  expect(x.submissions()).toBe(0);
+});
+
+it("counts actual nested provider calls once and refuses a third before dispatch",async()=>{
+ const x=await setup();x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:2,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}});
+ await x.operations.prepare(x.request);await x.operations.markDispatched(await x.command());
+ const input={task_session_id:id,operation_id:x.request.operation_id,call_id:"provider_1",provider_task_id:"task_provider",capability:"vision",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"unknown" as const}};
+ expect(await x.operations.reserveProviderCall(input)).toMatchObject({dispatch:true,call:{id:"provider_1",status:"dispatched"}});
+ await expect(x.operations.reserveProviderCall(input)).rejects.toThrow("creation_provider_outcome_unknown");
+ expect(await x.operations.reserveProviderCall({...input,call_id:"provider_2"})).toMatchObject({dispatch:true});
+ await expect(x.operations.reserveProviderCall({...input,call_id:"provider_3"})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+ const state=(await x.store.get(id))!;expect(state.operations).toHaveLength(1);expect(state.operations[0]!.provider_calls).toHaveLength(2);
+});
+it("serializes concurrent nested reservations without duplicate dispatch",async()=>{
+ const x=await setup();await x.operations.prepare(x.request);await x.operations.markDispatched(await x.command());
+ const input={task_session_id:id,operation_id:x.request.operation_id,call_id:"provider_1",provider_task_id:"task_provider",capability:"vision",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"known" as const,microunits:30}};
+ const results=await Promise.allSettled([x.operations.reserveProviderCall(input),x.operations.reserveProviderCall(input)]);
+ expect(results.filter(result=>result.status==="fulfilled")).toHaveLength(1);expect((await x.store.get(id))!.operations[0]!.provider_calls).toHaveLength(1);
+});
+it("expands only the explicit host parent ceiling with CAS and retains unknown reservations",async()=>{
+ const x=await setup({submit:async()=>({status:"unknown"})});await x.operations.prepare(x.request);await x.operations.execute(await x.command());
+ const before=(await x.store.get(id))!;
+ const request={task_session_id:id,operation_id:"human_budget_expansion",expected_revision:before.revision,expected_allowance_version:0,max_calls:4,cost_policy:{kind:"bounded" as const,max_cost_microunits:200}};
+ const result=await x.sessions.expandAllowance(request);
+ expect(result.parent_allowance).toMatchObject({owner_id:before.parent_allowance!.owner_id,version:1,max_calls:4,max_cost_microunits:200});
+ expect(result.operations).toEqual(before.operations);expect(result.allowance_changes).toEqual([{schema_version:1,operation_id:request.operation_id,request,request_digest:expect.stringMatching(/^[a-f0-9]{64}$/),at:clock.now().toISOString(),before:before.parent_allowance,after:result.parent_allowance}]);
+ expect((await x.sessions.expandAllowance(request)).parent_allowance).toEqual(result.parent_allowance);
+ await expect(x.sessions.expandAllowance({...request,operation_id:"stale_expansion",max_calls:5})).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+ await expect(x.sessions.expandAllowance({...request,operation_id:"decrease",expected_revision:result.revision,expected_allowance_version:1,max_calls:2})).rejects.toMatchObject({code:"AUTHORIZATION_DENIED"});
+ expect(x.submissions()).toBe(0);
+});
+
+it("retains original narrower running authority after an audited parent expansion",async()=>{
+ const x=await setup();
+ const parent={schema_version:1 as const,owner_id:"a".repeat(64),version:0,max_calls:2,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed" as const}};
+ x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:parent.max_calls,max_cost_microunits:0,cost_policy:parent.cost_policy,parent_allowance:parent,allowance_owner_digest:parent.owner_id});
+ await x.operations.prepare(x.request);await x.operations.markDispatched(await x.command());
+ const before=(await x.store.get(id))!;
+ await x.sessions.expandAllowance({task_session_id:id,operation_id:"human_expand_running",expected_revision:before.revision,expected_allowance_version:0,max_calls:4,cost_policy:parent.cost_policy});
+ const input={task_session_id:id,operation_id:x.request.operation_id,call_id:"provider_original_1",provider_task_id:"task_provider",capability:"vision",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"unknown" as const}};
+ expect(await x.operations.reserveProviderCall(input)).toMatchObject({dispatch:true});
+ expect(await x.operations.reserveProviderCall({...input,call_id:"provider_original_2"})).toMatchObject({dispatch:true});
+ await expect(x.operations.reserveProviderCall({...input,call_id:"provider_original_3"})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+ expect((await x.store.get(id))!.operations[0]!.provider_calls).toHaveLength(2);
+});
+
+it("allows only host-authorized analysis before plan approval",async()=>{
+ const x=await setup(),state=(await x.store.get(id))!;
+ state.session.execution_policy={schema_version:1,mode:"plan_review",approved_plan_revision:null};const revision=state.revision++;expect(await x.store.save(state,revision)).toBe(true);
+ const grant={scope:"global" as const,capabilities:["asset.analysis","image.generate"],input_revision:0,approved_plan_revision:null,max_calls:2,max_cost_microunits:100};
+ x.setGrant(grant);
+ await expect(x.operations.prepare({...x.request,...await x.command(),capability:"asset.analysis"})).rejects.toMatchObject({code:"AUTHORIZATION_DENIED"});
+ x.setGrant({...grant,preplan_analysis:true} as typeof grant);
+ await expect(x.operations.prepare({...x.request,...await x.command(),capability:"image.generate"})).rejects.toMatchObject({code:"AUTHORIZATION_DENIED"});
+ await expect(x.operations.prepare({...x.request,...await x.command(),capability:"asset.analysis"})).resolves.toMatchObject({authorization:{preplan_analysis:true}});
+});
+
+
+it("refuses a resource binding change without sealed phase authority even when the document revision is unchanged",async()=>{
+ const x=await setup();await x.operations.prepare(x.request);await x.operations.markDispatched(await x.command());
+ const state=(await x.store.get(id))!;
+ state.document.resource_bindings=[...state.document.resource_bindings,{ref:{kind:"style",id:"unadmitted_style",scope:{kind:"global"},revision:1,digest:"f".repeat(64)}}];vi.spyOn(x.store,"get").mockResolvedValueOnce(state);
+ await expect(x.operations.reserveProviderCall({task_session_id:id,operation_id:x.request.operation_id,call_id:"unadmitted_resource_call",provider_task_id:"task_provider",capability:"vision",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"known",microunits:1}})).rejects.toMatchObject({code:"INVALID_STATE"});
+ expect((await x.store.get(id))!.operations[0]!.provider_calls??[]).toEqual([]);
+});
+
+it.each([3,8])("preserves the original %i-call plan cap for the fourth actual provider reservation",async cap=>{
+ const x=await setup();x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:cap,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}});
+ await x.operations.prepare(x.request);await x.operations.markDispatched(await x.command());
+ const input={task_session_id:id,operation_id:x.request.operation_id,provider_task_id:"task_provider",capability:"vision",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"unknown" as const}};
+ for(let i=1;i<=3;i++)expect(await x.operations.reserveProviderCall({...input,call_id:`provider_${i}`})).toMatchObject({dispatch:true});
+ if(cap===3)await expect(x.operations.reserveProviderCall({...input,call_id:"provider_4"})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});else expect(await x.operations.reserveProviderCall({...input,call_id:"provider_4"})).toMatchObject({dispatch:true});
+ expect((await x.store.get(id))!.operations[0]!.provider_calls).toHaveLength(cap===3?3:4);
+ await expect(x.operations.reserveProviderCall({...input,call_id:"provider_1"})).rejects.toThrow("creation_provider_outcome_unknown");
+});

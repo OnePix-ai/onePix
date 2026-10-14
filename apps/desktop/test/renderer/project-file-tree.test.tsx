@@ -87,6 +87,7 @@ describe("ProjectFileTree", () => {
     const second = node("c", "片尾.png", "file", "素材/", "image/png");
     const listFiles = vi.fn<OnePixApi["project"]["listFiles"]>(
       async (_scope, parentNodeId, cursor) => {
+        if (cursor !== null) return page(PROJECT_SCOPE, [second]);
         if (parentNodeId === null) return page(PROJECT_SCOPE, [directory]);
         if (cursor === null) return page(PROJECT_SCOPE, [first], "cursor_next");
         return page(PROJECT_SCOPE, [second]);
@@ -122,7 +123,7 @@ describe("ProjectFileTree", () => {
     expect(listFiles).toHaveBeenNthCalledWith(
       3,
       PROJECT_SCOPE,
-      directory.node_id,
+      null,
       "cursor_next",
     );
 

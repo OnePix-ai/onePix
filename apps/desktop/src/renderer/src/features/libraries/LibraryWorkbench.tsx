@@ -1,13 +1,9 @@
 import type {
-  RendererLibraryDetailV1,
-  RendererLibraryListQueryV1,
-  RendererLibraryPageV1,
   RendererProjectSummaryV1,
 } from "@onepix/contracts";
 import { Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
-import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 
 export interface LibraryWorkbenchProps {
@@ -27,20 +23,9 @@ export interface LibraryWorkbenchProps {
 }
 
 export interface LibrarySurfaceProps {
-  readonly api: OnePixApi["library"];
   readonly onDetailChange: (detail: React.ReactNode | undefined) => void;
   readonly projects: readonly RendererProjectSummaryV1[];
   readonly utilityReady: boolean;
-}
-
-export interface LibraryDataState {
-  readonly detail: RendererLibraryDetailV1 | undefined;
-  readonly error: string | undefined;
-  readonly loading: boolean;
-  readonly page: RendererLibraryPageV1 | undefined;
-  readonly refresh: () => void;
-  readonly select: (recordId: string) => void;
-  readonly selectedId: string | undefined;
 }
 
 export function LibraryWorkbench({
@@ -118,100 +103,8 @@ export function LibraryWorkbench({
   );
 }
 
-export function useLibraryData(
-  api: OnePixApi["library"],
-  query: RendererLibraryListQueryV1,
-  utilityReady: boolean,
-): LibraryDataState {
-  const [page, setPage] = useState<RendererLibraryPageV1>();
-  const [detail, setDetail] = useState<RendererLibraryDetailV1>();
-  const [selectedId, setSelectedId] = useState<string>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string>();
-  const [revision, setRevision] = useState(0);
-  const mounted = useRef(false);
-  const listGeneration = useRef(0);
-  const detailGeneration = useRef(0);
-  const queryIdentity = useMemo(() => JSON.stringify(query), [query]);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      listGeneration.current += 1;
-      detailGeneration.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!utilityReady) {
-      listGeneration.current += 1;
-      detailGeneration.current += 1;
-      setPage(undefined);
-      setSelectedId(undefined);
-      setDetail(undefined);
-      setLoading(false);
-      setError(undefined);
-      return;
-    }
-    const generation = ++listGeneration.current;
-    detailGeneration.current += 1;
-    setPage(undefined);
-    setSelectedId(undefined);
-    setDetail(undefined);
-    setLoading(true);
-    setError(undefined);
-    void api.list(query).then(
-      (next) => {
-        if (!mounted.current || generation !== listGeneration.current) return;
-        setPage(next);
-        setSelectedId((current) =>
-          current !== undefined && next.items.some(({ id }) => id === current)
-            ? current
-            : next.items[0]?.id
-        );
-      },
-      () => {
-        if (mounted.current && generation === listGeneration.current) {
-          setPage(undefined);
-          setSelectedId(undefined);
-          setDetail(undefined);
-          setError("load");
-        }
-      },
-    ).finally(() => {
-      if (mounted.current && generation === listGeneration.current) setLoading(false);
-    });
-  }, [api, queryIdentity, revision, utilityReady]);
-
-  useEffect(() => {
-    if (!utilityReady || selectedId === undefined) {
-      detailGeneration.current += 1;
-      setDetail(undefined);
-      return;
-    }
-    const generation = ++detailGeneration.current;
-    setDetail(undefined);
-    void api.get(selectedId).then(
-      (next) => {
-        if (mounted.current && generation === detailGeneration.current) {
-          setDetail(next);
-          setError(undefined);
-        }
-      },
-      () => {
-        if (mounted.current && generation === detailGeneration.current) setError("detail");
-      },
-    );
-  }, [api, revision, selectedId, utilityReady]);
-
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
-  const select = useCallback((recordId: string) => setSelectedId(recordId), []);
-  return { detail, error, loading, page, refresh, select, selectedId };
-}
-
 export function scopeLabel(
-  scope: RendererLibraryPageV1["items"][number]["scope"],
+  scope: Readonly<{ kind: "global" } | { kind: "project"; project_id: string }>,
   projects: readonly RendererProjectSummaryV1[],
   globalLabel: string,
 ): string {

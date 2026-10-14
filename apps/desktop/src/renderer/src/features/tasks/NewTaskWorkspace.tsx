@@ -5,7 +5,7 @@ import type {
   TaskSessionDetailViewV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
-import type { ManualTaskCreationDraftV1, TaskSessionId } from "@onepix/domain";
+import type { ManualTaskCreationDraftV1, TaskSessionId, TaskSourceSelections } from "@onepix/domain";
 import { ChevronDown, Folder, Globe2, Settings2 } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -25,6 +25,7 @@ interface NewTaskWorkspaceProps {
   readonly api: OnePixApi;
   readonly creationPreset?: TaskCreationPresetV1;
   readonly existingManualSession?: TaskSessionDetailViewV1;
+  readonly initialStyleRef?: NonNullable<TaskSourceSelections["styles"]>[number];
   readonly onActiveChange?: (active: boolean) => void;
   readonly onFileReferenceTargetChange?: ((
     target: TaskFileReferenceTarget | undefined,
@@ -47,6 +48,7 @@ export function NewTaskWorkspace({
   api,
   creationPreset,
   existingManualSession,
+  initialStyleRef,
   onActiveChange,
   onFileReferenceTargetChange,
   onOpenTemplates,
@@ -250,6 +252,7 @@ export function NewTaskWorkspace({
         agentWorkspace={workspace}
         agentSessionRecoveryScope={agentSessionRecoveryScope}
         api={apiForWorkspace}
+        {...(initialStyleRef ? { initialStyleRef } : {})}
         {...(creationPreset === undefined ? {} : { creationPreset })}
         contextControls={contextControls}
         defaultCreationSurface="agent"
@@ -260,6 +263,7 @@ export function NewTaskWorkspace({
           <NewAgentTaskComposer
             api={api}
             contextControls={contextControls}
+            {...(initialStyleRef ? { initialStyleRef } : {})}
             onCreated={onTaskSessionCreated}
             utilityReady={creationReady}
             workspace={workspace}
@@ -321,9 +325,18 @@ export function scopedOnePixApi(
       return manualSession;
     }
     if (JSON.stringify(manualSession.manual_draft) !== JSON.stringify(draft)) {
+      const current = await api.taskSession.get({
+        schema_version: 1,
+        task_session_id: manualSession.task_session_id,
+      });
+      // Run publication advances metadata independently of the draft being edited.
+      // Refresh that revision only when the original editable state still matches.
+      if (manualEditBaseline(current) !== manualEditBaseline(manualSession)) {
+        throw Error("task_session_edit_conflict");
+      }
       manualSession = await api.taskSession.update({
         draft,
-        expected_revision: manualSession.revision,
+        expected_revision: current.revision,
         idempotency_key: newTaskSessionOperationId(),
         schema_version: 1,
         task_session_id: manualSession.task_session_id,
@@ -392,18 +405,24 @@ export function scopedOnePixApi(
       ...api.task,
       start: async (taskId, input) => {
         if (manual === undefined) return api.task.start(taskId, input, currentWorkspace());
-        await ensureManualSession();
-        const started = await api.task.start(taskId, input, currentWorkspace());
-        try {
-          await linkRun(started.task_id);
-          return started;
-        } catch (error) {
-          await api.task.cancel(started.task_id).catch(() => undefined);
-          throw error;
-        }
+        const session = await ensureManualSession();
+        return api.task.start(taskId, input, currentWorkspace(), session?.task_session_id);
       },
     },
   };
+}
+
+function manualEditBaseline(session: TaskSessionDetailViewV1): string {
+  return JSON.stringify({
+    agent_composition: session.agent_composition,
+    display_title: session.display_title,
+    kind: session.kind,
+    manual_draft: session.manual_draft,
+    mode: session.creation?.requested_mode ?? session.creation?.current_mode ?? "direct",
+    output_policy: session.output_policy,
+    project_id: session.project_id,
+    task_session_id: session.task_session_id,
+  });
 }
 
 function isRetryableTaskSessionError(error: unknown): boolean {

@@ -1,4 +1,4 @@
-use onepix_fs_guard::deadline::DeadlineReader;
+use onepix_fs_guard::deadline::{DeadlineReader, ExecutionLeaseDeadline};
 use onepix_fs_guard::fs_guard::{
     GuardedProjectRoot, ProbeOutcome, PublicationError, PublicationErrorKind, PublicationRequest,
     PublicationSession,
@@ -9,7 +9,7 @@ use onepix_fs_guard::protocol::{
     ProtocolMachine, MAX_LINE_BYTES, PROTOCOL_VERSION,
 };
 use onepix_fs_guard::supervisor::{
-    spawn_watchdog, DeadlineOutput, LifecycleState, SharedLifecycle, TotalDeadline,
+    spawn_execution_watchdog, spawn_watchdog, DeadlineOutput, LifecycleState, SharedLifecycle, TotalDeadline,
 };
 #[cfg(unix)]
 use std::io;
@@ -29,6 +29,22 @@ fn run() -> i32 {
     match cli {
         #[cfg(windows)]
         Cli::VerifySelf => run_verify_self(),
+        Cli::Source { project_root, control_input_handle, control_output_handle } =>
+            run_source(project_root, control_input_handle, control_output_handle, total_deadline),
+        Cli::Record { lease_root, project_root, control_input_handle, control_output_handle } =>
+            run_record(lease_root, project_root, control_input_handle, control_output_handle, total_deadline),
+        Cli::Workspace {
+            lease_root,
+            project_root,
+            control_input_handle,
+            control_output_handle,
+        } => run_workspace(
+            lease_root,
+            project_root,
+            control_input_handle,
+            control_output_handle,
+            total_deadline,
+        ),
         Cli::Publish {
             lease_root,
             project_root,
@@ -50,13 +66,29 @@ fn run() -> i32 {
             control_input_handle,
             control_output_handle,
             total_deadline,
+            false,
         ),
+        Cli::Execution { lease_root, control_input_handle, control_output_handle } => run_lease(lease_root, control_input_handle, control_output_handle, total_deadline, true),
     }
 }
 
 enum Cli {
+    Source { project_root: PathBuf, control_input_handle: Option<isize>, control_output_handle: Option<isize> },
+    Execution { lease_root: PathBuf, control_input_handle: Option<isize>, control_output_handle: Option<isize> },
     #[cfg(windows)]
     VerifySelf,
+    Record {
+        lease_root: PathBuf,
+        project_root: PathBuf,
+        control_input_handle: Option<isize>,
+        control_output_handle: Option<isize>,
+    },
+    Workspace {
+        lease_root: PathBuf,
+        project_root: PathBuf,
+        control_input_handle: Option<isize>,
+        control_output_handle: Option<isize>,
+    },
     Publish {
         lease_root: PathBuf,
         project_root: PathBuf,
@@ -76,6 +108,25 @@ impl Cli {
         match args.first().and_then(|value| value.to_str()) {
             #[cfg(windows)]
             Some("verify-self") if args.len() == 1 => Ok(Self::VerifySelf),
+            Some("source") if args.len() == publish_argument_count() => {
+                let (_, project_root, control_input_handle, control_output_handle) = parse_publish_arguments(&args)?;
+                Ok(Self::Source { project_root, control_input_handle, control_output_handle })
+            }
+            Some("record") if args.len() == publish_argument_count() => {
+                let (root, project_root, control_input_handle, control_output_handle) = parse_publish_arguments(&args)?;
+                if project_root != root && project_root.parent() != Some(root.as_path()) { return Err(()); }
+                Ok(Self::Record { lease_root:root, project_root, control_input_handle, control_output_handle })
+            }
+            Some("workspace") if args.len() == publish_argument_count() => {
+                let (lease_root, project_root, control_input_handle, control_output_handle) =
+                    parse_publish_arguments(&args)?;
+                Ok(Self::Workspace {
+                    lease_root,
+                    project_root,
+                    control_input_handle,
+                    control_output_handle,
+                })
+            }
             Some("publish") if args.len() == publish_argument_count() => {
                 let (lease_root, project_root, control_input_handle, control_output_handle) =
                     parse_publish_arguments(&args)?;
@@ -85,6 +136,11 @@ impl Cli {
                     control_input_handle,
                     control_output_handle,
                 })
+            }
+            Some("execution") if args.len() == lease_argument_count() && args[1] == "--lease-root" => {
+                let (lease_root, control_input_handle, control_output_handle) = parse_lease_arguments(&args)?;
+                if lease_root.file_name().and_then(|value|value.to_str()) != Some("creation-execution-leases-v1") { return Err(()); }
+                Ok(Self::Execution { lease_root, control_input_handle, control_output_handle })
             }
             Some("lease") if args.len() == lease_argument_count() && args[1] == "--lease-root" => {
                 let (lease_root, control_input_handle, control_output_handle) =
@@ -270,7 +326,7 @@ struct PublishExecutor {
     request: Option<onepix_fs_guard::protocol::LeaseRequest>,
     session: Option<PublicationSession>,
     reserved_ever: bool,
-    committed: bool,
+    completed: bool,
     lifecycle: SharedLifecycle,
     deadline: TotalDeadline,
 }
@@ -282,6 +338,7 @@ struct NativeFailure {
 }
 
 impl NativeFailure {
+    fn retained(code: NativeCode) -> Self { Self { code, retained: true } }
     fn failed(code: NativeCode) -> Self {
         Self {
             code,
@@ -305,7 +362,7 @@ impl PublishExecutor {
             request: None,
             session: None,
             reserved_ever: false,
-            committed: false,
+            completed: false,
             lifecycle,
             deadline,
         }
@@ -315,8 +372,8 @@ impl PublishExecutor {
         self.reserved_ever
     }
 
-    fn is_committed(&self) -> bool {
-        self.committed
+    fn is_completed(&self) -> bool {
+        self.completed
     }
 
     fn execute(&mut self, action: Action) -> Result<(u64, ActionResult), NativeFailure> {
@@ -360,6 +417,7 @@ impl PublishExecutor {
                             protocol_version: PROTOCOL_VERSION.into(),
                             project_id: request.project_id.clone(),
                             task_id: request.task_id.clone(),
+                            output_owner_task_id: request.output_owner_task_id.clone(),
                             attempt_id: request.attempt_id.clone(),
                             slot: request.slot,
                             manifest_sha256: request.manifest_sha256.clone(),
@@ -411,7 +469,7 @@ impl PublishExecutor {
                     .ok_or_else(|| NativeFailure::failed(NativeCode::Protocol))?
                     .commit_no_replace_supervised(&self.lifecycle, self.deadline)
                     .map_err(map_publication_error)?;
-                self.committed = true;
+                self.completed = true;
                 Ok((token, ActionResult::Committed { token }))
             }
             Action::ProbeCommitted { token, request } => {
@@ -423,18 +481,25 @@ impl PublishExecutor {
                     protocol_version: PROTOCOL_VERSION.into(),
                     project_id: request.publication.project_id,
                     task_id: request.publication.task_id,
+                    output_owner_task_id: request.publication.output_owner_task_id,
                     attempt_id: request.publication.attempt_id,
                     slot: request.publication.slot,
                     manifest_sha256: request.publication.manifest_sha256,
                 };
-                let result = project
-                    .probe_committed_exact(&publication, &request.artifacts)
-                    .map_err(map_publication_error)?;
+                let result = if request.reconcile {
+                    project.reconcile_original(&publication,&request.artifacts)
+                } else {project.probe_committed_exact(&publication,&request.artifacts)}.map_err(map_publication_error)?;
                 match result {
-                    ProbeOutcome::AlreadyCommittedExact(_) => {
-                        self.lifecycle.mark_committed();
-                        self.committed = true;
-                        Ok((token, ActionResult::AlreadyCommittedExact { token }))
+                    ProbeOutcome::ExactPublicationProof(_) => {
+                        if request.reconcile {
+                            if self.deadline.is_expired() || !self.lifecycle.mark_committed(){return Err(NativeFailure::retained(NativeCode::Timeout));}
+                            self.completed=true;
+                            Ok((token,ActionResult::OriginalReconciled{token}))
+                        } else {
+                            if !self.lifecycle.mark_released(){return Err(NativeFailure::retained(NativeCode::Timeout));}
+                            self.completed=true;
+                            Ok((token,ActionResult::ExactPublicationProof{token}))
+                        }
                     }
                     ProbeOutcome::Conflict => {
                         Ok((token, ActionResult::CommittedConflict { token }))
@@ -518,7 +583,7 @@ fn run_publish(
             return 1;
         }
         if let Err(error) = emit_action(&mut stdout, Ok(action), &mut machine, &mut executor) {
-            if machine.is_terminal() || executor.is_committed() {
+            if machine.is_terminal() || executor.is_completed() {
                 return 1;
             }
             return terminal_error(
@@ -530,7 +595,7 @@ fn run_publish(
             );
         }
         if machine.is_terminal() {
-            return if executor.is_committed() { 0 } else { 1 };
+            return if executor.is_completed() { 0 } else { 1 };
         }
     }
 }
@@ -540,6 +605,7 @@ fn run_lease(
     provided_input_handle: Option<isize>,
     provided_output_handle: Option<isize>,
     total_deadline: TotalDeadline,
+    execution: bool,
 ) -> i32 {
     let lifecycle = Arc::new(LifecycleState::default());
     let output_handle = match control_output_handle(provided_output_handle) {
@@ -549,16 +615,26 @@ fn run_lease(
     if onepix_fs_guard::platform::prepare_output(output_handle).is_err() {
         return 1;
     }
-    spawn_watchdog(total_deadline, lifecycle.clone(), output_handle);
+    let execution_deadline = execution.then(|| Arc::new(ExecutionLeaseDeadline::new()));
+    if let Some(deadline) = &execution_deadline {
+        spawn_execution_watchdog(deadline.clone(), lifecycle.clone(), output_handle);
+    } else {
+        spawn_watchdog(total_deadline, lifecycle.clone(), output_handle);
+    }
     let mut machine = ProtocolMachine::new_lease();
     let mut lease: Option<ProjectLease> = None;
     let handle = match control_input_handle(provided_input_handle) {
         Ok(handle) => handle,
         Err(()) => return 1,
     };
-    let mut reader =
-        BoundedLineReader::new(DeadlineReader::new(handle, total_deadline), MAX_LINE_BYTES);
-    let mut stdout = DeadlineOutput::new(output_handle, total_deadline, lifecycle.clone());
+    let input = match &execution_deadline {
+        Some(deadline) => DeadlineReader::execution(handle, deadline.clone()),
+        None => DeadlineReader::new(handle, total_deadline),
+    };
+    let mut reader = BoundedLineReader::new(input, MAX_LINE_BYTES);
+    let mut stdout = if execution {
+        DeadlineOutput::execution(output_handle, lifecycle.clone())
+    } else { DeadlineOutput::new(output_handle, total_deadline, lifecycle.clone()) };
     loop {
         let raw = match reader.next_line() {
             Ok(Some(raw)) => raw,
@@ -591,6 +667,9 @@ fn run_lease(
                 .map(|()| None)
                 .map_err(|_| ()),
             Action::AcquireMutationLease { token, project_id } => {
+                if execution && !onepix_fs_guard::lease::valid_execution_key(&project_id) {
+                    return lease_terminal(&mut stdout, &mut machine, NativeCode::Protocol);
+                }
                 let acquired = ProjectLease::acquire(&lease_root, &project_id);
                 match acquired {
                     Ok(acquired) => {
@@ -619,16 +698,28 @@ fn run_lease(
                     .map(Some)
                     .map_err(|_| ())
             }
-            Action::KeepAlive { token } if lease.is_some() => machine
-                .ack(ActionResult::LeaseAlive { token })
-                .map(Some)
-                .map_err(|_| ()),
+            Action::KeepAlive { token } if lease.is_some() => {
+                if lease.as_ref().unwrap().verify().is_err() {
+                    return lease_terminal(&mut stdout, &mut machine, NativeCode::Protocol);
+                }
+                machine.ack(ActionResult::LeaseAlive { token }).map(Some).map_err(|_| ())
+            },
             Action::Abort { .. } => {
                 lease.take();
                 return lease_terminal(&mut stdout, &mut machine, NativeCode::Aborted);
             }
             _ => Err(()),
         };
+        // Rejected/partial/out-of-order input never renews ownership. The held
+        // keepalive branch above has verified the exact original OS lock.
+        if result.is_ok() && !machine.is_terminal() {
+            if let Some(deadline) = &execution_deadline {
+                if !deadline.accepted_frame() {
+                    lease.take();
+                    return lease_terminal(&mut stdout, &mut machine, NativeCode::Timeout);
+                }
+            }
+        }
         match result {
             Ok(Some(Action::Emit(frame))) => {
                 if write_frame(&mut stdout, frame).is_err() {
@@ -698,7 +789,7 @@ fn terminal_error(
     code: NativeCode,
     force_retained: bool,
 ) -> i32 {
-    if executor.is_committed() {
+    if executor.is_completed() {
         return 1;
     }
     let frame = if force_retained || executor.has_reserved_slot() {
@@ -790,4 +881,338 @@ fn write_frame(
     frame: OutputFrame,
 ) -> Result<(), onepix_fs_guard::supervisor::OutputClosed> {
     out.frame(frame)
+}
+
+fn run_workspace(
+    lease_root: PathBuf,
+    project_root: PathBuf,
+    input: Option<isize>,
+    output: Option<isize>,
+    deadline: TotalDeadline,
+) -> i32 {
+    let input = match control_input_handle(input) {
+        Ok(h) => h,
+        Err(_) => return 1,
+    };
+    let output = match control_output_handle(output) {
+        Ok(h) => h,
+        Err(_) => return 1,
+    };
+    if onepix_fs_guard::platform::prepare_output(output).is_err() {
+        return 1;
+    }
+    let mut reader = BoundedLineReader::new(
+        DeadlineReader::new(input, deadline),
+        onepix_fs_guard::workspace::MAX_FRAME,
+    );
+    let mut workspace = onepix_fs_guard::workspace::Workspace::new(&lease_root, &project_root);
+    loop {
+        let raw = match reader.next_line() {
+            Ok(Some(line)) => line,
+            _ => return 1,
+        };
+        let frame = match onepix_fs_guard::workspace::decode_frame(&raw.bytes) {
+            Ok(frame) => frame,
+            Err(_) => {
+                // Only a complete bounded frame gets a structured refusal. Keep
+                // the original deadline and never admit the rejected frame.
+                if raw.consumed != raw.bytes.len() + 1 { return 1; }
+                let Some(remaining) = deadline.remaining().filter(|value| !value.is_zero()) else { return 1; };
+                if onepix_fs_guard::platform::write_output(
+                    output,
+                    b"{\"schema_version\":2,\"type\":\"error\",\"code\":\"denied\"}\n",
+                    remaining.min(std::time::Duration::from_secs(5)),
+                ).is_err() { return 1; }
+                return 1;
+            }
+        };
+        reader.reader_mut().mark_frame();
+        if deadline.is_expired() {
+            return 1;
+        }
+        let result = workspace.frame(frame);
+        // Only the validated prepared-ready bound keepalive is a noop.
+        if result.is_null() { continue; }
+        let mut bytes = match serde_json::to_vec(&result) {
+            Ok(bytes) => bytes,
+            Err(_) => return 1,
+        };
+        bytes.push(b'\n');
+        if onepix_fs_guard::platform::write_output(
+            output,
+            &bytes,
+            std::time::Duration::from_secs(5),
+        )
+        .is_err()
+        {
+            return 1;
+        }
+        if workspace.terminal() {
+            return if result["type"] == "error" { 1 } else { 0 };
+        }
+    }
+}
+
+fn run_record(root: PathBuf,path: PathBuf, input: Option<isize>, output: Option<isize>, deadline: TotalDeadline) -> i32 {
+    let input = match control_input_handle(input) { Ok(value) => value, Err(_) => return 1 };
+    let output = match control_output_handle(output) { Ok(value) => value, Err(_) => return 1 };
+    if onepix_fs_guard::platform::prepare_output(output).is_err() { return 1; }
+    let mut reader = BoundedLineReader::new(DeadlineReader::new(input, deadline), onepix_fs_guard::record::MAX_FRAME);
+    let original = match onepix_fs_guard::platform::duplicate_original_handle() { Ok(file) => file, Err(_) => return 1 };
+    let mut session = onepix_fs_guard::record::Session::with_root(&root,&path, original);
+    loop {
+        // EOF from the parent drops the actual OS lock, including after SIGKILL.
+        let raw = match reader.next_line() { Ok(Some(raw)) => raw, _ => return 1 };
+        let frame = match serde_json::from_slice::<onepix_fs_guard::record::Frame>(&raw.bytes) { Ok(frame) => frame, Err(_) => return 1 };
+        reader.reader_mut().mark_frame();
+        if deadline.is_expired() { return 1; }
+        let (response, failed) = match session.handle(frame) {
+            Ok(None) => continue,
+            Ok(Some(value)) => (value, false),
+            Err(code) => (serde_json::json!({ "schema_version": 2, "type": "error", "code": code }), true),
+        };
+        let mut bytes = match serde_json::to_vec(&response) { Ok(value) => value, Err(_) => return 1 };
+        bytes.push(b'\n');
+        if onepix_fs_guard::platform::write_output(output, &bytes, std::time::Duration::from_secs(5)).is_err() { return 1; }
+        if failed || session.released() { return if failed { 1 } else { 0 }; }
+    }
+}
+
+fn run_source(path: PathBuf, input: Option<isize>, output: Option<isize>, deadline: TotalDeadline) -> i32 {
+    let input = match control_input_handle(input) { Ok(value) => value, Err(_) => return 1 };
+    let output = match control_output_handle(output) { Ok(value) => value, Err(_) => return 1 };
+    if onepix_fs_guard::platform::prepare_output(output).is_err() { return 1; }
+    let mut reader = BoundedLineReader::new(DeadlineReader::new(input, deadline), 65536);
+    let original = match onepix_fs_guard::platform::duplicate_original_handle() { Ok(file) => file, Err(_) => return 1 };
+    let mut session = onepix_fs_guard::source::Session::new(&path, original);
+    loop {
+        // EOF from the parent drops the actual OS lock, including after SIGKILL.
+        let raw = match reader.next_line() { Ok(Some(raw)) => raw, _ => return 1 };
+        let frame = match serde_json::from_slice::<onepix_fs_guard::source::Frame>(&raw.bytes) { Ok(frame) => frame, Err(_) => return 1 };
+        reader.reader_mut().mark_frame();
+        if deadline.is_expired() { return 1; }
+        let (response, failed) = match session.handle(frame) {
+            Ok(None) => continue,
+            Ok(Some(value)) => (value, false),
+            Err(code) => (serde_json::json!({ "schema_version": 2, "type": "error", "code": code }), true),
+        };
+        let mut bytes = match serde_json::to_vec(&response) { Ok(value) => value, Err(_) => return 1 };
+        bytes.push(b'\n');
+        if onepix_fs_guard::platform::write_output(output, &bytes, std::time::Duration::from_secs(5)).is_err() { return 1; }
+        if failed || session.released() { return if failed { 1 } else { 0 }; }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod execution_lease_lifecycle_tests {
+    use super::*;
+    use std::fs::{File, OpenOptions};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    struct LeaseChild {
+        pid: i32,
+        input: Option<File>,
+        output: BufReader<File>,
+        evidence: File,
+        root: PathBuf,
+        joined: bool,
+        started: Instant,
+    }
+
+    impl LeaseChild {
+        fn start(execution: bool, total: Duration) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "onepix-execution-lifecycle-{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let root = std::fs::canonicalize(root).unwrap();
+            let mut input = [-1; 2];
+            let mut output = [-1; 2];
+            assert_eq!(unsafe { libc::pipe(input.as_mut_ptr()) }, 0);
+            assert_eq!(unsafe { libc::pipe(output.as_mut_ptr()) }, 0);
+            let pid = unsafe { libc::fork() };
+            assert_ne!(pid, -1);
+            if pid == 0 {
+                unsafe {
+                    libc::close(input[1]);
+                    libc::close(output[0]);
+                    libc::dup2(input[0], libc::STDIN_FILENO);
+                    libc::dup2(output[1], libc::STDOUT_FILENO);
+                    libc::close(input[0]);
+                    libc::close(output[1]);
+                }
+                let code = run_lease(root, None, None, TotalDeadline::after(total), execution);
+                unsafe { libc::_exit(code) };
+            }
+            unsafe { libc::close(input[0]); libc::close(output[1]); }
+            let mut evidence = OpenOptions::new().create_new(true).write(true)
+                .open(root.join("native-boundary.jsonl")).unwrap();
+            writeln!(evidence, "{}", serde_json::json!({"event":"start","pid":pid,"execution":execution,"controlled_total_ms":total.as_millis()})).unwrap();
+            Self {
+                pid,
+                input: Some(unsafe { File::from_raw_fd(input[1]) }),
+                output: BufReader::new(unsafe { File::from_raw_fd(output[0]) }),
+                evidence,
+                root,
+                joined: false,
+                started: Instant::now(),
+            }
+        }
+
+        fn send(&mut self, frame: serde_json::Value) {
+            writeln!(self.input.as_mut().unwrap(), "{frame}").unwrap();
+        }
+
+        fn frame(&mut self) -> serde_json::Value {
+            let mut line = String::new();
+            let count = self.output.read_line(&mut line).unwrap();
+            if count == 0 {
+                writeln!(self.evidence, "{}", serde_json::json!({"event":"stdout_eof","elapsed_ms":self.started.elapsed().as_millis()})).unwrap();
+            }
+            assert_ne!(count, 0, "live ownership must not terminate before its accepted heartbeat or release");
+            let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+            writeln!(self.evidence, "{}", serde_json::json!({"event":"frame","value":frame,"elapsed_ms":self.started.elapsed().as_millis()})).unwrap();
+            frame
+        }
+
+        fn acquire(&mut self, key: &str) {
+            self.send(serde_json::json!({"frame_sequence":0,"type":"hello","protocol_version":PROTOCOL_VERSION}));
+            assert_eq!(self.frame()["type"], "ready");
+            self.send(serde_json::json!({"frame_sequence":1,"type":"lease","project_id":key}));
+            assert_eq!(self.frame()["type"], "lease-acquired");
+        }
+
+        fn join(&mut self) -> i32 {
+            self.input.take();
+            let mut status = 0;
+            assert_eq!(unsafe { libc::waitpid(self.pid, &mut status, 0) }, self.pid);
+            self.joined = true;
+            let code = libc::WEXITSTATUS(status);
+            writeln!(self.evidence, "{}", serde_json::json!({"event":"waitpid","code":code,"raw_status":status,"elapsed_ms":self.started.elapsed().as_millis()})).unwrap();
+            code
+        }
+
+        fn terminal(&mut self, code: &str) {
+            let frame = self.frame();
+            assert_eq!(frame["type"], "failed");
+            assert_eq!(frame["code"], code);
+            let mut trailing = String::new();
+            assert_eq!(self.output.read_line(&mut trailing).unwrap(), 0);
+            assert_eq!(self.join(), 1);
+        }
+    }
+
+    impl Drop for LeaseChild {
+        fn drop(&mut self) {
+            if !self.joined {
+                unsafe { libc::kill(self.pid, libc::SIGKILL); }
+                let mut status = 0;
+                unsafe { libc::waitpid(self.pid, &mut status, 0); }
+                let _ = writeln!(self.evidence, "{}", serde_json::json!({"event":"failure_cleanup_waitpid","raw_status":status}));
+            }
+            // Retain this invocation's real lock and trace; never copy historical evidence.
+        }
+    }
+
+    #[test]
+    fn execution_lease_healthy_owner_crosses_operation_total_and_releases_original_lock() {
+        let key = format!("task_session_{}", "a".repeat(26));
+        let mut child = LeaseChild::start(true, Duration::from_millis(400));
+        child.acquire(&key);
+        for sequence in 2..=9 {
+            std::thread::sleep(Duration::from_millis(100));
+            let unsolicited = onepix_fs_guard::platform::wait_readable(
+                child.output.get_ref().as_raw_fd() as isize, Duration::ZERO
+            ).unwrap();
+            if !unsolicited {
+                child.send(serde_json::json!({"frame_sequence":sequence,"type":"keepalive"}));
+            }
+            let frame = child.frame();
+            assert_eq!(frame["type"], "lease-alive", "healthy execution ownership must outlive the unrelated operation total deadline");
+            assert_eq!(frame["frame_sequence"], sequence);
+            assert!(matches!(ProjectLease::acquire(&child.root, &key), Err(LeaseError::Busy)));
+        }
+        child.send(serde_json::json!({"frame_sequence":10,"type":"release"}));
+        assert_eq!(child.frame()["type"], "released");
+        assert_eq!(child.join(), 0);
+        ProjectLease::acquire(&child.root, &key).unwrap();
+    }
+
+    #[test]
+    fn execution_lease_idle_owner_expires_and_releases_original_lock() {
+        let key = format!("task_{}", "b".repeat(26));
+        let mut child = LeaseChild::start(true, Duration::from_millis(400));
+        child.acquire(&key);
+        child.terminal("TIMEOUT");
+        assert!(child.started.elapsed() >= onepix_fs_guard::deadline::MAX_IDLE_FRAME_INTERVAL);
+        assert!(child.started.elapsed() < Duration::from_secs(4));
+        ProjectLease::acquire(&child.root, &key).unwrap();
+    }
+
+    #[test]
+    fn execution_lease_eof_and_abort_release_without_refilling_authority() {
+        let key = format!("task_{}", "c".repeat(26));
+        for abort in [false, true] {
+            let mut child = LeaseChild::start(true, Duration::from_millis(400));
+            child.acquire(&key);
+            if abort {
+                child.send(serde_json::json!({"frame_sequence":2,"type":"abort"}));
+            } else { child.input.take(); }
+            child.terminal(if abort { "ABORTED" } else { "PARENT_CLOSED" });
+            ProjectLease::acquire(&child.root, &key).unwrap();
+        }
+    }
+
+    #[test]
+    fn execution_lease_rejects_sequence_malformed_and_foreign_key() {
+        let key = format!("task_{}", "d".repeat(26));
+        for malformed in [false, true] {
+            let mut child = LeaseChild::start(true, Duration::from_millis(400));
+            child.acquire(&key);
+            if malformed { writeln!(child.input.as_mut().unwrap(), "{{bad}}").unwrap(); }
+            else { child.send(serde_json::json!({"frame_sequence":3,"type":"keepalive"})); }
+            child.terminal("PROTOCOL");
+            ProjectLease::acquire(&child.root, &key).unwrap();
+        }
+        let mut child = LeaseChild::start(true, Duration::from_millis(400));
+        child.send(serde_json::json!({"frame_sequence":0,"type":"hello","protocol_version":PROTOCOL_VERSION}));
+        assert_eq!(child.frame()["type"], "ready");
+        child.send(serde_json::json!({"frame_sequence":1,"type":"lease","project_id":"project-a"}));
+        child.terminal("PROTOCOL");
+    }
+
+    #[test]
+    fn execution_lease_changed_original_lock_cannot_renew_liveness() {
+        use sha2::{Digest, Sha256};
+        let key = format!("task_{}", "e".repeat(26));
+        let mut child = LeaseChild::start(true, Duration::from_millis(400));
+        child.acquire(&key);
+        let lock = child.root.join(format!("lease-{:x}.lock", Sha256::digest(key.as_bytes())));
+        std::fs::rename(&lock, child.root.join("retained-original.lock")).unwrap();
+        File::create(lock).unwrap();
+        child.send(serde_json::json!({"frame_sequence":2,"type":"keepalive"}));
+        child.terminal("PROTOCOL");
+    }
+
+    #[test]
+    fn ordinary_mutation_lease_still_expires_with_healthy_keepalives() {
+        let mut child = LeaseChild::start(false, Duration::from_millis(250));
+        child.acquire("project-a");
+        for sequence in 2..=3 {
+            std::thread::sleep(Duration::from_millis(50));
+            child.send(serde_json::json!({"frame_sequence":sequence,"type":"keepalive"}));
+            assert_eq!(child.frame()["type"], "lease-alive");
+        }
+        let mut terminal = String::new();
+        child.output.read_line(&mut terminal).unwrap();
+        // Reader/watchdog terminal arbitration can finish before an output is
+        // written. The ordinary lifetime must still end at its original fence.
+        assert_eq!(child.join(), 1);
+        assert!(child.started.elapsed() < Duration::from_secs(1));
+        ProjectLease::acquire(&child.root, "project-a").unwrap();
+    }
 }

@@ -1,3 +1,4 @@
+import { canonicalCreationValue } from "@onepix/application";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
@@ -211,21 +212,73 @@ describe("planning research composition", () => {
       target_artifacts: [{ kind: "video", path: "agent/output.mp4" }],
     });
 
-    const outcome = await research.run({
-      context: original,
-      expected_model_digest: digest,
-      request,
-      research_decisions: {
+    let active = true;
+    const captured = research.capture(request, ["exa"], {
+      assertActive() { if (!active) throw Error("original lease released"); },
+      researchDecisions: () => ({
         async decide(turn) {
           expect(turn.task_id).toBe(taskId);
           return decisions[decisionIndex++]!;
         },
+      }),
+    }, { kind: "global" }, async () => undefined)!;
+    const typedContext = agentContextV2Schema.parse({
+      ...original,
+      available_skills: [...original.available_skills, { id: "public-method", version: "1.0.0" }],
+      skill_manifests: [
+        ...original.skill_manifests.map(manifest => ({ ...manifest, allowed_tools: [] })),
+        { ...original.skill_manifests[0]!, id: "public-method", allowed_tools: [], execution: { allowed_commands: [{ id: "web.search", version: "1.0.0" }], completion_artifact_kinds: ["research-dossier"], max_retries: 0, max_turns: 4, worker_role: "public-research" } },
+      ],
+      planning_methods: [{
+        schema_version: 1, evaluated_phase: "original_planning", role: "method",
+        ref: { kind: "skill", id: "public-method", scope: { kind: "global" }, revision: 1, digest },
+        bundle_digest: digest, dependencies: [], original_planning_eligibility: { state: "usable", reason: "eligible" },
+        owner: { agent_session_id: request.agent_session_id, request_digest: createHash("sha256").update(canonicalCreationValue(request)).digest("hex"), authoritative_goal_digest: digest, budget_digest: createHash("sha256").update(canonicalCreationValue(request.budget)).digest("hex"), model_digest: digest, provider_snapshot_id: "controlled-original-snapshot", grant_digest: digest, research: { policy_digest: captured.policy_digest, commands: captured.commands.snapshot().map(({ id, version }) => ({ id, version })) } },
+      }],
+    });
+    expect(needsPlanningResearch(typedContext)).toBe(true);
+    let authorizations = 0;
+    const authorize = captured.commands.authorize.bind(captured.commands);
+    captured.commands.authorize = (...args) => {
+      authorizations += 1;
+      return authorize(...args);
+    };
+    const sealedContext = agentContextV2Schema.parse({
+      ...typedContext,
+      planning_research_owner: {
+        schema_version: 1, evaluated_phase: "original_planning_capture",
+        ...typedContext.planning_methods![0]!.owner,
       },
+    });
+    const prepared = {
+      context: sealedContext, expected_model_digest: digest, request,
+      research_decisions: captured.decisions, research_connectors: ["exa"] as const,
+      validation: { context: sealedContext, expected_model_digest: digest, request },
+    };
+    const signal = new AbortController().signal;
+    const noMethods = agentContextV2Schema.parse({ ...sealedContext, planning_methods: [] });
+    const noIntent = agentPlanRequestV2Schema.parse({ ...request, goal: "Make a film", capability_requirements: [] });
+    expect(await research.run({ ...prepared, request: noIntent, context: noMethods }, { signal })).toMatchObject({ request_count: 0, tool_call_count: 0 });
+    expect(await research.run({ ...prepared, research_decisions: { decide: async () => { throw Error("foreign decisions"); } } }, { signal })).toMatchObject({ request_count: 0, tool_call_count: 0 });
+    const zeroBudget = agentPlanRequestV2Schema.parse({ ...request, budget: { ...request.budget, max_tool_calls: 0 } });
+    expect(research.capture(zeroBudget, ["exa"], { assertActive() { throw Error("must not retain"); }, researchDecisions() { throw Error("must not capture"); } }, { kind: "global" }, async () => undefined)).toBeUndefined();
+    expect(await research.run({ ...prepared, request: zeroBudget }, { signal })).toMatchObject({ request_count: 0, tool_call_count: 0 });
+    active = false;
+    await expect(research.run(prepared, { signal })).rejects.toThrow("original lease released");
+    active = true;
+    expect(decisionIndex).toBe(0);
+    expect(authorizations).toBe(0);
+    const outcome = await research.run({
+      context: sealedContext,
+      expected_model_digest: digest,
+      request,
+      research_decisions: captured.decisions,
       research_connectors: ["exa"],
-      validation: { context: original, expected_model_digest: digest, request },
+      validation: { context: sealedContext, expected_model_digest: digest, request },
     }, { signal: new AbortController().signal });
 
     expect(outcome).toMatchObject({ request_count: 3, tool_call_count: 1 });
+    expect(authorizations).toBeGreaterThan(0);
     expect(outcome.prepared.context.context_items[0]?.content).toContain("Current fact");
     expect(outcome.prepared.validation.context).toBe(outcome.prepared.context);
   });
@@ -317,7 +370,10 @@ describe("planning research composition", () => {
       context: both,
       expected_model_digest: digest,
       request,
-      research_decisions: { async decide() { throw new Error("decision reached"); } },
+      research_decisions: research.capture(request, ["tavily", "exa"], {
+        assertActive() {},
+        researchDecisions: () => ({ async decide() { throw new Error("decision reached"); } }),
+      }, { kind: "global" }, async () => undefined)!.decisions,
       research_connectors: ["tavily", "exa"],
       validation: { context: both, expected_model_digest: digest, request },
     }, { signal: new AbortController().signal })).rejects.toThrow("decision reached");

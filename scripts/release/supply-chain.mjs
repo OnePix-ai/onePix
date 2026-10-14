@@ -13,7 +13,8 @@ import { pathToFileURL } from "node:url";
 import { parse as parseYaml } from "yaml";
 
 import { canonicalJson } from "./canonical-json.mjs";
-import { assertSupplyChainComponents } from "./supply-chain-policy.mjs";
+import { lockedCanvasOptionalMembers, requireReviewedCanvasFallback, resolveReviewedCanvasOptionalMetadata } from "./canvas-optional-metadata.mjs";
+import { assertSpdxExpression, assertSupplyChainComponents } from "./supply-chain-policy.mjs";
 
 const outputRelativePaths = Object.freeze({
   notices: "resources/third-party/release/THIRD_PARTY_NOTICES.md",
@@ -163,7 +164,52 @@ async function installedPackageMetadata(repositoryRoot) {
   return metadata;
 }
 
-async function reviewedLicenseOverrides(repositoryRoot, metadata) {
+/** Probe only the eleven lock-derived Canvas virtual-store locations. The
+ * expected identity comes from the lock and location, never the own manifest. */
+export async function readInstalledCanvasOptionalMetadata(repositoryRoot, lockfile) {
+  const members = lockedCanvasOptionalMembers(lockfile);
+  const storeRoot = join(repositoryRoot, "node_modules", ".pnpm");
+  const candidates = [...members].map(([identity, locked]) => ({
+    identity,
+    locked,
+    storeStem: `${locked.name.replace("/", "+")}@${locked.version}`,
+  }));
+  const installed = new Map();
+  for (const entry of await readdir(storeRoot, { withFileTypes: true })) {
+    const candidate = candidates.find(({ storeStem }) =>
+      entry.name === storeStem || entry.name.startsWith(`${storeStem}_`));
+    if (candidate === undefined) continue;
+    const { identity, locked } = candidate;
+    if (!entry.isDirectory() || installed.has(identity)) {
+      throw new TypeError(`Supply chain installed Canvas store location is invalid or duplicated: ${identity}`);
+    }
+    const packageRoot = join(storeRoot, entry.name, "node_modules", ...locked.name.split("/"));
+    let manifest;
+    try {
+      manifest = await readJson(join(packageRoot, "package.json"));
+    } catch {
+      throw new TypeError(`Supply chain installed Canvas own manifest is unreadable or malformed: ${identity}`);
+    }
+    const same = (actual, expected) => JSON.stringify(actual ?? null) === JSON.stringify(expected ?? null);
+    if (manifest?.name !== locked.name || manifest?.version !== locked.version ||
+        !same(manifest.os, locked.selectors.os) || !same(manifest.cpu, locked.selectors.cpu) ||
+        !same(manifest.libc, locked.selectors.libc)) {
+      throw new TypeError(`Supply chain installed Canvas identity or platform contradicts lock: ${identity}`);
+    }
+    let license;
+    try { license = normalizeLicense(manifest); }
+    catch {
+      throw new TypeError(`Supply chain installed Canvas own license is unreadable: ${identity}`);
+    }
+    if (license.length === 0) {
+      throw new TypeError(`Supply chain installed Canvas own license is empty: ${identity}`);
+    }
+    installed.set(identity, { manifest, packageRoot });
+  }
+  return installed;
+}
+
+export async function reviewedLicenseOverrides(repositoryRoot, metadata) {
   const manifest = await readJson(join(
     repositoryRoot,
     "resources/third-party/release/npm-license-overrides.json",
@@ -185,9 +231,16 @@ async function reviewedLicenseOverrides(repositoryRoot, metadata) {
     ) {
       throw new TypeError(`Supply chain license override is invalid: ${identity}`);
     }
-    if (installed.manifest.license !== undefined || installed.manifest.licenses !== undefined) {
+    if (override.declaredLicense !== undefined) {
+      if (typeof override.declaredLicense !== "string" || override.declaredLicense.length === 0 ||
+          installed.manifest.license !== override.declaredLicense ||
+          installed.manifest.licenses !== undefined) {
+        throw new TypeError(`Supply chain license correction declaration contradicts installed metadata: ${identity}`);
+      }
+    } else if (installed.manifest.license !== undefined || installed.manifest.licenses !== undefined) {
       throw new TypeError(`Supply chain license override is unnecessary: ${identity}`);
     }
+    assertSpdxExpression(override.license);
     const licenseBytes = await readFile(join(installed.packageRoot, override.licenseFile));
     if (sha256(licenseBytes) !== override.licenseSha256) {
       throw new TypeError(`Supply chain license override digest is invalid: ${identity}`);
@@ -281,20 +334,24 @@ function workspaceComponents(workspace, workspacePaths) {
   });
 }
 
-function npmComponent(record, metadata, licenseOverrides) {
+function npmComponent(record, metadata, licenseOverrides, reviewedCanvas = new Map()) {
   const identity = `${record.name}@${record.version}`;
   const installed = metadata.get(identity);
-  if (installed === undefined) {
-    throw new TypeError(`Supply chain installed package metadata is missing: ${record.name}@${record.version}`);
-  }
+  const reviewedSource = installed === undefined
+    ? requireReviewedCanvasFallback(reviewedCanvas, identity)
+    : reviewedCanvas.get(identity);
   let license;
-  try {
-    license = normalizeLicense(installed.manifest);
-  } catch {
-    license = licenseOverrides.get(identity);
-    if (license === undefined) {
-      throw new TypeError(`Supply chain package license is missing: ${identity}`);
+  if (installed !== undefined) {
+    try {
+      license = licenseOverrides.get(identity) ?? normalizeLicense(installed.manifest);
+    } catch {
+      license = licenseOverrides.get(identity);
+      if (license === undefined) {
+        throw new TypeError(`Supply chain package license is missing: ${identity}`);
+      }
     }
+  } else {
+    license = reviewedSource.license;
   }
   return {
     bom_ref: npmPurl(record.name, record.version),
@@ -303,8 +360,9 @@ function npmComponent(record, metadata, licenseOverrides) {
     kind: "npm",
     license,
     name: record.name,
+    ...(installed === undefined ? { metadata_origin: reviewedSource.metadataOrigin } : {}),
     reviewed: true,
-    source: npmSource(record.name, record.version),
+    source: installed === undefined ? reviewedSource.source : npmSource(record.name, record.version),
     version: record.version,
   };
 }
@@ -366,7 +424,7 @@ async function nativeFsGuardComponent(repositoryRoot) {
   ));
   if (
     policy.binary_version !== "0.1.0" ||
-    policy.protocol_version !== "1.1" ||
+    policy.protocol_version !== "2.0" ||
     !/^[a-f0-9]{64}$/u.test(policy.reviewed_source_sha256)
   ) {
     throw new TypeError("Supply chain native filesystem guard policy is invalid");
@@ -464,7 +522,12 @@ function cycloneDxComponent(component) {
     })),
     licenses: [{ expression: component.license }],
     name: component.name,
-    properties: [{ name: "onepix:kind", value: component.kind }],
+    properties: [
+      { name: "onepix:kind", value: component.kind },
+      ...(component.metadata_origin === undefined ? [] : [{
+        name: "onepix:metadata-origin", value: component.metadata_origin,
+      }]),
+    ],
     type: component.kind === "workspace" && component.name === "onepix"
       ? "application"
       : component.kind === "font" || component.kind === "template"
@@ -491,6 +554,9 @@ function notices(components) {
     lines.push("");
     lines.push(`- License: ${component.license}`);
     lines.push(`- Identity: ${component.bom_ref}`);
+    if (component.metadata_origin === "reviewed-source-manifest") {
+      lines.push("- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)");
+    }
     if (component.source !== null) lines.push(`- Source: ${component.source}`);
     for (const hash of component.hashes) {
       lines.push(`- ${hash.algorithm}: ${hash.value}`);
@@ -504,18 +570,44 @@ function notices(components) {
 
 export async function generateSupplyChainArtifacts(repositoryRoot) {
   const root = resolve(repositoryRoot);
-  const [lockBytes, workspace, metadata] = await Promise.all([
+  const [lockBytes, workspace, canvasDocument] = await Promise.all([
     readFile(join(root, "pnpm-lock.yaml"), "utf8"),
     workspaceManifests(root),
-    installedPackageMetadata(root),
+    readJson(join(root, "resources/third-party/release/npm-optional-package-metadata.json")),
   ]);
   const lockfile = parseYaml(lockBytes);
+  const metadata = await installedPackageMetadata(root);
+  const strictCanvas = await readInstalledCanvasOptionalMetadata(root, lockfile);
+  for (const identity of lockedCanvasOptionalMembers(lockfile).keys()) {
+    const selfKeyed = metadata.get(identity);
+    const located = strictCanvas.get(identity);
+    if ((selfKeyed !== undefined && located === undefined) ||
+        (selfKeyed !== undefined && located !== undefined &&
+          (selfKeyed.packageRoot !== located.packageRoot ||
+            JSON.stringify(selfKeyed.manifest) !== JSON.stringify(located.manifest)))) {
+      throw new TypeError(`Supply chain installed Canvas metadata conflicts with locked location: ${identity}`);
+    }
+    if (located !== undefined) metadata.set(identity, located);
+  }
   const licenseOverrides = await reviewedLicenseOverrides(root, metadata);
   const { external, workspacePaths } = releasePackageClosure(lockfile, workspace);
+  const reviewedCanvas = resolveReviewedCanvasOptionalMetadata({
+    lockfile,
+    installedMetadata: metadata,
+    document: canvasDocument,
+    normalizeInstalledLicense: (manifest, identity) => {
+      try { return normalizeLicense(manifest); }
+      catch {
+        const override = licenseOverrides.get(identity);
+        if (override === undefined) throw new TypeError(`Supply chain package license is missing: ${identity}`);
+        return override;
+      }
+    },
+  });
   const components = [
     ...workspaceComponents(workspace, workspacePaths),
     ...[...external.values()].map((record) =>
-      npmComponent(record, metadata, licenseOverrides)
+      npmComponent(record, metadata, licenseOverrides, reviewedCanvas)
     ),
     await electronComponent(lockfile, metadata, licenseOverrides),
     ...await cargoComponents(root),

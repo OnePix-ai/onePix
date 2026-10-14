@@ -27,7 +27,7 @@ function entry(runtimeTarget: NativeFsGuardRuntimeTarget = target) {
     binary_version: "0.1.0",
     byte_size: helperBytes.byteLength,
     path: "native/onepix-fs-guard/onepix-fs-guard",
-    protocol_version: "1.1",
+    protocol_version: "2.0",
     sha256: helperSha256,
     target: runtimeTarget,
   };
@@ -99,7 +99,7 @@ describe("native filesystem guard manifest", () => {
   it.each([
     ["unknown top-level member", { ...manifest(), unexpected: true }],
     ["wrong schema", { ...manifest(), schema_version: 2 }],
-    ["wrong protocol", manifest([{ ...entry(), protocol_version: "2.0" }])],
+    ["wrong protocol", manifest([{ ...entry(), protocol_version: "1.1" }])],
     ["unknown target", manifest([{ ...entry(), target: "freebsd-x64" }])],
     ["uppercase digest", manifest([{ ...entry(), sha256: "A".repeat(64) }])],
     ["zero byte size", manifest([{ ...entry(), byte_size: 0 }])],

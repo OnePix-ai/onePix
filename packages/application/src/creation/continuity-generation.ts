@@ -1,0 +1,34 @@
+import {z} from "zod";
+import {artifactRefSchema,resourceRefSchema,type CreationDocumentV1} from "@onepix/domain";
+import {creationWorkSourceSelectorSchema,type CreationWorkSourceSelector} from "./creation-artifact-source.js";
+import {canonicalCreationValue} from "./contracts.js";
+export const continuityGenerationSourceSchema=z.object({selection:creationWorkSourceSelectorSchema.refine(value=>value.target.role==="continuity"),artifact:artifactRefSchema,resource:resourceRefSchema,source_receipt:resourceRefSchema}).strict();
+export type ContinuityGenerationSource=z.infer<typeof continuityGenerationSourceSchema>;
+/** Enumerates only original pin associations; no candidate/default/latest source fallback. */
+export function continuitySourceSelectors(document:CreationDocumentV1):CreationWorkSourceSelector[]{
+ const selections:CreationWorkSourceSelector[]=[];
+ for(const shot of document.shots){
+  for(const association of shot.continuity?.visuals??[]){
+   const pin=document.continuity?.visual_pins.find(row=>row.id===association.pin_id);if(!pin)throw Error("continuity_original_pin_missing");
+   selections.push({kind:"creation-work",original:pin.artifact,target:{role:"continuity",shot_id:shot.id,pin_id:pin.id,input_role:association.role}});
+  }
+  const voice=document.continuity?.voice_pins.find(row=>row.id===shot.continuity?.voice_pin_id);
+  if(voice?.reference_audio)selections.push({kind:"creation-work",original:voice.reference_audio,target:{role:"continuity",shot_id:shot.id,pin_id:voice.id,input_role:"reference_audio"}});
+ }
+ return selections;
+}
+export function validateContinuityPreparation(document:CreationDocumentV1,raw:unknown,taskId:string):ContinuityGenerationSource[]{
+ const proofs=z.array(continuityGenerationSourceSchema).max(1088).parse(raw??[]),expected=continuitySourceSelectors(document);
+ if(proofs.length!==expected.length)throw Error("continuity_preparation_count_mismatch");
+ for(const [index,selection] of expected.entries()){
+  const proof=proofs[index]!,original=document.artifacts.find(row=>row.id===selection.original.id&&row.revision===selection.original.revision);
+  if(canonicalCreationValue(proof.selection)!==canonicalCreationValue(selection)||!original||original.kind==="text"||proof.artifact.kind!==original.kind||proof.artifact.digest!==original.digest||proof.resource.digest!==original.digest||[proof.artifact,proof.resource,proof.source_receipt].some(ref=>ref.task_id!==taskId))throw Error("continuity_preparation_binding_mismatch");
+ }
+ return proofs;
+}
+
+export const continuityGenerationOutcomeSchema=z.discriminatedUnion("status",[
+ z.object({shot_id:z.string().min(1).max(128),pin_id:z.string().min(1).max(128),role:z.enum(["reference_image","first_frame","last_frame","reference_audio","voice"]),status:z.literal("applied"),resource:resourceRefSchema.optional()}).strict(),
+ z.object({shot_id:z.string().min(1).max(128),pin_id:z.string().min(1).max(128),role:z.enum(["reference_image","first_frame","last_frame","reference_audio","voice"]),status:z.literal("unsupported"),reason:z.string().min(1).max(512)}).strict(),
+]);
+export type ContinuityGenerationOutcome=z.infer<typeof continuityGenerationOutcomeSchema>;

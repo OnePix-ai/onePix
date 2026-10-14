@@ -1,3 +1,4 @@
+import {taskResourceApi,resourceDescriptor} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,6 +7,7 @@ import type {
   TaskSessionDetailViewV1,
   TaskSessionSubscriptionEventV1,
 } from "@onepix/contracts";
+import {agentPlanSummarySchema} from "@onepix/contracts/agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
@@ -71,20 +73,24 @@ function detail(revision = 1): TaskSessionDetailViewV1 {
 function renderRoute(
   onChanged = vi.fn(),
   initialDetail: TaskSessionDetailViewV1 = detail(),
+  resourceApi:OnePixApi["taskResources"]=taskResourceApi(),
 ) {
   let current = initialDetail;
-  const send = vi.fn(async () => {
+  const send = vi.fn<OnePixApi["taskSession"]["send"]>(async () => {
     current = detail(current.revision + 1);
     return current;
   });
   const generate = vi.fn(async () => current);
+  const reject = vi.fn(async () => { current={...current,phase:"conversing",revision:current.revision+1};return current; });
   const cancel = vi.fn(async () => ({ ...current, last_outcome: "cancelled" as const }));
   const api = {
     agent: availableAgentApi(),
-    library: emptyLibraryApi(),
+
+      taskResources:resourceApi,
     taskSession: {
       cancel,
       generate,
+      reject,
       get: vi.fn(async () => current),
       send,
       subscribe: vi.fn(() => () => undefined),
@@ -102,12 +108,12 @@ function renderRoute(
       <TaskSessionRoute
         api={api}
         onChanged={onChanged}
-        taskSessionId={ID}
+        taskSessionId={initialDetail.task_session_id}
         utilityReady
       />
     </LocaleProvider>,
   );
-  return { api, cancel, generate, onChanged, send };
+  return { api, cancel, generate, reject, onChanged, send };
 }
 
 afterEach(() => {
@@ -116,12 +122,145 @@ afterEach(() => {
 });
 
 describe("TaskSessionRoute", () => {
+  function roughCutWaiting(): TaskSessionDetailViewV1 {
+    return {...detail(), phase:"running", agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},
+      runs:[{task_id:"task_original_phase",ordinal:1,selected:true,status:"awaiting_review",artifact_available:false,updated_at:"2026-09-02T00:00:02.000Z"}],
+      creation:{schema_version:1,task_session_id:ID,creation_id:"work_original",aggregate_revision:7,document_revision:3,current_stage:"rough_cut",current_mode:"interactive",phase:"awaiting_review",recoverable_status:{code:"awaiting_stage_review",label:"Stage review required"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0},pending_review:{id:"original_phase",stage:"rough_cut",document_revision:3,artifacts:{items:[],offset:0,total_count:0}}}};
+  }
+  it("permits ordinary maintenance at the original rough-cut review without generating or confirming",async()=>{
+    const current=roughCutWaiting(), h=renderRoute(vi.fn(),current);
+    h.api.taskSession.approve=vi.fn(async()=>current);
+    let release!:()=>void;h.send.mockImplementation(async()=>{await new Promise<void>(resolve=>{release=resolve;});return current;});
+    const input=await screen.findByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));
+    await userEvent.type(input,"Read the original source without revising or confirming this review");
+    await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(input.hasAttribute("disabled")).toBe(true);
+    expect(h.send.mock.calls[0]?.[0]).toMatchObject({task_session_id:ID,expected_revision:current.revision,message:"Read the original source without revising or confirming this review"});
+    expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.approve).not.toHaveBeenCalled();
+    release();await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));expect(current.creation?.pending_review?.id).toBe("original_phase");
+  });
+  it("accepts maintenance through the actual closed rough-cut detail and conversation activities",async()=>{
+    const {readFile}=await import("node:fs/promises"),{taskSessionDetailViewSchema}=await import("@onepix/contracts");
+    const current=taskSessionDetailViewSchema.parse(JSON.parse(await readFile("tests/fixtures/product-entry/interactive02-roughcut-review.json","utf8")));
+    const h=renderRoute(vi.fn(),current);h.send.mockResolvedValue(current);
+    expect(current.conversation).toHaveLength(27);expect(current.conversation.filter(event=>event.payload.type==="process.activity")).toHaveLength(0);
+    expect(current.conversation.at(-1)?.payload).toMatchObject({type:"creation.stage",status:"running",label:"Action running"});
+    const input=await screen.findByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));
+    await userEvent.type(input,"Read the source while preserving this exact review");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(h.send.mock.calls[0]?.[0]).toMatchObject({task_session_id:current.task_session_id,expected_revision:1});expect(h.generate).not.toHaveBeenCalled();
+  });
+  it("confirms the exact original rough-cut review once while composition and document edits stay locked",async()=>{
+    const {readFile}=await import("node:fs/promises"),{taskSessionDetailViewSchema}=await import("@onepix/contracts");
+    const current=taskSessionDetailViewSchema.parse(JSON.parse(await readFile("tests/fixtures/product-entry/interactive02-roughcut-review.json","utf8")));
+    const h=renderRoute(vi.fn(),current);
+    let release!:()=>void;
+    h.api.taskSession.creationConfirmReview=vi.fn(async()=>{await new Promise<void>(resolve=>{release=resolve;});return current;});
+    h.api.taskSession.creationEdit=vi.fn(async()=>current);
+    h.api.taskSession.creationPolicy=vi.fn(async()=>current);
+    const confirm=await screen.findByRole("button",{name:"确认此版本并继续"});
+    expect(confirm.hasAttribute("disabled")).toBe(false);
+    expect(screen.getByLabelText("推进方式").hasAttribute("disabled")).toBe(true);
+    expect(screen.getByLabelText("镜头 1 字幕").hasAttribute("disabled")).toBe(true);
+    fireEvent.change(screen.getByLabelText("选区修改意见"),{target:{value:"Preserve the source and review this shot"}});
+    await userEvent.click(screen.getByRole("button",{name:"将选区意见带入对话"}));
+    expect((screen.getByRole("textbox",{name:"对话消息"}) as HTMLTextAreaElement).value).toContain("Preserve the source and review this shot");
+    await userEvent.click(confirm);
+    await waitFor(()=>expect(h.api.taskSession.creationConfirmReview).toHaveBeenCalledOnce());
+    expect(h.api.taskSession.creationConfirmReview).toHaveBeenCalledWith({schema_version:1,task_session_id:current.task_session_id,expected_revision:current.creation!.aggregate_revision,document_revision:current.creation_document!.revision,review_id:current.creation!.pending_review!.id,stage:current.creation!.pending_review!.stage,operation_id:expect.stringMatching(/^task_session_operation_/)});
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button",{name:"将选区意见带入对话"}).hasAttribute("disabled")).toBe(true);
+    await userEvent.click(confirm);expect(h.api.taskSession.creationConfirmReview).toHaveBeenCalledOnce();
+    expect(h.api.taskSession.creationEdit).not.toHaveBeenCalled();expect(h.api.taskSession.creationPolicy).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
+    release();await waitFor(()=>expect(confirm.hasAttribute("disabled")).toBe(false));
+  });
+  it.each(["foreign","stale","document","stage","unselected","running","queued","activity"] as const)("locks actual review confirmation and feedback for %s authority",async kind=>{
+    const {readFile}=await import("node:fs/promises"),{taskSessionDetailViewSchema}=await import("@onepix/contracts");
+    const current=taskSessionDetailViewSchema.parse(JSON.parse(await readFile("tests/fixtures/product-entry/interactive02-roughcut-review.json","utf8")));
+    if(kind==="foreign")current.creation={...current.creation!,task_session_id:NEXT_ID};
+    if(kind==="stale")current.creation={...current.creation!,document_revision:current.creation!.document_revision+1};
+    if(kind==="document")current.creation_document={...current.creation_document!,revision:current.creation_document!.revision+1};
+    if(kind==="stage")current.creation={...current.creation!,current_stage:"final"};
+    if(kind==="unselected")current.runs=current.runs.map(run=>({...run,selected:false}));
+    if(kind==="running"||kind==="queued")current.runs=current.runs.map(run=>({...run,status:kind}));
+    if(kind==="activity")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"z".repeat(26)}`,sequence:27,payload:{type:"process.activity",kind:"memory",status:"running",item_count:1}});
+    const h=renderRoute(vi.fn(),current);h.api.taskSession.creationConfirmReview=vi.fn(async()=>current);
+    const confirm=await screen.findByRole("button",{name:"确认此版本并继续"});expect(confirm.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(screen.getByLabelText("选区修改意见"),{target:{value:"source feedback"}});
+    expect(screen.getByRole("button",{name:"将选区意见带入对话"}).hasAttribute("disabled")).toBe(true);
+    await userEvent.click(confirm);expect(h.api.taskSession.creationConfirmReview).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
+  });
+  it.each(["foreign","stale","no-review","running","activity"] as const)("keeps the rough-cut composer locked for %s state",async kind=>{
+    const current=roughCutWaiting();
+    if(kind==="foreign")current.creation={...current.creation!,task_session_id:NEXT_ID};
+    if(kind==="stale")current.creation={...current.creation!,document_revision:4};
+    if(kind==="no-review"){const {pending_review:_review,...creation}=current.creation!;current.creation=creation;}
+    if(kind==="running")current.runs=[{...current.runs[0]!,status:"running"}];
+    if(kind==="activity")current.conversation.push({...current.conversation[1]!,event_id:`task_session_event_${"z".repeat(26)}`,sequence:3,payload:{type:"process.activity",kind:"memory",status:"running",item_count:1}});
+    const h=renderRoute(vi.fn(),current);expect((await screen.findByRole("textbox")).hasAttribute("disabled")).toBe(true);expect(h.send).not.toHaveBeenCalled();
+  });
+
+  it("shows original incomplete resource readiness while permitting an ordinary maintenance send only",async()=>{
+    const current=detail();current.creation_readiness={schema_version:1,status:"resource_preparation_pending",issues:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue"]};
+    const h=renderRoute(vi.fn(),current);h.api.taskSession.approve=vi.fn(async()=>current);
+    await screen.findByText("原样式准备尚未完成。可以继续对话和维护资源；依赖该样式的生成暂不可用。");
+    await userEvent.type(screen.getByRole("textbox"),"读取我的来源资料并回复，不生成视频");
+    await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.approve).not.toHaveBeenCalled();
+  });
+  it("acknowledges explicit plan revision then plans only after the concrete subsequent message",async()=>{
+    const initial={...detail(),agent_composition:{schema_version:2 as const,source_selections:{knowledge:[],skills:[]}},phase:"awaiting_approval" as const,plan:agentPlanSummarySchema.parse({approval_points:[],budget:{max_approval_points:3,max_cost_microunits:5000000,max_time_ms:300000,max_tool_calls:3},bundle_digest:"a".repeat(64),context_digest:"b".repeat(64),plan_id:`pln_${"a".repeat(32)}`,capability_selections:[],capability_requirements:[],citations:[],estimates:{approval_points:0,cost_microunits:0,time_ms:1,tool_calls:1},output_kinds:["video"],pipeline:{id:"standard",version:"1.0.0"},skill:{id:"script-to-video",version:"1.0.0"},steps:[{description:"Original visible plan",id:"render",stage:"finalize",tools:[{id:"media.render",version:"1.0.0"}]}],warnings:[]})};
+    const h=renderRoute(vi.fn(),initial);
+    await userEvent.click(await screen.findByRole("button",{name:"修改"}));
+    await waitFor(()=>expect(h.reject).toHaveBeenCalledOnce());
+    await screen.findByText("请说明计划需要怎样修改，然后开始生成新计划。");
+    expect(h.generate).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
+    await userEvent.type(screen.getByRole("textbox"),"改为纪录片并保留来源事实");
+    await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+    expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,message:"改为纪录片并保留来源事实",expected_revision:2}));
+    expect(h.generate).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,expected_revision:3}));
+    expect(vi.mocked(h.api.taskSession.generate).mock.calls[0]![0].idempotency_key).not.toBe(vi.mocked(h.api.taskSession.send).mock.calls[0]![0].idempotency_key);
+  });
+  it("offers a new explicit grant for a completed approved work without a transcript", async () => {
+    const current = detail();
+    current.conversation = [];
+    current.runs = [{ task_id: `task_${"a".repeat(26)}`, ordinal: 1, selected: true, artifact_available: true, status: "completed", updated_at: current.updated_at }];
+    current.creation = { schema_version: 1, task_session_id: ID, creation_id: "work_completed", aggregate_revision: 7, document_revision: 1, current_stage: "final", current_mode: "plan_review", phase: "completed", recoverable_status: { code: "completed", label: "Creation completed" }, artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } };
+    current.creation_document = { id: "work_completed", schema_version: 1, revision: 1, shots: [], audio_tracks: [], artifacts: [], timeline: { clips: [] }, resource_bindings: [], brief: { title: "Completed", objective: "Completed", language: "zh-CN", output: { schema_version: 1, width: 1080, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: 1, duration_tolerance_frames: 0 } } };
+    renderRoute(vi.fn(), current);
+    await screen.findByText("继续修改", { exact: true });
+    expect(screen.queryByText("做一条兔子视频")).toBeNull();
+  });
+
+  it("recovers preserved old selection with exact refs and waits for persistence before sending; failed saves restore prior selection",async()=>{
+    const original={...detail(),agent_composition:{context_documents:[{document_id:"old-file",display_label:"old.md"}],selected_skills:[]}};
+    const h=renderRoute(vi.fn(),original,taskResourceApi([resourceDescriptor()]));
+    await screen.findByText("旧上下文已保留。请重新选择或导入知识与技能参考后继续。");
+    const user=userEvent.setup();const textbox=screen.getByRole("textbox");await user.type(textbox,"继续制作");
+    const start=screen.getByRole("button",{name:"开始"});expect(start).toHaveProperty("disabled",true);
+    let complete!:(value:TaskSessionDetailViewV1)=>void;
+    vi.mocked(h.api.taskSession.update).mockImplementationOnce(()=>new Promise(resolve=>{complete=resolve;}));
+    await user.click(screen.getByRole("button",{name:"添加技能"}));await user.click(await screen.findByRole("checkbox",{name:/Brand tone/}));
+    await waitFor(()=>expect(h.api.taskSession.update).toHaveBeenCalledTimes(1));
+    expect(start).toHaveProperty("disabled",true);expect(h.send).not.toHaveBeenCalled();
+    const saved=vi.mocked(h.api.taskSession.update).mock.calls[0]![0].agent_composition!;
+    expect(saved).toEqual({schema_version:2,source_selections:{knowledge:[],skills:[resourceDescriptor().ref]}});
+    complete({...original,agent_composition:saved,revision:2});
+    await waitFor(()=>expect(start).toHaveProperty("disabled",false));
+    vi.mocked(h.api.taskSession.update).mockRejectedValueOnce(Error("save failed"));
+    await user.click(document.querySelector<HTMLButtonElement>(".agent-skill-tags button")!);
+    await waitFor(()=>expect(screen.getByText("Brand tone · 2")).toBeDefined());
+    await user.click(start);await waitFor(()=>expect(h.send).toHaveBeenCalledTimes(1));
+    expect(original.agent_composition.context_documents).toEqual([{document_id:"old-file",display_label:"old.md"}]);
+  });
+
   it("does not publish the previous task detail under a newly selected task id", async () => {
     const pending = deferred<TaskSessionDetailViewV1>();
     const onDetailChange = vi.fn();
     const api = {
       agent: availableAgentApi(),
-      library: emptyLibraryApi(),
+
+      taskResources:taskResourceApi(),
       taskSession: {
         get: vi.fn(async ({ task_session_id: taskSessionId }) =>
           taskSessionId === ID ? detail() : pending.promise
@@ -173,7 +312,8 @@ describe("TaskSessionRoute", () => {
     let listener: ((event: TaskSessionSubscriptionEventV1) => void) | undefined;
     const api = {
       agent: availableAgentApi(),
-      library: emptyLibraryApi(),
+
+      taskResources:taskResourceApi(),
       taskSession: {
         get: vi.fn(async () => current),
         subscribe: vi.fn((_taskSessionId, nextListener) => {
@@ -453,7 +593,8 @@ describe("TaskSessionRoute", () => {
     };
     const api = {
       agent: availableAgentApi(),
-      library: emptyLibraryApi(),
+
+      taskResources:taskResourceApi(),
       taskSession: {
         get: vi.fn(async () => failed),
         subscribe: vi.fn(() => () => undefined),
@@ -550,7 +691,8 @@ describe("TaskSessionRoute", () => {
     });
     const api = {
       agent: availableAgentApi(),
-      library: emptyLibraryApi(),
+
+      taskResources:taskResourceApi(),
       taskSession: {
         get: vi.fn(async () => current),
         send,
@@ -638,7 +780,8 @@ describe("TaskSessionRoute", () => {
     });
     const api = {
       agent: availableAgentApi(),
-      library: emptyLibraryApi(),
+
+      taskResources:taskResourceApi(),
       taskSession: {
         get: vi.fn(async () => current),
         send,
@@ -682,7 +825,8 @@ describe("TaskSessionRoute", () => {
     };
     const api = {
       agent: availableAgentApi(),
-      library: emptyLibraryApi(),
+
+      taskResources:taskResourceApi(),
       taskSession: {
         get: vi.fn(async () => stale.promise),
         subscribe: vi.fn((_taskSessionId, nextListener) => {
@@ -746,7 +890,8 @@ describe("TaskSessionRoute", () => {
     const api = {
       agent: availableAgentApi(),
       history: {},
-      library: emptyLibraryApi(),
+
+      taskResources:taskResourceApi(),
       taskSession: {
         get,
         subscribe: vi.fn(() => () => undefined),
@@ -800,11 +945,7 @@ function availableAgentApi(): OnePixApi["agent"] {
   } as unknown as OnePixApi["agent"];
 }
 
-function emptyLibraryApi(): OnePixApi["library"] {
-  return {
-    list: vi.fn(async () => ({ items: [], limit: 100, offset: 0, total: 0 })),
-  } as unknown as OnePixApi["library"];
-}
+
 
 function subscriptionDetail(
   value: TaskSessionDetailViewV1,
@@ -863,3 +1004,30 @@ function renderTaskRoute(api: OnePixApi): void {
     </LocaleProvider>,
   );
 }
+
+it("keeps multiple durable replies and stage cards in journal order",async()=>{
+ const current=detail();
+ current.conversation.push({...current.conversation[2]!,event_id:`task_session_event_${"e".repeat(26)}`,sequence:3,payload:{type:"creation.stage",label:"素材完成",status:"completed",review:false},creation:{event_id:"stage_1",document_revision:1,stage:"assets"}}, {...current.conversation[2]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:4,payload:{type:"assistant.reply",decision:"continue",message:"第二段回复",rolling_summary:"",rolling_summary_revision:1}});
+ renderRoute(vi.fn(),current);
+ await screen.findByText("第二段回复");
+ expect(screen.getByText("你希望画风偏卡通还是写实？")).toBeDefined();
+ expect(screen.getByText("素材完成")).toBeDefined();
+ const text=screen.getByRole("log").textContent!;
+ expect(text.indexOf("你希望画风")).toBeLessThan(text.indexOf("素材完成"));
+ expect(text.indexOf("素材完成")).toBeLessThan(text.indexOf("第二段回复"));
+});
+
+it("offers read-only recovery after a saved send cannot refresh its paged state", async () => {
+ const { api, send } = renderRoute();
+ await screen.findByText("你希望画风偏卡通还是写实？");
+ const latest = detail(2);
+ send.mockResolvedValueOnce({ ...latest, conversation_next_cursor: 2 });
+ vi.mocked(api.taskSession.get).mockRejectedValueOnce(new Error("read disconnected")).mockResolvedValue(latest);
+ await userEvent.type(screen.getByRole("textbox", { name: "对话消息" }), "卡通风格");
+ await userEvent.click(screen.getByRole("button", { name: "开始" }));
+ const retry = await screen.findByRole("button", { name: "重新读取状态" });
+ expect(screen.getByRole("alert").textContent).toContain("已保存的操作不会重复执行");
+ await userEvent.click(retry);
+ await waitFor(() => expect(screen.queryByRole("button", { name: "重新读取状态" })).toBeNull());
+ expect(send).toHaveBeenCalledTimes(1);
+});

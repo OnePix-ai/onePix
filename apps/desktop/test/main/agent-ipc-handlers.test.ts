@@ -1,3 +1,5 @@
+import { schemaHostPlanFixture, unavailablePlanningInputFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
+import { z } from "zod";
 import {
   agentActivitySnapshotViewSchema,
   agentActivityRecordStatusEventSchema,
@@ -5,6 +7,7 @@ import {
   agentCurrentSessionValueSchema,
   agentIpcChannels,
   agentPlanRequestIpcSchema,
+  agentPlanningSubmittedRequestSchema,
   agentSessionViewSchema,
   agentStatusEventSchema,
   utilityEventSchema,
@@ -14,11 +17,7 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
-import {
-  defaultRenderStyleIntent,
-  defaultRenderStyleSpec,
-  renderStyleAgentCatalogSnapshotSchema,
-} from "@onepix/domain";
+
 
 import {
   AgentIpcHandlers,
@@ -41,6 +40,7 @@ const NOW = "2026-08-05T09:00:00.000Z";
 const SESSION_ID = `agt_${"6".repeat(32)}`;
 const OWNER_TOKEN = `agt_owner_${"7".repeat(64)}`;
 const GOAL = agentPlanRequestIpcSchema.parse({
+  planning: { plan_operation_id: "controlled_route_plan", receipts: [] },
   request: {
   budget: {
     max_approval_points: 0,
@@ -60,6 +60,14 @@ const GOAL = agentPlanRequestIpcSchema.parse({
   },
   workspace: { display_title: "新任务", output_policy: "global" },
 });
+const controlledDocumentImport = {
+  ...unavailablePlanningInputFixture,
+  async beginDraft() { return { owner_id: "controlled_schema_owner", owner_token: "d".repeat(64) }; },
+  async admitPlanningRequest(raw: unknown) {
+    const input = z.object({ original_request: agentPlanningSubmittedRequestSchema, plan_operation_id: z.string() }).passthrough().parse(raw);
+    return schemaHostPlanFixture({ ...input.original_request, planning: { plan_operation_id: input.plan_operation_id, receipts: [] } }).host_selection;
+  },
+};
 const SESSION = agentSessionViewSchema.parse({
   agent_session_id: SESSION_ID,
   created_at: NOW,
@@ -310,13 +318,13 @@ describe("AgentUtilityClient", () => {
     });
     supervisor.generationReady();
 
-    const pending = client.plan(agentPlanRequestIpcSchema.parse({
+    const pending = client.plan(schemaHostPlanFixture(agentPlanRequestIpcSchema.parse({
       ...GOAL,
       request: {
         ...GOAL.request,
         budget: { ...GOAL.request.budget, max_time_ms: 31_536_000_000 },
       },
-    }));
+    })));
 
     expect(timers[0]?.delayMs).toBe(2_147_483_647);
     timers[0]?.callback();
@@ -341,7 +349,7 @@ describe("AgentUtilityClient", () => {
     });
     supervisor.generationReady();
 
-    const planned = client.plan(GOAL);
+    const planned = client.plan(schemaHostPlanFixture(GOAL));
     const planCommand = supervisor.commands.at(-1)!;
     expect(delays).toEqual([31_000]);
     supervisor.emit(utilityEventSchema.parse({
@@ -393,7 +401,7 @@ describe("AgentUtilityClient", () => {
       if ("session" in event) statuses.push(event);
     });
 
-    const planned = client.plan(GOAL);
+    const planned = client.plan(schemaHostPlanFixture(GOAL));
     const planCommand = supervisor.commands.at(-1)!;
     supervisor.emit(utilityEventSchema.parse({
       event: STATUS,
@@ -405,7 +413,7 @@ describe("AgentUtilityClient", () => {
 
     await expect(planned).resolves.toEqual(SESSION);
     expect(statuses).toEqual([STATUS]);
-    expect(planCommand).toMatchObject({ request: GOAL, type: "agent.plan" });
+    expect(planCommand).toMatchObject({ request: schemaHostPlanFixture(GOAL), type: "agent.plan" });
 
     const pending = client.current();
     supervisor.generationDisposed();
@@ -449,63 +457,7 @@ describe("AgentUtilityClient", () => {
     client.dispose();
   });
 
-  it("correlates a structured render-style proposal without executing it", async () => {
-    const supervisor = new FakeSupervisor();
-    const client = new AgentUtilityClient({
-      clock: { now: () => new Date(NOW) },
-      nextRequestId: () => "agent_request_render_style",
-      requestTimeoutMs: 1_000,
-      supervisor,
-      timer: { clearTimeout() {}, setTimeout() { return 1; } },
-    });
-    const bundle = {
-      digest: "a".repeat(64),
-      id: "onepix.1080x1920.editorial",
-      version: "1.0.0",
-    };
-    const snapshot = renderStyleAgentCatalogSnapshotSchema.parse({
-      builtins: [{
-        bundle,
-        canvas: { dpr: 1, height: 1920, width: 1080 },
-        category: "image",
-        compatible_inputs: ["image"],
-        display_name: "杂志",
-        summary: "编辑布局",
-        tags: ["editorial"],
-        visual_traits: ["warm"],
-      }],
-      managed: [],
-      schema_version: 2,
-    });
-    const proposal = {
-      explanation: "创建暖色副本",
-      input: {
-        base_bundle: bundle,
-        description: "",
-        display_name: "暖阳",
-        intent: defaultRenderStyleIntent,
-        spec: defaultRenderStyleSpec,
-      },
-      kind: "create" as const,
-    };
-    supervisor.generationReady();
-    const pending = client.proposeRenderStyle({ instruction: "创建暖色样式" }, snapshot);
-    const command = supervisor.commands.at(-1)!;
-    expect(command).toMatchObject({
-      request: { instruction: "创建暖色样式" },
-      snapshot,
-      type: "agent.render-style-propose",
-    });
-    supervisor.emit(utilityEventSchema.parse({
-      proposal,
-      request_id: command.request_id,
-      schema_version: 1,
-      timestamp: NOW,
-      type: "agent.render-style-proposed",
-    }));
-    await expect(pending).resolves.toEqual(proposal);
-    client.dispose();
-  });
+
 });
 
 describe("AgentIpcHandlers", () => {
@@ -515,7 +467,7 @@ describe("AgentIpcHandlers", () => {
     const handlers = new AgentIpcHandlers({
       appOrigin: "onepix://app",
       client,
-      documentImport: { async importSelectedDocument() { return undefined; } },
+      documentImport: controlledDocumentImport,
       frameResolver: { resolveCurrent: (candidate) => candidate === rawFrame ? new FakeFrame() : undefined },
       senderLifecycle: new FakeLifecycle(),
     });
@@ -538,7 +490,7 @@ describe("AgentIpcHandlers", () => {
     const handlers = new AgentIpcHandlers({
       appOrigin: "onepix://app",
       client,
-      documentImport: { async importSelectedDocument() { return undefined; } },
+      documentImport: controlledDocumentImport,
       frameResolver: { resolveCurrent: (candidate) => candidate === rawFrame ? new FakeFrame() : undefined },
       senderLifecycle: new FakeLifecycle(),
     });
@@ -572,7 +524,7 @@ describe("AgentIpcHandlers", () => {
       },
     )).resolves.toEqual({ error: { code: "invalid_request", retryable: false }, ok: false });
 
-    expect(client.planRequests).toEqual([request]);
+    expect(client.planRequests).toEqual([schemaHostPlanFixture(request)]);
   });
 
   it("rejects an untrusted frame before invoking Agent services", async () => {
@@ -580,7 +532,7 @@ describe("AgentIpcHandlers", () => {
     const handlers = new AgentIpcHandlers({
       appOrigin: "onepix://app",
       client,
-      documentImport: { async importSelectedDocument() { return undefined; } },
+      documentImport: controlledDocumentImport,
       frameResolver: { resolveCurrent: () => undefined },
       senderLifecycle: new FakeLifecycle(),
     });
@@ -614,7 +566,7 @@ describe("AgentIpcHandlers", () => {
     const handlers = new AgentIpcHandlers({
       appOrigin: "onepix://app",
       client,
-      documentImport: { async importSelectedDocument() { return undefined; } },
+      documentImport: controlledDocumentImport,
       frameResolver: resolver,
       senderLifecycle: lifecycle,
     });
@@ -676,7 +628,7 @@ describe("AgentIpcHandlers", () => {
     const handlers = new AgentIpcHandlers({
       appOrigin: "onepix://app",
       client,
-      documentImport: { async importSelectedDocument() { return undefined; } },
+      documentImport: controlledDocumentImport,
       frameResolver: {
         resolveCurrent: (candidate) => candidate === rawFrame ? frame : undefined,
       },

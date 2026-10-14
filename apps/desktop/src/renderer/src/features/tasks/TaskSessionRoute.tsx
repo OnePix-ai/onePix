@@ -1,3 +1,4 @@
+import { ContinueCreationIntent } from "./ContinueCreationIntent.js";
 import type { TaskCreationPresetV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { TaskSessionId } from "@onepix/domain";
 import { AlertCircle, RefreshCw } from "lucide-react";
@@ -76,7 +77,12 @@ export function TaskSessionRoute({
           {t(`taskSession.phase.${detail.phase}`)}
         </span>
       </header>
-      {state.error === undefined || failureOwnedByConversation ? null : (
+      {state.error?.code === "refresh_required" ? (
+        <p className="inline-error" role="alert">
+          最新状态读取失败；已保存的操作不会重复执行。
+          <button className="secondary-button" onClick={() => void state.refresh()} type="button">重新读取状态</button>
+        </p>
+      ) : state.error === undefined || failureOwnedByConversation ? null : (
         <p className="inline-error" role="alert">
           {t("taskSession.error.operation")} ({state.error.code})
         </p>
@@ -96,6 +102,7 @@ export function TaskSessionRoute({
           utilityReady={utilityReady}
         />
       ) : (
+        <>
         <ManualTaskEditor
           api={api}
           detail={detail}
@@ -127,6 +134,8 @@ export function TaskSessionRoute({
           {...(state.operation === undefined ? {} : { operation: state.operation })}
           run={state.run}
         />
+        {detail.runs.length&&detail.creation?<ContinueCreationIntent api={api} detail={detail} busy={state.operation!==undefined||detail.phase==="running"} run={action=>state.run("sending",action)}/>:null}
+        </>
       )}
     </section>
   );

@@ -1,14 +1,13 @@
+import { workspaceGrantGetSchema, workspaceGrantUpdateSchema, workspaceGrantViewSchema, workspaceFilesChangedSchema } from "./workspace-ui.js";
+import { settingsResourceRequestSchema } from "./settings-resources.js";
+import { taskResourceListSchema,taskResourceResolveSchema,taskResourceReadSchema,taskResourceImportSchema,taskResourceResultSchema } from "./task-resources.js";
 import { z } from "zod";
 import { capabilitySelectionSchema } from "@onepix/application";
 import {
   pipelineRequestSchema,
+  taskSessionIdSchema,
   previewRefSchema,
-  renderStyleAgentProposalSchema,
-  renderStyleAgentRequestSchema,
-  renderStyleCreateInputSchema,
   renderStyleRecordSchema,
-  renderStyleRemoveInputSchema,
-  renderStyleUpdateInputSchema,
   resourceRefSchema,
   taskDisplayTitleSchema,
   taskIdSchema,
@@ -71,9 +70,11 @@ import {
   agentActivitySnapshotViewSchema,
   agentApprovalDecisionIpcSchema,
   agentCurrentSessionValueSchema,
+  agentCurrentSessionRequestSchema,
   agentDesktopErrorSchema,
   agentDocumentRemoveRequestSchema,
   agentDocumentViewSchema,
+  agentDocumentImportIpcSchema,
   agentIpcChannels,
   agentPlanRequestIpcSchema,
   agentRejectRequestSchema,
@@ -92,19 +93,17 @@ import {
   workspaceFileScopeSchema,
 } from "./project.js";
 import {
-  libraryApprovalIdSchema,
-  libraryRecordIdSchema,
-  rendererLibraryAuditSchema,
-  rendererLibraryDeniedSchema,
-  rendererLibraryDetailSchema,
-  rendererLibraryListQuerySchema,
-  rendererLibraryMutationRequestSchema,
-  rendererLibraryMutationResultSchema,
-  rendererLibraryPageSchema,
-  rendererPendingLibraryApprovalSchema,
-} from "./library.js";
-import {
   taskSessionApproveRequestSchema,
+  taskSessionCreationBudgetExpandRequestSchema,
+  taskSessionCreationNewIntentRequestSchema,
+
+  taskSessionCreationPolicyRequestSchema,
+  taskSessionCreationContinueRequestSchema,
+  taskSessionCreationEditRequestSchema,
+  taskSessionCreationUndoRequestSchema,
+  taskSessionCreationRedoRequestSchema,
+  taskSessionCreationConfirmReviewRequestSchema,
+
   taskSessionCancelRequestSchema,
   taskSessionCreateAgentRequestSchema,
   taskSessionCreateManualRequestSchema,
@@ -146,17 +145,18 @@ export const ipcChannels = {
   historyGet: "history:get",
   historyList: "history:list",
   historySaveVideo: "history:save-video",
-  libraryApprove: "library:approve",
-  libraryDeny: "library:deny",
-  libraryGet: "library:get",
-  libraryHistory: "library:history",
-  libraryList: "library:list",
-  libraryMutate: "library:mutate",
-  libraryPending: "library:pending",
+  taskResourcesSettings: "task-resources:settings",
+  taskResourcesList: "task-resources:list",
+  taskResourcesResolve: "task-resources:resolve",
+  taskResourcesRead: "task-resources:read",
+  taskResourcesImport: "task-resources:import",
   projectCreate: "project:create",
   projectFileAgentReference: "project-files:agent-reference",
   projectFilePreview: "project-files:preview",
   projectFileReference: "project-files:reference",
+  workspaceGrantGet: "workspace-grant:get",
+  workspaceGrantUpdate: "workspace-grant:update",
+  workspaceFilesChanged: "workspace-files:changed",
   projectFilesList: "project-files:list",
   projectFolderOpen: "project-folder:open",
   projectList: "project:list",
@@ -164,11 +164,6 @@ export const ipcChannels = {
   projectRelocate: "project:relocate",
   projectRemove: "project:remove",
   projectRename: "project:rename",
-  renderStyleAgentPropose: "render-style:agent-propose",
-  renderStyleCreate: "render-style:create",
-  renderStyleList: "render-style:list",
-  renderStyleRemove: "render-style:remove",
-  renderStyleUpdate: "render-style:update",
   providerActionTransferCatalog: "provider:action-transfer-catalog",
   providerAgentDefaultSet: "provider:agent-default-set",
   providerCapabilityCatalog: "provider:capability-catalog",
@@ -209,6 +204,16 @@ export const ipcChannels = {
   taskStart: "task:start",
   taskSubscribe: "task:subscribe",
   taskSessionApprove: taskSessionIpcChannels.approve,
+  taskSessionCreationBudgetExpand: taskSessionIpcChannels.creationBudgetExpand,
+  taskSessionCreationNewIntent: taskSessionIpcChannels.creationNewIntent,
+
+  taskSessionCreationPolicy: taskSessionIpcChannels.creationPolicy,
+  taskSessionCreationContinue: taskSessionIpcChannels.creationContinue,
+  taskSessionCreationEdit: taskSessionIpcChannels.creationEdit,
+  taskSessionCreationUndo: taskSessionIpcChannels.creationUndo,
+  taskSessionCreationRedo: taskSessionIpcChannels.creationRedo,
+  taskSessionCreationConfirmReview: taskSessionIpcChannels.creationConfirmReview,
+
   taskSessionCancel: taskSessionIpcChannels.cancel,
   taskSessionCreateAgent: taskSessionIpcChannels.createAgent,
   taskSessionCreateManual: taskSessionIpcChannels.createManual,
@@ -303,6 +308,11 @@ const projectFileRequestSchema = z.object({
 }).strict();
 const projectFileReferenceRequestSchema = projectFileRequestSchema.extend({
   task_id: taskIdSchema,
+}).strict();
+const projectFileAgentReferenceRequestSchema = projectFileRequestSchema.extend({
+  workspace: taskWorkspaceSelectionSchema,
+  task_session_id: taskSessionIdSchema.optional(),
+  operation_id: z.string().min(1).max(128).regex(/^[a-z][a-z0-9._-]*$/u),
 }).strict();
 const projectFolderOpenRequestSchema = z.object({
   scope: workspaceFileScopeSchema,
@@ -708,6 +718,7 @@ const providerVoiceCatalogRequestSchema = z.object({
 }).strict();
 const taskStartRequestSchema = z
   .object({
+    task_session_id: taskSessionIdSchema.optional(),
     input: pipelineRequestSchema,
     task_id: taskIdSchema,
     workspace: taskWorkspaceSelectionSchema,
@@ -929,7 +940,96 @@ const responseSchemaWithError = <Value extends z.ZodType, ErrorSchema extends z.
 const responseSchema = <Value extends z.ZodType>(value: Value) =>
   responseSchemaWithError(value, ipcErrorSchema);
 
-export const ipcContract = {
+const taskSessionDetailResponseSchema: z.ZodType<
+  {ok:true;value:z.output<typeof taskSessionDetailViewSchema>}|{ok:false;error:z.output<typeof taskSessionDesktopErrorSchema>},
+  {ok:true;value:z.input<typeof taskSessionDetailViewSchema>}|{ok:false;error:z.input<typeof taskSessionDesktopErrorSchema>}
+> = responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema);
+
+const taskSessionContract = {
+  [ipcChannels.taskSessionCreationPolicy]: {
+    request: taskSessionCreationPolicyRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionCreationContinue]: {
+    request: taskSessionCreationContinueRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionCreationEdit]: {
+    request: taskSessionCreationEditRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionCreationUndo]: {
+    request: taskSessionCreationUndoRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionCreationRedo]: {
+    request: taskSessionCreationRedoRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionCreationConfirmReview]: {
+    request: taskSessionCreationConfirmReviewRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionCreationBudgetExpand]: {
+    request: taskSessionCreationBudgetExpandRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionCreationNewIntent]: {
+    request: taskSessionCreationNewIntentRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionApprove]: {
+    request: taskSessionApproveRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionCancel]: {
+    request: taskSessionCancelRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionCreateAgent]: {
+    request: taskSessionCreateAgentRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionCreateManual]: {
+    request: taskSessionCreateManualRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionDelete]: {
+    request: taskSessionDeleteRequestSchema,
+    response: responseSchemaWithError(taskSessionDeleteResultSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionGenerate]: {
+    request: taskSessionGenerateRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionGet]: {
+    request: taskSessionGetRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionList]: {
+    request: taskSessionListRequestSchema,
+    response: responseSchemaWithError(taskSessionPageViewSchema, taskSessionDesktopErrorSchema),
+  },
+  [ipcChannels.taskSessionReject]: {
+    request: taskSessionRejectRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionSend]: {
+    request: taskSessionSendRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionSubscribe]: {
+    event: taskSessionSubscriptionEventSchema,
+    request: taskSessionSubscribeRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+  [ipcChannels.taskSessionUpdate]: {
+    request: taskSessionUpdateRequestSchema,
+    response: taskSessionDetailResponseSchema,
+  },
+} as const;
+
+const coreIpcContract = {
   [ipcChannels.agentActivityForTask]: {
     request: agentActivityForTaskRequestSchema,
     response: responseSchemaWithError(
@@ -946,7 +1046,7 @@ export const ipcContract = {
     response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
   },
   [ipcChannels.agentDocumentImport]: {
-    request: emptyRequestSchema,
+    request: agentDocumentImportIpcSchema,
     response: responseSchemaWithError(agentDocumentViewSchema, agentDesktopErrorSchema),
   },
   [ipcChannels.agentDocumentRemove]: {
@@ -962,7 +1062,7 @@ export const ipcContract = {
     response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
   },
   [ipcChannels.agentSessionCurrent]: {
-    request: emptyRequestSchema,
+    request: agentCurrentSessionRequestSchema,
     response: responseSchemaWithError(agentCurrentSessionValueSchema, agentDesktopErrorSchema),
   },
   [ipcChannels.agentSubscribe]: {
@@ -1011,40 +1111,17 @@ export const ipcContract = {
     request: taskRequestSchema,
     response: responseSchema(historyVideoSaveResultSchema),
   },
-  [ipcChannels.libraryApprove]: {
-    request: z.object({ approval_id: libraryApprovalIdSchema }).strict(),
-    response: responseSchema(rendererLibraryMutationResultSchema),
-  },
-  [ipcChannels.libraryDeny]: {
-    request: z.object({ approval_id: libraryApprovalIdSchema }).strict(),
-    response: responseSchema(rendererLibraryDeniedSchema),
-  },
-  [ipcChannels.libraryGet]: {
-    request: z.object({ record_id: libraryRecordIdSchema }).strict(),
-    response: responseSchema(rendererLibraryDetailSchema),
-  },
-  [ipcChannels.libraryHistory]: {
-    request: z.object({ record_id: libraryRecordIdSchema }).strict(),
-    response: responseSchema(z.array(rendererLibraryAuditSchema).max(200)),
-  },
-  [ipcChannels.libraryList]: {
-    request: rendererLibraryListQuerySchema,
-    response: responseSchema(rendererLibraryPageSchema),
-  },
-  [ipcChannels.libraryMutate]: {
-    request: rendererLibraryMutationRequestSchema,
-    response: responseSchema(rendererLibraryMutationResultSchema),
-  },
-  [ipcChannels.libraryPending]: {
-    request: emptyRequestSchema,
-    response: responseSchema(z.array(rendererPendingLibraryApprovalSchema).max(100)),
-  },
+  [ipcChannels.taskResourcesSettings]: { request:settingsResourceRequestSchema,response:responseSchema(taskResourceResultSchema) },
+  [ipcChannels.taskResourcesList]: { request:taskResourceListSchema,response:responseSchema(taskResourceResultSchema) },
+  [ipcChannels.taskResourcesResolve]: { request:taskResourceResolveSchema,response:responseSchema(taskResourceResultSchema) },
+  [ipcChannels.taskResourcesRead]: { request:taskResourceReadSchema,response:responseSchema(taskResourceResultSchema) },
+  [ipcChannels.taskResourcesImport]: { request:taskResourceImportSchema,response:responseSchema(taskResourceResultSchema) },
   [ipcChannels.projectCreate]: {
     request: projectCreateRequestSchema,
     response: responseSchema(rendererProjectSummarySchema),
   },
   [ipcChannels.projectFileAgentReference]: {
-    request: projectFileRequestSchema,
+    request: projectFileAgentReferenceRequestSchema,
     response: responseSchema(agentDocumentViewSchema),
   },
   [ipcChannels.projectFilePreview]: {
@@ -1055,6 +1132,9 @@ export const ipcContract = {
     request: projectFileReferenceRequestSchema,
     response: responseSchema(projectResourceValueSchema),
   },
+  [ipcChannels.workspaceGrantGet]: { request: workspaceGrantGetSchema, response: responseSchema(workspaceGrantViewSchema) },
+  [ipcChannels.workspaceGrantUpdate]: { request: workspaceGrantUpdateSchema, response: responseSchema(workspaceGrantViewSchema) },
+  [ipcChannels.workspaceFilesChanged]: { request: emptyRequestSchema, response: responseSchema(emptyValueSchema), event: workspaceFilesChangedSchema },
   [ipcChannels.projectFilesList]: {
     request: projectFileListRequestSchema,
     response: responseSchema(projectFilePageSchema),
@@ -1084,26 +1164,6 @@ export const ipcContract = {
   [ipcChannels.projectRename]: {
     request: projectRenameRequestSchema,
     response: responseSchema(rendererProjectSummarySchema),
-  },
-  [ipcChannels.renderStyleAgentPropose]: {
-    request: renderStyleAgentRequestSchema,
-    response: responseSchema(renderStyleAgentProposalSchema),
-  },
-  [ipcChannels.renderStyleCreate]: {
-    request: renderStyleCreateInputSchema,
-    response: responseSchema(renderStyleRecordSchema),
-  },
-  [ipcChannels.renderStyleList]: {
-    request: emptyRequestSchema,
-    response: responseSchema(renderStyleCatalogSchema),
-  },
-  [ipcChannels.renderStyleRemove]: {
-    request: renderStyleRemoveInputSchema,
-    response: responseSchema(z.object({ removed: z.literal(true) }).strict()),
-  },
-  [ipcChannels.renderStyleUpdate]: {
-    request: renderStyleUpdateInputSchema,
-    response: responseSchema(renderStyleRecordSchema),
   },
   [ipcChannels.providerActionTransferCatalog]: {
     request: emptyRequestSchema,
@@ -1283,55 +1343,6 @@ export const ipcContract = {
     request: taskRequestSchema,
     response: responseSchema(taskValueSchema),
   },
-  [ipcChannels.taskSessionApprove]: {
-    request: taskSessionApproveRequestSchema,
-    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionCancel]: {
-    request: taskSessionCancelRequestSchema,
-    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionCreateAgent]: {
-    request: taskSessionCreateAgentRequestSchema,
-    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionCreateManual]: {
-    request: taskSessionCreateManualRequestSchema,
-    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionDelete]: {
-    request: taskSessionDeleteRequestSchema,
-    response: responseSchemaWithError(taskSessionDeleteResultSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionGenerate]: {
-    request: taskSessionGenerateRequestSchema,
-    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionGet]: {
-    request: taskSessionGetRequestSchema,
-    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionList]: {
-    request: taskSessionListRequestSchema,
-    response: responseSchemaWithError(taskSessionPageViewSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionReject]: {
-    request: taskSessionRejectRequestSchema,
-    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionSend]: {
-    request: taskSessionSendRequestSchema,
-    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionSubscribe]: {
-    event: taskSessionSubscriptionEventSchema,
-    request: taskSessionSubscribeRequestSchema,
-    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
-  },
-  [ipcChannels.taskSessionUpdate]: {
-    request: taskSessionUpdateRequestSchema,
-    response: responseSchemaWithError(taskSessionDetailViewSchema, taskSessionDesktopErrorSchema),
-  },
   [ipcChannels.templateList]: {
     request: emptyRequestSchema,
     response: responseSchema(
@@ -1364,6 +1375,10 @@ export const ipcContract = {
     response: responseSchema(updateStatusV1Schema),
   },
 } as const;
+
+export const ipcContract: typeof coreIpcContract & typeof taskSessionContract = {
+  ...coreIpcContract, ...taskSessionContract,
+};
 
 export type IpcRequest<C extends IpcChannel> = z.infer<
   (typeof ipcContract)[C]["request"]

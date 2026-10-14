@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@onepix/agent-contracts": "workspace:*",
+    "@onepix/application": "workspace:*",
     "@onepix/domain": "workspace:*",
     "@onepix/library-management": "workspace:*",
     "@onepix/media": "workspace:*",

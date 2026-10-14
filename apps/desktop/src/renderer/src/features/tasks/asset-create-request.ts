@@ -29,7 +29,8 @@ export interface AssetPipelineRequestDraft {
   readonly catalog: readonly RendererCapabilityCatalogEntry[];
   readonly concurrency: number;
   readonly intent: string;
-  readonly speech: DraftSpeechInput;
+  readonly speech?: DraftSpeechInput | null | undefined;
+  readonly narrationEnabled?: boolean | undefined;
   readonly targetDurationSeconds: number;
   readonly template: TemplateSummary;
   readonly templateParams?: NonNullable<AssetBasedInputV2["template_params"]>;
@@ -59,12 +60,12 @@ export function createAssetPipelineRequest(
     draft.textSelection,
     ["text"],
   );
-  const speechSelection = assertProviderSelectionAvailable(
-    draft.catalog,
-    draft.speech.selection,
-    ["speech"],
-  );
-  assertSpeechVoiceAuthority(draft.catalog, draft.speech, draft.voiceAuthority);
+  const narration = draft.narrationEnabled ?? true;
+  if (narration) {
+    if (!draft.speech) throw Error("Narration requires an exact speech selection");
+    assertProviderSelectionAvailable(draft.catalog, draft.speech.selection, ["speech"]);
+    assertSpeechVoiceAuthority(draft.catalog, draft.speech, draft.voiceAuthority);
+  }
   const input = createAssetBasedInput({
     analysis_selection: analysisSelection,
     ...(draft.animation === undefined ? {} : { animation: draft.animation }),
@@ -72,9 +73,9 @@ export function createAssetPipelineRequest(
     execution: { runninghub_concurrency: draft.concurrency },
     intent: draft.intent,
     schema_version: 2,
-    speech: { ...draft.speech, selection: speechSelection },
+    authoring: { schema_version: 1, narration, visual_kind: "image" },
+    speech: narration ? draft.speech : null,
     target_duration_seconds: draft.targetDurationSeconds,
-    template,
     ...(draft.templateParams === undefined
       ? {}
       : { template_params: draft.templateParams }),

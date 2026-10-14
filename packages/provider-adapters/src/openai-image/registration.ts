@@ -1,3 +1,4 @@
+import {openAiImageConfiguration} from "./configuration.js";
 import {
   safeProviderProfileV4Schema,
   type ModelDescriptor,
@@ -131,6 +132,7 @@ export function createOpenAiImageRegistration(
       transport_kinds: Object.freeze(["https"] as const),
     }),
     directMediaBindings: pinnedBindings,
+    image_configurations:{[MODEL_ID]:openAiImageConfiguration},
     dispose() {},
     models: pinnedProfile.models,
     profile_id: pinnedProfile.profile_id,

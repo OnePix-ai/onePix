@@ -1,4 +1,8 @@
+import {taskSourceSelectionsSchema,taskSessionIdSchema} from "@onepix/domain";
 import {
+  planningAttachmentOwnerReferenceSchema,
+  planningAttachmentImportFailureSchema,
+  planningAttachmentSelectionSchema,
   agentActivityEventSchema,
   agentActivitySnapshotSchema,
   agentCapabilityCatalogSchema,
@@ -133,6 +137,7 @@ export const agentAvailabilitySchema = z.discriminatedUnion("available", [
 
 export const agentGoalRequestIpcSchema = agentGoalRequestSchema.superRefine(
   (request, context) => {
+    if(request.source_guidance_context!==undefined)context.addIssue({code:"custom",path:["source_guidance_context"],message:"Planning resource scope is host-owned"});
     if (
       Object.hasOwn(request.constraints, "task_creation_defaults") &&
       !taskCreationDefaultsSchema.safeParse(
@@ -148,10 +153,12 @@ export const agentGoalRequestIpcSchema = agentGoalRequestSchema.superRefine(
   },
 );
 
-export const agentPlanRequestIpcSchema = z.object({
-  request: agentGoalRequestIpcSchema,
-  workspace: taskWorkspaceSelectionSchema,
-}).strict();
+export const agentPlanningSubmittedRequestSchema=z.object({task_session_id:taskSessionIdSchema.optional(),request:agentGoalRequestIpcSchema,workspace:taskWorkspaceSelectionSchema}).strict();
+export const agentPlanningControlSchema=z.object({owner:planningAttachmentOwnerReferenceSchema.optional(),plan_operation_id:planningAttachmentSelectionSchema.shape.plan_operation_id,receipts:planningAttachmentSelectionSchema.shape.receipts}).strict();
+export const agentDocumentImportIpcSchema=z.object({workspace:taskWorkspaceSelectionSchema,task_session_id:taskSessionIdSchema.optional(),operation_id:planningAttachmentSelectionSchema.shape.plan_operation_id,owner:planningAttachmentOwnerReferenceSchema.optional()}).strict();
+export const agentPlanRequestIpcSchema=agentPlanningSubmittedRequestSchema.extend({planning:agentPlanningControlSchema.optional()}).strict();
+/** Utility transport accepts only Main's immutable admission, never the renderer's control token. */
+export const agentPlanRequestHostSchema=agentPlanningSubmittedRequestSchema.extend({host_selection:planningAttachmentSelectionSchema}).strict();
 
 export const agentSessionRequestSchema = z.object({
   agent_session_id: agentSessionIdSchema,
@@ -192,6 +199,7 @@ export const agentDocumentViewSchema = z.object({
   document_id: publicIdentifierSchema,
   scope: agentContextScopeSchema,
   source_sha256: sha256Schema,
+  attachment:z.object({owner:planningAttachmentOwnerReferenceSchema,operation_id:planningAttachmentSelectionSchema.shape.plan_operation_id,receipt_digest:sha256Schema}).strict().optional(),
 }).strict();
 
 const agentToolReferenceViewSchema = z.object({
@@ -331,6 +339,7 @@ export const agentSessionViewSchema = z.object({
   revision: z.number().int().min(0),
   schema_version: z.literal(1),
   selected_skills: z.array(agentSkillReferenceViewSchema).max(MAX_AGENT_SKILLS).optional(),
+  source_guidance:taskSourceSelectionsSchema.optional(),
   status: agentSessionStatusViewSchema,
   updated_at: isoDateTimeSchema,
 }).strict().superRefine((session, context) => {
@@ -386,7 +395,55 @@ export const agentSessionViewSchema = z.object({
   }
 });
 
+export const agentPlanningRecoveryRequestSchema = z.object({
+  workspace: taskWorkspaceSelectionSchema,
+  task_session_id: taskSessionIdSchema.optional(),
+}).strict();
+export const agentCurrentSessionRequestSchema = z.object({
+  planning: agentPlanningRecoveryRequestSchema.optional(),
+}).strict();
+export const agentCurrentHostRequestSchema = z.object({
+  host_selections: z.array(planningAttachmentSelectionSchema).max(1024),
+}).strict().superRefine((request, context) => {
+  const seen = new Set<string>();
+  for (const selection of request.host_selections) {
+    const key = `${selection.owner_id}:${selection.plan_operation_id}`;
+    if (seen.has(key)) context.addIssue({ code: "custom", message: "Duplicate original selection" });
+    seen.add(key);
+  }
+});
+const originalPlanningStateFields = {
+  owner_id: publicIdentifierSchema,
+  plan_operation_id: publicIdentifierSchema,
+};
+export const agentPlanningStateSchema = z.discriminatedUnion("status", [
+  z.object({ ...originalPlanningStateFields, status: z.literal("unknown") }).strict(),
+  z.object({ ...originalPlanningStateFields, status: z.literal("available"), session: agentSessionViewSchema }).strict(),
+]);
+export const agentPlanningRecoverySchema = z.object({
+  owner: planningAttachmentOwnerReferenceSchema,
+  imports: z.array(z.object({
+    operation_id: publicIdentifierSchema,
+    status: z.enum(["pending", "cancelled", "committed", "failed", "unknown"]),
+    failure: planningAttachmentImportFailureSchema.optional(),
+    kind: z.enum(["file_picker", "project_file"]).optional(),
+    receipt_digest: sha256Schema.optional(),
+    document: agentDocumentViewSchema.optional(),
+  }).strict().refine(value => (value.status === "committed") === (value.receipt_digest !== undefined),
+    "Only committed imports carry receipt proof")
+    .refine(value => (value.status === "failed") === (value.failure !== undefined),
+      "Only failed imports carry a refusal diagnostic")
+    .refine(value => value.document === undefined || value.status === "committed",
+      "Only committed imports can be selectable documents")).max(1024),
+  plans: z.array(z.discriminatedUnion("status", [
+    z.object({plan_operation_id:publicIdentifierSchema,status:z.literal("unknown")}).strict(),
+    z.object({plan_operation_id:publicIdentifierSchema,status:z.literal("admitted"),selection:planningAttachmentSelectionSchema}).strict(),
+  ])).max(1024),
+}).strict();
+
 export const agentCurrentSessionValueSchema = z.object({
+  planning_states: z.array(agentPlanningStateSchema).max(1024).optional(),
+  planning_recovery: agentPlanningRecoverySchema.optional(),
   activity: z.lazy(() => agentActivitySnapshotViewSchema).optional(),
   availability: agentAvailabilitySchema,
   session: agentSessionViewSchema.nullable(),
@@ -449,6 +506,7 @@ export const agentDesktopErrorCodeSchema = z.enum([
   "invalid_model_output",
   "invalid_request",
   "over_budget",
+  "operation_unknown",
   "provider_error",
   "session_not_found",
   "stale_context",
@@ -472,8 +530,13 @@ export type AgentActivityStatusEventV1 = z.infer<typeof agentActivityStatusEvent
 export type AgentApprovalDecisionV1 = z.infer<typeof agentApprovalDecisionIpcSchema>;
 export type AgentApprovalDecisionIpcV1 = z.infer<typeof agentApprovalDecisionIpcSchema>;
 export type AgentCurrentSessionValueV1 = z.infer<typeof agentCurrentSessionValueSchema>;
+export type AgentCurrentHostRequestV1 = z.infer<typeof agentCurrentHostRequestSchema>;
+export type AgentPlanningStateV1 = z.infer<typeof agentPlanningStateSchema>;
 export type AgentDesktopErrorV1 = z.infer<typeof agentDesktopErrorSchema>;
 export type AgentDocumentRemoveRequestV1 = z.infer<typeof agentDocumentRemoveRequestSchema>;
+export type AgentDocumentImportIpcV1=z.infer<typeof agentDocumentImportIpcSchema>;
+export type AgentPlanningSubmittedRequestV1=z.infer<typeof agentPlanningSubmittedRequestSchema>;
+export type AgentPlanRequestHostV1=z.infer<typeof agentPlanRequestHostSchema>;
 export type AgentDocumentViewV1 = z.infer<typeof agentDocumentViewSchema>;
 export type AgentGoalRequestV1 = z.infer<typeof agentGoalRequestIpcSchema>;
 export type AgentIpcChannel = (typeof agentIpcChannels)[keyof typeof agentIpcChannels];
@@ -484,3 +547,6 @@ export type AgentSessionRequestV1 = z.infer<typeof agentSessionRequestSchema>;
 export type AgentSessionViewV1 = z.infer<typeof agentSessionViewSchema>;
 export type AgentStatusEventV1 = z.infer<typeof agentStatusEventSchema>;
 export type AgentSubscriptionEventV1 = z.infer<typeof agentSubscriptionEventSchema>;
+
+export type AgentCurrentSessionRequestV1 = z.infer<typeof agentCurrentSessionRequestSchema>;
+export type AgentPlanningRecoveryV1 = z.infer<typeof agentPlanningRecoverySchema>;

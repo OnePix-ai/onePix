@@ -1,3 +1,5 @@
+import type { WorkspaceAuthority } from "./workspace-authority.js";
+import type { TaskResourceUtilityClient } from "./task-resource-utility-client.js";
 import {
   actionTransferInputSchema,
   assetBasedInputSchema,
@@ -6,12 +8,14 @@ import {
   standardInputSchema,
 } from "@onepix/application";
 import {
+  agentDocumentViewSchema,
   batchActivitySchema,
   historyDetailSchema,
   historyDeleteResultSchema,
   historyExportGrantSchema,
   historyExportResultSchema,
   historyMediaRefSchema,
+  taskResourceResultSchema,
   historyUtilityDetailSchema,
   historyVideoSaveGrantSchema,
   historyVideoSaveResultSchema,
@@ -40,14 +44,6 @@ import {
   type HistoryUtilityDetailV1,
   type HistoryVideoSaveGrantV1,
   type HistoryVideoSaveResultV1,
-  type LibraryMutationResultV1,
-  type RendererLibraryAuditV1,
-  type RendererLibraryDetailV1,
-  type RendererLibraryListQueryV1,
-  type RendererLibraryMutationRequestV1,
-  type RendererLibraryPageV1,
-  type RendererPendingLibraryApprovalV1,
-  type RenderStyleCatalogV2,
   type SearchConnectorId,
   type SearchConnectorSettingsViewV1,
   type SearchConnectorTestResultV1,
@@ -66,20 +62,12 @@ import {
 import {
   onePixErrorCodeSchema,
   playbackRefSchema,
-  renderStyleAgentCatalogSnapshotSchema,
   resourceRefSchema,
   type ArtifactRef,
   type PipelineRequestV1,
   type PlaybackRef,
   type PreviewRef,
   type ResourceRef,
-  type RenderStyleAgentCatalogSnapshotV2,
-  type RenderStyleAgentProposalV2,
-  type RenderStyleAgentRequestV2,
-  type RenderStyleCreateInputV2,
-  type RenderStyleRecordV2,
-  type RenderStyleRemoveInputV2,
-  type RenderStyleUpdateInputV2,
   type TaskId,
 } from "@onepix/domain";
 import {
@@ -226,33 +214,8 @@ export interface IpcHandlerDependencies {
       signal?: AbortSignal,
     ): Promise<HistoryVideoSaveResultV1>;
   };
-  libraryUtility: {
-    approve(
-      approvalId: string,
-      signal?: AbortSignal,
-    ): Promise<LibraryMutationResultV1>;
-    deny(
-      approvalId: string,
-      signal?: AbortSignal,
-    ): Promise<{ readonly denied: true }>;
-    get(
-      recordId: string,
-      signal?: AbortSignal,
-    ): Promise<RendererLibraryDetailV1>;
-    history(
-      recordId: string,
-      signal?: AbortSignal,
-    ): Promise<readonly RendererLibraryAuditV1[]>;
-    list(
-      query: RendererLibraryListQueryV1,
-      signal?: AbortSignal,
-    ): Promise<RendererLibraryPageV1>;
-    mutate(
-      request: RendererLibraryMutationRequestV1,
-      signal?: AbortSignal,
-    ): Promise<LibraryMutationResultV1>;
-    pending(signal?: AbortSignal): Promise<readonly RendererPendingLibraryApprovalV1[]>;
-  };
+  taskResources?: Pick<TaskResourceUtilityClient,"invoke">;
+
   resourceUsage: {
     load(
       taskId: TaskId,
@@ -303,6 +266,7 @@ export interface IpcHandlerDependencies {
     authorize(preview: PreviewRef): Promise<void>;
     revoke(previewId: string): void;
   };
+  workspace?: Pick<WorkspaceAuthority, "viewGrant" | "updateGrant">;
   project: Pick<
     ProjectService,
     | "create"
@@ -314,6 +278,7 @@ export interface IpcHandlerDependencies {
     | "openFolder"
     | "pickFolder"
     | "previewFile"
+    | "planningFileSource"
     | "referenceFile"
     | "referenceFileForAgentOwned"
     | "relocate"
@@ -321,17 +286,6 @@ export interface IpcHandlerDependencies {
     | "rename"
     | "renameTask"
   >;
-  renderStyles: {
-    create(input: RenderStyleCreateInputV2, signal?: AbortSignal): Promise<RenderStyleRecordV2>;
-    list(signal?: AbortSignal): Promise<RenderStyleCatalogV2>;
-    propose(
-      request: RenderStyleAgentRequestV2,
-      snapshot: RenderStyleAgentCatalogSnapshotV2,
-      signal?: AbortSignal,
-    ): Promise<RenderStyleAgentProposalV2>;
-    remove(input: RenderStyleRemoveInputV2, signal?: AbortSignal): Promise<{ readonly removed: true }>;
-    update(input: RenderStyleUpdateInputV2, signal?: AbortSignal): Promise<RenderStyleRecordV2>;
-  };
   providerCatalog: { list(): Promise<unknown> | unknown };
   rendererCapabilityCatalog?: { current(): unknown } | undefined;
   providerTemplateCatalog: {
@@ -468,7 +422,8 @@ interface SenderEntry {
   readonly frame: TrustedSenderSnapshot;
   readonly historyMediaAccesses: Map<string, Set<ActiveHistoryMediaAccess>>;
   readonly historyRequests: Map<AbortController, string | null>;
-  readonly libraryRequests: Set<AbortController>;
+  readonly resourceRequests: Set<AbortController>;
+  stylePreviewEpoch: number;
   readonly pendingBatchEvents: Map<string, unknown[]>;
   pendingPreview: PendingPreview | undefined;
   readonly playbackAccesses: Map<string, ActivePlaybackAccess>;
@@ -651,26 +606,6 @@ function historyIpcFailure(error: unknown): IpcFailure {
   return new IpcFailure(code, message);
 }
 
-function libraryIpcFailure(error: unknown): IpcFailure {
-  const code = error !== null && typeof error === "object" && "code" in error
-    ? error.code
-    : undefined;
-  switch (code) {
-    case "APPROVAL_FAILED":
-      return new IpcFailure(code, "Library approval unavailable");
-    case "INPUT_INVALID":
-      return new IpcFailure(code, "Invalid request");
-    case "NOT_FOUND":
-      return new IpcFailure(code, "Library record unavailable");
-    case "TASK_CANCELLED":
-      return new IpcFailure(code, "Library request cancelled");
-    case "TASK_INTERRUPTED":
-      return new IpcFailure(code, "Library service unavailable");
-    default:
-      return new IpcFailure("STORAGE_FAILED", "Library operation failed");
-  }
-}
-
 const projectFailureCodes = new Set([
   "PROJECT_CONFLICT",
   "PROJECT_FILE_INVALID_NODE",
@@ -712,36 +647,6 @@ function projectIpcFailure(
     : undefined;
 }
 
-const renderStyleFailureCodes = new Set([
-  "RENDER_STYLE_AGENT_UNAVAILABLE",
-  "RENDER_STYLE_BASE_NOT_FOUND",
-  "RENDER_STYLE_CONFLICT",
-  "RENDER_STYLE_NAME_CONFLICT",
-  "RENDER_STYLE_NOT_FOUND",
-  "RENDER_STYLE_STORAGE_UNAVAILABLE",
-]);
-
-const renderStyleFailureChannels = new Set<IpcChannel>([
-  ipcChannels.renderStyleAgentPropose,
-  ipcChannels.renderStyleCreate,
-  ipcChannels.renderStyleList,
-  ipcChannels.renderStyleRemove,
-  ipcChannels.renderStyleUpdate,
-]);
-
-function renderStyleIpcFailure(
-  channel: IpcChannel,
-  error: unknown,
-): IpcFailure | undefined {
-  if (!renderStyleFailureChannels.has(channel)) return undefined;
-  const code = error !== null && typeof error === "object" && "code" in error
-    ? error.code
-    : undefined;
-  return typeof code === "string" && renderStyleFailureCodes.has(code)
-    ? new IpcFailure(code, "Render style operation failed")
-    : undefined;
-}
-
 class HandlerRegistration implements Registration {
   readonly #agentHandlers: AgentIpcHandlers;
   readonly #taskSessionHandlers: TaskSessionIpcHandlers | undefined;
@@ -754,6 +659,7 @@ class HandlerRegistration implements Registration {
   readonly #pendingPreviews = new Map<string, PendingPreview>();
   #providerWriteLane: Promise<void> = Promise.resolve();
   readonly #taskQueues = new Map<string, Promise<void>>();
+  readonly #workerInterruptions = new Map<TaskId, string>();
   readonly #terminalTasks = new Map<
     string,
     "cancelled" | "completed" | "failed"
@@ -789,6 +695,7 @@ class HandlerRegistration implements Registration {
       ? undefined
       : new TaskSessionIpcHandlers({
           ...dependencies.taskSession,
+          previewAccess: dependencies.previewAccess,
           appOrigin: dependencies.appOrigin,
           frameResolver: dependencies.frameResolver,
           senderLifecycle: dependencies.senderLifecycle,
@@ -1007,7 +914,8 @@ class HandlerRegistration implements Registration {
       frame,
       historyMediaAccesses: new Map(),
       historyRequests: new Map(),
-      libraryRequests: new Set(),
+      resourceRequests: new Set(),
+      stylePreviewEpoch: 0,
       pendingBatchEvents: new Map(),
       pendingPreview: undefined,
       pendingTaskEvents: new Map(),
@@ -1115,6 +1023,7 @@ class HandlerRegistration implements Registration {
     this.#terminalBatches.clear();
     this.#unownedBatchActivities.clear();
     this.#taskQueues.clear();
+    this.#workerInterruptions.clear();
     this.#terminalTasks.clear();
     const unsubscribe = this.#utilityUnsubscribe;
     this.#utilityUnsubscribe = undefined;
@@ -1272,52 +1181,40 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
-      case ipcChannels.libraryList:
-        return this.#runLibraryRequest(sender, frame, send, (signal) =>
-          this.#dependencies.libraryUtility.list(
-            request as RendererLibraryListQueryV1,
-            signal,
-          )
-        );
-      case ipcChannels.libraryGet:
-        return this.#runLibraryRequest(sender, frame, send, (signal) =>
-          this.#dependencies.libraryUtility.get(
-            (request as IpcRequest<typeof ipcChannels.libraryGet>).record_id,
-            signal,
-          )
-        );
-      case ipcChannels.libraryHistory:
-        return this.#runLibraryRequest(sender, frame, send, (signal) =>
-          this.#dependencies.libraryUtility.history(
-            (request as IpcRequest<typeof ipcChannels.libraryHistory>).record_id,
-            signal,
-          )
-        );
-      case ipcChannels.libraryMutate:
-        return this.#runLibraryRequest(sender, frame, send, (signal) =>
-          this.#dependencies.libraryUtility.mutate(
-            request as RendererLibraryMutationRequestV1,
-            signal,
-          )
-        );
-      case ipcChannels.libraryApprove:
-        return this.#runLibraryRequest(sender, frame, send, (signal) =>
-          this.#dependencies.libraryUtility.approve(
-            (request as IpcRequest<typeof ipcChannels.libraryApprove>).approval_id,
-            signal,
-          )
-        );
-      case ipcChannels.libraryDeny:
-        return this.#runLibraryRequest(sender, frame, send, (signal) =>
-          this.#dependencies.libraryUtility.deny(
-            (request as IpcRequest<typeof ipcChannels.libraryDeny>).approval_id,
-            signal,
-          )
-        );
-      case ipcChannels.libraryPending:
-        return this.#runLibraryRequest(sender, frame, send, (signal) =>
-          this.#dependencies.libraryUtility.pending(signal)
-        );
+      case ipcChannels.taskResourcesSettings:
+      case ipcChannels.taskResourcesList:
+      case ipcChannels.taskResourcesResolve:
+      case ipcChannels.taskResourcesRead:
+      case ipcChannels.taskResourcesImport:
+        return this.#runResourceRequest(sender,frame,send,async signal=>{
+          const client=this.#dependencies.taskResources;if(!client)throw Error("recovery_required");
+          if(channel===ipcChannels.taskResourcesSettings){
+            const input=request as IpcRequest<typeof ipcChannels.taskResourcesSettings>;
+            const previewEntry=input.action.kind==="style_preview_media"?this.#getOrCreateEntry(sender,frame,send):undefined;
+            const previewEpoch=previewEntry?++previewEntry.stylePreviewEpoch:undefined;
+            const result=await client.invoke({...input,kind:"settings"},signal);
+            if(input.action.kind!=="style_preview_media")return result;
+            if(result.kind!=="settings"||result.value.kind!=="style_preview_media_descriptor")throw new IpcFailure("STORAGE_FAILED","Style preview is unavailable");
+            const entry=previewEntry!;
+            if(entry.stylePreviewEpoch!==previewEpoch)throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE","Style preview request was superseded");
+            const videoDescriptor=result.value.video,thumbnailDescriptor=result.value.thumbnail;
+            if(videoDescriptor.task_id!==thumbnailDescriptor.task_id)throw new IpcFailure("STORAGE_FAILED","Style preview media belongs to another task");
+            const accesses:ActiveHistoryMediaAccess[]=[];
+            try{
+              const video=await this.#dependencies.historyMediaAccess.authorize(videoDescriptor);accesses.push(video.access);this.#requireLiveEntry(entry);if(entry.stylePreviewEpoch!==previewEpoch)throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE","Style preview request was superseded");
+              const thumbnail=await this.#dependencies.historyMediaAccess.authorize(thumbnailDescriptor);accesses.push(thumbnail.access);this.#requireLiveEntry(entry);if(entry.stylePreviewEpoch!==previewEpoch)throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE","Style preview request was superseded");
+              const projected=taskResourceResultSchema.parse({kind:"settings",value:{kind:"style_preview_media",video:video.reference,thumbnail:thumbnail.reference}});
+              const prior=entry.historyMediaAccesses.get(videoDescriptor.task_id);
+              if(prior){for(const access of prior)this.#revokeHistoryMedia(access);}
+              entry.historyMediaAccesses.set(videoDescriptor.task_id,new Set(accesses));
+              return projected;
+            }catch(error){for(const access of accesses)this.#revokeHistoryMedia(access);throw error;}
+          }
+          if(channel===ipcChannels.taskResourcesList){const input=request as IpcRequest<typeof ipcChannels.taskResourcesList>;return client.invoke({...input,kind:"list",resource_kind:input.kind},signal);}
+          if(channel===ipcChannels.taskResourcesResolve)return client.invoke({...request as IpcRequest<typeof ipcChannels.taskResourcesResolve>,kind:"resolve"},signal);
+          if(channel===ipcChannels.taskResourcesRead)return client.invoke({...request as IpcRequest<typeof ipcChannels.taskResourcesRead>,kind:"read"},signal);
+          return client.invoke({...request as IpcRequest<typeof ipcChannels.taskResourcesImport>,kind:"import"},signal);
+        });
       case ipcChannels.projectPickFolder:
         return await this.#runProjectRequest(sender, frame, send, async () =>
           await this.#dependencies.project.pickFolder() ?? {}
@@ -1372,6 +1269,20 @@ class HandlerRegistration implements Registration {
             projectRequest.expected_revision,
           )
         );
+      }
+      case ipcChannels.workspaceGrantGet: {
+        const value = request as IpcRequest<typeof ipcChannels.workspaceGrantGet>;
+        return this.#runProjectRequest(sender, frame, send, () => {
+          if (!this.#dependencies.workspace) throw new Error("workspace_unavailable");
+          return this.#dependencies.workspace.viewGrant(value.task_session_id);
+        });
+      }
+      case ipcChannels.workspaceGrantUpdate: {
+        const value = request as IpcRequest<typeof ipcChannels.workspaceGrantUpdate>;
+        return this.#runProjectRequest(sender, frame, send, () => {
+          if (!this.#dependencies.workspace) throw new Error("workspace_unavailable");
+          return this.#dependencies.workspace.updateGrant(value.task_session_id, value.expected_revision, value.writable_prefixes, value.revoked, value.source_read_revoked);
+        });
       }
       case ipcChannels.projectFilesList: {
         const projectRequest = request as IpcRequest<
@@ -1718,7 +1629,16 @@ class HandlerRegistration implements Registration {
           request as IpcRequest<typeof ipcChannels.taskStart>
         ).workspace;
         this.#validatePreparedPipelineRequest(prepared, pipelineRequest);
+        const taskSessionId = (request as IpcRequest<typeof ipcChannels.taskStart>).task_session_id;
+        if (taskSessionId !== undefined) {
+          const client = this.#dependencies.taskSession?.client;
+          if (client === undefined) throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Session ownership unavailable");
+          const session = await client.get({schema_version:1,task_session_id:taskSessionId});
+          this.#requireLiveEntry(entry);
+          if (session.project_id !== workspace.project_id || session.output_policy !== workspace.output_policy) throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Session workspace mismatch");
+        }
         const command = parseCommand({
+          ...(taskSessionId === undefined ? {} : { task_session_id: taskSessionId }),
           ...this.#commandMetadata(),
           input: pipelineRequest,
           task_id: taskId,
@@ -1795,80 +1715,6 @@ class HandlerRegistration implements Registration {
         this.#addSubscription(sender, frame, send, taskId);
         return { task_id: taskId };
       }
-      case ipcChannels.renderStyleList:
-        return this.#runProjectRequest(sender, frame, send, (signal) =>
-          this.#dependencies.renderStyles.list(signal)
-        );
-      case ipcChannels.renderStyleCreate:
-        return this.#runProjectRequest(sender, frame, send, async (signal) => {
-          const created = await this.#dependencies.renderStyles.create(
-            request as IpcRequest<typeof ipcChannels.renderStyleCreate>,
-            signal,
-          );
-          this.#templateCatalogPromise = undefined;
-          return created;
-        });
-      case ipcChannels.renderStyleUpdate:
-        return this.#runProjectRequest(sender, frame, send, async (signal) => {
-          const updated = await this.#dependencies.renderStyles.update(
-            request as IpcRequest<typeof ipcChannels.renderStyleUpdate>,
-            signal,
-          );
-          this.#templateCatalogPromise = undefined;
-          return updated;
-        });
-      case ipcChannels.renderStyleRemove:
-        return this.#runProjectRequest(sender, frame, send, async (signal) => {
-          const removed = await this.#dependencies.renderStyles.remove(
-            request as IpcRequest<typeof ipcChannels.renderStyleRemove>,
-            signal,
-          );
-          this.#templateCatalogPromise = undefined;
-          return removed;
-        });
-      case ipcChannels.renderStyleAgentPropose:
-        return this.#runProjectRequest(sender, frame, send, async (signal) => {
-          const catalog = await this.#dependencies.renderStyles.list(signal);
-          const builtins = catalog.builtins.map((style) => ({
-            bundle: {
-              digest: style.digest,
-              id: style.id,
-              version: style.version,
-            },
-            canvas: style.canvas,
-            category: style.category,
-            compatible_inputs: style.agentMetadata.compatibleInputs,
-            display_name: style.displayName,
-            summary: style.agentMetadata.summary,
-            tags: style.agentMetadata.tags,
-            visual_traits: style.agentMetadata.visualTraits,
-          }));
-          const snapshot = renderStyleAgentCatalogSnapshotSchema.parse({
-            builtins,
-            managed: catalog.managed.map((record) => {
-              const base = builtins.find(({ bundle }) =>
-                bundle.digest === record.base_bundle.digest &&
-                bundle.id === record.base_bundle.id &&
-                bundle.version === record.base_bundle.version
-              );
-              if (base === undefined) throw new Error("render_style_base_unavailable");
-              return { base, record };
-            }),
-            schema_version: 2,
-          });
-          try {
-            return await this.#dependencies.renderStyles.propose(
-              request as IpcRequest<typeof ipcChannels.renderStyleAgentPropose>,
-              snapshot,
-              signal,
-            );
-          } catch {
-            throw new IpcFailure(
-              "RENDER_STYLE_AGENT_UNAVAILABLE",
-              "Render style Agent unavailable",
-            );
-          }
-        });
       case ipcChannels.templateList:
         this.#requireActive();
         return { templates: await this.#listTemplates() };
@@ -1963,10 +1809,6 @@ class HandlerRegistration implements Registration {
       if (projectFailure !== undefined) {
         return failure(channel, projectFailure.code, projectFailure.message);
       }
-      const renderStyleFailure = renderStyleIpcFailure(channel, error);
-      if (renderStyleFailure !== undefined) {
-        return failure(channel, renderStyleFailure.code, renderStyleFailure.message);
-      }
       return failure(channel, "DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     }
   }
@@ -2012,12 +1854,11 @@ class HandlerRegistration implements Registration {
       }
     }
     entry.historyRequests.clear();
-    for (const controller of entry.libraryRequests) {
-      if (!controller.signal.aborted) {
-        controller.abort(new DOMException("Library request revoked", "AbortError"));
-      }
+    for (const controller of entry.resourceRequests) {
+      if (!controller.signal.aborted) controller.abort(new DOMException("Resource request revoked", "AbortError"));
     }
-    entry.libraryRequests.clear();
+    entry.resourceRequests.clear();
+
     for (const accesses of entry.historyMediaAccesses.values()) {
       for (const access of accesses) this.#revokeHistoryMedia(access);
     }
@@ -2128,8 +1969,20 @@ class HandlerRegistration implements Registration {
                 : { media: await authorize(frameSummary.media) }),
             });
           }
+          const interruptedAt = this.#workerInterruptions.get(taskId);
+          const interrupted = interruptedAt !== undefined && detail.summary.task_id === taskId &&
+            (detail.summary.status === "running" || detail.summary.status === "pending") &&
+            Date.parse(detail.summary.updated_at) <= Date.parse(interruptedAt);
+          if (interruptedAt !== undefined && !interrupted) this.#workerInterruptions.delete(taskId);
           const projected = historyDetailSchema.parse({
             ...detail,
+            // This host observed its worker exit. The original JSON and media
+            // stay untouched; explicit resume still acquires the exact task lease.
+            ...(interrupted ? {
+              summary: { ...detail.summary, diagnostic_code: "TASK_INTERRUPTED",
+                resumable: true, status: "interrupted", updated_at: interruptedAt },
+              terminal_diagnostic: { code: "TASK_INTERRUPTED", message: "Task interrupted", retryable: true },
+            } : {}),
             ...(finalMedia === undefined ? {} : { final_media: finalMedia }),
             frames,
           });
@@ -2330,7 +2183,7 @@ class HandlerRegistration implements Registration {
     }
   }
 
-  async #runLibraryRequest<T>(
+  async #runResourceRequest<T>(
     sender: IpcSender,
     frame: TrustedSenderSnapshot,
     send: (channel: string, value: unknown) => void,
@@ -2339,19 +2192,18 @@ class HandlerRegistration implements Registration {
     this.#requireUtilityReady();
     const entry = this.#getOrCreateEntry(sender, frame, send);
     const controller = new AbortController();
-    entry.libraryRequests.add(controller);
+    entry.resourceRequests.add(controller);
     try {
       const value = await operation(controller.signal);
       this.#requireLiveEntry(entry);
       return value;
     } catch (error) {
-      if (!entry.active) {
-        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
-      }
+      if (!entry.active) throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
       if (error instanceof IpcFailure) throw error;
-      throw libraryIpcFailure(error);
+      if (controller.signal.aborted) throw new IpcFailure("TASK_CANCELLED", "Resource request cancelled");
+      throw new IpcFailure("STORAGE_FAILED", "Resource operation failed");
     } finally {
-      entry.libraryRequests.delete(controller);
+      entry.resourceRequests.delete(controller);
     }
   }
 
@@ -2604,19 +2456,45 @@ class HandlerRegistration implements Registration {
   ): Promise<AgentDocumentViewV1> {
     this.#requireActive();
     const entry = this.#getOrCreateEntry(sender, frame, send);
-    const reference = await this.#dependencies.project.referenceFileForAgentOwned(
-      request.scope,
-      request.node_id,
-    );
-    try {
+    return this.#runProjectRequest(sender, frame, send, async signal => {
+      const owner = await this.#dependencies.agent.documentImport.beginDraft({
+        workspace: request.workspace,
+        ...(request.task_session_id ? { task_session_id: request.task_session_id } : {}),
+      }, signal);
       this.#requireLiveEntry(entry);
-      return reference.view;
-    } catch (error) {
-      await this.#dependencies.project.deleteAgentReferenceIfOwned(
-        reference.ownership,
-      ).catch(() => undefined);
-      throw error;
-    }
+      const imported = await this.#dependencies.agent.documentImport.importProjectDocument(
+        { owner, operation_id: request.operation_id },
+        {
+          node_id: request.node_id,
+          scope: request.scope.kind === "global"
+            ? { kind: "global" }
+            : { kind: "project", project_id: request.scope.project_id },
+          bind: async () => {
+            this.#requireLiveEntry(entry);
+            const source = await this.#dependencies.project.planningFileSource(
+              request.scope, request.node_id,
+            );
+            this.#requireLiveEntry(entry);
+            return source;
+          },
+        },
+        signal,
+      );
+      this.#requireLiveEntry(entry);
+      return agentDocumentViewSchema.parse({
+        document_id: imported.document_id,
+        display_label: imported.display_label,
+        source_sha256: imported.source_sha256,
+        scope: imported.scope === "user:global"
+          ? { kind: "user", id: "global" }
+          : { kind: "project", id: imported.scope.slice("project:".length) },
+        attachment: {
+          owner,
+          operation_id: imported.receipt.operation_id,
+          receipt_digest: imported.receipt.receipt_digest,
+        },
+      });
+    });
   }
 
   async #selectAssets(
@@ -2784,7 +2662,7 @@ class HandlerRegistration implements Registration {
     ) {
       try {
         const input = standardInputSchema.parse(request.input);
-        references = [input.speech.reference_audio, input.bgm.music].filter(
+        references = [input.speech?.reference_audio ?? null, input.bgm.music, ...(input.authoring?.shots?.flatMap(shot => shot.source ? [shot.source] : []) ?? [])].filter(
           (reference): reference is ResourceRef => reference !== null,
         );
       } catch {
@@ -2798,7 +2676,7 @@ class HandlerRegistration implements Registration {
         const input = assetBasedInputSchema.parse(request.input);
         references = [
           ...input.assets.map((asset) => asset.resource),
-          input.speech.reference_audio,
+          input.speech?.reference_audio ?? null,
           input.bgm.music,
         ].filter((reference): reference is ResourceRef => reference !== null);
       } catch {
@@ -2813,7 +2691,7 @@ class HandlerRegistration implements Registration {
         references = [
           input.character,
           ...(input.mode === "product" ? [input.product] : []),
-          input.speech.reference_audio,
+          input.speech?.reference_audio ?? null,
         ].filter((reference): reference is ResourceRef => reference !== null);
       } catch {
         throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
@@ -3012,6 +2890,13 @@ class HandlerRegistration implements Registration {
     const taskEvent = parsed.data;
     if (!this.#hasTaskOwner(taskEvent.task_id)) {
       return;
+    }
+    if (taskEvent.type === "task.interrupted" && !this.#terminalTasks.has(taskEvent.task_id)) {
+      this.#workerInterruptions.set(taskEvent.task_id, taskEvent.timestamp);
+    } else if (taskEvent.type === "task.event" &&
+      taskEvent.event.kind === "pipeline" && ["pipeline.started", "pipeline.resumed",
+        "pipeline.completed", "pipeline.failed", "pipeline.cancelled"].includes(taskEvent.event.event.type)) {
+      this.#workerInterruptions.delete(taskEvent.task_id);
     }
     this.#enqueueTaskEvent(taskEvent.task_id, () =>
       this.#publishTaskEvent(taskEvent));

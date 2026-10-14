@@ -17,6 +17,7 @@ async function loadRuntime() {
   if (!existsSync(runtimePath)) return undefined;
   return import(pathToFileURL(runtimePath).href) as Promise<{
     assertNoProviderVerificationProductionMaterial(path: string, bytes: Uint8Array): void;
+    assertNoProviderVerificationSourceMaterial(path: string, bytes: Uint8Array): void;
     scanProviderVerificationProductionSources(root: string): Promise<string>;
   }>;
 }
@@ -68,6 +69,51 @@ describe("Provider verification production and local-only boundaries", () => {
     if (runtime === undefined) return;
     expect(() => runtime.assertNoProviderVerificationProductionMaterial(path, Buffer.from(source)))
       .toThrow(message);
+  });
+
+  it("accepts only the canonical fixture entry and exact execution-mode arguments", async () => {
+    const runtime = await loadRuntime();
+    if (runtime === undefined) return;
+    const path = "packages/node-engine/src/internal/utility/assembly.ts";
+    const source = await readFile(join(repositoryRoot, path), "utf8");
+    expect(() => runtime.assertNoProviderVerificationSourceMaterial(path, Buffer.from(source)))
+      .not.toThrow();
+    const cases: readonly (readonly [string, string])[] = [
+      ["packages/node-engine/src/internal/utility/other.ts", source],
+      ["apps/desktop/src/utility/index.ts", source],
+      [path, source.replace(
+        /const fixtureCapabilities = readUtilityFixtureCapabilitySetting\(\s*executionMode,/u,
+        'const fixtureCapabilities = readUtilityFixtureCapabilitySetting("development",',
+      )],
+      [path, source + "\nprocess.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES;\n"],
+    ];
+    for (const [target, changed] of cases) {
+      expect(target !== path || changed !== source).toBe(true);
+      expect(() => runtime.assertNoProviderVerificationSourceMaterial(target, Buffer.from(changed)))
+        .toThrow(/fixture capability/iu);
+    }
+  });
+
+  it.each([
+    ["process.env.DASHSCOPE_API_KEY", /secret|key/iu],
+    ["A white square moves slowly", /prompt/iu],
+    ["createTestOnlyProviderHttpGrant()", /test|grant/iu],
+    ["const raw_response = body", /raw|response/iu],
+    ["reference/python/runtime.py", /Python|reference/iu],
+    ["scripts/run-provider-verification-gate.mjs", /gate|script/iu],
+  ])("scans forbidden Node engine material: %s", async (source, message) => {
+    const runtime = await loadRuntime();
+    if (runtime === undefined) return;
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-node-production-"));
+    try {
+      for (const directory of [
+        "apps/desktop/src", "packages/provider-adapters/src", "packages/node-engine/src",
+      ]) await mkdir(join(root, directory), { recursive: true });
+      await writeFile(join(root, "packages/node-engine/src/forbidden.ts"), source);
+      await expect(runtime.scanProviderVerificationProductionSources(root)).rejects.toThrow(message);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it("allows only the reviewed schema-validated Agent IPC envelope", async () => {
@@ -296,6 +342,7 @@ describe("Provider verification production and local-only boundaries", () => {
     try {
       await mkdir(join(root, "apps", "desktop", "src"), { recursive: true });
       await mkdir(join(root, "packages", "provider-adapters", "src"), { recursive: true });
+      await mkdir(join(root, "packages", "node-engine", "src"), { recursive: true });
       await mkdir(join(root, "release"), { recursive: true });
       await writeFile(join(root, "apps", "desktop", "src", "main.ts"),
         "export const production = true;\n");
@@ -320,6 +367,7 @@ describe("Provider verification production and local-only boundaries", () => {
     try {
       await mkdir(join(root, "apps", "desktop", "src"), { recursive: true });
       await mkdir(join(root, "packages", "provider-adapters", "src"), { recursive: true });
+      await mkdir(join(root, "packages", "node-engine", "src"), { recursive: true });
       await expect(runtime.scanProviderVerificationProductionSources(root)).resolves.toBe("pass");
 
       await symlink(join(root, "missing-release"), join(root, "release"), "dir");

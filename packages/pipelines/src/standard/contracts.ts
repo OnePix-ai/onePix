@@ -1,10 +1,17 @@
+import {continuityGenerationOutcomeSchema} from "@onepix/application";
+import {productionPlanSchema} from "@onepix/application";
+import { productionPhaseResultSchema } from "@onepix/application";
 import {
-  standardInputSchema,
+  canonicalCreationValue, standardInputSchema,
   standardSafeJsonValueSchema,
   type StandardInputV2,
 } from "@onepix/application";
 import {
   artifactRefSchema,
+  creationDocumentSchema,
+  creationShotRecipeSchema,
+  resourceRefSchema,
+  resourceRevisionRefSchema,
   pipelineReferenceSchema,
   relativeArtifactPathSchema,
   storyboardSchema,
@@ -63,8 +70,10 @@ const operationOrder = {
   visual: 1,
   composed: 2,
   segment: 3,
-  concat: 4,
-  final: 5,
+  music: 4,
+  effect: 5,
+  concat: 6,
+  final: 7,
 } as const;
 
 const inventoryOperationSchema = z.enum([
@@ -72,6 +81,8 @@ const inventoryOperationSchema = z.enum([
   "visual",
   "composed",
   "segment",
+  "music",
+  "effect",
   "concat",
   "final",
 ]);
@@ -82,19 +93,23 @@ export const standardArtifactInventoryItemSchema = z.object({
   operation: inventoryOperationSchema,
   path: relativeArtifactPathSchema,
   size_bytes: z.number().int().min(0),
+  probe: normalizedProbeSchema.optional(),
+  source_receipt: resourceRefSchema.optional(),
+  effect_source: resourceRefSchema.optional(),
 }).strict().superRefine((value, context) => {
-  const finalOperation = value.operation === "concat" || value.operation === "final";
+  const finalOperation = value.operation === "effect" || value.operation === "music" || value.operation === "concat" || value.operation === "final";
   if (finalOperation !== (value.frame_index === null)) {
     context.addIssue({ code: "custom", message: "Final operations must not have a frame index" });
   }
   const validKind =
-    value.operation === "speech"
+    value.operation === "effect" || value.operation === "music" || value.operation === "speech"
       ? value.artifact.kind === "audio"
       : value.operation === "visual"
         ? value.artifact.kind === "image" || value.artifact.kind === "video"
         : value.operation === "composed"
           ? value.artifact.kind === "image"
           : value.artifact.kind === "video";
+  if ((value.operation === "effect") !== Boolean(value.effect_source)) context.addIssue({ code: "custom", message: "Effect inventory requires its exact original resource" });
   if (!validKind) {
     context.addIssue({
       code: "custom",
@@ -112,11 +127,17 @@ function addInventoryIssues(
   const paths = new Set<string>();
   let previous: readonly [number, number] | undefined;
   for (const [index, item] of inventory.entries()) {
-    if (ids.has(item.artifact.id)) {
+    const duplicate = inventory.slice(0, index).find(previous => previous.artifact.id === item.artifact.id || previous.path === item.path);
+    const { frame_index: ignoredFrame, ...identity } = item;
+    const reusableVisual = duplicate && item.operation === "visual" && item.source_receipt && duplicate.frame_index !== ignoredFrame && canonicalCreationValue(identity) === canonicalCreationValue(Object.fromEntries(Object.entries(duplicate).filter(([key]) => key !== "frame_index")));
+    const reusableAudio = duplicate && item.operation === "effect" && duplicate.operation === "music" && item.source_receipt && canonicalCreationValue([item.artifact, item.path, item.size_bytes, item.probe, item.source_receipt]) === canonicalCreationValue([duplicate.artifact, duplicate.path, duplicate.size_bytes, duplicate.probe, duplicate.source_receipt]);
+    const reusableSpeech = duplicate && item.operation === "speech" && duplicate.operation === "speech" && duplicate.frame_index !== ignoredFrame && canonicalCreationValue(identity) === canonicalCreationValue(Object.fromEntries(Object.entries(duplicate).filter(([key]) => key !== "frame_index")));
+    const reusable = reusableVisual || reusableAudio || reusableSpeech;
+    if (ids.has(item.artifact.id) && !reusable) {
       context.addIssue({ code: "custom", message: "Artifact inventory IDs must be unique", path: [index, "artifact", "id"] });
     }
     ids.add(item.artifact.id);
-    if (paths.has(item.path)) {
+    if (paths.has(item.path) && !reusable) {
       context.addIssue({ code: "custom", message: "Artifact inventory paths must be unique", path: [index, "path"] });
     }
     paths.add(item.path);
@@ -124,7 +145,7 @@ function addInventoryIssues(
       item.frame_index ?? Number.MAX_SAFE_INTEGER,
       operationOrder[item.operation],
     ];
-    if (previous !== undefined && (current[0] < previous[0] || current[0] === previous[0] && current[1] <= previous[1])) {
+    if (previous !== undefined && (current[0] < previous[0] || current[0] === previous[0] && (current[1] < previous[1] || current[1] === previous[1] && item.operation !== "effect"))) {
       context.addIssue({ code: "custom", message: "Artifact inventory must use deterministic frame and operation ordering", path: [index] });
     }
     previous = current;
@@ -192,11 +213,18 @@ export const standardProviderSnapshotTraceSchema = z.object({
 );
 
 export const standardContextSchema = z.object({
+  continuity_results:z.array(continuityGenerationOutcomeSchema).max(1088).optional(),
+  production_plan:productionPlanSchema.optional(),
+  production_source_context:z.record(z.string(),z.json()).optional(),
+  production_preparation: productionPhaseResultSchema.optional(),
+  prepared_recipes: z.array(z.object({ target_shot_id: z.string().nullable(), recipe: creationShotRecipeSchema }).strict()).optional(),
+  prepared_style: resourceRevisionRefSchema.refine(ref => ref.kind === "style").optional(),
+  composition: z.object({ document: creationDocumentSchema, owner_id: z.string().min(1), receipt_ref: resourceRefSchema, work_ref: resourceRefSchema }).strict().optional(),
   final_probe: normalizedProbeSchema.nullable(),
   final_video: videoArtifactRefSchema.nullable(),
   input: standardInputSchema,
   inventory: z.array(standardArtifactInventoryItemSchema).superRefine(addInventoryIssues),
-  narrations: z.array(standardNarrationSchema).max(100),
+  narrations: z.array(z.union([standardNarrationSchema,z.literal("")])).max(100),
   progress: progressSchema,
   provider_snapshot: standardProviderSnapshotTraceSchema.nullable(),
   schema_version: z.literal(1),
@@ -209,7 +237,7 @@ export const standardContextSchema = z.object({
   warnings: warningsSchema,
   workspace_path: relativeArtifactPathSchema,
 }).strict().superRefine((value, context) => {
-  const speechWorkflowId = value.input.speech.mode === "workflow"
+  const speechWorkflowId = value.input.speech?.mode === "workflow"
     ? value.input.speech.selection.workflow_id
     : undefined;
   const visualWorkflowId = "workflow_id" in value.input.visual
@@ -275,6 +303,7 @@ export const standardContextSchema = z.object({
       });
     }
   }
+  for(const [index,text] of value.narrations.entries())if(text===""&&(value.production_plan?.effective.shots[index]?.narration?.parts.length!==0||value.production_plan.document.shots[index]?.narration?.parts.length!==0))context.addIssue({code:"custom",message:"Empty narration requires the exact explicit sealed silence"});
   if (value.narrations.length !== value.visual_prompts.length) {
     context.addIssue({ code: "custom", message: "Narrations and visual prompts must have equal lengths" });
   }

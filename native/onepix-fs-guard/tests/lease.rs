@@ -95,7 +95,7 @@ fn lease_command_holds_until_release_and_then_another_process_acquires() {
         .unwrap();
     let input = child.stdin.as_mut().unwrap();
     input
-        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
+        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
         .unwrap();
     input.flush().unwrap();
 
@@ -136,7 +136,7 @@ fn killing_the_lease_process_releases_the_kernel_lock() {
         .unwrap();
     let input = child.stdin.as_mut().unwrap();
     input
-        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
+        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
         .unwrap();
     input.flush().unwrap();
     let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
@@ -160,7 +160,7 @@ fn lease_busy_abort_eof_and_malformed_each_emit_one_terminal_and_release() {
     let held = ProjectLease::acquire(root.path(), "project-a").unwrap();
     let busy = run_lease_frames(
         root.path(),
-        b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n",
+        b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n",
     );
     assert_terminal(&busy, "LEASE_BUSY");
     drop(held);
@@ -170,7 +170,7 @@ fn lease_busy_abort_eof_and_malformed_each_emit_one_terminal_and_release() {
 
     let abort = run_lease_frames(
         root.path(),
-        b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n{\"frame_sequence\":2,\"type\":\"abort\"}\n",
+        b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n{\"frame_sequence\":2,\"type\":\"abort\"}\n",
     );
     assert_terminal(&abort, "ABORTED");
     ProjectLease::acquire(root.path(), "project-a").unwrap();
@@ -191,7 +191,7 @@ fn keepalives_hold_the_real_process_lease_beyond_the_idle_deadline() {
         .stdin
         .as_mut()
         .unwrap()
-        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
+        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
         .unwrap();
     child.stdin.as_mut().unwrap().flush().unwrap();
 

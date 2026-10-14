@@ -4,7 +4,7 @@ use std::ffi::CString;
 use std::fmt;
 use std::fs::File;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseError {
@@ -27,16 +27,31 @@ impl std::error::Error for LeaseError {}
 pub struct ProjectLease {
     file: File,
     identity: String,
+    root: File,
+    root_path: PathBuf,
+    root_identity: platform::FileIdentity,
+    file_identity: platform::FileIdentity,
+    name: CString,
 }
 
 impl ProjectLease {
     pub fn acquire(lease_root: &Path, project_id: &str) -> Result<Self, LeaseError> {
-        Self::acquire_inner(lease_root, project_id, |_| Ok(()))
+        Self::acquire_mode(lease_root, project_id, false, |_| Ok(()))
     }
 
-    fn acquire_inner(
+    pub fn acquire_existing(lease_root: &Path, project_id: &str) -> Result<Self, LeaseError> {
+        Self::acquire_mode(lease_root, project_id, true, |_| Ok(()))
+    }
+
+    #[cfg(all(test,unix))]
+    fn acquire_inner(lease_root: &Path, project_id: &str, hook: impl FnMut(LeaseHook) -> Result<(), LeaseError>) -> Result<Self, LeaseError> {
+        Self::acquire_mode(lease_root, project_id, false, hook)
+    }
+
+    fn acquire_mode(
         lease_root: &Path,
         project_id: &str,
+        existing_only: bool,
         mut hook: impl FnMut(LeaseHook) -> Result<(), LeaseError>,
     ) -> Result<Self, LeaseError> {
         if !valid_id(project_id) {
@@ -44,7 +59,7 @@ impl ProjectLease {
         }
         let root = platform::open_root(lease_root).map_err(map_root_error)?;
         let name = CString::new(lock_name(project_id)).map_err(|_| LeaseError::InvalidProjectId)?;
-        let file = platform::open_or_create_regular(&root, &name).map_err(map_entry_error)?;
+        let file = if existing_only { platform::open_regular_at(&root, &name) } else { platform::open_or_create_regular(&root, &name) }.map_err(map_entry_error)?;
         let root_identity = platform::identity(&root).map_err(map_entry_error)?;
         let file_identity = platform::identity(&file).map_err(map_entry_error)?;
         if root_identity.volume != file_identity.volume
@@ -57,8 +72,18 @@ impl ProjectLease {
         imp::lock(&file)?;
         hook(LeaseHook::Locked)?;
         platform::revalidate_at(&root, &name, file_identity, false).map_err(map_entry_error)?;
-        Ok(Self { file, identity })
+        Ok(Self { file, identity, root, root_path: lease_root.to_path_buf(), root_identity, file_identity, name })
     }
+
+    pub fn verify(&self) -> Result<(), LeaseError> {
+        let current = platform::open_root(&self.root_path).map_err(map_root_error)?;
+        if platform::identity(&current).map_err(map_entry_error)? != self.root_identity {
+            return Err(LeaseError::IdentityChanged);
+        }
+        platform::revalidate_at(&self.root, &self.name, self.file_identity, false).map_err(map_entry_error)
+    }
+
+    pub(crate) fn root_file(&self) -> &File { &self.root }
 
     pub fn identity(&self) -> &str {
         &self.identity
@@ -67,6 +92,11 @@ impl ProjectLease {
     pub fn as_file(&self) -> &File {
         &self.file
     }
+}
+
+/// The same OS primitive is used by the record writer; it is not a ProjectId lease.
+pub(crate) fn lock_record_file(file: &File) -> Result<(), LeaseError> {
+    imp::lock(file)
 }
 
 fn map_root_error(error: NativeError) -> LeaseError {
@@ -196,6 +226,18 @@ mod tests {
     }
 
     #[test]
+    fn existing_only_lease_never_creates_missing_lock_and_rejects_replacement() {
+        let root=TestDir::new();let path=root.0.join(lock_name("history-project"));
+        assert!(ProjectLease::acquire_existing(&root.0,"history-project").is_err());assert!(!path.exists());
+        { let original=ProjectLease::acquire(&root.0,"history-project").unwrap();original.verify().unwrap(); }
+        let before=std::fs::read(&path).unwrap();
+        { let original=ProjectLease::acquire_existing(&root.0,"history-project").unwrap();original.verify().unwrap(); }
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        let retained=root.0.join("old-lock");std::fs::rename(&path,&retained).unwrap();
+        symlink(&retained,&path).unwrap();assert!(ProjectLease::acquire_existing(&root.0,"history-project").is_err());
+    }
+
+    #[test]
     fn lease_native_errors_preserve_unsupported_and_io_categories() {
         assert_eq!(
             map_root_error(NativeError::Unsupported),
@@ -243,4 +285,10 @@ mod imp {
             Err(LeaseError::Failed)
         }
     }
+}
+
+/// Only current exact task/session execution keys, never model-selected lock names.
+pub fn valid_execution_key(value: &str) -> bool {
+    let suffix = value.strip_prefix("task_session_").or_else(|| value.strip_prefix("task_"));
+    suffix.map(|id| id.len() == 26 && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())).unwrap_or(false)
 }

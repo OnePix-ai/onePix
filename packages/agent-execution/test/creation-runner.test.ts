@@ -1,0 +1,600 @@
+import { createHash } from "node:crypto";
+import { canonicalCreationValue } from "@onepix/application";
+import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
+import { creationAppliedResourceProof } from "@onepix/agent-contracts";
+import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { z } from "zod";
+import { ProviderOperationError } from "@onepix/model-ports";
+import { CreationSessionService, CreationOperationService } from "@onepix/application";
+import { FileCreationSessionStore } from "../../persistence/src/creation-session-store.js";
+import { FileCreationJournalStore } from "../../persistence/src/creation-journal-store.js";
+import { creationFixture } from "../../application/test/creation-fixture.js";
+import type { CreationDecisionV1, CreationTurnV1 } from "@onepix/agent-contracts";
+import type { ExecutionPolicyV1 } from "@onepix/domain";
+import { AgentCommandRegistry, type AgentCommandDefinition, type AgentCommandRunContext } from "../src/command-registry.js";
+import * as runnerModule from "../src/creation-runner.js";
+const id = `task_session_${"a".repeat(26)}`;
+const tool = { id: "test.research", version: "1.0.0" };
+const clock = { now: () => new Date("2026-09-07T00:00:00Z") };
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+const reply = (): CreationDecisionV1 => ({ schema_version: 1, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
+const review = (revision = 0): CreationDecisionV1 => ({ schema_version: 1, type: "submit_review", assistant_message: "Review this version", stage: "brief", document_revision: revision, artifacts: [{ id: "image_a", revision: 0 }], summary: "Ready" });
+async function setup(decisions: Array<CreationDecisionV1 | ((turn: CreationTurnV1) => Promise<CreationDecisionV1>)>, policy: ExecutionPolicyV1 = { schema_version: 1, mode: "interactive" }) {
+  const root = await mkdtemp(join(tmpdir(), "creator-runner-")); roots.push(root);
+  const store = new FileCreationSessionStore(root); const sessions = new CreationSessionService({ store, clock });
+  await sessions.create({ task_session_id: id, scope: "global", document: creationFixture(), execution_policy: policy, resource_catalog_revision: 0 });
+  const journal = new FileCreationJournalStore(root);
+  const turns: CreationTurnV1[] = []; let reads = 0; let submits = 0;
+  let resourceRevision = 0;
+  const definition: AgentCommandDefinition<unknown, unknown> = { ...tool, approval: "never", description: "Research evidence", idempotency: "safe", sideEffect: "local-read", inputSchema: z.object({ query: z.string().min(2) }).strict(), outputSchema: z.object({ evidence: z.string() }), execute: async () => { reads++; resourceRevision++; return { evidence: "Verified source: https://example.org/source" }; } };
+  const registry = new AgentCommandRegistry([definition]);
+  const authorization = async (): Promise<AgentCommandRunContext> => ({
+    task: { id: `agtask_${"a".repeat(32)}`, allowed_commands: [tool], allocated_write_paths: [], depends_on: [], goal: "Create", max_retries: 0, max_turns: 10, required_artifact_kinds: [], skill: { id: "test.creator", version: "1.0.0" }, worker_role: "text" },
+    signal: new AbortController().signal,
+    approval: { approval_id: "grant", approved_commands: [tool], bundle_digest: "a".repeat(64), budget: { max_cost_microunits: 100, max_tool_calls: 10, max_time_ms: 10000, max_approval_points: 10 } } as AgentCommandRunContext["approval"],
+    autonomy: { allow_safe_local_reads: true, allow_safe_local_writes: true, max_parallel_workers: 1 },
+  });
+  const operations = new CreationOperationService({ store, clock, authorization: { resolve: async () => ({ scope: "global", capabilities: ["image"], input_revision: 0, approved_plan_revision: null, max_calls: 4, max_cost_microunits: 100 }) }, port: { id: "kernel", supports_idempotency_lookup: true, submit: async (input) => { await runnerModule.resolveCreationOperationPayload(journal, sessions, input.task_session_id, input.operation.id); submits++; return { status: "running", provider_receipt: "pipeline_task_1" }; }, lookup: async () => ({ status: "unknown" }) } });
+  const dependencies = {
+    sessions, operations, journal, registry, clock, conversationModelDigest:"a".repeat(64),
+    authorization: { resolve: authorization },
+    decisions: { capabilities: { structured_json: true, native_tool_calls: false, vision: false }, decide: async (turn: CreationTurnV1) => { turns.push(turn); const next = decisions.shift(); if (!next) throw Error("missing model response"); return typeof next === "function" ? next(turn) : next; } },
+    resources: { resolve: async (_state?: unknown, after = 0) => ({ catalog: catalogFixture(resourceRevision,after), applied_resources: [sourcePage("Exact method")] }) },
+    context: { fits: () => true },
+    artifacts: { verify: async (_task: string, ref: unknown) => ref },
+    generation: { prepare: async (command: Extract<CreationDecisionV1,{type:"command"}>) => ({ input_digest: createHash("sha256").update(canonicalCreationValue(command.input)).digest("hex"), capability: "image", input_revision: 0, estimated_cost: { kind: "known" as const, microunits: 1 } }) },
+  };
+  const runner = new runnerModule.CreationRunner(dependencies);
+  const run = (continuation_id = "run_1", model_call_limit = 10, tool_call_limit = 10) => runner.run({ task_session_id: id, continuation_id, model_call_limit, tool_call_limit, signal: new AbortController().signal });
+  await runner.message({ task_session_id: id, event_id: "user_1", text: "Research and prepare a film; keep the chosen visuals" });
+  return { root, store, sessions, journal, dependencies, runner, run, turns, counts: () => ({ reads, submits }) };
+}
+it("research evidence and resource notices enter next turn, then proposal commits and verified review yields without another model call", async () => {
+  const proposal = creationFixture(); proposal.revision = 1; proposal.shots[2]!.caption = "Edited third shot";
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Researching", tool, input: { query: "film" } }, { schema_version: 1, type: "revise_document", assistant_message: "Updated", document: proposal }, review(1)]);
+  expect((await s.run()).status).toBe("awaiting_review");
+  expect(s.turns).toHaveLength(3); expect(s.turns[1]!.observations[0]).toMatchObject({ status: "succeeded" }); expect(s.counts().reads).toBe(1);
+  expect(s.turns[1]!.observations[0]!.output).toEqual({ evidence: "Verified source: https://example.org/source" });
+  expect(s.turns[1]!.resource_catalog.items[0]).toMatchObject({ resource_ref: {id: "style_1", revision: 1} });
+  expect((await s.sessions.get(id))!.document.artifacts.map(a => a.digest)).toEqual(["a".repeat(64), "a".repeat(64), "a".repeat(64)]);
+  const events = (await s.journal.page(id)).items;
+  expect(events.filter(e => e.payload.type === "application.receipt")).toHaveLength(2);
+  const request = events.find(e => e.payload.type === "model.request")!.payload;
+  expect(request).toMatchObject({ applied_resources: [creationAppliedResourceProof(sourcePage("Exact method"))] });
+  expect(JSON.stringify(request)).not.toContain("Exact method");
+  expect(events.at(-2)!.payload).toMatchObject({ type: "assistant.response", verified_previews: [creationFixture().artifacts[0]!.content] });
+  expect((await s.run("run_2")).status).toBe("awaiting_review"); expect(s.turns).toHaveLength(3);
+});
+it("resumes same work after a user edit and exact-version confirmation", async () => {
+  const s = await setup([review(), review(1), reply()]); await s.run();
+  let state = (await s.sessions.get(id))!;
+  await s.sessions.edit({ task_session_id: id, expected_revision: state.revision, operation_id: "user_edit", edit: { type: "set_caption", expected_revision: 0, shot_id: "shot_3", caption: "User correction" } });
+  await s.runner.message({ task_session_id: id, event_id: "user_2", text: "Use my corrected caption" });
+  expect((await s.run("run_2")).status).toBe("awaiting_review");
+  state = (await s.sessions.get(id))!;
+  await s.sessions.confirmReview({ task_session_id: id, expected_revision: state.revision, operation_id: "confirm", stage: "brief", document_revision: 1 });
+  expect((await s.run("run_3")).status).toBe("yielded");
+  expect(s.turns[2]!.current_stage).toBe("research"); expect(s.turns[2]!.document.shots[2]!.caption).toBe("User correction");
+});
+it("does not resubmit a reserved model request after a missing reply and restart", async () => {
+  const s = await setup([async () => { throw Error("connection lost"); }]);
+  expect((await s.run()).status).toBe("unknown");
+  const restarted = new runnerModule.CreationRunner({ ...s.dependencies, journal: new FileCreationJournalStore(s.root) });
+  expect((await restarted.run({ task_session_id: id, continuation_id: "run_1", model_call_limit: 10, tool_call_limit: 10, signal: new AbortController().signal })).status).toBe("unknown");
+  expect(s.turns).toHaveLength(1);
+});
+it("records an explicit model rejection as failed without retrying or retaining an unknown request", async () => {
+  const s = await setup([async () => { throw new ProviderOperationError({
+    adapter: {id:"onepix.llm",version:"1.0.0"}, code:"UPSTREAM_REJECTED", correlation_id:`correlation_${"a".repeat(26)}`,
+    detail:"Controlled request rejected", phase:"submit", provider_id:"ollama", retryable:false,
+  }); }]);
+  expect(await s.run()).toMatchObject({status:"blocked",reason:"model_request_failed"});
+  expect(s.turns).toHaveLength(1);
+  const events=(await s.journal.page(id,{limit:100})).items;
+  expect(events.some(event=>event.payload.type==="model.failure")).toBe(true);
+  expect(events.some(event=>event.payload.type==="model.unknown")).toBe(false);
+  expect((await s.journal.readHead(id))!.continuation!.active_request).toBeUndefined();
+});
+it.each([{ schema_version: 1, type: "command", assistant_message: "go", tool: { id: "unknown.tool", version: "1.0.0" }, input: {} }, { schema_version: 1, type: "command", assistant_message: "go", tool, input: { query: "x" } }])("rejects unknown tool or invalid registered input before command execution", async decision => {
+  const s = await setup([decision as CreationDecisionV1, reply()]); await s.run();
+  expect(s.counts().reads).toBe(0);
+  expect(s.turns[1]!.observations[0]).toMatchObject({ status: "failed" });
+});
+it("stops at essential context limitation without dropping user intent or charging model budget", async () => {
+  const s = await setup([reply()]); s.dependencies.context.fits = () => false;
+  expect((await s.run()).reason).toBe("context_limit"); expect(s.turns).toHaveLength(0);
+  expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(0);
+});
+it("rejects exhausted tool budget without side effects", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "go", tool, input: { query: "film" } }]);
+  expect((await s.run("run_1", 2, 0)).reason).toBe("tool_budget"); expect(s.counts().reads).toBe(0);
+});
+it("discards a stale proposal after a user edits during the model request", async () => {
+  let s: Awaited<ReturnType<typeof setup>>;
+  const old = creationFixture(); old.revision = 1; old.shots[2]!.caption = "Old generated caption";
+  s = await setup([async () => {
+    const current = (await s.sessions.get(id))!;
+    await s.sessions.edit({ task_session_id: id, expected_revision: current.revision, operation_id: "during_model", edit: { type: "set_caption", expected_revision: 0, shot_id: "shot_3", caption: "User wins" } });
+    return { schema_version: 1, type: "revise_document", assistant_message: "Old", document: old };
+  }, reply()]);
+  await s.run();
+  expect((await s.sessions.get(id))!.document.shots[2]!.caption).toBe("User wins");
+  expect(s.turns[1]!.observations[0]!.output).toMatchObject({ reason: "stale_candidate" });
+});
+it.each<ExecutionPolicyV1>([{ schema_version: 1, mode: "direct", submitted_input_revision: 0 }, { schema_version: 1, mode: "plan_review", approved_plan_revision: 0 }, { schema_version: 1, mode: "interactive", auto_advance_through: "research" }])("honors automatic policies without adding stage confirmations: $mode", async policy => {
+  const s = await setup([review(), reply()], policy);
+  expect((await s.run()).status).toBe("yielded");
+  const state = (await s.sessions.get(id))!;
+  expect(state.session.current_stage).toBe("research"); expect(state.session.confirmations).toEqual([]);
+});
+it("retains keyed local write uncertainty and reconciles on restart without resubmitting", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Save", tool, input: { query: "film" } }, reply()]);
+  let writes = 0; let lookups = 0;
+  const definition = { ...tool, approval: "conditional" as const, description: "Save a scoped resource", idempotency: "keyed" as const, sideEffect: "local-write" as const, inputSchema: z.object({ query: z.string() }), outputSchema: z.object({ revision: z.number() }), execute: async () => { writes++; throw Error("reply lost after durable save"); }, reconcile: async () => { lookups++; return { status: "succeeded" as const, output: { revision: 1 } }; } };
+  s.dependencies.registry = new AgentCommandRegistry([definition]);
+  expect((await s.run()).status).toBe("unknown");
+  const restarted = new runnerModule.CreationRunner({ ...s.dependencies, registry: new AgentCommandRegistry([definition]) });
+  expect((await restarted.run({ task_session_id: id, continuation_id: "run_1", model_call_limit: 10, tool_call_limit: 10, signal: new AbortController().signal })).status).toBe("yielded");
+  expect(writes).toBe(1); expect(lookups).toBe(1);
+  expect(s.turns[1]!.observations[0]).toMatchObject({ status: "succeeded", output: { revision: 1 } });
+});
+it("refuses a local mutation with only in-memory keyed caching", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Save", tool, input: {} }, reply()]);
+  let writes = 0;
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "conditional", description: "unsafe restart", idempotency: "keyed", sideEffect: "local-write", inputSchema: z.object({}), outputSchema: z.object({}), execute: async () => { writes++; return {}; } }]);
+  await s.run(); expect(writes).toBe(0);
+  expect(s.turns[1]!.observations[0]!.output).toMatchObject({ reason: "durable_reconciliation_required" });
+});
+it("uses durable generation operations and preserves pipeline dispatch as running, never completed media", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }]);
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate through kernel", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => { throw Error("must use operation kernel"); } }]);
+  expect((await s.run()).status).toBe("running");
+  const state = (await s.sessions.get(id))!; const operation = state.operations[0]!;
+  expect(operation).toMatchObject({ status: "running", provider_receipt: "pipeline_task_1", document_revision: 0 });
+  expect(await runnerModule.resolveCreationOperationPayload(s.journal, s.sessions, id, operation.id)).toMatchObject({ command: { input: { query: "film" } }, document: { revision: 0 }, operation: { resource_versions: creationFixture().resource_bindings } });
+  const tampered = structuredClone(state); tampered.operations[0]!.input_digest = "b".repeat(64); tampered.revision++;
+  await s.store.save(tampered, state.revision);
+  await expect(runnerModule.resolveCreationOperationPayload(s.journal, s.sessions, id, operation.id)).rejects.toThrow("operation_payload_mismatch");
+  const restored = structuredClone(tampered); restored.operations[0]!.input_digest = operation.input_digest; restored.revision++;
+  await s.store.save(restored, tampered.revision);
+  expect((await s.run()).status).toBe("unknown"); expect(s.counts().submits).toBe(1); expect(s.turns).toHaveLength(1);
+});
+it("retains a completed review decision when response publication crashes and publishes its preview on restart", async () => {
+  const s = await setup([review()]); const append = s.journal.append.bind(s.journal); let crashed = false;
+  s.journal.append = async (event, revision) => { if (event.payload.type === "assistant.response" && !crashed) { crashed = true; throw Error("crash before response"); } return append(event, revision); };
+  expect((await s.run()).status).toBe("blocked");
+  expect((await s.journal.readHead(id))!.continuation!.active_decision).toMatchObject({ action_status: "completed" });
+  expect((await s.run()).status).toBe("awaiting_review"); expect(s.turns).toHaveLength(1);
+  expect((await s.journal.page(id)).items.at(-2)!.payload).toMatchObject({ type: "assistant.response", verified_previews: [creationFixture().artifacts[0]!.content] });
+});
+it("does not execute a command when new user instructions arrived during its model request", async () => {
+  let s: Awaited<ReturnType<typeof setup>>;
+  s = await setup([async () => { await s.runner.message({ task_session_id: id, event_id: "user_new", text: "Stop research; use the local script" }); return { schema_version: 1, type: "command", assistant_message: "Research", tool, input: { query: "film" } }; }, reply()]);
+  await s.run(); expect(s.counts().reads).toBe(0);
+  expect(s.turns[1]!.messages).toContainEqual({ role: "user", text: "Stop research; use the local script", previews: [] });
+});
+it("bounds each journal page during recovery instead of materializing potentially 64 MiB pages", async () => {
+  const s = await setup([reply()]); let pages = 0;
+  const runner = new runnerModule.CreationRunner({ ...s.dependencies, journal: {
+    readHead: s.journal.readHead.bind(s.journal), append: s.journal.append.bind(s.journal),
+    page: async (task, query) => { pages++; if ((query?.limit ?? 64) > 1) throw Error("reader exceeded one guarded event per page"); return s.journal.page(task, query); },
+  } });
+  expect((await runner.run({ task_session_id: id, continuation_id: "run_1", model_call_limit: 10, tool_call_limit: 10, signal: new AbortController().signal })).status).toBe("yielded");
+  expect(pages).toBeGreaterThan(0);
+});
+it("revalidates live tool permission after the model proposed its command", async () => {
+  const s = await setup([async () => { s.dependencies.authorization.resolve = async () => { throw Error("scope_denied"); }; return { schema_version: 1, type: "command", assistant_message: "Read", tool, input: { query: "film" } }; }]);
+  expect((await s.run()).status).toBe("blocked"); expect(s.counts().reads).toBe(0);
+  const events = (await s.journal.page(id)).items;
+  expect(events.some(e => e.payload.type === "action.observation" && e.payload.status === "failed")).toBe(true);
+});
+it("rejects a generation estimate outside the durable grant before provider submission", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }, reply()]);
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
+  s.dependencies.generation.prepare = async command => ({ input_digest:createHash("sha256").update(canonicalCreationValue(command.input)).digest("hex"), capability: "image", input_revision: 0, estimated_cost: { kind: "known", microunits: 101 } });
+  await s.run(); expect(s.counts().submits).toBe(0);
+  expect(s.turns[1]!.observations[0]!.output).toMatchObject({ reason: "BUDGET_EXCEEDED" });
+});
+it("never invokes a model for a replayed request reservation", async () => {
+  const s = await setup([reply()]); const append = s.journal.append.bind(s.journal);
+  s.journal.append = async (event, revision) => { const result = await append(event, revision); return event.payload.type === "model.request" ? { ...result, appended: false } : result; };
+  expect((await s.run()).status).toBe("unknown"); expect(s.turns).toHaveLength(0);
+});
+it("refuses mismatched verified preview identity before committing review", async () => {
+  const s = await setup([review(), reply()]);
+  s.dependencies.artifacts.verify = async (_task, ref) => ({ ...(ref as object), digest: "b".repeat(64) });
+  await s.run(); expect((await s.sessions.get(id))!.session.phase).toBe("working");
+  expect(s.turns[1]!.observations[0]!.output).toMatchObject({ reason: "preview_identity_mismatch" });
+});
+it("preserves unresolved durable local action when cancellation stops the continuation", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Save", tool, input: {} }]);
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "conditional", description: "Save", idempotency: "keyed", sideEffect: "local-write", inputSchema: z.object({}), outputSchema: z.object({}), execute: async () => { throw Error("lost receipt"); }, reconcile: async () => ({ status: "unknown", output: {} }) }]);
+  expect((await s.run()).status).toBe("unknown");
+  const signal = AbortSignal.abort();
+  expect((await s.runner.run({ task_session_id: id, continuation_id: "run_1", model_call_limit: 10, tool_call_limit: 10, signal })).status).toBe("cancelled");
+  expect((await s.journal.readHead(id))!.continuation!.active_action).toBeDefined();
+});
+it("validates repeated boundaries without repeatedly applying an input transform to the executed value", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Read", tool, input: { query: "film" } }, reply()]);
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "never", description: "Normalize once", idempotency: "safe", sideEffect: "local-read", inputSchema: z.object({ query: z.string().transform(value => `${value}!`) }), outputSchema: z.string(), execute: async input => (input as { query: string }).query }]);
+  await s.run(); expect(s.turns[1]!.observations[0]!.output).toBe("film!");
+});
+it("researches, proposes a script, reviews the edited exact version and advances to storyboard in the same task", async () => {
+  const stageReview = (stage: "brief" | "research" | "script", document_revision = 0): CreationDecisionV1 => ({ schema_version: 1, type: "submit_review", assistant_message: "Preview this stage", stage, document_revision, artifacts: [{ id: "image_a", revision: 0 }], summary: "Current version" });
+  const document = creationFixture(); document.revision = 1; document.shots[2]!.caption = "Proposed script";
+  const s = await setup([stageReview("brief"), { schema_version: 1, type: "command", assistant_message: "Research", tool, input: { query: "film" } }, stageReview("research"), { schema_version: 1, type: "revise_document", assistant_message: "Script proposal", document }, stageReview("script", 1), stageReview("script", 2), reply()], { schema_version: 1, mode: "interactive", auto_advance_through: "research" });
+  expect((await s.run()).status).toBe("awaiting_review");
+  let state = (await s.sessions.get(id))!;
+  expect(state.session.pending_review).toMatchObject({ stage: "script", document_revision: 1 });
+  await s.sessions.edit({ task_session_id: id, expected_revision: state.revision, operation_id: "script_user_edit", edit: { type: "set_caption", expected_revision: 1, shot_id: "shot_3", caption: "User's final script" } });
+  await s.runner.message({ task_session_id: id, event_id: "script_feedback", text: "Use this exact final wording" });
+  expect((await s.run("run_2")).status).toBe("awaiting_review");
+  state = (await s.sessions.get(id))!;
+  await expect(s.sessions.confirmReview({ task_session_id: id, expected_revision: state.revision, operation_id: "wrong_confirm", stage: "script", document_revision: 1 })).rejects.toMatchObject({ code: "REVIEW_CONFLICT" });
+  await s.sessions.confirmReview({ task_session_id: id, expected_revision: state.revision, operation_id: "exact_confirm", stage: "script", document_revision: 2 });
+  expect((await s.run("run_3")).status).toBe("yielded");
+  expect(s.turns.at(-1)).toMatchObject({ current_stage: "storyboard", document: { revision: 2 }, review_state: { confirmations: [{ stage: "script", document_revision: 2 }] } });
+  expect(s.counts()).toEqual({ reads: 1, submits: 0 });
+}, 90_000);
+function deferredBoundary() {
+  let entered!: () => void;
+  let release!: () => void;
+  const reached = new Promise<void>(resolve => { entered = resolve; });
+  const released = new Promise<void>(resolve => { release = resolve; });
+  return { reached, release, wait: async () => { entered(); await released; } };
+}
+async function hostControl(s: Awaited<ReturnType<typeof setup>>, type: "continuation.cancel" | "model.retry") {
+  const head = (await s.journal.readHead(id))!;
+  const state = (await s.sessions.get(id))!;
+  const run = { continuation_id: head.continuation!.continuation_id };
+  const payload = type === "continuation.cancel" ? { type, ...run, reason: "User stopped this work" } : { type, ...run, request_event_id: head.continuation!.active_request!.event_id, reason: "Explicit user retry" };
+  await s.journal.append({ schema_version: 1, task_session_id: id, event_id: crypto.randomUUID(), sequence: head.event_count, timestamp: clock.now().toISOString(), document_revision: state.document.revision, stage: state.session.current_stage, payload }, head.revision);
+}
+it("rechecks same-revision user intent after deferred command authorization", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Read", tool, input: { query: "film" } }, reply()]);
+  const gate = deferredBoundary(); const resolve = s.dependencies.authorization.resolve; let calls = 0;
+  s.dependencies.authorization.resolve = async () => { if (++calls === 2) await gate.wait(); return resolve(); };
+  const running = s.run(); await gate.reached;
+  await s.runner.message({ task_session_id: id, event_id: "during_authorization", text: "Use only my supplied script; stop research" });
+  gate.release(); await running;
+  expect(s.counts().reads).toBe(0);
+  expect((await s.journal.page(id)).items.some(e => e.payload.type === "model.decision" && e.payload.decision.type === "command")).toBe(true);
+  expect(s.turns.at(-1)!.messages.some(message => message.text.includes("stop research"))).toBe(true);
+});
+it.each(["revise_document", "submit_review"] as const)("rechecks same-revision user intent after deferred %s previews", async type => {
+  const document = creationFixture(); document.revision = 1; document.shots[2]!.caption = "Stale proposal";
+  const decision: CreationDecisionV1 = type === "revise_document" ? { schema_version: 1, type, assistant_message: "Proposal", document } : review();
+  const s = await setup([decision, reply()]); const gate = deferredBoundary(); let first = true;
+  s.dependencies.artifacts.verify = async (_task, ref) => { if (first) { first = false; await gate.wait(); } return ref; };
+  const running = s.run(); await gate.reached;
+  await s.runner.message({ task_session_id: id, event_id: "during_preview", text: "Hold this version; I need to change the script" });
+  gate.release(); await running;
+  const state = (await s.sessions.get(id))!;
+  expect(state.document.revision).toBe(0); expect(state.session.phase).toBe("working");
+  expect(state.receipts).toEqual([]);
+  expect((await s.journal.page(id)).items.some(e => e.payload.type === "model.decision" && e.payload.decision.type === type)).toBe(true);
+});
+it("honors journal cancellation during deferred generation preparation before creating or submitting work", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }]);
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
+  const gate = deferredBoundary(); const prepare = s.dependencies.generation.prepare;
+  s.dependencies.generation.prepare = async command => { await gate.wait(); return prepare(command); };
+  const running = s.run(); await gate.reached; await hostControl(s, "continuation.cancel"); gate.release(); await running;
+  expect(s.counts().submits).toBe(0); expect((await s.sessions.get(id))!.operations).toEqual([]);
+  expect((await s.journal.page(id)).items.some(e => e.payload.type === "model.decision" && e.payload.decision.type === "command")).toBe(true);
+});
+function filteredResourceNotices(s: Awaited<ReturnType<typeof setup>>) {
+  const cursors: number[] = [];
+  s.dependencies.resources.resolve = async (_state?: unknown, afterCatalogRevision = 0) => {
+    cursors.push(afterCatalogRevision);
+    return { catalog: catalogFixture(1,afterCatalogRevision), applied_resources: [] };
+  };
+  return cursors;
+}
+it("replays filtered resource notices after a reservation invalidated before model invocation", async () => {
+  const s = await setup([reply(), reply()]); const cursors = filteredResourceNotices(s);
+  const append = s.journal.append.bind(s.journal); let invalidated = false;
+  s.journal.append = async (event, revision) => {
+    const result = await append(event, revision);
+    if (event.payload.type === "model.request" && !invalidated) {
+      invalidated = true;
+      await s.runner.message({ task_session_id: id, event_id: "reservation_correction", text: "Retain the resource update and my correction" });
+    }
+    return result;
+  };
+  expect((await s.run()).status).toBe("yielded");
+  expect(s.turns).toHaveLength(1); expect(cursors).toEqual([0, 0]);
+  expect(s.turns[0]!.resource_catalog.items).toEqual(catalogFixture(1).items);
+  expect((await s.run("run_2")).status).toBe("yielded");
+  expect(cursors).toEqual([0, 0, 1]); expect(s.turns[1]!.resource_catalog.items).toEqual([]);
+});
+it("replays filtered resource notices on explicit retry after an unknown model reply", async () => {
+  const s = await setup([async () => { throw Error("reply lost"); }, reply()]); const cursors = filteredResourceNotices(s);
+  expect((await s.run()).status).toBe("unknown"); await hostControl(s, "model.retry");
+  expect((await s.run()).status).toBe("yielded"); expect(cursors).toEqual([0, 0]);
+  expect(s.turns[1]!.resource_catalog.items).toEqual(catalogFixture(1).items);
+});
+it.each(["correction", "cancel"] as const)("rechecks %s after the operation owner's deferred authorization and releases the prepared reservation", async control => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }, reply()]);
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
+  const gate = deferredBoundary(); let authorizationCalls = 0; let submissions = 0;
+  s.dependencies.operations = new CreationOperationService({ store: s.store, clock,
+    authorization: { resolve: async () => {
+      if (++authorizationCalls === 2) await gate.wait();
+      return { scope: "global", capabilities: ["image"], input_revision: 0, approved_plan_revision: null, max_calls: 4, max_cost_microunits: 100 };
+    } },
+    port: { id: "kernel", supports_idempotency_lookup: true, submit: async () => { submissions++; return { status: "running", provider_receipt: "should_not_start" }; }, lookup: async () => ({ status: "unknown" }) },
+  });
+  const running = s.run(); await gate.reached;
+  if (control === "cancel") await hostControl(s, "continuation.cancel");
+  else await s.runner.message({ task_session_id: id, event_id: "during_owner_authorization", text: "Do not generate this version" });
+  gate.release(); await running;
+  const operation = (await s.sessions.get(id))!.operations[0]!;
+  expect(operation.status).toBe("cancelled"); expect(operation.dispatched_at).toBeUndefined(); expect(submissions).toBe(0);
+});
+it("reconciles an already submitted keyed local write despite a newer trusted correction", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Save", tool, input: {} }, reply()]);
+  let writes = 0; let lookups = 0;
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "conditional", description: "Save", idempotency: "keyed", sideEffect: "local-write", inputSchema: z.object({}), outputSchema: z.object({ revision: z.number() }),
+    execute: async () => { writes++; throw Error("lost receipt"); }, lookup: async () => { lookups++; return { status: "succeeded", output: { revision: 1 } }; },
+    reconcile: async () => { throw Error("Original read-only receipt must satisfy recovery"); },
+  }]);
+  expect((await s.run()).status).toBe("unknown");
+  await s.runner.message({ task_session_id: id, event_id: "after_submitted_write", text: "Use another resource for future work" });
+  expect((await s.run()).status).toBe("yielded");
+  expect(writes).toBe(1); expect(lookups).toBe(1);
+  expect(s.turns[1]!.observations[0]).toMatchObject({ status: "succeeded", output: { revision: 1 } });
+});
+it("keeps a competing already-dispatched operation pending when this runner's admission is rejected", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }, reply()]);
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
+  const gate = deferredBoundary(); let authorizationCalls = 0; let submissions = 0;
+  s.dependencies.operations = new CreationOperationService({ store: s.store, clock,
+    authorization: { resolve: async () => { if (++authorizationCalls === 2) await gate.wait(); return { scope: "global", capabilities: ["image"], input_revision: 0, approved_plan_revision: null, max_calls: 4, max_cost_microunits: 100 }; } },
+    port: { id: "kernel", supports_idempotency_lookup: true, submit: async () => { submissions++; return { status: "running", provider_receipt: "accepted_dispatch" }; }, lookup: async () => ({ status: "running", provider_receipt: "accepted_dispatch" }) },
+  });
+  const running = s.run(); await gate.reached;
+  const prepared = (await s.sessions.get(id))!;
+  await s.dependencies.operations.execute({ task_session_id: id, operation_id: prepared.operations[0]!.id, expected_revision: prepared.revision });
+  await s.runner.message({ task_session_id: id, event_id: "after_competing_dispatch", text: "Change only future work" });
+  gate.release();
+  expect((await running).status).toBe("unknown");
+  expect((await s.journal.readHead(id))!.continuation!.active_action).toBeDefined();
+  expect((await s.sessions.get(id))!.operations[0]!.status).toBe("running"); expect(submissions).toBe(1);
+});
+it("finishes a recovered prepared action as failed when owner admission cancels its known unsubmitted reservation", async () => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }]);
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
+  const execute = s.dependencies.operations.execute.bind(s.dependencies.operations); let interrupted = false;
+  s.dependencies.operations.execute = async (command, admission) => { if (!interrupted) { interrupted = true; throw Error("restart after prepare"); } return execute(command, admission); };
+  expect((await s.run()).status).toBe("unknown");
+  expect((await s.sessions.get(id))!.operations[0]!.status).toBe("prepared");
+  s.dependencies.authorization.resolve = async () => { throw Error("scope_denied"); };
+  await s.run();
+  expect((await s.sessions.get(id))!.operations[0]!.status).toBe("cancelled"); expect(s.counts().submits).toBe(0);
+  expect((await s.journal.readHead(id))!.continuation!.active_action).toBeUndefined();
+  const observations = (await s.journal.page(id)).items.filter(e => e.payload.type === "action.observation");
+  expect(observations.at(-1)!.payload).toMatchObject({ status: "failed", output: { reason: "scope_denied" } });
+});
+
+it.each(["absent", "missing"] as const)("does not run a potentially writing fallback after a trusted correction when readonly lookup is %s", async variant => {
+  const s = await setup([{ schema_version: 1, type: "command", assistant_message: "Save", tool, input: {} }, reply()]);
+  let writes = 0; let reconciles = 0;
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "conditional", description: "Save", idempotency: "keyed", sideEffect: "local-write", inputSchema: z.object({}), outputSchema: z.object({ revision: z.number() }),
+    execute: async () => { writes++; throw Error("uncertain original dispatch"); },
+    ...(variant === "missing" ? { lookup: async () => undefined } : {}),
+    reconcile: async () => { reconciles++; return { status: "succeeded", output: { revision: 1 } }; },
+  }]);
+  expect((await s.run()).status).toBe("unknown");
+  await s.runner.message({ task_session_id: id, event_id: "after_unknown_write", text: "Do not write this resource" });
+  expect((await s.run()).status).toBe("yielded");
+  expect(writes).toBe(1); expect(reconciles).toBe(0);
+  expect(s.turns[1]!.observations[0]).toMatchObject({ status: "failed", output: { reason: "stale_candidate" } });
+});
+
+
+it("acknowledges only scanned catalog pages and delivers changed inventory at the same commit revision", async () => {
+  const s = await setup([reply(),reply(),reply()]);
+  const cursors: number[] = [];
+  s.dependencies.resources.resolve = async (_state,after = 0) => {
+    cursors.push(after);
+    return {catalog:catalogFixture(after === 0 ? 1 : 3,after,3,cursors.length === 3 ? "c".repeat(64) : "a".repeat(64)),applied_resources:[]};
+  };
+  for (const continuation of ["page-1","page-2","inventory-only"]) expect((await s.run(continuation)).status).toBe("yielded");
+  expect(cursors).toEqual([0,1,3]);
+  expect(s.turns[0]!.resource_catalog).toMatchObject({through_revision:1,catalog_revision:3,next_cursor:{after_revision:1}});
+  expect(s.turns[2]!.resource_catalog).toMatchObject({through_revision:3,catalog_revision:3,system_inventory_digest:"c".repeat(64),items:[]});
+  const requests = (await s.journal.page(id)).items.filter(event=>event.payload.type === "model.request");
+  expect(requests.map(event=>event.payload.type === "model.request" ? event.payload.resource_catalog : undefined)).toEqual(s.turns.map(turn=>turn.resource_catalog));
+});
+it("rejects a catalog from a different task scope before recording a model request", async () => {
+  const s = await setup([reply()]);
+  s.dependencies.resources.resolve = async () => ({catalog:{...catalogFixture(),scope:{kind:"project",project_id:`project_${"b".repeat(26)}`}},applied_resources:[]});
+  expect((await s.run()).status).toBe("blocked");
+  expect(s.turns).toHaveLength(0);
+  expect((await s.journal.page(id)).items.some(event=>event.payload.type === "model.request")).toBe(false);
+});
+
+it("settles the original completed pipeline cursor without another call before a new user continuation",async()=>{
+ const s=await setup([{schema_version:1,type:"command",assistant_message:"Generate",tool,input:{query:"film"}},reply()]);
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"always",description:"Original pipeline",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("must not redispatch");}}]);
+ expect((await s.run()).status).toBe("running");
+ const state=(await s.sessions.get(id))!,previous=state.revision;state.operations[0]!.status="succeeded";state.operations[0]!.outcome={status:"succeeded",artifacts:[]};state.session.current_stage="final";state.session.phase="completed";state.revision++;await s.store.save(state,previous);
+ const restarted=new runnerModule.CreationRunner({...s.dependencies,journal:new FileCreationJournalStore(s.root)});
+ const resume=()=>restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ expect((await resume()).status).toBe("completed");
+ expect((await resume()).status).toBe("completed");expect(s.turns).toHaveLength(1);expect(s.counts().submits).toBe(1);
+ const head=(await s.journal.readHead(id))!;expect(head.continuation).toMatchObject({status:"finished",model_calls:1,tool_calls:1});expect(head.continuation!.active_action).toBeUndefined();
+ const events=(await s.journal.page(id)).items;expect(events.at(-1)!.payload).toMatchObject({type:"continuation.finish"});expect(events.some(event=>event.payload.type==="action.observation"&&event.payload.status==="succeeded")).toBe(true);
+ const current=(await s.sessions.get(id))!;current.session.phase="working";current.revision++;await s.store.save(current,current.revision-1);await s.runner.message({task_session_id:id,event_id:"new_actual_user",text:"Now inspect the completed work"});
+ expect((await s.run("run_2")).status).toBe("yielded");expect(s.turns).toHaveLength(2);expect((await s.journal.readHead(id))!.continuation).toMatchObject({continuation_id:"run_2",model_calls:1,tool_calls:0});expect(s.counts().submits).toBe(1);
+});
+
+it("consumes genuine feedback before settling the original completed action without another submission", async () => {
+  const s = await setup([{schema_version:1,type:"command",assistant_message:"Generate",tool,input:{query:"film"}}, reply()]);
+  s.dependencies.registry = new AgentCommandRegistry([{...tool,approval:"always",description:"Original pipeline",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("must not redispatch");}}]);
+  expect((await s.run()).status).toBe("running");
+  const pending = (await s.journal.readHead(id))!.continuation!;
+  await s.runner.message({task_session_id:id,event_id:"feedback_after_dispatch",text:"Explain this result; do not generate again."});
+  const state = (await s.sessions.get(id))!, previous = state.revision;
+  state.operations[0]!.status = "succeeded"; state.operations[0]!.outcome = {status:"succeeded",artifacts:[]};
+  state.session.current_stage = "final"; state.session.phase = "completed"; state.revision++;
+  await s.store.save(state, previous);
+  const restarted = new runnerModule.CreationRunner({...s.dependencies,journal:new FileCreationJournalStore(s.root)});
+  const resume = () => restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+  expect(await resume()).toMatchObject({status:"yielded",reason:"reply"});
+  const maintained = (await s.journal.readHead(id))!.continuation!;
+  expect(maintained.active_action).toEqual(pending.active_action);
+  expect(maintained.consumed_conversations).toContain("feedback_after_dispatch");
+  expect(maintained.model_calls).toBe(2); expect(maintained.tool_calls).toBe(1);
+  expect(s.turns.at(-1)!.phase).toBe("completed");
+  expect(s.turns.at(-1)!.messages).toContainEqual(expect.objectContaining({role:"user",text:"Explain this result; do not generate again."}));
+  expect((await resume()).status).toBe("completed");
+  const settled = (await s.journal.readHead(id))!;
+  expect(settled.continuation).toMatchObject({status:"finished",model_calls:2,tool_calls:1});
+  expect(settled.continuation!.active_action).toBeUndefined();
+  expect((await resume()).status).toBe("completed");
+  expect(await s.journal.readHead(id)).toEqual(settled);
+  expect(s.turns).toHaveLength(2); expect(s.counts().submits).toBe(1);
+  const events = (await s.journal.page(id)).items;
+  expect(events.filter(event=>event.payload.type==="conversation.start")).toHaveLength(1);
+  expect(events.filter(event=>event.payload.type==="action.observation"&&event.payload.status==="succeeded")).toHaveLength(1);
+});
+
+it("preserves feedback arriving during the original model request before its decision", async () => {
+  const gate = deferredBoundary();
+  const s = await setup([async()=>{await gate.wait(); return reply();}, reply()]);
+  const original = s.run(); await gate.reached;
+  await s.runner.message({task_session_id:id,event_id:"during_original_request",text:"Explain the completed work without new media."});
+  gate.release(); expect((await original).status).toBe("yielded");
+  const events = (await s.journal.page(id)).items;
+  const request = events.find(event=>event.payload.type==="model.request")!;
+  const feedback = events.find(event=>event.event_id==="during_original_request")!;
+  const decision = events.find(event=>event.payload.type==="model.decision")!;
+  expect(request.sequence).toBeLessThan(feedback.sequence);
+  expect(feedback.sequence).toBeLessThan(decision.sequence);
+  const state = (await s.sessions.get(id))!, previous = state.revision;
+  state.session.current_stage = "final"; state.session.phase = "completed"; state.revision++;
+  await s.store.save(state, previous);
+  const restarted = new runnerModule.CreationRunner({...s.dependencies,journal:new FileCreationJournalStore(s.root)});
+  const resume = () => restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+  expect(await resume()).toMatchObject({status:"yielded",reason:"reply"});
+  const head = (await s.journal.readHead(id))!;
+  expect(head.continuation!.consumed_conversations).toContain(feedback.event_id);
+  expect((await resume()).status).toBe("completed");
+  expect(await s.journal.readHead(id)).toEqual(head);
+  expect(s.turns).toHaveLength(2); expect(s.turns.at(-1)!.phase).toBe("completed");
+  expect(s.counts().submits).toBe(0);
+});
+
+it("answers maintenance at an unchanged pending review through the original cumulative continuation", async () => {
+  const s = await setup([review(), { schema_version: 1, type: "command", assistant_message: "Read current resource", tool, input: { query: "full resource" } }, reply()]);
+  expect((await s.run()).status).toBe("awaiting_review");
+  const before = (await s.sessions.get(id))!, counters = (await s.journal.readHead(id))!.continuation!;
+  await s.runner.message({ task_session_id: id, event_id: "maintenance_1", text: "Read the current resource; keep this pending script unchanged." });
+  await s.run("run_1");
+  expect(s.turns).toHaveLength(3);
+  expect(s.turns[2]!.observations).toContainEqual(expect.objectContaining({status:"succeeded",output:{evidence:"Verified source: https://example.org/source"}}));
+  expect(await s.sessions.get(id)).toEqual(before);
+  expect(s.counts()).toEqual({ reads: 1, submits: 0 });
+  expect((await s.journal.readHead(id))!.continuation).toMatchObject({ continuation_id: counters.continuation_id, model_calls: counters.model_calls + 2, tool_calls: counters.tool_calls + 1 });
+  expect((await s.journal.page(id)).items.at(-1)!.payload).toMatchObject({type:"conversation.finish"});
+});
+
+it("commits an actual requested script revision before replacing its pending review", async () => {
+ const next=creationFixture();next.revision=1;next.shots[0]!.caption="A concrete user correction";
+ const s=await setup([review(),{schema_version:1,type:"revise_document",assistant_message:"Updated requested script",document:next},review(1)]);
+ await s.run();const before=(await s.sessions.get(id))!;
+ await s.runner.message({task_session_id:id,event_id:"script_revision",text:"Change the first caption to a concrete user correction."});
+ expect((await s.sessions.get(id))!.session.pending_review).toEqual(before.session.pending_review);
+ expect(await s.run("run_1")).toMatchObject({status:"awaiting_review"});
+ const after=(await s.sessions.get(id))!;
+ expect(after.document.shots[0]!.caption).toBe("A concrete user correction");
+ expect(after.document.revision).toBe(1);expect(after.session.pending_review?.document_revision).toBe(1);
+ expect(after.session.confirmations).toEqual([]);expect(s.counts().submits).toBe(0);
+ expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(3);
+});
+
+it("answers a completed-work follow-up without reopening work or dispatching media", async () => {
+ const s=await setup([reply(),reply()]);await s.run();
+ const previous=(await s.sessions.get(id))!,completed={...previous,revision:previous.revision+1,session:{...previous.session,current_stage:"final" as const,phase:"completed" as const}};
+ await s.store.save(completed,previous.revision);
+ await s.runner.message({task_session_id:id,event_id:"completed_question",text:"Explain the result without creating another video."});
+ expect(await s.run("run_1")).toMatchObject({status:"yielded",reason:"reply"});
+ expect(s.turns).toHaveLength(2);expect(s.turns.at(-1)!.phase).toBe("completed");
+ expect(await s.sessions.get(id)).toEqual(completed);expect(s.counts().submits).toBe(0);
+ expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(2);
+});
+
+it("recovers a waiting maintenance receipt by original lookup only after restart and changed user intent", async () => {
+ const s=await setup([review(),{schema_version:1,type:"command",assistant_message:"Save resource",tool,input:{query:"saved preference"}},reply()]);
+ await s.run();let writes=0,lookups=0;
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save resource",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({revision:z.number()}),execute:async()=>{writes++;throw Error("committed response lost");},lookup:async()=>{lookups++;return {status:"succeeded",output:{revision:1}};},reconcile:async()=>{throw Error("must not redispatch or reconcile unknown");}}]);
+ await s.runner.message({task_session_id:id,event_id:"save_preference",text:"Save the reusable caption preference."});
+ expect((await s.run("run_1")).status).toBe("unknown");
+ const pending=(await s.journal.readHead(id))!.continuation!;
+ await s.runner.message({task_session_id:id,event_id:"later_intent",text:"Leave the pending video unchanged."});
+ const resumed=new runnerModule.CreationRunner({...s.dependencies,journal:new FileCreationJournalStore(s.root)});
+ expect(await resumed.run({task_session_id:id,continuation_id:"run_1",model_call_limit:999,tool_call_limit:999,signal:new AbortController().signal})).toMatchObject({status:"yielded",reason:"reply"});
+ expect(writes).toBe(1);expect(lookups).toBe(1);
+ expect((await s.journal.readHead(id))!.continuation).toMatchObject({model_call_limit:pending.model_call_limit,tool_call_limit:pending.tool_call_limit,tool_calls:pending.tool_calls});
+ expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"succeeded",output:{revision:1}}));
+});
+
+it("keeps exact confirmation blocked while a maintenance command has an unknown original receipt",async()=>{
+ const s=await setup([review(),{schema_version:1,type:"command",assistant_message:"Save",tool,input:{query:"preference"}}]);await s.run();
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({}),execute:async()=>{throw Error("lost reply");},lookup:async()=>undefined,reconcile:async()=>({status:"unknown",output:null})}]);
+ await s.runner.message({task_session_id:id,event_id:"maintenance_unknown",text:"Save my preference."});expect((await s.run("run_1")).status).toBe("unknown");
+ const {CreationController}=await import("../src/creation-controller.js");
+ const controller=new CreationController({sessions:s.sessions,journal:s.journal,clock,admissions:{get:async()=>undefined,save:async()=>{throw Error("unused");}},kernel:{id:"unused",submit:async()=>{throw Error("unused");},lookup:async()=>{throw Error("unused");}}});
+ const before=(await s.sessions.get(id))!,pendingReview=before.session.pending_review!;
+ await expect(controller.confirm({task_session_id:id,operation_id:"confirm_unknown",expected_revision:before.revision,review_id:pendingReview.id,document_revision:pendingReview.document_revision,stage:pendingReview.stage})).rejects.toThrow("review_conflict");
+ expect(await s.sessions.get(id)).toEqual(before);
+});
+
+it("cancels future maintenance while retaining and looking up its original unknown receipt",async()=>{
+ const s=await setup([review(),{schema_version:1,type:"command",assistant_message:"Save",tool,input:{query:"preference"}},reply()]);await s.run();let writes=0,lookups=0;
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({revision:z.number()}),execute:async()=>{writes++;throw Error("lost reply");},lookup:async()=>{lookups++;return{status:"succeeded",output:{revision:1}};},reconcile:async()=>{throw Error("No replay");}}]);
+ await s.runner.message({task_session_id:id,event_id:"maintenance_to_cancel",text:"Save preference"});expect((await s.run("run_1")).status).toBe("unknown");
+ const original=(await s.journal.readHead(id))!.continuation!.conversation!.active_action;
+ const {CreationController}=await import("../src/creation-controller.js");
+ const controller=new CreationController({sessions:s.sessions,journal:s.journal,clock,admissions:{get:async()=>undefined,save:async()=>{throw Error("unused");}},kernel:{id:"unused",submit:async()=>{throw Error("unused");},lookup:async()=>{throw Error("unused");}}});
+ await controller.cancel({task_session_id:id,operation_id:"cancel_maintenance"});
+ expect((await s.journal.readHead(id))!.continuation).toMatchObject({status:"cancelled",conversation:{active_action:original}});
+ expect(await s.run("run_1")).toMatchObject({status:"cancelled"});expect(writes).toBe(1);expect(lookups).toBe(1);expect(s.turns).toHaveLength(2);
+ expect((await s.journal.readHead(id))!.continuation!.conversation!.active_action).toBeUndefined();
+});
+
+it("charges actual active time across idle review turns and retains an unknown model reservation on restart",async()=>{
+ let ticks=0;
+ const s=await setup([async()=>{ticks+=20000;return review();},async()=>{ticks+=20000;return reply();},async()=>{ticks+=7000;throw Error("original model reply lost");}]);
+ const dependencies={...s.dependencies,executionTimePolicy:{schema_version:1 as const,max_active_ms:100000,max_dispatch_ms:60000},activeTimeClock:{now:()=>ticks}};
+ const run=()=>new runnerModule.CreationRunner(dependencies).run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ expect((await run()).status).toBe("awaiting_review");
+ expect((await s.journal.readHead(id))!.continuation!.execution_time!.charged_ms).toBe(20000);
+ ticks+=900000;await s.runner.message({task_session_id:id,event_id:"idle_question",text:"Explain current script"});
+ expect((await run()).status).toBe("yielded");expect(s.turns.at(-1)!.remaining_active_ms).toBe(80000);
+ expect((await s.journal.readHead(id))!.continuation!.execution_time!.charged_ms).toBe(40000);
+ await s.runner.message({task_session_id:id,event_id:"unknown_question",text:"Explain the resource"});
+ expect((await run()).status).toBe("unknown");const head=(await s.journal.readHead(id))!;
+ expect(head.continuation!.execution_time!.charged_ms).toBe(100000);expect(head.continuation!.model_calls).toBe(3);
+ expect((await run()).status).toBe("unknown");expect(s.turns).toHaveLength(3);expect(await s.journal.readHead(id)).toEqual(head);
+});
+
+it("resumes the original cumulative continuation only for new user intent or confirmed stage progress",async()=>{
+ const s=await setup([reply(),review(),reply()]);
+ expect((await s.run()).reason).toBe("reply");
+ expect((await s.run()).reason).toBe("continuation_finished");expect(s.turns).toHaveLength(1);
+ await s.runner.message({task_session_id:id,event_id:"followup_original",text:"Please submit this version for review"});
+ expect((await s.run()).status).toBe("awaiting_review");
+ const current=(await s.sessions.get(id))!;
+ await s.sessions.confirmReview({task_session_id:id,operation_id:"exact_confirm_original",expected_revision:current.revision,stage:"brief",document_revision:current.document.revision});
+ expect((await s.run()).reason).toBe("reply");
+ expect((await s.journal.readHead(id))!.continuation).toMatchObject({continuation_id:"run_1",model_calls:3,tool_calls:1});
+ expect(s.turns[2]!.current_stage).toBe("research");
+});

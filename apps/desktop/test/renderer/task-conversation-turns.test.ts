@@ -106,7 +106,7 @@ describe("projectTaskConversation", () => {
     });
   });
 
-  it("does not fabricate a turn for orphan process metadata", () => {
+  it("retains page-leading process metadata as a continued turn", () => {
     expect(projectTaskConversation([
       event(0, {
         item_count: 1,
@@ -114,6 +114,16 @@ describe("projectTaskConversation", () => {
         status: "completed",
         type: "process.activity",
       }),
-    ])).toEqual([]);
+    ])).toMatchObject([{continued:true,items:[{sequence:0}],activities:[{kind:"skills",status:"completed",itemCount:1}]}]);
   });
+});
+
+it("retains every ordered reply and the page continuation before its first user event", () => {
+ const reply=(message:string)=>({type:"assistant.reply" as const,decision:"continue" as const,message,rolling_summary:message,rolling_summary_revision:1});
+ const first=event(5,reply("script preview")),second=event(6,reply("storyboard preview"));
+ const turns=projectTaskConversation([second,first,first,event(7,{type:"user.message",message:"revise"}),event(8,reply("revised"))]);
+ expect(turns).toHaveLength(2);
+ expect(turns[0]?.continued).toBe(true);
+ expect(turns[0]?.items.map(item=>item.sequence)).toEqual([5,6]);
+ expect(turns[1]?.items.map(item=>item.sequence)).toEqual([8]);
 });

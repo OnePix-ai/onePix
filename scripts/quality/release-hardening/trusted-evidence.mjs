@@ -173,7 +173,7 @@ function parseNativeFsGuardEvidence(value, target) {
   const expectedHelper = `${directory}/${target === "win32-x64"
     ? "onepix-fs-guard.exe"
     : "onepix-fs-guard"}`;
-  if (value.target !== target || value.state !== "verified" || value.protocol_version !== "1.1" ||
+  if (value.target !== target || value.state !== "verified" || value.protocol_version !== "2.0" ||
       !Number.isSafeInteger(value.byte_size) || value.byte_size <= 0 ||
       value.byte_size > 16 * 1024 * 1024 || value.helper_file !== expectedHelper ||
       value.manifest_file !== `${directory}/manifest.json`) {
@@ -184,7 +184,7 @@ function parseNativeFsGuardEvidence(value, target) {
     helper_file: value.helper_file,
     manifest_file: value.manifest_file,
     manifest_sha256: digest(value.manifest_sha256, "native filesystem guard manifest"),
-    protocol_version: "1.1",
+    protocol_version: "2.0",
     sha256: digest(value.sha256, "native filesystem guard"),
     state: "verified",
     target,

@@ -133,7 +133,7 @@ describe("serial Batch creation", () => {
       });
       expect(Object.isFrozen(request.text_selection)).toBe(true);
       expect(Object.isFrozen(request.speech)).toBe(true);
-      expect(Object.isFrozen(request.speech.selection)).toBe(true);
+      expect(Object.isFrozen(request.speech!.selection)).toBe(true);
       expect(Object.isFrozen(request.visual)).toBe(true);
     }
     expect(requests[0]?.text_selection).not.toBe(requests[1]?.text_selection);

@@ -9,9 +9,20 @@
 
 Do not introduce alternate spellings such as `OnePix`, `onePIX`, or `One Pixel` in product-facing copy.
 
-## Migration Boundary
+## Upgrade and Source Boundaries
 
-The legacy source implementation is maintained outside this repository and remains read-only. Do not modify or delete it. onePix compatibility gates consume only repository-owned frozen artifacts, and the released application must not bundle or invoke the legacy runtime.
+onePix has not been publicly released. Upgrades may replace internal contracts, storage formats, and implementations directly; reproducing obsolete behavior or supporting old and new product runtimes in parallel is not a requirement. Preserve the product capabilities and experience constraints below. This policy supersedes historical compatibility requirements in earlier repository design documents.
+
+Preserve user source files and generated media. Retire incompatible local task state non-destructively; permission to break compatibility does not authorize clearing user data.
+
+The legacy source implementation maintained outside this repository remains read-only. Do not modify or delete it. The application must not bundle or invoke the legacy runtime.
+
+## Product Experience Constraints
+
+- Build on the existing page navigation, layout, and short interaction paths. Add necessary controls, previews, and status within current surfaces; do not make major layout changes or relocate the styles, knowledge, memory, skills, and settings entries.
+- Preserve one-click video creation and the existing plan-review-approve-execute-pipeline path. Interactive creation with stage previews and repeated feedback is an additional workflow, not a replacement for those capabilities.
+- Keep one-click creation free of mandatory plan or stage review. Once a plan is approved, execute within its authorized scope without adding mandatory stage confirmations. Interactive creation follows its selected stage review policy.
+- Share current work/artifact contracts, resources, and the deterministic media kernel across these workflows. Product workflow choices are not legacy runtime compatibility modes.
 
 ## Architecture Rules
 
@@ -25,7 +36,7 @@ The legacy source implementation is maintained outside this repository and remai
 - Use pnpm workspaces and strict TypeScript.
 - Follow test-first development for runtime behavior.
 - Keep package exports narrow and version runtime schemas with Zod.
-- Preserve frozen legacy behavior until a reviewed compatibility test explicitly permits divergence.
+- Replace obsolete compatibility assertions alongside the corresponding behavior change with tests for the current product requirements. Keep relevant correctness, security, and reliability coverage; do not bulk-refresh golden artifacts merely to hide regressions.
 
 ## Verification Rules
 

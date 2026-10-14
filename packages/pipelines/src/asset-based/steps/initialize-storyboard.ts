@@ -1,3 +1,4 @@
+import { assetBasedAuthoringPlan } from "../authoring-plan.js";
 import { storyboardSchema } from "@onepix/domain";
 
 import { assetBasedContextSchema, type AssetBasedContextV1 } from "../contracts.js";
@@ -17,6 +18,7 @@ export async function initializeAssetBasedStoryboard(
   const now = runtime.clock.now().toISOString();
   const animation = context.input.animation;
   const speech = context.input.speech;
+  const plan = assetBasedAuthoringPlan(context);
   const storyboard = storyboardSchema.parse({
     completed_at: null,
     config: {
@@ -24,24 +26,24 @@ export async function initializeAssetBasedStoryboard(
       frame_template: context.template!.frame_template,
       max_image_prompt_words: 60,
       max_narration_words: 50,
-      media_height: context.template!.canvas.height,
-      media_width: context.template!.canvas.width,
+      media_height: plan.output.height,
+      media_width: plan.output.width,
       media_workflow: animation.mode === "provider"
         ? animation.selection.workflow_id ?? null
         : null,
       min_image_prompt_words: 30,
       min_narration_words: 5,
       n_storyboard: context.scenes.length,
-      ref_audio: speech.reference_audio?.id ?? null,
+      ref_audio: speech?.reference_audio?.id ?? null,
       task_id: context.task_id,
       template_params: context.input.template_params,
-      tts_inference_mode: speech.mode,
-      tts_speed: speech.speed,
-      tts_workflow: speech.mode === "workflow"
+      tts_inference_mode: speech?.mode ?? "none",
+      tts_speed: speech?.speed ?? null,
+      tts_workflow: speech?.mode === "workflow"
         ? speech.selection.workflow_id ?? null
         : null,
-      video_fps: context.input.video_fps,
-      voice_id: speech.voice_id,
+      video_fps: plan.output.fps.numerator / plan.output.fps.denominator,
+      voice_id: speech?.voice_id ?? null,
     },
     created_at: now,
     final_video_path: null,

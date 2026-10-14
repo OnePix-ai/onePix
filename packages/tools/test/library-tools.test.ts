@@ -260,6 +260,32 @@ describe("Agent library Tool execution", () => {
     },
   );
 
+  test("preserves an applied deletion receipt through the Tool boundary without a live resource revision", async () => {
+    const { registry } = registeredFixture({
+      deleted: true,
+      record_id: "memory.outdated",
+      status: "applied",
+    });
+    const definition = registry.resolve({ id: "library.change-request", version: "1.0.0" });
+    const input = definition!.inputSchema.parse({
+      expected_revision: 3,
+      operation: "delete",
+      record_id: "memory.outdated",
+    });
+    const traces: unknown[] = [];
+    await expect(definition!.execute(input, context(traces))).resolves.toEqual({
+      deleted: true,
+      record_id: "memory.outdated",
+      status: "applied",
+    });
+    expect(traces).toEqual([{
+      operation: "delete",
+      record_id: "memory.outdated",
+      status: "applied",
+      tool_operation: "library.change-request",
+    }]);
+  });
+
   test.each([
     ["oversized Memory", {
       record: {

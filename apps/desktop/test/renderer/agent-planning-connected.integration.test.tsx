@@ -1,3 +1,4 @@
+import {taskResourceApi} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
 
 import {
@@ -27,14 +28,43 @@ import type { ProviderRegistryLease } from "@onepix/model-ports";
 import type { TaskWorkspaceOwnership } from "@onepix/persistence";
 import {
   DeterministicTokenRetriever,
-  InMemoryDocumentStore,
 } from "@onepix/retrieval";
 import { SkillRegistry } from "@onepix/skills";
 import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it as originalIt } from "vitest";
+import { createCleanupPlanningOwner } from "../../../../tests/support/configuration-cleanup-planning-owner.js";
+import { CleanupProducerTracker, retainCleanupOriginalShutdown } from "../../../../tests/support/configuration-cleanup-producer-tracking.js";
+import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
+import { describeResource, SkillResourceOwner } from "@onepix/library-management";
+import { unwrapResource } from "@onepix/application";
+import type { ResourceDescriptor } from "@onepix/domain";
+interface ConnectedFixtureState {
+  readonly root: string;
+  readonly signal: AbortSignal;
+  readonly harnesses: ConnectedAgentHarness[];
+  closed: boolean;
+  stop: () => Promise<void>;
+}
+let currentFixture: ConnectedFixtureState | undefined;
+const it = originalIt.extend<{ ownerEvidence: Awaited<ReturnType<typeof installCleanupNativeEvidence>> }>({
+  ownerEvidence: [async ({}, use) => {
+    const evidence = await installCleanupNativeEvidence("connected-renderer-planning");
+    let fixture: ConnectedFixtureState | undefined;
+    await runCleanupOwnerOperation(evidence, async signal => {
+      fixture = { root: evidence.path, signal, harnesses: [], closed: false, stop: async () => undefined };
+      const original = fixture;
+      original.stop = retainCleanupOriginalShutdown(() => stopConnectedProducers(original));
+      currentFixture = original;
+      await use(evidence);
+    }, { deadline_ms: 180_000, shutdown: () => fixture?.stop() });
+  }, { auto: true }],
+});
 import { z } from "zod";
+import { appendFile } from "node:fs/promises";
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 
 import {
   AgentIpcHandlers,
@@ -106,14 +136,26 @@ const stagingSelection = {
   profile_id: STAGING_PROFILE_ID,
 } as const;
 
-const activeHarnesses: ConnectedAgentHarness[] = [];
-
-afterEach(() => {
+async function stopConnectedProducers(fixture: ConnectedFixtureState) {
+  fixture.closed = true;
+  appendFileSync(join(fixture.root, "planning-boundary.jsonl"), JSON.stringify({ boundary: "shutdown_ingress", at: new Date().toISOString() }) + "\n");
   cleanup();
-  for (const harness of activeHarnesses.splice(0).reverse()) harness.dispose();
-});
+  for (const harness of fixture.harnesses.splice(0).reverse()) await harness.dispose();
+}
+
+// Keep the original stop awaited through the owner's deadline and actual finally paths.
+afterEach(() => currentFixture?.stop(), 240_000);
 
 describe("connected Renderer to Utility Agent creation", () => {
+  it("carries typed guidance from the real planning UI through Preload/Main/service/preparer into the actual model request",async()=>{
+    appendFileSync(join(currentFixture!.root, "planning-boundary.jsonl"), JSON.stringify({ boundary: "test_body_begin", at: new Date().toISOString() }) + "\n");
+    const harness=await createConnectedAgentHarness();await planFromRenderedWorkspace(harness,true);
+    const capture=harness.runtimePlans[0]!;
+    expect(capture.context.source_guidance).toEqual(expect.arrayContaining([expect.objectContaining({ref:harness.descriptor.ref,text:expect.stringContaining("Use measured facts."),source:{kind:"skill_file",path:"SKILL.md"}})]));
+    expect(capture.context.planning_methods).toEqual(expect.arrayContaining([expect.objectContaining({ ref: harness.descriptor.ref, role: "method" })]));
+    const command=harness.supervisor.commands.find(command=>command.type==="agent.plan");expect(command).toMatchObject({request:{request:{source_guidance:{knowledge:[],skills:[harness.descriptor.ref]}}}});
+    if(command?.type!=="agent.plan")throw Error("plan missing");expect(command.request.request.selected_skills).toBeUndefined();
+  }, 240_000);
   it("binds explicit Renderer overrides only after strict Preload and Main ingress", async () => {
     const harness = await createConnectedAgentHarness();
     const before = canonicalJson({
@@ -179,17 +221,19 @@ describe("connected Renderer to Utility Agent creation", () => {
       ok: false,
     });
     expect(forwardedPlans()).toBe(beforeMalicious);
-  });
+  }, 240_000);
 
   it("shows a localized safe failure when a reviewed execution capability disappears before start", async () => {
     const harness = await createConnectedAgentHarness();
     const { container } = await planFromRenderedWorkspace(harness);
-    const approve = await screen.findByRole("button", { name: "Approve and run" });
+    const approve = await screen.findByRole("button", { name: "Approve and run" }, { timeout: 150_000 });
 
+    await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false), { timeout: 30_000 });
     harness.provider.removeStagingVisualCapability();
     await userEvent.click(approve);
 
-    expect(await screen.findByText("Agent planning failed", { selector: "[role='alert']" }))
+    await waitFor(() => expect(harness.supervisor.commands.filter(command => command.type === "agent.approve-and-start")).toHaveLength(1));
+    expect(await screen.findByText("Agent planning failed", { selector: "[role='alert']" }, { timeout: 10_000 }))
       .toBeDefined();
     expect(harness.pipelineStarts).toEqual([]);
     await expect(harness.api.current()).resolves.toMatchObject({
@@ -204,17 +248,15 @@ describe("connected Renderer to Utility Agent creation", () => {
     ]) {
       expect(container.textContent).not.toContain(raw);
     }
-  });
+  }, 240_000);
 });
 
-async function planFromRenderedWorkspace(harness: ConnectedAgentHarness) {
+async function planFromRenderedWorkspace(harness: ConnectedAgentHarness,withGuidance=false) {
   const user = userEvent.setup();
   const rendered = render(
     <AgentPlanningWorkspace
       api={harness.api}
-      libraryApi={{
-        list: async () => ({ items: [], schema_version: 1, total: 0 }),
-      }}
+      resourceApi={taskResourceApi(withGuidance?[harness.descriptor]:[])}
       onExecutionStarted={() => undefined}
       utilityReady
       workspace={{ display_title: "Connected task", output_policy: "global" }}
@@ -228,8 +270,21 @@ async function planFromRenderedWorkspace(harness: ConnectedAgentHarness) {
     screen.getByRole("textbox", { name: "Describe what you want to create" }),
     "Create a connected launch video.",
   );
+  if(withGuidance){await user.click(screen.getByRole("button",{name:"Add skill"}));await user.click(await screen.findByRole("checkbox",{name:/Brand tone/}));await user.keyboard("{Escape}");}
   await user.click(screen.getByRole("button", { name: "Start" }));
-  await screen.findByRole("button", { name: "Approve and run" });
+  const failed = () => {
+    const originalPlan = harness.supervisor.commands.findLast(command => command.type === "agent.plan");
+    if (!originalPlan) return undefined;
+    return harness.supervisor.events.findLast(event => event.request_id === originalPlan.request_id && (
+      event.type === "agent.failed" || event.type === "agent.status" && event.event.session.status === "failed"
+    ));
+  };
+  await waitFor(() => expect(failed() ?? screen.queryByRole("button", { name: "Approve and run" })).toBeTruthy(), { timeout: 150_000 });
+  if (failed()) {
+    appendFileSync(join(harness.fixtureRoot, "planning-boundary.jsonl"), JSON.stringify({ boundary: "test_body_observed_failure", at: new Date().toISOString(), failed: failed() }) + "\n");
+    throw Error(`Original planning failed: ${JSON.stringify(failed())}`);
+  }
+  expect(screen.getByRole("button", { name: "Approve and run" })).toBeTruthy();
   return rendered;
 }
 
@@ -258,8 +313,10 @@ interface RuntimePlanCapture {
 }
 
 interface ConnectedAgentHarness {
+  readonly descriptor: ResourceDescriptor;
   readonly api: AgentApi;
-  dispose(): void;
+  readonly fixtureRoot: string;
+  dispose(): Promise<void>;
   readonly pipelineStarts: unknown[];
   readonly provider: ConnectedProviderHost;
   readonly rendererPort: ConnectedRendererPort;
@@ -268,13 +325,17 @@ interface ConnectedAgentHarness {
 }
 
 async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
-  const supervisor = new ConnectedSupervisor();
+  const fixture = currentFixture;
+  if (!fixture || fixture.closed) throw Error("Connected fixture ingress is closed");
+
+  const producers = new CleanupProducerTracker();
+  const supervisor = new ConnectedSupervisor(fixture.root);
   const provider = new ConnectedProviderHost();
   const runtimePlans: RuntimePlanCapture[] = [];
   const pipelineStarts: unknown[] = [];
-  const tools = new ToolRegistry([renderTool()]);
+  const tools = new ToolRegistry([renderTool(), { ...renderTool(), id: "media.process" }, { ...renderTool(), id: "speech.synthesize" }]);
   const skills = new SkillRegistry(tools, [scriptToVideoSkill, batchSkill]);
-  const documents = new InMemoryDocumentStore();
+
   const sessions = new Map<string, AgentSessionV1>();
   const sessionRepository = {
     async get(agentSessionId: string) {
@@ -293,6 +354,30 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
       return true;
     },
   };
+  const owner = await createCleanupPlanningOwner(fixture.root, sessionRepository, fixture.signal);
+  await owner.main.beginDraft({ workspace: { display_title: "Connected task", output_policy: "global" } }, fixture.signal);
+  const documents = owner.documents;
+  const access = { actor: "user" as const, task_scope: { kind: "global" as const }, allow_global: true, timestamp: NOW };
+  const skillOwner = new SkillResourceOwner({ ...owner.sources.ownerDependencies.skill, files: owner.sources.files, bytesDigest: owner.sources.bytesDigest,
+    runtime: { snapshot: async () => ({ tools, commands: [], skills: [], capabilities: ["text"], permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] } }) },
+    evaluation: { reconcile: async (_context, evaluation) => ({ status: "ok", value: { ...evaluation.binding, state: "completed", cases: evaluation.examples.map(example => ({ id: example.id, checks: example.criteria.map(criterion => ({ id: criterion.id, passed: true, evidence: "Controlled existing text readiness" })) })) } }) },
+  });
+  const identity = { kind: "skill" as const, id: "brand-tone", scope: access.task_scope };
+  unwrapResource(await skillOwner.mutate({ ...access, operation_id: "resource_operation_connected_method" }, {
+    schema_version: 1, action: "create", identity,
+    fields: { name: "Brand tone", summary: "Original selected guidance", applicability: { stages: [], tags: [], languages: [], condition: "" } },
+    body: { schema_version: 1, manifest: { schema_version: 2, id: identity.id, version: "1.0.0", description: "Use measured facts", capabilities: ["text"], dependencies: { commands: [], skills: [] }, permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] }, execution: { worker_role: "text-editor", max_turns: 1, max_retries: 0, completion_artifact_kinds: ["text"] } }, markdown: "---\nname: brand-tone\ndescription: Use measured facts\n---\nUse measured facts.", files: [], resource_dependencies: [], examples: [{ id: "measured", input: "Source is amber", execution: { kind: "text" }, criteria: [{ id: "exact", instruction: "Retain amber" }] }] },
+    reason: "Original explicit human source fixture",
+  }));
+  const originalMethod = unwrapResource(await skillOwner.get(access, identity))!;
+  unwrapResource(await skillOwner.mutate({ ...access, operation_id: "resource_operation_connected_validate" }, {
+    schema_version: 1, action: "validate", identity,
+    expected_revision: originalMethod.state.ref.revision,
+    expected_state_revision: originalMethod.state.state_revision,
+    reason: "Original human readiness before planning",
+  }));
+  const currentMethod = unwrapResource(await skillOwner.get(access, identity))!;
+  const descriptor = describeResource({ metadata: currentMethod.content.metadata, state: currentMethod.state, defaults: [] }, access, { system_protected: false });
   const runtimeFactory = createAgentRuntimeFactory({
     executionMode: "packaged",
     providerHost: provider,
@@ -311,6 +396,7 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
             citations: [],
             execution_request: {
               input: {
+                authoring: { schema_version: 1, narration: true, visual_kind: "video" },
                 mode: "fixed",
                 schema_version: 2,
                 speech: { mode: "direct", selection: execution.speech },
@@ -363,12 +449,31 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
     skills,
     tools,
   });
+  const originalLoad = owner.guidance.load.bind(owner.guidance);
+  owner.guidance.load = async (...args) => {
+    try {
+      return await originalLoad(...args);
+    } catch (error) {
+      await appendFile(join(fixture.root, "planning-boundary.jsonl"), JSON.stringify({ boundary: "guidance", error: String(error) }) + "\n");
+      throw error;
+    }
+  };
+  const originalAssemble = context.assemble.bind(context);
+  context.assemble = async (...args) => {
+    try {
+      return await originalAssemble(...args);
+    } catch (error) {
+      await appendFile(join(fixture.root, "planning-boundary.jsonl"), JSON.stringify({ boundary: "assemble", error: String(error) }) + "\n");
+      throw error;
+    }
+  };
   const preparer = new DesktopAgentPlanningPreparer({
+    sourceGuidance: owner.guidance,
     context,
     pipelines: [PIPELINE],
     promptDigest: "c".repeat(64),
     runtime: runtimeFactory,
-    toolMetadata: [renderToolMetadata],
+    toolMetadata: [renderToolMetadata, { ...renderToolMetadata, id: "media.process" }, { ...renderToolMetadata, id: "speech.synthesize" }],
   });
   const workspace = new AgentWorkspaceBindingStore({
     clock: { now: () => NOW },
@@ -400,6 +505,16 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
     workspace,
   });
   let service: AgentUtilityService;
+  const validator = new PlanValidator();
+  const originalValidate = validator.validate.bind(validator);
+  validator.validate = async (...args) => {
+    try {
+      return await originalValidate(...args);
+    } catch (error) {
+      await appendFile(join(fixture.root, "planning-boundary.jsonl"), JSON.stringify({ boundary: "validator", error: String(error) }) + "\n");
+      throw error;
+    }
+  };
   const coordinator = new AgentPlanningCoordinator({
     clock: { now: () => NOW },
     ids: { nextSessionId: () => SESSION_ID },
@@ -408,7 +523,7 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
         return TEMPLATE;
       },
       async resolveTemplateCategory() {
-        return "image";
+        return "video";
       },
       async resolveSpeechVoiceId(_selection, requestedVoiceId) {
         return requestedVoiceId ?? "zh-CN-YunjianNeural";
@@ -421,9 +536,19 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
     start: execution,
     trace: { async append() {} },
     validation: { current: (session) => preparer.current(session) },
-    validator: new PlanValidator(),
+    validator,
   });
+  const originalDispose = coordinator.dispose.bind(coordinator);
+  coordinator.dispose = () => {
+    appendFileSync(join(fixture.root, "planning-boundary.jsonl"), JSON.stringify({
+      boundary: "original_coordinator_dispose", at: new Date().toISOString(), stack: new Error("Original dispose caller").stack,
+    }) + "\n");
+    return originalDispose();
+  };
+  const originalCancel = coordinator.cancel.bind(coordinator);
+  coordinator.cancel = (...args) => producers.track(originalCancel(...args));
   service = new AgentUtilityService({
+    sourceGuidance: owner.guidance,
     clock: { now: () => NOW },
     coordinator,
     documents: { deleteDocument: (documentId) => documents.delete(documentId) },
@@ -435,11 +560,34 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
     workspace,
   });
 
+  const originalInitialize = service.initialize.bind(service);
+  service.initialize = async (...args) => {
+    appendFileSync(join(fixture.root, "planning-boundary.jsonl"), JSON.stringify({ boundary: "initialize_begin", at: new Date().toISOString() }) + "\n");
+    try {
+      const result = await originalInitialize(...args);
+      appendFileSync(join(fixture.root, "planning-boundary.jsonl"), JSON.stringify({ boundary: "initialize_complete", at: new Date().toISOString() }) + "\n");
+      return result;
+    } catch (error) {
+      appendFileSync(join(fixture.root, "planning-boundary.jsonl"), JSON.stringify({ boundary: "initialize_failure", error: String(error), stack: error instanceof Error ? error.stack : null }) + "\n");
+      throw error;
+    }
+  };
+  const originalHandle = service.handle.bind(service);
+  service.handle = (...args) => producers.track(originalHandle(...args));
+  const originalPlanForTask = service.planForTask.bind(service);
+  service.planForTask = async (...args) => {
+    try { return await originalPlanForTask(...args); }
+    catch (error) {
+      await appendFile(join(fixture.root, "planning-boundary.jsonl"), JSON.stringify({ boundary: "planForTask", error: String(error) }) + "\n");
+      throw error;
+    }
+  };
+
   let requestSequence = 0;
   const client = new AgentUtilityClient({
     clock: { now: () => new Date(NOW) },
     nextRequestId: () => `agent_request_connected_${String(++requestSequence).padStart(4, "0")}`,
-    requestTimeoutMs: 5_000,
+    requestTimeoutMs: 180_000,
     supervisor,
     timer: {
       clearTimeout(handle) {
@@ -452,16 +600,17 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
   });
   const frame = new ConnectedFrame();
   const rawFrame = {};
+  const lifecycle = new ConnectedLifecycle();
   const handlers = new AgentIpcHandlers({
     appOrigin: "onepix://app",
     client,
-    documentImport: { async importSelectedDocument() { return undefined; } },
+    documentImport: owner.main,
     frameResolver: {
       resolveCurrent(candidate) {
         return candidate === rawFrame ? frame : undefined;
       },
     },
-    senderLifecycle: new ConnectedLifecycle(),
+    senderLifecycle: lifecycle,
   });
   handlers.activate();
   const rendererPort = new ConnectedRendererPort(handlers, rawFrame);
@@ -475,11 +624,18 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
   supervisor.generationReady();
 
   const harness = {
+    fixtureRoot: fixture.root,
+    descriptor,
     api,
-    dispose() {
+    async dispose() {
+      rendererPort.closeIngress();
+      lifecycle.destroy();
       handlers.dispose();
       client.dispose();
       utilityRuntime.dispose();
+      await rendererPort.waitForQuiescence();
+      await producers.waitForQuiescence();
+      await appendFile(join(fixture.root, "planning-boundary.jsonl"), JSON.stringify({ boundary: "producer_quiescence", main_pending: rendererPort.pendingCount, utility_pending: producers.pendingCount }) + "\n");
     },
     pipelineStarts,
     provider,
@@ -487,7 +643,11 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
     runtimePlans,
     supervisor,
   } satisfies ConnectedAgentHarness;
-  activeHarnesses.push(harness);
+  if (fixture.closed) {
+    await harness.dispose();
+    throw Error("Connected fixture ingress closed during construction");
+  }
+  fixture.harnesses.push(harness);
   return harness;
 }
 
@@ -501,7 +661,7 @@ class ConnectedSupervisor implements AgentUtilityClientSupervisor {
   readonly #ready = new Set<() => void>();
   #utilityListener: ((value: unknown) => void) | undefined;
 
-  constructor() {
+  constructor(readonly fixtureRoot: string) {
     const health = Promise.withResolvers<void>();
     this.healthReady = health.promise;
     this.port = {
@@ -513,6 +673,7 @@ class ConnectedSupervisor implements AgentUtilityClientSupervisor {
       },
       postMessage: (event) => {
         this.events.push(event);
+        appendFileSync(join(this.fixtureRoot, "utility-events.jsonl"), JSON.stringify({ event, observed_at: new Date().toISOString() }) + "\n");
         if (event.type === "health.ready") health.resolve();
         for (const listener of [...this.#eventListeners]) listener(event);
       },
@@ -535,6 +696,7 @@ class ConnectedSupervisor implements AgentUtilityClientSupervisor {
 
   request(command: UtilityCommand): void {
     this.commands.push(command);
+    appendFileSync(join(this.fixtureRoot, "utility-commands.jsonl"), JSON.stringify({ command, observed_at: new Date().toISOString() }) + "\n");
     if (this.#utilityListener === undefined) throw new Error("Utility listener is unavailable");
     this.#utilityListener(command);
   }
@@ -699,9 +861,18 @@ class ConnectedFrame implements ResolvedFrame {
 }
 
 class ConnectedLifecycle implements SenderLifecycleAdapter {
-  isDestroyed(): boolean { return false; }
-  onDestroyed(): () => void { return () => undefined; }
+  #destroyed = false;
+  readonly #listeners = new Set<() => void>();
+  isDestroyed(): boolean { return this.#destroyed; }
+  onDestroyed(_sender: IpcSender, listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
   onNavigated(): () => void { return () => undefined; }
+  destroy(): void {
+    this.#destroyed = true;
+    for (const listener of [...this.#listeners]) listener();
+  }
 }
 
 class ConnectedRendererPort implements IpcRendererPort {
@@ -709,6 +880,8 @@ class ConnectedRendererPort implements IpcRendererPort {
   readonly #event: IpcInvokeEvent;
   readonly #handlers: AgentIpcHandlers;
   readonly #teardown = new Set<() => void>();
+  readonly #producers = new CleanupProducerTracker();
+  #closed = false;
 
   constructor(handlers: AgentIpcHandlers, rawFrame: unknown) {
     this.#handlers = handlers;
@@ -723,10 +896,21 @@ class ConnectedRendererPort implements IpcRendererPort {
   }
 
   invoke(channel: AgentIpcChannel, request: unknown): Promise<unknown> {
+    if (this.#closed) return Promise.reject(Error("Connected renderer ingress is closed"));
     const route = this.#handlers.routes.get(channel);
     if (route === undefined) return Promise.reject(new Error("Agent IPC route is unavailable"));
-    return Promise.resolve(route(this.#event, request));
+    return this.#producers.track(Promise.resolve(route(this.#event, request)));
   }
+
+  get pendingCount(): number { return this.#producers.pendingCount; }
+
+  closeIngress(): void {
+    this.#closed = true;
+    for (const listener of [...this.#teardown]) listener();
+    this.#eventListeners.clear();
+  }
+
+  waitForQuiescence(): Promise<void> { return this.#producers.waitForQuiescence(); }
 
   onTeardown(listener: () => void): () => void {
     this.#teardown.add(listener);

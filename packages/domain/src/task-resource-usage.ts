@@ -3,6 +3,7 @@ import { z } from "zod";
 const counterSchema = z.number().int().safe().nonnegative();
 
 export const taskResourceUsageSchema = z.object({
+  planning_measurements: z.literal("unavailable").optional(),
   active_execution_ms: counterSchema,
   cache_eligible_lookups: counterSchema.nullable(),
   cache_hits: counterSchema.nullable(),

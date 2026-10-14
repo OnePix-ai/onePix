@@ -39,6 +39,7 @@ export {
   type ProviderTransportKind,
 } from "./descriptor.js";
 export {
+  workflowReferenceInputsSchema, type WorkflowReferenceInputs,
   workflowDescriptorSchema,
   workflowAvailabilitySchema,
   workflowCatalogEntrySchema,
@@ -85,7 +86,7 @@ export {
   type ConfiguredWorkflowCatalogEntry,
 } from "./catalog-entry.js";
 export {
-  providerCapabilityDefaultsSchema,
+
   providerConfigSnapshotBodySchema,
   providerConfigSnapshotSchema,
   providerManagedToolsSchema,
@@ -95,16 +96,16 @@ export {
   safeProviderProfileSchema,
   safeProviderProfileV4Schema,
   safeProviderProfileV5Schema,
-  migrateProviderSnapshotBody,
-  type ProviderCapabilityDefaults,
+
+
   type ProviderAgentDefaults,
   type ExactProviderCapabilityDefaults,
   type ProviderConfigSnapshot,
   type ProviderConfigSnapshotBody,
   type ProviderManagedTools,
   type ProviderProfileDraft,
-  type ProviderProfileV3,
-  type ProviderSnapshotMigrationCatalog,
+
+
   type ProviderSnapshotId,
   type SafeProviderProfile,
   type SafeProviderProfileV4,

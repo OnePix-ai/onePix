@@ -346,6 +346,13 @@ function assertEvaluationPasses(report, thresholds) {
   }
 }
 
+export async function evaluateAgentCreationDataset(value, monotonicNow) {
+  const dataset = parseDataset(value);
+  const report = await evaluate(dataset, monotonicNow);
+  assertEvaluationPasses(report, dataset.thresholds);
+  return report;
+}
+
 export async function runAgentCreationEvaluation(options = {}) {
   const targetRepositoryRoot = resolve(options.repositoryRoot ?? repositoryRoot);
   const sourcePath = resolve(options.datasetPath ?? datasetPath);
@@ -359,8 +366,7 @@ export async function runAgentCreationEvaluation(options = {}) {
   const dataset = options.dataset ?? parseDataset(
     JSON.parse(await readFile(sourcePath, "utf8")),
   );
-  const report = await evaluate(dataset, options.monotonicNow);
-  assertEvaluationPasses(report, dataset.thresholds);
+  const report = await evaluateAgentCreationDataset(dataset, options.monotonicNow);
   const evidence = Object.freeze(JSON.parse(canonicalJson({
     candidate_sha: candidate,
     case_counts: report.case_counts,
@@ -408,8 +414,7 @@ async function main() {
   }
   if (wantsWrite) {
     const dataset = await writeReviewedDataset();
-    const report = await evaluate(dataset);
-    assertEvaluationPasses(report, dataset.thresholds);
+    const report = await evaluateAgentCreationDataset(dataset);
     process.stdout.write(`${canonicalJson(report)}\n`);
     return;
   }

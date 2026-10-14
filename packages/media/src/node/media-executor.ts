@@ -1,3 +1,4 @@
+import type { VerifiedMediaOutputHook } from "./verified-output.js";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -21,6 +22,8 @@ import {
   type MediaJob,
 } from "../contracts/media-job.js";
 import type { NormalizedProbe } from "../contracts/probe.js";
+import { frameRateValue, matchesFrameRate } from "../contracts/frame-rate.js";
+import { CompositionError, type CompositionEvidence, type CompositionSourceEvidence } from "../contracts/composition.js";
 import {
   FfmpegProbeAdapter,
   type MediaProcessRunner,
@@ -56,12 +59,19 @@ export interface MediaInputBytesPort {
 }
 
 export interface MediaExecutionContext {
+  /** Trusted host callback; never part of a media job or its digest. */
+  readonly admit?: (()=>Promise<void>) | undefined;
   readonly correlationId: string;
   readonly signal: AbortSignal;
   readonly taskId: TaskId;
 }
 
 export type MediaExecutionResult =
+  | import("../contracts/timed-extraction.js").ImagePreview
+  | import("../contracts/timed-extraction.js").SampledFrames
+  | import("../contracts/timed-extraction.js").SceneCutCandidates
+  | { readonly kind: "composition-artifact"; readonly artifact: ArtifactRef; readonly probe: NormalizedProbe; readonly evidence: CompositionEvidence }
+  | { readonly kind: "composition-source"; readonly evidence: CompositionSourceEvidence }
   | {
       readonly kind: "artifact";
       readonly artifact: ArtifactRef;
@@ -86,6 +96,7 @@ export type MediaWorkspaceFactory = (
 ) => Promise<MediaWorkspace>;
 
 export interface FfmpegMediaExecutorOptions {
+  readonly verifiedOutput?: VerifiedMediaOutputHook;
   readonly artifactStore: ArtifactStore;
   readonly inputBytes: MediaInputBytesPort;
   readonly runtime: VerifiedFfmpegRuntime;
@@ -119,6 +130,7 @@ export function mediaDiagnostic(
 }
 
 export class FfmpegMediaExecutor {
+  readonly #verifiedOutput: VerifiedMediaOutputHook | undefined;
   readonly #artifactStore: ArtifactStore;
   readonly #inputBytes: MediaInputBytesPort;
   readonly #runtime: VerifiedFfmpegRuntime;
@@ -127,6 +139,7 @@ export class FfmpegMediaExecutor {
   readonly #workspaceFactory: MediaWorkspaceFactory;
 
   constructor(options: FfmpegMediaExecutorOptions) {
+    this.#verifiedOutput = options.verifiedOutput;
     this.#artifactStore = options.artifactStore;
     this.#inputBytes = options.inputBytes;
     this.#runtime = options.runtime;
@@ -226,6 +239,26 @@ export class FfmpegMediaExecutor {
     snapshots: Map<string, Promise<MaterializedMedia>>,
   ): Promise<MediaExecutionResult> {
     switch (job.kind) {
+      case "imagePreview": {const {executeImagePreview}=await import("./image-preview.js");return executeImagePreview(job,{workspace,runner,context,snapshot:ref=>this.#snapshot(ref,0,workspace,context,snapshots)},this.#artifactStore);}
+      case "sampleFrames":
+      case "detectSceneCuts": {
+        const {executeTimedExtraction}=await import("./timed-extraction.js");
+        return executeTimedExtraction(job,{workspace,runner,context,snapshot:ref=>this.#snapshot(ref,0,workspace,context,snapshots)},this.#artifactStore);
+      }
+      case "composition": {
+        let index = 0;
+        try {
+          const { executeComposition } = await import("./composition-execution.js");
+          return await executeComposition(job, { workspace, runner, context, snapshot: ref => this.#snapshot(ref, index++, workspace, context, snapshots) }, this.#artifactStore, this.#verifiedOutput);
+        } catch (error) {
+          if (error instanceof CompositionError) throw new MediaExecutionError({ ...mediaDiagnostic(context.correlationId, error.code === "OUTPUT_INVALID" ? "MEDIA_OUTPUT_INVALID" : "MEDIA_INPUT_INVALID", error.message), affected_ids: [...error.affected_ids], composition_code: error.code });
+          throw error;
+        }
+      }
+      case "compositionThumbnail": {
+        const { executeCompositionThumbnail } = await import("./composition-thumbnail.js");
+        return executeCompositionThumbnail(job, { workspace, runner, context, snapshot: ref => this.#snapshot(ref, 0, workspace, context, snapshots) }, this.#artifactStore, this.#verifiedOutput);
+      }
       case "probe": {
         const media = await this.#snapshot(
           job.media,
@@ -234,6 +267,16 @@ export class FfmpegMediaExecutor {
           context,
           snapshots,
         );
+        if (job.inspection === "composition") {
+          const { inspectCompositionMedia } = await import("./composition-inspection.js");
+          try {
+            const inspected = await inspectCompositionMedia({ workspace, runner, context, snapshot: ref => this.#snapshot(ref, 1, workspace, context, snapshots) }, media.path, media.bytes);
+            return Object.freeze({ kind: "composition-source", evidence: inspected.evidence });
+          } catch (error) {
+            if (error instanceof CompositionError) throw new MediaExecutionError({ ...mediaDiagnostic(context.correlationId, "MEDIA_INPUT_INVALID", error.message), affected_ids: [job.media.id], composition_code: error.code });
+            throw error;
+          }
+        }
         return Object.freeze({
           kind: "probe",
           probe: await probeOwned(
@@ -302,7 +345,7 @@ export class FfmpegMediaExecutor {
           job.output,
           job.audio_channels,
           job.duration_ms,
-          { height: job.height, width: job.width },
+          { height: job.height, width: job.width, frameRate: job.video.frameRate },
           workspace,
           context,
           probeAdapter,
@@ -439,7 +482,7 @@ export class FfmpegMediaExecutor {
           job.output,
           job.audio_channels,
           job.duration_ms,
-          { height: job.height, width: job.width },
+          { height: job.height, width: job.width, frameRate: job.video.frameRate },
           workspace,
           context,
           probeAdapter,
@@ -596,7 +639,7 @@ export class FfmpegMediaExecutor {
     output: IntendedArtifact,
     channels: 1 | 2,
     durationMs: number,
-    dimensions: { readonly height: number; readonly width: number },
+    dimensions: { readonly height: number; readonly width: number; readonly frameRate: number },
     workspace: MediaWorkspace,
     context: MediaExecutionContext,
     probeAdapter: FfmpegProbeAdapter,
@@ -790,7 +833,8 @@ function ownContext(context: MediaExecutionContext): MediaExecutionContext {
     typeof context !== "object" ||
     typeof context.correlationId !== "string" ||
     !/^correlation_[a-z0-9]{26}$/u.test(context.correlationId) ||
-    !(context.signal instanceof AbortSignal)
+    !(context.signal instanceof AbortSignal) ||
+    context.admit!==undefined && typeof context.admit!=="function"
   ) {
     throw new MediaExecutionError(
       mediaDiagnostic(
@@ -810,12 +854,26 @@ function ownContext(context: MediaExecutionContext): MediaExecutionContext {
     correlationId: context.correlationId,
     signal: context.signal,
     taskId: context.taskId,
+    ...(context.admit?{admit:context.admit}:{}),
   });
 }
 
 function validateJobTask(job: MediaJob, taskId: TaskId): void {
   const references: MediaReference[] = [];
   switch (job.kind) {
+    case "imagePreview":references.push(job.image);if(job.output.task_id!==taskId)throw Error("task");break;
+    case "sampleFrames":
+      if(job.outputs.some(output=>output.task_id!==taskId))throw Error("task");
+      references.push(job.video);break;
+    case "detectSceneCuts":references.push(job.video);break;
+    case "composition":
+      references.push(...job.sources.map(source => source.artifact));
+      for (const scene of job.scenes) for (const plane of scene.layers) if (plane.kind === "raster") {
+        references.push(plane.artifact);
+        if (plane.text) references.push(plane.text.measurement_ref);
+      }
+      if (job.output.task_id !== taskId) throw new Error("task");
+      break;
     case "probe":
       references.push(job.media);
       break;
@@ -824,6 +882,7 @@ function validateJobTask(job: MediaJob, taskId: TaskId): void {
       if (job.visual !== undefined) references.push(job.visual);
       if (job.output.task_id !== taskId) throw new Error("task");
       break;
+    case "compositionThumbnail":
     case "extractFrame":
       references.push(job.video);
       if (job.output.task_id !== taskId) throw new Error("task");
@@ -915,7 +974,7 @@ function segmentArgv(
 ): readonly string[] {
   const argv = ["-hide_banner", "-loglevel", "error", "-y"];
   if (visual === undefined) {
-    argv.push("-f", "lavfi", "-i", "color=c=black:s=640x360:r=30");
+    argv.push("-f", "lavfi", "-i", `color=c=black:s=${job.width}x${job.height}:r=${job.video.frameRate}`);
   } else if (visualMode === "video") {
     argv.push("-stream_loop", "-1", "-i", visual);
   } else {
@@ -939,7 +998,7 @@ function segmentArgv(
     "-map",
     "1:a:0",
     "-vf",
-    `scale=${String(job.width)}:${String(job.height)}:force_original_aspect_ratio=decrease,pad=${String(job.width)}:${String(job.height)}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p`,
+    `scale=${String(job.width)}:${String(job.height)}:force_original_aspect_ratio=decrease,pad=${String(job.width)}:${String(job.height)}:(ow-iw)/2:(oh-ih)/2,fps=${job.video.frameRate},format=yuv420p`,
     "-af",
     "aresample=48000,aformat=sample_rates=48000:channel_layouts=mono,apad",
     "-c:v",
@@ -1004,7 +1063,7 @@ function concatArgv(
   const filters: string[] = [];
   for (const index of inputs.keys()) {
     filters.push(
-      `[${index}:v:0]fps=30,scale=${String(job.width)}:${String(job.height)}:force_original_aspect_ratio=decrease,pad=${String(job.width)}:${String(job.height)}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v${index}]`,
+      `[${index}:v:0]fps=${job.video.frameRate},scale=${String(job.width)}:${String(job.height)}:force_original_aspect_ratio=decrease,pad=${String(job.width)}:${String(job.height)}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v${index}]`,
     );
     const hasAudio = inputs[index]!.probe.streams.some(
       (stream) => stream.codec_type === "audio",
@@ -1227,7 +1286,7 @@ function validCanonicalOutput(
   timing: MediaStreamTiming,
   channels: 1 | 2,
   durationMs: number,
-  dimensions: { readonly height: number; readonly width: number },
+  dimensions: { readonly height: number; readonly width: number; readonly frameRate: number },
 ): boolean {
   const audioDurationMs =
     timing.audioDuration === undefined
@@ -1257,18 +1316,20 @@ function validCanonicalOutput(
     video?.codec_name === "h264" &&
     video.height === dimensions.height &&
     video.pixel_format === "yuv420p" &&
-    video.r_frame_rate === "30/1" &&
+    matchesFrameRate(video.r_frame_rate, dimensions.frameRate) &&
     video.width === dimensions.width
   );
 }
 
 function videoDimensions(probe: NormalizedProbe): {
+  readonly frameRate: number;
   readonly height: number;
   readonly width: number;
 } {
   const video = probe.streams.find((stream) => stream.codec_type === "video");
-  if (video === undefined) throw new TypeError("Video probe is missing dimensions");
-  return { height: video.height, width: video.width };
+  const frameRate = frameRateValue(video?.r_frame_rate);
+  if (video === undefined || frameRate === undefined) throw new TypeError("Video probe is missing output specification");
+  return { height: video.height, width: video.width, frameRate };
 }
 
 function referenceIdentity(reference: MediaReference): string {

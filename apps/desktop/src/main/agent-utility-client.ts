@@ -8,14 +8,11 @@ import {
   type AgentCurrentSessionValueV1,
   type AgentDesktopErrorV1,
   type AgentDocumentRemoveRequestV1,
-  type AgentPlanRequestIpcV1,
+  type AgentPlanRequestHostV1,
   type AgentRejectRequestV1,
   type AgentSessionRequestV1,
   type AgentSessionViewV1,
   type AgentSubscriptionEventV1,
-  type RenderStyleAgentCatalogSnapshotV2,
-  type RenderStyleAgentProposalV2,
-  type RenderStyleAgentRequestV2,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
@@ -26,7 +23,7 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 type AgentCommand = Extract<UtilityCommand, { type: `agent.${string}` }>;
 type AgentSuccessEvent = Extract<UtilityEvent, {
-  type: "agent.activity-for-task" | "agent.current" | "agent.document-removed" | "agent.render-style-proposed" | "agent.status";
+  type: "agent.activity-for-task" | "agent.current" | "agent.document-removed" | "agent.status";
 }>;
 
 export interface AgentUtilityClientSupervisor {
@@ -99,7 +96,7 @@ export class AgentUtilityClient {
   }
 
   async plan(
-    request: AgentPlanRequestIpcV1,
+    request: AgentPlanRequestHostV1,
     signal?: AbortSignal,
   ): Promise<AgentSessionViewV1> {
     return statusSession(await this.#request(
@@ -125,31 +122,11 @@ export class AgentUtilityClient {
     return event.activity;
   }
 
-  async proposeRenderStyle(
-    request: RenderStyleAgentRequestV2,
-    snapshot: RenderStyleAgentCatalogSnapshotV2,
-    signal?: AbortSignal,
-  ): Promise<RenderStyleAgentProposalV2> {
-    const event = await this.#request(
-      "agent.render-style-proposed",
-      (metadata) => ({
-        ...metadata,
-        request,
-        snapshot,
-        type: "agent.render-style-propose",
-      }),
-      signal,
-    );
-    if (event.type !== "agent.render-style-proposed") {
-      throw clientError("internal_error", false);
-    }
-    return event.proposal;
-  }
 
-  async current(signal?: AbortSignal): Promise<AgentCurrentSessionValueV1> {
+  async current(signal?: AbortSignal, request?: import("@onepix/contracts").AgentCurrentHostRequestV1): Promise<AgentCurrentSessionValueV1> {
     const event = await this.#request(
       "agent.current",
-      (metadata) => ({ ...metadata, type: "agent.current" }),
+      (metadata) => ({ ...metadata, ...(request ? { request } : {}), type: "agent.current" }),
       signal,
     );
     if (event.type !== "agent.current") throw clientError("internal_error", false);
@@ -332,7 +309,6 @@ export class AgentUtilityClient {
       (event.type !== "agent.current" &&
         event.type !== "agent.activity-for-task" &&
         event.type !== "agent.document-removed" &&
-        event.type !== "agent.render-style-proposed" &&
         event.type !== "agent.status") ||
       event.type !== pending.expectedType
     ) {

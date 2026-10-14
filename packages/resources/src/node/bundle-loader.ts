@@ -851,7 +851,15 @@ function isWav(bytes: Uint8Array): boolean {
   return offset === bytes.byteLength && sawFormat && sawData;
 }
 
-function assertMediaConsistency(record: TemplateFileRecord, bytes: Uint8Array): void {
+/** Reuses the actual bundle parser for immutable style font/reference sources. */
+export function validateStyleSourceBinary(mediaType: string, bytes: Uint8Array): void {
+  if (mediaType !== "font/woff" && mediaType !== "font/woff2" && mediaType !== "image/png" && mediaType !== "image/jpeg" && mediaType !== "image/webp") {
+    throw new TypeError("Unsupported style source media type");
+  }
+  assertMediaConsistency({ mediaType }, bytes);
+}
+
+function assertMediaConsistency(record: Pick<TemplateFileRecord, "mediaType">, bytes: Uint8Array): void {
   switch (record.mediaType) {
     case "image/avif":
       if (!isIsoBmff(bytes, "avif")) throw new TypeError("Invalid AVIF blob");

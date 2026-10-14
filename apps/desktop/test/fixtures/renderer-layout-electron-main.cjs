@@ -19,6 +19,7 @@ app.setPath("userData", userDataDirectory);
 
 let layoutWindow;
 const providerFixtureChannel = "onepix-test:provider-fixture";
+const taskResourceFixtureChannel = "onepix-test:task-resource-fixture";
 const historyFixtureChannel = "onepix-test:history-fixture";
 const taskEventChannel = "onepix-test:layout-task-event";
 const workspaceFixtureChannel = "onepix-test:project-workspace-fixture";
@@ -35,11 +36,60 @@ const updateIdle = Object.freeze({
   schema_version: 1,
   state: "idle",
 });
+const layoutResources = JSON.parse(process.env.ONEPIX_LAYOUT_RESOURCES ?? "[]");
+const resourceSettingsActions = [];
+globalThis[Symbol.for("onepix.test.resource-fixture.v1")] = resourceSettingsActions;
+ipcMain.handle(taskResourceFixtureChannel, (_event, { operation, request }) => {
+  const scope = request.target?.project_id
+    ? { kind: "project", project_id: request.target.project_id }
+    : { kind: "global" };
+  const matches = (ref, identity) => ref.kind === identity.kind &&
+    ref.id === identity.id && JSON.stringify(ref.scope) === JSON.stringify(identity.scope);
+  const listPage = (kind) => {
+    const items = layoutResources.map(item => item.descriptor).filter(item =>
+      item.ref.kind === kind && JSON.stringify(item.ref.scope) === JSON.stringify(scope));
+    return { schema_version: 1, scope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: 0, total_count: items.length, items };
+  };
+  const readPage = (page) => {
+    const record = layoutResources.find(item => JSON.stringify(item.descriptor.ref) === JSON.stringify(page.ref));
+    if (!record || page.offset !== 0) throw new Error("Unknown layout resource revision or page");
+    const text = JSON.stringify(record.body);
+    const state = { ref: record.descriptor.ref, state_revision: record.descriptor.state_revision, status: record.descriptor.status };
+    const { ref, name, summary, origin, dependencies, applicability, created_at, updated_at } = record.descriptor;
+    const metadata = { schema_version: 1, ref, name, summary, origin, dependencies, applicability, created_at, updated_at };
+    return { format: "json", ref: page.ref, metadata, recorded_state: state, current_state: state, text, offset: 0, total_bytes: Buffer.byteLength(text) };
+  };
+  if (operation === "list") return { kind: "list", page: listPage(request.kind) };
+  if (operation === "read") throw new Error("Task source paging is not used in the layout fixture");
+  if (operation === "resolve") {
+    const descriptor = layoutResources.find(item => JSON.stringify(item.descriptor.ref) === JSON.stringify(request.ref))?.descriptor;
+    if (!descriptor) throw new Error("Unknown layout resource revision");
+    return { kind: "resolve", descriptor };
+  }
+  if (operation !== "settings") throw new Error("Unknown layout resource operation");
+  const action = request.action;
+  resourceSettingsActions.push(action.kind);
+  let value;
+  switch (action.kind) {
+    case "list": value = { kind: "list", page: listPage(action.resource_kind) }; break;
+    case "pending": value = { kind: "pending", action: null, running: false }; break;
+    case "get": {
+      const descriptor = layoutResources.find(item => matches(item.descriptor.ref, action.identity))?.descriptor ?? null;
+      value = { kind: "get", descriptor, body_summary: descriptor ? { subtype: descriptor.ref.kind } : null };
+      break;
+    }
+    case "read": value = { kind: "read", page: readPage(action.page) }; break;
+    case "effect_for_resource": value = { kind: "effect_absent" }; break;
+    case "changes": value = { kind: "changes", page: { schema_version: 1, scope, system_inventory_digest: "b".repeat(64), after_revision: action.after_revision, through_revision: 0, catalog_revision: 0, items: [] } }; break;
+    default: throw new Error(`Layout resource action is not implemented: ${action.kind}`);
+  }
+  return { kind: "settings", value };
+});
 let updateRuntime;
 let updateRuntimeUnsubscribe;
 const historyTaskId = "task_history_layout_long";
 const historyTitle =
-  "Legacy launch reel with a deliberately extended title that must wrap cleanly without moving controls or clipping the task row";
+  "Current launch reel with a deliberately extended title that must wrap cleanly without moving controls or clipping the task row";
 const historySummary = Object.freeze({
   completed_at: "2026-08-04T10:02:00.000Z",
   created_at: "2026-08-04T10:00:00.000Z",
@@ -49,7 +99,7 @@ const historySummary = Object.freeze({
   frame_count: 26,
   has_final_video: true,
   persistence_warning: true,
-  pipeline_id: "legacy-history",
+  pipeline_id: "standard",
   resumable: false,
   schema_version: 1,
   status: "completed",
@@ -95,7 +145,7 @@ const historyDetail = Object.freeze({
   export_eligible: true,
   facts: Object.freeze([
     Object.freeze({ key: "format", label: "Format", value: "MP4" }),
-    Object.freeze({ key: "source", label: "Source", value: "Legacy import" }),
+    Object.freeze({ key: "source", label: "Source", value: "Current run" }),
   ]),
   final_media: historyFinalMedia,
   frames: historyFrames,
@@ -103,7 +153,7 @@ const historyDetail = Object.freeze({
   summary: historySummary,
   terminal_diagnostic: null,
   warnings: Object.freeze([
-    "One source preview was recovered from a legacy task and remains safe to inspect.",
+    "The original published preview remains safe to inspect.",
   ]),
 });
 const longProviderModelId = `model_${"x".repeat(120)}`;
@@ -621,6 +671,28 @@ function fixtureUsageForTitle(title) {
   return completeFixtureUsage(title.includes("Running") ? 3_000 : 65_432);
 }
 
+const currentLayoutTask = Object.freeze({
+  schema_version: 1, task_session_id: `task_session_${"l".repeat(26)}`,
+  created_at: "2026-08-04T10:00:00Z", updated_at: "2026-08-04T10:02:00Z",
+  display_title: "Current launch reel with a deliberately extended title that must wrap cleanly without moving controls or clipping the task row",
+  kind: "manual", phase: "idle", revision: 1, output_policy: "global", run_count: 1,
+  latest_run: { task_id: "task_history_layout_long", ordinal: 1, selected: true,
+    status: "completed", artifact_available: true, updated_at: "2026-08-04T10:02:00Z" },
+});
+
+function fixtureTaskSessionSummary(task) {
+  return {
+    schema_version: 1,
+    task_session_id: `task_session_${require("node:crypto").createHash("sha256").update(task.task_id).digest("hex").slice(0, 26)}`,
+    created_at: task.created_at, updated_at: task.updated_at,
+    display_title: task.title, kind: "manual", phase: task.status === "running" ? "running" : "idle",
+    revision: task.revision ?? 1, output_policy: task.project_id === undefined ? "global" : "project",
+    ...(task.project_id === undefined ? {} : { project_id: task.project_id }), run_count: 1,
+    latest_run: { task_id: task.task_id, ordinal: 1, selected: true, status: task.status,
+      artifact_available: true, updated_at: task.updated_at },
+  };
+}
+
 function fixtureHistorySummary(task) {
   return Object.freeze({
     completed_at: task.completed_at,
@@ -852,6 +924,29 @@ ipcMain.handle(workspaceFixtureChannel, (_event, request) => {
         task_id: request.taskId,
         updated_at: "2026-08-15T00:00:00.000Z",
       });
+    case "listTaskSessions": {
+      const query = request.request;
+      const items = [currentLayoutTask, ...(state.tasks ?? []).map(fixtureTaskSessionSummary)].filter(item =>
+        query.project_id === null ? item.project_id === undefined : query.project_id === undefined || item.project_id === query.project_id);
+      return { schema_version: 1, items };
+    }
+    case "updateTaskSession":
+    case "deleteTaskSession": {
+      const input = request.request;
+      const index = (state.tasks ?? []).findIndex(task => fixtureTaskSessionSummary(task).task_session_id === input.task_session_id);
+      if (index < 0) throw Error("Current fixture task is unavailable");
+      const task = state.tasks[index];
+      if (fixtureTaskSessionSummary(task).revision !== input.expected_revision) throw Error("Current fixture task revision conflict");
+      if (request.operation === "deleteTaskSession") {
+        if (task.status === "running") throw Error("Current fixture task is active");
+        writeFixtureProjectState({ ...state, tasks: state.tasks.filter((_, i) => i !== index) });
+        return { removed: true, task_session_id: input.task_session_id };
+      }
+      const updated = { ...task, title: input.display_title, revision: input.expected_revision + 1 };
+      writeFixtureProjectState({ ...state, tasks: state.tasks.map((item, i) => i === index ? updated : item) });
+      const { run_count, latest_run, ...summary } = fixtureTaskSessionSummary(updated);
+      return { ...summary, agent_attempt_ids: [], conversation: [], runs: latest_run ? [latest_run] : [] };
+    }
     case "startTask": {
       recordWorkspaceFixtureCall("startTask", { workspace: request.workspace });
       const workspace = request.workspace ?? { output_policy: "global" };

@@ -12,10 +12,10 @@ const exactSelection = {
 const fixedExpectations = {
   "action-transfer": [["video", "video"]],
   "asset-based": [["analysis", "vision"], ["text", "text"], ["speech", "speech"]],
-  batch: [["text", "text"], ["speech", "speech"], ["visual", "image", "video"]],
+  batch: [["text", "text"], ["speech", "speech"], ["visual", "image"]],
   "digital-human": [["text", "text"], ["speech", "speech"], ["video", "video"]],
   "image-to-video": [["video", "video"]],
-  standard: [["text", "text"], ["speech", "speech"], ["visual", "image", "video"]],
+  standard: [["text", "text"], ["speech", "speech"], ["visual", "image"]],
 } as const;
 
 describe("Agent execution capability projection", () => {
@@ -101,4 +101,38 @@ describe("Agent execution capability projection", () => {
       selection: exactSelection,
     });
   });
+});
+
+test("projects independent animation pins without inventing a source for unresolved native shots", async () => {
+  const dataset = await createAgentCreationReviewedDataset();
+  const asset = dataset.valid_cases.find(value => value.expected_execution_request.kind === "asset-based")!.expected_execution_request;
+  if (asset.kind !== "asset-based") throw Error("asset fixture missing");
+  const selected = { ...exactSelection, model_id: "exact-shot-animation" };
+  const execution = parseAgentExecutionRequest({ ...asset, input: { ...asset.input, animation: { mode: "none" }, authoring: { schema_version: 1, narration: true, visual_kind: "video", shots: [
+    { id: "still", visual_kind: "image", source: asset.input.assets[0]!.resource },
+    { id: "native", visual_kind: "video" },
+    { id: "animated", visual_kind: "video", source: asset.input.assets[0]!.resource, animation: { mode: "provider", selection: selected } },
+  ] } } });
+  expect(projectAgentExecutionCapabilities(execution).filter(value => value.purpose === "animation")).toEqual([{ candidate_capabilities: ["video"], purpose: "animation", selection: selected }]);
+});
+
+
+test.each(["standard", "batch"] as const)("projects existing source_work without an unrelated provider for %s", async kind => {
+  const dataset = await createAgentCreationReviewedDataset();
+  const original = dataset.valid_cases.find(row => row.expected_execution_request.kind === kind)!.expected_execution_request;
+  if (original.kind !== "standard" && original.kind !== "batch") throw Error("required reviewed execution missing");
+  const configure = (visual: unknown, generated = false) => {
+    const input = original.kind === "standard" ? original.input : original.input.configuration;
+    const current = { ...input, speech: null, visual, authoring: { schema_version: 1, narration: false, visual_kind: "image", shots: [
+      { id: "reused", visual_kind: "image", source_work: { id: "original_image", revision: 3 } },
+      ...(generated ? [{ id: "generated", visual_kind: "image" }] : []),
+    ] } };
+    return parseAgentExecutionRequest(original.kind === "standard" ? { kind, input: current } : { ...original, input: { ...original.input, configuration: current } });
+  };
+  for (const visual of original.kind === "standard" ? [{ mode: "none" }, exactSelection] : [exactSelection]) {
+    expect(projectAgentExecutionCapabilities(configure(visual)).map(row => row.purpose)).toEqual(["text"]);
+  }
+  expect(projectAgentExecutionCapabilities(configure(exactSelection, true)).map(row => row.purpose)).toEqual(["text", "visual"]);
+  if (original.kind === "standard") expect(() => projectAgentExecutionCapabilities(configure({ mode: "none" }, true))).toThrow("Generated shot requires original capability selection");
+  else expect(() => configure({ mode: "none" }, true)).toThrow();
 });

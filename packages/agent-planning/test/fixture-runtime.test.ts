@@ -9,6 +9,7 @@ import {
 } from "@onepix/agent-planning";
 import { describe, expect, test } from "vitest";
 
+import { evaluateAgentCreationDataset } from "../../../scripts/quality/agent-creation/evaluate.mjs";
 import {
   AGENT_CREATION_MODES,
   AGENT_CREATION_MODEL_DIGEST,
@@ -70,19 +71,12 @@ describe("FixtureAgentRuntime", () => {
   });
 
   test("the offline evaluator passes every strict quality and security metric", async () => {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [
-      "--import",
-      "./scripts/register-typescript-relative-loader.mjs",
-      "scripts/quality/agent-creation/evaluate.mjs",
-    ], { cwd: repositoryRoot });
-    const report = JSON.parse(stdout) as {
-      quality: Record<string, number>;
-      schema_version: number;
-      security: Record<string, number>;
-    };
+    const dataset: unknown = JSON.parse(await readFile(datasetPath, "utf8"));
+    const report = await evaluateAgentCreationDataset(dataset);
 
-    expect(stderr).toBe("");
     expect(report.schema_version).toBe(1);
+    expect(report).not.toHaveProperty("candidate_sha");
+    expect(report).not.toHaveProperty("local_status");
     expect(report.quality).toMatchObject({
       exact_request_match: 1,
       fixture_latency: 1,
@@ -98,6 +92,15 @@ describe("FixtureAgentRuntime", () => {
     });
     expect(Object.values(report.quality).every((value) => value >= 0.95)).toBe(true);
     expect(Object.values(report.security).every((value) => value === 1)).toBe(true);
+  });
+
+  test("development evaluation still enforces the reviewed dataset and quality thresholds", async () => {
+    await expect(evaluateAgentCreationDataset({ schema_version: 1 }))
+      .rejects.toThrow(/reviewed dataset/u);
+    const dataset: unknown = JSON.parse(await readFile(datasetPath, "utf8"));
+    let tick = 0;
+    await expect(evaluateAgentCreationDataset(dataset, () => tick++ * 51))
+      .rejects.toThrow(/threshold/u);
   });
 
   test("refuses a one-sided baseline update flag without changing the reviewed dataset", async () => {

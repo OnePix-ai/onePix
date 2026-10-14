@@ -78,12 +78,12 @@ async function directoryNames(root: string): Promise<string[]> {
 }
 
 async function taskDirectoryNames(profilePath: string): Promise<string[]> {
-  return (await directoryNames(join(profilePath, "home", ".onepix", "data", "tasks")))
+  return (await directoryNames(join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks")))
     .filter((name) => name.startsWith("task_"));
 }
 
 async function batchSummaries(profilePath: string): Promise<BatchSummary[]> {
-  const batchesRoot = join(profilePath, "home", ".onepix", "data", "batches");
+  const batchesRoot = join(profilePath, "home", ".onepix", "runtime-v1", "data", "batches");
   const names = await directoryNames(batchesRoot);
   const summaries: BatchSummary[] = [];
   for (const name of names) {
@@ -153,6 +153,32 @@ async function terminalPhase(page: Page): Promise<string> {
   return await status.textContent() ?? "";
 }
 
+async function waitForFirstBatchKernel(profilePath: string): Promise<void> {
+  await expect.poll(async () => {
+    let journal: string;
+    try {
+      journal = await readFile(join(profilePath, "home", ".onepix", "runtime-v1", "cache",
+        "standard-pipeline-fixture-utility-events.jsonl"), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+    const rows = journal.split("\n").slice(0, -1).map(line => JSON.parse(line) as {
+      type?: string; batch_id?: string; task_id?: string;
+      activity?: { items?: { index: number; task_id?: string }[] };
+      event?: { kind?: string; event?: { type?: string } };
+    });
+    const batches = rows.filter(row => row.type === "batch.event");
+    const batchIds = new Set(batches.map(row => row.batch_id));
+    if (batchIds.size !== 1 || batchIds.has(undefined)) return false;
+    const firstChild = batches.flatMap(row => row.activity?.items ?? [])
+      .find(item => item.index === 0 && item.task_id)?.task_id;
+    return firstChild !== undefined && rows.some(row =>
+      row.type === "task.event" && row.task_id === firstChild &&
+      row.event?.kind === "pipeline" && row.event.event?.type === "pipeline.started");
+  }, { timeout: 75_000 }).toBe(true);
+}
+
 async function rowStatuses(page: Page): Promise<string[]> {
   return page.locator(".batch-progress-status > span").allTextContents();
 }
@@ -217,6 +243,8 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
     await installActivityProbe(page);
 
     await submitTopics(page, ["Alpha release", "Beta failure", "Gamma release"]);
+    await waitForFirstBatchKernel(profilePath);
+    expect(await terminalPhase(page)).toBe("Completed");
     await expect.poll(
       async () => (await batchSummaries(profilePath)).length,
       { timeout: 60_000 },
@@ -290,7 +318,7 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
     expect(notStartedDirectories).toHaveLength(2);
     for (const taskId of notStartedDirectories) {
       await expect(readFile(
-        join(profilePath, "home", ".onepix", "data", "tasks", taskId, "run.json"),
+        join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks", taskId, "run.json"),
         "utf8",
       )).rejects.toMatchObject({ code: "ENOENT" });
     }
@@ -327,6 +355,7 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
         profilePath,
         "home",
         ".onepix",
+        "runtime-v1",
         "cache",
         "standard-pipeline-fixture-capability-audit.jsonl",
       ),

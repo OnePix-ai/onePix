@@ -176,7 +176,7 @@ function textFromInputItem(item: AgentInputItem): string {
   throw new Error("agent_input_unsupported");
 }
 
-function buildPrompt(request: ModelRequest): string {
+function buildPrompt(request: Pick<ModelRequest, "input" | "systemInstructions" | "outputType">): string {
   const parts: string[] = [];
   if (request.systemInstructions !== undefined) {
     parts.push(`[SYSTEM_INSTRUCTIONS]\n${request.systemInstructions}`);
@@ -202,6 +202,11 @@ function buildPrompt(request: ModelRequest): string {
   return prompt;
 }
 
+/** Shares the actual bridge envelope and UTF-8 limit; performs no model invocation. */
+export function fitsTextBridgePrompt(request: Pick<ModelRequest, "input" | "systemInstructions" | "outputType">): boolean {
+  try { buildPrompt(request); return true; } catch { return false; }
+}
+
 async function sha256Hex(value: string): Promise<string> {
   const digest = await globalThis.crypto.subtle.digest("SHA-256", textEncoder.encode(value));
   return [...new Uint8Array(digest)]
@@ -210,14 +215,22 @@ async function sha256Hex(value: string): Promise<string> {
 }
 
 class OnePixTextGenerationModel implements Model {
+  private readonly config: ParsedModelBridgeConfig;
+  private readonly parseOutputValue: (value: unknown) => StrictJsonValue;
+  private readonly managedTools?: ParsedManagedTools | undefined;
+  private readonly recordManagedTrace?: ((trace: readonly ManagedToolTraceEntry[]) => void) | undefined;
+
   constructor(
-    private readonly config: ParsedModelBridgeConfig,
-    private readonly parseOutputValue: (value: unknown) => StrictJsonValue,
-    private readonly managedTools?: ParsedManagedTools,
-    private readonly recordManagedTrace?: (
-      trace: readonly ManagedToolTraceEntry[],
-    ) => void,
-  ) {}
+    config: ParsedModelBridgeConfig,
+    parseOutputValue: (value: unknown) => StrictJsonValue,
+    managedTools?: ParsedManagedTools,
+    recordManagedTrace?: (trace: readonly ManagedToolTraceEntry[]) => void,
+  ) {
+    this.config = config;
+    this.parseOutputValue = parseOutputValue;
+    this.managedTools = managedTools;
+    this.recordManagedTrace = recordManagedTrace;
+  }
 
   async getResponse(request: ModelRequest): Promise<ModelResponse> {
     const signal = request.signal ?? new AbortController().signal;

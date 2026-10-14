@@ -15,6 +15,12 @@ import {
 import { createAssetBasedInput } from
   "../../../packages/application/src/asset-based/defaults.ts";
 import { PipelineRunner } from "../../../packages/pipelines/src/runner.ts";
+import { creationDocumentSchema } from "../../../packages/domain/src/creation.ts";
+import { canonicalCreationValue } from "../../../packages/application/src/creation/contracts.ts";
+import { buildProductionPlan } from "../../../packages/application/src/creation/production-plan.ts";
+import { productionPhaseDraftSchema, productionPhaseResultSchema, productionPhaseTargets } from "../../../packages/application/src/creation/production-phase.ts";
+import { productionPhasePolicySchema } from "../../../packages/application/src/creation/production-phase-policy.ts";
+import { pipelineProductionDraft } from "../../../packages/pipelines/src/production-phase.ts";
 
 const stageOrder = Object.freeze([
   "setup_environment",
@@ -22,6 +28,7 @@ const stageOrder = Object.freeze([
   "generate_content",
   "plan_visuals",
   "initialize_storyboard",
+  "prepare_production",
   "produce_assets",
   "post_production",
   "finalize",
@@ -79,7 +86,7 @@ function videoProbe(duration) {
     format: { duration, format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
     streams: [
       {
-        channels: 1,
+        channels: 2,
         codec_name: "aac",
         codec_type: "audio",
         sample_rate: 48_000,
@@ -157,7 +164,7 @@ function normalizeOutput(context, output, fixture) {
         media_type: frame.media_type,
         narration: frame.narration,
       })),
-      template: "1080x1920/asset_default.html",
+      composition: "authored-work",
       total_duration_seconds: context.storyboard.total_duration,
     },
     title: context.title,
@@ -191,6 +198,112 @@ function normalizeTrace(events, calls, context, fixture) {
   }));
 }
 
+// Controlled offline host only: no rendered proxy, physical source proof or spend authority.
+// The real runner, canonical phase service and production-plan builder remain in the path.
+const phaseDigest = value => sha256(canonicalCreationValue(value));
+function createCharacterizationPhase(taskId, input, record, currentCheckpoint) {
+  const phaseId = "offline_asset_characterization";
+  const request = { schema_version: 1, pipeline_id: "asset-based", pipeline_version: "1.0.0", input };
+  const requestDigest = phaseDigest(request);
+  let preparation;
+  const canonical = raw => {
+    const { production_preparation: _prepared, production_plan: _plan, production_source_context: _source, ...context } = assetBasedContextSchema.parse(raw);
+    return productionPhaseDraftSchema.parse(pipelineProductionDraft("asset-based", context));
+  };
+  const validateCheckpoint = (checkpoint, completed, next) => {
+    if (!checkpoint || checkpoint.task_id !== taskId || checkpoint.pipeline_id !== "asset-based" ||
+        checkpoint.completed_stage !== completed || checkpoint.next_stage !== next ||
+        checkpoint.request_sha256 !== requestDigest || phaseDigest(checkpoint.original_request) !== requestDigest) {
+      throw Error("Characterization original production checkpoint mismatch");
+    }
+    return checkpoint;
+  };
+  const storedPreparation = checkpoint => {
+    validateCheckpoint(checkpoint, "prepare_production", "produce_assets");
+    const saved = productionPhaseResultSchema.parse(checkpoint.context.production_preparation);
+    if (!preparation || phaseDigest(saved) !== phaseDigest(preparation) || saved.request_digest !== requestDigest) {
+      throw Error("Characterization original production preparation mismatch");
+    }
+    return saved;
+  };
+  return {
+    async prepare(raw, signal) {
+      signal.throwIfAborted();
+      const original = productionPhaseDraftSchema.parse(raw);
+      const checkpoint = validateCheckpoint(currentCheckpoint(), "initialize_storyboard", "prepare_production");
+      if (original.task_id !== taskId || original.pipeline_id !== "asset-based" ||
+          phaseDigest(original) !== phaseDigest(canonical(checkpoint.context))) {
+        throw Error("Characterization canonical production draft mismatch");
+      }
+      const artifacts = original.shots.map((shot, index) => {
+        const source = shot.source?.kind === "task-resource" && input.assets.find(asset =>
+          phaseDigest(asset.resource) === phaseDigest(shot.source.ref));
+        if (!source) throw Error("Characterization phase requires the exact selected fixture resource");
+        const digest = phaseDigest({ kind: "offline-placeholder", shot_id: shot.id, source: shot.source });
+        return { id: `placeholder_${index}`, revision: 0, kind: source.kind, digest, dependencies: [],
+          content: artifactRefSchema.parse({ schema_version: 1, task_id: taskId,
+            id: `art_${String(index).padStart(26, "0")}`, kind: source.kind, digest }),
+          placeholder: { schema_version: 1, kind: "storyboard", phase_id: phaseId } };
+      });
+      let start = 0;
+      const draft = creationDocumentSchema.parse({
+        schema_version: 1, id: `work_${taskId}`, revision: 0,
+        brief: { title: original.title, objective: original.objective, language: "zh-CN", output: original.output },
+        artifacts,
+        shots: original.shots.map((shot, index) => {
+          const visual = { id: artifacts[index].id, revision: 0 };
+          return { id: shot.id, intent: shot.text, duration_frames: shot.duration_frames,
+            ...(shot.narration ? { narration: shot.narration } : {}),
+            ...(shot.visual_motion ? { visual_motion: shot.visual_motion } : {}),
+            candidates: [visual], selected_visual: visual, locked: { visual: false, duration: false, caption: false } };
+        }),
+        timeline: { clips: original.shots.map((shot, index) => {
+          const start_frame = start; start += shot.duration_frames;
+          return { id: `clip_${index}`, shot_id: shot.id, artifact: { id: artifacts[index].id, revision: 0 },
+            start_frame, duration_frames: shot.duration_frames, source_in_frame: shot.source_in_frame ?? 0 };
+        }) },
+        audio_tracks: [], resource_bindings: [],
+      });
+      const ref = (id, value) => resourceRefSchema.parse({ schema_version: 1, task_id: taskId, id, digest: phaseDigest(value) });
+      preparation = productionPhaseResultSchema.parse({
+        schema_version: 1, phase_id: phaseId, request_digest: requestDigest, status: "unavailable",
+        reason: "Offline characterization does not render a storyboard proxy", draft,
+        draft_ref: ref(`res_${"d".repeat(26)}`, draft),
+        assessment_ref: ref(`res_${"a".repeat(26)}`, { status: "unavailable" }),
+        ...(original.narration_requested ? { missing_audio: "Offline preparation precedes production speech synthesis" } : {}),
+      });
+      record("prepare_production", { name: "production.prepare", status: preparation.status, shot_count: draft.shots.length });
+      return preparation;
+    },
+    async reconcile(checkpoint, signal) {
+      signal.throwIfAborted();
+      storedPreparation(checkpoint);
+      record("prepare_production", { name: "production.reconcile", status: "unavailable" });
+      return undefined;
+    },
+    async resolveProduction(value, signal) {
+      signal.throwIfAborted();
+      const checkpoint = currentCheckpoint(), prepared = storedPreparation(checkpoint);
+      if (value.task_id !== taskId || value.pipeline_id !== "asset-based" ||
+          phaseDigest(value.context) !== phaseDigest(checkpoint.context)) {
+        throw Error("Characterization production context mismatch");
+      }
+      const policy = productionPhasePolicySchema.parse(input.production_phase);
+      const plan = buildProductionPlan({
+        phase_id: phaseId, request_digest: requestDigest, checkpoint_digest: phaseDigest(checkpoint),
+        canonical: canonical(checkpoint.context), prepared: prepared.draft, current: prepared.draft, policy,
+        target_seal: { schema_version: 1, selector: policy.automatic_repair.target_selector,
+          request_digest: requestDigest, policy_digest: phaseDigest(policy), draft_digest: phaseDigest(prepared.draft),
+          targets: productionPhaseTargets(prepared.draft) },
+        parent_allowance_digest: phaseDigest({ kind: "offline-characterization", host_authority: false, task_id: taskId }),
+        feedback_event_ids: [],
+      }, phaseDigest);
+      record("produce_assets", { name: "production.resolve", shot_count: plan.effective.shots.length });
+      return plan;
+    },
+  };
+}
+
 function createHarness(fixture) {
   const calls = [];
   const events = [];
@@ -207,6 +320,7 @@ function createHarness(fixture) {
     resource: resourceRefSchema.parse(resource),
   }));
   const input = createAssetBasedInput({
+    authoring: { schema_version: 1, narration: true, visual_kind: "image", output: { schema_version: 1, width: 1080, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: fixture.script.reduce((sum, scene) => sum + scene.duration_seconds * 30, 0), duration_tolerance_frames: 0 }, shots: fixture.script.map((scene, index) => ({ id: `shot_${index}`, visual_kind: fixture.assets.find(asset => asset.resource.id === scene.asset_reference || asset.display_name === scene.asset_reference)?.kind ?? "image", duration_frames: scene.duration_seconds * 30 })) },
     analysis_selection: fixtureAnalysisSelection,
     animation: { mode: "none" },
     assets: resources,
@@ -220,7 +334,6 @@ function createHarness(fixture) {
       voice_id: "zh-CN-YunjianNeural",
     },
     target_duration_seconds: fixture.target_duration_seconds,
-    template,
     text_selection: fixtureTextSelection,
     title: fixture.title,
     video_fps: 30,
@@ -242,7 +355,26 @@ function createHarness(fixture) {
     if (probe !== null) probes.set(published.artifact.id, probe);
     return published;
   };
+  let materializedIndex = 0;
   const services = {
+    productionPhase: createCharacterizationPhase(taskId, input, record, () => checkpoints.at(-1)),
+    composition: {
+      async materialize(request) {
+        if (request.source.kind !== "task-resource") throw Error("Fixture requires an original resource");
+        const source = fixture.assets.find(({ resource }) => resource.id === request.source.ref.id);
+        if (!source || request.task_id !== taskId) throw Error("Fixture source owner mismatch");
+        const frame_index = materializedIndex++;
+        record("produce_assets", { name: "visual.materialize", asset_id: source.asset_id, frame_index, kind: request.kind });
+        const output = { schema_version: 1, task_id: taskId, kind: request.kind, id: `art_${frame_index.toString(36).padStart(24, "0")}ma` };
+        return { ...publish(output, request.kind === "video" ? videoProbe(15) : null, 200), probe: request.kind === "video" ? videoProbe(15) : null, source_receipt: request.source.ref };
+      },
+      async compose(request) {
+        const output = request.document.brief.output, duration = output.duration_frames * output.fps.denominator / output.fps.numerator;
+        record("post_production", { name: "composition.publish", duration_seconds: duration });
+        return { ...publish({ schema_version: 1, task_id: taskId, kind: "video", id: `art_${"0".repeat(24)}fn` }, videoProbe(duration), 1200), owner_id: "fixture_original_run", receipt_ref: resourceRefSchema.parse({ schema_version: 1, task_id: taskId, id: `res_${"r".repeat(26)}`, digest: "a".repeat(64) }), work_ref: resourceRefSchema.parse({ schema_version: 1, task_id: taskId, id: `res_${"w".repeat(26)}`, digest: "b".repeat(64) }) };
+      },
+      async verifyPublication() { record("finalize", { name: "composition.verify" }); },
+    },
     analysis: {
       async analyze(request) {
         const resourceId = request.inputs[0].resource.id;
@@ -272,30 +404,11 @@ function createHarness(fixture) {
       async animate() {
         throw new Error("Offline fixture must not animate assets");
       },
-      async composeScene(request) {
-        const probe = videoProbe(request.duration_ms / 1_000);
-        record("produce_assets", {
-          duration_seconds: probe.format.duration,
-          frame_index: request.frame_index,
-          name: "scene.compose",
-        });
-        return publish(request.output, probe, 400);
-      },
+      async composeScene() { throw Error("Obsolete composeScene route"); },
       async extractTailFrame() {
         throw new Error("Offline fixture must not extract an animation tail");
       },
-      async materializeVisual(request) {
-        const source = fixture.assets.find(({ resource }) =>
-          resource.id === request.resource.id
-        );
-        record("produce_assets", {
-          asset_id: source.asset_id,
-          frame_index: request.frame_index,
-          kind: request.kind,
-          name: "visual.materialize",
-        });
-        return { ...publish(request.output, null, 200), probe: null };
-      },
+      async materializeVisual() { throw Error("Obsolete materializeVisual route"); },
       async synthesizeSpeech(request) {
         const id = `art_${speechIndex.toString(36).padStart(24, "0")}sp`;
         speechIndex += 1;
@@ -333,15 +446,7 @@ function createHarness(fixture) {
       },
     },
     media: {
-      async concat(job) {
-        const probe = videoProbe(job.duration_ms / 1_000);
-        record("post_production", {
-          duration_seconds: probe.format.duration,
-          name: "video.concat",
-          segment_count: job.segments.length,
-        });
-        return publish(job.output, probe, 1_200);
-      },
+      async concat() { throw Error("Obsolete concat route"); },
       async concatAudio(job) {
         const probe = audioProbe(job.duration_ms / 1_000);
         record("produce_assets", {
@@ -351,14 +456,7 @@ function createHarness(fixture) {
         });
         return publish(job.output, probe, 100);
       },
-      async mixBgm(job) {
-        const probe = videoProbe(job.timeline_ms / 1_000);
-        record("post_production", {
-          mode: "none",
-          name: "bgm.apply",
-        });
-        return publish(job.output, probe, 1_200);
-      },
+      async mixBgm() { throw Error("Obsolete mixBgm route"); },
       async probe(media) {
         const probe = probes.get(media.id);
         if (probe === undefined) throw new Error("Missing fixture probe");
@@ -393,13 +491,13 @@ function createHarness(fixture) {
   };
   const runner = new PipelineRunner({
     checkpointStore: {
-      load: async () => null,
+      load: async () => checkpoints.at(-1),
       remove: async () => undefined,
       save: async (checkpoint) => checkpoints.push(checkpoint),
     },
     clock: services.clock,
     pipelineEventSink: { emit: async (event) => events.push(event) },
-    requestHasher: { hash: async () => "f".repeat(64) },
+    requestHasher: { hash: async request => phaseDigest(request) },
     sleeper: { sleep: async () => undefined },
     traceSink: { emit: async () => undefined },
   });

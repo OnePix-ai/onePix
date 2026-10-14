@@ -4,6 +4,7 @@ import { artifactRefSchema, resourceRefSchema } from "@onepix/domain";
 
 import {
   canonicalVideo,
+  canonicalVideoSchema,
   mediaJobSchema,
   type IntendedArtifact,
   type MediaJob,
@@ -13,6 +14,7 @@ type MediaReference = z.input<typeof artifactRefSchema> | z.input<typeof resourc
 
 export interface SegmentPlanInput {
   readonly duration: number;
+  readonly frameRate?: number;
   readonly height?: number;
   readonly output: IntendedArtifact;
   readonly speech?: MediaReference;
@@ -31,7 +33,17 @@ function deepFreeze<T>(value: T): T {
 }
 
 export function planSegment(input: SegmentPlanInput): Extract<MediaJob, { readonly kind: "segment" }> {
-  const duration_ms = Math.round(input.duration * 1_000);
+  const duration = z.number().positive().parse(input.duration);
+  const video = canonicalVideoSchema.parse({
+    ...canonicalVideo,
+    frameRate: input.frameRate ?? canonicalVideo.frameRate,
+  });
+  const requestedFrames = duration * video.frameRate;
+  // Keep all narration, padding audio to the same whole-frame boundary as video.
+  // Account only for floating-point multiplication noise at an exact boundary.
+  const roundingNoise = Number.EPSILON * Math.max(1, requestedFrames) * 4;
+  const frameCount = Math.max(1, Math.ceil(requestedFrames - roundingNoise));
+  const duration_ms = Math.round(frameCount / video.frameRate * 1_000);
   return deepFreeze(
     mediaJobSchema.parse({
       audio_channels: 1,
@@ -41,7 +53,7 @@ export function planSegment(input: SegmentPlanInput): Extract<MediaJob, { readon
       operation: "encode_segment",
       output: input.output,
       ...(input.speech === undefined ? {} : { speech: input.speech }),
-      video: canonicalVideo,
+      video,
       ...(input.visual === undefined ? {} : { visual: input.visual }),
       width: input.width ?? 640,
     }),

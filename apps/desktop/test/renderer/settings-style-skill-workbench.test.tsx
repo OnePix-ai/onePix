@@ -1,0 +1,271 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useCallback, useState } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import { resourceDescriptor } from "../task-resource-fixtures.js";
+import { renderSettings } from "./settings-resource-fixture.js";
+import { SkillWorkbench } from "../../src/renderer/src/features/libraries/SkillWorkbench.js";
+import type { OnePixApi } from "../../src/preload/api.js";
+import { RenderStyleWorkbench } from "../../src/renderer/src/features/render-styles/RenderStyleWorkbench.js";
+import { PendingSettingsEffect } from "../../src/renderer/src/features/libraries/PendingSettingsEffect.js";
+import { resourceIdentityKey, useSettingsResources } from "../../src/renderer/src/features/libraries/ResourceSettingsData.js";
+import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
+import { resourceRefSchema } from "@onepix/domain";
+
+afterEach(cleanup);
+it.each(["initial","trial-only-refresh"] as const)("shows a proved protected method on the existing Skill page: %s",async variant=>{
+  let updated=false;
+  const base=resourceDescriptor("web-research","skill","Web research",0);
+  const descriptor={...base,origin:"system" as const,system_protected:true};
+  const body={schema_version:1,manifest:{schema_version:2,id:"web-research",version:"1.0.0",description:"Search public sources",capabilities:["research.web"],dependencies:{commands:[{id:"web.search",version:"1.0.0"}],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},effect_requirements:{schema_version:1,research:{network:{kind:"public_only"},actions:["web.search"]}},execution:{worker_role:"researcher",max_turns:1,max_retries:0,completion_artifact_kinds:["text"]}},markdown:"---\nname: web-research\ndescription: Search public sources\n---\nUse the original search result.",files:[],resource_dependencies:[],examples:[{id:"source",input:"Search",execution:{kind:"effect",schema_version:1,checks:[{id:"source",kind:"research",action:"web.search",min_sources:1}]},criteria:[{id:"source",instruction:"Retain a source",assessment:"deterministic"}]}]};
+  const settings=vi.fn<OnePixApi["taskResources"]["settings"]>(async({action})=>{
+    if(action.kind==="list")return {kind:"settings",value:{kind:"list",page:{schema_version:1,scope:descriptor.ref.scope,query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:1,items:[descriptor]}}};
+    if(action.kind==="pending")return {kind:"settings",value:{kind:"pending",action:null,running:false}};
+    if(action.kind==="get")return {kind:"settings",value:{kind:"get",descriptor,body_summary:{subtype:"skill"},skill_trials:[{schema_version:1,trial_id:"trial_"+"a".repeat(32),candidate_ref:{...descriptor.ref,kind:"skill" as const},state:updated?"closed":"passed",issues:updated?["Original trial closed with retained evidence"]:[],evidence:[{action_event_id:updated?"updated_original_action":"original_search_action",command:"web.search",status:"succeeded"}]}]}};
+    if(action.kind==="read")return {kind:"settings",value:{kind:"read",page:{format:"json",ref:descriptor.ref,metadata:descriptor,recorded_state:{ref:descriptor.ref,state_revision:descriptor.state_revision,status:descriptor.status},current_state:null,text:JSON.stringify(body),offset:0,total_bytes:new TextEncoder().encode(JSON.stringify(body)).length}}};
+    if(action.kind==="changes")return {kind:"settings",value:{kind:"changes",page:{schema_version:1,scope:descriptor.ref.scope,system_inventory_digest:"b".repeat(64),after_revision:0,through_revision:0,catalog_revision:0,items:[]}}};
+    if(action.kind==="effect_for_resource")return {kind:"settings",value:{kind:"effect_absent"}};
+    throw Error(`Unexpected ${action.kind}`);
+  });
+  renderSettings(SkillWorkbench,{settings} as unknown as OnePixApi["taskResources"]);
+  const row=await screen.findByRole("button",{name:"选择Web research"});
+  expect(row.textContent).toContain("可用");
+  expect(row.textContent).toContain("内置");
+  if(variant==="trial-only-refresh"){
+   updated=true;
+   fireEvent.click(screen.getByRole("button",{name:/刷新/}));
+   await screen.findByText("Original trial closed with retained evidence");
+   expect(await screen.findByText(/updated_original_action/)).toBeDefined();
+  }
+  expect(await screen.findByText("可用版本 0")).toBeDefined();
+  expect((screen.getByLabelText("说明") as HTMLTextAreaElement).value).toContain("Use the original search result.");
+  expect(await screen.findByText(updated?"试验 closed":"试验 passed")).toBeDefined();
+  expect(screen.getByText("web.search · succeeded")).toBeDefined();
+  expect(screen.getByText(updated?"updated_original_action":"original_search_action")).toBeDefined();
+  expect(settings.mock.calls.some(([request])=>request.action.kind==="lifecycle"||request.action.kind==="save_skill")).toBe(false);
+});
+it("shows shared Skill catalog headers and reads only the selected method body", async () => {
+  const descriptor = resourceDescriptor("skill.method", "skill", "Method", 0);
+  const dependency = resourceDescriptor("skill.dependency", "skill", "Dependency", 0);
+  const body = { schema_version: 1, manifest: { schema_version: 2, id: descriptor.ref.id, version: "1.0.0", description: "Edit text", capabilities: ["text"], dependencies: { commands: [], skills: [] }, permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] }, execution: { worker_role: "editor", max_turns: 1, max_retries: 0, completion_artifact_kinds: ["text"] } }, markdown: "---\nname: skill.method\ndescription: Edit text\n---\nEdit only supplied text.", files: [], resource_dependencies: [], examples: [{ id: "case", input: "Original", execution: { kind: "text" }, criteria: [{ id: "fact", instruction: "Keep original fact" }] }] };
+  let cancelled=false;
+  const settings = vi.fn<OnePixApi["taskResources"]["settings"]>(async ({ action }) => {
+    if (action.kind === "list") return { kind: "settings", value: { kind: "list", page: { schema_version: 1, scope: descriptor.ref.scope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: 0, total_count: 1, items: [action.query?dependency:descriptor] } } };
+    if (action.kind === "pending") return { kind: "settings", value: { kind: "pending", action: null, running: false } };
+    if (action.kind === "get") return { kind: "settings", value: { kind: "get", descriptor, body_summary: { subtype: "skill" } } };
+    if (action.kind === "effect_for_resource" || action.kind === "effect_status" || action.kind === "cancel_effect") {if(action.kind==="cancel_effect")cancelled=true;return { kind: "settings", value: { kind: "effect_status", effect_operation_id: "resource_operation_original_skill_effect", resource_kind: "skill", phase: "admitted", cancelled, revision: 1 } };}
+    if (action.kind === "read") { const selected=action.page.ref.id===dependency.ref.id?dependency:descriptor;const selectedBody=selected===dependency?{...body,manifest:{...body.manifest,id:"skill.dependency",version:"2.0.0"}}:body;return { kind: "settings", value: { kind: "read", page: { format: "json", ref: selected.ref, metadata: selected, recorded_state: { ref: selected.ref, state_revision: selected.state_revision, status: selected.status }, current_state: null, text: JSON.stringify(selectedBody), offset: 0, total_bytes: new TextEncoder().encode(JSON.stringify(selectedBody)).length } } }; }
+    if (action.kind === "changes") return { kind: "settings", value: { kind: "changes", page: { schema_version: 1, scope: descriptor.ref.scope, system_inventory_digest: "b".repeat(64), after_revision: 0, through_revision: 0, catalog_revision: 0, items: [] } } };
+    if (action.kind === "save_skill") return { kind: "settings", value: { kind: "mutation", outcome: { receipt: { schema_version: 1, catalog_revision: 1, operation_id: "resource_operation_ui_save", action: "update", resource_ref: descriptor.ref, state_revision: 3, command_digest: "c".repeat(64), default_bindings: [], committed_at: "2026-09-27T00:00:00Z", result: { saved: true, live: true, validation: "unverified", projection: "not_required", enabled: true } }, settlement: "not_required" } } };
+    if (action.kind === "lifecycle") return { kind: "settings", value: { kind: "mutation", outcome: { receipt: { schema_version: 1, catalog_revision: 1, operation_id: "resource_operation_new_skill_effect", action: "validate", resource_ref: descriptor.ref, state_revision: 3, command_digest: "c".repeat(64), default_bindings: [], committed_at: "2026-09-27T00:00:00Z", result: { saved: true, live: true, validation: "pending", projection: "not_required", enabled: false } }, settlement: "settled" } } };
+    throw Error(`Unexpected ${action.kind}`);
+  });
+  renderSettings(SkillWorkbench, { settings } as unknown as OnePixApi["taskResources"]);
+  expect(await screen.findByRole("button", { name: /Method/ })).toBeDefined();
+  expect(await screen.findByDisplayValue("Method")).toBeDefined();
+  expect(settings.mock.calls.filter(([request]) => request.action.kind === "read")).toHaveLength(1);
+  expect(await screen.findByText(/原操作仍在进行/)).toBeDefined();
+  const user = userEvent.setup();
+  expect((screen.getByLabelText("方法描述") as HTMLInputElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", {name:"开始新的校验或预览"})).toBeNull();
+  expect(settings.mock.calls.some(([request])=>request.action.kind==="save_skill"||request.action.kind==="lifecycle")).toBe(false);
+  await user.click(screen.getByRole("button",{name:"取消"}));
+  await waitFor(()=>expect((screen.getByLabelText("方法描述") as HTMLInputElement).disabled).toBe(false));
+  const description = screen.getByLabelText("方法描述");
+  await user.clear(description);
+  expect(screen.getByLabelText("方法描述")).toBeDefined();
+  await user.type(description, "Useful text method");
+  await user.click(screen.getByText("高级协议 JSON"));
+  const json = screen.getByLabelText("高级协议 JSON") as HTMLTextAreaElement;
+  fireEvent.change(json, { target: { value: json.value.replace("Useful text method", "Advanced method") } });
+  await user.click(screen.getByText("高级协议 JSON"));
+  await user.click(screen.getByRole("button",{name:"添加通过条件"}));
+  await user.click(screen.getByRole("button",{name:"添加示例"}));
+  await user.click(screen.getAllByRole("button",{name:"移除示例"})[1]!);
+  await user.type(screen.getByLabelText("查找精确依赖"),"Dependency");
+  await user.click(screen.getByRole("button",{name:"查找依赖"}));
+  await user.click(await screen.findByRole("button",{name:/Dependency @0/}));
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(settings.mock.calls.find(([request]) => request.action.kind === "save_skill")?.[0].action).toMatchObject({ kind: "save_skill", body: { manifest: { description: "Advanced method",dependencies:{skills:[{id:"skill.dependency",version:"2.0.0"}]} }, resource_dependencies:[dependency.ref], examples:[{criteria:[{id:"fact"},{id:"criterion.1"}]}] } }));
+  await user.click(screen.getByRole("button", {name:"开始新的校验或预览"}));
+  await waitFor(()=>expect(settings.mock.calls.find(([request])=>request.action.kind==="lifecycle")?.[0].action).toMatchObject({kind:"lifecycle",resource_kind:"skill",action:"validate",id:descriptor.ref.id}));
+});
+
+it("refreshes the same recovered effect from pending to completed and clears an old status error",async()=>{
+  const descriptor=resourceDescriptor("skill.refresh","skill","Refresh",0);
+  const operation="resource_operation_refresh_skill";
+  const pending={kind:"effect_status" as const,effect_operation_id:operation,resource_kind:"skill" as const,phase:"admitted" as const,cancelled:false,revision:1};
+  const completed={...pending,phase:"completed" as const,revision:2,completion_receipt:{schema_version:1 as const,catalog_revision:2,operation_id:"resource_operation_settle_refresh_skill",action:"validate" as const,resource_ref:descriptor.ref,state_revision:3,command_digest:"c".repeat(64),default_bindings:[],committed_at:"2026-09-27T00:00:00Z",result:{saved:true as const,live:true,validation:"passed" as const,projection:"not_required" as const,enabled:true}}};
+  const api={settings:vi.fn(async()=>{throw Error("temporary status read failure");})} as unknown as OnePixApi["taskResources"];
+  const action={kind:"lifecycle" as const,resource_kind:"skill" as const,action:"validate" as const,id:descriptor.ref.id,expected_revision:0,expected_state_revision:2};
+  const view=(status:typeof pending|typeof completed)=><LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><PendingSettingsEffect api={api} scope={descriptor.ref.scope} action={action} running={false} effectOperationId={operation} initialStatus={status} recovered onRetry={()=>{}} onChanged={()=>{}}/></LocaleProvider>;
+  const mounted=render(view(pending));
+  expect(await screen.findByText(/temporary status read failure/)).toBeDefined();
+  expect(screen.getByRole("button",{name:"取消"})).toBeDefined();
+  mounted.rerender(view(completed));
+  expect(await screen.findByText("校验已通过")).toBeDefined();
+  expect(screen.queryByText(/temporary status read failure/)).toBeNull();
+  expect(screen.queryByRole("button",{name:"取消"})).toBeNull();
+});
+
+it("retains an unsafe recovery fence across filters and ignores a stale success until an authoritative refresh",async()=>{
+  const descriptor=resourceDescriptor("skill.unsafe-filter","skill","Unsafe filter",0);
+  const safeDescriptor=resourceDescriptor("skill.safe-filter","skill","Safe filter",0);
+  const body={schema_version:1,manifest:{schema_version:2,id:descriptor.ref.id,version:"1.0.0",description:"Original method",capabilities:["text"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:1,max_retries:0,completion_artifact_kinds:["text"]}},markdown:`---\nname: ${descriptor.ref.id}\ndescription: Original method\n---\nKeep facts.`,files:[],resource_dependencies:[],examples:[{id:"case",input:"A",execution:{kind:"text"},criteria:[{id:"fact",instruction:"Keep A"}]}]};
+  let effectCalls=0,mutations=0,resolveStale:(value:unknown)=>void=()=>{};
+  const stale=new Promise<unknown>(resolve=>{resolveStale=resolve;});
+  const api={settings:vi.fn(async ({action}:{action:import("@onepix/contracts").SettingsResourceAction})=>{
+    if(action.kind==="list")return {kind:"settings",value:{kind:"list",page:{schema_version:1,scope:descriptor.ref.scope,query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:2,items:[descriptor,safeDescriptor]}}};
+    if(action.kind==="pending")return {kind:"settings",value:{kind:"pending",action:null,running:false}};
+    if(action.kind==="get")return {kind:"settings",value:{kind:"get",descriptor:action.identity.id===descriptor.ref.id?descriptor:safeDescriptor,body_summary:{subtype:"skill"}}};
+    if(action.kind==="read"){const target=action.page.ref.id===descriptor.ref.id?descriptor:safeDescriptor;const targetBody={...body,manifest:{...body.manifest,id:target.ref.id},markdown:body.markdown.replaceAll(descriptor.ref.id,target.ref.id)};return {kind:"settings",value:{kind:"read",page:{format:"json",ref:target.ref,metadata:target,recorded_state:{ref:target.ref,state_revision:target.state_revision,status:target.status},current_state:null,text:JSON.stringify(targetBody),offset:0,total_bytes:new TextEncoder().encode(JSON.stringify(targetBody)).length}}};}
+    if(action.kind==="effect_for_resource"){
+      if(action.identity.id===safeDescriptor.ref.id)return {kind:"settings",value:{kind:"effect_absent"}};
+      effectCalls++;
+      if(effectCalls===2)return stale;
+      if(effectCalls>=4)return {kind:"settings",value:{kind:"effect_absent"}};
+      throw Error("Original settings effect control is missing or differs");
+    }
+    if(action.kind==="lifecycle"){mutations++;return {kind:"error",code:"revision_conflict"};}
+    if(action.kind==="changes")return {kind:"settings",value:{kind:"changes",page:{schema_version:1,scope:descriptor.ref.scope,system_inventory_digest:"b".repeat(64),after_revision:action.after_revision,through_revision:action.after_revision,catalog_revision:0,items:[]}}};
+    throw Error(`Unexpected ${action.kind}`);
+  })} as unknown as OnePixApi["taskResources"];
+  const props={api,projects:[{project_id:`project_${"a".repeat(26)}`}],utilityReady:true,onDetailChange:()=>{}} as unknown as import("../../src/renderer/src/features/libraries/ResourceSettingsData.js").ResourceSettingsProps;
+  const mounted=renderHook(({query})=>useSettingsResources(props,"skill","global",query,"live"),{initialProps:{query:""}});
+  await waitFor(()=>expect(mounted.result.current.recoveryUnsafe).toMatch(/Original settings effect control/));
+  act(()=>mounted.result.current.select(resourceIdentityKey(safeDescriptor.ref)));
+  await waitFor(()=>expect(mounted.result.current.detail?.descriptor.ref.id).toBe(safeDescriptor.ref.id));
+  expect(mounted.result.current.recoveryUnsafe).toBeUndefined();
+  const safeValidate={kind:"lifecycle" as const,resource_kind:"skill" as const,action:"validate" as const,id:safeDescriptor.ref.id,expected_revision:0,expected_state_revision:safeDescriptor.state_revision};
+  await act(async()=>{await mounted.result.current.mutate(safeDescriptor.ref.scope,safeValidate);});
+  expect(mutations).toBe(1);
+  act(()=>mounted.result.current.select(resourceIdentityKey(descriptor.ref)));
+  await waitFor(()=>expect(effectCalls).toBe(2));
+  const validate={kind:"lifecycle" as const,resource_kind:"skill" as const,action:"validate" as const,id:descriptor.ref.id,expected_revision:0,expected_state_revision:descriptor.state_revision};
+  expect(await mounted.result.current.mutate(descriptor.ref.scope,validate)).toBe(false);
+  expect(mutations).toBe(1);
+  mounted.rerender({query:"again"});
+  await waitFor(()=>expect(effectCalls).toBe(3));
+  await act(async()=>{resolveStale({kind:"settings",value:{kind:"effect_absent"}});await stale;});
+  expect(mounted.result.current.recoveryUnsafe).toMatch(/Original settings effect control/);
+  expect(await mounted.result.current.mutate(descriptor.ref.scope,validate)).toBe(false);
+  expect(mutations).toBe(1);
+  act(()=>mounted.result.current.restart());
+  await waitFor(()=>expect(effectCalls).toBeGreaterThanOrEqual(4));
+  await waitFor(()=>expect(mounted.result.current.recoveryUnsafe).toBeUndefined());
+  await act(async()=>{await mounted.result.current.mutate(descriptor.ref.scope,validate);});
+  expect(mutations).toBe(2);
+});
+
+it("shows StyleProfile cards from the shared catalog and reads the selected exact style body", async () => {
+  const { source } = await import("../../../../packages/resources/test/style-profile-fixture.js");
+  const original = resourceDescriptor("style.documentary", "style", "Documentary", 0);
+  const descriptor = { ...original, status: { ...original.status, projection: { ref: original.ref, state: "ready" as const, issues: [], manifest_ref: resourceRefSchema.parse({ schema_version: 1, id: `res_${"a".repeat(26)}`, task_id: `task_${"b".repeat(26)}`, digest: "c".repeat(64) }) } } };
+  const body = source().body;
+  const video = { schema_version: 1 as const, id: `history_media_${"a".repeat(26)}`, task_id: `task_${"b".repeat(26)}`, digest: "d".repeat(64), media_type: "video/mp4" as const, purpose: "final_playback" as const, size: 24, expires_at: "2026-09-27T01:00:00Z", url: `onepix-media://history_media_${"a".repeat(26)}/${"d".repeat(64)}.mp4` };
+  const thumbnail = { ...video, id: `history_media_${"e".repeat(26)}`, digest: "f".repeat(64), media_type: "image/png" as const, purpose: "frame_preview" as const, url: `onepix-media://history_media_${"e".repeat(26)}/${"f".repeat(64)}.png` };
+  const settings = vi.fn<OnePixApi["taskResources"]["settings"]>(async ({ action }) => {
+    if (action.kind === "list") return { kind: "settings", value: { kind: "list", page: { schema_version: 1, scope: descriptor.ref.scope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: 0, total_count: 1, items: [descriptor] } } };
+    if (action.kind === "pending") return { kind: "settings", value: { kind: "pending", action: null, running: false } };
+    if (action.kind === "get") return { kind: "settings", value: { kind: "get", descriptor, body_summary: { subtype: "style" } } };
+    if (action.kind === "effect_for_resource" || action.kind === "effect_status") return { kind: "settings", value: {kind:"effect_status",effect_operation_id:"resource_operation_original_style_effect",resource_kind:"style",phase:"completed",cancelled:false,revision:3,completion_receipt:{schema_version:1,catalog_revision:1,operation_id:"resource_operation_settle_style_preview",action:"rebuild_projection",resource_ref:descriptor.ref,state_revision:3,command_digest:"c".repeat(64),default_bindings:[],committed_at:"2026-09-27T00:00:00Z",result:{saved:true,live:true,validation:"passed",projection:"ready",enabled:true}}} };
+    if (action.kind === "read") return { kind: "settings", value: { kind: "read", page: { format: "json", ref: descriptor.ref, metadata: descriptor, recorded_state: { ref: descriptor.ref, state_revision: descriptor.state_revision, status: descriptor.status }, current_state: null, text: JSON.stringify(body), offset: 0, total_bytes: new TextEncoder().encode(JSON.stringify(body)).length } } };
+    if (action.kind === "changes") return { kind: "settings", value: { kind: "changes", page: { schema_version: 1, scope: descriptor.ref.scope, system_inventory_digest: "b".repeat(64), after_revision: 0, through_revision: 0, catalog_revision: 0, items: [] } } };
+    if (action.kind === "style_preview_media") return { kind: "settings", value: { kind: "style_preview_media", video, thumbnail } };
+    if (action.kind === "clone") return {kind:"settings",value:{kind:"mutation",outcome:{receipt:{schema_version:1,catalog_revision:1,operation_id:"resource_operation_clone_style",action:"clone",resource_ref:{...descriptor.ref,id:action.id},state_revision:0,command_digest:"c".repeat(64),default_bindings:[],committed_at:"2026-09-27T00:00:00Z",result:{saved:true,live:true,validation:"unverified",projection:"pending",enabled:false}},settlement:"not_required"}}};
+    throw Error(`Unexpected ${action.kind}`);
+  });
+  const api = { taskResources: { settings }, renderStyles: { list: () => { throw Error("old style runtime must not be read"); } } } as unknown as OnePixApi;
+  const onUseStyle = vi.fn();
+  function Host() {
+    const [detail, setDetail] = useState<React.ReactNode>();
+    const publish = useCallback((value: React.ReactNode | undefined) => setDetail(value), []);
+    return <><RenderStyleWorkbench active={false} api={api} projects={[]} onDetailChange={publish} onUseStyle={onUseStyle} useDisabled={false} utilityReady /><aside>{detail}</aside></>;
+  }
+  render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async value => value }} systemLanguages={["zh-CN"]}><Host /></LocaleProvider>);
+  expect(await screen.findByRole("button", { name: /Documentary/ })).toBeDefined();
+  expect(await screen.findByDisplayValue("Documentary")).toBeDefined();
+  expect(settings.mock.calls.filter(([request]) => request.action.kind === "read")).toHaveLength(1);
+  await waitFor(() => expect(screen.getByTestId("style-preview-media").querySelector("video")?.getAttribute("src")).toBe(video.url));
+  expect(await screen.findByText("预览已生成")).toBeDefined();
+  expect(screen.queryByText(/重新打开后找回/)).toBeNull();
+  expect(screen.getByText("预览已生成").closest("[role=alert]")).toBeNull();
+  expect(screen.getByRole("checkbox",{name:"简述"})).toBeDefined();
+  expect(screen.getByRole("checkbox",{name:"粗剪"})).toBeDefined();
+  const originalReceipt=screen.getByText("原操作详情");
+  expect(originalReceipt.closest("details")?.open).toBe(false);
+  expect(screen.getByTestId("style-preview-media").querySelector("video")?.getAttribute("poster")).toBe(thumbnail.url);
+  fireEvent.click(screen.getAllByRole("button", { name: "用于任务" })[0]!);
+  expect(onUseStyle).toHaveBeenCalledWith({ ...descriptor.ref, kind: "style" });
+  const user=userEvent.setup();
+  await user.click(screen.getByRole("button",{name:"创建样式"}));
+  const cloneId=await screen.findByLabelText("新的自定义 ID");
+  await user.type(cloneId,"style.new-custom");
+  expect((cloneId as HTMLInputElement).value).toBe("style.new-custom");
+  await user.click(screen.getByRole("button",{name:"克隆为自定义"}));
+  await waitFor(()=>expect(settings.mock.calls.find(([request])=>request.action.kind==="clone")?.[0].action).toMatchObject({kind:"clone",id:"style.new-custom",source:descriptor.ref}));
+});
+
+it("keeps a Style detail readable but mutation-fenced when original preview recovery is unsafe",async()=>{
+  const {source}=await import("../../../../packages/resources/test/style-profile-fixture.js");
+  const descriptor=resourceDescriptor("style.unsafe-preview","style","Unsafe preview",0);
+  const body=source().body;
+  let mutations=0;
+  const settings=vi.fn<OnePixApi["taskResources"]["settings"]>(async({action})=>{
+    if(action.kind==="list")return {kind:"settings",value:{kind:"list",page:{schema_version:1,scope:descriptor.ref.scope,query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:1,items:[descriptor]}}};
+    if(action.kind==="pending")return {kind:"settings",value:{kind:"pending",action:null,running:false}};
+    if(action.kind==="get")return {kind:"settings",value:{kind:"get",descriptor,body_summary:{subtype:"style"}}};
+    if(action.kind==="read")return {kind:"settings",value:{kind:"read",page:{format:"json",ref:descriptor.ref,metadata:descriptor,recorded_state:{ref:descriptor.ref,state_revision:descriptor.state_revision,status:descriptor.status},current_state:null,text:JSON.stringify(body),offset:0,total_bytes:new TextEncoder().encode(JSON.stringify(body)).length}}};
+    if(action.kind==="effect_for_resource")throw Error("Original Style effect control is missing");
+    if(action.kind==="changes")return {kind:"settings",value:{kind:"changes",page:{schema_version:1,scope:descriptor.ref.scope,system_inventory_digest:"b".repeat(64),after_revision:action.after_revision,through_revision:action.after_revision,catalog_revision:0,items:[]}}};
+    mutations++;return {kind:"error",code:"revision_conflict"};
+  });
+  const api={taskResources:{settings}} as unknown as OnePixApi;
+  function Host(){const [detail,setDetail]=useState<React.ReactNode>();const publish=useCallback((value:React.ReactNode|undefined)=>setDetail(value),[]);return <><RenderStyleWorkbench active={false} api={api} projects={[]} onDetailChange={publish} onUseStyle={()=>{}} useDisabled={false} utilityReady/><aside>{detail}</aside></>;}
+  render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><Host/></LocaleProvider>);
+  expect(await screen.findByText(/Original Style effect control is missing/)).toBeDefined();
+  expect((await screen.findByRole("button",{name:"保存"}) as HTMLButtonElement).disabled).toBe(true);
+  const preview=screen.queryByRole("button",{name:"预览与使用"}) as HTMLButtonElement|null;
+  if(preview)expect(preview.disabled).toBe(true);
+  fireEvent.submit(document.querySelector("form.typed-resource-editor")!);
+  expect(mutations).toBe(0);
+  fireEvent.click(screen.getByRole("button",{name:"创建样式"}));
+  fireEvent.change(await screen.findByLabelText("新的自定义 ID"),{target:{value:"style.clone-unsafe"}});
+  expect((screen.getByRole("button",{name:"克隆为自定义"}) as HTMLButtonElement).disabled).toBe(true);
+  expect(mutations).toBe(0);
+});
+
+it.each(["same-scope","selected-other-scope"] as const)("refreshes protected readiness from the system digest in %s polling",async variant=>{
+ const base={...resourceDescriptor("web-research","skill","Web research",0),origin:"system" as const,system_protected:true};
+ const candidate={...base,state_revision:0,status:{...base.status,enabled:false,effective_ref:null,validation:{ref:base.ref,state:"unverified" as const,issues:[]}}};
+ const body={schema_version:1,manifest:{schema_version:2,id:base.ref.id,version:"1.0.0",description:"Research",capabilities:["text"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"researcher",max_turns:1,max_retries:0,completion_artifact_kinds:["text"]}},markdown:"---\nname: web-research\ndescription: Research\n---\nUse original sources.",files:[],resource_dependencies:[],examples:[{id:"source",input:"Research",execution:{kind:"text"},criteria:[{id:"source",instruction:"Keep source",assessment:"deterministic"}]}]};
+ const sourceText=JSON.stringify(body);
+ let ready=false;
+ const descriptor=()=>ready?{...base,state_revision:1}:candidate;
+ const api={settings:vi.fn(async({action}:{action:import("@onepix/contracts").SettingsResourceAction})=>{
+  if(action.kind==="list")return {kind:"settings",value:{kind:"list",page:{schema_version:1,scope:base.ref.scope,query_digest:"a".repeat(64),system_inventory_digest:(ready?"c":"b").repeat(64),catalog_revision:0,offset:0,total_count:1,items:[descriptor()]}}};
+  if(action.kind==="get")return {kind:"settings",value:{kind:"get",descriptor:descriptor(),body_summary:{subtype:"skill"}}};
+  if(action.kind==="read")return {kind:"settings",value:{kind:"read",page:{format:"json",ref:base.ref,metadata:descriptor(),recorded_state:{ref:base.ref,state_revision:descriptor().state_revision,status:descriptor().status},current_state:null,text:sourceText,offset:0,total_bytes:new TextEncoder().encode(sourceText).length}}};
+  if(action.kind==="changes")return {kind:"settings",value:{kind:"changes",page:{schema_version:1,scope:base.ref.scope,system_inventory_digest:(ready?"c":"b").repeat(64),after_revision:action.after_revision,through_revision:action.after_revision,catalog_revision:0,items:[]}}};
+  if(action.kind==="pending")return {kind:"settings",value:{kind:"pending",action:null,running:false}};
+  if(action.kind==="effect_for_resource")return {kind:"settings",value:{kind:"effect_absent"}};
+  throw Error(`Unexpected ${action.kind}`);
+ })} as unknown as OnePixApi["taskResources"];
+ const props={api,projects:[{project_id:`project_${"a".repeat(26)}`}],utilityReady:true,onDetailChange:()=>{}} as unknown as import("../../src/renderer/src/features/libraries/ResourceSettingsData.js").ResourceSettingsProps;
+ const mounted=renderHook(({scope})=>useSettingsResources(props,"skill",scope as import("../../src/renderer/src/features/libraries/ResourceSettingsData.js").SettingsScopeFilter,"","live"),{initialProps:{scope:variant==="selected-other-scope"?"all":"global"}});
+ await waitFor(()=>expect(mounted.result.current.records).toHaveLength(1));
+ act(()=>mounted.result.current.select(resourceIdentityKey(base.ref)));
+ await waitFor(()=>expect(mounted.result.current.detail?.descriptor.status.effective_ref).toBeNull());
+ if(variant==="selected-other-scope"){
+  await waitFor(()=>expect(mounted.result.current.next).toBeDefined());
+  act(()=>mounted.result.current.next?.());
+  await waitFor(()=>expect(api.settings).toHaveBeenCalledWith(expect.objectContaining({target:{kind:"workspace"},action:expect.objectContaining({kind:"changes"})})));
+  await act(async()=>{await Promise.resolve();});
+ }
+ ready=true;
+ await waitFor(()=>expect(mounted.result.current.detail?.descriptor.status.effective_ref).toEqual(base.ref),{timeout:5000});
+ expect(mounted.result.current.detail?.descriptor.state_revision).toBe(1);
+ if(variant==="same-scope")expect(mounted.result.current.records[0]?.descriptor.status.effective_ref).toEqual(base.ref);
+ expect((api.settings as ReturnType<typeof vi.fn>).mock.calls.some(([request])=>request.action.kind==="lifecycle"||request.action.kind==="save_skill")).toBe(false);
+});

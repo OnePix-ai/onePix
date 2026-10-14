@@ -1,3 +1,5 @@
+import "../../support/configure-record-lease.js";
+import { runFullPipelineFixture } from "./full-pipeline-runtime.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -16,8 +18,11 @@ import {
   mediaLimits,
   renderRequestSchema,
   type RenderRequest,
+  type RenderTextMeasurement,
 } from "@onepix/media";
+import { templateBundleRefSchema, taskIdSchema } from "@onepix/domain";
 import {
+  CompositeTemplateBundleLoader,
   ImmutableTemplateBundleLoader,
   ImmutableTemplateCatalog,
 } from "@onepix/resources/node";
@@ -37,6 +42,7 @@ import {
   type RenderBrowserWindowOptions,
   type RenderSessionLike,
 } from "../../../apps/desktop/src/main/render-window/index.js";
+import { renderRepresentativeFixture } from "./style-owner-runtime.js";
 import { applyDeterministicElectronColorProfile } from "../../../apps/desktop/src/main/electron-color-profile.js";
 import { visualFixtureTimeouts } from "../../support/visual-fixture-timeouts.js";
 
@@ -57,6 +63,7 @@ app.setPath("userData", join(outputRoot, "electron-profile"));
 protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
 
 interface MutableDiagnostics {
+  readonly captures: Array<{ width: number; height: number }>;
   readonly assets: Set<string>;
   readonly console: string[];
   readonly fonts: Set<string>;
@@ -65,6 +72,7 @@ interface MutableDiagnostics {
 }
 
 interface TemplateVisualResult {
+  readonly textMeasurements?: readonly RenderTextMeasurement[];
   readonly diagnostics: {
     readonly assets: readonly string[];
     readonly console: readonly string[];
@@ -101,7 +109,12 @@ async function main(): Promise<void> {
   });
 
   const catalog = new ImmutableTemplateCatalog(resourcesRoot);
-  const loader = new ImmutableTemplateBundleLoader(resourcesRoot);
+  const explicitRef = process.env.ONEPIX_VISUAL_PLANE_REF === undefined ? undefined :
+    templateBundleRefSchema.parse(JSON.parse(process.env.ONEPIX_VISUAL_PLANE_REF));
+  const managedRoot = process.env.ONEPIX_VISUAL_MANAGED_ROOT;
+  if (explicitRef !== undefined && managedRoot === undefined) throw new TypeError("Explicit plane requires its test-owned managed root");
+  const loader = managedRoot === undefined ? new ImmutableTemplateBundleLoader(resourcesRoot) :
+    new CompositeTemplateBundleLoader(resourcesRoot, managedRoot);
   const catalogEntries = await catalog.list();
   if (catalogEntries.length !== 31) {
     throw new TypeError(
@@ -109,12 +122,13 @@ async function main(): Promise<void> {
     );
   }
   const selectedTemplateId = process.env.ONEPIX_VISUAL_TEMPLATE_ID;
-  const entries =
-    selectedTemplateId === undefined
+  const entries = explicitRef !== undefined
+    ? [(await loader.load(explicitRef.id, explicitRef.version, explicitRef.digest)).manifest]
+    : selectedTemplateId === undefined
       ? catalogEntries
       : catalogEntries.filter(({ id }) => id === selectedTemplateId);
   if (
-    (selectedTemplateId === undefined && entries.length !== 31) ||
+    (explicitRef === undefined && selectedTemplateId === undefined && entries.length !== 31) ||
     (selectedTemplateId !== undefined && entries.length !== 1)
   ) {
     throw new TypeError(`Expected 31 production templates, found ${entries.length}`);
@@ -132,18 +146,47 @@ async function main(): Promise<void> {
     templateLoader: loader,
   });
   const pool = new RenderWindowPool(executor);
+  if (process.env.ONEPIX_FULL_PIPELINE_FIXTURE === "1") {
+    if (!managedRoot) throw Error("Full pipeline fixture requires managed directory");
+    activeDiagnostics = { captures: [], assets: new Set(), console: [], fonts: new Set(), network: [], protocol: [] };
+    const fullPipeline = await runFullPipelineFixture({ resourcesRoot, managedRoot, outputRoot, bridge: { render: async (payload, signal) => {
+      const scope = payload.grant_scope;
+      const content = (values: typeof scope.media) => values.map(({ media_type, ...value }) => ({ ...value, mediaType: media_type }));
+      const grant = issueGrant(registry, { bundle: scope.bundle, media: content(scope.media), resources: content(scope.resources), purpose: scope.purpose, taskId: scope.task_id });
+      try { return await pool.render(payload.request, grant, signal); } finally { registry.revoke(grant); }
+    } } });
+    writeResult({ fullPipeline, diagnostics: snapshotDiagnostics(activeDiagnostics) });
+    clearTimeout(fixtureTimeout); keeperWindow.destroy(); app.quit(); return;
+  }
+  if (process.env.ONEPIX_VISUAL_STYLE_OWNER === "1") {
+    if (!managedRoot) throw new Error("Style owner fixture requires its managed directory");
+    activeDiagnostics = { captures: [], assets: new Set(), console: [], fonts: new Set(), network: [], protocol: [] };
+    const representative = await renderRepresentativeFixture({
+      resourcesRoot, managedRoot, outputRoot, replay: process.env.ONEPIX_VISUAL_STYLE_OWNER_REPLAY === "1", compose: process.env.ONEPIX_VISUAL_STYLE_COMPOSITION === "1",
+      bridge: { render: async (payload, signal) => {
+        const scope = payload.grant_scope;
+        const content = (values: typeof scope.media) => values.map(({ media_type, ...value }) => ({ ...value, mediaType: media_type }));
+        const grant = issueGrant(registry, { bundle: scope.bundle, media: content(scope.media), resources: content(scope.resources), purpose: scope.purpose, taskId: scope.task_id });
+        try { return await pool.render(payload.request, grant, signal); }
+        finally { registry.revoke(grant); }
+      } },
+    });
+    writeResult({ electron: process.versions.electron, platform: process.platform, runtimeArch: process.arch, representative: { ...representative, diagnostics: snapshotDiagnostics(activeDiagnostics) } });
+    clearTimeout(fixtureTimeout); keeperWindow.destroy(); app.quit(); return;
+  }
   const templates: TemplateVisualResult[] = [];
 
   for (const [index, entry] of entries.entries()) {
     const loaded = await loader.load(entry.id, entry.version, entry.digest);
     activeDiagnostics = {
+      captures: [],
       assets: new Set(),
       console: [],
       fonts: new Set(),
       network: [],
       protocol: [],
     };
-    const taskId = opaqueId("task", index);
+    const taskId = process.env.ONEPIX_VISUAL_TASK_ID === undefined ? opaqueId("task", index) : taskIdSchema.parse(process.env.ONEPIX_VISUAL_TASK_ID);
     const request = renderRequest(entry, taskId, index);
     const grant = issueGrant(registry, {
       bundle: {
@@ -181,6 +224,7 @@ async function main(): Promise<void> {
       id: entry.id,
       pngSha256: createHash("sha256").update(png).digest("hex"),
       width: rendered.width,
+      ...(rendered.text_measurements === undefined ? {} : { textMeasurements: rendered.text_measurements }),
     });
     activeDiagnostics = undefined;
   }
@@ -207,6 +251,9 @@ function renderRequest(
       parameter.default,
     ]),
   );
+  const measuredTitle = process.env.ONEPIX_VISUAL_MEASURE_TITLE;
+  const measuredField = process.env.ONEPIX_VISUAL_MEASURE_FIELD ?? "title";
+  if (measuredTitle !== undefined) parameters[measuredField] = measuredTitle;
   return renderRequestSchema.parse({
     bundle: {
       digest: entry.digest,
@@ -220,6 +267,7 @@ function renderRequest(
     },
     max_png_bytes: mediaLimits.maxPngBytes,
     parameters,
+    ...(measuredTitle === undefined ? {} : { measure_text: [measuredField] }),
     purpose: "preview",
     request_id: opaqueId("render", index),
     resource_grants: {},
@@ -340,7 +388,9 @@ function instrumentWindow(
               }
             }
           }
-          return contents.capturePage(...args);
+          const image = await contents.capturePage(...args);
+          if (process.env.ONEPIX_VISUAL_PLANE_REF !== undefined) activeDiagnostics?.captures.push(image.getSize(1));
+          return image;
         };
       }
       const value = Reflect.get(owner, property, owner) as unknown;
@@ -397,6 +447,7 @@ function recordRequest(value: string): void {
 
 function snapshotDiagnostics(value: MutableDiagnostics) {
   return {
+    ...(value.captures.length === 0 ? {} : { captures: [...value.captures] }),
     assets: [...value.assets].sort(compareUtf8),
     console: [...value.console],
     fonts: [...value.fonts].sort(compareUtf8),

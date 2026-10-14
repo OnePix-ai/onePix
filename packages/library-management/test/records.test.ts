@@ -51,25 +51,6 @@ function compiledWebResearchBundle() {
   };
 }
 
-function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    allowed_tools: [],
-    execution: {
-      allowed_commands: [{ id: "library.read", version: "1.0.0" }],
-      completion_artifact_kinds: ["configuration-receipt"],
-      max_retries: 1,
-      max_turns: 8,
-      worker_role: "library-notes-worker",
-    },
-    id: "library.notes",
-    input_schema: { type: "object" },
-    instructions: "Summarize the supplied library entry.",
-    output_schema: { type: "object" },
-    schema_version: 1,
-    version: "1.0.0",
-    ...overrides,
-  };
-}
 
 function record(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -142,7 +123,7 @@ describe("managed library records", () => {
     const draft = snapshotLocalLibraryRecordInput(commonRecord({
       id: "skill.library-notes",
       kind: "skill",
-      definition: { kind: "manifest-v1", manifest: manifest() },
+      definition: { kind: "bundle-v2", bundle: compiledWebResearchBundle() },
       status: "draft",
       validation_issues: ["Needs human review before activation"],
     }));
@@ -207,7 +188,7 @@ describe("managed library records", () => {
       record({
         id: "skill.active-invalid",
         kind: "skill",
-        definition: { kind: "manifest-v1", manifest: manifest() },
+        definition: { kind: "bundle-v2", bundle: compiledWebResearchBundle() },
         status: "active",
         validation_issues: ["Invalid tool reference"],
       }),
@@ -290,14 +271,14 @@ describe("managed library records", () => {
     expect(snapshotLocalLibraryRecordInput(commonRecord({
       id: "skill.byte-limits",
       kind: "skill",
-      definition: { kind: "manifest-v1", manifest: manifest() },
+      definition: { kind: "bundle-v2", bundle: compiledWebResearchBundle() },
       status: "draft",
       validation_issues: [at256],
     })).kind).toBe("skill");
     expectInvalid(commonRecord({
       id: "skill.byte-limits",
       kind: "skill",
-      definition: { kind: "manifest-v1", manifest: manifest() },
+      definition: { kind: "bundle-v2", bundle: compiledWebResearchBundle() },
       status: "draft",
       validation_issues: [over256],
     }));

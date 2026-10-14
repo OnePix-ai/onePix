@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createAssetBasedInput, type Clock } from "@onepix/application";
-import { resourceRefSchema, templateBundleRefSchema } from "@onepix/domain";
+import { onePixErrorRecordSchema, resourceRefSchema, templateBundleRefSchema } from "@onepix/domain";
 
 import {
   assetBasedContextSchema,
@@ -214,12 +214,11 @@ describe("AssetBased content and visual planning", () => {
     });
   });
 
-  it("matches by identity, then display name, then the first asset", async () => {
+  it("matches exact identity and a unique display name", async () => {
     const value = await scriptedContext({
       scenes: [
         { asset_path: resource(2).id, duration: 4, narrations: ["Identity"], scene_number: 1 },
         { asset_path: "cover.png", duration: 5, narrations: ["Name"], scene_number: 2 },
-        { asset_path: "unknown.png", duration: 6, narrations: ["Fallback"], scene_number: 3 },
       ],
     });
     const planned = await planAssetBasedVisuals(value.context);
@@ -227,10 +226,86 @@ describe("AssetBased content and visual planning", () => {
     expect(planned.scenes.map((scene) => scene.asset.resource.id)).toEqual([
       resource(2).id,
       resource(1).id,
+    ]);
+    expect(planned.progress).toEqual({ completed_work: 5, total_work: 9 });
+  });
+
+  it("rejects an unavailable later-scene asset without changing the scripted context, then accepts a corrected reference", async () => {
+    const value = await scriptedContext({
+      scenes: [
+        { asset_path: resource(2).id, duration: 4, narrations: ["Identity"], scene_number: 1 },
+        { asset_path: "missing-private-file.png", duration: 5, narrations: ["Needs repair"], scene_number: 2 },
+      ],
+    });
+    const before = JSON.stringify(value.context);
+    const planning = planAssetBasedVisuals(value.context);
+    await expect(planning).rejects.toMatchObject({
+      code: "WORKFLOW_FAILED",
+      message: expect.stringContaining("scene 2"),
+      retryable: false,
+    });
+    const failure = await planning.catch(error => error);
+    expect(onePixErrorRecordSchema.safeParse(failure).success).toBe(true);
+    expect(JSON.stringify(failure)).not.toContain("missing-private-file.png");
+    expect(JSON.stringify(value.context)).toBe(before);
+    expect(value.context.scenes).toEqual([]);
+    expect(value.context.progress.completed_work).toBe(4);
+
+    const corrected = assetBasedContextSchema.parse({
+      ...value.context,
+      script: value.context.script.map(scene => scene.scene_number === 2
+        ? { ...scene, asset_reference: resource(1).id }
+        : scene),
+    });
+    const planned = await planAssetBasedVisuals(corrected);
+    expect(planned.scenes.map(scene => scene.asset.resource.id)).toEqual([
+      resource(2).id,
       resource(1).id,
     ]);
-    expect(planned.script[2]?.asset_reference).toBe("unknown.png");
-    expect(planned.progress).toEqual({ completed_work: 5, total_work: 9 });
+    expect(planned.scenes[0]).toMatchObject({ duration_seconds: 4, narrations: ["Identity"] });
+    expect(planned.progress.completed_work).toBe(5);
+  });
+
+  it("does not reinterpret a missing opaque identity as another asset's display name", async () => {
+    const value = await scriptedContext({ scenes: [
+      { asset_path: resource(3).id, duration: 4, narrations: ["Missing identity"], scene_number: 1 },
+    ] });
+    const context = assetBasedContextSchema.parse({
+      ...value.context,
+      input: { ...value.context.input, assets: value.context.input.assets.map((asset, index) =>
+        index === 0 ? { ...asset, display_name: resource(3).id } : asset) },
+      analyzed_assets: value.context.analyzed_assets.map((asset, index) =>
+        index === 0 ? { ...asset, display_name: resource(3).id } : asset),
+    });
+    await expect(planAssetBasedVisuals(context)).rejects.toMatchObject({
+      code: "WORKFLOW_FAILED",
+      message: expect.stringContaining("scene 1"),
+      retryable: false,
+    });
+  });
+
+  it("keeps exact identity precedence when a different asset uses that identity as its name", async () => {
+    const value = await scriptedContext({ scenes: [
+      { asset_path: resource(2).id, duration: 4, narrations: ["Exact"], scene_number: 1 },
+    ] });
+    const context = assetBasedContextSchema.parse({
+      ...value.context,
+      input: { ...value.context.input, assets: value.context.input.assets.map((asset, index) =>
+        index === 0 ? { ...asset, display_name: resource(2).id } : asset) },
+      analyzed_assets: value.context.analyzed_assets.map((asset, index) =>
+        index === 0 ? { ...asset, display_name: resource(2).id } : asset),
+    });
+    const planned = await planAssetBasedVisuals(context);
+    expect(planned.scenes[0]?.asset.resource.id).toBe(resource(2).id);
+  });
+
+  it("rejects ambiguous display names at the existing input boundary", () => {
+    const context = titledContext();
+    expect(() => assetBasedContextSchema.parse({
+      ...context,
+      input: { ...context.input, assets: context.input.assets.map(asset => ({ ...asset, display_name: "same.png" })) },
+      analyzed_assets: context.analyzed_assets.map(asset => ({ ...asset, display_name: "same.png" })),
+    })).toThrow();
   });
 
   it("creates deterministic image/video frames and opaque configuration", async () => {

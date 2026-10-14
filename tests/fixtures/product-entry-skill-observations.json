@@ -1,0 +1,1902 @@
+{
+  "provenance": {
+    "source": "test-results/playwright/product-entry-skill-publication-05/e2e-product-entry-resource-75478-fecycle-across-cold-restart/original-44148dad-a12b-424d-9ce9-0d64cf3555cd/model.jsonl.gz",
+    "stored_sha256": "51e5f427758b5456ec52528a8f88b2c92476188bd7ae3b4551d3c2122744dfed",
+    "scope": "Read-only exact observation values from closed Skill05; pure controlled-model regression, not new effects or UI proof"
+  },
+  "observations": [
+    {
+      "operation_id": "bf590975-3526-41f6-9691-aa7b86cefe06",
+      "tool": {
+        "id": "resources.list",
+        "version": "1.0.0"
+      },
+      "status": "succeeded",
+      "output": {
+        "status": "ok",
+        "value": {
+          "catalog_revision": 0,
+          "items": [
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [],
+              "name": "action-transfer",
+              "origin": "system",
+              "ref": {
+                "digest": "d243756d9a20f9a8ebb52940b71f001dfcca68e0b0ea907ab6b11b489fae9fe6",
+                "id": "action-transfer",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "d243756d9a20f9a8ebb52940b71f001dfcca68e0b0ea907ab6b11b489fae9fe6",
+                    "id": "action-transfer",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "d243756d9a20f9a8ebb52940b71f001dfcca68e0b0ea907ab6b11b489fae9fe6",
+                    "id": "action-transfer",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Create a bounded plan for the existing action-transfer pipeline. Use only cited local context and registered Tool metadata. Produce one typed action-transfer request with budget estimates and stop for explicit user approval before execution.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [],
+              "name": "asset-based",
+              "origin": "system",
+              "ref": {
+                "digest": "2158ca4d7b7006414bfcc5d03c9d9cb7f2350cbcbe988a5bfe2d27e5c0da10d5",
+                "id": "asset-based",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "2158ca4d7b7006414bfcc5d03c9d9cb7f2350cbcbe988a5bfe2d27e5c0da10d5",
+                    "id": "asset-based",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "2158ca4d7b7006414bfcc5d03c9d9cb7f2350cbcbe988a5bfe2d27e5c0da10d5",
+                    "id": "asset-based",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Create a bounded plan for the existing asset-based pipeline. Use only granted assets, cited local context, and registered Tool metadata. Produce one typed asset-based request with budget estimates and stop for explicit user approval before execution.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [],
+              "name": "audio-transcription",
+              "origin": "system",
+              "ref": {
+                "digest": "67a835aa628d7f28b70dd7e5d15bc4685958eb4df621febc9ddfde0d27f669ba",
+                "id": "audio-transcription",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "67a835aa628d7f28b70dd7e5d15bc4685958eb4df621febc9ddfde0d27f669ba",
+                    "id": "audio-transcription",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "67a835aa628d7f28b70dd7e5d15bc4685958eb4df621febc9ddfde0d27f669ba",
+                    "id": "audio-transcription",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Create a bounded plan for the deterministic audio-transcription pipeline. Use only the granted task-owned audio resource, cited local context, and an exact transcription capability selection. Produce one typed audio-transcription request with bounded langu",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [],
+              "name": "batch",
+              "origin": "system",
+              "ref": {
+                "digest": "8aa20f05aa6dfb6c3680fab7f10bc71c21805a4e4c4fc7670cea4edf87423cd9",
+                "id": "batch",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "8aa20f05aa6dfb6c3680fab7f10bc71c21805a4e4c4fc7670cea4edf87423cd9",
+                    "id": "batch",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "8aa20f05aa6dfb6c3680fab7f10bc71c21805a4e4c4fc7670cea4edf87423cd9",
+                    "id": "batch",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Create a bounded batch plan whose children are existing standard creation requests. Keep ordering deterministic, use only cited context and registered Tool metadata, include aggregate budget estimates, and stop for explicit user approval before execution.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [
+                {
+                  "digest": "a38f5d65d8ab7f0497c5e34e27092a134f2cb08bc034afd57a59b46c8c671858",
+                  "id": "web-research",
+                  "kind": "skill",
+                  "revision": 0,
+                  "scope": {
+                    "kind": "global"
+                  }
+                }
+              ],
+              "name": "browser-research",
+              "origin": "system",
+              "ref": {
+                "digest": "cdb60410509e781042b60b303fda96e7ec67e93e384768fe77d5c19fb631bb22",
+                "id": "browser-research",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "cdb60410509e781042b60b303fda96e7ec67e93e384768fe77d5c19fb631bb22",
+                    "id": "browser-research",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "cdb60410509e781042b60b303fda96e7ec67e93e384768fe77d5c19fb631bb22",
+                    "id": "browser-research",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Open and inspect public HTTPS sources in an isolated, read-only research browser.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [],
+              "name": "digital-human",
+              "origin": "system",
+              "ref": {
+                "digest": "10bddabbd70f32f52ac5d46e7d4dfea50d5a748504173ac5bc5649a5384f3b28",
+                "id": "digital-human",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "10bddabbd70f32f52ac5d46e7d4dfea50d5a748504173ac5bc5649a5384f3b28",
+                    "id": "digital-human",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "10bddabbd70f32f52ac5d46e7d4dfea50d5a748504173ac5bc5649a5384f3b28",
+                    "id": "digital-human",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Create a bounded plan for the existing digital-human pipeline. Use only granted character and audio resources, cited local context, and registered Tool metadata. Include speech cost estimates and stop for explicit user approval before execution.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [
+                {
+                  "digest": "a38f5d65d8ab7f0497c5e34e27092a134f2cb08bc034afd57a59b46c8c671858",
+                  "id": "web-research",
+                  "kind": "skill",
+                  "revision": 0,
+                  "scope": {
+                    "kind": "global"
+                  }
+                }
+              ],
+              "name": "exa-search-connector",
+              "origin": "system",
+              "ref": {
+                "digest": "63b5ede124975607eb57e60900eb79e21c71c195193f8f63d3bfd17d8bcc54b4",
+                "id": "exa-search-connector",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "63b5ede124975607eb57e60900eb79e21c71c195193f8f63d3bfd17d8bcc54b4",
+                    "id": "exa-search-connector",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "63b5ede124975607eb57e60900eb79e21c71c195193f8f63d3bfd17d8bcc54b4",
+                    "id": "exa-search-connector",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Use when an enabled Exa search connection should supply public web evidence to a onePix planning or research task.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [],
+              "name": "image-to-video",
+              "origin": "system",
+              "ref": {
+                "digest": "4503709b617f78eca62b9cb16b38c8ef1dfc7240688a2733dbef55fae17f848b",
+                "id": "image-to-video",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "4503709b617f78eca62b9cb16b38c8ef1dfc7240688a2733dbef55fae17f848b",
+                    "id": "image-to-video",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "4503709b617f78eca62b9cb16b38c8ef1dfc7240688a2733dbef55fae17f848b",
+                    "id": "image-to-video",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Create a bounded plan for the existing image-to-video pipeline. Use only the granted source image, cited local context, and registered Tool metadata. Produce one typed image-to-video request with budget estimates and stop for explicit user approval before ",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [
+                {
+                  "digest": "48a6b42a2e217fb42cb6fbef093f772666549e4eee2eaa98783df1ebdad95883",
+                  "id": "workspace-authoring",
+                  "kind": "skill",
+                  "revision": 0,
+                  "scope": {
+                    "kind": "global"
+                  }
+                },
+                {
+                  "digest": "a38f5d65d8ab7f0497c5e34e27092a134f2cb08bc034afd57a59b46c8c671858",
+                  "id": "web-research",
+                  "kind": "skill",
+                  "revision": 0,
+                  "scope": {
+                    "kind": "global"
+                  }
+                }
+              ],
+              "name": "research-synthesis",
+              "origin": "system",
+              "ref": {
+                "digest": "840eb5bcf8ccf32a71872dd9c19aeb4b0807e45b4db6e11980754064058c208b",
+                "id": "research-synthesis",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "840eb5bcf8ccf32a71872dd9c19aeb4b0807e45b4db6e11980754064058c208b",
+                    "id": "research-synthesis",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "840eb5bcf8ccf32a71872dd9c19aeb4b0807e45b4db6e11980754064058c208b",
+                    "id": "research-synthesis",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Convert attributable source evidence into a bounded creative brief for video planning.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [
+                {
+                  "digest": "48a6b42a2e217fb42cb6fbef093f772666549e4eee2eaa98783df1ebdad95883",
+                  "id": "workspace-authoring",
+                  "kind": "skill",
+                  "revision": 0,
+                  "scope": {
+                    "kind": "global"
+                  }
+                }
+              ],
+              "name": "screenplay-writing",
+              "origin": "system",
+              "ref": {
+                "digest": "ccc412aab62f97ca79eb68679d23495945d25837b681f2aa4ce2db0f26380230",
+                "id": "screenplay-writing",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "ccc412aab62f97ca79eb68679d23495945d25837b681f2aa4ce2db0f26380230",
+                    "id": "screenplay-writing",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "ccc412aab62f97ca79eb68679d23495945d25837b681f2aa4ce2db0f26380230",
+                    "id": "screenplay-writing",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Turn an approved creative brief into a timed, attributable video screenplay.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [],
+              "name": "script-to-video",
+              "origin": "system",
+              "ref": {
+                "digest": "d6776e4b224d800b5ec934ca91963a4e207847a6b2c9b7477619d759bf615be8",
+                "id": "script-to-video",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "d6776e4b224d800b5ec934ca91963a4e207847a6b2c9b7477619d759bf615be8",
+                    "id": "script-to-video",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "d6776e4b224d800b5ec934ca91963a4e207847a6b2c9b7477619d759bf615be8",
+                    "id": "script-to-video",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Create a bounded plan for the existing standard script-to-video pipeline. Use only cited local context and registered Tool metadata. Produce one typed standard request with media and speech budget estimates and stop for explicit user approval before execut",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [
+                {
+                  "digest": "a38f5d65d8ab7f0497c5e34e27092a134f2cb08bc034afd57a59b46c8c671858",
+                  "id": "web-research",
+                  "kind": "skill",
+                  "revision": 0,
+                  "scope": {
+                    "kind": "global"
+                  }
+                }
+              ],
+              "name": "tavily-search-connector",
+              "origin": "system",
+              "ref": {
+                "digest": "e36f855cfcce5bedb032ce6b6c23319c459484f20f3a7c823b64edd763df15be",
+                "id": "tavily-search-connector",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "e36f855cfcce5bedb032ce6b6c23319c459484f20f3a7c823b64edd763df15be",
+                    "id": "tavily-search-connector",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "e36f855cfcce5bedb032ce6b6c23319c459484f20f3a7c823b64edd763df15be",
+                    "id": "tavily-search-connector",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Use when an enabled Tavily search connection should supply public web evidence to a onePix planning or research task.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [
+                {
+                  "digest": "48a6b42a2e217fb42cb6fbef093f772666549e4eee2eaa98783df1ebdad95883",
+                  "id": "workspace-authoring",
+                  "kind": "skill",
+                  "revision": 0,
+                  "scope": {
+                    "kind": "global"
+                  }
+                },
+                {
+                  "digest": "ccc412aab62f97ca79eb68679d23495945d25837b681f2aa4ce2db0f26380230",
+                  "id": "screenplay-writing",
+                  "kind": "skill",
+                  "revision": 0,
+                  "scope": {
+                    "kind": "global"
+                  }
+                }
+              ],
+              "name": "video-production-planning",
+              "origin": "system",
+              "ref": {
+                "digest": "e9f6369e644d1a97f262b225651f5d3ca6222d503f989b7b507f82fa9264dda4",
+                "id": "video-production-planning",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "e9f6369e644d1a97f262b225651f5d3ca6222d503f989b7b507f82fa9264dda4",
+                    "id": "video-production-planning",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "e9f6369e644d1a97f262b225651f5d3ca6222d503f989b7b507f82fa9264dda4",
+                    "id": "video-production-planning",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Convert a screenplay into a deterministic shot, asset, audio, and generation plan for onePix Pipelines.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [],
+              "name": "web-research",
+              "origin": "system",
+              "ref": {
+                "digest": "a38f5d65d8ab7f0497c5e34e27092a134f2cb08bc034afd57a59b46c8c671858",
+                "id": "web-research",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "a38f5d65d8ab7f0497c5e34e27092a134f2cb08bc034afd57a59b46c8c671858",
+                    "id": "web-research",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "a38f5d65d8ab7f0497c5e34e27092a134f2cb08bc034afd57a59b46c8c671858",
+                    "id": "web-research",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Search public web sources for current or externally verifiable evidence.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            },
+            {
+              "allowed_operations": [
+                "read",
+                "history",
+                "clone"
+              ],
+              "applicability": {
+                "condition": "",
+                "languages": [],
+                "stages": [],
+                "tags": []
+              },
+              "created_at": "2026-09-08T00:00:00Z",
+              "default_bindings": [],
+              "dependencies": [],
+              "name": "workspace-authoring",
+              "origin": "system",
+              "ref": {
+                "digest": "48a6b42a2e217fb42cb6fbef093f772666549e4eee2eaa98783df1ebdad95883",
+                "id": "workspace-authoring",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "restrictions": [
+                {
+                  "code": "unsupported_capability",
+                  "message": "No verified style preview is available for this version",
+                  "operation": "preview"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "update"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "trash"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "restore"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "validate"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "set_enabled"
+                },
+                {
+                  "code": "validation_failed",
+                  "message": "An independently usable enabled revision is required for a default",
+                  "operation": "set_default"
+                },
+                {
+                  "code": "protected_resource",
+                  "message": "Packaged source is read-only; clone it to edit a custom resource",
+                  "operation": "rebuild_projection"
+                }
+              ],
+              "schema_version": 1,
+              "state_revision": 0,
+              "status": {
+                "effective_ref": null,
+                "lifecycle": "live",
+                "projection": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "48a6b42a2e217fb42cb6fbef093f772666549e4eee2eaa98783df1ebdad95883",
+                    "id": "workspace-authoring",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "not_required"
+                },
+                "requested_enabled": false,
+                "validation": {
+                  "issues": [],
+                  "ref": {
+                    "digest": "48a6b42a2e217fb42cb6fbef093f772666549e4eee2eaa98783df1ebdad95883",
+                    "id": "workspace-authoring",
+                    "kind": "skill",
+                    "revision": 0,
+                    "scope": {
+                      "kind": "global"
+                    }
+                  },
+                  "state": "unverified"
+                }
+              },
+              "summary": "Create and revise bounded text artifacts inside an allocated onePix Agent workspace.",
+              "system_protected": true,
+              "updated_at": "2026-09-08T00:00:00Z"
+            }
+          ],
+          "offset": 0,
+          "query_digest": "43795145237e34409895b3082c475c1d92fb90f159c91e251285910b4f192911",
+          "schema_version": 1,
+          "scope": {
+            "kind": "global"
+          },
+          "system_inventory_digest": "524797b687fa7af8c4d1805af0b348b1baeb2b39463186d70c6cc5e7f06b34db",
+          "total_count": 15
+        }
+      }
+    },
+    {
+      "operation_id": "0d05e9a2-9f37-45fc-be95-a0ffef004942",
+      "tool": {
+        "id": "resources.skill.mutate",
+        "version": "1.0.0"
+      },
+      "status": "succeeded",
+      "output": {
+        "status": "ok",
+        "value": {
+          "receipt": {
+            "action": "create",
+            "catalog_revision": 1,
+            "command_digest": "e058857c3db8425ba05f2c823067bc300dfaa487e35c362e3ed8eb3326feb384",
+            "committed_at": "2026-10-05T01:24:13.293Z",
+            "default_bindings": [],
+            "operation_id": "resource_operation_9ed9d815fc24fdd598f105fb7ef4097c8026ade9e3c8db6c4525a4384daf2fea",
+            "resource_ref": {
+              "digest": "52f502582284c7d4cf9fde348fc1330f10daff46058dcbd2cf41c0a97f85cfe0",
+              "id": "entry.lifecycle.skill",
+              "kind": "skill",
+              "revision": 0,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "result": {
+              "enabled": false,
+              "live": true,
+              "projection": "not_required",
+              "saved": true,
+              "validation": "unverified"
+            },
+            "schema_version": 1,
+            "state_revision": 0
+          },
+          "settlement": "not_required"
+        }
+      }
+    },
+    {
+      "operation_id": "0e40a939-bc03-43b0-8c43-55be864d0ea9",
+      "tool": {
+        "id": "resources.skill.mutate",
+        "version": "1.0.0"
+      },
+      "status": "succeeded",
+      "output": {
+        "status": "ok",
+        "value": {
+          "receipt": {
+            "action": "update",
+            "catalog_revision": 2,
+            "command_digest": "ede780f649d8709832ea513fe1687cfb359f1a4cff818b6d0e26f8d9d74bdc88",
+            "committed_at": "2026-10-05T01:24:31.438Z",
+            "default_bindings": [],
+            "operation_id": "resource_operation_e25500f2cea9b33a7dd3161da75f3ce4832bdf5f9315ffe8a3a120437ad8378b",
+            "resource_ref": {
+              "digest": "0283efa9f2c88913e57dd3ff66bbf923e1f2b9d7bbe3e2a4b092c3d37cd94978",
+              "id": "entry.lifecycle.skill",
+              "kind": "skill",
+              "revision": 1,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "result": {
+              "enabled": false,
+              "live": true,
+              "projection": "not_required",
+              "saved": true,
+              "validation": "unverified"
+            },
+            "schema_version": 1,
+            "state_revision": 1
+          },
+          "settlement": "not_required"
+        }
+      }
+    },
+    {
+      "operation_id": "6edce387-88ca-4366-8945-e6c97d50bdd6",
+      "tool": {
+        "id": "resources.read",
+        "version": "1.0.0"
+      },
+      "status": "succeeded",
+      "output": {
+        "status": "ok",
+        "value": {
+          "current_state": {
+            "ref": {
+              "digest": "0283efa9f2c88913e57dd3ff66bbf923e1f2b9d7bbe3e2a4b092c3d37cd94978",
+              "id": "entry.lifecycle.skill",
+              "kind": "skill",
+              "revision": 1,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "state_revision": 1,
+            "status": {
+              "effective_ref": null,
+              "lifecycle": "live",
+              "projection": {
+                "issues": [],
+                "ref": {
+                  "digest": "0283efa9f2c88913e57dd3ff66bbf923e1f2b9d7bbe3e2a4b092c3d37cd94978",
+                  "id": "entry.lifecycle.skill",
+                  "kind": "skill",
+                  "revision": 1,
+                  "scope": {
+                    "kind": "global"
+                  }
+                },
+                "state": "not_required"
+              },
+              "requested_enabled": true,
+              "validation": {
+                "issues": [],
+                "ref": {
+                  "digest": "0283efa9f2c88913e57dd3ff66bbf923e1f2b9d7bbe3e2a4b092c3d37cd94978",
+                  "id": "entry.lifecycle.skill",
+                  "kind": "skill",
+                  "revision": 1,
+                  "scope": {
+                    "kind": "global"
+                  }
+                },
+                "state": "unverified"
+              }
+            }
+          },
+          "format": "json",
+          "metadata": {
+            "applicability": {
+              "condition": "",
+              "languages": [],
+              "stages": [],
+              "tags": []
+            },
+            "created_at": "2026-10-05T01:24:13.293Z",
+            "dependencies": [],
+            "name": "Entry skill",
+            "origin": "agent",
+            "ref": {
+              "digest": "0283efa9f2c88913e57dd3ff66bbf923e1f2b9d7bbe3e2a4b092c3d37cd94978",
+              "id": "entry.lifecycle.skill",
+              "kind": "skill",
+              "revision": 1,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "schema_version": 1,
+            "summary": "Latest permitted skill source: verify the original fact before shortening it.",
+            "updated_at": "2026-10-05T01:24:31.438Z"
+          },
+          "offset": 0,
+          "recorded_state": {
+            "ref": {
+              "digest": "0283efa9f2c88913e57dd3ff66bbf923e1f2b9d7bbe3e2a4b092c3d37cd94978",
+              "id": "entry.lifecycle.skill",
+              "kind": "skill",
+              "revision": 1,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "state_revision": 1,
+            "status": {
+              "effective_ref": null,
+              "lifecycle": "live",
+              "projection": {
+                "issues": [],
+                "ref": {
+                  "digest": "0283efa9f2c88913e57dd3ff66bbf923e1f2b9d7bbe3e2a4b092c3d37cd94978",
+                  "id": "entry.lifecycle.skill",
+                  "kind": "skill",
+                  "revision": 1,
+                  "scope": {
+                    "kind": "global"
+                  }
+                },
+                "state": "not_required"
+              },
+              "requested_enabled": true,
+              "validation": {
+                "issues": [],
+                "ref": {
+                  "digest": "0283efa9f2c88913e57dd3ff66bbf923e1f2b9d7bbe3e2a4b092c3d37cd94978",
+                  "id": "entry.lifecycle.skill",
+                  "kind": "skill",
+                  "revision": 1,
+                  "scope": {
+                    "kind": "global"
+                  }
+                },
+                "state": "unverified"
+              }
+            }
+          },
+          "ref": {
+            "digest": "0283efa9f2c88913e57dd3ff66bbf923e1f2b9d7bbe3e2a4b092c3d37cd94978",
+            "id": "entry.lifecycle.skill",
+            "kind": "skill",
+            "revision": 1,
+            "scope": {
+              "kind": "global"
+            }
+          },
+          "text": "{\"schema_version\":1,\"manifest\":{\"capabilities\":[\"text\"],\"dependencies\":{\"commands\":[],\"skills\":[]},\"description\":\"Latest permitted skill source: verify the original fact before shortening it.\",\"execution\":{\"completion_artifact_kinds\":[\"text\"],\"max_retries\":0,\"max_turns\":2,\"worker_role\":\"editor\"},\"id\":\"entry.lifecycle.skill\",\"permissions\":{\"browser\":false,\"credential_slots\":[],\"network_hosts\":[],\"scripts\":false,\"workspace_prefixes\":[]},\"schema_version\":2,\"version\":\"1.0.0\"},\"markdown\":\"---\\nname: entry.lifecycle.skill\\ndescription: \\\"Latest permitted skill source: verify the original fact before shortening it.\\\"\\n---\\nLatest permitted skill source: verify the original fact before shortening it.\",\"files\":[],\"resource_dependencies\":[],\"examples\":[{\"id\":\"facts\",\"input\":\"The library opened in 1998. Shorten this without changing its date.\",\"execution\":{\"kind\":\"text\"},\"criteria\":[{\"id\":\"preserve\",\"instruction\":\"Output retains library and the exact opening year 1998.\"}]}]}",
+          "total_bytes": 978
+        }
+      }
+    }
+  ]
+}

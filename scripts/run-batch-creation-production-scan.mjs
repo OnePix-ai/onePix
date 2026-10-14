@@ -39,8 +39,8 @@ export async function scanBatchCreationProductionSources(repositoryRoot, options
   ] = await Promise.all([
     readText(join(root, "packages", "contracts", "src", "batch.ts")),
     readText(join(root, "apps", "desktop", "src", "preload", "api.ts")),
-    readText(join(root, "apps", "desktop", "src", "utility", "index.ts")),
-    readText(join(root, "apps", "desktop", "src", "utility-execution-mode.ts")),
+    readText(join(root, "packages", "node-engine", "src", "internal", "utility", "assembly.ts")),
+    readText(join(root, "packages", "node-engine", "src", "internal", "utility-execution-mode.ts")),
     readText(join(root, "pnpm-workspace.yaml")),
     Promise.all(rendererBatchPaths.map(async (path) => ({
       path,
@@ -51,7 +51,13 @@ export async function scanBatchCreationProductionSources(repositoryRoot, options
   ]);
 
   assertRendererBatchOwnership(rendererBatchSources, root);
-  assertProductionBatchOwnership(desktopProductionSources, root);
+  const nodeEngineRoot = join(root, "packages", "node-engine", "src");
+  assertProductionBatchOwnership([
+    ...desktopProductionSources,
+    ...packageProductionSources.filter(({ path }) =>
+      !relative(nodeEngineRoot, path).startsWith("..")
+    ),
+  ], root);
   assertBatchApi(preloadSource);
   assertFixtureGuard(utilityIndex, utilityExecutionMode);
   assertActivityProjection(contractsBatch);
@@ -108,13 +114,18 @@ function assertRendererBatchOwnership(files, repositoryRoot) {
 function assertProductionBatchOwnership(files, repositoryRoot) {
   const allowed = join(
     repositoryRoot,
-    "apps",
-    "desktop",
+    "packages",
+    "node-engine",
     "src",
+    "internal",
     "utility",
     "batch",
     "service.ts",
   );
+  const owner = files.find(({ path }) => path === allowed);
+  if (owner === undefined || !/\bcreateBatchUseCase\s*\(/u.test(owner.source)) {
+    throw new Error("Batch Creation canonical Node engine Batch owner is missing");
+  }
   for (const file of files) {
     if (file.path !== allowed && /\bcreateBatchUseCase\b/u.test(file.source)) {
       throw new Error(
@@ -233,9 +244,10 @@ async function readSources(root, readText) {
 async function loadFixtureSetting(repositoryRoot) {
   const moduleUrl = pathToFileURL(join(
     repositoryRoot,
-    "apps",
-    "desktop",
+    "packages",
+    "node-engine",
     "src",
+    "internal",
     "utility-execution-mode.ts",
   ));
   moduleUrl.searchParams.set("batch-creation-scan", `${String(process.pid)}-${String(Date.now())}`);

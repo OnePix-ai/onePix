@@ -1,0 +1,139 @@
+import { inspectDecodedLuminance } from "../planning/visual-quality.js";
+import { captureVerifiedOutput, type VerifiedMediaOutputHook } from "./verified-output.js";
+import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { artifactRefSchema, relativeArtifactPathSchema } from "@onepix/domain";
+import type { ArtifactStore } from "@onepix/application";
+import { CompositionError, compositionEvidenceSchema, compositionLimits, compositionSampleBoundary, compositionTextMeasurementSchema, type CompositionEvidence } from "../contracts/composition.js";
+import { planComposition, type CompositionJob } from "../planning/composition.js";
+import { compositionGraph, mediaFilter, fitFilter, type CompositionInput } from "./composition-graph.js";
+import { boundedCompositionBytes, compositionProcess, inspectCompositionMedia, inspectFrameClock, type CompositionIO } from "./composition-inspection.js";
+import { FfmpegProbeAdapter } from "./probe-adapter.js";
+import { inspectPng } from "./png-inspection.js";
+import { mediaLimits } from "../contracts/policy.js";
+
+const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+export async function executeComposition(job: CompositionJob, io: CompositionIO, store: ArtifactStore, hook?: VerifiedMediaOutputHook) {
+  const expected = planComposition({ document: job.document, sources: job.sources, scenes: job.scenes, output: job.output });
+  if (canonical(expected) !== canonical(job)) throw new CompositionError("INVALID", [job.work.id], "Composition numeric fields differ from the admitted document");
+  const inputs = new Map<string, CompositionInput>(); const freshSources = [];
+  let sourceBytes = 0;
+  for (const source of job.sources) {
+    const snapshot = await io.snapshot(source.artifact); sourceBytes += snapshot.bytes.byteLength;
+    if (sourceBytes > compositionLimits.maxAggregateInputBytes) throw new CompositionError("LIMIT", [source.original.id], "Aggregate input bytes exceed 256 MiB");
+    let inspected;
+    try { inspected = await inspectCompositionMedia(io, snapshot.path, snapshot.bytes); }
+    catch (error) { if (error instanceof CompositionError) throw new CompositionError(error.code, [source.original.id], error.message); throw error; }
+    freshSources.push({ ...source, evidence: inspected.evidence });
+    inputs.set(`${source.original.id}@${source.original.revision}`, { path: snapshot.path, ...inspected });
+  }
+  planComposition({ document: job.document, sources: freshSources, scenes: job.scenes, output: job.output });
+  if (canonical(freshSources) !== canonical(job.sources)) throw new CompositionError("SOURCE_TIMING", job.sources.map(source => source.original.id), "Source evidence differs from fresh decoded snapshots");
+  const rasters = new Map<string, string>(); const rasterEvidence: CompositionEvidence["rasters"][number][] = [];
+  for (const scene of job.scenes) for (const plane of scene.layers) {
+    if (plane.kind !== "raster") continue;
+    const snapshot = await io.snapshot(plane.artifact);
+    sourceBytes += snapshot.bytes.byteLength;
+    if (sourceBytes > compositionLimits.maxAggregateInputBytes) throw new CompositionError("LIMIT", [plane.id], "Aggregate input bytes exceed 256 MiB");
+    const png = inspectPng(snapshot.bytes, { ...job.output_spec, maxBytes: mediaLimits.maxPngBytes });
+    if (!png.hasAlpha) throw new CompositionError("TEXT_EVIDENCE", [plane.id], "Raster plane must contain actual transparency");
+    if (plane.text) {
+      const measured = await io.snapshot(plane.text.measurement_ref);
+      sourceBytes += measured.bytes.byteLength;
+      if (sourceBytes > compositionLimits.maxAggregateInputBytes) throw new CompositionError("LIMIT", [plane.id], "Aggregate input bytes exceed 256 MiB");
+      if (measured.bytes.byteLength > 262144) throw new CompositionError("TEXT_EVIDENCE", [plane.id], "Text measurement exceeds byte capacity");
+      let parsed;
+      try { parsed = compositionTextMeasurementSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(measured.bytes))); }
+      catch { throw new CompositionError("TEXT_EVIDENCE", [plane.id], "Measured text receipt bytes are invalid"); }
+      if (canonical(parsed) !== canonical(plane.text.measurement)) throw new CompositionError("TEXT_EVIDENCE", [plane.id], "Inline text evidence differs from its immutable byte receipt");
+    }
+    rasters.set(plane.id, snapshot.path);
+    rasterEvidence.push({ id: plane.id, artifact: plane.artifact, revision: plane.revision, ...(plane.text ? { measurement_ref: plane.text.measurement_ref } : {}) });
+  }
+  const motion: CompositionEvidence["motion"][number][] = [];
+  for (const shot of job.document.shots) {
+    if (shot.visual_requirement?.motion !== "required") continue;
+    const clips = job.clips.filter(clip => clip.shot_id === shot.id);
+    const source = inputs.get(clips[0]!.source_id)!;
+    // Image transforms are defined on the cumulative shot core. Inspect that exact
+    // source transform once even when authoring splits it into one-frame clips.
+    // Native disjoint trims are inspected separately: a jump between cuts is not motion.
+    const ranges = source.evidence.kind === "image"
+      ? [{ ...clips[0]!, duration_frames: shot.duration_frames, before_frames: 0, after_frames: 0, shot_prefix_frames: 0 }]
+      : clips.reduce<CompositionJob["clips"]>((ranges, clip) => {
+        const previous = ranges.at(-1);
+        if (previous && previous.source_in_frame + previous.duration_frames === clip.source_in_frame) previous.duration_frames += clip.duration_frames;
+        else ranges.push({ ...clip, before_frames: 0, after_frames: 0 });
+        return ranges;
+      }, []);
+    let max = 0;
+    for (const clip of ranges) {
+      const scene = job.scenes.find(scene => scene.shot_id === clip.shot_id)!;
+      const graph = `[0:v:0]${mediaFilter(job, clip, source.evidence)},${fitFilter(job, clip.shot_id)},trim=start_frame=${clip.before_frames}:end_frame=${clip.before_frames + clip.duration_frames},setpts=PTS-STARTPTS[m];color=c=${scene.background}:s=${scene.media.rect.width}x${scene.media.rect.height}:r=${job.output_spec.fps.numerator}/${job.output_spec.fps.denominator},trim=end_frame=${clip.duration_frames}[b];[b][m]overlay=shortest=1:format=auto,scale=64:64:flags=area,format=gray[out]`;
+      const path = await compositionProcess(io, ["-i", source.visual_path ?? source.path, "-an", "-filter_complex", graph, "-map", "[out]", "-c:v", "rawvideo", "-pix_fmt", "gray", "-f", "rawvideo"], "gray");
+      const bytes = await boundedCompositionBytes(path, compositionLimits.maxSourceFrames * 4096);
+      if (bytes.length !== clip.duration_frames * 4096) throw new CompositionError("SOURCE_RANGE", [clip.id], "Decoded media cannot provide every authored core frame");
+      for (let frame = 1; frame < clip.duration_frames; frame++) {
+        let difference = 0;
+        for (let pixel = 0; pixel < 4096; pixel++) difference += Math.abs(bytes[frame * 4096 + pixel]! - bytes[(frame - 1) * 4096 + pixel]!);
+        max = Math.max(max, difference / 4096);
+      }
+    }
+    const moving = max > 0.5;
+    motion.push({ shot_id: shot.id, clip_ids: clips.map(clip => clip.id), compared_frames: shot.duration_frames, sample_width: 64, sample_height: 64, max_mean_difference: max, threshold: 0.5, moving });
+    if (!moving) throw new CompositionError("MOTION_UNFULFILLED", clips.map(clip => clip.id), "Required movement is absent in fitted decoded shot media before overlays and transitions");
+  }
+  const built = compositionGraph(job, inputs, rasters);
+  if (Buffer.byteLength(built.graph) + Buffer.byteLength(built.audioGraph) > compositionLimits.maxGraphBytes) throw new CompositionError("LIMIT", job.clips.map(clip => clip.id), "Generated graph exceeds byte capacity");
+  const graphPath = join(io.workspace.work, "composition.ffgraph");
+  await writeFile(graphPath, built.graph, { flag: "wx", mode: 0o600 });
+  let controlledAudio: { path: string; samples: number; digest: string } | undefined;
+  if (job.audio.length) {
+    const audioGraphPath = join(io.workspace.work, "composition-audio.ffgraph");
+    await writeFile(audioGraphPath, built.audioGraph, { flag: "wx", mode: 0o600 });
+    const path = await compositionProcess(io, [...built.argv, "-filter_complex_script", audioGraphPath, "-map", "[aout]", "-vn", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", "-f", "f32le"], "f32");
+    const pcm = await boundedCompositionBytes(path);
+    const samples = compositionSampleBoundary(job.output_spec.duration_frames, job.output_spec.fps);
+    if (pcm.length !== samples * 8) throw new CompositionError("OUTPUT_INVALID", job.audio.map(clip => clip.id), "Controlled pre-encode PCM count differs from the authored sample interval");
+    for (let offset = 0; offset < pcm.length; offset += 4) if (!Number.isFinite(pcm.readFloatLE(offset))) throw new CompositionError("OUTPUT_INVALID", job.audio.map(clip => clip.id), "Controlled PCM contains a nonfinite sample");
+    controlledAudio = { path, samples, digest: hash(pcm) };
+  }
+  const argv = [...built.argv, ...(controlledAudio ? ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", controlledAudio.path] : []), "-filter_complex_script", graphPath, "-map", "[vout]", ...(controlledAudio ? ["-map", `${built.inputCount}:a:0`, "-c:a", "aac", "-ar", "48000", "-ac", "2"] : ["-an"]),
+    "-frames:v", String(job.output_spec.duration_frames), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-video_track_timescale", String(job.output_spec.fps.numerator), "-movflags", "+faststart"];
+  const path = await compositionProcess(io, argv, "mp4");
+  const inspection = await new FfmpegProbeAdapter(io.runner).inspect(path, { correlationId: io.context.correlationId, cwd: io.workspace.work, signal: io.context.signal, countFrames: true });
+  const video = inspection.probe.streams.find(stream => stream.codec_type === "video"); const audioStreams = inspection.probe.streams.filter(stream => stream.codec_type === "audio");
+  const fps = job.output_spec.fps;
+  const rate = video?.r_frame_rate?.match(/^(\d+)\/(\d+)$/u);
+  const frameClock = await inspectFrameClock(io, path, "v:0"); const tb = inspection.timing.videoExact?.time_base;
+  const exactClock = tb && frameClock.every((frame, i) => BigInt(frame.pts) * BigInt(tb.numerator) * BigInt(fps.numerator) === BigInt(i) * BigInt(fps.denominator) * BigInt(tb.denominator) && BigInt(frame.duration) * BigInt(tb.numerator) * BigInt(fps.numerator) === BigInt(fps.denominator) * BigInt(tb.denominator));
+  if (!video || video.width !== job.output_spec.width || video.height !== job.output_spec.height || video.codec_name !== "h264" || video.pixel_format !== "yuv420p" || !rate || BigInt(rate[1]!) * BigInt(fps.denominator) !== BigInt(rate[2]!) * BigInt(fps.numerator) || frameClock.length !== job.output_spec.duration_frames || Number(inspection.timing.videoExact?.decoded_frames) !== job.output_spec.duration_frames || !exactClock || audioStreams.length !== (job.audio.length ? 1 : 0) || inspection.probe.streams.length !== 1 + audioStreams.length) throw new CompositionError("OUTPUT_INVALID", [job.work.id], `Encoded composition profile mismatch (frames ${frameClock.length}/${job.output_spec.duration_frames}, rate ${video?.r_frame_rate}, exact clock ${Boolean(exactClock)}, audio streams ${audioStreams.length})`);
+  let audio: CompositionEvidence["audio"] = null;
+  if (job.audio.length) {
+    const stream = audioStreams[0]!;
+    if (stream.codec_name !== "aac" || stream.sample_rate !== 48000 || stream.channels !== 2) throw new CompositionError("OUTPUT_INVALID", [job.work.id], "Encoded composition audio profile is invalid");
+    const pcmPath = await compositionProcess(io, ["-i", path, "-map", "0:a:0", "-vn", "-c:a", "pcm_f32le", "-f", "f32le"], "f32");
+    const pcm = await boundedCompositionBytes(pcmPath); const content_samples = compositionSampleBoundary(job.output_spec.duration_frames, fps); const decoded_samples = pcm.length / 8;
+    const padding = decoded_samples - content_samples; let padding_peak = 0; let paddingSquare = 0;
+    for (let offset = content_samples * 8; offset < pcm.length; offset += 4) { const sample = pcm.readFloatLE(offset); padding_peak = Math.max(padding_peak, Math.abs(sample)); paddingSquare += sample * sample; }
+    const padding_rms = padding > 0 ? Math.sqrt(paddingSquare / (padding * 2)) : 0;
+    const exact = inspection.timing.audioExact;
+    const declaredSamples = exact?.time_base && exact.duration_ticks ? BigInt(exact.duration_ticks) * BigInt(exact.time_base.numerator) * 48000n / BigInt(exact.time_base.denominator) : -1n;
+    if (padding < 0 || padding > 1023 || declaredSamples !== BigInt(content_samples) || controlledAudio?.samples !== content_samples || !Number.isFinite(padding_rms)) throw new CompositionError("OUTPUT_INVALID", [job.work.id], `AAC content extent or terminal codec padding is unverified (content ${content_samples}, declared ${declaredSamples}, decoded ${decoded_samples})`);
+    audio = { sample_rate: 48000, channels: 2, content_samples, pre_encode_samples: controlledAudio.samples, pre_encode_digest: controlledAudio.digest, decoded_samples, terminal_padding_samples: padding, padding_peak, padding_rms };
+  }
+  const bytes = await boundedCompositionBytes(path, 512 * 1024 * 1024);
+  const grayPath = await compositionProcess(io, ["-i", path, "-map", "0:v:0", "-an", "-vf", "scale=64:64:flags=area,format=gray", "-fps_mode", "passthrough", "-c:v", "rawvideo", "-pix_fmt", "gray", "-f", "rawvideo"], "gray");
+  const grayBytes = await boundedCompositionBytes(grayPath, 3600 * 64 * 64);
+  const decoded_visual = inspectDecodedLuminance({ bytes: grayBytes, clock: frameClock, time_base: tb!, output_digest: hash(bytes), expected_frames: job.output_spec.duration_frames, width: 64, height: 64 });
+  const evidence = Object.freeze(compositionEvidenceSchema.parse({ decoded_visual, schema_version: 1, work: job.work, video: { width: video.width, height: video.height, frames: frameClock.length, fps }, audio, motion, sources: freshSources, rasters: rasterEvidence }));
+  if (io.context.signal.aborted) { const { MediaExecutionError, mediaDiagnostic } = await import("./media-executor.js"); throw new MediaExecutionError(mediaDiagnostic(io.context.correlationId, "MEDIA_CANCELLED", "Media process cancelled")); }
+  const artifactPath = relativeArtifactPathSchema.parse(`media/${job.output.id}.mp4`);
+  await captureVerifiedOutput(hook, { schema_version: 1, kind: "composition", task_id: io.context.taskId, correlation_id: io.context.correlationId, job, output: { ...job.output, digest: hash(bytes) }, path: artifactPath, size: bytes.length, probe: inspection.probe, evidence }, io.context.signal);
+  const record = await store.put({ bytes, kind: "video", path: artifactPath, task_id: job.output.task_id });
+  if (record.kind !== "video" || record.path !== artifactPath || record.task_id !== job.output.task_id || record.size !== bytes.length || record.sha256 !== hash(bytes)) throw new CompositionError("OUTPUT_INVALID", [job.work.id], "Artifact store returned an inconsistent composition commit");
+  return Object.freeze({ kind: "composition-artifact" as const, artifact: artifactRefSchema.parse({ ...job.output, digest: record.sha256 }), probe: inspection.probe, evidence });
+}

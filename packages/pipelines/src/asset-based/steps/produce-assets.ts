@@ -1,3 +1,10 @@
+import {pipelineProducedInputEvidenceSchema} from "@onepix/application";
+import {productionNarrationEnabled} from "../../production-plan.js";
+import {continuityVoicePin,continuitySpeechProjection} from "../../continuity-inputs.js";
+import {parseStandardCapabilityResolveRequest,parseStandardCapabilityResolution} from "../../standard/descriptors.js";
+import { materializePipelineEffects } from "../../pipeline-effects.js";
+import { materializePipelineMusic } from "../../pipeline-music.js";
+import { assetBasedAuthoringPlan } from "../authoring-plan.js";
 import type { JsonObject, PipelineStepRuntime } from "@onepix/application";
 import {
   artifactRefSchema,
@@ -9,7 +16,6 @@ import {
   normalizedProbeSchema,
   planAudioConcat,
   type IntendedArtifact,
-  type NormalizedProbe,
 } from "@onepix/media";
 import { parseSpeechRequest } from "@onepix/model-ports";
 import { z } from "zod";
@@ -39,6 +45,7 @@ const publishedSchema = z.object({
   artifact: artifactRefSchema,
   path: relativeArtifactPathSchema,
   size: z.number().int().min(0),
+  generation_proof:pipelineProducedInputEvidenceSchema.shape.proof.optional(),
 }).strict();
 const measuredSchema = publishedSchema.extend({
   probe: normalizedProbeSchema,
@@ -167,18 +174,9 @@ function inventoryItem(
     operation,
     path: published.path,
     size_bytes: published.size,
+    ...(published.generation_proof?{generation_proof:published.generation_proof}:{}),
+    ...("probe" in published && published.probe ? { probe: published.probe } : {}),
   });
-}
-
-function audioDurationMs(probe: NormalizedProbe): number {
-  const duration = Math.round(probe.format.duration * 1_000);
-  if (
-    duration <= 0 ||
-    !probe.streams.some((stream) => stream.codec_type === "audio")
-  ) {
-    throw assetBasedProductionFailure;
-  }
-  return duration;
 }
 
 export async function produceAssetBasedAssets(
@@ -189,15 +187,35 @@ export async function produceAssetBasedAssets(
 ): Promise<AssetBasedContextV1> {
   const context = parseAssetBasedInitializedContext(contextValue);
   const storyboard = context.storyboard!;
+  const plan = assetBasedAuthoringPlan(context);
+  const continuity_results:import("@onepix/application").ContinuityGenerationOutcome[]=[];
+  const speeches: (NonNullable<AssetBasedContextV1["input"]["speech"]>|ReturnType<typeof continuitySpeechProjection>["speech"]|null)[]=[];
+  // Resolve every pinned voice before any speech, native concatenation or visual effect.
+  for(const shot of plan.shots){
+    if(!productionNarrationEnabled(context.production_plan,shot.id,plan.narration)){speeches.push(null);continue;}
+    const pin=plan.narration&&context.input.speech?continuityVoicePin(context,shot.id):undefined;
+    let speech=context.input.speech;
+    if(pin){
+      const request=parseStandardCapabilityResolveRequest({media_kind:"audio",registry_identity:pin.selection.workflow_id??null,selection:pin.selection});
+      const descriptor=services.capabilities?parseStandardCapabilityResolution(request,await services.capabilities.resolve(request,signal)):{selection:pin.selection};
+      const projected=continuitySpeechProjection(context,shot.id,descriptor);continuity_results.push(...projected.outcomes);
+      speeches.push(projected.speech??speech);
+    }else speeches.push(speech);
+  }
   const inventory: InventoryItem[] = [];
   const frames = [];
-  let tailFrame: ArtifactRef | null = null;
+  let tailFrame: AssetBasedPublishedArtifact | null = null;
   let totalDuration = 0;
   try {
     throwIfCancelled(signal);
     for (const [frameIndex, scene] of context.scenes.entries()) {
+      const authored = plan.shots[frameIndex]!;
+      const strategy = plan.strategies[frameIndex]!;
+      const duration = authored.duration_frames * plan.output.fps.denominator / plan.output.fps.numerator;
+      const speechConfiguration=speeches[frameIndex];
       const speechParts: AssetBasedMeasuredPublishedArtifact[] = [];
       for (const [narrationIndex, text] of scene.narrations.entries()) {
+        if (!plan.narration || !speechConfiguration) break;
         const speech = requireMeasured(
           await services.assets.synthesizeSpeech({
             ...parseSpeechRequest({
@@ -207,15 +225,15 @@ export async function produceAssetBasedAssets(
             },
             correlation_id: speechCorrelationId(frameIndex, narrationIndex),
             format: "wav",
-            ...(context.input.speech.reference_audio === null
+            ...(speechConfiguration.reference_audio === null
               ? {}
-              : { reference_audio: context.input.speech.reference_audio }),
-            speed: context.input.speech.speed,
+              : { reference_audio: speechConfiguration.reference_audio }),
+            speed: speechConfiguration.speed,
             task_id: context.task_id,
             text,
-            voice: context.input.speech.voice_id,
+            voice: speechConfiguration.voice_id,
             }),
-            selection: context.input.speech.selection,
+            selection: speechConfiguration.selection,
             workflow_key: `frame.${String(frameIndex)}.speech.${String(narrationIndex)}`,
           }, signal, runtime),
           context.task_id,
@@ -224,7 +242,7 @@ export async function produceAssetBasedAssets(
         speechParts.push(speech);
         inventory.push(inventoryItem(frameIndex, "speech", speech));
       }
-      const speech = speechParts.length === 1
+      const speech = speechParts.length === 0 ? undefined : speechParts.length === 1
         ? speechParts[0]!
         : requireMeasured(
           await services.media.concatAudio(planAudioConcat({
@@ -233,112 +251,80 @@ export async function produceAssetBasedAssets(
               probe: part.probe,
             })),
             output: intended(frameIndex, "audio_concat", "audio", context.task_id),
-          }), signal),
+          }), signal, speechParts.every(part=>part.generation_proof)?{frame_index:frameIndex,inputs:speechParts.map(part=>({artifact:part.artifact,proof:part.generation_proof!}))}:undefined),
           context.task_id,
           ["audio"],
           intended(frameIndex, "audio_concat", "audio", context.task_id),
         );
       if (speechParts.length > 1) {
-        inventory.push(inventoryItem(frameIndex, "speech_concat", speech));
+        inventory.push({ ...inventoryItem(frameIndex, "speech_concat", speech!), generation_inputs: speechParts.map(part => part.artifact) });
       }
-      const materializedOutput = intended(
-        frameIndex,
-        "materialized",
-        scene.asset.kind,
-        context.task_id,
-      );
-      const materialized = requireMaterialized(
-        await services.assets.materializeVisual({
-          frame_index: frameIndex,
-          kind: scene.asset.kind,
-          output: materializedOutput,
-          resource: scene.asset.resource,
-          task_id: context.task_id,
-        }, signal),
-        context.task_id,
-        materializedOutput,
-      );
-      inventory.push(inventoryItem(frameIndex, "materialized", materialized));
+      if (!services.composition?.materialize) throw Error("Original source materialization service is unavailable");
+      const source = await services.composition.materialize({ task_id: context.task_id, pipeline_id: "asset-based", context, kind: scene.asset.kind, source: { kind: "task-resource", ref: scene.asset.resource } }, signal);
+      const materialized = requireMaterialized({ artifact: source.artifact, path: source.path, size: source.size, probe: source.probe }, context.task_id, source.artifact);
+      inventory.push({ ...inventoryItem(frameIndex, "materialized", materialized), source_receipt: source.source_receipt });
 
       let visual: AssetBasedPublishedArtifact = materialized;
-      if (context.input.animation.mode === "provider" && scene.asset.kind === "image") {
+      if (strategy.kind === "animate") {
         const { use_narration_audio_as_driving_audio, ...providerParameters } =
-          context.input.animation.parameters;
+          strategy.parameters;
+        if (use_narration_audio_as_driving_audio === true && !speech) throw Error("Animation requires its original driving audio");
+        const reference = strategy.reference === "previous_tail" ? tailFrame?.artifact ?? materialized.artifact : materialized.artifact;
+        const driving = use_narration_audio_as_driving_audio === true ? speech!.artifact : null;
         const animationOutput = intended(frameIndex, "animated", "video", context.task_id);
         visual = requireMeasured(
           await services.assets.animate({
-            driving_audio: use_narration_audio_as_driving_audio === true
-              ? speech.artifact
-              : null,
-            duration_seconds: Math.max(1, Math.ceil(speech.probe.format.duration)),
+            driving_audio: driving,
+            ...(speech?.generation_proof?{driving_audio_proof:speech.generation_proof}:{}),
+            ...(strategy.reference==="previous_tail"&&tailFrame ? (tailFrame.generation_proof?{reference_proof:tailFrame.generation_proof}:{}) : {reference_source_receipt:source.source_receipt}),
+            duration_seconds: duration,
             frame_index: frameIndex,
-            height: context.template!.canvas.height,
+            height: plan.output.height,
             output: animationOutput,
             parameters: providerParameters as JsonObject,
-            prompt: scene.narrations.join(" "),
-            reference: tailFrame ?? materialized.artifact,
-            selection: context.input.animation.selection,
+            prompt: storyboard.frames[frameIndex]!.image_prompt ?? (context.production_source_context ? (context.production_source_context as unknown as AssetBasedContextV1).scenes[frameIndex]!.narrations.join(" ") : scene.narrations.join(" ")),
+            reference,
+            selection: strategy.selection,
             task_id: context.task_id,
-            width: context.template!.canvas.width,
+            width: plan.output.width,
           }, signal, runtime),
           context.task_id,
           ["video"],
-          animationOutput,
         );
-        inventory.push(inventoryItem(frameIndex, "animated", visual));
+        inventory.push({ ...inventoryItem(frameIndex, "animated", visual), generation_inputs: [reference, ...(driving ? [driving] : [])] });
       }
 
-      const segmentOutput = intended(frameIndex, "segment", "video", context.task_id);
-      const segment = requireMeasured(
-        await services.assets.composeScene({
-          duration_ms: audioDurationMs(speech.probe),
-          frame_index: frameIndex,
-          narration: scene.narrations.join(" "),
-          output: segmentOutput,
-          parameters: {
-            ...context.template!.default_parameters,
-            ...(context.input.template_params ?? {}),
-            frame_index: frameIndex,
-            title: context.title!,
-          },
-          speech: speech.artifact,
-          task_id: context.task_id,
-          template: context.template!,
-          video_fps: context.input.video_fps,
-          visual: visual.artifact,
-        }, signal),
-        context.task_id,
-        ["video"],
-        segmentOutput,
-      );
-      inventory.push(inventoryItem(frameIndex, "segment", segment));
-
-      if (context.input.animation.mode === "provider") {
+      const next = plan.strategies[frameIndex + 1];
+      const needsTail = strategy.kind === "animate" || next?.kind === "animate" && next.reference === "previous_tail";
+      tailFrame = null;
+      if (needsTail && visual.artifact.kind === "video") {
         const tailOutput = intended(frameIndex, "tail", "image", context.task_id);
         const tail = requirePublished(
           await services.assets.extractTailFrame({
             frame_index: frameIndex,
             output: tailOutput,
             task_id: context.task_id,
-            video: segment.artifact,
+            video: visual.artifact,
+            ...(visual.generation_proof?{video_proof:visual.generation_proof}:{}),
+            ...(visual===materialized?{video_source_receipt:source.source_receipt}:{}),
           }, signal),
           context.task_id,
           ["image"],
           tailOutput,
         );
-        tailFrame = tail.artifact;
-        inventory.push(inventoryItem(frameIndex, "tail", tail));
+        tailFrame = tail;
+        inventory.push({ ...inventoryItem(frameIndex, "tail", tail), generation_inputs: [visual.artifact] });
       }
-      totalDuration += segment.probe.format.duration;
+      totalDuration += duration;
       const sourceFrame = storyboard.frames[frameIndex]!;
       frames.push({
         ...sourceFrame,
-        audio_path: speech.path,
-        duration: speech.probe.format.duration,
+        audio_path: speech?.path ?? null,
+        duration,
         image_path: visual.artifact.kind === "image" ? visual.path : null,
         media_type: visual.artifact.kind === "image" ? "image" : "video",
         video_path: visual.artifact.kind === "video" ? visual.path : null,
-        video_segment_path: segment.path,
+        video_segment_path: null,
       });
       throwIfCancelled(signal);
     }
@@ -348,6 +334,9 @@ export async function produceAssetBasedAssets(
       ? error
       : assetBasedProductionFailure;
   }
+  const music = await materializePipelineMusic(context, "asset-based", services.composition, signal);
+  if (music) inventory.push(music);
+  inventory.push(...await materializePipelineEffects(context, "asset-based", services.composition, signal));
   const producedStoryboard = storyboardSchema.parse({
     ...storyboard,
     frames,
@@ -355,13 +344,14 @@ export async function produceAssetBasedAssets(
   });
   const parsed = assetBasedContextSchema.safeParse({
     ...context,
+    ...(continuity_results.length?{continuity_results}:{}),
     inventory,
     progress: {
       ...context.progress,
       completed_work: context.progress.completed_work + 1,
     },
     storyboard: producedStoryboard,
-    tail_frame: tailFrame,
+    tail_frame: tailFrame?.artifact??null,
   });
   if (!parsed.success) throw assetBasedPlanningStateFailure;
   return deepFreezeAssetBased(parsed.data);

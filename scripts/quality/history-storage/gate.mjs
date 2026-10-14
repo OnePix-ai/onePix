@@ -13,17 +13,12 @@ export const HISTORY_STORAGE_GATE_PHASES = Object.freeze([
   }),
   Object.freeze({ args: Object.freeze(["typecheck"]), command: "pnpm", id: "typecheck" }),
   Object.freeze({ args: Object.freeze(["test"]), command: "pnpm", id: "full-vitest" }),
-  Object.freeze({
-    args: Object.freeze(["history-storage:legacy"]),
-    command: "pnpm",
-    id: "legacy-compatibility",
-  }),
+
   Object.freeze({
     args: Object.freeze([
       "vitest",
       "run",
       "packages/persistence/test/history-repository.test.ts",
-      "packages/persistence/test/legacy-history-importer.test.ts",
       "packages/persistence/test/history-deletion.test.ts",
       "apps/desktop/test/history-services.test.ts",
       "apps/desktop/test/history-export-service.test.ts",

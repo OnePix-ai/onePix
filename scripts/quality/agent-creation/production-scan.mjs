@@ -86,8 +86,10 @@ export async function scanAgentCreationProductionSources(repositoryRoot, options
     withFileTypes: true,
   });
   for (const entry of skillEntries) {
-    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-    const skillPath = join(root, "resources", "skills", entry.name);
+    if (!entry.isDirectory() || entry.isSymbolicLink()) {
+      throw new TypeError("Current skill source must be a package directory");
+    }
+    const skillPath = join(root, "resources", "skills", entry.name, "skill.json");
     const raw = await readText(skillPath);
     const parsed = JSON.parse(raw);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -168,7 +170,7 @@ function validInventory(value) {
       !SHA256.test(entry.bundle_digest) ||
       typeof entry.id !== "string" ||
       typeof entry.version !== "string" ||
-      (entry.source !== "manifest-v1" && entry.source !== "bundle-v2") ||
+      (entry.source !== "bundle-v2") ||
       entry.path !== `${entry.bundle_digest}.v2.json`
     ) return false;
     const identity = `${entry.id}@${entry.version}`;

@@ -358,6 +358,7 @@ export function ImageToVideoForm({
           value={selection}
         />
       </div>
+      <p className="quiet-text">{t("creation.directCost")}</p>
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button

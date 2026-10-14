@@ -567,6 +567,7 @@ export function DigitalHumanForm({
           <output>{t(referenceAudio === undefined ? "common.none" : "common.selected")}</output>
         </div>
       </div>
+      <p className="quiet-text">{t("creation.directCost")}</p>
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button

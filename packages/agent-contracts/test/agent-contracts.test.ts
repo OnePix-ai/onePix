@@ -220,6 +220,7 @@ describe("Agent-ready planning contracts", () => {
   test("depends only on framework-neutral lower-level contracts and zod", () => {
     expect(packageJson.dependencies).toEqual({
       "@onepix/domain": "workspace:*",
+      "@onepix/model-ports": "workspace:*",
       zod: "4.4.3",
     });
   });

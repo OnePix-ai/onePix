@@ -89,9 +89,7 @@ function localOrigin(actor: LibraryActor): "agent-created" | "human-created" {
 function packagedVersion(record: ManagedLibraryRecordV1): string | undefined {
   if (record.kind === "knowledge-collection") return record.version;
   if (record.kind === "skill") {
-    return record.definition.kind === "manifest-v1"
-      ? record.definition.manifest.version
-      : record.definition.bundle.manifest.version;
+    return record.definition.bundle.manifest.version;
   }
   return undefined;
 }

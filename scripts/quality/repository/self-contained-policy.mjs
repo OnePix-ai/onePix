@@ -145,7 +145,14 @@ async function listGitTrackedPaths(repositoryRoot) {
   return Buffer.from(stdout);
 }
 async function listGitCurrentPaths(repositoryRoot) {
-  const { stdout } = await execFileAsync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd: repositoryRoot, encoding: "buffer", maxBuffer: 16 * 1024 * 1024 }); return Buffer.from(stdout);
+  const options = { cwd: repositoryRoot, encoding: "buffer", maxBuffer: 16 * 1024 * 1024 };
+  const [current, deleted] = await Promise.all([
+    execFileAsync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], options),
+    execFileAsync("git", ["ls-files", "--deleted", "-z"], options),
+  ]);
+  const deletedPaths = new Set(parseTrackedPaths(deleted.stdout));
+  const paths = parseTrackedPaths(current.stdout).filter((path) => !deletedPaths.has(path));
+  return Buffer.from(paths.map((path) => `${path}\0`).join(""), "utf8");
 }
 
 function parseTrackedPaths(output) {

@@ -6,8 +6,8 @@ fn spec(i: u32, p: &str, n: u64) -> ArtifactSpec {
 #[test]
 fn parser_and_path_matrix() {
     for s in [
-        r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.1","x":1}"#,
-        r#"{"frame_sequence":0,"frame_sequence":1,"type":"hello","protocol_version":"1.1"}"#,
+        r#"{"frame_sequence":0,"type":"hello","protocol_version":"2.0","x":1}"#,
+        r#"{"frame_sequence":0,"frame_sequence":1,"type":"hello","protocol_version":"2.0"}"#,
     ] {
         assert!(parse_input_line(s).is_err())
     }
@@ -39,7 +39,7 @@ fn protocol_rejection_matrix_closes() {
     ));
     assert!(matches!(
         m.accept(
-            parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.1"}"#)
+            parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"2.0"}"#)
                 .unwrap()
         ),
         Err(GuardError::TerminalFrame)
@@ -65,7 +65,7 @@ fn limits_and_sequences_are_checked() {
     assert!(m.accept_raw_len(MAX_WIRE_BYTES as usize).is_err());
     assert!(matches!(
         m.accept(
-            parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.1"}"#)
+            parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"2.0"}"#)
                 .unwrap()
         ),
         Err(GuardError::TerminalFrame)
@@ -75,12 +75,12 @@ fn limits_and_sequences_are_checked() {
 fn wire_sha_and_compatibility_ideograph_rejections_close() {
     let mut m = ProtocolMachine::new();
     m.accept(
-        parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.1"}"#)
+        parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"2.0"}"#)
             .unwrap(),
     )
     .unwrap();
-    assert!(matches!(m.accept(parse_input_line(r#"{"frame_sequence":1,"type":"publish","project_id":"p","task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#).unwrap()),Err(GuardError::MalformedFrame)));
-    assert!(matches!(m.accept(parse_input_line(r#"{"frame_sequence":1,"type":"publish","project_id":"p","task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#).unwrap()),Err(GuardError::TerminalFrame)));
+    assert!(matches!(m.accept(parse_input_line(r#"{"frame_sequence":1,"type":"publish","project_id":"p","task_id":"t","output_owner_task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#).unwrap()),Err(GuardError::MalformedFrame)));
+    assert!(matches!(m.accept(parse_input_line(r#"{"frame_sequence":1,"type":"publish","project_id":"p","task_id":"t","output_owner_task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#).unwrap()),Err(GuardError::TerminalFrame)));
     assert!(ArtifactSpec::new(0, "\u{f900}".into(), 0, "a".repeat(64)).is_err());
     assert!(ArtifactSpec::new(0, "豈".into(), 0, "a".repeat(64)).is_ok());
 }
@@ -114,10 +114,11 @@ fn derived_wire_budget_accepts_exact_counter_and_closes_at_plus_one() {
 fn fixed_metadata_envelopes_fit_the_derived_allowance() {
     let id = "a".repeat(255);
     let hello =
-        r#"{"frame_sequence":18446744073709551615,"type":"hello","protocol_version":"1.1"}\n"#;
+        r#"{"frame_sequence":18446744073709551615,"type":"hello","protocol_version":"2.0"}\n"#;
     let publish = format!(
-        "{{\"frame_sequence\":{},\"type\":\"publish\",\"project_id\":\"{}\",\"task_id\":\"{}\",\"attempt_id\":\"{}\",\"expected_revision\":{},\"slot\":31,\"manifest_sha256\":\"{}\"}}\n",
+        "{{\"frame_sequence\":{},\"type\":\"publish\",\"project_id\":\"{}\",\"task_id\":\"{}\",\"output_owner_task_id\":\"{}\",\"attempt_id\":\"{}\",\"expected_revision\":{},\"slot\":31,\"manifest_sha256\":\"{}\"}}\n",
         u64::MAX,
+        id,
         id,
         id,
         id,

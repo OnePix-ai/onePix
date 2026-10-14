@@ -3,6 +3,16 @@ import {
   taskSessionIpcChannels,
   taskSessionSubscriptionEventSchema,
   type TaskSessionApproveRequestV1,
+  type TaskSessionCreationBudgetExpandRequestV1,
+  type TaskSessionCreationNewIntentRequestV1,
+
+  type TaskSessionCreationPolicyRequestV1,
+  type TaskSessionCreationContinueRequestV1,
+  type TaskSessionCreationEditRequestV1,
+  type TaskSessionCreationUndoRequestV1,
+  type TaskSessionCreationRedoRequestV1,
+  type TaskSessionCreationConfirmReviewRequestV1,
+
   type TaskSessionCancelRequestV1,
   type TaskSessionCreateAgentRequestV1,
   type TaskSessionCreateManualRequestV1,
@@ -24,6 +34,16 @@ import type { TaskSessionId } from "@onepix/domain";
 import type { IpcRendererPort } from "./ipc-renderer-port.js";
 
 export interface TaskSessionApi {
+  creationBudgetExpand(request: TaskSessionCreationBudgetExpandRequestV1): Promise<TaskSessionDetailViewV1>;
+  creationNewIntent(request: TaskSessionCreationNewIntentRequestV1): Promise<TaskSessionDetailViewV1>;
+
+  creationPolicy(request: TaskSessionCreationPolicyRequestV1): Promise<TaskSessionDetailViewV1>;
+  creationContinue(request: TaskSessionCreationContinueRequestV1): Promise<TaskSessionDetailViewV1>;
+  creationEdit(request: TaskSessionCreationEditRequestV1): Promise<TaskSessionDetailViewV1>;
+  creationUndo(request: TaskSessionCreationUndoRequestV1): Promise<TaskSessionDetailViewV1>;
+  creationRedo(request: TaskSessionCreationRedoRequestV1): Promise<TaskSessionDetailViewV1>;
+  creationConfirmReview(request: TaskSessionCreationConfirmReviewRequestV1): Promise<TaskSessionDetailViewV1>;
+
   approve(request: TaskSessionApproveRequestV1): Promise<TaskSessionDetailViewV1>;
   cancel(request: TaskSessionCancelRequestV1): Promise<TaskSessionDetailViewV1>;
   createAgent(request: TaskSessionCreateAgentRequestV1): Promise<TaskSessionDetailViewV1>;
@@ -83,6 +103,16 @@ export function createTaskSessionApi(port: IpcRendererPort): TaskSessionApi {
     (request: Request) => invoke(channel, request) as Promise<TaskSessionDetailViewV1>;
 
   return Object.freeze({
+    creationBudgetExpand: detail<TaskSessionCreationBudgetExpandRequestV1>(taskSessionIpcChannels.creationBudgetExpand),
+    creationNewIntent: detail<TaskSessionCreationNewIntentRequestV1>(taskSessionIpcChannels.creationNewIntent),
+
+    creationPolicy: detail<TaskSessionCreationPolicyRequestV1>(taskSessionIpcChannels.creationPolicy),
+    creationContinue: detail<TaskSessionCreationContinueRequestV1>(taskSessionIpcChannels.creationContinue),
+    creationEdit: detail<TaskSessionCreationEditRequestV1>(taskSessionIpcChannels.creationEdit),
+    creationUndo: detail<TaskSessionCreationUndoRequestV1>(taskSessionIpcChannels.creationUndo),
+    creationRedo: detail<TaskSessionCreationRedoRequestV1>(taskSessionIpcChannels.creationRedo),
+    creationConfirmReview: detail<TaskSessionCreationConfirmReviewRequestV1>(taskSessionIpcChannels.creationConfirmReview),
+
     approve: detail<TaskSessionApproveRequestV1>(taskSessionIpcChannels.approve),
     cancel: detail<TaskSessionCancelRequestV1>(taskSessionIpcChannels.cancel),
     createAgent: detail<TaskSessionCreateAgentRequestV1>(taskSessionIpcChannels.createAgent),

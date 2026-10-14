@@ -10,6 +10,20 @@ import { historyStatusLabel } from "../history/history-format.js";
 const PENDING_LATEST_RETRY_LIMIT = 4;
 const PENDING_LATEST_RETRY_MS = 150;
 
+function projectWorkerInterruption(detail: HistoryDetailV1): HistoryDetailV1 {
+  if (detail.summary.status !== "running" && detail.summary.status !== "pending") return detail;
+  return {
+    ...detail,
+    summary: {
+      ...detail.summary,
+      status: "interrupted",
+      resumable: true,
+      diagnostic_code: "TASK_INTERRUPTED",
+    },
+    terminal_diagnostic: { code: "TASK_INTERRUPTED", message: "Task interrupted", retryable: true },
+  };
+}
+
 export function selectDefaultRun(
   runs: readonly TaskSessionRunSummaryV1[],
 ): TaskId | undefined {
@@ -37,6 +51,9 @@ export function TaskRunPanel({
   const pendingLatestSelection = useRef<TaskId | undefined>(undefined);
   const pendingRetryAttempt = useRef(0);
   const pendingRetryTimer = useRef<number | undefined>(undefined);
+  const workerInterruptions = useRef(new Map<TaskId, number>());
+  const detailsRef = useRef(details);
+  detailsRef.current = details;
   const runIdentity = runs.map((run) => run.task_id).join("|");
   const runKey = runs.map((run) => [
     run.task_id,
@@ -44,6 +61,38 @@ export function TaskRunPanel({
     run.artifact_available ? "artifact" : "pending",
     run.updated_at,
   ].join(":")).join("|");
+
+  useEffect(() => {
+    const linked = new Set(runs.map(run => run.task_id));
+    for (const taskId of workerInterruptions.current.keys()) {
+      if (!linked.has(taskId)) workerInterruptions.current.delete(taskId);
+    }
+    // The public preload API filters and validates events for each subscribed ID.
+    if (typeof api.task?.subscribe !== "function") return;
+    let active = true;
+    const disposers = runs.map(run => api.task.subscribe(run.task_id, event => {
+      if (!active) return;
+      if (event.event_type === "interrupted") {
+        workerInterruptions.current.set(run.task_id, generation.current);
+        setDetails(previous => {
+          const detail = previous.get(run.task_id);
+          if (detail === undefined) return previous;
+          const next = new Map(previous);
+          next.set(run.task_id, projectWorkerInterruption(detail));
+          return next;
+        });
+        setBusy(current => current === "load" ? undefined : current);
+      } else if (event.event_type !== "progress") {
+        // A queued resume request or its admission failure does not prove recovery.
+        if (event.event_type === "running") workerInterruptions.current.delete(run.task_id);
+        setReloadRevision(revision => revision + 1);
+      }
+    }));
+    return () => {
+      active = false;
+      for (const dispose of disposers) dispose();
+    };
+  }, [api.task, runIdentity]);
 
   useEffect(() => {
     const request = ++generation.current;
@@ -94,8 +143,26 @@ export function TaskRunPanel({
       .then((entries) => {
         if (generation.current !== request) return;
         const available = entries.filter((entry) => entry !== undefined);
-        const next = new Map(available);
-        if (available.length === 0) {
+        const next = new Map(available.map(([taskId, detail]) => {
+          const interruptedAfter = workerInterruptions.current.get(taskId);
+          if (interruptedAfter === undefined) return [taskId, detail] as const;
+          // Only a read started after interruption can observe Main's current
+          // recovery proof. A pre-crash response may have a newer JSON timestamp
+          // than our cache while still waiting for another run in this batch.
+          if (detail.summary.status !== "running" && detail.summary.status !== "pending" ||
+            request > interruptedAfter) {
+            workerInterruptions.current.delete(taskId);
+            return [taskId, detail] as const;
+          }
+          return [taskId, projectWorkerInterruption(detail)] as const;
+        }));
+        for (const run of runs) {
+          const current = detailsRef.current.get(run.task_id);
+          if (!next.has(run.task_id) && current?.summary.status === "interrupted") {
+            next.set(run.task_id, current);
+          }
+        }
+        if (next.size === 0) {
           if (firstRunObservation && pendingLatestSelection.current === undefined) {
             pendingLatestSelection.current = runs.at(-1)?.task_id;
             pendingRetryAttempt.current = 0;
@@ -113,10 +180,10 @@ export function TaskRunPanel({
             pendingRetryAttempt.current = 0;
             return pending;
           }
-          if (current !== undefined && next.has(current)) return current;
-          return [...runs].reverse().find(({ task_id: id }) =>
-            next.get(id)?.final_media !== undefined
-          )?.task_id ?? [...runs].reverse().find(({ task_id: id }) => next.has(id))?.task_id;
+          if (current !== undefined && runs.some(run => run.task_id === current)) return current;
+          // A missing history projection must not silently switch playback/save to
+          // an older output. Keep the intended version and expose its unavailable state.
+          return selectDefaultRun(runs);
         });
         schedulePendingRetry(next);
       }, () => {
@@ -196,7 +263,13 @@ export function TaskRunPanel({
       {busy === "load" ? (
         <p role="status">{t("history.loadingDetail")}</p>
       ) : detail === undefined ? (
-        <p>{t("taskSession.runs.unavailable")}</p>
+        <div>
+          <p>{t("taskSession.runs.unavailable")}</p>
+          <button aria-label={t("history.refreshMedia")} className="icon-button"
+            onClick={() => setReloadRevision(revision => revision + 1)} type="button">
+            <RefreshCw aria-hidden="true" size={16} />
+          </button>
+        </div>
       ) : (
         <>
           <div className={`history-status history-status--${detail.summary.status} task-status`}>
@@ -225,7 +298,7 @@ export function TaskRunPanel({
             />
           )}
           <div className="task-run-actions">
-            {detail.summary.resumable || detail.terminal_diagnostic?.retryable === true ? (
+            {detail.summary.resumable || detail.terminal_diagnostic?.retryable === true || detail.summary.status === "running" || detail.summary.status === "pending" ? (
               <button
                 className="secondary-button"
                 disabled={busy !== undefined}
@@ -233,7 +306,7 @@ export function TaskRunPanel({
                 type="button"
               >
                 <RefreshCw aria-hidden="true" size={16} />
-                {t("tasks.activity.resume")}
+                {t(detail.summary.status === "running" || detail.summary.status === "pending" ? "tasks.activity.checkRecovery" : "tasks.activity.resume")}
               </button>
             ) : null}
             <button

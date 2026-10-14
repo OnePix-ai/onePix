@@ -24,6 +24,22 @@ const directLauncher = ["py", ".exe"].join("");
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 describe("Workflow providers production package policy", () => {
+  it("preserves the narrow canonical helper identity and exact serialization", async () => {
+    const specifier = "@onepix/application/canonical-creation-value";
+    const narrow = await import(specifier);
+    const application = await import("@onepix/application");
+    const leaf = await import("../../packages/application/src/creation/canonical-value.js");
+    expect(narrow.canonicalCreationValue).toBe(application.canonicalCreationValue);
+    expect(narrow.canonicalCreationValue).toBe(leaf.canonicalCreationValue);
+    for (const [value, expected] of [
+      [{ z: 1, a: { d: undefined, c: [null, true, "same"] } }, '{"a":{"c":[null,true,"same"]},"z":1}'],
+      [undefined, "null"],
+      [[3, { b: false, a: 2 }], '[3,{"a":2,"b":false}]'],
+    ] as const) {
+      expect(narrow.canonicalCreationValue(value)).toBe(expected);
+    }
+  });
+
   it("keeps the executable Renderer agent bundle outside workflow material", async () => {
     const result = await buildWorkflowProviderRendererContractBundle(repositoryRoot);
     expect(result.outputFiles).toHaveLength(1);
@@ -32,6 +48,7 @@ describe("Workflow providers production package policy", () => {
     const inputs = Object.keys(result.metafile.inputs);
     expect(inputs).toContain("packages/contracts/src/agent.ts");
     expect(inputs).toContain("packages/model-ports/src/provider/profile-id.ts");
+    expect(inputs).toContain("packages/model-ports/src/provider/snapshot-id.ts");
     expect(inputs.some((path) => path.includes("node_modules"))).toBe(false);
     const forbiddenInputs = new Set([
       "packages/contracts/src/index.ts",
@@ -44,7 +61,16 @@ describe("Workflow providers production package policy", () => {
       "packages/model-ports/src/provider/workflow-descriptor.ts",
     ]);
     expect(inputs.filter((path) => forbiddenInputs.has(path))).toEqual([]);
+    expect(inputs).toContain("packages/application/src/creation/canonical-value.ts");
+    expect(inputs).not.toContain("packages/application/src/index.ts");
+    expect(inputs).not.toContain("packages/application/src/creation/contracts.ts");
     const output = Object.values(result.metafile.outputs)[0];
+    for (const privateSchema of [
+      "packages/agent-contracts/src/creation-admission.ts",
+      "packages/agent-contracts/src/creation-research.ts",
+    ]) {
+      expect(output?.inputs[privateSchema]?.bytesInOutput ?? 0).toBe(0);
+    }
     const externalImports = [...new Set(
       output?.imports.filter(({ external }) => external).map(({ path }) => path),
     )].sort();

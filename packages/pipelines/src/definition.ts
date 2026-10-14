@@ -6,7 +6,8 @@ import type {
   PipelineStep,
 } from "@onepix/application";
 import {
-  actionTransferPipelineStages,
+  actionTransferPipelineStages, assetAnalysisPipelineStages,
+  creationCompositionPipelineStages,
   audioTranscriptionPipelineStages,
   contractVersionSchema,
   digitalHumanPipelineStages,
@@ -25,7 +26,9 @@ export function validatePipelineDefinition<
   definition: PipelineDefinition<Input, Context, Output, Services>,
 ): PipelineDefinition<Input, Context, Output, Services> {
   pipelineReferenceSchema.parse({ id: definition.id, version: definition.version });
-  const expectedStages = definition.id === "action-transfer"
+  const expectedStages = definition.id === "asset.analysis"?assetAnalysisPipelineStages:definition.id === "creation.compose"
+    ? creationCompositionPipelineStages
+    : definition.id === "action-transfer"
     ? actionTransferPipelineStages
     : definition.id === "audio-transcription"
     ? audioTranscriptionPipelineStages

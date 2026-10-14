@@ -1,7 +1,10 @@
-import { lstat, realpath } from "node:fs/promises";
+import {withFixedNativeRecord,writeFixedNativeRecord} from "./native-fixed-record.js";
+import { lstat, realpath, readdir } from "node:fs/promises";
 import { isAbsolute, normalize, resolve } from "node:path";
 
 import {
+  nativeFileIdentitySchema,
+  type NativeFileIdentity,
   isoDateTimeSchema,
   projectIdSchema,
   type ProjectId,
@@ -36,6 +39,7 @@ export interface ProjectRecordV1 {
   readonly display_name: string;
   readonly project_id: ProjectId;
   readonly root_path: string;
+  readonly root_identity?: NativeFileIdentity;
   readonly schema_version: 1;
   readonly updated_at: string;
 }
@@ -53,6 +57,7 @@ export interface ProjectRepository {
     rootPath: string,
     expectedRevision: number,
     at: string,
+    rootIdentity?: NativeFileIdentity,
   ): Promise<StoredProjectV1>;
   remove(projectId: ProjectId, expectedRevision: number): Promise<boolean>;
   rename(
@@ -87,9 +92,10 @@ export class FsProjectRepository implements ProjectRepository {
   }
 
   async create(rawRecord: ProjectRecordV1): Promise<StoredProjectV1> {
+    // Reject malformed input before acquiring or creating the native index namespace.
+    const preliminary = parseProjectRecord(rawRecord, false);
     return this.#enqueue(async () => {
       try {
-        const preliminary = parseProjectRecord(rawRecord, false);
         const canonicalRoot = await canonicalProjectRoot(preliminary.root_path);
         const root = await ensureTasksRoot(this.#repositoryRoot);
         const current = await loadProjectIndex(root.path, root.identity);
@@ -141,6 +147,7 @@ export class FsProjectRepository implements ProjectRepository {
     rootPath: string,
     expectedRevision: number,
     at: string,
+    rootIdentity?: NativeFileIdentity,
   ): Promise<StoredProjectV1> {
     return this.#update(projectId, expectedRevision, at, async (current, projects) => {
       const canonicalRoot = await canonicalProjectRoot(rootPath);
@@ -149,7 +156,8 @@ export class FsProjectRepository implements ProjectRepository {
       )) {
         throw new StorageFailure();
       }
-      return { ...current, root_path: canonicalRoot };
+      if (rootIdentity === undefined) throw new StorageFailure();
+      return { ...current, root_path: canonicalRoot, root_identity: nativeFileIdentitySchema.parse(rootIdentity) };
     });
   }
 
@@ -238,7 +246,7 @@ export class FsProjectRepository implements ProjectRepository {
     return withProcessRootLock(
       this.#repositoryRoot,
       PROJECT_MUTATION_LOCK_SCOPE,
-      operation,
+      async()=>{const root=await ensureTasksRoot(this.#repositoryRoot);return withFixedNativeRecord(this.#repositoryRoot,root,{kind:"project-index"},()=>operation());},
     );
   }
 }
@@ -247,6 +255,7 @@ async function loadProjectIndex(
   root: string,
   identity: Parameters<typeof readAtomicJson>[3],
 ): Promise<ProjectIndexFile> {
+  if((await readdir(root)).some(name=>name.startsWith(".projects.json.")&&name.endsWith(".tmp")))throw new StorageFailure();
   return await readAtomicJson(root, PROJECT_INDEX_FILE, parseProjectIndex, identity) ??
     Object.freeze({ projects: Object.freeze([]), version: PROJECT_INDEX_VERSION });
 }
@@ -257,12 +266,8 @@ async function saveProjectIndex(
   projects: readonly StoredProjectV1[],
 ): Promise<void> {
   const sorted = [...projects].sort((left, right) => compareText(left.project_id, right.project_id));
-  await writeAtomicCanonicalJson(
-    root,
-    PROJECT_INDEX_FILE,
-    { projects: sorted, version: PROJECT_INDEX_VERSION },
-    identity,
-  );
+  if(!identity)throw new StorageFailure();
+  await writeFixedNativeRecord(root,{path:root,identity},{kind:"project-index"},PROJECT_INDEX_FILE,{ projects: sorted, version: PROJECT_INDEX_VERSION },false);
 }
 
 function parseProjectIndex(value: unknown): ProjectIndexFile {
@@ -293,7 +298,7 @@ function parseProjectIndex(value: unknown): ProjectIndexFile {
 }
 
 function parseStoredProject(value: unknown): StoredProjectV1 {
-  if (!isPlainObject(value) || !hasExactKeys(value, PROJECT_RECORD_KEYS)) {
+  if (!isPlainObject(value) || !hasExactKeys(value, "root_identity" in value ? [...PROJECT_RECORD_KEYS, "root_identity"] : PROJECT_RECORD_KEYS)) {
     throw new StorageFailure();
   }
   const { revision, ...record } = value;
@@ -305,7 +310,7 @@ function parseStoredProject(value: unknown): StoredProjectV1 {
 
 function parseProjectRecord(value: unknown, requireCanonicalRoot: boolean): ProjectRecordV1 {
   const expectedKeys = PROJECT_RECORD_KEYS.filter((key) => key !== "revision");
-  if (!isPlainObject(value) || !hasExactKeys(value, expectedKeys)) {
+  if (!isPlainObject(value) || !hasExactKeys(value, "root_identity" in value ? [...expectedKeys, "root_identity"] : expectedKeys)) {
     throw new StorageFailure();
   }
   const createdAt = parseTimestamp(value.created_at);
@@ -319,6 +324,7 @@ function parseProjectRecord(value: unknown, requireCanonicalRoot: boolean): Proj
     display_name: parseDisplayName(value.display_name),
     project_id: parseProjectId(value.project_id),
     root_path: rootPath,
+    ...("root_identity" in value ? { root_identity: nativeFileIdentitySchema.parse(value.root_identity) } : {}),
     schema_version: 1,
     updated_at: updatedAt,
   });

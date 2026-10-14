@@ -438,6 +438,24 @@ describe("Standard Pipeline contracts", () => {
     })).toThrow();
   });
 
+  it("allows the identical speech publication in different frames while rejecting conflicting or duplicate uses", () => {
+    const base = outputFixture(), original = base.inventory.find(item => item.operation === "speech")!;
+    const repeated = { ...structuredClone(original), frame_index: 1 };
+    const inventory = [...base.inventory.filter(item => item.frame_index !== null), repeated, ...base.inventory.filter(item => item.frame_index === null)];
+    expect(standardOutputSchema.parse({ ...base, frame_count: 2, inventory }).inventory).toEqual(inventory);
+    for (const changed of [
+      { ...repeated, frame_index: 0 },
+      { ...repeated, path: "speech/conflicting.wav" },
+      { ...repeated, size_bytes: repeated.size_bytes + 1 },
+      { ...repeated, artifact: { ...repeated.artifact, digest: "f".repeat(64) } },
+      { ...repeated, probe: { format: { format_name: "wav", duration: 0.2 }, streams: [{ codec_type: "audio", codec_name: "pcm_s16le", channels: 1, sample_rate: 16000 }] } },
+      { ...repeated, operation: "music", frame_index: null },
+      { ...repeated, source_receipt: { schema_version: 1, id: `res_${"r".repeat(26)}`, task_id: taskId, digest: "f".repeat(64) } },
+    ]) expect(() => standardOutputSchema.parse({ ...base, frame_count: 2,
+      inventory: inventory.map(item => item === repeated ? changed : item),
+    })).toThrow();
+  });
+
   it("reports stage-relative completed work without exceeding the total", () => {
     const progress = new StandardProgress(3);
     expect([progress.complete(), progress.complete(), progress.complete(), progress.complete()])

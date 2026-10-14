@@ -420,6 +420,18 @@ describe("strict Chat Completions output", () => {
   };
 
   it.each([
+    ["standard envelope metadata", {choices:[validChoice],id:"chatcmpl-wire",object:"chat.completion",created:1790968000,model:MODEL.model_id}],
+    ["standard choice metadata", {choices:[{...validChoice,logprobs:null}],model:MODEL.model_id}],
+    ["null refusal and optional usage", {choices:[{...validChoice,message:{...validChoice.message,refusal:null,annotations:[],tool_calls:null}}],model:MODEL.model_id,usage:null}],
+  ])("accepts %s without exposing metadata as output or authority",async(_name,body)=>{
+    const http=new ScriptedHttp(response(body));const {adapter}=adapterFor(http);
+    const result=await adapter.generate(TEXT_REQUEST,new AbortController().signal);
+    expect(result).toMatchObject({response:"Quiet city",response_format:"text",diagnostics:[]});
+    expect(Object.keys(result).sort()).toEqual(["adapter","diagnostics","response","response_format"]);
+    expect(JSON.parse(new TextDecoder().decode(http.requests[0]!.body)).model).toBe(MODEL.model_id);
+  });
+
+  it.each([
     ["zero choices", { choices: [], model: MODEL.model_id }],
     ["multiple choices", { choices: [validChoice, { ...validChoice, index: 1 }], model: MODEL.model_id }],
     ["tool-call-only", {
@@ -433,12 +445,6 @@ describe("strict Chat Completions output", () => {
     ["truncated finish", { choices: [{ ...validChoice, finish_reason: "length" }], model: MODEL.model_id }],
     ["wrong role", {
       choices: [{ ...validChoice, message: { content: "Quiet city", role: "user" } }],
-      model: MODEL.model_id,
-    }],
-    ["unknown top-level key", { choices: [validChoice], id: "vendor-object", model: MODEL.model_id }],
-    ["unknown choice key", { choices: [{ ...validChoice, logprobs: null }], model: MODEL.model_id }],
-    ["unknown message key", {
-      choices: [{ ...validChoice, message: { ...validChoice.message, refusal: null } }],
       model: MODEL.model_id,
     }],
   ])("maps %s to OUTPUT_INVALID", async (_name, body) => {

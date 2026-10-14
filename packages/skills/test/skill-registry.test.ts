@@ -6,7 +6,6 @@ import { z } from "zod";
 import { portableJsonSchemaSchema } from "@onepix/agent-contracts";
 import {
   compileSkillBundleV2,
-  projectSkillManifestV1,
   SkillRegistry,
   skillManifestSchema,
   type SkillExecutionPolicyV1,
@@ -313,55 +312,11 @@ describe("descriptor-safe Skill ingress", () => {
 });
 
 describe("SkillRegistry", () => {
-  test("projects V1 manifests into deterministic immutable V2 sources", () => {
-    const parsed = skillManifestSchema.parse(manifest({ id: "script-to-video" }));
 
-    expect(projectSkillManifestV1(parsed)).toEqual({
-      files: [
-        {
-          content: "---\nname: script-to-video\ndescription: \"Turn a prompt into a concise storyboard.\"\n---\nTurn a prompt into a concise storyboard.\n",
-          encoding: "utf8",
-          media_type: "text/markdown",
-          path: "SKILL.md",
-        },
-        {
-          content: `${JSON.stringify(parsed)}\n`,
-          encoding: "utf8",
-          media_type: "application/json",
-          path: "references/manifest-v1.json",
-        },
-      ],
-      manifest: {
-        capabilities: ["script-to-video"],
-        dependencies: {
-          commands: [{ id: "text.generate", version: "1.0.0" }],
-          skills: [],
-        },
-        description: "Turn a prompt into a concise storyboard.",
-        execution: {
-          completion_artifact_kinds: ["storyboard"],
-          max_retries: 1,
-          max_turns: 4,
-          worker_role: "storyboard-worker",
-        },
-        id: "script-to-video",
-        permissions: {
-          browser: false,
-          credential_slots: [],
-          network_hosts: [],
-          scripts: false,
-          workspace_prefixes: [],
-        },
-        schema_version: 2,
-        version: "1.0.0",
-      },
-      schema_version: 2,
-    });
-  });
 
-  test("resolves compiled V1 projections and native V2 entries as immutable runtime Skills", async () => {
+  test("resolves current planning packages and tool packages as immutable runtime Skills", async () => {
     const v1Manifest = skillManifestSchema.parse(manifest({ id: "script-to-video" }));
-    const compiledV1 = await compileSkillBundleV2(projectSkillManifestV1(v1Manifest), digests);
+    const compiledV1 = await compileSkillBundleV2(planningBundleSource(v1Manifest), digests);
     const compiledV2 = await compileSkillBundleV2(nativeBundleSource(), digests);
     const registry = new SkillRegistry(
       toolRegistry(),
@@ -372,7 +327,7 @@ describe("SkillRegistry", () => {
 
     const resolvedV1 = registry.resolveRuntime({ id: "script-to-video", version: "1.0.0" });
     const resolvedV2 = registry.resolveRuntime({ id: "web-research", version: "1.0.0" });
-    expect(resolvedV1?.source).toBe("v1-projected");
+    expect(resolvedV1?.source).toBe("v2-bundle");
     expect(resolvedV2?.source).toBe("v2-bundle");
     expect(Object.isFrozen(resolvedV1)).toBe(true);
     expect(Object.isFrozen(resolvedV2)).toBe(true);
@@ -412,9 +367,9 @@ describe("SkillRegistry", () => {
     )).toThrow("Unknown Skill dependency");
   });
 
-  test("rejects an unverified clone of an exact compiled V1 projection", async () => {
+  test("rejects an unverified clone of a current planning package", async () => {
     const v1Manifest = skillManifestSchema.parse(manifest({ id: "script-to-video" }));
-    const compiledV1 = await compileSkillBundleV2(projectSkillManifestV1(v1Manifest), digests);
+    const compiledV1 = await compileSkillBundleV2(planningBundleSource(v1Manifest), digests);
 
     expect(() => new SkillRegistry(
       toolRegistry(),
@@ -527,3 +482,9 @@ describe("SkillRegistry", () => {
     expect(resolveCalls).toBe(0);
   });
 });
+
+function planningBundleSource(policy: ReturnType<typeof skillManifestSchema.parse>) {
+  const { id, version, instructions, schema_version: _schema, execution, ...planning } = policy;
+  const { allowed_commands, ...limits } = execution;
+  return {schema_version:2 as const,manifest:{schema_version:2 as const,id,version,planning,description:instructions,capabilities:[id],dependencies:{commands:allowed_commands,skills:[]},execution:limits,permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]}},files:[{path:"SKILL.md",encoding:"utf8" as const,media_type:"text/markdown",content:`---\nname: ${id}\ndescription: ${JSON.stringify(instructions)}\n---\n${instructions}\n`}]};
+}

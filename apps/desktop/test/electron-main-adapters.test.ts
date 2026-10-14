@@ -1,4 +1,4 @@
-import { ipcChannels } from "@onepix/contracts";
+import { ipcChannels, ipcContract } from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -78,6 +78,31 @@ describe("ElectronIpcMainAdapter", () => {
     expect(adapter.exchangeHandler(ipcChannels.healthGet, undefined, first)).toBe(true);
     expect(ipcMain.registrations.get(ipcChannels.healthGet)).toBe(1);
     expect(ipcMain.handlers.get(ipcChannels.healthGet)).toBe(router);
+  });
+
+  it("returns the current typed unavailable response while a task-session router has no owner", async () => {
+    const ipcMain = new FakeIpcMain();
+    const adapter = new ElectronIpcMainAdapter(ipcMain);
+    const handler: IpcHandler = async () => ({ owner: "original" });
+    const channel = ipcChannels.taskSessionList;
+    expect(adapter.exchangeHandler(channel, undefined, handler)).toBe(true);
+    const router = ipcMain.handlers.get(channel)!;
+    expect(adapter.exchangeHandler(channel, handler, undefined)).toBe(true);
+    await expect(router({}, {})).resolves.toEqual({ ok: false,
+      error: { code: "unavailable", retryable: true } });
+    expect(adapter.exchangeHandler(channel, undefined, handler)).toBe(true);
+    await expect(router({}, {})).resolves.toEqual({ owner: "original" });
+    expect(ipcMain.registrations.get(channel)).toBe(1);
+  });
+
+  it.each(Object.keys(ipcContract))("returns a valid unavailable response on the retained %s router", async channel => {
+    const ipcMain = new FakeIpcMain();
+    const adapter = new ElectronIpcMainAdapter(ipcMain);
+    const handler: IpcHandler = async () => ({});
+    adapter.exchangeHandler(channel, undefined, handler);
+    adapter.exchangeHandler(channel, handler, undefined);
+    const response = await ipcMain.handlers.get(channel)!({}, {});
+    expect(ipcContract[channel as keyof typeof ipcContract].response.safeParse(response).success).toBe(true);
   });
 
   it("does not mutate logical ownership when initial physical registration throws", () => {

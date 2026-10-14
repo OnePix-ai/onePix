@@ -13,10 +13,13 @@ directories:
 
 files:
   - out/**
+  - "!out/document-runtime/**"
   - package.json
   - "!node_modules/**"
 
 extraResources:
+  - from: out/document-runtime
+    to: document-runtime
   - from: ../../resources/compiled-skills
     to: compiled-skills
   - from: ../../resources/third-party/release

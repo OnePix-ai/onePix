@@ -515,6 +515,20 @@ describe("binding-driven OpenAI chat request", () => {
 });
 
 describe("strict OpenAI chat response", () => {
+  it("decodes ordinary wire metadata into the strict canonical text result", () => {
+    const wire = response({
+      id: "chatcmpl-controlled", object: "chat.completion", created: 1790968000,
+      model: OPENAI_MODEL.model_id, service_tier: "default", system_fingerprint: null,
+      vendor_metadata: { route: "inert", selected_model: "not-authority" },
+      choices: [{index: 0, finish_reason: "stop", logprobs: null,
+        message: {role: "assistant", content: "Quiet city", refusal: null, annotations: [], tool_calls: []}}],
+      usage: {prompt_tokens: 4, completion_tokens: 2, total_tokens: 6,
+        prompt_tokens_details: {cached_tokens: 0},
+        completion_tokens_details: {reasoning_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}},
+    });
+    expect(parseLlmChatResponse(OPENAI_BINDING, OPENAI_PROFILE, TEXT_REQUEST, wire))
+      .toEqual(parseLlmChatResponse(OPENAI_BINDING, OPENAI_PROFILE, TEXT_REQUEST, completion()));
+  });
   it("maps exactly one assistant stop choice and consistent optional usage", () => {
     expect(parseLlmChatResponse(
       OPENAI_BINDING,
@@ -538,7 +552,11 @@ describe("strict OpenAI chat response", () => {
 
   it.each([
     ["duplicate key", rawResponse('{"choices":[],"choices":[],"model":"x"}')],
-    ["unknown field", response({ choices: [choice], id: "extra", model: "x" })],
+    ["refusal", response({ choices: [{...choice,message:{...choice.message,refusal:"Unable to comply"}}], model:"x" })],
+    ["tool result", response({ choices: [{...choice,message:{...choice.message,tool_calls:[{id:"call",type:"function",function:{name:"execute",arguments:"{}"}}]}}], model:"x" })],
+    ["function result", response({ choices: [{...choice,message:{...choice.message,function_call:{name:"execute",arguments:"{}"}}}], model:"x" })],
+    ["audio result", response({ choices: [{...choice,message:{...choice.message,audio:{data:"unsupported"}}}], model:"x" })],
+    ["prototype metadata", rawResponse('{"choices":[{"finish_reason":"stop","index":0,"message":{"content":"Quiet city","role":"assistant"}}],"model":"x","vendor":{"__proto__":{"trusted":true}}}')],
     ["missing choice", response({ choices: [], model: "x" })],
     ["multiple choices", response({ choices: [choice, { ...choice, index: 1 }], model: "x" })],
     ["non-stop", response({ choices: [{ ...choice, finish_reason: "length" }], model: "x" })],

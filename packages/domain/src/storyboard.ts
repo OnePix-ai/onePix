@@ -29,7 +29,7 @@ const storyboardConfigInputSchema = z
     tts_inference_mode: z.string().min(1).default("local"),
     tts_speed: z.number().nullable().default(null),
     tts_workflow: z.string().nullable().default(null),
-    video_fps: z.number().int().positive().default(30),
+    video_fps: z.number().finite().positive().default(30),
     voice_id: z.string().nullable().default(null),
   })
   .strict()

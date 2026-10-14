@@ -9,7 +9,7 @@ import type {
 } from "@onepix/contracts";
 import type { AgentDocumentViewV1 } from "@onepix/contracts";
 import type { AgentPlanSummaryV1 } from "@onepix/contracts";
-import type { TaskId } from "@onepix/domain";
+import type { TaskId, TaskSourceSelections } from "@onepix/domain";
 import type { ManualTaskCreationDraftV1 } from "@onepix/domain";
 import {
   Blend,
@@ -60,6 +60,7 @@ interface TaskWorkspaceProps {
   readonly defaultCreationSurface?: "agent" | "direct";
   readonly durableAgentComposer?: React.ReactNode;
   readonly initialManualDraft?: ManualTaskCreationDraftV1;
+  readonly initialStyleRef?: NonNullable<TaskSourceSelections["styles"]>[number];
   readonly onActiveChange?: (active: boolean) => void;
   readonly onDirectStartFailed?: () => void;
   readonly onDirectStarted?: () => void;
@@ -103,6 +104,7 @@ export function TaskWorkspace({
   defaultCreationSurface = "direct",
   durableAgentComposer,
   initialManualDraft,
+  initialStyleRef,
   onActiveChange,
   onDirectStartFailed,
   onDirectStarted,
@@ -651,7 +653,7 @@ export function TaskWorkspace({
     const target: TaskFileReferenceTarget | undefined = active
       ? undefined
       : creationSurface === "agent"
-      ? { kind: "agent", receive: receiveAgent }
+      ? { kind: "agent", receive: receiveAgent, planning: { workspace: agentWorkspace } }
       : preparedTaskId === undefined
       ? undefined
       : {
@@ -667,7 +669,7 @@ export function TaskWorkspace({
         onFileReferenceTargetChange(undefined);
       }
     };
-  }, [active, creationKind, creationSurface, onFileReferenceTargetChange, preparedTaskId]);
+  }, [active, agentWorkspace, creationKind, creationSurface, onFileReferenceTargetChange, preparedTaskId]);
   useEffect(() => {
     onActiveChange?.(active);
   }, [active, onActiveChange]);
@@ -853,7 +855,8 @@ export function TaskWorkspace({
             api={api.agent}
             executionActive={agentExecutionActive}
             executionStopping={agentExecutionStopping}
-            libraryApi={api.library}
+            resourceApi={api.taskResources}
+            {...(initialStyleRef === undefined ? {} : { initialStyleRef })}
             {...(initialTaskDraft?.kind === "agent"
               ? { initialDraft: initialTaskDraft }
               : {})}

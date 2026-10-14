@@ -1,3 +1,23 @@
+import {createProductEntryAssemblyDiagnostic} from "../../../../packages/node-engine/src/internal/utility/product-entry-assembly-diagnostic.js";
+import {createProductEntryResearchFetch,createProductEntryBrowserForward} from "./product-entry-research-transport-fixture.js";
+import { NativeSourceClient } from "../../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
+import { initializeNativeGlobalWorkspace } from "@onepix/persistence";
+import { FileCreationResearchStore } from "@onepix/persistence";
+import { CreatorResearchAuthority } from "./creator-research-authority.js";
+import { CreatorResearchHost } from "./creator-research-host.js";
+import { CreatorResearchBrowser } from "./creator-research-browser.js";
+import { CreatorResearchImportHost } from "./creator-research-import.js";
+import { configureAgentRecordLeasePort } from "@onepix/persistence";
+import { NativeAgentRecordLeasePort } from "../native-fs-guard/record-client.js";
+import { FileWorkspaceOperationStore } from "@onepix/persistence";
+import { WorkspaceHost } from "./workspace-host.js";
+import { WorkspaceAuthority } from "./workspace-authority.js";
+import { WorkspaceBridgeHost } from "./workspace-bridge-host.js";
+import { NativeWorkspaceClient } from "../native-fs-guard/workspace-client.js";
+import { NativeFsGuardResolver } from "../native-fs-guard/resolver.js";
+import { workspaceBridgeCommandSchema, type WorkspaceMessagePort } from "../shared/workspace-bridge.js";
+import { TaskResourceUtilityClient } from "./task-resource-utility-client.js";
+import { resolvePlanningWorkspace } from "./planning-workspace-resolution.js";
 import { randomUUID } from "node:crypto";
 import { lookup as resolveResearchHostname } from "node:dns/promises";
 import { appendFileSync } from "node:fs";
@@ -17,6 +37,7 @@ import {
   listProviderTemplates,
 } from "@onepix/provider-adapters";
 import {
+  ipcChannels,
   productIdentity,
   utilityCommandSchema,
   type HistoryMediaDescriptorV1,
@@ -45,13 +66,14 @@ import {
 } from "electron";
 import {
   CompositeTemplateBundleLoader,
-  CompositeTemplateCatalog,
+  ImmutableTemplateCatalog,
 } from "@onepix/resources/node";
 import {
   FileDocumentStore,
+  FilePlanningAttachmentStore,
+  FileTaskSessionStore,
   FsArtifactStore,
   FsProjectRepository,
-  FsRenderStyleRepository,
   FsTaskResourceUsageStore,
   FsTaskWorkspaceStore,
   TaskResourceStore,
@@ -158,8 +180,6 @@ import {
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { HistoryUtilityClient } from "./history-utility-client.js";
-import { LibraryUtilityClient } from "./library-utility-client.js";
-import { ConfigurationUtilityClient } from "./configuration-utility-client.js";
 import { AgentUtilityClient } from "./agent-utility-client.js";
 import { TaskSessionUtilityClient } from "./task-session-utility-client.js";
 import {
@@ -270,8 +290,12 @@ const logger = createLogger(
 );
 
 interface DesktopOwnership {
+  nativeSource: NativeSourceClient | undefined;
   agentUtility: AgentUtilityClient | undefined;
   taskSessionUtility: TaskSessionUtilityClient | undefined;
+  workspaceBridgeDisposedSubscription: (() => void) | undefined;
+  workspaceBridgeReadySubscription: (() => void) | undefined;
+  workspaceBridgeHost: WorkspaceBridgeHost | undefined;
   browserResearchBridgeDisposedSubscription: (() => void) | undefined;
   browserResearchBridgeHost: BrowserResearchBridgeHost | undefined;
   browserResearchBridgeReadySubscription: (() => void) | undefined;
@@ -284,8 +308,7 @@ interface DesktopOwnership {
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
   historyMediaAccess: HistoryMediaAccessController | undefined;
   historyUtility: HistoryUtilityClient | undefined;
-  libraryUtility: LibraryUtilityClient | undefined;
-  configurationUtility: ConfigurationUtilityClient | undefined;
+  taskResourceUtility?: TaskResourceUtilityClient | undefined;
   playbackAccess: PlaybackAccessController | undefined;
   previewAccess: PreviewAccessController | undefined;
   providerUtility: ProviderUtilityClient | undefined;
@@ -300,8 +323,12 @@ interface DesktopOwnership {
 }
 
 const ownership: DesktopOwnership = {
+  nativeSource: undefined,
   agentUtility: undefined,
   taskSessionUtility: undefined,
+  workspaceBridgeDisposedSubscription: undefined,
+  workspaceBridgeReadySubscription: undefined,
+  workspaceBridgeHost: undefined,
   browserResearchBridgeDisposedSubscription: undefined,
   browserResearchBridgeHost: undefined,
   browserResearchBridgeReadySubscription: undefined,
@@ -314,8 +341,6 @@ const ownership: DesktopOwnership = {
   ipc: undefined,
   historyMediaAccess: undefined,
   historyUtility: undefined,
-  libraryUtility: undefined,
-  configurationUtility: undefined,
   playbackAccess: undefined,
   previewAccess: undefined,
   providerUtility: undefined,
@@ -410,6 +435,10 @@ async function bootstrap(): Promise<void> {
       nativeFsGuardRuntimeTarget,
     ),
   );
+  configureAgentRecordLeasePort(new NativeAgentRecordLeasePort(new NativeFsGuardResolver({
+    executionMode: app.isPackaged ? "packaged" : "development", platform: process.platform,
+    resourcesRoot: nativeFsGuardResourcesRoot, target: nativeFsGuardRuntimeTarget,
+  })));
   const resourcesRoot = await canonicalizeProtocolRoot(
     e2eResourcesRoot ??
       normalize(
@@ -445,9 +474,15 @@ async function bootstrap(): Promise<void> {
   const taskResourceUsage = new FsTaskResourceUsageStore(tasksRoot);
   const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
   const projects = new FsProjectRepository(layout.projectsRoot);
-  const renderStyles = new FsRenderStyleRepository(layout.renderStylesRoot);
   const agentDocuments = new FileDocumentStore(layout.agentRoot);
-  const projectPreviewProtocol = new ProjectPreviewProtocol({
+  const nativeSource = new NativeSourceClient(new NativeFsGuardResolver({
+    executionMode: app.isPackaged ? "packaged" : "development", platform: process.platform,
+    resourcesRoot: nativeFsGuardResourcesRoot, target: nativeFsGuardRuntimeTarget,
+  }));
+  ownership.nativeSource = nativeSource;
+  const globalRootIdentity = await initializeNativeGlobalWorkspace(layout.agentRoot,globalWorkspaceRoot,
+    expected => nativeSource.root(globalWorkspaceRoot,expected));
+  const projectPreviewProtocol = new ProjectPreviewProtocol({nativeSource,globalRootIdentity,
     clock: { now: () => new Date() },
     globalWorkspaceRoot,
     nextPreviewId: () =>
@@ -455,6 +490,7 @@ async function bootstrap(): Promise<void> {
     projects,
   });
   const projectFiles = new ProjectFileService({
+    nativeSource,globalRootIdentity,
     agentDocuments: {
       deleteIfOwned: (ownership) =>
         agentDocuments.deleteIfOwned(ownership as DocumentCreationReceipt),
@@ -467,6 +503,18 @@ async function bootstrap(): Promise<void> {
     shell: {
       openPath: (path) => shell.openPath(path),
     },
+  });
+  const workspaceAuthority = new WorkspaceAuthority({ root: layout.agentRoot, tasksRoot, files: projectFiles, now: () => Date.now(), observeOriginalMutations:(requests,trash,signal)=>workspaceHost.observeOriginalMutations(requests,trash,signal),observeOriginalTrialSetup:(request,signal)=>workspaceHost.observeOriginalTrialSetup(request,signal),readOriginalTrialSetup:(request,signal)=>workspaceHost.readOriginalTrialSetup(request,signal),lookupOriginalMutation:(request,signal)=>workspaceHost.lookup(request,signal), readOriginalMutationBinding:(request,signal)=>workspaceHost.readOriginalMutationBinding(request,signal) });
+  const nativeWorkspace = new NativeWorkspaceClient({ leaseRoot: projectLeaseRoot, resolver: new NativeFsGuardResolver({
+      executionMode: app.isPackaged ? "packaged" : "development", platform: process.platform,
+      resourcesRoot: nativeFsGuardResourcesRoot, target: nativeFsGuardRuntimeTarget,
+    }) });
+  const workspaceHost: WorkspaceHost = new WorkspaceHost({
+    authenticate: (request, phase, signal) => workspaceAuthority.authenticate(request, phase, signal),
+    evidence: new FileWorkspaceOperationStore(layout.agentRoot), files: projectFiles, now: () => Date.now(),
+    resources: taskResourceStore,
+    changed: (scope, paths) => { for (const window of BrowserWindow.getAllWindows()) if (window.webContents.getURL() === trustedAppUrl) window.webContents.send(ipcChannels.workspaceFilesChanged, { schema_version: 1, scope, paths }); },
+    native: nativeWorkspace,
   });
   const projectMutationLease = new NativeProjectMutationLease(
     new NativeFsGuardClient({
@@ -705,10 +753,11 @@ async function bootstrap(): Promise<void> {
       },
     }),
   });
+  const productEntryResearchFetch=createProductEntryResearchFetch({isPackaged:app.isPackaged,e2eTest:process.env.ONEPIX_E2E_TEST_MODE,origin:process.env.ONEPIX_PRODUCT_ENTRY_RESEARCH_ORIGIN,record:value=>appendFileSync(join(layout.cacheRoot,"product-entry-research-transport.jsonl"),JSON.stringify(value)+"\n")});
   const externalSearch = new ExternalSearchService({
     clock: { now: () => new Date() },
     settings: searchConnectors,
-    transport: new ExternalSearchFetchTransport(),
+    transport: new ExternalSearchFetchTransport(productEntryResearchFetch),
   });
   const providerSettings = await PersistentProviderSettingsService.create({
     createSnapshot: createProviderConfigSnapshot,
@@ -807,7 +856,9 @@ async function bootstrap(): Promise<void> {
       ownership.externalSearchBridgeHost = undefined;
       host?.dispose();
     });
+  const productEntryBrowserForward=createProductEntryBrowserForward({isPackaged:app.isPackaged,e2eTest:process.env.ONEPIX_E2E_TEST_MODE,origin:process.env.ONEPIX_PRODUCT_ENTRY_RESEARCH_ORIGIN,record:value=>appendFileSync(join(layout.cacheRoot,"product-entry-research-transport.jsonl"),JSON.stringify(value)+"\n")});
   const browserResearchPages = new ElectronResearchBrowserPageFactory({
+    ...(productEntryBrowserForward?{forwardRequest:productEntryBrowserForward}:{}),
     createView: (options) => new BrowserWindow({
       height: 760,
       show: false,
@@ -826,9 +877,22 @@ async function bootstrap(): Promise<void> {
       options,
     ) as unknown as ElectronResearchSessionLike,
   });
+  ownership.workspaceBridgeReadySubscription = supervisor.onGenerationReady(() => {
+    const command = workspaceBridgeCommandSchema.parse({ schema_version: 1, request_id: `workspace_bridge_${randomUUID().replaceAll("-", "")}`, timestamp: new Date().toISOString(), type: "workspace.bridge" });
+    const channel = new MessageChannelMain();
+    const host = new WorkspaceBridgeHost({ sourceRefresh:(request,signal)=>workspaceAuthority.sourceRefresh(request,signal), sourceAdmission: (request, signal) => workspaceAuthority.sourceAdmission(request, signal), execute: (request, signal) => workspaceHost.execute(request, signal), lookup: (request, signal) => workspaceHost.lookup(request, signal), describe: id => workspaceAuthority.describe(id), skillGrant: id => workspaceAuthority.skillGrant(id) }, command.request_id);
+    try {
+      host.attach(channel.port1 as unknown as WorkspaceMessagePort);
+      supervisor.transferWorkspacePort(command, channel.port2);
+      const previous = ownership.workspaceBridgeHost; ownership.workspaceBridgeHost = host; previous?.dispose();
+    } catch { host.dispose(); channel.port2.close(); throw new Error("workspace_bridge_unavailable"); }
+  });
+  ownership.workspaceBridgeDisposedSubscription = supervisor.onGenerationDisposed(() => {
+    const host = ownership.workspaceBridgeHost; ownership.workspaceBridgeHost = undefined; host?.dispose();
+  });
   ownership.browserResearchBridgeReadySubscription =
     supervisor.onGenerationReady(() => {
-      const browser = new BrowserResearchHost({
+      const browserDependencies = {
         clock: { now: () => new Date() },
         ids: {
           nextPageId: () => `page_${randomUUID().replaceAll("-", "")}`,
@@ -837,7 +901,7 @@ async function bootstrap(): Promise<void> {
         },
         pages: browserResearchPages,
         resolver: {
-          async resolve(hostname) {
+          async resolve(hostname: string) {
             const answers = await resolveResearchHostname(hostname, {
               all: true,
               verbatim: true,
@@ -850,9 +914,15 @@ async function bootstrap(): Promise<void> {
             });
           },
         },
-      });
+      };
+
+      const browser = new BrowserResearchHost(browserDependencies);
+      const researchAuthority=new CreatorResearchAuthority(layout.agentRoot),researchStore=new FileCreationResearchStore(layout.agentRoot,{now:()=>new Date()});
+      const researchImports=new CreatorResearchImportHost({root:layout.agentRoot,authority:researchAuthority,store:researchStore,workspaces:workspaceAuthority,files:projectFiles,native:nativeWorkspace,artifacts:new FsArtifactStore(tasksRoot,{now:()=>new Date()}),clock:{now:()=>new Date()},changed:(scope,paths)=>{for(const window of BrowserWindow.getAllWindows())if(window.webContents.getURL()===trustedAppUrl)window.webContents.send(ipcChannels.workspaceFilesChanged,{schema_version:1,scope,paths});}});
+      const creatorBrowser=new CreatorResearchBrowser({...browserDependencies,commit:(context,bytes,source)=>researchImports.commit(context,bytes,source)});
+      const creator=new CreatorResearchHost({authority:researchAuthority,store:researchStore,clock:{now:()=>new Date()},search:externalSearch,browser:creatorBrowser});
       const host = openBrowserResearchBridgeGeneration({
-        browser,
+        browser,creator,
         command: createBrowserResearchBridgeCommand(
           `browser_bridge_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
           { now: () => new Date() },
@@ -925,40 +995,6 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.historyUtility = historyUtility;
-  const libraryUtility = new LibraryUtilityClient({
-    clock: { now: () => new Date() },
-    nextRequestId: () =>
-      `library_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
-    supervisor: {
-      onGenerationDisposed: (listener) =>
-        supervisor.onGenerationDisposed(listener),
-      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
-      request: (command) => supervisor.request(command),
-      subscribe: (listener) => supervisor.subscribe(listener),
-    },
-    timer: {
-      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
-      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-    },
-  });
-  ownership.libraryUtility = libraryUtility;
-  const configurationUtility = new ConfigurationUtilityClient({
-    clock: { now: () => new Date() },
-    nextRequestId: () =>
-      `configuration_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
-    supervisor: {
-      onGenerationDisposed: (listener) =>
-        supervisor.onGenerationDisposed(listener),
-      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
-      request: (command) => supervisor.request(command),
-      subscribe: (listener) => supervisor.subscribe(listener),
-    },
-    timer: {
-      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
-      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-    },
-  });
-  ownership.configurationUtility = configurationUtility;
   const agentUtility = new AgentUtilityClient({
     clock: { now: () => new Date() },
     nextRequestId: () =>
@@ -995,8 +1031,16 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.taskSessionUtility = taskSessionUtility;
+  const planningTaskMetadata = new FileTaskSessionStore(layout.agentRoot);
   const agentDocumentImport = new AgentDocumentImportService({
     documents: agentDocuments,
+    attachments: new FilePlanningAttachmentStore(layout.agentRoot),
+    nextOwner: () => ({ owner_id: `planning_${randomUUID().replaceAll("-", "")}`,
+      owner_token: `${randomUUID().replaceAll("-", "")}${randomUUID().replaceAll("-", "")}` }),
+    now: () => new Date().toISOString(),
+    resolveWorkspace: (request, signal) => resolvePlanningWorkspace({
+      globalWorkspaceRoot, projects, tasks: planningTaskMetadata,
+    }, request, signal),
     nextDocumentId: () =>
       `agent-document-${randomUUID().replaceAll("-", "")}`,
     reader: new AgentDocumentGrantReader({
@@ -1017,6 +1061,19 @@ async function bootstrap(): Promise<void> {
       now: () => Date.now(),
     }),
   });
+  const taskResourceUtility = new TaskResourceUtilityClient({
+    supervisor,
+    nextId:()=>randomUUID().replaceAll("-", "").slice(0,26), now:()=>new Date().toISOString(),
+    reader:new AgentDocumentGrantReader({dialog:{async showOpenDialog(){const result=await dialog.showOpenDialog({filters:[{extensions:["txt","md","srt","vtt"],name:"Text and subtitles"}],properties:["openFile"]});return {canceled:result.canceled,filePaths:[...result.filePaths]};}},nextGrantId:()=>`agent_grant_${randomUUID().replaceAll("-", "")}`,now:()=>Date.now()}),
+    async resolve(target,signal){
+      signal.throwIfAborted();
+      const task=target.kind==="task"?await taskSessionUtility.get({schema_version:1,task_session_id:target.task_session_id},signal):undefined;
+      const projectId=target.kind==="workspace"?target.project_id:task?.project_id;
+      if(projectId && !(await projectService.list()).some(project=>project.project_id===projectId))throw Error("scope_denied");
+      signal.throwIfAborted();return projectId?{kind:"project",project_id:projectId}:{kind:"global"};
+    }
+  });
+  ownership.taskResourceUtility=taskResourceUtility;
   supervisor.start();
   if (supervisor.state === "failed") {
     throw new Error("Utility startup failed");
@@ -1065,15 +1122,10 @@ async function bootstrap(): Promise<void> {
     resourcesRoot,
     layout.renderStylesRoot,
   );
-  const templateCatalog = new CompositeTemplateCatalog(
-    resourcesRoot,
-    layout.renderStylesRoot,
-    renderStyles,
-  );
-  const renderBridge = new MainRenderBridge({
-    clock: { now: () => new Date() },
-    createChannel: createElectronRenderBridgeChannel,
-    pool: new RenderWindowPool(
+  const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
+  const productEntryRenderDiagnostic=createProductEntryAssemblyDiagnostic({executionMode:app.isPackaged?"packaged":"development",e2eTest:process.env.ONEPIX_E2E_TEST_MODE,enabled:process.env.ONEPIX_PRODUCT_ENTRY_ASSEMBLY_DIAGNOSTIC,role:"main",repositoryRoot:normalize(join(appRoot,"..","..")),write:value=>appendFileSync(join(layout.cacheRoot,"product-entry-main-render-diagnostic.jsonl"),JSON.stringify(value)+"\n")});
+  if(standardPipelineE2eFixtures)appendFileSync(join(layout.cacheRoot,"product-entry-main-runtime-bindings.jsonl"),JSON.stringify({role:"main",main_render_diagnostic_fixture:productEntryRenderDiagnostic!==undefined,research_transport_fixture:productEntryResearchFetch!==undefined,research_browser_forward_fixture:productEntryBrowserForward!==undefined,unpackaged:!app.isPackaged})+"\n");
+  const renderPool=new RenderWindowPool(
       createRenderWindowExecutor({
         content: renderContentReader,
         createBootstrap: createVerifiedRenderBootstrapFactory({
@@ -1092,7 +1144,11 @@ async function bootstrap(): Promise<void> {
           ) as unknown as RenderSessionLike,
         templateLoader,
       }),
-    ),
+    );
+  const renderBridge = new MainRenderBridge({
+    clock: { now: () => new Date() },
+    createChannel: createElectronRenderBridgeChannel,
+    pool: productEntryRenderDiagnostic?{render:(request,grant,signal)=>productEntryRenderDiagnostic.run("render.pool",()=>renderPool.render(request,grant,signal),{request_id:request.request_id,correlation_id:request.correlation_id,task_id:request.task_id})}:renderPool,
     registry: renderGrantRegistry,
     supervisor,
   });
@@ -1125,7 +1181,7 @@ async function bootstrap(): Promise<void> {
       client: agentUtility,
       documentImport: agentDocumentImport,
     },
-    taskSession: { client: taskSessionUtility },
+    taskSession: { client: taskSessionUtility, documentImport: agentDocumentImport },
     appOrigin: trustedAppOrigin,
     cacheService,
     clock: { now: () => new Date() },
@@ -1217,7 +1273,7 @@ async function bootstrap(): Promise<void> {
       },
     },
     historyUtility,
-    libraryUtility,
+    taskResources:taskResourceUtility,
     resourceUsage: {
       async load(taskId, signal) {
         signal?.throwIfAborted();
@@ -1235,15 +1291,8 @@ async function bootstrap(): Promise<void> {
     playbackAccess,
     previewAccess,
     project: projectService,
+    workspace: workspaceAuthority,
     projectInformation,
-    renderStyles: {
-      create: (input, signal) => configurationUtility.createRenderStyle(input, signal),
-      list: (signal) => configurationUtility.listRenderStyles(signal),
-      propose: (request, snapshot, signal) =>
-        agentUtility.proposeRenderStyle(request, snapshot, signal),
-      remove: (input, signal) => configurationUtility.removeRenderStyle(input, signal),
-      update: (input, signal) => configurationUtility.updateRenderStyle(input, signal),
-    },
     providerCatalog,
     ...(standardPipelineE2eFixtures
       ? {
@@ -1318,12 +1367,12 @@ async function bootstrap(): Promise<void> {
                 ? [
                     diagnosticSelection("analysis", input.analysis_selection),
                     diagnosticSelection("text", input.text_selection),
-                    diagnosticSelection("speech", input.speech.selection),
+                    ...(input.speech ? [diagnosticSelection("speech", input.speech.selection)] : []),
                   ]
                 : "video" in input
                 ? [
                     diagnosticSelection("text", input.text_selection),
-                    diagnosticSelection("speech", input.speech.selection),
+                    ...(input.speech ? [diagnosticSelection("speech", input.speech.selection)] : []),
                     ...(input.mode === "product"
                       ? [diagnosticSelection("presenter", input.presenter.selection)]
                       : []),
@@ -1331,7 +1380,7 @@ async function bootstrap(): Promise<void> {
                   ]
                 : [
                     diagnosticSelection("text", input.text_selection),
-                    diagnosticSelection("speech", input.speech.selection),
+                    ...(input.speech ? [diagnosticSelection("speech", input.speech.selection)] : []),
                     ...("mode" in input.visual
                       ? []
                       : [diagnosticSelection("visual", input.visual)]),
@@ -1342,7 +1391,7 @@ async function bootstrap(): Promise<void> {
                 pipelineVersion: command.input.pipeline_version,
                 providerSnapshotId: providerSettings.current().snapshot_id,
                 selections,
-                speechMode: input.speech.mode,
+                speechMode: input.speech?.mode ?? "none",
                 taskId: command.task_id,
                 visualProvider: "video" in input
                   ? input.video.selection.provider_id
@@ -1353,7 +1402,7 @@ async function bootstrap(): Promise<void> {
                   : input.animation.mode === "provider"
                     ? input.animation.selection.provider_id
                     : null,
-                ...(input.speech.voice_id === undefined
+                ...(input.speech?.voice_id === undefined
                   ? {}
                   : { voiceId: input.speech.voice_id }),
               });
@@ -1424,6 +1473,26 @@ async function shutdownDesktop(): Promise<void> {
     logger.error("desktop.ipc_cleanup_failed");
   }
 
+  const supervisor = ownership.supervisor;
+  ownership.supervisor = undefined;
+  if (supervisor !== undefined) {
+    try {
+      await supervisor.shutdownGracefully(shutdownCommand());
+    } catch {
+      logger.error("desktop.utility_graceful_shutdown_failed");
+    }
+    supervisor.shutdown();
+  }
+
+
+  const nativeSource = ownership.nativeSource;
+  ownership.nativeSource = undefined;
+  try {
+    await nativeSource?.dispose();
+  } catch {
+    logger.error("desktop.native_source_cleanup_failed");
+  }
+
   const updateCoordinator = ownership.updateCoordinator;
   ownership.updateCoordinator = undefined;
   try {
@@ -1472,20 +1541,12 @@ async function shutdownDesktop(): Promise<void> {
     logger.error("history.utility_cleanup_failed");
   }
 
-  const libraryUtility = ownership.libraryUtility;
-  ownership.libraryUtility = undefined;
+  const taskResourceUtility = ownership.taskResourceUtility;
+  ownership.taskResourceUtility = undefined;
   try {
-    libraryUtility?.dispose();
+    taskResourceUtility?.dispose();
   } catch {
-    logger.error("library.utility_cleanup_failed");
-  }
-
-  const configurationUtility = ownership.configurationUtility;
-  ownership.configurationUtility = undefined;
-  try {
-    configurationUtility?.dispose();
-  } catch {
-    logger.error("configuration.utility_cleanup_failed");
+    logger.error("task_resources.utility_cleanup_failed");
   }
 
   const historyMediaAccess = ownership.historyMediaAccess;
@@ -1548,6 +1609,10 @@ async function shutdownDesktop(): Promise<void> {
     logger.error("credential.bridge_cleanup_failed");
   }
 
+  ownership.workspaceBridgeReadySubscription?.(); ownership.workspaceBridgeReadySubscription = undefined;
+  ownership.workspaceBridgeDisposedSubscription?.(); ownership.workspaceBridgeDisposedSubscription = undefined;
+  ownership.workspaceBridgeHost?.dispose(); ownership.workspaceBridgeHost = undefined;
+
   const browserResearchBridgeReadySubscription =
     ownership.browserResearchBridgeReadySubscription;
   ownership.browserResearchBridgeReadySubscription = undefined;
@@ -1588,16 +1653,6 @@ async function shutdownDesktop(): Promise<void> {
     logger.error("external.search_bridge_cleanup_failed");
   }
 
-  const supervisor = ownership.supervisor;
-  ownership.supervisor = undefined;
-  if (supervisor !== undefined) {
-    try {
-      await supervisor.shutdownGracefully(shutdownCommand());
-    } catch {
-      logger.error("desktop.utility_graceful_shutdown_failed");
-    }
-    supervisor.shutdown();
-  }
 
   const protocols = ownership.protocols;
   ownership.protocols = undefined;

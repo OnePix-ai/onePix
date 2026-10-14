@@ -15,6 +15,7 @@ export async function setupEnvironment(
   runtime: StandardPlanningRuntime,
 ): Promise<StandardContextV1> {
   const input = standardInputSchema.parse(inputValue);
+  const prepared = await services.composition?.prepare?.(runtime.taskId, signal);
   await services.workspace.prepare(runtime.taskId, signal);
   const template = parseStandardTemplateDescriptor(
     await services.templates.describe(input.template, signal),
@@ -26,12 +27,8 @@ export async function setupEnvironment(
   ) {
     throw standardPlanningStateFailure;
   }
-  const noProviderVisual = "mode" in input.visual &&
-    input.visual.mode === "none";
-  if ((template.category === "static") !== noProviderVisual) {
-    throw standardPlanningStateFailure;
-  }
   const parsed = standardContextSchema.safeParse({
+    ...(prepared ? { prepared_style: prepared.style, ...(prepared.recipes ? { prepared_recipes: prepared.recipes } : {}) } : {}),
     final_probe: null,
     final_video: null,
     input,

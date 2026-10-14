@@ -41,25 +41,9 @@ async function fixtureTree(): Promise<string> {
     `export const main = true;\n`);
   await writeFile(join(root, "apps", "desktop", "src", "utility", "agent", "service.ts"),
     `export const service = true;\n`);
-  await writeFile(join(root, "resources", "skills", "script-to-video.v1.json"),
-    JSON.stringify({
-      allowed_tools: [{ id: "media.render", version: "1.0.0" }],
-      approval_policy: "explicit-before-start",
-      execution: {
-        allowed_commands: [{ id: "media.render", version: "1.0.0" }],
-        completion_artifact_kinds: ["video"],
-        max_retries: 1,
-        max_turns: 4,
-        worker_role: "script-to-video-worker",
-      },
-      id: "script-to-video",
-      input_schema: { type: "object" },
-      instructions: "Plan.",
-      output_schema: { type: "object" },
-      retrieval_scopes: ["project"],
-      schema_version: 1,
-      version: "1.0.0",
-    }),
+  await cp(
+    join(resolve(import.meta.dirname, "../.."), "resources", "skills", "script-to-video"),
+    join(root, "resources", "skills", "script-to-video"), { recursive: true },
   );
   return root;
 }
@@ -126,7 +110,7 @@ describe("agent-creation production scan", () => {
 
   it("rejects executable or code-bearing Skill manifests", async () => {
     const root = await fixtureTree();
-    await writeFile(join(root, "resources", "skills", "script-to-video.v1.json"),
+    await writeFile(join(root, "resources", "skills", "script-to-video", "skill.json"),
       JSON.stringify({
         allowed_tools: [{ id: "media.render", version: "1.0.0" }],
         approval_policy: "explicit-before-start",
@@ -174,7 +158,7 @@ describe("agent-creation production scan", () => {
 
     const malformed = await fixtureTree();
     await writeFile(
-      join(malformed, "resources", "skills", "script-to-video.v1.json"),
+      join(malformed, "resources", "skills", "script-to-video", "skill.json"),
       "{malformed",
     );
     await expect(scanAgentCreationProductionSources(malformed)).rejects.toThrow(/JSON|position/iu);

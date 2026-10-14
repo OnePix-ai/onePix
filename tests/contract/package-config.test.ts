@@ -407,8 +407,8 @@ async function buildInputManifest(
 async function createArchiveFixture(
   packageJson = validAppPackageJson,
 ): Promise<ArchiveFixture> {
-  const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
-  const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
+  const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-package-contract-")));
+  const archiveSource = await realpath(await mkdtemp(join(tmpdir(), "onepix-asar-contract-")));
   const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
   await Promise.all([
     mkdir(join(archiveSource, "out", "main"), { recursive: true }),
@@ -494,6 +494,7 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
     throw new Error(`Unsupported package fixture target: ${target}`);
   }
   const packagedRoot = packagedResourcesRoot(packageRoot);
+  await cp(join(repositoryRoot, "apps", "desktop", "out", "document-runtime"), join(packagedRoot, "document-runtime"), { recursive: true });
   await cp(
     join(repositoryRoot, "resources", "compiled-skills"),
     join(packagedRoot, "compiled-skills"),
@@ -502,6 +503,15 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
   await cp(join(repositoryRoot, ".cache", "ffmpeg", target), join(packagedRoot, "ffmpeg"), {
     recursive: true,
   });
+  // Fresh fixture uses the reviewed package subset; installed binaries and source cache stay unchanged.
+  // The unchanged verifier hashes and probes these actual binaries against every declared capability.
+  const reviewedFfmpeg = JSON.parse(await readFile(join(repositoryRoot, "resources/runtime/ffmpeg/manifest.json"), "utf8"));
+  await writeFile(join(packagedRoot, "ffmpeg/manifest.json"), JSON.stringify({
+    ffmpegVersion: reviewedFfmpeg.ffmpegVersion,
+    record: reviewedFfmpeg.targets[target],
+    schemaVersion: reviewedFfmpeg.schemaVersion,
+    target,
+  }));
   await cp(
     join(repositoryRoot, ".cache", "native-fs-guard", target),
     join(packagedRoot, "native", "onepix-fs-guard"),
@@ -1283,6 +1293,7 @@ describe("desktop package configuration", () => {
       perMachine: false,
     });
     expect(config.extraResources).toEqual([
+      {from: "out/document-runtime", to: "document-runtime"},
       {
         from: "../../resources/compiled-skills",
         to: "compiled-skills",
@@ -1340,7 +1351,7 @@ describe("desktop package configuration", () => {
       },
       { from: "../../resources/templates", to: "templates" },
     ]);
-    expect(config.files).toEqual(["out/**", "package.json", "!node_modules/**"]);
+    expect(config.files).toEqual(["out/**", "!out/document-runtime/**", "package.json", "!node_modules/**"]);
     expect(config.files.join("\n")).not.toMatch(/python|\.py/i);
 
     const rootPackage = JSON.parse(await readFile(rootPackagePath, "utf8")) as RootPackage;
@@ -1373,7 +1384,6 @@ describe("desktop package configuration", () => {
       "desktop-workflows:gate": "node scripts/run-desktop-workflows-gate.mjs",
       "desktop-workflows:scan": "node scripts/run-desktop-workflows-production-scan.mjs",
       "history-storage:gate": "node scripts/run-history-storage-gate.mjs",
-      "history-storage:legacy": "node scripts/run-history-storage-legacy-compatibility.mjs",
       "history-storage:scan": "node scripts/run-history-storage-production-scan.mjs",
       "history-workbench:check": "node scripts/run-history-workbench-check.mjs",
       "history-workbench:scan": "node scripts/run-history-workbench-production-scan.mjs",
@@ -1392,7 +1402,7 @@ describe("desktop package configuration", () => {
       "test:media-resources:coverage":
         "vitest run --config vitest.media-resources.coverage.config.ts",
       "test:media-resources:unit":
-        "vitest run packages/resources/test packages/media/test packages/model-ports/test packages/tools/test tests/contract/media-resources-legacy-template.contract.test.ts tests/contract/media-resources-golden.contract.test.ts tests/contract/production-templates.test.ts tests/contract/ffmpeg-supply-chain.test.ts",
+        "vitest run packages/resources/test packages/media/test packages/model-ports/test packages/tools/test tests/contract/media-resources-golden.contract.test.ts tests/contract/production-templates.test.ts tests/contract/ffmpeg-supply-chain.test.ts",
       "test:standard-pipeline": "node scripts/run-standard-pipeline-tests.mjs",
       "test:standard-pipeline:canonical":
         "node scripts/run-standard-pipeline-canonical.mjs",
@@ -1469,8 +1479,8 @@ describe("desktop package configuration", () => {
   });
 
   it("extracts canonical entries from archives with Windows lookup separators", async () => {
-    const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
-    const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
+    const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-package-contract-")));
+    const archiveSource = await realpath(await mkdtemp(join(tmpdir(), "onepix-asar-contract-")));
     const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
     const entries = [
       ["out", "main", "index.js", "export {};"],
@@ -2189,7 +2199,7 @@ ${cleanupScript}
   );
 
   it("rejects Python from a package fixture", async () => {
-    const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
+    const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-package-contract-")));
     const forbiddenFile = join(fixtureRoot, "resources", "app", "forbidden.py");
     await mkdir(dirname(forbiddenFile), { recursive: true });
     await writeFile(forbiddenFile, "print('not allowed')\n", "utf8");
@@ -2208,8 +2218,8 @@ ${cleanupScript}
   });
 
   it("rejects Python invocation inside an allowed Main entry", async () => {
-    const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
-    const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
+    const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-package-contract-")));
+    const archiveSource = await realpath(await mkdtemp(join(tmpdir(), "onepix-asar-contract-")));
     const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
     await Promise.all([
       mkdir(join(archiveSource, "out", "main"), { recursive: true }),
@@ -3913,8 +3923,8 @@ ${cleanupScript}
   }, 60_000);
 
   it("does not treat inert text or third-party license prose as a Python invocation", async () => {
-    const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
-    const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
+    const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-package-contract-")));
+    const archiveSource = await realpath(await mkdtemp(join(tmpdir(), "onepix-asar-contract-")));
     const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
     await Promise.all([
       mkdir(join(archiveSource, "out", "main"), { recursive: true }),
@@ -4078,8 +4088,8 @@ ${cleanupScript}
   }, 60_000);
 
   it("rejects application files outside the sealed ASAR allowlist", async () => {
-    const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
-    const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
+    const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-package-contract-")));
+    const archiveSource = await realpath(await mkdtemp(join(tmpdir(), "onepix-asar-contract-")));
     const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
     await Promise.all([
       mkdir(join(archiveSource, "out", "main"), { recursive: true }),

@@ -43,6 +43,7 @@ interface MutationBase {
 }
 
 export type TaskResourceUsageMutationV1 =
+  | MutationBase & { readonly kind: "planning-unavailable" }
   | MutationBase & {
       readonly epoch_id: string;
       readonly kind: "generation-request";
@@ -231,6 +232,9 @@ function applyMutation(
   let tokenReported = current.token_reported_requests;
 
   switch (mutation.kind) {
+    case "planning-unavailable":
+      snapshot = parseSnapshot({...snapshot, planning_measurements: "unavailable"});
+      break;
     case "generation-request": {
       if (
         requests.length >= MAX_REQUESTS ||
@@ -564,6 +568,9 @@ function parseMutation(value: unknown): TaskResourceUsageMutationV1 {
   if (!isPlainObject(value) || typeof value.kind !== "string") throw new StorageFailure();
   const idempotencyKey = parsePattern(value.idempotency_key, OBSERVATION_KEY);
   switch (value.kind) {
+    case "planning-unavailable":
+      if (!hasExactKeys(value, ["idempotency_key", "kind"])) throw new StorageFailure();
+      return Object.freeze({idempotency_key: idempotencyKey, kind: "planning-unavailable"});
     case "generation-request":
       if (!hasExactKeys(value, [
         "epoch_id", "idempotency_key", "kind", "monotonic_ms", "request_key",
@@ -775,6 +782,7 @@ function mutationDigest(mutation: TaskResourceUsageMutationV1): string {
         };
       case "active-start":
         return { interval_key: mutation.interval_key, kind: mutation.kind };
+      case "planning-unavailable":
       case "active-stop":
         return { kind: mutation.kind };
       case "cache":

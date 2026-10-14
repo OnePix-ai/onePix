@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants, lstatSync, realpathSync } from "node:fs";
-import { lstat, open, type FileHandle } from "node:fs/promises";
+import { link, lstat, mkdir, open, unlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const MAX_TEMPLATE_BLOB_BYTES = 32 * 1_024 * 1_024;
@@ -301,6 +301,96 @@ export async function openPinnedFile(
       throw error;
     }
     throw new BundleStorageError();
+  }
+}
+
+/** Create-only publication under the same guarded namespace used by bundle reads. */
+export async function publishPinnedFile(
+  resourcesRoot: string,
+  segments: readonly string[],
+  input: Uint8Array,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  checkAbort(signal);
+  validateSegments(segments);
+  if (!(input instanceof Uint8Array) || input.byteLength > maxBytes ||
+      !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_TEMPLATE_BLOB_BYTES) {
+    throw new BundleStorageError();
+  }
+  const bytes = new Uint8Array(input);
+  const expectedDigest = createHash("sha256").update(bytes).digest("hex");
+  const root = pinResourcesRoot(resourcesRoot);
+  const path = join(root, ...segments);
+  assertContained(root, path);
+  const guards: DirectoryGuard[] = [];
+  const handles: HandleState[] = [];
+  let temporary: string | undefined;
+  let temporaryIdentity: FileIdentity | undefined;
+  const readExisting = async () => {
+    const opened = await openPinnedFile(root, segments, maxBytes, bytes.byteLength, signal);
+    try {
+      if (opened.sha256 !== expectedDigest) throw new BundleStorageError();
+    } finally { await opened.close(); }
+  };
+  const removeTemporary = async () => {
+    if (!temporary || !temporaryIdentity) return;
+    await assertDirectoriesStable(guards);
+    const metadata = await lstat(temporary).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (metadata && (!metadata.isFile() || metadata.isSymbolicLink() || !sameIdentity(metadata, temporaryIdentity))) {
+      throw new BundleStorageError();
+    }
+    if (metadata) await unlink(temporary);
+    temporary = undefined;
+  };
+  try {
+    const directories = [root, ...segments.slice(0, -1).map((_, index) => join(root, ...segments.slice(0, index + 1)))];
+    for (const [index, directory] of directories.entries()) {
+      await assertDirectoriesStable(guards);
+      checkAbort(signal);
+      if (index !== 0) {
+        await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "EEXIST") throw error;
+        });
+      }
+      const guard = await openDirectory(directory, signal);
+      guards.push(guard);
+      handles.push({ closed: false, handle: guard.handle });
+      await assertDirectoriesStable(guards);
+    }
+    const exists = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (exists) { await readExisting(); return; }
+    await assertDirectoriesStable(guards);
+    checkAbort(signal);
+    temporary = join(guards.at(-1)!.path, `.onepix-publish-${randomUUID()}`);
+    const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollowFlag(), 0o600);
+    const state = { closed: false, handle };
+    handles.push(state);
+    const created = await handle.stat();
+    temporaryIdentity = { dev: created.dev, ino: created.ino };
+    if (!created.isFile() || created.nlink !== 1) throw new BundleStorageError();
+    await assertDirectoriesStable(guards);
+    await handle.writeFile(bytes);
+    await handle.sync();
+    await assertOpenedFile(handle, temporary, temporaryIdentity, bytes.byteLength);
+    await handle.close(); state.closed = true;
+    await assertDirectoriesStable(guards);
+    checkAbort(signal);
+    await link(temporary, path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    await removeTemporary();
+    await assertDirectoriesStable(guards);
+    for (const guard of [...guards].reverse()) await guard.handle.sync();
+    await readExisting();
+  } finally {
+    try { await removeTemporary(); } finally { await closeHandles(handles); }
   }
 }
 

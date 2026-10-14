@@ -18,6 +18,7 @@ export interface NormalizedSupplyChainComponent {
   readonly kind: SupplyChainComponentKind;
   readonly license: string;
   readonly name: string;
+  readonly metadata_origin?: "reviewed-source-manifest";
   readonly reviewed: boolean;
   readonly source: string | null;
   readonly version: string;

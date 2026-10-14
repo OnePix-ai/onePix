@@ -13,6 +13,7 @@ interface TimedEvent {
 export type AgentSessionEvent =
   | (TimedEvent & { readonly type: "assembly.started" })
   | (TimedEvent & { readonly type: "planning.started" })
+  | (TimedEvent & { readonly type: "planning.refused" })
   | (TimedEvent & { readonly bundle: AgentPlanBundleV1; readonly type: "planning.completed" })
   | (TimedEvent & { readonly type: "session.rejected" })
   | (TimedEvent & { readonly type: "session.stale" })
@@ -57,6 +58,8 @@ function nextSession(
     ...(session.bundle === undefined ? {} : { bundle: session.bundle }),
     created_at: session.created_at,
     goal_request: session.goal_request,
+    ...(session.planning_admission === undefined ? {} : {planning_admission: session.planning_admission}),
+    ...(session.authoritative_goal_digest === undefined ? {} : {authoritative_goal_digest: session.authoritative_goal_digest}),
     revision: session.revision + 1,
     schema_version: 1 as const,
     status,
@@ -72,6 +75,18 @@ export function reduceAgentSession(
 ): AgentSessionV1 {
   const current = agentSessionSchema.parse(session);
   switch (event.type) {
+    case "planning.refused":
+      assertStatus(current, ["idle"], event);
+      if (!current.planning_admission || current.authoritative_goal_digest || current.revision !== 0) {
+        throw Error("planning_original_session_not_claimable");
+      }
+      return nextSession(current, event, "failed", {
+        error: {
+          code: "unavailable",
+          diagnostic: { schema_version: 1, stage: "context_assembly", reason: "agent_unavailable" },
+          retryable: true,
+        },
+      });
     case "assembly.started":
       assertStatus(current, ["idle"], event);
       return nextSession(current, event, "assembling");

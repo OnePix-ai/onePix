@@ -18,8 +18,10 @@ export type RenderStyleAgentAdapterErrorCode =
   | "stale_catalog";
 
 export class RenderStyleAgentAdapterError extends Error {
-  constructor(readonly code: RenderStyleAgentAdapterErrorCode) {
+  readonly code: RenderStyleAgentAdapterErrorCode;
+  constructor(code: RenderStyleAgentAdapterErrorCode) {
     super("Agent render style proposal failed");
+    this.code = code;
     this.name = "RenderStyleAgentAdapterError";
   }
 }

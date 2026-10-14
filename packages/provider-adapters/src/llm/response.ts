@@ -30,11 +30,12 @@ function isSafeProviderHeaderName(name: string): boolean {
   ].includes(name.replace(/[^A-Za-z0-9]/gu, "").toLowerCase());
 }
 
-const providerUsageSchema = z.object({
+const providerUsageCountsSchema = z.object({
   completion_tokens: z.number().int().safe().nonnegative(),
   prompt_tokens: z.number().int().safe().nonnegative(),
   total_tokens: z.number().int().safe().nonnegative(),
-}).strict().superRefine((usage, context) => {
+});
+const providerUsageSchema = providerUsageCountsSchema.strict().superRefine((usage, context) => {
   if (usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -61,6 +62,47 @@ export const openAiChatCompletionSchema = z.object({
   usage: providerUsageSchema.optional(),
 }).strict();
 
+// External metadata is not part of the canonical response or an authority source.
+// Explicit unsupported outputs must be rejected before projecting the text fields.
+const chatCompletionWireSchema = z.object({
+  choices: z.array(z.object({
+    finish_reason: z.literal("stop"),
+    index: z.literal(0),
+    message: z.object({
+      content: z.string(),
+      role: z.literal("assistant"),
+      refusal: z.union([z.null(), z.literal("")]).optional(),
+      tool_calls: z.array(z.never()).max(0).nullish(),
+      function_call: z.null().optional(),
+      audio: z.null().optional(),
+    }),
+  })).length(1),
+  model: z.string().min(1).max(256),
+  usage: providerUsageCountsSchema.nullish(),
+});
+
+function decodeChatCompletionWire(value: unknown) {
+  const pending: unknown[] = [value];
+  while (pending.length) {
+    const current = pending.pop();
+    if (current === null || typeof current !== "object") continue;
+    for (const [key, child] of Object.entries(current)) {
+      if (["__proto__", "constructor", "prototype"].includes(key)) throw invalidResponse();
+      pending.push(child);
+    }
+  }
+  const wire = chatCompletionWireSchema.parse(value);
+  return openAiChatCompletionSchema.parse({
+    choices: wire.choices.map(choice => ({
+      finish_reason: choice.finish_reason,
+      index: choice.index,
+      message: {content: choice.message.content, role: choice.message.role},
+    })),
+    model: wire.model,
+    ...(wire.usage == null ? {} : {usage: wire.usage}),
+  });
+}
+
 export const openAiModelsListSchema = z.object({
   data: z.array(z.object({
     id: z.string().min(1).max(256),
@@ -79,7 +121,7 @@ export function parseLlmChatResponse(
     const authority = validateLlmRequestAuthority(binding, profile, request);
     const snapshot = snapshotLlmHttpResponse(response);
     if (snapshot.status < 200 || snapshot.status >= 300) throw invalidResponse();
-    const parsed = openAiChatCompletionSchema.parse(
+    const parsed = decodeChatCompletionWire(
       parseBoundedProviderJson(snapshot.body),
     );
     const choice = parsed.choices[0]!;

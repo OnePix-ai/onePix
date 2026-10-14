@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 
-pub const OUTPUT_DIRECTORY_NAME: &str = "生成结果";
+pub const OUTPUT_DIRECTORY_NAME: &str = "onepix-output";
 pub const STAGING_PARENT_NAME: &str = ".onepix-staging-v1";
 pub const INTERNAL_MARKER_NAME: &str = ".onepix-publication.json";
 pub const FIXED_SLOT_COUNT: u8 = 32;
@@ -33,7 +33,7 @@ pub enum PublicationErrorKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeOutcome {
-    AlreadyCommittedExact(CommittedReceipt),
+    ExactPublicationProof(CommittedReceipt),
     Conflict,
 }
 
@@ -80,6 +80,7 @@ pub struct PublicationRequest {
     pub protocol_version: String,
     pub project_id: String,
     pub task_id: String,
+    pub output_owner_task_id: String,
     pub attempt_id: String,
     pub slot: u8,
     pub manifest_sha256: String,
@@ -93,6 +94,7 @@ pub struct CommittedReceipt {
 
 #[derive(Debug)]
 pub struct GuardedProjectRoot {
+    _ancestors:Vec<File>,
     parent: File,
     name: CString,
     root: File,
@@ -112,10 +114,12 @@ impl GuardedProjectRoot {
             .ok_or_else(|| PublicationError::before(PublicationErrorKind::InvalidRoot))?;
         let name = c_string(leaf)
             .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRoot))?;
-        let parent = platform::open_project_root(parent_path).map_err(map_root_native)?;
+        let (parent,mut ancestors) = platform::retained_root(parent_path).map_err(map_root_native)?;
         let root = platform::open_dir_at(&parent, &name).map_err(map_root_native)?;
         let root_identity = platform::identity(&root).map_err(map_root_native)?;
+        ancestors.push(platform::pin_directory(&root).map_err(map_root_native)?);
         Ok(Self {
+            _ancestors:ancestors,
             parent,
             name,
             root,
@@ -132,15 +136,20 @@ impl GuardedProjectRoot {
         request: &PublicationRequest,
         artifacts: &[ArtifactSpec],
     ) -> Result<ProbeOutcome, PublicationError> {
-        self.probe_committed_exact_inner(request, artifacts, || {})
+        self.probe_exact_inner(request, artifacts, false, || {})
     }
 
-    fn probe_committed_exact_inner(
-        &self,
-        request: &PublicationRequest,
-        artifacts: &[ArtifactSpec],
-        before_final_revalidation: impl FnOnce(),
-    ) -> Result<ProbeOutcome, PublicationError> {
+    pub fn reconcile_original(&self, request:&PublicationRequest, artifacts:&[ArtifactSpec])->Result<ProbeOutcome,PublicationError>{
+        self.probe_exact_inner(request,artifacts,true,||{})
+    }
+    #[cfg(test)]
+    fn probe_committed_exact_inner(&self,request:&PublicationRequest,artifacts:&[ArtifactSpec],before_final_revalidation:impl FnOnce())->Result<ProbeOutcome,PublicationError>{
+        self.probe_exact_inner(request,artifacts,false,before_final_revalidation)
+    }
+    fn probe_exact_inner(
+        &self,request:&PublicationRequest,artifacts:&[ArtifactSpec],reconcile:bool,
+        before_final_revalidation:impl FnOnce(),
+    )->Result<ProbeOutcome,PublicationError>{
         validate_request(request)?;
         crate::protocol::validate_manifest(artifacts)
             .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRequest))?;
@@ -159,9 +168,26 @@ impl GuardedProjectRoot {
         if !probe_same_volume(self.root_identity, output_identity)? {
             return Ok(ProbeOutcome::Conflict);
         }
+        let owner_name = CString::new(request.output_owner_task_id.as_bytes()).expect("validated owner");
+        let owner = match platform::open_dir_at(&output, &owner_name) {
+            Ok(root) => root,
+            Err(error) if is_expected_probe_mismatch(error) => return Ok(ProbeOutcome::Conflict),
+            Err(error) => return Err(map_probe_native(error)),
+        };
+        let Some(owner_identity) = probe_identity(&owner)? else { return Ok(ProbeOutcome::Conflict); };
+        let media_name = CString::new("media").expect("fixed media name");
+        let media = match platform::open_dir_at(&owner, &media_name) {
+            Ok(root) => root,
+            Err(error) if is_expected_probe_mismatch(error) => return Ok(ProbeOutcome::Conflict),
+            Err(error) => return Err(map_probe_native(error)),
+        };
+        let Some(media_identity) = probe_identity(&media)? else { return Ok(ProbeOutcome::Conflict); };
+        if !probe_same_volume(self.root_identity, owner_identity)? || !probe_same_volume(self.root_identity, media_identity)? {
+            return Ok(ProbeOutcome::Conflict);
+        }
         let task_name = CString::new(request.task_id.as_bytes())
             .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRequest))?;
-        let final_root = match platform::open_dir_at(&output, &task_name) {
+        let final_root = match platform::open_dir_at(&media, &task_name) {
             Ok(root) => root,
             Err(error) if is_expected_probe_mismatch(error) => return Ok(ProbeOutcome::Conflict),
             Err(error) => return Err(map_probe_native(error)),
@@ -190,14 +216,42 @@ impl GuardedProjectRoot {
             Err(error) if is_expected_probe_mismatch(error) => return Ok(ProbeOutcome::Conflict),
             Err(error) => return Err(map_probe_native(error)),
         }
+        let staging_name=CString::new(STAGING_PARENT_NAME).unwrap();
+        let staging=platform::open_dir_at(&output,&staging_name).map_err(map_probe_native)?;
+        let staging_identity=platform::identity(&staging).map_err(map_probe_native)?;
+        let _pins=[&output,&owner,&media,&staging,&final_root].into_iter().map(platform::pin_directory).collect::<Result<Vec<_>,_>>().map_err(map_probe_native)?;
+        let proof=publication_proof_bytes(self.root_identity,&output,&owner,&media,&staging,&final_root,request,artifacts)?;
+        if !evidence_matches(&staging,&evidence_name(request,"prepared"),&proof)? {
+            return Err(PublicationError::retained(PublicationErrorKind::Failed));
+        }
+        if reconcile {
+            // Original effect only: no fresh reservation, rename, or publication.
+            flush_exact_tree(&final_root,artifacts)?;
+            for directory in [&staging,&media,&owner,&output,&self.root] {
+                sync_publication_directory(directory).map_err(map_retained_native)?;
+            }
+            if !probe_revalidate(&media,&task_name,final_identity,true)? || !marker_matches(&final_root,self.root_identity,request)? {
+                return Err(PublicationError::retained(PublicationErrorKind::IdentityChanged));
+            }
+            for artifact in artifacts {if !artifact_matches(&final_root,self.root_identity,artifact)?{return Err(PublicationError::retained(PublicationErrorKind::IdentityChanged));}}
+            if publication_proof_bytes(self.root_identity,&output,&owner,&media,&staging,&final_root,request,artifacts)?!=proof{return Err(PublicationError::retained(PublicationErrorKind::IdentityChanged));}
+            write_evidence_once(&staging,&evidence_name(request,"durable"),&proof)?;
+        } else if !evidence_matches(&staging,&evidence_name(request,"durable"),&proof)? {
+            return Err(PublicationError::retained(PublicationErrorKind::Failed));
+        }
         before_final_revalidation();
-        if !probe_revalidate(&self.parent, &self.name, self.root_identity, true)?
+        for artifact in artifacts {if !artifact_matches(&final_root,self.root_identity,artifact)?{return Ok(ProbeOutcome::Conflict);}}
+        if publication_proof_bytes(self.root_identity,&output,&owner,&media,&staging,&final_root,request,artifacts)?!=proof{return Ok(ProbeOutcome::Conflict);}
+        if !probe_revalidate(&output,&staging_name,staging_identity,true)?
+            || !probe_revalidate(&self.parent, &self.name, self.root_identity, true)?
             || !probe_revalidate(&self.root, &output_name, output_identity, true)?
-            || !probe_revalidate(&output, &task_name, final_identity, true)?
+            || !probe_revalidate(&output, &owner_name, owner_identity, true)?
+            || !probe_revalidate(&owner, &media_name, media_identity, true)?
+            || !probe_revalidate(&media, &task_name, final_identity, true)?
         {
             return Ok(ProbeOutcome::Conflict);
         }
-        Ok(ProbeOutcome::AlreadyCommittedExact(CommittedReceipt {
+        Ok(ProbeOutcome::ExactPublicationProof(CommittedReceipt {
             attempt_id: request.attempt_id.clone(),
             manifest_sha256: request.manifest_sha256.clone(),
         }))
@@ -238,10 +292,15 @@ fn probe_same_volume(
 
 #[derive(Debug)]
 pub struct PublicationSession {
+    _namespace_pins:Vec<File>,
     project: GuardedProjectRoot,
     request: PublicationRequest,
     output: File,
     output_identity: FileIdentity,
+    owner: File,
+    owner_identity: FileIdentity,
+    media: File,
+    media_identity: FileIdentity,
     staging: File,
     staging_identity: FileIdentity,
     slot: File,
@@ -276,6 +335,7 @@ struct AttemptMarker<'a> {
     protocol_version: &'a str,
     project_id: &'a str,
     task_id: &'a str,
+    output_owner_task_id: &'a str,
     attempt_id: &'a str,
     slot: u8,
     manifest_sha256: &'a str,
@@ -308,6 +368,14 @@ impl PublicationSession {
             platform::open_or_create_dir(&project.root, &output_name).map_err(map_before_native)?;
         let output_identity = platform::identity(&output).map_err(map_before_native)?;
         require_same_volume(project.root_identity, output_identity).map_err(map_before_native)?;
+        let owner_name = CString::new(request.output_owner_task_id.as_bytes()).expect("validated owner");
+        let owner = platform::open_or_create_dir(&output, &owner_name).map_err(map_before_native)?;
+        let owner_identity = platform::identity(&owner).map_err(map_before_native)?;
+        require_same_volume(project.root_identity, owner_identity).map_err(map_before_native)?;
+        let media_name = CString::new("media").expect("fixed media name");
+        let media = platform::open_or_create_dir(&owner, &media_name).map_err(map_before_native)?;
+        let media_identity = platform::identity(&media).map_err(map_before_native)?;
+        require_same_volume(project.root_identity, media_identity).map_err(map_before_native)?;
         let staging_name = CString::new(STAGING_PARENT_NAME).expect("fixed staging name");
         let staging =
             platform::open_or_create_dir(&output, &staging_name).map_err(map_before_native)?;
@@ -364,6 +432,7 @@ impl PublicationSession {
             protocol_version: &request.protocol_version,
             project_id: &request.project_id,
             task_id: &request.task_id,
+            output_owner_task_id: &request.output_owner_task_id,
             attempt_id: &request.attempt_id,
             slot: request.slot,
             manifest_sha256: &request.manifest_sha256,
@@ -377,10 +446,15 @@ impl PublicationSession {
         let marker_identity = platform::identity(&marker).map_err(map_retained_native)?;
         let marker_sha256: [u8; 32] = Sha256::digest(&marker_bytes).into();
         Ok(Self {
+            _namespace_pins: [&output,&owner,&media,&staging].into_iter().map(platform::pin_directory).collect::<Result<Vec<_>,_>>().map_err(map_retained_native)?,
             project,
             request,
             output,
             output_identity,
+            owner,
+            owner_identity,
+            media,
+            media_identity,
             staging,
             staging_identity,
             slot,
@@ -525,8 +599,8 @@ impl PublicationSession {
     pub fn commit_no_replace(self) -> Result<CommittedReceipt, PublicationError> {
         self.commit_inner(
             || Ok(()),
-            |staging, slot, output, task| {
-                platform::rename_no_replace(staging, slot, output, task).map_err(map_commit_native)
+            |source, staging, slot, output, task| {
+                platform::rename_open_no_replace(source,staging, slot, output, task).map_err(map_commit_native)
             },
         )
     }
@@ -536,16 +610,16 @@ impl PublicationSession {
         lifecycle: &SharedLifecycle,
         deadline: TotalDeadline,
     ) -> Result<CommittedReceipt, PublicationError> {
-        self.commit_inner(
+        let receipt = self.commit_inner(
             || Ok(()),
-            |staging, slot, output, task| {
+            |source, staging, slot, output, task| {
                 if deadline.is_expired() || !lifecycle.begin_rename() {
                     return Err(PublicationError::retained(PublicationErrorKind::Timeout));
                 }
-                match platform::rename_no_replace(staging, slot, output, task) {
+                match platform::rename_open_no_replace(source,staging, slot, output, task) {
                     Ok(())
                         if lifecycle.finish_rename_success()
-                            == crate::supervisor::RenameOutcome::Committed =>
+                            == crate::supervisor::RenameOutcome::Published =>
                     {
                         Ok(())
                     }
@@ -553,7 +627,11 @@ impl PublicationSession {
                     Err(error) => Err(map_commit_native(error)),
                 }
             },
-        )
+        )?;
+        if deadline.is_expired() || !lifecycle.mark_committed() {
+            return Err(PublicationError::retained(PublicationErrorKind::Timeout));
+        }
+        Ok(receipt)
     }
 
     fn commit_inner<B, L>(
@@ -563,7 +641,7 @@ impl PublicationSession {
     ) -> Result<CommittedReceipt, PublicationError>
     where
         B: FnOnce() -> Result<(), PublicationError>,
-        L: FnOnce(&File, &CString, &File, &CString) -> Result<(), PublicationError>,
+        L: FnOnce(&File, &File, &CString, &File, &CString) -> Result<(), PublicationError>,
     {
         if self.active.is_some() || self.artifacts.is_empty() {
             return Err(PublicationError::retained(
@@ -592,11 +670,23 @@ impl PublicationSession {
             .map_err(|_| PublicationError::retained(PublicationErrorKind::InvalidRequest))?;
         test_fail_if(FailurePoint::Rename)?;
         immediately_before_rename()?;
-        match linearize(&self.staging, &self.slot_name, &self.output, &task_name) {
+        self.revalidate_tree()?;
+        let proof=publication_proof_bytes(self.project.root_identity,&self.output,&self.owner,&self.media,&self.staging,&self.slot,&self.request,&listed)?;
+        write_evidence_once(&self.staging,&evidence_name(&self.request,"prepared"),&proof)?;
+        self.revalidate_tree()?;
+        match linearize(&self.slot,&self.staging, &self.slot_name, &self.media, &task_name) {
             Ok(()) => {
-                // The rename is the linearization point. A post-commit sync error
-                // can make recovery ambiguous but must never fabricate rollback.
-                let _ = platform::sync_dir(&self.output);
+                // Both namespace changes must persist before admitting a durable result.
+                // Any failure retains the original publication, even though it is visible.
+                sync_publication_directory(&self.staging).map_err(map_retained_native)?;
+                sync_publication_directory(&self.media).map_err(map_retained_native)?;
+                self.revalidate_published(&task_name)?;
+                self.verify_marker()?;
+                for artifact in &self.artifacts {
+                    self.verify_artifact(artifact)?;
+                }
+                write_evidence_once(&self.staging,&evidence_name(&self.request,"durable"),&proof)?;
+                self.revalidate_published(&task_name)?;
                 Ok(CommittedReceipt {
                     attempt_id: self.request.attempt_id,
                     manifest_sha256: self.request.manifest_sha256,
@@ -715,12 +805,14 @@ impl PublicationSession {
         paths.sort_by_key(|path| std::cmp::Reverse(path.matches('/').count()));
         for path in paths {
             let directory = self.open_directory(&path)?;
-            platform::sync_dir(&directory).map_err(map_retained_native)?;
+            sync_publication_directory(&directory).map_err(map_retained_native)?;
         }
-        platform::sync_dir(&self.slot).map_err(map_retained_native)?;
-        platform::sync_dir(&self.staging).map_err(map_retained_native)?;
-        platform::sync_dir(&self.output).map_err(map_retained_native)?;
-        platform::sync_dir(&self.project.root).map_err(map_retained_native)
+        sync_publication_directory(&self.slot).map_err(map_retained_native)?;
+        sync_publication_directory(&self.staging).map_err(map_retained_native)?;
+        sync_publication_directory(&self.media).map_err(map_retained_native)?;
+        sync_publication_directory(&self.owner).map_err(map_retained_native)?;
+        sync_publication_directory(&self.output).map_err(map_retained_native)?;
+        sync_publication_directory(&self.project.root).map_err(map_retained_native)
     }
 
     fn open_directory(&self, path: &str) -> Result<File, PublicationError> {
@@ -748,6 +840,16 @@ impl PublicationSession {
         Ok(directory)
     }
 
+    fn revalidate_published(&self, task: &CString) -> Result<(), PublicationError> {
+        platform::revalidate_at(&self.project.parent, &self.project.name, self.project.root_identity, true)
+            .and_then(|()| platform::revalidate_at(&self.project.root, &CString::new(OUTPUT_DIRECTORY_NAME).unwrap(), self.output_identity, true))
+            .and_then(|()| platform::revalidate_at(&self.output, &CString::new(self.request.output_owner_task_id.as_bytes()).unwrap(), self.owner_identity, true))
+            .and_then(|()| platform::revalidate_at(&self.owner, &CString::new("media").unwrap(), self.media_identity, true))
+            .and_then(|()| platform::revalidate_at(&self.output, &CString::new(STAGING_PARENT_NAME).unwrap(), self.staging_identity, true))
+            .and_then(|()| platform::revalidate_at(&self.media, task, self.slot_identity, true))
+            .map_err(map_retained_native)
+    }
+
     fn revalidate_tree(&self) -> Result<(), PublicationError> {
         let output_name = CString::new(OUTPUT_DIRECTORY_NAME).expect("fixed output name");
         let staging_name = CString::new(STAGING_PARENT_NAME).expect("fixed staging name");
@@ -761,6 +863,13 @@ impl PublicationSession {
             platform::revalidate_at(&self.project.root, &output_name, self.output_identity, true)
         })
         .and_then(|()| {
+            let name = CString::new(self.request.output_owner_task_id.as_bytes()).expect("validated owner");
+            platform::revalidate_at(&self.output, &name, self.owner_identity, true)
+        })
+        .and_then(|()| {
+            platform::revalidate_at(&self.owner, &CString::new("media").unwrap(), self.media_identity, true)
+        })
+        .and_then(|()| {
             platform::revalidate_at(&self.output, &staging_name, self.staging_identity, true)
         })
         .and_then(|()| {
@@ -770,11 +879,60 @@ impl PublicationSession {
     }
 }
 
+fn evidence_name(request:&PublicationRequest,phase:&str)->CString{
+    let identity=serde_json::to_vec(&serde_json::json!([request.project_id,request.output_owner_task_id,request.task_id,request.attempt_id,request.slot,request.manifest_sha256])).unwrap();
+    CString::new(format!("publication-{:x}.{phase}.json",Sha256::digest(identity))).unwrap()
+}
+fn publication_proof_bytes(root:FileIdentity,output:&File,owner:&File,media:&File,staging:&File,final_root:&File,request:&PublicationRequest,artifacts:&[ArtifactSpec])->Result<Vec<u8>,PublicationError>{
+    let mut objects=Sha256::new();
+    for artifact in artifacts {
+        let parts=split_artifact_path(&artifact.relative_path)?;
+        let mut parent=final_root.try_clone().map_err(|_|PublicationError::retained(PublicationErrorKind::Failed))?;
+        for part in &parts[..parts.len()-1] {parent=platform::open_dir_at(&parent,part).map_err(map_retained_native)?;}
+        let file=platform::open_regular_at(&parent,parts.last().unwrap()).map_err(map_retained_native)?;
+        objects.update(artifact.relative_path.as_bytes());objects.update([0]);
+        objects.update(platform::opaque(platform::identity(&file).map_err(map_retained_native)?));objects.update([0]);
+    }
+    let identity=|file:&File|platform::identity(file).map(platform::opaque).map_err(map_retained_native);
+    let marker=platform::open_regular_at(final_root,&CString::new(INTERNAL_MARKER_NAME).unwrap()).map_err(map_retained_native)?;
+    serde_json::to_vec(&serde_json::json!({"schema_version":2,"protocol_version":request.protocol_version,"project_id":request.project_id,"output_owner_task_id":request.output_owner_task_id,"task_id":request.task_id,"attempt_id":request.attempt_id,"slot":request.slot,"manifest_sha256":request.manifest_sha256,"root_identity":platform::opaque(root),"output_identity":identity(output)?,"owner_identity":identity(owner)?,"media_identity":identity(media)?,"staging_identity":identity(staging)?,"final_identity":identity(final_root)?,"marker_identity":identity(&marker)?,"artifact_identities_sha256":format!("{:x}",objects.finalize())})).map_err(|_|PublicationError::retained(PublicationErrorKind::Failed))
+}
+fn evidence_matches(parent:&File,name:&CString,expected:&[u8])->Result<bool,PublicationError>{
+    let file=match platform::open_regular_at(parent,name){Ok(file)=>file,Err(NativeError::NotFound)=>return Ok(false),Err(error)=>return Err(map_retained_native(error))};
+    let identity=platform::identity(&file).map_err(map_retained_native)?;
+    let mut bytes=Vec::new();file.take(8193).read_to_end(&mut bytes).map_err(|_|PublicationError::retained(PublicationErrorKind::Failed))?;
+    if bytes!=expected{return Ok(false)}
+    platform::revalidate_at(parent,name,identity,false).map_err(map_retained_native)?;Ok(true)
+}
+fn write_evidence_once(parent:&File,name:&CString,bytes:&[u8])->Result<(),PublicationError>{
+    match platform::create_file_exclusive(parent,name){
+        Ok(mut file)=>{file.write_all(bytes).and_then(|()|file.sync_all()).map_err(|_|PublicationError::retained(PublicationErrorKind::Failed))?;},
+        Err(NativeError::Exists)=>{if !evidence_matches(parent,name,bytes)?{return Err(PublicationError::retained(PublicationErrorKind::IdentityChanged))}let file=platform::open_regular_at(parent,name).map_err(map_retained_native)?;platform::sync_file(&file).map_err(map_retained_native)?;},
+        Err(error)=>return Err(map_retained_native(error)),
+    }
+    sync_publication_directory(parent).map_err(map_retained_native)?;
+    if !evidence_matches(parent,name,bytes)?{return Err(PublicationError::retained(PublicationErrorKind::IdentityChanged))}Ok(())
+}
+fn flush_exact_tree(root:&File,artifacts:&[ArtifactSpec])->Result<(),PublicationError>{
+    for artifact in artifacts {
+        let parts=split_artifact_path(&artifact.relative_path)?;
+        let mut parents=vec![root.try_clone().map_err(|_|PublicationError::retained(PublicationErrorKind::Failed))?];
+        for part in &parts[..parts.len()-1]{parents.push(platform::open_dir_at(parents.last().unwrap(),part).map_err(map_retained_native)?);}
+        let file=platform::open_regular_at(parents.last().unwrap(),parts.last().unwrap()).map_err(map_retained_native)?;
+        platform::sync_file(&file).map_err(map_retained_native)?;
+        for parent in parents.iter().rev(){sync_publication_directory(parent).map_err(map_retained_native)?;}
+    }
+    let marker=platform::open_regular_at(root,&CString::new(INTERNAL_MARKER_NAME).unwrap()).map_err(map_retained_native)?;
+    platform::sync_file(&marker).map_err(map_retained_native)?;
+    sync_publication_directory(root).map_err(map_retained_native)
+}
+
 fn validate_request(request: &PublicationRequest) -> Result<(), PublicationError> {
     if request.protocol_version != PROTOCOL_VERSION
         || request.slot >= FIXED_SLOT_COUNT
         || !valid_id(&request.project_id)
         || !valid_id(&request.task_id)
+        || !valid_id(&request.output_owner_task_id)
         || !valid_id(&request.attempt_id)
         || !valid_sha(&request.manifest_sha256)
     {
@@ -850,6 +1008,7 @@ fn marker_matches(
         protocol_version: &request.protocol_version,
         project_id: &request.project_id,
         task_id: &request.task_id,
+        output_owner_task_id: &request.output_owner_task_id,
         attempt_id: &request.attempt_id,
         slot: request.slot,
         manifest_sha256: &request.manifest_sha256,
@@ -1049,6 +1208,28 @@ thread_local! {
     static TEST_FAILURE_POINT: std::cell::Cell<Option<FailurePoint>> = const { std::cell::Cell::new(None) };
 }
 
+// Production dispatch remains the platform sync; tests observe/fail the exact descriptor call.
+#[cfg(not(test))]
+use crate::platform::sync_dir as sync_publication_directory;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SYNC_FAILURE_AT:std::cell::Cell<Option<usize>>=const{std::cell::Cell::new(None)};
+    static TEST_DIRECTORY_SYNCS: std::cell::RefCell<Vec<FileIdentity>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TEST_DIRECTORY_SYNC_FAILURE: std::cell::Cell<Option<FileIdentity>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn sync_publication_directory(directory: &File) -> Result<(), NativeError> {
+    let identity = platform::identity(directory)?;
+    TEST_DIRECTORY_SYNCS.with(|calls| calls.borrow_mut().push(identity));
+    if TEST_SYNC_FAILURE_AT.with(|at|at.get())==Some(TEST_DIRECTORY_SYNCS.with(|calls|calls.borrow().len())){return Err(NativeError::Io);}
+    if TEST_DIRECTORY_SYNC_FAILURE.with(|failure| failure.get() == Some(identity)) {
+        return Err(NativeError::Io);
+    }
+    platform::sync_dir(directory)
+}
+
 #[cfg(test)]
 fn test_fail_if(point: FailurePoint) -> Result<(), PublicationError> {
     TEST_FAILURE_POINT.with(|failure| {
@@ -1064,6 +1245,172 @@ fn test_fail_if(point: FailurePoint) -> Result<(), PublicationError> {
 #[cfg(not(test))]
 fn test_fail_if(_point: FailurePoint) -> Result<(), PublicationError> {
     Ok(())
+}
+
+#[cfg(test)]
+mod durability_tests {
+    use super::*;
+    use crate::protocol::canonical_manifest_sha256;
+    use std::path::PathBuf;
+    use std::process;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TEST_DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "onepix-rename-race-{}-{}-{}",
+                process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                TEST_DIRECTORY_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path).unwrap();
+            Self(std::fs::canonicalize(path).unwrap())
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            // Preserve original fixture bytes for failed and completed development trials.
+        }
+    }
+
+    #[test]
+    fn post_rename_namespace_failure_retains_published_bytes() {
+        for fail_source in [false, true] {
+            let project = TestDir::new();
+            let bytes = b"original";
+            let spec = ArtifactSpec::new(0, "manifest.json".into(), bytes.len() as u64,
+                format!("{:x}", Sha256::digest(bytes))).unwrap();
+            let request = PublicationRequest {
+                protocol_version: PROTOCOL_VERSION.into(), project_id: "project-a".into(),
+                task_id: "run-a".into(), output_owner_task_id: "owner-a".into(),
+                attempt_id: "attempt-a".into(), slot: 0,
+                manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
+            };
+            let mut session = PublicationSession::reserve(GuardedProjectRoot::open(&project.0).unwrap(), request.clone()).unwrap();
+            session.start_artifact(&spec).unwrap();
+            session.write_artifact(0, bytes).unwrap();
+            session.finish_artifact(0).unwrap();
+            let fail = if fail_source { session.staging_identity } else { session.media_identity };
+            let result = session.commit_inner(|| Ok(()), |source, from, name, to, target| {
+                platform::rename_open_no_replace(source, from, name, to, target).map_err(map_commit_native)?;
+                TEST_DIRECTORY_SYNC_FAILURE.with(|failure| failure.set(Some(fail)));
+                Ok(())
+            });
+            TEST_DIRECTORY_SYNC_FAILURE.with(|failure| failure.set(None));
+            let error = result.expect_err("atomic rename cannot swallow namespace sync failure");
+            assert!(error.is_retained());
+            assert_eq!(std::fs::read(project.0.join("onepix-output/owner-a/media/run-a/manifest.json")).unwrap(), bytes);
+            let observed=GuardedProjectRoot::open(&project.0).unwrap().probe_committed_exact(&request,std::slice::from_ref(&spec));
+            assert!(!matches!(observed,Ok(ProbeOutcome::ExactPublicationProof(_))),"pure observation must not promote a visible publication after failed durability");
+        }
+    }
+
+    #[test]
+    fn last_proof_name_flush_retains_and_original_reconcile_never_renames() {
+      let project=TestDir::new();let bytes=b"media";
+      let spec=ArtifactSpec::new(0,"clip.bin".into(),bytes.len() as u64,format!("{:x}",Sha256::digest(bytes))).unwrap();
+      let request=PublicationRequest{protocol_version:PROTOCOL_VERSION.into(),project_id:"project-a".into(),task_id:"run-a".into(),output_owner_task_id:"owner-a".into(),attempt_id:"attempt-a".into(),slot:0,manifest_sha256:canonical_manifest_sha256(std::slice::from_ref(&spec))};
+      let mut session=PublicationSession::reserve(GuardedProjectRoot::open(&project.0).unwrap(),request.clone()).unwrap();
+      session.start_artifact(&spec).unwrap();session.write_artifact(0,bytes).unwrap();session.finish_artifact(0).unwrap();
+      TEST_DIRECTORY_SYNCS.with(|calls|calls.borrow_mut().clear());TEST_SYNC_FAILURE_AT.with(|at|at.set(Some(10)));
+      assert!(session.commit_no_replace().unwrap_err().is_retained());TEST_SYNC_FAILURE_AT.with(|at|at.set(None));
+      let root=GuardedProjectRoot::open(&project.0).unwrap();
+      TEST_DIRECTORY_SYNCS.with(|calls|calls.borrow_mut().clear());
+      // Proof readability witnesses earlier media flush, never the last proof-name flush.
+      assert!(matches!(root.probe_committed_exact(&request,std::slice::from_ref(&spec)).unwrap(),ProbeOutcome::ExactPublicationProof(_)));
+      assert!(TEST_DIRECTORY_SYNCS.with(|calls|calls.borrow().is_empty()));
+      let final_path=project.0.join("onepix-output/owner-a/media/run-a");let before=platform::identity(&platform::open_root(&final_path).unwrap()).unwrap();
+      assert!(matches!(root.reconcile_original(&request,std::slice::from_ref(&spec)).unwrap(),ProbeOutcome::ExactPublicationProof(_)));
+      assert_eq!(before,platform::identity(&platform::open_root(&final_path).unwrap()).unwrap());
+      let wrong=PublicationRequest{attempt_id:"foreign-attempt".into(),..request.clone()};
+      assert!(!matches!(root.reconcile_original(&wrong,std::slice::from_ref(&spec)),Ok(ProbeOutcome::ExactPublicationProof(_))));
+      let staging=project.0.join("onepix-output/.staging");
+      let _=staging; // exact proof path is opened beneath retained output in the implementation.
+    }
+
+    #[test]
+    fn partial_terminal_proof_is_never_promoted_or_overwritten_by_original_reconcile(){
+      let project=TestDir::new();let bytes=b"original";let spec=ArtifactSpec::new(0,"manifest.json".into(),bytes.len() as u64,format!("{:x}",Sha256::digest(bytes))).unwrap();
+      let request=PublicationRequest{protocol_version:PROTOCOL_VERSION.into(),project_id:"project-a".into(),task_id:"run-a".into(),output_owner_task_id:"owner-a".into(),attempt_id:"attempt-a".into(),slot:0,manifest_sha256:canonical_manifest_sha256(std::slice::from_ref(&spec))};
+      let mut session=PublicationSession::reserve(GuardedProjectRoot::open(&project.0).unwrap(),request.clone()).unwrap();session.start_artifact(&spec).unwrap();session.write_artifact(0,bytes).unwrap();session.finish_artifact(0).unwrap();session.commit_no_replace().unwrap();
+      let name=evidence_name(&request,"durable");let path=project.0.join(OUTPUT_DIRECTORY_NAME).join(STAGING_PARENT_NAME).join(name.to_str().unwrap());std::fs::write(&path,b"{partial-original").unwrap();
+      let root=GuardedProjectRoot::open(&project.0).unwrap();TEST_DIRECTORY_SYNCS.with(|calls|calls.borrow_mut().clear());
+      assert!(root.probe_committed_exact(&request,std::slice::from_ref(&spec)).is_err());assert!(TEST_DIRECTORY_SYNCS.with(|calls|calls.borrow().is_empty()));
+      assert!(root.reconcile_original(&request,std::slice::from_ref(&spec)).unwrap_err().is_retained());assert_eq!(std::fs::read(&path).unwrap(),b"{partial-original");assert_eq!(std::fs::read(project.0.join("onepix-output/owner-a/media/run-a/manifest.json")).unwrap(),bytes);
+    }
+
+    #[test]
+    fn publication_flushes_owner_media_ancestors_and_retains_sync_failures() {
+        for existing_owner in [false, true] {
+            for failing_parent in [None, Some("media"), Some("owner")] {
+                let project = TestDir::new();
+                let owner_path = project.0.join("onepix-output/owner-a");
+                if existing_owner {
+                    std::fs::create_dir_all(&owner_path).unwrap();
+                    std::fs::write(owner_path.join("notes.txt"), b"existing notes").unwrap();
+                }
+                let bytes = br#"{"task_id":"run-a"}"#;
+                let spec = ArtifactSpec::new(0, "manifest.json".into(), bytes.len() as u64,
+                    format!("{:x}", Sha256::digest(bytes))).unwrap();
+                let request = PublicationRequest {
+                    protocol_version: PROTOCOL_VERSION.into(), project_id: "project-a".into(),
+                    task_id: "run-a".into(), output_owner_task_id: "owner-a".into(),
+                    attempt_id: "attempt-a".into(), slot: 0,
+                    manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
+                };
+                let mut session = PublicationSession::reserve(GuardedProjectRoot::open(&project.0).unwrap(), request.clone()).unwrap();
+                session.start_artifact(&spec).unwrap();
+                session.write_artifact(0, bytes).unwrap();
+                session.finish_artifact(0).unwrap();
+                let expected_order = vec![session.slot_identity, session.staging_identity,
+                    session.media_identity, session.owner_identity, session.output_identity, session.project.root_identity];
+                let fail_identity = match failing_parent {
+                    Some("media") => Some(session.media_identity),
+                    Some("owner") => Some(session.owner_identity),
+                    _ => None,
+                };
+                TEST_DIRECTORY_SYNCS.with(|calls| calls.borrow_mut().clear());
+                TEST_DIRECTORY_SYNC_FAILURE.with(|failure| failure.set(fail_identity));
+                let session_staging_identity = session.staging_identity;
+                let session_media_identity = session.media_identity;
+                let result = session.commit_no_replace();
+                TEST_DIRECTORY_SYNC_FAILURE.with(|failure| failure.set(None));
+                let observed = TEST_DIRECTORY_SYNCS.with(|calls| calls.borrow().clone());
+                let final_path = owner_path.join("media/run-a");
+                if let Some(failed) = fail_identity {
+                    let error = result.unwrap_err();
+                    assert!(error.is_retained());
+                    assert_eq!(error.kind(), PublicationErrorKind::Failed);
+                    let failure_index = expected_order.iter().position(|identity| *identity == failed).unwrap();
+                    assert_eq!(observed, expected_order[..=failure_index]);
+                    assert!(!final_path.exists());
+                    let staging = project.0.join(OUTPUT_DIRECTORY_NAME).join(STAGING_PARENT_NAME).join("slot-00");
+                    assert_eq!(std::fs::read(staging.join("manifest.json")).unwrap(), bytes);
+                    assert!(staging.join(INTERNAL_MARKER_NAME).is_file());
+                } else {
+                    let receipt = result.unwrap();
+                    assert_eq!(receipt.attempt_id, request.attempt_id);
+                    assert_eq!(receipt.manifest_sha256, request.manifest_sha256);
+                    let mut durable_order = expected_order;
+                    durable_order.extend([session_staging_identity, session_staging_identity, session_media_identity, session_staging_identity]);
+                    assert_eq!(observed, durable_order);
+                    assert_eq!(std::fs::read(final_path.join("manifest.json")).unwrap(), bytes);
+                    assert!(matches!(GuardedProjectRoot::open(&project.0).unwrap().probe_committed_exact(&request, &[spec]).unwrap(), ProbeOutcome::ExactPublicationProof(_)));
+                }
+                if existing_owner {
+                    assert_eq!(std::fs::read(owner_path.join("notes.txt")).unwrap(), b"existing notes");
+                }
+            }
+        }
+    }
+
 }
 
 #[cfg(all(test, unix))]
@@ -1095,7 +1442,77 @@ mod tests {
     }
     impl Drop for TestDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            // Preserve original fixture bytes for failed and completed development trials.
+        }
+    }
+
+    #[test]
+    fn publication_preserves_workspace_notes_and_legacy_media() {
+        let project = TestDir::new();
+        let owner = project.0.join("onepix-output/task-a");
+        std::fs::create_dir_all(&owner).unwrap();
+        std::fs::write(owner.join("notes.txt"), b"notes").unwrap();
+        std::fs::create_dir_all(project.0.join("生成结果/task-a")).unwrap();
+        std::fs::write(project.0.join("生成结果/task-a/old.mp4"), b"original").unwrap();
+        let bytes = br#"{"task_id":"task-a","result":"original"}"#;
+        let spec = ArtifactSpec::new(0, "manifest.json".into(), bytes.len() as u64,
+            format!("{:x}", Sha256::digest(bytes))).unwrap();
+        let request = PublicationRequest {
+            protocol_version: PROTOCOL_VERSION.into(), project_id: "project-a".into(),
+            task_id: "task-a".into(), output_owner_task_id: "task-a".into(), attempt_id: "attempt-a".into(), slot: 0,
+            manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
+        };
+        let mut session = PublicationSession::reserve(GuardedProjectRoot::open(&project.0).unwrap(), request.clone()).unwrap();
+        session.start_artifact(&spec).unwrap();
+        session.write_artifact(0, bytes).unwrap();
+        session.finish_artifact(0).unwrap();
+        session.commit_no_replace().unwrap();
+        assert_eq!(std::fs::read(owner.join("media/task-a/manifest.json")).unwrap(), bytes);
+        assert_eq!(std::fs::read(owner.join("notes.txt")).unwrap(), b"notes");
+        assert_eq!(std::fs::read(project.0.join("生成结果/task-a/old.mp4")).unwrap(), b"original");
+        assert!(matches!(GuardedProjectRoot::open(&project.0).unwrap().probe_committed_exact(&request, &[spec]).unwrap(), ProbeOutcome::ExactPublicationProof(_)));
+    }
+
+    #[test]
+    fn repeated_runs_bind_stable_owner_and_revalidate_media_parents() {
+        let project = TestDir::new();
+        for (index, run) in ["run-a", "run-b"].iter().enumerate() {
+            let bytes = format!("{{\"task_id\":\"{run}\"}}").into_bytes();
+            let spec = ArtifactSpec::new(0, "manifest.json".into(), bytes.len() as u64,
+                format!("{:x}", Sha256::digest(&bytes))).unwrap();
+            let request = PublicationRequest { protocol_version: PROTOCOL_VERSION.into(),
+                project_id: "global-or-project".into(), task_id: (*run).into(), output_owner_task_id: "stable-owner".into(),
+                attempt_id: format!("attempt-{index}"), slot: index as u8,
+                manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)) };
+            let mut session = PublicationSession::reserve(GuardedProjectRoot::open(&project.0).unwrap(), request.clone()).unwrap();
+            session.start_artifact(&spec).unwrap(); session.write_artifact(0, &bytes).unwrap(); session.finish_artifact(0).unwrap();
+            session.commit_no_replace().unwrap();
+            let root = GuardedProjectRoot::open(&project.0).unwrap();
+            assert!(matches!(root.probe_committed_exact(&request, std::slice::from_ref(&spec)).unwrap(), ProbeOutcome::ExactPublicationProof(_)));
+            let mut wrong_owner = request.clone(); wrong_owner.output_owner_task_id = "different-owner".into();
+            assert_eq!(root.probe_committed_exact(&wrong_owner, std::slice::from_ref(&spec)).unwrap(), ProbeOutcome::Conflict);
+            assert_eq!(std::fs::read(project.0.join(format!("onepix-output/stable-owner/media/{run}/manifest.json"))).unwrap(), bytes);
+        }
+        assert!(project.0.join("onepix-output/stable-owner/media/run-a/manifest.json").is_file());
+    }
+
+    #[test]
+    fn changed_owner_or_media_parent_before_commit_retains_original_staging() {
+        for changed in ["onepix-output/task-a", "onepix-output/task-a/media"] {
+            let project = TestDir::new(); let bytes = b"original";
+            let spec = ArtifactSpec::new(0, "manifest.json".into(), bytes.len() as u64, format!("{:x}", Sha256::digest(bytes))).unwrap();
+            let request = PublicationRequest { protocol_version: PROTOCOL_VERSION.into(), project_id: "project-a".into(),
+                task_id: "task-a".into(), output_owner_task_id: "task-a".into(), attempt_id: "attempt-a".into(), slot: 0,
+                manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)) };
+            let mut session = PublicationSession::reserve(GuardedProjectRoot::open(&project.0).unwrap(), request).unwrap();
+            session.start_artifact(&spec).unwrap(); session.write_artifact(0, bytes).unwrap(); session.finish_artifact(0).unwrap();
+            let error = session.commit_inner(|| {
+                std::fs::rename(project.0.join(changed), project.0.join("original-parent")).unwrap();
+                std::fs::create_dir_all(project.0.join(changed)).unwrap(); Ok(())
+            }, |_source, staging, slot, media, task| platform::rename_no_replace(staging, slot, media, task).map_err(map_commit_native)).unwrap_err();
+            assert_eq!(error.kind(), PublicationErrorKind::IdentityChanged); assert!(error.is_retained());
+            assert_eq!(std::fs::read(project.0.join(OUTPUT_DIRECTORY_NAME).join(STAGING_PARENT_NAME).join("slot-00/manifest.json")).unwrap(), bytes);
+            assert!(!project.0.join("onepix-output/task-a/media/task-a").exists());
         }
     }
 
@@ -1117,7 +1534,7 @@ mod tests {
             PublicationRequest {
                 protocol_version: PROTOCOL_VERSION.into(),
                 project_id: "project-a".into(),
-                task_id: "task-a".into(),
+                task_id: "task-a".into(), output_owner_task_id: "task-a".into(),
                 attempt_id: "attempt-a".into(),
                 slot: 0,
                 manifest_sha256: digest,
@@ -1127,7 +1544,7 @@ mod tests {
         session.start_artifact(&spec).unwrap();
         session.write_artifact(0, bytes).unwrap();
         session.finish_artifact(0).unwrap();
-        let target = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a");
+        let target = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a/media/task-a");
         let error = session
             .commit_inner(
                 || {
@@ -1135,7 +1552,7 @@ mod tests {
                         .and_then(|()| std::fs::write(target.join("owned.txt"), b"user"))
                         .map_err(|_| PublicationError::retained(PublicationErrorKind::Failed))
                 },
-                |staging, slot, output, task| {
+                |_source, staging, slot, output, task| {
                     platform::rename_no_replace(staging, slot, output, task)
                         .map_err(map_commit_native)
                 },
@@ -1184,7 +1601,7 @@ mod tests {
                 PublicationRequest {
                     protocol_version: PROTOCOL_VERSION.into(),
                     project_id: "project-a".into(),
-                    task_id: "task-a".into(),
+                    task_id: "task-a".into(), output_owner_task_id: "task-a".into(),
                     attempt_id: "attempt-a".into(),
                     slot: 0,
                     manifest_sha256: digest,
@@ -1242,7 +1659,7 @@ mod tests {
             assert!(!project
                 .0
                 .join(OUTPUT_DIRECTORY_NAME)
-                .join("task-a")
+                .join("task-a/media/task-a")
                 .exists());
             TEST_FAILURE_POINT.with(|failure| failure.set(None));
         }
@@ -1260,7 +1677,7 @@ mod tests {
             PublicationRequest {
                 protocol_version: PROTOCOL_VERSION.into(),
                 project_id: "project-a".into(),
-                task_id: "task-a".into(),
+                task_id: "task-a".into(), output_owner_task_id: "task-a".into(),
                 attempt_id: "attempt-a".into(),
                 slot: 0,
                 manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
@@ -1401,7 +1818,7 @@ mod tests {
             PublicationRequest {
                 protocol_version: PROTOCOL_VERSION.into(),
                 project_id: "project-a".into(),
-                task_id: "task-a".into(),
+                task_id: "task-a".into(), output_owner_task_id: "task-a".into(),
                 attempt_id: "attempt-a".into(),
                 slot: 0,
                 manifest_sha256: canonical_manifest_sha256(&[spec]),
@@ -1459,7 +1876,7 @@ mod tests {
                 PublicationRequest {
                     protocol_version: PROTOCOL_VERSION.into(),
                     project_id: "project-a".into(),
-                    task_id: "task-a".into(),
+                    task_id: "task-a".into(), output_owner_task_id: "task-a".into(),
                     attempt_id: "attempt-a".into(),
                     slot: 0,
                     manifest_sha256: "0".repeat(64),
@@ -1481,7 +1898,7 @@ mod tests {
             let request_for = |slot| PublicationRequest {
                 protocol_version: PROTOCOL_VERSION.into(),
                 project_id: "project-a".into(),
-                task_id: "task-a".into(),
+                task_id: "task-a".into(), output_owner_task_id: "task-a".into(),
                 attempt_id: format!("attempt-{slot}"),
                 slot,
                 manifest_sha256: "0".repeat(64),
@@ -1526,7 +1943,7 @@ mod tests {
             let request = PublicationRequest {
                 protocol_version: PROTOCOL_VERSION.into(),
                 project_id: "project-a".into(),
-                task_id: "task-a".into(),
+                task_id: "task-a".into(), output_owner_task_id: "task-a".into(),
                 attempt_id: "attempt-a".into(),
                 slot: 0,
                 manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
@@ -1538,7 +1955,7 @@ mod tests {
             session.finish_artifact(0).unwrap();
             session.commit_no_replace().unwrap();
 
-            let final_root = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a");
+            let final_root = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a/media/task-a");
             match mutation {
                 "none" => {}
                 "extra" => std::fs::write(final_root.join("extra.txt"), b"extra").unwrap(),
@@ -1563,7 +1980,7 @@ mod tests {
                 .probe_committed_exact(&request, std::slice::from_ref(&spec))
                 .unwrap();
             if mutation == "none" {
-                assert!(matches!(outcome, ProbeOutcome::AlreadyCommittedExact(_)));
+                assert!(matches!(outcome, ProbeOutcome::ExactPublicationProof(_)));
             } else {
                 assert_eq!(outcome, ProbeOutcome::Conflict, "{mutation}");
             }
@@ -1585,7 +2002,7 @@ mod tests {
         let request = PublicationRequest {
             protocol_version: PROTOCOL_VERSION.into(),
             project_id: "project-a".into(),
-            task_id: "task-a".into(),
+            task_id: "task-a".into(), output_owner_task_id: "task-a".into(),
             attempt_id: "attempt-a".into(),
             slot: 0,
             manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
@@ -1596,7 +2013,7 @@ mod tests {
         session.write_artifact(0, bytes).unwrap();
         session.finish_artifact(0).unwrap();
         session.commit_no_replace().unwrap();
-        let final_root = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a");
+        let final_root = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a/media/task-a");
         let root = GuardedProjectRoot::open(&project.0).unwrap();
         let outcome = root
             .probe_committed_exact_inner(&request, std::slice::from_ref(&spec), || {
@@ -1637,7 +2054,7 @@ mod tests {
                 PublicationRequest {
                     protocol_version: PROTOCOL_VERSION.into(),
                     project_id: "project-a".into(),
-                    task_id: "task-a".into(),
+                    task_id: "task-a".into(), output_owner_task_id: "task-a".into(),
                     attempt_id: "attempt-a".into(),
                     slot: 0,
                     manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
@@ -1678,7 +2095,7 @@ mod tests {
             .join(OUTPUT_DIRECTORY_NAME)
             .join(STAGING_PARENT_NAME)
             .join("slot-00");
-        let final_root = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a");
+        let final_root = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a/media/task-a");
         assert!(slot.exists() || final_root.exists());
     }
 

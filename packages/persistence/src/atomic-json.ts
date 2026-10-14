@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   constants,
   fstatSync,
@@ -38,6 +38,56 @@ import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 
 export const MAX_JSON_BYTES = 1_048_576;
 export const STORAGE_FAILURE_MESSAGE = "Storage operation failed";
+
+declare const originalJsonBrand: unique symbol;
+/** Internal opaque observation; neither serialized state nor request authority. */
+export interface OriginalJsonObservation { readonly [originalJsonBrand]: true }
+interface OriginalJsonState {
+  readonly directory: DirectoryIdentityToken;
+  readonly fileName: string;
+  readonly file: FileIdentity;
+  readonly bytes: Buffer;
+}
+const originalJsonStates = new WeakMap<OriginalJsonObservation, OriginalJsonState>();
+
+export async function readObservedAtomicJson<T>(directory: string, fileName: string, parse: (value: unknown) => T, expectedDirectory: DirectoryIdentityToken): Promise<{value: T; observation: OriginalJsonObservation} | undefined> {
+  let observation: OriginalJsonObservation | undefined;
+  const value = await readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false, false, MAX_JSON_BYTES, state => {
+    observation = Object.freeze({}) as OriginalJsonObservation;
+    originalJsonStates.set(observation, state);
+  });
+  return value === undefined || observation === undefined ? undefined : {value, observation};
+}
+
+/** Pure bounded read; the digest binds exact original bytes without link recovery or writes. */
+export async function readAtomicJsonWithDigest<T>(directory:string,fileName:string,parse:(value:unknown)=>T,expected:DirectoryIdentityToken):Promise<{value:T;sha256:string}|undefined>{
+ let sha256:string|undefined;
+ const value=await readAtomicJsonFile(directory,fileName,parse,expected,false,false,MAX_JSON_BYTES,state=>{sha256=createHash("sha256").update(state.bytes).digest("hex");});
+ return value===undefined||sha256===undefined?undefined:{value,sha256};
+}
+
+/** Recheck the bounded original at the existing atomic writer's commit admission. */
+export async function replaceObservedAtomicJson(observation: OriginalJsonObservation, value: unknown, admit: () => Promise<void>, assertActive: () => void): Promise<void> {
+  const original = originalJsonStates.get(observation);
+  if (!original) throw new StorageFailure();
+  await writeAtomicJson(original.directory.realPath, original.fileName, value, original.directory, async () => {
+    await admit();
+    let matches = false;
+    await readAtomicJsonFile(original.directory.realPath, original.fileName, value => value, original.directory, false, false, MAX_JSON_BYTES, current => {
+      matches = current.file.dev === original.file.dev && current.file.ino === original.file.ino && current.bytes.equals(original.bytes);
+    });
+    if (!matches) throw new StorageFailure();
+    // Admission may itself await an OS ownership check. Recheck interruption
+    // synchronously in that owner after the last awaited byte read too.
+    await admit();
+    let finalMatches = false;
+    await readAtomicJsonFile(original.directory.realPath, original.fileName, value => value, original.directory, false, false, MAX_JSON_BYTES, current => {
+      finalMatches = current.file.dev === original.file.dev && current.file.ino === original.file.ino && current.bytes.equals(original.bytes);
+    });
+    if (!finalMatches) throw new StorageFailure();
+  }, assertActive);
+  originalJsonStates.delete(observation);
+}
 
 const MAX_CREATE_ONLY_JSON_BYTES = 8 * MAX_JSON_BYTES;
 const SAFE_FILE_NAME = /^[a-z][a-z0-9.-]{0,63}$/u;
@@ -133,6 +183,8 @@ export type AtomicJsonOwnedWriteOutcome =
     };
 
 export interface AtomicJsonCreateOnlyHooks {
+  readonly beforeLink?: () => Promise<void>;
+  readonly assertBeforeLink?: () => void;
   readonly afterLink?: (paths: AtomicJsonCreateOnlyPaths) => Promise<void>;
   readonly afterLinkBeforeSync?: (paths: AtomicJsonCreateOnlyPaths) => Promise<void>;
 }
@@ -282,8 +334,8 @@ export class StorageFailure extends Error {
   readonly code = "STORAGE_FAILED" as const;
   readonly retryable = false;
 
-  constructor() {
-    super(STORAGE_FAILURE_MESSAGE);
+  constructor(cause?: unknown) {
+    super(STORAGE_FAILURE_MESSAGE, cause === undefined ? undefined : { cause });
     this.name = "StorageFailure";
   }
 }
@@ -352,6 +404,12 @@ export class DirectoryGuard {
     };
   }
 
+  /** Trusted persistence/native handoff only. The guard owns this handle until native close. */
+  nativeOriginalHandle(): FileHandle {
+    if (this.#closed) throw new StorageFailure();
+    return this.#handle;
+  }
+
   async assertStable(allowEntryChurn = false): Promise<void> {
     try {
       await this.#assertStable(allowEntryChurn);
@@ -414,7 +472,7 @@ export function storageFailureRecord(): OnePixErrorRecord {
 }
 
 export function asStorageFailure(error: unknown): StorageFailure {
-  return error instanceof StorageFailure ? error : new StorageFailure();
+  return error instanceof StorageFailure ? error : new StorageFailure(error);
 }
 
 export function errorCode(error: unknown): string | undefined {
@@ -680,7 +738,8 @@ export async function readPrivateAtomicJson<T>(
  * Reads a create-only JSON authority and recovers the sole private hard link
  * left when its writer exited after publishing the target but before removing
  * the temporary name. A temporary file is never adopted when the target is
- * absent.
+ * absent. Sibling publications may change directory entries while the directory
+ * object and the requested target remain pinned and verified.
  */
 export async function readCreateOnlyAtomicJson<T>(
   directory: string,
@@ -688,6 +747,32 @@ export async function readCreateOnlyAtomicJson<T>(
   parse: (value: unknown) => T,
   expectedDirectory?: DirectoryIdentityToken,
   maximumBytes = MAX_JSON_BYTES,
+): Promise<T | undefined> {
+  return readCreateOnlyAtomicJsonFile(directory, fileName, parse, expectedDirectory, maximumBytes);
+}
+
+/** Return the exact bytes from this guarded read, preserving create-only link recovery. */
+export async function readCreateOnlyAtomicJsonBytes<T>(
+  directory: string,
+  fileName: string,
+  parse: (value: unknown) => T,
+  expectedDirectory?: DirectoryIdentityToken,
+  maximumBytes = MAX_JSON_BYTES,
+): Promise<{ value: T; bytes: Uint8Array } | undefined> {
+  let bytes: Uint8Array | undefined;
+  const value = await readCreateOnlyAtomicJsonFile(directory, fileName, parse, expectedDirectory, maximumBytes, state => {
+    bytes = new Uint8Array(state.bytes);
+  });
+  return value === undefined || bytes === undefined ? undefined : { value, bytes };
+}
+
+async function readCreateOnlyAtomicJsonFile<T>(
+  directory: string,
+  fileName: string,
+  parse: (value: unknown) => T,
+  expectedDirectory: DirectoryIdentityToken | undefined,
+  maximumBytes: number,
+  observe?: (state: OriginalJsonState) => void,
 ): Promise<T | undefined> {
   assertFileName(fileName);
   try {
@@ -703,6 +788,8 @@ export async function readCreateOnlyAtomicJson<T>(
       false,
       false,
       byteLimit,
+      observe,
+      true,
     );
   } catch (error) {
     throw asStorageFailure(error);
@@ -725,6 +812,8 @@ async function readAtomicJsonFile<T>(
   allowRootIndex: boolean,
   requirePrivateMode: boolean,
   maximumBytes = MAX_JSON_BYTES,
+  observe?: (state: OriginalJsonState) => void,
+  allowEntryChurn = false,
 ): Promise<T | undefined> {
   assertFileName(fileName, allowRootIndex);
   const target = join(directory, fileName);
@@ -738,26 +827,27 @@ async function readAtomicJsonFile<T>(
         if (errorCode(error) !== "ENOENT") {
           throw error;
         }
-        await guard.assertStable();
+        await guard.assertStable(allowEntryChurn);
         return undefined;
       }
       if (requirePrivateMode && (before.mode & 0o777) !== 0o600) throw new StorageFailure();
-      await guard.assertStable();
+      await guard.assertStable(allowEntryChurn);
       handle = await open(target, constants.O_RDONLY | noFollowFlag());
-      await guard.assertStable();
+      await guard.assertStable(allowEntryChurn);
       await assertOpenRegularFile(target, handle, before);
       const opened = await handle.stat();
       if (requirePrivateMode && (opened.mode & 0o777) !== 0o600) throw new StorageFailure();
       if (opened.size > maximumBytes) {
         throw new StorageFailure();
       }
-      await guard.assertStable();
+      await guard.assertStable(allowEntryChurn);
       const bytes = await readFileHandleBounded(handle, maximumBytes);
-      await guard.assertStable();
+      await guard.assertStable(allowEntryChurn);
       await assertOpenRegularFile(target, handle, before);
       if (requirePrivateMode && ((await handle.stat()).mode & 0o777) !== 0o600) throw new StorageFailure();
       const decoded = UTF8_DECODER.decode(bytes);
       const parsed = parse(parseWithoutDuplicateKeys(decoded, false));
+      observe?.({ directory: guard.identityToken(), fileName, file: {dev: before.dev, ino: before.ino}, bytes: Buffer.from(bytes) });
       await handle.close();
       handle = undefined;
       return parsed;
@@ -773,8 +863,10 @@ export async function writeAtomicJson(
   fileName: string,
   value: unknown,
   expectedDirectory?: DirectoryIdentityToken,
+  admit?: () => Promise<void>,
+  assertCommit?: () => void,
 ): Promise<void> {
-  return writeAtomicJsonFile(directory, fileName, value, expectedDirectory, false);
+  return writeAtomicJsonFile(directory, fileName, value, expectedDirectory, false, undefined, admit, assertCommit);
 }
 
 export async function writeAtomicCanonicalJson(
@@ -861,6 +953,9 @@ export async function writeAtomicCanonicalJsonIfAbsent(
       handle = undefined;
       await guard.assertStable(true);
 
+      await hooks.beforeLink?.();
+      await guard.assertStable(true);
+      hooks.assertBeforeLink?.();
       let linked = false;
       try {
         await link(temporary, target);
@@ -953,6 +1048,8 @@ async function writeAtomicJsonFile(
   allowRootIndex: boolean,
   serialize: (value: unknown) => string | undefined = (input) =>
     JSON.stringify(input, undefined, 2),
+  admit?: () => Promise<void>,
+  assertCommit?: () => void,
 ): Promise<void> {
   const outcome = await writeAtomicJsonFileOwned(
     directory,
@@ -962,6 +1059,9 @@ async function writeAtomicJsonFile(
     allowRootIndex,
     serialize,
     false,
+    undefined,
+    admit,
+    assertCommit,
   );
   if (outcome.status === "failed") throw outcome.error;
 }
@@ -975,6 +1075,8 @@ async function writeAtomicJsonFileOwned(
   serialize: (value: unknown) => string | undefined,
   reserveOwnership: boolean,
   recoveryParent?: DirectoryIdentityToken,
+  admit?: () => Promise<void>,
+  assertCommit?: () => void,
 ): Promise<AtomicJsonWriteOutcome> {
   assertFileName(fileName, allowRootIndex);
   const target = join(directory, fileName);
@@ -1030,6 +1132,11 @@ async function writeAtomicJsonFileOwned(
       await guard.assertStable();
       await assertTargetState(target, targetBefore);
       await ownedRegularPath(temporary, temporaryIdentity);
+      await admit?.();
+      await guard.assertStable();
+      await assertTargetState(target, targetBefore);
+      await ownedRegularPath(temporary, temporaryIdentity);
+      assertCommit?.();
       await rename(temporary, target);
       if (reserveOwnership) {
         ownership = createAtomicJsonOwnership({
@@ -1054,7 +1161,7 @@ async function writeAtomicJsonFileOwned(
     });
   } catch (error) {
     await handle?.close().catch(() => undefined);
-    if (temporaryCreated) {
+    if (temporaryCreated && admit === undefined) {
       await cleanupOwnedTemp(temporary, temporaryIdentity);
     }
     return Object.freeze({

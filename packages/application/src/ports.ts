@@ -4,6 +4,7 @@ import {
   type OnePixErrorRecord,
   type PipelineCheckpointV1,
   type PipelineEventV1,
+  type PipelineReviewV1,
   type PipelineRequestV1,
   type PipelineStage,
   type RelativeArtifactPath,
@@ -62,6 +63,8 @@ export interface CheckpointStore {
 }
 
 export interface ArtifactPutRequest {
+  /** Trusted host callback, never serialized; revalidates authority at publication. */
+  readonly admit?: () => Promise<void>;
   readonly bytes: Uint8Array;
   readonly kind: string;
   readonly path: RelativeArtifactPath;
@@ -71,6 +74,8 @@ export interface ArtifactPutRequest {
 export interface ArtifactStore {
   put(input: ArtifactPutRequest): Promise<ArtifactRecord>;
   get(taskId: TaskId, path: RelativeArtifactPath): Promise<Uint8Array | undefined>;
+  /** Fresh exact-record and bounded byte read under the storage adapter's task guard. */
+  getVerified?(record: ArtifactRecord): Promise<Uint8Array | undefined>;
   list(taskId: TaskId): Promise<readonly ArtifactRecord[]>;
 }
 
@@ -170,6 +175,12 @@ export interface PipelineDefinition<
     context: JsonObject,
     sourceContext: JsonObject | undefined,
   ) => JsonObject;
+  /** Called only after durable checkpoint publication, including before resume advances. */
+  afterCheckpoint?(
+    checkpoint: PipelineCheckpointV1,
+    services: Services,
+    signal: AbortSignal,
+  ): Promise<PipelineReviewV1 | undefined>;
   createContext(input: Input, runtime: PipelineRuntime): Promise<Context>;
   buildResult(context: Context): Promise<Output>;
   readonly steps: readonly PipelineStep<Context, Services>[];

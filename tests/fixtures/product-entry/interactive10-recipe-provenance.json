@@ -1,0 +1,72 @@
+{
+  "original_root": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e",
+  "sources": {
+    "storyboard": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/profile/home/.onepix/data/agent/pipeline-run-compositions-v1/r5e1b9fd09b4f39cd38e5b256901e6770fc7ae1476adba2dd860c6ff815.json",
+      "bytes": 17722,
+      "mode": "0o600",
+      "sha256": "576d0f81b12765d5b04bed972c2e190c3f01d41dbc15fb9bbba302b1fef940df"
+    },
+    "final": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/profile/home/.onepix/data/agent/pipeline-run-compositions-v1/r859706770ed634008f665ca046db8c7f1065a12fb71299b539e18214ea.json",
+      "bytes": 46357,
+      "mode": "0o600",
+      "sha256": "e3591578133c583b4a80109367e7f1c818c79a048159da12da3c3f0e6772ce7c"
+    },
+    "parent": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/profile/home/.onepix/data/agent/creation-admissions-v1/r8ab9183b8980423614ca9871a78986f364e66cc1c0aee4339b42ae4ff6.json",
+      "bytes": 6189,
+      "mode": "0o600",
+      "sha256": "fb39af8b86705c3276c9964b169b348ee71f4aa79a0e2e5b0d247d32925060bf"
+    },
+    "sample": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/original-nonterminal-media-checkpoint.json",
+      "bytes": 2650992,
+      "mode": "0o644",
+      "sha256": "ef1ccc4d011231053ddf7a2d4c19f6a57f6e2ee06c9ca27763854f8712f5f1c7"
+    },
+    "script": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/exact-script-before-media.json",
+      "bytes": 16521,
+      "mode": "0o644",
+      "sha256": "5263ec7d5b274556cc628d4c3f530989e2d13ea18ec333a12e5afafd317c21d9"
+    },
+    "review": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/rough-cut-original-review.json",
+      "bytes": 35558,
+      "mode": "0o644",
+      "sha256": "23bad39ed2c6df9d745741ed2accc8d6d30c10814226e1c930764aedd189329c"
+    },
+    "artifacts": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/profile/home/.onepix/data/tasks/task_6885fedb172e1259d9deeefef6/artifacts.json",
+      "bytes": 4889,
+      "mode": "0o600",
+      "sha256": "d16173933636cff368ef9b662aef112df58e70a085f559742f6a5ba4b018bfcd"
+    },
+    "workspace": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/profile/home/.onepix/data/tasks/task_6885fedb172e1259d9deeefef6/workspace.json",
+      "bytes": 198,
+      "mode": "0o600",
+      "sha256": "d9d3fc450502d4e9b7132a6d802ddc12c7b1cc488eef73406e9de8505bcf737b"
+    },
+    "placeholder": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/profile/home/.onepix/data/tasks/task_6885fedb172e1259d9deeefef6/assets/art_5cb8ad69943cdca878be12860b.png",
+      "bytes": 15008,
+      "mode": "0o600",
+      "sha256": "9c229118934be30100cd322a7b817796de83a73437eabb67aee7736e86f37a2a"
+    },
+    "scene_first": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/profile/home/.onepix/data/tasks/task_6885fedb172e1259d9deeefef6/resources/j8f2258d2239a9e51b92957d26c5a65290008a2d784fd8be1511d062c93.json",
+      "bytes": 5509,
+      "mode": "0o600",
+      "sha256": "8f2258d2239a9e51b92957d26c5a65290008a2d784fd8be1511d062c93c480b1"
+    },
+    "scene_second": {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-10/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-b200783e-c81f-4bfd-a388-44bb3f73ae7e/profile/home/.onepix/data/tasks/task_6885fedb172e1259d9deeefef6/resources/jf666dcf4e06f0a18a8912a33876d5a2fd5ba4904d6d1d717541c7f7bfe.json",
+      "bytes": 3279,
+      "mode": "0o600",
+      "sha256": "f666dcf4e06f0a18a8912a33876d5a2fd5ba4904d6d1d717541c7f7bfe3ebab7"
+    }
+  },
+  "boundary": "Read original bytes at original absolute root without owner/root/inode rewrite. Probe result is retained original evidence, not a new native probe; only new diagnostic composition-store writes allowed."
+}

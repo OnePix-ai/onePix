@@ -1,16 +1,14 @@
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
 import {
   agentActivitySnapshotSchema,
-  agentApprovalDecisionV1Schema,
-  createAgentConfigurationPlan,
+
   agentGoalRequestSchema,
   agentPlanBundleSchema,
   agentSessionSchema,
   MAX_AGENT_CONTEXT_BYTES,
-  type AgentConfigurationPlanningRequestV1,
   type AgentRuntimePortV2,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
-import { createHash } from "node:crypto";
 import {
   AgentPlanningCoordinator,
   type AgentExecutionRequestV1,
@@ -33,10 +31,8 @@ import {
 import type {
   ManagedTextGenerationPort,
   ProviderRegistryLease,
-  TextGenerationPort,
 } from "@onepix/model-ports";
 import { describe, expect, it } from "vitest";
-import { z } from "zod";
 
 import {
   AgentActivityJournal,
@@ -55,7 +51,6 @@ import {
   desktopAgentPlanningExecutionSchemas,
 } from "../../src/utility/agent/planning-schemas.js";
 import { createE2eAgentRuntime } from "../../src/utility/agent/e2e-fixture-runtime.js";
-import { createE2eConfigurationPlanningFixture } from "../../src/utility/agent/e2e-fixture-configuration-planning.js";
 import {
   createUtilityRuntime,
   type UtilityPort,
@@ -145,9 +140,10 @@ function internalSession(status: AgentSessionV1["status"] = "planning") {
   });
 }
 
-function reviewedSession(modelId: string): AgentSessionV1 {
+function reviewedSession(modelId: string, visualKind?: "video"): AgentSessionV1 {
   const selection = { ...FIXTURE_SELECTION, model_id: modelId };
   const input = createStandardInput({
+    ...(visualKind ? { authoring: { schema_version: 1 as const, narration: true, visual_kind: visualKind } } : {}),
     mode: "fixed",
     schema_version: 2,
     speech: { mode: "direct", selection },
@@ -269,51 +265,6 @@ async function captureFailure(promise: Promise<unknown>): Promise<Error> {
     throw new Error("expected Error rejection");
   }
   throw new Error("expected promise rejection");
-}
-
-const CONFIGURATION_COMMANDS = Object.freeze([{
-  command: { id: "render-style.list", version: "1.0.0" as const },
-  input_schema: z.object({}).strict(),
-}]);
-
-function configurationPlanningRequest(
-  agentSessionId = `agt_${"c".repeat(32)}`,
-): AgentConfigurationPlanningRequestV1 {
-  return {
-    agent_session_id: agentSessionId,
-    budget: { ...BUDGET, max_tool_calls: 1 },
-    catalog: {
-      catalog_digest: "a".repeat(64),
-      library_records: [],
-      query: { library_scope: "global" },
-      render_style_builtins: [],
-      render_styles: [],
-      schema_version: 1,
-    },
-    commands: [{
-      command: { id: "render-style.list", version: "1.0.0" },
-      description: "List render styles.",
-      input_schema: { additionalProperties: false, properties: {}, type: "object" },
-      side_effect: "none",
-    }],
-    goal: "List render styles.",
-    schema_version: 1,
-  };
-}
-
-async function configurationPlan(request: AgentConfigurationPlanningRequestV1) {
-  return createAgentConfigurationPlan({
-    budget: request.budget,
-    catalog_digest: request.catalog.catalog_digest,
-    goal: request.goal,
-    schema_version: 1,
-    steps: [{
-      command: { id: "render-style.list", version: "1.0.0" },
-      depends_on: [],
-      input: {},
-      step_id: `cfgstep_${"0".repeat(31)}1`,
-    }],
-  });
 }
 
 describe("Agent runtime factory", () => {
@@ -1273,52 +1224,6 @@ describe("Agent runtime factory", () => {
     expect(fixtureCalls).toBe(0);
   });
 
-  it("uses the typed configuration fixture only under the explicit development fixture guard", async () => {
-    const request = configurationPlanningRequest();
-    const proposed = await configurationPlan(request);
-    let developmentRetains = 0;
-    const configurationFixture = createE2eConfigurationPlanningFixture();
-    const creativeFixture: AgentRuntimePortV2 = {
-      async plan() { return { reason: "agent_disabled", status: "disabled" }; },
-    };
-    const development = createAgentRuntimeFactory({
-      configurationPlanningFixture: configurationFixture,
-      executionMode: "development",
-      fixtureRuntime: creativeFixture,
-      providerHost: {
-        retainAgentCurrent() {
-          developmentRetains += 1;
-          throw new Error("development fixture must not retain a provider");
-        },
-      },
-      useFixture: true,
-    });
-    await expect(development.configurationPlanning(CONFIGURATION_COMMANDS).propose(
-      request,
-      { signal: new AbortController().signal },
-    )).resolves.toEqual(proposed);
-    expect(developmentRetains).toBe(0);
-
-    let packagedRetains = 0;
-    const packaged = createAgentRuntimeFactory({
-      configurationPlanningFixture: configurationFixture,
-      executionMode: "packaged",
-      fixtureRuntime: creativeFixture,
-      providerHost: {
-        retainAgentCurrent() {
-          packagedRetains += 1;
-          throw new Error("packaged provider selected");
-        },
-      },
-      useFixture: true,
-    });
-    await expect(packaged.configurationPlanning(CONFIGURATION_COMMANDS).propose(
-      request,
-      { signal: new AbortController().signal },
-    )).rejects.toThrow("packaged provider selected");
-    expect(packagedRetains).toBe(1);
-  });
-
   it("projects a distinct exact fixture profile when the E2E catalog drifts", async () => {
     let drifted = false;
     const fixture: AgentRuntimePortV2 = {
@@ -1693,146 +1598,30 @@ describe("Agent runtime factory", () => {
     expect(resolved).toBe(0);
   });
 
-  it.each(["success", "error", "cancel"] as const)(
-    "records and settles configuration planning ownership on %s",
-    async (outcome) => {
-      const effects: string[] = [];
-      const settledTaskIds: string[] = [];
-      const rawText = { async generate() { throw new Error("raw text must be wrapped"); } };
-      const wrappedText = { async generate() { throw new Error("builder controls the fixture result"); } };
-      const factory = createAgentRuntimeFactory({
-        configurationPlanningBuilder(input: { readonly text_generation: TextGenerationPort }) {
-          expect(input.text_generation).toBe(wrappedText);
-          return {
-            async propose(request, options) {
-              effects.push("planner:propose");
-              if (outcome === "cancel") options.signal.throwIfAborted();
-              if (outcome === "error") throw new Error("configuration planning failed");
-              return configurationPlan(request);
-            },
-          };
-        },
-        executionMode: "packaged",
-        providerHost: {
-          retainAgentCurrent() {
-            effects.push("provider:retain");
-            const lease = providerLeaseFixture(
-              () => { effects.push("lease:release"); },
-            ) as unknown as Record<string, unknown>;
-            return {
-              ...lease,
-              resolveText() {
-                effects.push("provider:resolve");
-                return rawText;
-              },
-            } as never;
-          },
-        },
-        resourceUsage: {
-          beginPlanning(owner) { effects.push(`usage:begin:${owner}`); },
-          finishPlanning(owner) { effects.push(`usage:finish:${owner}`); },
-          async settlePlanning(owner, taskId) {
-            effects.push(`usage:settle:${owner}`);
-            settledTaskIds.push(taskId);
-          },
-          wrapManagedText() { throw new Error("managed usage wrapper must not run"); },
-          wrapText(owner, text) {
-            expect(text).toBe(rawText);
-            effects.push(`usage:wrap:${owner}`);
-            return wrappedText;
-          },
-        },
-      });
-      const request = configurationPlanningRequest();
-      const controller = new AbortController();
-      if (outcome === "cancel") controller.abort();
-      const expected = outcome === "success" ? await configurationPlan(request) : undefined;
-      const proposal = factory.configurationPlanning(CONFIGURATION_COMMANDS).propose(
-        request,
-        { signal: controller.signal },
-      );
-      if (outcome === "success") await expect(proposal).resolves.toEqual(expected);
-      if (outcome === "error") await expect(proposal).rejects.toThrow("configuration planning failed");
-      if (outcome === "cancel") await expect(proposal).rejects.toMatchObject({ name: "AbortError" });
 
-      expect(effects).toEqual([
-        `usage:begin:${request.agent_session_id}`,
-        "provider:retain",
-        "provider:resolve",
-        `usage:wrap:${request.agent_session_id}`,
-        "planner:propose",
-        "lease:release",
-        `usage:finish:${request.agent_session_id}`,
-        `usage:settle:${request.agent_session_id}`,
-      ]);
-      expect(settledTaskIds).toHaveLength(1);
-      expect(settledTaskIds).toEqual([`task_${createHash("sha256")
-        .update(request.agent_session_id, "utf8")
-        .digest("hex")
-        .slice(0, 26)}`]);
-    },
-  );
-
-  it.each(["success", "planner-error"] as const)(
-    "surfaces a fixed configuration usage settlement failure after %s",
-    async (outcome) => {
-      const effects: string[] = [];
-      const factory = createAgentRuntimeFactory({
-        configurationPlanningBuilder() {
-          return {
-            async propose(request) {
-              effects.push("planner:propose");
-              if (outcome === "planner-error") throw new Error("private planner detail");
-              return configurationPlan(request);
-            },
-          };
-        },
-        executionMode: "packaged",
-        providerHost: {
-          retainAgentCurrent() {
-            effects.push("provider:retain");
-            const lease = providerLeaseFixture(
-              () => { effects.push("lease:release"); },
-            ) as unknown as Record<string, unknown>;
-            return {
-              ...lease,
-              resolveText() { return { async generate() { throw new Error("unused"); } }; },
-            } as never;
-          },
-        },
-        resourceUsage: {
-          beginPlanning() { effects.push("usage:begin"); },
-          finishPlanning() { effects.push("usage:finish"); },
-          async settlePlanning() {
-            effects.push("usage:settle");
-            throw new Error("private persistence detail");
-          },
-          wrapManagedText() { throw new Error("managed usage wrapper must not run"); },
-          wrapText(_owner, text) { return text; },
-        },
-      });
-
-      const failure = await captureFailure(factory.configurationPlanning(
-        CONFIGURATION_COMMANDS,
-      ).propose(configurationPlanningRequest(), {
-        signal: new AbortController().signal,
-      }));
-
-      expect(failure.message).toBe("Agent configuration usage settlement failed");
-      expect(failure.message).not.toContain("private");
-      expect(effects).toEqual([
-        "usage:begin",
-        "provider:retain",
-        "planner:propose",
-        "lease:release",
-        "usage:finish",
-        "usage:settle",
-      ]);
-    },
-  );
 });
 
 describe("DesktopAgentExecutionStartPort", () => {
+  it("restores an exact workspace binding without replacing its original timestamps or rollback ownership", async () => {
+    const key = "8".repeat(64), taskId = `task_${"7".repeat(26)}` as const;
+    const session = agentSessionSchema.parse({...plannedSession(), bundle:{...plannedSession().bundle!,bundle_digest:key}});
+    const workspace = {display_title:"Original film",output_policy:"global" as const};
+    const original = {schema_version:1 as const,task_id:taskId,...workspace,created_at:NOW,updated_at:NOW};
+    let creates=0, deletes=0;
+    const binding = new AgentWorkspaceBindingStore({clock:{now:()=>"2026-10-03T00:00:00Z"},sessions:{async get(){return session;}},workspaces:{
+      async load(){return original;},async createOwned(){creates++;throw Error("must preserve existing");},async deleteIfOwned(){deletes++;return true;}
+    }});
+    const captured={agent_session_id:SESSION_ID,bundle_digest:key,workspace};
+    binding.capturePlan(captured);
+    binding.capturePlan(captured);
+    await binding.bindBeforeStart(key,taskId);
+    binding.capturePlan(captured);
+    await binding.bindBeforeStart(key,taskId);
+    expect(creates).toBe(0);expect(deletes).toBe(0);
+    expect(()=>binding.capturePlan({...captured,workspace:{...workspace,display_title:"Foreign"}})).toThrow("agent_workspace_binding_changed");
+    await expect(binding.bindBeforeStart(key,`task_${"5".repeat(26)}`)).rejects.toThrow("agent_workspace_binding_changed");
+  });
+
   it("creates one immutable workspace for the captured bundle digest", async () => {
     const saved: unknown[] = [];
     const key = "8".repeat(64);
@@ -2591,82 +2380,6 @@ describe("DesktopAgentExecutionStartPort", () => {
 });
 
 describe("AgentUtilityService", () => {
-  it("replaces renderer Harness input with the central default before planning persistence", async () => {
-    const plannedGoals: unknown[] = [];
-    let defaultCalls = 0;
-    const service = new AgentUtilityService({
-      clock: { now: () => NOW },
-      coordinator: {
-        async approveAndStart() { return internalSession("failed"); },
-        async cancel() { return internalSession("cancelled"); },
-        dispose() {},
-        async plan(request) {
-          plannedGoals.push(request);
-          return agentSessionSchema.parse({
-            ...internalSession(),
-            error: {
-              capability: "speech",
-              code: "execution_model_unavailable",
-              retryable: false,
-            },
-            goal_request: request,
-            revision: 3,
-            status: "failed",
-          });
-        },
-        async reject() { return internalSession("rejected"); },
-        async replay() { throw new Error("not used"); },
-      },
-      documents: { async deleteDocument() { return true; } },
-      execution: { dispose() {} },
-      nextOwnerToken: () => OWNER_TOKEN,
-      publish() {},
-      runtime: {
-        async availability() {
-          return {
-            available: true,
-            capability_defaults: {},
-            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
-          } as const;
-        },
-        async managedToolDefaults() {
-          defaultCalls += 1;
-          return defaultCalls === 1
-            ? { max_calls: 2, tools: ["web_search"] as const }
-            : undefined;
-        },
-      },
-      sessions: {
-        async get() { return undefined; },
-        async list() { return []; },
-        async save() { return true; },
-      },
-      workspace: { capturePlan() {} },
-    });
-    const rendererGoal = agentGoalRequestSchema.parse({
-      ...GOAL,
-      managed_tools: { max_calls: 1, tools: ["code_interpreter"] },
-    });
-    const command = (requestId: string) => utilityCommandSchema.parse({
-      request: {
-        request: rendererGoal,
-        workspace: { display_title: "新任务", output_policy: "global" },
-      },
-      request_id: requestId,
-      schema_version: 1,
-      timestamp: NOW,
-      type: "agent.plan",
-    });
-
-    await service.handle(command("agent_request_central_harness"));
-    await service.handle(command("agent_request_no_harness"));
-
-    expect(plannedGoals[0]).toEqual({
-      ...GOAL,
-      managed_tools: { max_calls: 2, tools: ["web_search"] },
-    });
-    expect(plannedGoals[1]).toEqual(GOAL);
-  });
 
   it("distinguishes a missing legacy activity journal from storage failure", async () => {
     const journal = new AgentActivityJournal({
@@ -2849,7 +2562,7 @@ describe("AgentUtilityService", () => {
     });
   });
 
-  it("recovers activity snapshots and resolves them only by authoritative task ID", async () => {
+  it("hydrates activity snapshots without interrupting live work and resolves authoritative task IDs", async () => {
     const taskId = "task_agent_started";
     const started = agentSessionSchema.parse({
       ...reviewedSession("fixture"),
@@ -2884,6 +2597,11 @@ describe("AgentUtilityService", () => {
       },
       clock: { now: () => NOW },
       coordinator: {
+        async claimPlanningSession() { throw Error("No planning admission in this non-planning fixture"); },
+        async refuseClaimedPlanningSession() {
+          throw Error("No planning refusal in this non-planning fixture");
+        },
+        async planClaimed() { throw Error("No claimed planning execution in this non-planning fixture"); },
         async approveAndStart() { return started; },
         async cancel() { return started; },
         dispose() {},
@@ -2934,7 +2652,7 @@ describe("AgentUtilityService", () => {
       type: "agent.activity-for-task",
     }));
 
-    expect(interrupted).toEqual([SESSION_ID]);
+    expect(interrupted).toEqual([]);
     expect(events[0]).toMatchObject({
       current: { activity: { record_status: "available", snapshot } },
       type: "agent.current",
@@ -2949,203 +2667,18 @@ describe("AgentUtilityService", () => {
     });
   });
 
-  it("returns a capability-specific failed planning session to the initiating request", async () => {
-    const failed = agentSessionSchema.parse({
-      agent_session_id: SESSION_ID,
-      created_at: NOW,
-      error: {
-        capability: "speech",
-        code: "execution_model_unavailable",
-        retryable: false,
-      },
-      goal_request: GOAL,
-      revision: 3,
-      schema_version: 1,
-      status: "failed",
-      updated_at: NOW,
-    });
-    const discarded: string[] = [];
-    const events: UtilityEvent[] = [];
-    const service = new AgentUtilityService({
-      clock: { now: () => NOW },
-      coordinator: {
-        async approveAndStart() { return failed; },
-        async cancel() { return failed; },
-        dispose() {},
-        async plan() { return failed; },
-        async reject() { return failed; },
-        async replay() { throw new Error("not used"); },
-      },
-      documents: { async deleteDocument() { return true; } },
-      execution: { dispose() {} },
-      nextOwnerToken: () => OWNER_TOKEN,
-      publish(event) { events.push(utilityEventSchema.parse(event)); },
-      resourceUsage: {
-        capturePlan() { throw new Error("failed plans must not be captured"); },
-        discard(agentSessionId) { discarded.push(agentSessionId); },
-        dispose() {},
-        finishPlanning() {},
-      },
-      runtime: {
-        async availability() {
-          return {
-            available: true,
-            capability_defaults: {},
-            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
-          } as const;
-        },
-      },
-      sessions: {
-        async get() { return failed; },
-        async list() { return [failed]; },
-        async save() { return true; },
-      },
-      workspace: {
-        capturePlan() { throw new Error("failed plans must not bind a workspace"); },
-      },
-    });
 
-    await service.handle(utilityCommandSchema.parse({
-      request: {
-        request: GOAL,
-        workspace: { display_title: "新任务", output_policy: "global" },
-      },
-      request_id: "agent_request_capability_failure",
-      schema_version: 1,
-      timestamp: NOW,
-      type: "agent.plan",
-    }));
-
-    expect(discarded).toEqual([SESSION_ID]);
-    expect(events).toEqual([expect.objectContaining({
-      event: expect.objectContaining({
-        session: expect.objectContaining({
-          error: {
-            capability: "speech",
-            code: "execution_model_unavailable",
-            retryable: false,
-          },
-          status: "failed",
-        }),
-      }),
-      request_id: "agent_request_capability_failure",
-      type: "agent.status",
-    })]);
-  });
-
-  it("captures the immutable workspace beside the successful plan bundle", async () => {
-    const captures: unknown[] = [];
-    const usageCaptures: unknown[] = [];
-    const usageEffects: string[] = [];
-    const events: UtilityEvent[] = [];
-    const session = plannedSession();
-    const workspace = {
-      display_title: "春季新品短片",
-      output_policy: "project" as const,
-      project_id: `project_${"a".repeat(26)}`,
-    };
-    let service: AgentUtilityService;
-    service = new AgentUtilityService({
-      clock: { now: () => NOW },
-      coordinator: {
-        async approveAndStart() { return session; },
-        async cancel() { return internalSession("cancelled"); },
-        dispose() {},
-        async plan(request) {
-          expect(request).toEqual(GOAL);
-          service.publishTransition(session);
-          return session;
-        },
-        async reject() { return internalSession("rejected"); },
-        async replay() { throw new Error("not used"); },
-      },
-      documents: { async deleteDocument() { return true; } },
-      execution: { dispose() {} },
-      nextOwnerToken: () => OWNER_TOKEN,
-      publish(event) { events.push(utilityEventSchema.parse(event)); },
-      resourceUsage: {
-        capturePlan(agentSessionId, bundleDigest) {
-          usageEffects.push("capture");
-          usageCaptures.push({ agentSessionId, bundleDigest });
-        },
-        discard() {},
-        dispose() {},
-        finishPlanning(agentSessionId) {
-          expect(agentSessionId).toBe(SESSION_ID);
-          usageEffects.push("finish");
-        },
-      },
-      renderStyles: {
-        async propose(request, snapshot) {
-          expect(request).toEqual({ instruction: "查询样式" });
-          expect(snapshot).toEqual({ builtins: [], managed: [], schema_version: 2 });
-          return {
-            explanation: "当前没有自定义样式",
-            kind: "query" as const,
-            matches: [],
-          };
-        },
-      },
-      runtime: {
-        async availability() {
-          return {
-            available: true,
-            capability_defaults: {},
-            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
-          } as const;
-        },
-      },
-      sessions: {
-        async get() { return session; },
-        async list() { return []; },
-        async save() { return true; },
-      },
-      workspace: {
-        capturePlan(binding) { captures.push(binding); },
-      },
-    });
-
-    await service.handle(utilityCommandSchema.parse({
-      request: { request: GOAL, workspace },
-      request_id: "agent_request_plan_project",
-      schema_version: 1,
-      timestamp: NOW,
-      type: "agent.plan",
-    }));
-
-    expect(captures).toEqual([{
-      agent_session_id: SESSION_ID,
-      bundle_digest: "d".repeat(64),
-      workspace,
-    }]);
-    expect(usageCaptures).toEqual([{
-      agentSessionId: SESSION_ID,
-      bundleDigest: "d".repeat(64),
-    }]);
-    expect(usageEffects).toEqual(["finish", "capture"]);
-    expect(events.at(-1)).toMatchObject({ type: "agent.status" });
-
-    await service.handle(utilityCommandSchema.parse({
-      request: { instruction: "查询样式" },
-      request_id: "agent_request_render_style",
-      schema_version: 1,
-      snapshot: { builtins: [], managed: [], schema_version: 2 },
-      timestamp: NOW,
-      type: "agent.render-style-propose",
-    }));
-    expect(events.at(-1)).toMatchObject({
-      proposal: { kind: "query", matches: [] },
-      request_id: "agent_request_render_style",
-      type: "agent.render-style-proposed",
-    });
-  });
-
-  it("persists a safe stale-context failure when a recovered plan cannot bind its workspace", async () => {
+  it("hydrates a retained plan without rewriting it when process-local workspace bindings are absent", async () => {
     const session = plannedSession();
     const saved: AgentSessionV1[] = [];
     const service = new AgentUtilityService({
       clock: { now: () => NOW },
       coordinator: {
+        async claimPlanningSession() { throw Error("No planning admission in this non-planning fixture"); },
+        async refuseClaimedPlanningSession() {
+          throw Error("No planning refusal in this non-planning fixture");
+        },
+        async planClaimed() { throw Error("No claimed planning execution in this non-planning fixture"); },
         async approveAndStart() { return session; },
         async cancel() { return internalSession("cancelled"); },
         dispose() {},
@@ -3176,84 +2709,10 @@ describe("AgentUtilityService", () => {
 
     const recovered = await service.initialize();
 
-    expect(recovered[0]).toMatchObject({
-      retryable: false,
-      session: {
-        error: {
-          code: "stale_context",
-          diagnostic: {
-            reason: "stale_context",
-            schema_version: 1,
-            stage: "session_recovery",
-          },
-          retryable: false,
-        },
-        status: "failed",
-      },
-      status: "failed",
-    });
-    expect(saved).toHaveLength(1);
-    expect(saved[0]).toMatchObject({
-      error: {
-        code: "stale_context",
-        diagnostic: {
-          reason: "stale_context",
-          schema_version: 1,
-          stage: "session_recovery",
-        },
-        retryable: false,
-      },
-      status: "failed",
-    });
+    expect(recovered[0]).toMatchObject({retryable:false,status:"awaiting_approval",session});
+    expect(saved).toEqual([]);
   });
 
-  it("fails closed before planning when the Provider is unavailable", async () => {
-    let planCalls = 0;
-    const events: UtilityEvent[] = [];
-    const service = new AgentUtilityService({
-      clock: { now: () => NOW },
-      coordinator: {
-        async approveAndStart() { return internalSession(); },
-        async cancel() { return internalSession("cancelled"); },
-        dispose() {},
-        async plan() { planCalls += 1; return internalSession(); },
-        async reject() { return internalSession("rejected"); },
-        async replay() { throw new Error("not used"); },
-      },
-      documents: { async deleteDocument() { return true; } },
-      execution: { dispose() {} },
-      nextOwnerToken: () => OWNER_TOKEN,
-      publish(event) { events.push(utilityEventSchema.parse(event)); },
-      runtime: {
-        async availability() {
-          return { available: false, reason: "provider_unavailable" } as const;
-        },
-      },
-      sessions: {
-        async get() { return undefined; },
-        async list() { return []; },
-        async save() { return true; },
-      },
-      workspace: { capturePlan() {} },
-    });
-
-    await service.handle(utilityCommandSchema.parse({
-      request: {
-        request: GOAL,
-        workspace: { display_title: "新任务", output_policy: "global" },
-      },
-      request_id: "agent_request_plan",
-      schema_version: 1,
-      timestamp: NOW,
-      type: "agent.plan",
-    }));
-
-    expect(planCalls).toBe(0);
-    expect(events).toEqual([expect.objectContaining({
-      error: { code: "unavailable", retryable: true },
-      type: "agent.failed",
-    })]);
-  });
 
   it("rejects approval server-side when the reviewed exact profiles leave the catalog", async () => {
     const reviewed = reviewedSession("fixture");
@@ -3263,6 +2722,11 @@ describe("AgentUtilityService", () => {
     const service = new AgentUtilityService({
       clock: { now: () => NOW },
       coordinator: {
+        async claimPlanningSession() { throw Error("No planning admission in this non-planning fixture"); },
+        async refuseClaimedPlanningSession() {
+          throw Error("No planning refusal in this non-planning fixture");
+        },
+        async planClaimed() { throw Error("No claimed planning execution in this non-planning fixture"); },
         async approveAndStart() { approvalCalls += 1; return reviewed; },
         async cancel() { return reviewed; },
         dispose() {},
@@ -3321,14 +2785,20 @@ describe("AgentUtilityService", () => {
   });
 
   it("keeps a reviewed Standard video visual available without requiring image capability", async () => {
-    const reviewed = reviewedSession("fixture");
+    const reviewed = reviewedSession("fixture", "video");
     const summary = projectAgentSessionView(reviewed, OWNER_TOKEN).plan!;
     let approvalCalls = 0;
     const events: UtilityEvent[] = [];
     const service = new AgentUtilityService({
       clock: { now: () => NOW },
+      creationApproval:{async approve(){approvalCalls+=1;return reviewed;}},
       coordinator: {
-        async approveAndStart() { approvalCalls += 1; return reviewed; },
+        async claimPlanningSession() { throw Error("No planning admission in this non-planning fixture"); },
+        async refuseClaimedPlanningSession() {
+          throw Error("No planning refusal in this non-planning fixture");
+        },
+        async planClaimed() { throw Error("No claimed planning execution in this non-planning fixture"); },
+        async approveAndStart() { throw Error("obsolete approval execution bypass"); },
         async cancel() { return reviewed; },
         dispose() {},
         async plan() { return reviewed; },
@@ -3389,6 +2859,11 @@ describe("AgentUtilityService", () => {
     const service = new AgentUtilityService({
       clock: { now: () => NOW },
       coordinator: {
+        async claimPlanningSession() { throw Error("No planning admission in this non-planning fixture"); },
+        async refuseClaimedPlanningSession() {
+          throw Error("No planning refusal in this non-planning fixture");
+        },
+        async planClaimed() { throw Error("No claimed planning execution in this non-planning fixture"); },
         async approveAndStart() { approvalCalls += 1; return reviewed; },
         async cancel() { return reviewed; }, dispose() {}, async plan() { return reviewed; },
         async reject() { return reviewed; }, async replay() { throw new Error("not used"); },
@@ -3489,6 +2964,11 @@ describe("AgentUtilityService", () => {
     const service = new AgentUtilityService({
       clock: { now: () => NOW },
       coordinator: {
+        async claimPlanningSession() { throw Error("No planning admission in this non-planning fixture"); },
+        async refuseClaimedPlanningSession() {
+          throw Error("No planning refusal in this non-planning fixture");
+        },
+        async planClaimed() { throw Error("No claimed planning execution in this non-planning fixture"); },
         async approveAndStart() { return internalSession(); },
         async cancel() { return internalSession("cancelled"); },
         dispose() {},
@@ -3539,6 +3019,22 @@ describe("AgentUtilityService", () => {
 });
 
 describe("DesktopAgentPlanningPreparer", () => {
+  it("rejects batch with a nonstandard original pipeline before model selection", async () => {
+    let selections = 0;
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: { async assemble() { throw Error("No assembly for invalid batch"); } },
+      pipelines: [{ id: "asset-based", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: { async selection() { selections += 1; throw Error("Model selection reached"); } },
+      toolMetadata: [],
+    });
+    await expect(preparer.prepare(agentGoalRequestSchema.parse({
+      ...GOAL, capability_requirements: ["batch"],
+      preferred_pipeline: { id: "asset-based", version: "1.0.0" },
+    }), SESSION_ID)).rejects.toMatchObject({ diagnostic: { reason: "invalid_planning_input" } });
+    expect(selections).toBe(0);
+  });
+
   it("records resolved request and reviewed planning model milestones", async () => {
     const activities: unknown[] = [];
     const preparer = new DesktopAgentPlanningPreparer({
@@ -3645,6 +3141,7 @@ describe("DesktopAgentPlanningPreparer", () => {
           trace = planningTrace;
           return {
             ...selection,
+            assertActive() {},
             release() {},
             runtime: {
               async plan() { return { reason: "agent_disabled", status: "disabled" }; },
@@ -3869,15 +3366,15 @@ describe("DesktopAgentPlanningPreparer", () => {
           schema_version: 1,
         },
       },
-    }))).rejects.toThrow("agent_legacy_model_overrides_invalid");
+    }))).rejects.toThrow("agent_model_policy_missing");
 
     expect(assemblyRequests).toEqual([]);
     expect(selectionOverrides).toEqual([]);
     expect(planningUsage).toEqual([]);
   });
 
-  it("replays and approves a legacy bundle through current validation but rejects planning drift", async () => {
-    let planningDigest = "e".repeat(64);
+  it("rejects a bundle without model policy before consulting the current model", async () => {
+    let planningLookups = 0;
     const sessions = new Map<string, AgentSessionV1>();
     const legacySession = reviewedSession("fixture");
     sessions.set(SESSION_ID, legacySession);
@@ -3900,11 +3397,12 @@ describe("DesktopAgentPlanningPreparer", () => {
       promptDigest: "c".repeat(64),
       runtime: {
         async selection() {
+          planningLookups += 1;
           return {
             capability_catalog: FIXTURE_CAPABILITY_CATALOG,
             model_digest: "d".repeat(64),
             model_id: FIXTURE_SELECTION.model_id,
-            planning_model_digest: planningDigest,
+            planning_model_digest: "e".repeat(64),
             profile_id: FIXTURE_SELECTION.profile_id,
             provider_id: FIXTURE_SELECTION.provider_id,
             resolved_model_policy: {
@@ -3918,77 +3416,8 @@ describe("DesktopAgentPlanningPreparer", () => {
       },
       toolMetadata: [],
     });
-    const coordinator = new AgentPlanningCoordinator({
-      clock: { now: () => NOW },
-      ids: { nextSessionId: () => SESSION_ID },
-      normalizer: { async normalize() { throw new Error("must not normalize"); } },
-      preparer,
-      runtime: { async plan() { throw new Error("must not plan"); } },
-      sessions: {
-        async get(agentSessionId) { return sessions.get(agentSessionId); },
-        async save(session, expectedRevision) {
-          const current = sessions.get(session.agent_session_id);
-          if (current?.revision !== expectedRevision) return false;
-          sessions.set(session.agent_session_id, agentSessionSchema.parse(session));
-          return true;
-        },
-      },
-      start: {
-        async retryPending() { throw new Error("must not retry"); },
-        async start() { return { pipeline_task_id: "task_legacy_started" }; },
-      },
-      trace: { async append() {} },
-      validation: { current: (session) => preparer.current(session) },
-      validator: {
-        async revalidateBundle(rawBundle, validation) {
-          const persisted = agentPlanBundleSchema.parse(rawBundle);
-          if (
-            validation.request.resolved_model_policy !== undefined ||
-            validation.context.resolved_model_policy !== undefined ||
-            validation.expected_model_digest !== persisted.model_digest
-          ) {
-            throw new Error("stale legacy bundle");
-          }
-          return persisted as never;
-        },
-        async validate() { throw new Error("must not validate a candidate"); },
-      },
-    });
-
-    await expect(coordinator.replay(SESSION_ID)).resolves.toEqual(legacySession.bundle);
-    await expect(coordinator.approveAndStart(agentApprovalDecisionV1Schema.parse({
-      agent_session_id: SESSION_ID,
-      approval_id: "approval-legacy",
-      budget: BUDGET,
-      bundle_digest: legacySession.bundle!.bundle_digest,
-      context_digest: legacySession.bundle!.context_digest,
-      decision: "approved",
-      plan_id: legacySession.bundle!.plan_id,
-      schema_version: 1,
-    }))).resolves.toMatchObject({
-      pipeline_task_id: "task_legacy_started",
-      status: "started",
-    });
-
-    const hybrid = reviewedSession("fixture");
-    sessions.set(SESSION_ID, agentSessionSchema.parse({
-      ...hybrid,
-      goal_request: {
-        ...hybrid.goal_request,
-        model_overrides: {
-          planning: FIXTURE_SELECTION,
-          schema_version: 1,
-        },
-      },
-    }));
-    await expect(coordinator.replay(SESSION_ID)).rejects.toThrow(/stale/i);
-    expect(sessions.get(SESSION_ID)).toMatchObject({ status: "stale" });
-
-    const drifted = reviewedSession("fixture");
-    sessions.set(SESSION_ID, drifted);
-    planningDigest = "0".repeat(64);
-    await expect(coordinator.replay(SESSION_ID)).rejects.toThrow(/stale/i);
-    expect(sessions.get(SESSION_ID)).toMatchObject({ status: "stale" });
+    await expect(preparer.current(legacySession)).rejects.toThrow("agent_model_policy_missing");
+    expect(planningLookups).toBe(0);
   });
 
   it("binds every explicit execution override over retained defaults from one snapshot", async () => {
@@ -4078,7 +3507,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       .toEqual(retainedProviders.map(({ before }) => before));
   });
 
-  it("preserves a persisted V1 resolved policy during current validation", async () => {
+  it("rejects a persisted obsolete resolved policy without projecting current models", async () => {
     const selection = {
       model_id: "shared-model",
       profile_id: "provider_profile_01j00000000000000000000000",
@@ -4135,11 +3564,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       goal_request: goal,
     });
 
-    const validation = await preparer.current(session);
-
-    expect(validation.request.resolved_model_policy).toEqual(v1Policy);
-    expect(validation.context.resolved_model_policy).toEqual(v1Policy);
-    expect(validation.expected_model_digest).toBe(initial.expected_model_digest);
+    await expect(preparer.current(session)).rejects.toThrow("agent_model_policy_invalid");
   });
 
   it.each([
@@ -4933,3 +4358,19 @@ function executionWorkspace(
     },
   };
 }
+it("creates the real creator decision adapter under a retained provider lease",async()=>{
+ let releases=0;let calls=0;
+ const selected = (model_id = "model-b") => ({model_id, profile_id: `provider_profile_${"a".repeat(26)}`, provider_id: "openai-compatible"});
+  const adapter = { id: "openai-compatible", version: "1.0.0" };
+  const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: { planning: selected() }, profiles: [{
+    adapter, alias: "Evaluation", config: {}, credential_kind: "bearer", credential_ref: `credential_${"b".repeat(26)}`,
+    display_name: "Evaluation", enabled: true, endpoint: { kind: "https", origin: "https://api.example", proxy: null },
+    limits: { concurrency: 1, connect_timeout_ms: 5000, first_byte_timeout_ms: 30000, idle_timeout_ms: 30000, max_attempts: 1, retry_base_delay_ms: 250, retry_max_delay_ms: 250, total_timeout_ms: 60000 },
+    models: ["model-b", "model-a"].map(model_id => ({ adapter, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text"], model_id, provider_id: "openai-compatible", verified: true, version: "1.0.0", parameter_schema: {} })),
+    profile_id: selected().profile_id, provider_id: selected().provider_id, result_origins: ["https://api.example"], template_id: "openai-compatible", template_version: 1,
+  }] });
+ const factory=createAgentRuntimeFactory({executionMode:"packaged",providerHost:{retainAgentCurrent(){const lease=providerLeaseFixture(()=>{releases++;}) as unknown as ProviderRegistryLease;return {...lease,snapshot,snapshot_id:snapshot.snapshot_id,defaults:snapshot.defaults,catalog:snapshot.profiles.flatMap(profile=>profile.models.map(model=>({alias:profile.alias,profile_id:profile.profile_id,model}))),resolveText(){return {async generate(){calls++;return {adapter:{id:"fixture-text",version:"1.0.0"},diagnostics:[],response_format:"json",response:{schema_version:1,type:"reply",assistant_message:"Ready",rolling_summary:""}};}};}} as ProviderRegistryLease;}}});
+ const attempt=await factory.beginCreation();
+ expect(attempt).toBeDefined();expect(attempt?.decisions.capabilities).toMatchObject({native_tool_calls:false,vision:false});
+ expect(releases).toBe(0);attempt!.release();expect(releases).toBe(1);expect(calls).toBe(0);
+});

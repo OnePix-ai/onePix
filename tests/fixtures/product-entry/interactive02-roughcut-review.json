@@ -1,0 +1,1135 @@
+{
+  "agent_attempt_ids": [],
+  "agent_composition": {
+    "schema_version": 2,
+    "source_selections": {
+      "knowledge": [],
+      "skills": []
+    }
+  },
+  "conversation": [
+    {
+      "creation": {
+        "event_id": "task_session_operation_1cad0bcbbdb84f68b01945b5b7",
+        "document_revision": 1,
+        "stage": "brief"
+      },
+      "event_id": "task_session_event_bf243f3ab8e3657dd97e07d4c2",
+      "payload": {
+        "message": "Create a silent portrait source-preserving video. Review the script before any media, then let me review the actual storyboard before final generation.",
+        "type": "user.message"
+      },
+      "schema_version": 1,
+      "sequence": 0,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:06.383Z"
+    },
+    {
+      "creation": {
+        "event_id": "31c0abfe-f011-4da2-85aa-81e1b02f6dd6",
+        "document_revision": 1,
+        "stage": "brief"
+      },
+      "event_id": "task_session_event_22f1b5714a1329352fe2d1b9c3",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Creation continued",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 1,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:12.655Z"
+    },
+    {
+      "creation": {
+        "event_id": "b2d885db-a792-4bc9-9759-90c5fd2db4ce",
+        "document_revision": 1,
+        "stage": "brief"
+      },
+      "event_id": "task_session_event_0f9de0f2eaa2e349661d78e396",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Model request started",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 2,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:19.134Z"
+    },
+    {
+      "creation": {
+        "event_id": "788c2539-01ee-48db-9040-9e2efb4fb8d8",
+        "document_revision": 1,
+        "stage": "brief"
+      },
+      "event_id": "task_session_event_0e92d5cf1f4d9e9391a9737580",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Review submitted",
+        "status": "completed",
+        "review": true
+      },
+      "schema_version": 1,
+      "sequence": 5,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:20.626Z"
+    },
+    {
+      "creation": {
+        "event_id": "e78c753c-4f54-4060-bf01-5e0c1b3d2a75",
+        "document_revision": 1,
+        "stage": "brief"
+      },
+      "event_id": "task_session_event_e25a98e57e948b1abaabaf4919",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Action started",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 6,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:21.364Z"
+    },
+    {
+      "creation": {
+        "event_id": "74223dfe-dec2-4fd3-88c7-0495dd76cd8c",
+        "document_revision": 1,
+        "stage": "brief"
+      },
+      "event_id": "task_session_event_1281e3d882a822b3687cb9c8db",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Action completed",
+        "status": "completed",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 10,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:24.423Z"
+    },
+    {
+      "creation": {
+        "event_id": "7e2b84f6-9c63-4432-8fbe-b26db47160af",
+        "document_revision": 1,
+        "stage": "brief"
+      },
+      "event_id": "task_session_event_814121a8ac91c82a872f662fb7",
+      "payload": {
+        "decision": "continue",
+        "message": "Review the original brief",
+        "rolling_summary": "Review the original brief",
+        "rolling_summary_revision": 12,
+        "type": "assistant.reply",
+        "previews": []
+      },
+      "schema_version": 1,
+      "sequence": 11,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:25.309Z"
+    },
+    {
+      "creation": {
+        "event_id": "695bac0d-96bf-4887-9133-22841558c1db",
+        "document_revision": 1,
+        "stage": "brief"
+      },
+      "event_id": "task_session_event_d1670e14923c8b8a15c7c13824",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Creation paused",
+        "status": "yielded",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 12,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:26.142Z"
+    },
+    {
+      "creation": {
+        "event_id": "f5dabf09-4b05-43f8-9493-21e3241aa2a8",
+        "document_revision": 1,
+        "stage": "research"
+      },
+      "event_id": "task_session_event_ffd5f037db880464ef2e3be852",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Model request started",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 14,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:40.261Z"
+    },
+    {
+      "creation": {
+        "event_id": "45a1e02b-bb7d-4f11-b2c9-b5d98d8e5ca3",
+        "document_revision": 1,
+        "stage": "research"
+      },
+      "event_id": "task_session_event_1e66a5e204bedf77d22c41ca38",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Review submitted",
+        "status": "completed",
+        "review": true
+      },
+      "schema_version": 1,
+      "sequence": 17,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:41.767Z"
+    },
+    {
+      "creation": {
+        "event_id": "626c392e-3680-480e-877f-97f6a5a90b12",
+        "document_revision": 1,
+        "stage": "research"
+      },
+      "event_id": "task_session_event_06eabb5629e389f93d58fe4a42",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Action started",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 18,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:42.605Z"
+    },
+    {
+      "creation": {
+        "event_id": "d595c816-7438-4e14-8a6e-92e7d6691f73",
+        "document_revision": 1,
+        "stage": "research"
+      },
+      "event_id": "task_session_event_48a5dcfe6be1d6692d2c96f6f1",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Action completed",
+        "status": "completed",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 22,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:46.196Z"
+    },
+    {
+      "creation": {
+        "event_id": "1074acb5-0ff1-48cb-ac62-206ada4e46a5",
+        "document_revision": 1,
+        "stage": "research"
+      },
+      "event_id": "task_session_event_5b4f4f813993f2dbfade168d2c",
+      "payload": {
+        "decision": "continue",
+        "message": "Review the original research",
+        "rolling_summary": "Review the original research",
+        "rolling_summary_revision": 24,
+        "type": "assistant.reply",
+        "previews": []
+      },
+      "schema_version": 1,
+      "sequence": 23,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:47.017Z"
+    },
+    {
+      "creation": {
+        "event_id": "92c74a1c-1b90-4ed9-9c83-4bb7009f253b",
+        "document_revision": 1,
+        "stage": "research"
+      },
+      "event_id": "task_session_event_242384ac9b2b539b32dc784990",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Creation paused",
+        "status": "yielded",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 24,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:04:47.846Z"
+    },
+    {
+      "creation": {
+        "event_id": "ef9388f6-9841-456a-81ba-9f794a775b66",
+        "document_revision": 1,
+        "stage": "script"
+      },
+      "event_id": "task_session_event_42d371042ef480b1afb3c0b4b6",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Model request started",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 26,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:05.011Z"
+    },
+    {
+      "creation": {
+        "event_id": "a7fcd477-348b-43e6-b1d1-464162de3eae",
+        "document_revision": 1,
+        "stage": "script"
+      },
+      "event_id": "task_session_event_3d4b866d5c4fbbe42e6dd5d634",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Action started",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 30,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:07.928Z"
+    },
+    {
+      "creation": {
+        "event_id": "6c65f345-8631-4e1a-8340-6c0ff0688042",
+        "document_revision": 1,
+        "stage": "script"
+      },
+      "event_id": "task_session_event_0a5095df8bdb9fb482805d0895",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Action completed",
+        "status": "completed",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 34,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:12.108Z"
+    },
+    {
+      "creation": {
+        "event_id": "a407dc18-83bd-444b-ae94-5b5be3de83b5",
+        "document_revision": 1,
+        "stage": "script"
+      },
+      "event_id": "task_session_event_9a6a284cef6d9fb2e31ddf69cd",
+      "payload": {
+        "decision": "continue",
+        "message": "Keep the original source date and offer a concrete source-checking next step.",
+        "rolling_summary": "Keep the original source date and offer a concrete source-checking next step.",
+        "rolling_summary_revision": 36,
+        "type": "assistant.reply",
+        "previews": []
+      },
+      "schema_version": 1,
+      "sequence": 35,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:13.032Z"
+    },
+    {
+      "creation": {
+        "event_id": "ca29bd52-cb20-4e7d-b077-29eaee4f06e1",
+        "document_revision": 2,
+        "stage": "script"
+      },
+      "event_id": "task_session_event_1181c80dcec31dc2f78ac39f03",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Model request started",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 36,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:20.277Z"
+    },
+    {
+      "creation": {
+        "event_id": "71a9d63a-f15e-4e06-b389-f2a0a8b2337a",
+        "document_revision": 2,
+        "stage": "script"
+      },
+      "event_id": "task_session_event_ee1ad82cb1e22d689dd30491ce",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Review submitted",
+        "status": "completed",
+        "review": true
+      },
+      "schema_version": 1,
+      "sequence": 39,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:22.900Z"
+    },
+    {
+      "creation": {
+        "event_id": "89a5798e-b7dc-4c18-a5ac-dcfcb28a5a4a",
+        "document_revision": 2,
+        "stage": "script"
+      },
+      "event_id": "task_session_event_87a7e7b9c111510abf3d244aa1",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Action started",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 40,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:23.804Z"
+    },
+    {
+      "creation": {
+        "event_id": "6056d0ac-8d46-4415-8278-d4c1a92cb12e",
+        "document_revision": 2,
+        "stage": "script"
+      },
+      "event_id": "task_session_event_0b195ed570834af68a90b1d96a",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Action completed",
+        "status": "completed",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 44,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:27.702Z"
+    },
+    {
+      "creation": {
+        "event_id": "78643285-ef3b-4fb5-a7f6-1a436ba77d56",
+        "document_revision": 2,
+        "stage": "script"
+      },
+      "event_id": "task_session_event_cfdf078fedee3fe9a7475da99a",
+      "payload": {
+        "decision": "continue",
+        "message": "Review the original script",
+        "rolling_summary": "Review the original script",
+        "rolling_summary_revision": 46,
+        "type": "assistant.reply",
+        "previews": []
+      },
+      "schema_version": 1,
+      "sequence": 45,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:29.406Z"
+    },
+    {
+      "creation": {
+        "event_id": "70a4cb40-9708-4d0d-a845-119de975cd89",
+        "document_revision": 2,
+        "stage": "script"
+      },
+      "event_id": "task_session_event_435333b24d40696285e0b91a42",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Creation paused",
+        "status": "yielded",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 46,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:31.124Z"
+    },
+    {
+      "creation": {
+        "event_id": "1c1742ed-b5f2-4ec5-8345-48fd5abebaa8",
+        "document_revision": 2,
+        "stage": "storyboard"
+      },
+      "event_id": "task_session_event_ba41036c229a827209801d23a5",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Model request started",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 48,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:46.862Z"
+    },
+    {
+      "creation": {
+        "event_id": "36c55ce5-ae1e-4847-b3bf-47d900b8793c",
+        "document_revision": 2,
+        "stage": "storyboard"
+      },
+      "event_id": "task_session_event_2e915ab67b2f323e245ca7e8d9",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Action started",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 52,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:05:49.838Z"
+    },
+    {
+      "creation": {
+        "event_id": "1115cb33-8155-4943-86ea-badccd192ea6",
+        "document_revision": 2,
+        "stage": "storyboard"
+      },
+      "event_id": "task_session_event_7131a453b16393a583f3fe85a3",
+      "payload": {
+        "type": "creation.stage",
+        "label": "Action running",
+        "status": "running",
+        "review": false
+      },
+      "schema_version": 1,
+      "sequence": 53,
+      "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+      "timestamp": "2026-10-05T04:06:02.042Z"
+    }
+  ],
+  "created_at": "2026-10-05T04:03:40.217Z",
+  "creation": {
+    "orchestration_budget": {
+      "remaining_model_calls": 123,
+      "remaining_tool_calls": 123,
+      "remaining_active_ms": 1793138
+    },
+    "aggregate_revision": 19,
+    "artifact_previews": {
+      "items": [
+        {
+          "artifact": {
+            "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907_visual_0",
+            "revision": 0
+          },
+          "preview": {
+            "digest": "9c229118934be30100cd322a7b817796de83a73437eabb67aee7736e86f37a2a",
+            "id": "art_12b579e311f64561d41f4c582b",
+            "kind": "image",
+            "schema_version": 1,
+            "task_id": "task_c93ddf9c062bbeb461184402a3"
+          }
+        }
+      ],
+      "offset": 0,
+      "total_count": 1
+    },
+    "confirmations": {
+      "items": [
+        {
+          "artifacts": {
+            "items": [],
+            "offset": 0,
+            "total_count": 0
+          },
+          "document_revision": 1,
+          "id": "f394757f-f9b2-43f6-8042-3adcb7796b1b",
+          "stage": "brief",
+          "confirmed_at": "2026-10-05T04:04:27.581Z"
+        },
+        {
+          "artifacts": {
+            "items": [],
+            "offset": 0,
+            "total_count": 0
+          },
+          "document_revision": 1,
+          "id": "7a9b5cd9-3812-414f-9803-cd53e91622f8",
+          "stage": "research",
+          "confirmed_at": "2026-10-05T04:04:51.462Z"
+        },
+        {
+          "artifacts": {
+            "items": [
+              {
+                "id": "entry_script",
+                "revision": 0
+              }
+            ],
+            "offset": 0,
+            "total_count": 1
+          },
+          "document_revision": 2,
+          "id": "a430ee7d-2f78-43a3-a90f-d66a55991333",
+          "stage": "script",
+          "confirmed_at": "2026-10-05T04:05:32.709Z"
+        }
+      ],
+      "offset": 0,
+      "total_count": 3
+    },
+    "creation_id": "work_cf2bbb1353bdc609b465ffbe67",
+    "current_mode": "interactive",
+    "current_stage": "rough_cut",
+    "document_revision": 3,
+    "pending_review": {
+      "artifacts": {
+        "items": [
+          {
+            "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907_visual_0",
+            "revision": 0
+          },
+          {
+            "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907_visual_0",
+            "revision": 0
+          }
+        ],
+        "offset": 0,
+        "total_count": 2
+      },
+      "document_revision": 3,
+      "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907",
+      "stage": "rough_cut"
+    },
+    "phase": "awaiting_review",
+    "quality_report": {
+      "status": "current",
+      "report": {
+        "schema_version": 1,
+        "id": "quality_db30f461ce9ba36941369bbebeef519269ff84b0793ee59fca99c1717956659d",
+        "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+        "work": {
+          "id": "work_cf2bbb1353bdc609b465ffbe67",
+          "revision": 3,
+          "digest": "59e655d9b3e682bdcc2e9b129636277fbcdb0fdad83305c05a3187d81468ff43",
+          "render_input_digest": "a1accc2734cc87ec607ed6575a239a5476aee94b13530ba8cb09e251beefdeaf"
+        },
+        "stage": "rough_cut",
+        "policy_version": "quality-v1",
+        "created_at": "2026-10-05T04:07:04.758Z",
+        "origin": {
+          "operation_id": "e8fc7302-8cd4-435b-81be-620e7381685a",
+          "admission_digest": "5dba397d5b0cb595f6c0bab96dda92b6b2f228d5cf80daee30c48224f2ff7c9e",
+          "receipt": {
+            "digest": "68e74a397f81444d7c7c956bab671f1e0baf094d86d4e45408e0d057cc8e924a",
+            "id": "res_3dee0c06e24648d67c8ec9df4d",
+            "schema_version": 1,
+            "task_id": "task_c93ddf9c062bbeb461184402a3"
+          },
+          "publication": {
+            "kind": "pipeline-run",
+            "owner_id": "pipeline_3727587c2ba44fe2a8a5d7382f114a3b9151795afc7c0b541161ca890a569703_storyboard",
+            "owner_digest": "e1ed558becb6b632346117f090b4eadd58747c144bdc88d0184b08d393b9bb99"
+          }
+        },
+        "artifacts": [
+          {
+            "digest": "03756d4068c82edb51c12b7244af3b4e08c66c48cbaa8b2efb06b7f97bbbd7cc",
+            "id": "art_5fe7e45dbc2ce49e08c93bfd67",
+            "kind": "video",
+            "schema_version": 1,
+            "task_id": "task_c93ddf9c062bbeb461184402a3"
+          }
+        ],
+        "findings": [
+          {
+            "id": "output_profile",
+            "category": "output-profile",
+            "source": "hard-check",
+            "status": "pass",
+            "targets": [
+              {
+                "kind": "work",
+                "id": "work_cf2bbb1353bdc609b465ffbe67"
+              }
+            ],
+            "evidence": [
+              {
+                "digest": "03756d4068c82edb51c12b7244af3b4e08c66c48cbaa8b2efb06b7f97bbbd7cc",
+                "id": "art_5fe7e45dbc2ce49e08c93bfd67",
+                "kind": "video",
+                "schema_version": 1,
+                "task_id": "task_c93ddf9c062bbeb461184402a3"
+              }
+            ],
+            "coverage": {
+              "kind": "complete",
+              "examined_frames": 180,
+              "total_frames": 180,
+              "unobserved": false,
+              "truncated": false
+            },
+            "uncertainty": "none",
+            "explanation": "Published frame count, dimensions and frame rate match the authored output.",
+            "remedies": []
+          },
+          {
+            "id": "timeline_extent",
+            "category": "timeline",
+            "source": "hard-check",
+            "status": "pass",
+            "targets": [
+              {
+                "kind": "work",
+                "id": "work_cf2bbb1353bdc609b465ffbe67"
+              }
+            ],
+            "evidence": [
+              {
+                "digest": "03756d4068c82edb51c12b7244af3b4e08c66c48cbaa8b2efb06b7f97bbbd7cc",
+                "id": "art_5fe7e45dbc2ce49e08c93bfd67",
+                "kind": "video",
+                "schema_version": 1,
+                "task_id": "task_c93ddf9c062bbeb461184402a3"
+              }
+            ],
+            "coverage": {
+              "kind": "complete",
+              "examined_frames": 180,
+              "total_frames": 180,
+              "unobserved": false,
+              "truncated": false
+            },
+            "uncertainty": "none",
+            "explanation": "Every authored visual core touches the next and covers the exact output extent.",
+            "remedies": []
+          },
+          {
+            "id": "decoded_luminance",
+            "category": "blank-frames",
+            "source": "hard-check",
+            "status": "pass",
+            "targets": [
+              {
+                "kind": "work",
+                "id": "work_cf2bbb1353bdc609b465ffbe67"
+              }
+            ],
+            "evidence": [
+              {
+                "digest": "03756d4068c82edb51c12b7244af3b4e08c66c48cbaa8b2efb06b7f97bbbd7cc",
+                "id": "art_5fe7e45dbc2ce49e08c93bfd67",
+                "kind": "video",
+                "schema_version": 1,
+                "task_id": "task_c93ddf9c062bbeb461184402a3"
+              }
+            ],
+            "coverage": {
+              "kind": "complete",
+              "examined_frames": 180,
+              "total_frames": 180,
+              "unobserved": false,
+              "truncated": false
+            },
+            "uncertainty": "none",
+            "explanation": "No dark or low-information interval under decoded-luminance-v1; this does not assess artistic content.",
+            "remedies": []
+          },
+          {
+            "id": "text_title_brand_source",
+            "category": "text-bounds",
+            "source": "hard-check",
+            "status": "pass",
+            "targets": [
+              {
+                "kind": "cue",
+                "id": "title:brand_source"
+              }
+            ],
+            "interval": {
+              "time_base": {
+                "numerator": 1,
+                "denominator": 30
+              },
+              "start_pts": "0",
+              "end_pts": "90"
+            },
+            "evidence": [
+              {
+                "digest": "c78a415a1fe35ca8498788025cce55fe817bcc324d9dc75a39f2e7881566d7c2",
+                "id": "res_b45697e184582f1492e16d9c33",
+                "schema_version": 1,
+                "task_id": "task_c93ddf9c062bbeb461184402a3"
+              }
+            ],
+            "coverage": {
+              "kind": "authored-text",
+              "examined_ids": [
+                "title:brand_source"
+              ],
+              "expected_ids": [
+                "title:brand_source"
+              ]
+            },
+            "uncertainty": "none",
+            "explanation": "All measured fragments of this exact rendered cue fit the output and safe area.",
+            "remedies": []
+          },
+          {
+            "id": "text_caption_brand_source",
+            "category": "text-bounds",
+            "source": "hard-check",
+            "status": "pass",
+            "targets": [
+              {
+                "kind": "cue",
+                "id": "caption:brand_source"
+              }
+            ],
+            "interval": {
+              "time_base": {
+                "numerator": 1,
+                "denominator": 30
+              },
+              "start_pts": "0",
+              "end_pts": "90"
+            },
+            "evidence": [
+              {
+                "digest": "fd50605f8728083d7a843223684ba42609e74aab5c7b91ad226b469d29bdeec1",
+                "id": "res_0c80264d89a5b4e3ba3cdbbce1",
+                "schema_version": 1,
+                "task_id": "task_c93ddf9c062bbeb461184402a3"
+              }
+            ],
+            "coverage": {
+              "kind": "authored-text",
+              "examined_ids": [
+                "caption:brand_source"
+              ],
+              "expected_ids": [
+                "caption:brand_source"
+              ]
+            },
+            "uncertainty": "none",
+            "explanation": "All measured fragments of this exact rendered cue fit the output and safe area.",
+            "remedies": []
+          },
+          {
+            "id": "text_caption_source_followup",
+            "category": "text-bounds",
+            "source": "hard-check",
+            "status": "pass",
+            "targets": [
+              {
+                "kind": "cue",
+                "id": "caption:source_followup"
+              }
+            ],
+            "interval": {
+              "time_base": {
+                "numerator": 1,
+                "denominator": 30
+              },
+              "start_pts": "90",
+              "end_pts": "180"
+            },
+            "evidence": [
+              {
+                "digest": "bc0dc3b77c25902f7459acc7585260f445ea139070b1e3a8ca41fedc4775e800",
+                "id": "res_91929087eccb5cc7fb537ca409",
+                "schema_version": 1,
+                "task_id": "task_c93ddf9c062bbeb461184402a3"
+              }
+            ],
+            "coverage": {
+              "kind": "authored-text",
+              "examined_ids": [
+                "caption:source_followup"
+              ],
+              "expected_ids": [
+                "caption:source_followup"
+              ]
+            },
+            "uncertainty": "none",
+            "explanation": "All measured fragments of this exact rendered cue fit the output and safe area.",
+            "remedies": []
+          },
+          {
+            "id": "audio_content_unavailable",
+            "category": "audio-content",
+            "source": "hard-check",
+            "status": "not-covered",
+            "targets": [
+              {
+                "kind": "work",
+                "id": "work_cf2bbb1353bdc609b465ffbe67"
+              }
+            ],
+            "evidence": [
+              {
+                "digest": "03756d4068c82edb51c12b7244af3b4e08c66c48cbaa8b2efb06b7f97bbbd7cc",
+                "id": "art_5fe7e45dbc2ce49e08c93bfd67",
+                "kind": "video",
+                "schema_version": 1,
+                "task_id": "task_c93ddf9c062bbeb461184402a3"
+              }
+            ],
+            "coverage": {
+              "kind": "unavailable",
+              "reason": "No admitted transcription or perceptual audio assessment"
+            },
+            "uncertainty": "unknown",
+            "explanation": "The composition has no audio track. Optional narration and intentional silence are not failures.",
+            "remedies": []
+          },
+          {
+            "id": "visual_content_unavailable",
+            "category": "visual-content",
+            "source": "hard-check",
+            "status": "not-covered",
+            "targets": [
+              {
+                "kind": "work",
+                "id": "work_cf2bbb1353bdc609b465ffbe67"
+              }
+            ],
+            "evidence": [
+              {
+                "digest": "03756d4068c82edb51c12b7244af3b4e08c66c48cbaa8b2efb06b7f97bbbd7cc",
+                "id": "art_5fe7e45dbc2ce49e08c93bfd67",
+                "kind": "video",
+                "schema_version": 1,
+                "task_id": "task_c93ddf9c062bbeb461184402a3"
+              }
+            ],
+            "coverage": {
+              "kind": "unavailable",
+              "reason": "No admitted sampled vision assessment"
+            },
+            "uncertainty": "unknown",
+            "explanation": "Decoded luminance does not establish semantic visual quality or identity consistency.",
+            "remedies": []
+          }
+        ]
+      }
+    },
+    "phase_preview": {
+      "phase_id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907",
+      "document_revision": 3,
+      "preview": {
+        "digest": "03756d4068c82edb51c12b7244af3b4e08c66c48cbaa8b2efb06b7f97bbbd7cc",
+        "id": "art_5fe7e45dbc2ce49e08c93bfd67",
+        "kind": "video",
+        "schema_version": 1,
+        "task_id": "task_c93ddf9c062bbeb461184402a3"
+      }
+    },
+    "recoverable_status": {
+      "code": "awaiting_stage_review",
+      "label": "Stage review required"
+    },
+    "schema_version": 1,
+    "task_session_id": "task_session_039b3a84b5e94efa91bb03b923"
+  },
+  "creation_readiness": {
+    "schema_version": 1,
+    "status": "ready",
+    "issues": []
+  },
+  "creation_parent_allowance": {
+    "schema_version": 1,
+    "owner_id": "32c28bfc31b7f735277e86de9580a5da7903cafb142bd884b64f4408fb4db613",
+    "version": 0,
+    "max_calls": 8,
+    "max_cost_microunits": 0,
+    "cost_policy": {
+      "kind": "unknown_allowed"
+    }
+  },
+  "creation_budget": {
+    "max_calls": 8,
+    "cost_policy": {
+      "kind": "unknown_allowed"
+    }
+  },
+  "creation_document": {
+    "schema_version": 1,
+    "id": "work_cf2bbb1353bdc609b465ffbe67",
+    "revision": 3,
+    "brief": {
+      "title": "Source facts in",
+      "objective": "A silent portrait source-preserving video with two distinct scenes. Use the discovered caption recipe on the source scene and automatic Style layout for the next step.",
+      "language": "zh-CN",
+      "output": {
+        "schema_version": 1,
+        "width": 1080,
+        "height": 1920,
+        "fps": {
+          "numerator": 30,
+          "denominator": 1
+        },
+        "duration_frames": 180,
+        "duration_tolerance_frames": 0
+      }
+    },
+    "shots": [
+      {
+        "narration": {
+          "schema_version": 1,
+          "parts": [
+            "A clear source fact leads to a useful next step."
+          ]
+        },
+        "id": "brand_source",
+        "intent": "A clear source fact leads to a useful next step.",
+        "duration_frames": 90,
+        "candidates": [
+          {
+            "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907_visual_0",
+            "revision": 0
+          }
+        ],
+        "selected_visual": {
+          "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907_visual_0",
+          "revision": 0
+        },
+        "caption": "A clear source fact leads to a useful next step.",
+        "visual_motion": {
+          "kind": "still"
+        },
+        "locked": {
+          "visual": false,
+          "duration": false,
+          "caption": false
+        }
+      },
+      {
+        "narration": {
+          "schema_version": 1,
+          "parts": [
+            "Compare the preserved original date before sharing the source."
+          ]
+        },
+        "id": "source_followup",
+        "intent": "Compare the preserved original date before sharing the source.",
+        "duration_frames": 90,
+        "candidates": [
+          {
+            "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907_visual_0",
+            "revision": 0
+          }
+        ],
+        "selected_visual": {
+          "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907_visual_0",
+          "revision": 0
+        },
+        "caption": "Compare the preserved original date before sharing the source.",
+        "visual_motion": {
+          "kind": "still"
+        },
+        "locked": {
+          "visual": false,
+          "duration": false,
+          "caption": false
+        }
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "entry_script",
+        "revision": 0,
+        "digest": "8c099d376a791e29ffc8b556a5becc9fce38e0c8c8325b25b2a870e98ca5b6c4",
+        "dependencies": [],
+        "kind": "text",
+        "content": "Keep the original source date and offer a concrete source-checking next step."
+      },
+      {
+        "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907_visual_0",
+        "revision": 0,
+        "digest": "9c229118934be30100cd322a7b817796de83a73437eabb67aee7736e86f37a2a",
+        "dependencies": [],
+        "kind": "image",
+        "content": {
+          "digest": "9c229118934be30100cd322a7b817796de83a73437eabb67aee7736e86f37a2a",
+          "id": "art_12b579e311f64561d41f4c582b",
+          "kind": "image",
+          "schema_version": 1,
+          "task_id": "task_c93ddf9c062bbeb461184402a3"
+        },
+        "placeholder": {
+          "schema_version": 1,
+          "kind": "storyboard",
+          "phase_id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907"
+        }
+      }
+    ],
+    "timeline": {
+      "clips": [
+        {
+          "id": "clip_0",
+          "artifact": {
+            "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907_visual_0",
+            "revision": 0
+          },
+          "start_frame": 0,
+          "duration_frames": 90,
+          "source_in_frame": 0,
+          "shot_id": "brand_source"
+        },
+        {
+          "id": "clip_1",
+          "artifact": {
+            "id": "phase_7e41922b3c2bbef3aa95097c0c942ee73744a907_visual_0",
+            "revision": 0
+          },
+          "start_frame": 90,
+          "duration_frames": 90,
+          "source_in_frame": 0,
+          "shot_id": "source_followup"
+        }
+      ]
+    },
+    "audio_tracks": [],
+    "resource_bindings": [
+      {
+        "ref": {
+          "id": "onepix-neutral",
+          "kind": "style",
+          "scope": {
+            "kind": "global"
+          },
+          "revision": 1,
+          "digest": "1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"
+        }
+      }
+    ]
+  },
+  "creation_source_links": [],
+  "creation_source_links_truncated": false,
+  "creation_style_provenance": {
+    "ref": {
+      "id": "onepix-neutral",
+      "kind": "style",
+      "scope": {
+        "kind": "global"
+      },
+      "revision": 1,
+      "digest": "1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"
+    },
+    "source": "product_fallback",
+    "automatic_context_suppressed": false
+  },
+  "display_title": "新任务",
+  "kind": "agent",
+  "output_policy": "global",
+  "phase": "running",
+  "revision": 1,
+  "runs": [
+    {
+      "artifact_available": false,
+      "ordinal": 1,
+      "selected": true,
+      "status": "awaiting_review",
+      "task_id": "task_c93ddf9c062bbeb461184402a3",
+      "updated_at": "2026-10-05T04:05:54.264Z"
+    }
+  ],
+  "schema_version": 1,
+  "task_session_id": "task_session_039b3a84b5e94efa91bb03b923",
+  "updated_at": "2026-10-05T04:05:54.264Z"
+}

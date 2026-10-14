@@ -1,10 +1,54 @@
 use crate::platform;
 use crate::supervisor::TotalDeadline;
 use std::io::{self, Read};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const MAX_TOTAL_RUNTIME: Duration = Duration::from_secs(10 * 60);
 pub const MAX_IDLE_FRAME_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Ownership has no operation payload: only a live, ordered owner may retain
+/// its original lock. Once its idle fence expires it can never be renewed.
+pub struct ExecutionLeaseDeadline {
+    idle: Duration,
+    state: Mutex<ExecutionLeaseClock>,
+}
+
+struct ExecutionLeaseClock {
+    last_frame: Instant,
+    expired: bool,
+}
+
+impl ExecutionLeaseDeadline {
+    pub fn new() -> Self {
+        Self::with_idle(MAX_IDLE_FRAME_INTERVAL)
+    }
+
+    fn with_idle(idle: Duration) -> Self {
+        Self { idle, state: Mutex::new(ExecutionLeaseClock { last_frame: Instant::now(), expired: false }) }
+    }
+
+    pub fn remaining(&self) -> Option<Duration> {
+        let mut state = self.state.lock().ok()?;
+        if state.expired { return None; }
+        match self.idle.checked_sub(state.last_frame.elapsed()).filter(|value| !value.is_zero()) {
+            Some(value) => Some(value),
+            None => { state.expired = true; None }
+        }
+    }
+
+    /// Called only after decoding an accepted action and verifying the same lock.
+    pub fn accepted_frame(&self) -> bool {
+        let Ok(mut state) = self.state.lock() else { return false; };
+        let accepted_at = Instant::now();
+        if state.expired || accepted_at.duration_since(state.last_frame) >= self.idle {
+            state.expired = true;
+            return false;
+        }
+        state.last_frame = accepted_at;
+        true
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct DeadlineWindow {
@@ -39,7 +83,8 @@ pub struct DeadlineReader {
     input_handle: isize,
     started: Instant,
     window: DeadlineWindow,
-    total_deadline: TotalDeadline,
+    total_deadline: Option<TotalDeadline>,
+    execution_deadline: Option<Arc<ExecutionLeaseDeadline>>,
 }
 
 impl DeadlineReader {
@@ -48,7 +93,18 @@ impl DeadlineReader {
             input_handle,
             started: Instant::now(),
             window: DeadlineWindow::new(MAX_TOTAL_RUNTIME, MAX_IDLE_FRAME_INTERVAL),
-            total_deadline,
+            total_deadline: Some(total_deadline),
+            execution_deadline: None,
+        }
+    }
+
+    pub fn execution(input_handle: isize, deadline: Arc<ExecutionLeaseDeadline>) -> Self {
+        Self {
+            input_handle,
+            started: Instant::now(),
+            window: DeadlineWindow::new(MAX_TOTAL_RUNTIME, MAX_IDLE_FRAME_INTERVAL),
+            total_deadline: None,
+            execution_deadline: Some(deadline),
         }
     }
 
@@ -59,11 +115,14 @@ impl DeadlineReader {
 
 impl Read for DeadlineReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = &self.execution_deadline {
+            return read_with_deadline(self.input_handle, buffer, deadline.remaining().ok_or_else(timeout_error)?);
+        }
         let idle_remaining = self
             .window
             .remaining(self.started.elapsed())
             .ok_or_else(timeout_error)?;
-        let total_remaining = self.total_deadline.remaining().ok_or_else(timeout_error)?;
+        let total_remaining = self.total_deadline.and_then(TotalDeadline::remaining).ok_or_else(timeout_error)?;
         let remaining = idle_remaining.min(total_remaining);
         read_with_deadline(self.input_handle, buffer, remaining)
     }
@@ -97,6 +156,38 @@ fn map_input_read(result: Result<usize, platform::InputReadError>) -> io::Result
 
 fn timeout_error() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "native input deadline exceeded")
+}
+
+#[cfg(test)]
+mod execution_lease_deadline_tests {
+    use super::*;
+
+    #[test]
+    fn accepted_frames_keep_only_the_original_live_idle_window() {
+        let deadline = ExecutionLeaseDeadline::with_idle(Duration::from_secs(2));
+        for _ in 0..3 {
+            deadline.state.lock().unwrap().last_frame = Instant::now() - Duration::from_secs(1);
+            assert!(deadline.accepted_frame());
+            assert!(deadline.remaining().unwrap() > Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn an_expired_idle_window_cannot_be_revived_by_a_later_frame() {
+        let deadline = ExecutionLeaseDeadline::with_idle(Duration::from_secs(2));
+        deadline.state.lock().unwrap().last_frame = Instant::now() - Duration::from_secs(3);
+        assert_eq!(deadline.remaining(), None);
+        assert!(!deadline.accepted_frame());
+        assert_eq!(deadline.remaining(), None);
+    }
+
+    #[test]
+    fn late_acceptance_without_a_watchdog_read_also_fails_closed() {
+        let deadline = ExecutionLeaseDeadline::with_idle(Duration::from_secs(2));
+        deadline.state.lock().unwrap().last_frame = Instant::now() - Duration::from_secs(3);
+        assert!(!deadline.accepted_frame());
+        assert_eq!(deadline.remaining(), None);
+    }
 }
 
 #[cfg(all(test, windows))]

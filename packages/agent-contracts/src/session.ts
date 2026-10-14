@@ -1,4 +1,12 @@
+import {imageGenerationConstraintsSchema,type ImageGenerationConstraints} from "@onepix/model-ports/image-configuration";
+import {creationAnalysisScopeSchema} from "@onepix/domain";
+import { planningSkillSelectionSchema } from "./creation-resource-selection.js";
+import {creationResourceContextIssuesSchema} from "./creation-port.js";
 import {
+  creationResourceSourceProofSchema, resourceCatalogCursorSchema, resourceRevisionRefSchema, resourceIdSchema, sha256Schema as resourceDigestSchema, knowledgeSourceMetadataSchema,
+  resourceScopeSchema, taskSessionIdSchema, planningWorkspaceSelectionSchema,
+  taskSourceSelectionsSchema,
+  creationResourceSourcePageSchema,
   contractVersionSchema,
   isoDateTimeSchema,
   pipelineStageSchema,
@@ -135,6 +143,7 @@ export type AgentManagedToolName = z.infer<typeof agentManagedToolNameSchema>;
 export type AgentManagedToolsV1 = z.infer<typeof agentManagedToolsSchema>;
 export type AgentCapability = z.infer<typeof agentCapabilitySchema>;
 export interface AgentCapabilityCatalogEntryV1 {
+  readonly image_configuration?:ImageGenerationConstraints|undefined;
   readonly alias: string;
   readonly capabilities: readonly AgentCapability[];
   readonly model_display_name: string;
@@ -165,6 +174,7 @@ const agentCapabilityWorkflowSchema = z.object({
   workflow_id: capabilityCatalogWorkflowIdSchema,
 }).strict();
 const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogEntryV1> = z.object({
+  image_configuration:imageGenerationConstraintsSchema.optional(),
   alias: capabilityCatalogDisplayNameSchema,
   capabilities: agentCapabilityListSchema,
   model_display_name: capabilityCatalogDisplayNameSchema,
@@ -433,6 +443,16 @@ const agentGoalRequestParsedSchema = z
     prompt_version: contractVersionSchema,
     schema_version: z.literal(1),
     selected_skills: z.array(agentSkillReferenceSchema).max(MAX_AGENT_SKILLS).optional(),
+    source_guidance:taskSourceSelectionsSchema.optional(),
+    source_guidance_context: z.object({
+      scope: resourceScopeSchema,
+      task_session_id: taskSessionIdSchema.optional(),
+      attachment_selection: z.object({
+        owner_id: z.string().min(1).max(128).regex(/^[a-z][a-z0-9._-]*$/u),
+        plan_operation_id: z.string().min(1).max(128).regex(/^[a-z][a-z0-9._-]*$/u),
+        selection_digest: sha256Schema,
+      }).strict(),
+    }).strict().optional(),
     skill_set_version: contractVersionSchema,
   })
   .strict()
@@ -512,7 +532,7 @@ export const agentPlanRequestV2Schema = safeSnapshotSchema(
   1_024 * 1_024,
 );
 
-const agentCitationParsedSchema = z
+const fileAttachmentCitationParsedSchema = z
   .object({
     chunk_id: opaqueIdSchema,
     content_digest: sha256Schema,
@@ -522,7 +542,28 @@ const agentCitationParsedSchema = z
   })
   .strict();
 
-export const agentCitationSchema = safeSnapshotSchema(agentCitationParsedSchema, 8 * 1_024);
+const sharedResourceCitationParsedSchema = z.object({
+  kind: z.literal("shared_resource"), schema_version: z.literal(1),
+  display_label: boundedSecretText(1_024, "Citation label"), scope: agentContextScopeSchema,
+  supplied_text: boundedSecretText(32 * 1_024, "Cited exact resource text"),
+  metadata: knowledgeSourceMetadataSchema,
+  proof: z.discriminatedUnion("kind", [
+    z.object({kind:z.literal("indexed_excerpt"),resource_ref:resourceRevisionRefSchema.refine(ref=>ref.kind==="knowledge"),section_id:resourceIdSchema,chunk_id:opaqueIdSchema,chunk_digest:resourceDigestSchema,source_digest:resourceDigestSchema}).strict(),
+    z.object({kind:z.literal("section_page"),page:creationResourceSourceProofSchema.refine(page=>page.ref.kind==="knowledge"&&page.source.kind==="knowledge_section")}).strict(),
+  ]),
+}).strict().superRefine((citation, context) => {
+  const proof=citation.proof;
+  const ref=proof.kind==="indexed_excerpt"?proof.resource_ref:proof.page.ref;
+  if(ref.scope.kind==="project"?(citation.scope.kind!=="project"||citation.scope.id!==ref.scope.project_id):(citation.scope.kind!=="user"||citation.scope.id!=="global")) context.addIssue({code:"custom",message:"Resource citation scope must match its exact owner"});
+  if(proof.kind==="indexed_excerpt"&&proof.source_digest!==citation.metadata.source_digest) context.addIssue({code:"custom",message:"Indexed source digest differs from retained metadata"});
+  if(proof.kind==="section_page"&&new TextEncoder().encode(citation.supplied_text).byteLength!==(proof.page.next_offset??proof.page.total_bytes)-proof.page.offset) context.addIssue({code:"custom",message:"Section citation must retain exactly the supplied raw byte range"});
+});
+const agentCitationParsedSchema = z.union([fileAttachmentCitationParsedSchema,sharedResourceCitationParsedSchema]);
+export const agentCitationSchema = safeSnapshotSchema(agentCitationParsedSchema, 128 * 1_024);
+/** Distinct file attachments and resource proofs never share synthetic document identities. */
+export function agentCitationIdentity(citation: z.infer<typeof agentCitationSchema>): string {
+  return "kind" in citation ? JSON.stringify(citation.proof) : `${citation.document_id}\u0000${citation.chunk_id}\u0000${citation.content_digest}`;
+}
 
 export const agentToolMetadataSchema = z
   .object({
@@ -532,7 +573,7 @@ export const agentToolMetadataSchema = z
     idempotency: z.enum(["safe", "keyed", "unsafe"]),
     input_schema_digest: sha256Schema,
     output_schema_digest: sha256Schema,
-    side_effect: z.enum(["none", "local-write", "external-cost"]),
+    side_effect: z.enum(["none", "local-write", "external-cost", "research"]),
     stages: z.array(pipelineStageSchema).max(32).optional(),
     version: agentToolReferenceSchema.shape.version,
   })
@@ -610,6 +651,110 @@ const agentContextItemSchema = z
     }
   });
 
+export const agentKnowledgeQueryReportSchema = z.object({
+  schema_version: z.literal(1),
+  query_digest: sha256Schema,
+  query_truncated: z.boolean(),
+  catalog: z.object({
+    pages: z.number().int().min(0).max(16),
+    scanned: z.number().int().min(0).max(256),
+    total: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    complete: z.boolean(),
+    next_cursor: resourceCatalogCursorSchema.optional(),
+  }).strict(),
+  documents: z.object({
+    eligible: z.number().int().min(0).max(128),
+    indexed: z.number().int().min(0).max(128),
+    searched: z.number().int().min(0).max(128),
+    queried: z.number().int().min(0).max(128),
+    ineligible: z.number().int().min(0).max(256),
+    unindexed: z.number().int().min(0).max(128),
+  }).strict(),
+  supplied_count: z.number().int().min(0).max(16),
+  retained_count: z.number().int().min(0).max(16).optional(),
+  remaining_hits: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  remaining_hits_lower_bound: z.boolean(),
+}).strict().superRefine((report, context) => {
+  const catalog = report.catalog;
+  if (catalog.scanned > catalog.total || catalog.complete !== (catalog.scanned === catalog.total) ||
+      (catalog.complete && catalog.next_cursor !== undefined) ||
+      (!catalog.complete && (!catalog.next_cursor || catalog.next_cursor.offset !== catalog.scanned)) ||
+      report.documents.queried > catalog.scanned ||
+      report.documents.eligible !== report.documents.queried ||
+      report.documents.eligible + report.documents.ineligible !== catalog.scanned ||
+      report.documents.indexed !== report.documents.queried - report.documents.unindexed ||
+      report.documents.searched !== report.documents.indexed ||
+      report.remaining_hits_lower_bound !== (!catalog.complete || report.documents.unindexed > 0) ||
+      report.documents.unindexed > report.documents.queried ||
+      (report.retained_count !== undefined && report.retained_count > report.supplied_count)) {
+    context.addIssue({ code: "custom", message: "Knowledge coverage must describe actual bounded progress" });
+  }
+});
+export type AgentKnowledgeQueryReportV1 = z.infer<typeof agentKnowledgeQueryReportSchema>;
+
+const planningSkillRefSchema = resourceRevisionRefSchema.refine(
+  (ref) => ref.kind === "skill",
+  "Planning method proof must identify a Skill source",
+);
+
+/** Original retained host preparation identity; a stored proof cannot invoke a method. */
+export const agentPlanningOwnerProofSchema = z.object({
+    agent_session_id: agentSessionIdSchema,
+    request_digest: sha256Schema,
+    authoritative_goal_digest: sha256Schema,
+    budget_digest: sha256Schema,
+    model_digest: sha256Schema,
+    provider_snapshot_id: opaqueIdSchema,
+    grant_digest: sha256Schema,
+    research: z.object({
+      policy_digest: sha256Schema,
+      commands: z.array(agentToolReferenceSchema).max(MAX_AGENT_TOOLS),
+    }).strict().optional(),
+}).strict();
+export const agentPlanningResearchOwnerSchema = agentPlanningOwnerProofSchema.extend({
+  schema_version: z.literal(1),
+  evaluated_phase: z.literal("original_planning_capture"),
+  research: z.object({
+    policy_digest: sha256Schema,
+    commands: z.array(agentToolReferenceSchema).min(1).max(MAX_AGENT_TOOLS),
+  }).strict(),
+}).strict().superRefine((owner, context) => {
+  addDuplicateIssue(owner.research.commands, command => `${command.id}@${command.version}`, context, "research");
+});
+export type AgentPlanningResearchOwnerV1 = z.infer<typeof agentPlanningResearchOwnerSchema>;
+
+/** Retained original preparation evidence, never an invocation grant. */
+export const agentPlanningMethodProjectionSchema = z.object({
+  schema_version: z.literal(1),
+  evaluated_phase: z.literal("original_planning"),
+  ref: planningSkillRefSchema,
+  bundle_digest: sha256Schema,
+  dependencies: z.array(planningSkillRefSchema).max(MAX_AGENT_SKILLS),
+  role: z.enum(["primary_policy", "method"]),
+  original_planning_eligibility: z.object({
+    state: z.enum(["usable", "deferred"]),
+    reason: z.enum([
+      "eligible", "model_owner_unavailable", "research_owner_unavailable",
+      "source_unavailable", "source_readiness_deferred", "dependency_unavailable",
+      "unsupported_permissions", "command_unavailable", "budget_unavailable",
+    ]),
+  }).strict(),
+  owner: agentPlanningOwnerProofSchema.optional(),
+}).strict().superRefine((projection, context) => {
+  const eligibility = projection.original_planning_eligibility;
+  if ((eligibility.state === "usable") !== (eligibility.reason === "eligible") ||
+      (eligibility.state === "usable" && !projection.owner)) {
+    context.addIssue({ code: "custom", message: "Usable methods require original owner evidence" });
+  }
+  addDuplicateIssue(projection.dependencies, (ref) =>
+    `${ref.kind}:${JSON.stringify(ref.scope)}:${ref.id}`, context, "dependencies");
+  if (projection.owner?.research) {
+    addDuplicateIssue(projection.owner.research.commands, (command) =>
+      `${command.id}@${command.version}`, context, "owner");
+  }
+});
+export type AgentPlanningMethodProjectionV1 = z.infer<typeof agentPlanningMethodProjectionSchema>;
+
 const agentContextV2ParsedSchema = z
   .object({
     agent_session_id: agentSessionIdSchema,
@@ -620,6 +765,13 @@ const agentContextV2ParsedSchema = z
     capability_catalog: agentCapabilityCatalogParsedSchema,
     context_digest: sha256Schema,
     context_items: z.array(agentContextItemSchema).max(MAX_AGENT_CONTEXT_ITEMS),
+    source_guidance:z.array(creationResourceSourcePageSchema).max(32).optional(),
+    source_guidance_issues:creationResourceContextIssuesSchema.optional(),
+    knowledge_query: agentKnowledgeQueryReportSchema.optional(),
+    planning_methods: z.array(agentPlanningMethodProjectionSchema).max(MAX_AGENT_SKILLS).optional(),
+    planning_skill_selection: planningSkillSelectionSchema.optional(),
+    planning_research_owner: agentPlanningResearchOwnerSchema.optional(),
+    analysis_scope:creationAnalysisScopeSchema.optional(),
     prompt_digest: sha256Schema,
     registry_digest: sha256Schema,
     resolved_model_policy: agentResolvedModelPolicyParsedSchema.optional(),
@@ -730,7 +882,7 @@ const agentPlanCandidateV2ParsedSchema = z
   .superRefine((candidate, context) => {
     addDuplicateIssue(
       candidate.citations,
-      (citation) => `${citation.document_id}\u0000${citation.chunk_id}\u0000${citation.content_digest}`,
+      agentCitationIdentity,
       context,
       "citations",
     );
@@ -753,6 +905,10 @@ const agentPlanBundleParsedSchema = z
     plan_id: agentPlanIdSchema,
     prompt_digest: sha256Schema,
     research_context_items: z.array(agentContextItemSchema).max(16).optional(),
+    planning_methods: z.array(agentPlanningMethodProjectionSchema).max(MAX_AGENT_SKILLS).optional(),
+    planning_skill_selection: planningSkillSelectionSchema.optional(),
+    planning_research_owner: agentPlanningResearchOwnerSchema.optional(),
+    analysis_scope:creationAnalysisScopeSchema.optional(),
     registry_digest: sha256Schema,
     resolved_model_policy: agentResolvedModelPolicyParsedSchema.optional(),
     schema_version: z.literal(1),
@@ -764,7 +920,7 @@ const agentPlanBundleParsedSchema = z
   .superRefine((bundle, context) => {
     addDuplicateIssue(
       bundle.citations,
-      (citation) => `${citation.document_id}\u0000${citation.chunk_id}\u0000${citation.content_digest}`,
+      agentCitationIdentity,
       context,
       "citations",
     );
@@ -838,6 +994,71 @@ const agentSessionStatusSchema = z.enum([
 
 const interruptedFromSchema = z.enum(["assembling", "planning", "starting"]);
 
+export const planningOriginalHostRequestSchema = safeSnapshotSchema(z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("agent_plan"),
+    schema_version: z.literal(1),
+    plan_operation_id: z.string().min(1).max(128).regex(/^[a-z][a-z0-9._-]*$/u),
+    workspace: planningWorkspaceSelectionSchema,
+    task_session_id: taskSessionIdSchema.optional(),
+    request: agentGoalRequestSchema.refine(goal => goal.source_guidance_context === undefined,
+      "Original renderer goal cannot supply host binding"),
+  }).strict(),
+  z.object({
+    kind: z.literal("task_session_generate"),
+    schema_version: z.literal(1),
+    workspace: planningWorkspaceSelectionSchema,
+    generate: z.object({
+      schema_version: z.literal(1),
+      task_session_id: taskSessionIdSchema,
+      idempotency_key: z.string().regex(/^task_session_operation_[a-z0-9]{26}$/u),
+      expected_revision: z.number().int().safe().nonnegative(),
+    }).strict(),
+  }).strict(),
+]), 2 * MAX_AGENT_GOAL_BYTES);
+const planningIdentifier = z.string().min(1).max(128).regex(/^[a-z][a-z0-9._-]*$/u);
+export const planningAttachmentSelectionSchema = z.object({
+  schema_version: z.literal(1), owner_id: planningIdentifier, plan_operation_id: planningIdentifier,
+  original_request_digest: sha256Schema, scope: resourceScopeSchema,
+  task_session_id: taskSessionIdSchema.optional(),
+  receipts: z.array(z.object({operation_id:planningIdentifier,receipt_digest:sha256Schema}).strict()).max(32),
+  host_request: planningOriginalHostRequestSchema,
+  selection_digest: sha256Schema,
+}).strict().refine(value => new Set(value.receipts.map(receipt => receipt.operation_id)).size === value.receipts.length,
+  "Selected import operations must be unique").superRefine((selection, context) => {
+  const original = selection.host_request;
+  const taskId = original.kind === "agent_plan" ? original.task_session_id : original.generate.task_session_id;
+  const operation = original.kind === "agent_plan" ? original.plan_operation_id : original.generate.idempotency_key;
+  const projectId = original.workspace.project_id;
+  if (taskId !== selection.task_session_id || operation !== selection.plan_operation_id ||
+      (projectId ? selection.scope.kind !== "project" || selection.scope.project_id !== projectId : selection.scope.kind !== "global")) {
+    context.addIssue({code:"custom",message:"Original planning request scope/task/operation binding differs",path:["host_request"]});
+  }
+});
+export type PlanningAttachmentSelectionV1 = z.infer<typeof planningAttachmentSelectionSchema>;
+export type PlanningOriginalHostRequestV1 = z.infer<typeof planningOriginalHostRequestSchema>;
+
+function planningProofIdentity(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(planningProofIdentity).join(",")}]`;
+  return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${planningProofIdentity(Reflect.get(value,key))}`).join(",")}}`;
+}
+export const agentPlanningAdmissionSchema = safeSnapshotSchema(z.object({
+  schema_version: z.literal(1),
+  host_selection: planningAttachmentSelectionSchema,
+  original_request: planningOriginalHostRequestSchema,
+  submitted_goal: agentGoalRequestSchema,
+  submitted_goal_digest: sha256Schema,
+}).strict().superRefine((admission, context) => {
+  if (planningProofIdentity(admission.original_request) !== planningProofIdentity(admission.host_selection.host_request)) {
+    context.addIssue({code:"custom",message:"Original Main request differs from selection",path:["original_request"]});
+  }
+  if (admission.original_request.kind === "agent_plan" &&
+      planningProofIdentity(admission.original_request.request) !== planningProofIdentity(admission.submitted_goal)) {
+    context.addIssue({code:"custom",message:"Submitted goal differs from original agent request",path:["submitted_goal"]});
+  }
+}), 4 * MAX_AGENT_GOAL_BYTES);
+
 const agentSessionParsedSchema = z
   .object({
     agent_session_id: agentSessionIdSchema,
@@ -846,6 +1067,8 @@ const agentSessionParsedSchema = z
     created_at: isoDateTimeSchema,
     error: agentPublicErrorSchema.optional(),
     goal_request: agentGoalRequestParsedSchema,
+    planning_admission: agentPlanningAdmissionSchema.optional(),
+    authoritative_goal_digest: sha256Schema.optional(),
     interrupted_from: interruptedFromSchema.optional(),
     pipeline_task_id: agentTaskIdSchema.optional(),
     revision: z.number().int().min(0),
@@ -937,3 +1160,5 @@ export type AgentResolvedModelPolicy = z.infer<typeof agentResolvedModelPolicySc
 export type AgentSessionStatus = z.infer<typeof agentSessionStatusSchema>;
 export type AgentSessionV1 = z.infer<typeof agentSessionSchema>;
 export type AgentTraceLinkV1 = z.infer<typeof agentTraceLinkSchema>;
+
+export type AgentPlanningAdmissionV1 = z.infer<typeof agentPlanningAdmissionSchema>;

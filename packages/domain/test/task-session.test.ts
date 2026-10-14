@@ -46,7 +46,7 @@ describe("TaskSessionV1", () => {
     expect(taskSessionSchema.parse(agentTask)).not.toHaveProperty("agent_composition");
   });
 
-  test("rejects duplicate, unsafe, oversized, or manual Agent composition", () => {
+  test("rejects duplicate, unsafe, or oversized Agent composition", () => {
     const document = { display_label: "brief.md", document_id: "project-brief" };
     const skill = { id: "image-to-video", version: "1.0.0" };
     expect(taskAgentCompositionSchema.safeParse({
@@ -68,28 +68,29 @@ describe("TaskSessionV1", () => {
       context_documents: [],
       selected_skills: [skill, skill],
     }).success).toBe(false);
-    expect(taskSessionSchema.safeParse({
-      ...agentTask,
-      agent_composition: { context_documents: [], selected_skills: [] },
-      kind: "manual",
-      manual_draft: defaultTaskCreationDraft("script"),
-      phase: "idle",
-    }).success).toBe(false);
   });
 
-  test("keeps Agent and manual task state mutually exclusive", () => {
+  test("keeps a manual-origin task identity when it later gains interactive Agent state", () => {
     expect(() => taskSessionSchema.parse({
       ...agentTask,
       manual_draft: defaultTaskCreationDraft("script"),
     })).toThrow(/Agent task/i);
 
-    expect(() => taskSessionSchema.parse({
+    const interactive = taskSessionSchema.parse({
       ...agentTask,
+      agent_composition: { context_documents: [], selected_skills: [] },
       agent_session_ids: [AGENT_SESSION_ID],
       current_agent_session_id: AGENT_SESSION_ID,
       kind: "manual",
       manual_draft: defaultTaskCreationDraft("script"),
-    })).toThrow(/manual task/i);
+      phase: "conversing",
+    });
+    expect(interactive).toMatchObject({
+      agent_composition: { context_documents: [], selected_skills: [] },
+      current_agent_session_id: AGENT_SESSION_ID,
+      kind: "manual",
+      task_session_id: TASK_SESSION_ID,
+    });
   });
 
   test("accepts a migrated manual history when no editable draft can be recovered", () => {
@@ -124,12 +125,12 @@ describe("TaskSessionV1", () => {
       ...agentTask,
       phase: "running",
     })).toThrow(/running phase/i);
-    expect(() => taskSessionSchema.parse({
+    expect(taskSessionSchema.parse({
       ...agentTask,
       kind: "manual",
       manual_draft: defaultTaskCreationDraft("script"),
       phase: "conversing",
-    })).toThrow(/manual task/i);
+    })).toMatchObject({ kind: "manual", phase: "conversing" });
   });
 
   test("rejects duplicate Agent sessions and Pipeline run identities", () => {
@@ -153,6 +154,14 @@ describe("TaskSessionV1", () => {
       output_policy: "project",
       project_id: `project_${"c".repeat(26)}`,
     })).toMatchObject({ output_policy: "project" });
+  });
+
+  test("rejects an exact Style source from another project", () => {
+    const foreignStyle = { id: "style.documentary", kind: "style", scope: { kind: "project", project_id: `project_${"d".repeat(26)}` }, revision: 2, digest: "a".repeat(64) };
+    expect(taskSessionSchema.safeParse({
+      ...agentTask,
+      agent_composition: { schema_version: 2, source_selections: { knowledge: [], skills: [], styles: [foreignStyle] } },
+    }).success).toBe(false);
   });
 
   test("rejects invalid identities, backwards timestamps, and unknown keys", () => {

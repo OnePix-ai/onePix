@@ -11,7 +11,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
-import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
+import { onePixElectronArgs, waitForInitializedTask, observeElectronProcess } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
@@ -101,7 +101,7 @@ async function capabilityOperationCount(
 ): Promise<number> {
   try {
     const text = await readFile(
-      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter((line) =>
@@ -242,6 +242,7 @@ async function expectNonblankScreenshot(
 test("runs Asset Create happy, cancel, and interrupted resume paths offline", async ({}, testInfo) => {
   test.setTimeout(360_000);
   let electronApp: ElectronApplication | undefined;
+  let flushObservation = async () => {};
   const profilePath = testInfo.outputPath("asset-create-profile");
   await rm(profilePath, { force: true, recursive: true });
   await mkdir(profilePath, { recursive: true });
@@ -258,10 +259,12 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
         ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_LOCAL_TASK_FIXTURES: "1",
       },
       timeout: 20_000,
     });
     electronApp = app;
+    flushObservation = observeElectronProcess(app, profilePath);
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
@@ -280,6 +283,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
       .fill("Asset collection");
     await page.getByRole("spinbutton", { name: "Duration (seconds)" }).fill("15");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 1);
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
     expect(exactFirstStart.providerSnapshotId)
@@ -302,6 +306,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     const textCallsBeforeCancel = await capabilityOperationCount(profilePath, "text.generate");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
+    await waitForInitializedTask(app, profilePath, 2);
     await selectGeneratedVersion(page, 2);
     await expect.poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCancel);
@@ -313,6 +318,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await replaceDirection(page, "[onepix-fixture-delay-once] Resume assets.");
     const textCallsBeforeCrash = await capabilityOperationCount(profilePath, "text.generate");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 3);
     await selectGeneratedVersion(page, 3);
     await expect.poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCrash);
@@ -332,6 +338,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await page.screenshot({ path: wideScreenshot, scale: "css" });
     await expectNonblankScreenshot(wideScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
+    await expect(page.locator(".workspace-root")).toHaveAttribute("data-viewport", "compact");
     await expectBoundedLayout(page, false);
     const compactScreenshot = testInfo.outputPath("asset-create-390x844.png");
     await page.screenshot({ path: compactScreenshot, scale: "css" });
@@ -373,7 +380,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     )).toBe(1);
 
     const auditText = await readFile(
-      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     const audit = auditText.trim().split("\n").map(
@@ -392,6 +399,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
         profilePath,
         "home",
         ".onepix",
+        "runtime-v1",
         "data",
         "tasks",
         snapshot.taskStarts[0]!.taskId,
@@ -403,5 +411,6 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
       .toEqual(new Set(["audio", "image", "video"]));
   } finally {
     await electronApp?.close().catch(() => undefined);
+    await flushObservation();
   }
 });

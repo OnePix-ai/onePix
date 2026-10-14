@@ -1,3 +1,4 @@
+import { nativeFileIdentitySchema } from "@onepix/domain";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
@@ -13,9 +14,14 @@ import { isAbsolute, join, relative, sep } from "node:path";
 
 import {
   resourceRefSchema,
+  taskMetadataSchema,
+  taskWorkspaceRecordSchema,
   type ResourceRef,
   type TaskId,
 } from "@onepix/domain";
+import { snapshotResourceOwnerInput } from "@onepix/application";
+import { z } from "zod";
+import { canonicalAgentJson } from "./agent-record-file.js";
 
 import {
   asStorageFailure,
@@ -25,6 +31,8 @@ import {
   getExistingTaskDirectory,
   noFollowFlag,
   readAtomicJson,
+  readCreateOnlyAtomicJson,
+  readCreateOnlyAtomicJsonBytes,
   StorageFailure,
   type DirectoryIdentityToken,
   type TaskDirectoryReference,
@@ -32,15 +40,20 @@ import {
   validateTasksRoot,
   withDirectoryGuard,
   writeAtomicJson,
+  writeAtomicCanonicalJsonIfAbsent,
 } from "./atomic-json.js";
 import { withProcessTaskLock } from "./task-lock.js";
 
+const DOCUMENT_TYPES = new Set(["application/pdf","application/vnd.openxmlformats-officedocument.wordprocessingml.document"]);
+const MAX_TASK_DOCUMENT_BYTES=20*1024*1024;
 export const MAX_TASK_RESOURCE_BYTES = 16 * 1_024 * 1_024;
 export const TASK_RESOURCE_CHUNK_BYTES = 64 * 1_024;
+const MAX_TASK_JSON_BYTES = 1_000_000;
 
 const MANIFEST_FILE = "task-resources.json";
 const RESOURCES_DIRECTORY = "resources";
 const RESOURCE_ID = /^res_[a-z0-9]{26}$/u;
+const jsonFileName = (digest: string) => `j${digest.slice(0, 58)}.json`;
 const MEDIA_TYPES = new Set([
   "audio/aac",
   "audio/flac",
@@ -75,10 +88,12 @@ export interface TaskResourceImportHandle {
     length: number,
     position: number,
   ): Promise<{ readonly bytesRead: number }>;
-  stat(): Promise<FileMetadata>;
+  stat(): Promise<FileMetadata | {readonly identity:string;readonly nlink:1;readonly size:number;isFile():true}>;
 }
 
 export interface TaskResourceImportSource {
+  readonly expectedDigest?: string;
+  readonly admit?: () => Promise<void>;
   readonly assertIdentity: () => Promise<void>;
   readonly displayName: string;
   readonly handle: TaskResourceImportHandle;
@@ -114,33 +129,115 @@ interface ResourceDirectoryReference {
 }
 
 interface SourceSnapshot {
-  readonly dev: number | bigint;
-  readonly ino: number | bigint;
+  readonly identity: string;
   readonly size: number;
 }
 
 export interface TaskResourceStoreOptions {
   readonly nextResourceId?: () => string;
+  readonly hooks?: { readonly beforeJsonManifest?: () => Promise<void> };
 }
 
 export class TaskResourceStore {
   readonly #nextResourceId: () => string;
   readonly #tasksRoot: string;
+  readonly #beforeJsonManifest: (() => Promise<void>) | undefined;
 
   constructor(tasksRoot: string, options: TaskResourceStoreOptions = {}) {
     this.#tasksRoot = validateTasksRoot(tasksRoot);
+    this.#beforeJsonManifest = options.hooks?.beforeJsonManifest;
     this.#nextResourceId = options.nextResourceId ?? (() =>
       `res_${randomBytes(16).toString("hex").slice(0, 26)}`);
   }
 
-  async import(
-    taskIdValue: TaskId,
-    sourceValue: TaskResourceImportSource,
-    signal: AbortSignal = new AbortController().signal,
-  ): Promise<ResourceRef> {
+  /** Host-only JSON publication. Byte integrity does not authenticate a renderer receipt. */
+  async putJson(taskIdValue: TaskId, rawValue: unknown, signal: AbortSignal = new AbortController().signal, admit?:()=>Promise<void>): Promise<ResourceRef> {
+    try {
+      throwIfAborted(signal);
+      const taskId = validateTaskId(taskIdValue);
+      if(admit!==undefined&&typeof admit!=="function")throw new StorageFailure();await admit?.();
+      const value = snapshotResourceOwnerInput(rawValue, z.record(z.string(), z.json()));
+      const bytes = Buffer.from(`${canonicalAgentJson(value)}\n`, "utf8");
+      if (bytes.length > MAX_TASK_JSON_BYTES) throw new StorageFailure();
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      return await withProcessTaskLock(this.#tasksRoot, taskId, async () => {
+        throwIfAborted(signal);
+        const directory = await getExistingTaskDirectory(this.#tasksRoot, taskId);
+        if (!directory) throw new StorageFailure();
+        const workspace = await readAtomicJson(directory.path, "workspace.json", value => taskWorkspaceRecordSchema.parse(value), directory.identity);
+        const metadata = await readAtomicJson(directory.path, "metadata.json", value => taskMetadataSchema.parse(value), directory.identity);
+        if (workspace?.task_id !== taskId || metadata?.task_id !== taskId) throw new StorageFailure();
+        const manifest = await loadManifest(directory, taskId);
+        const existing = manifest.resources.find(record => record.digest === digest);
+        if (existing) {
+          if (existing.media_type !== "application/json" || existing.size !== bytes.length) throw new StorageFailure();
+          const resourceDirectory = await getResourceDirectory(directory);
+          if (!resourceDirectory) throw new StorageFailure();
+          await readResource(resourceDirectory, existing, signal);
+          return resourceRefSchema.parse({ id: existing.id, digest, task_id: taskId, schema_version: 1 });
+        }
+        const resourceDirectory = await ensureResourceDirectory(directory);
+        const id = this.#nextResourceId();
+        if (!RESOURCE_ID.test(id) || manifest.resources.some(record => record.id === id)) throw new StorageFailure();
+        const record: TaskResourceRecord = { digest, display_name: "evidence.json", id, media_type: "application/json", schema_version: 1, size: bytes.length, task_id: taskId };
+        throwIfAborted(signal);
+        await writeAtomicCanonicalJsonIfAbsent(resourceDirectory.path, jsonFileName(digest), value, resourceDirectory.identity, admit?{beforeLink:admit}:{}, MAX_TASK_JSON_BYTES);
+        await readResource(resourceDirectory, record, signal);
+        await this.#beforeJsonManifest?.();
+        throwIfAborted(signal);
+        const resources = [...manifest.resources, record].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+        await writeAtomicJson(directory.path, MANIFEST_FILE, { resources, schema_version: 1 }, directory.identity, admit);
+        return resourceRefSchema.parse({ id, digest, task_id: taskId, schema_version: 1 });
+      });
+    } catch (error) {
+      if (isAbort(error, signal)) throw abortReason(signal);
+      throw asStorageFailure(error);
+    }
+  }
+
+  /** Trusted decoded worker output, staged through a real file before the shared import owner. */
+  async putDerivedMedia(taskIdValue:TaskId,input:{bytes:Uint8Array;mediaType:string;displayName:string},admit:()=>Promise<void>,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{
+    const taskId=validateTaskId(taskIdValue);
+    if(!(input.bytes instanceof Uint8Array)||input.bytes.byteLength>MAX_TASK_RESOURCE_BYTES||typeof admit!=="function"||!MEDIA_TYPES.has(input.mediaType))throw new StorageFailure();
+    const bytes=new Uint8Array(input.bytes);await admit();signal.throwIfAborted();
+    return withProcessTaskLock(this.#tasksRoot,taskId,async()=>{
+      const directory=await ensureTaskDirectory(this.#tasksRoot,taskId),resources=await ensureResourceDirectory(directory),manifest=await loadManifest(directory,taskId),guard=await DirectoryGuard.tryOpen(resources.path);
+      if(!guard)throw new StorageFailure();const path=join(resources.path,`.derived-${randomUUID()}.tmp`);let handle:FileHandle|undefined;
+      try{
+        handle=await open(path,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|noFollowFlag(),0o600);await handle.writeFile(bytes);await handle.sync();const held=handle,initial=await held.stat();
+        const assertIdentity=async()=>{signal.throwIfAborted();await guard.assertStable();const current=await lstat(path),stat=await held.stat();if(current.isSymbolicLink()||!current.isFile()||current.nlink!==1||current.dev!==initial.dev||current.ino!==initial.ino||stat.dev!==initial.dev||stat.ino!==initial.ino||current.size!==bytes.byteLength||stat.size!==bytes.byteLength)throw new StorageFailure();};
+        const source=parseSource({handle:held,assertIdentity,admit,displayName:input.displayName,mediaType:input.mediaType,expectedDigest:createHash("sha256").update(bytes).digest("hex")},false);
+        return await importResource(directory,resources,manifest,taskId,source,signal,this.#nextResourceId);
+      }finally{await handle?.close();try{await guard.assertStable();await unlink(path);}finally{await guard.close();}}
+    });
+  }
+
+  /** Copy an authenticated immutable source through a real held file handle; never re-label a foreign ResourceRef. */
+  async copyInto(taskIdValue:TaskId,sourceValue:ResourceRef,admit:()=>Promise<void>,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{
+    const taskId=validateTaskId(taskIdValue),source=resourceRefSchema.parse(sourceValue);
+    if(typeof admit!=="function"||source.task_id===taskId)throw new StorageFailure();
+    await admit();
+    const resolved=await this.resolve(source,signal);
+    if(!MEDIA_TYPES.has(resolved.mediaType)&&!DOCUMENT_TYPES.has(resolved.mediaType))throw new StorageFailure();
+    const directory=await getExistingTaskDirectory(this.#tasksRoot,source.task_id),resources=directory&&await getResourceDirectory(directory);
+    if(!resources)throw new StorageFailure();
+    const guard=await DirectoryGuard.tryOpen(resources.path);if(!guard)throw new StorageFailure();
+    let handle:FileHandle|undefined;
+    try{
+      const path=join(resources.path,`${source.digest}.bin`),before=await lstat(path);
+      handle=await open(path,constants.O_RDONLY|noFollowFlag());const held=handle;
+      const assertIdentity=async()=>{signal.throwIfAborted();await guard.assertStable();const current=await lstat(path),opened=await held.stat();if(current.isSymbolicLink()||!current.isFile()||current.nlink!==1||!opened.isFile()||opened.nlink!==1||current.dev!==before.dev||current.ino!==before.ino||opened.dev!==before.dev||opened.ino!==before.ino||current.size!==resolved.size||opened.size!==resolved.size)throw new StorageFailure();};
+      await assertIdentity();
+      return await this.#import(taskId,{handle:held,assertIdentity,admit,expectedDigest:source.digest,displayName:resolved.displayName,mediaType:resolved.mediaType},signal,DOCUMENT_TYPES.has(resolved.mediaType));
+    }finally{await handle?.close();await guard.close();}
+  }
+
+  async import(taskId:TaskId,source:TaskResourceImportSource,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{return this.#import(taskId,source,signal,false);}
+  async importDocument(taskId:TaskId,source:TaskResourceImportSource,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{return this.#import(taskId,source,signal,true);}
+  async #import(taskIdValue:TaskId,sourceValue:TaskResourceImportSource,signal:AbortSignal,document:boolean):Promise<ResourceRef>{
     try {
       const taskId = validateTaskId(taskIdValue);
-      const source = parseSource(sourceValue);
+      const source = parseSource(sourceValue,document);
       throwIfAborted(signal);
       return await withProcessTaskLock(this.#tasksRoot, taskId, async () => {
         throwIfAborted(signal);
@@ -163,6 +260,32 @@ export class TaskResourceStore {
       }
       throw asStorageFailure(error);
     }
+  }
+
+  /** Stream only an exact owned snapshot; native destinations may stage bytes but must wait for completion before commit. */
+  async withStream<T>(referenceValue: ResourceRef, consume: (source: { readonly size: number; readonly sha256: string; readonly chunks: AsyncIterable<Uint8Array> }) => Promise<T>, signal: AbortSignal = new AbortController().signal): Promise<T> {
+    const reference = resourceRefSchema.parse(referenceValue);
+    return withProcessTaskLock(this.#tasksRoot, reference.task_id, async () => {
+      throwIfAborted(signal);
+      const task = await getExistingTaskDirectory(this.#tasksRoot, reference.task_id);
+      if (!task) throw new StorageFailure();
+      const manifest = await loadManifest(task, reference.task_id);
+      const matches = manifest.resources.filter(record => record.task_id === reference.task_id && record.id === reference.id && record.digest === reference.digest && record.schema_version === reference.schema_version);
+      if (matches.length !== 1) throw new StorageFailure();
+      const record = matches[0]!, directory = await getResourceDirectory(task);
+      if (!directory) throw new StorageFailure();
+      let completed = false;
+      async function* chunks() {
+        for await (const chunk of resourceChunks(directory!, record, signal)) yield chunk;
+        completed = true;
+      }
+      const stream = chunks();
+      try {
+        const result = await consume({ size: record.size, sha256: record.digest, chunks: stream });
+        if (!completed) throw new StorageFailure();
+        return result;
+      } finally { await stream.return(undefined); }
+    });
   }
 
   async resolve(
@@ -250,7 +373,8 @@ async function importResource(
   nextResourceId: () => string,
 ): Promise<ResourceRef> {
   await source.assertIdentity();
-  const initial = sourceSnapshot(await source.handle.stat());
+  await source.admit?.();
+  const initial = sourceSnapshot(await source.handle.stat(),DOCUMENT_TYPES.has(source.mediaType)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES);
   const temporaryPath = join(
     resourceDirectory.path,
     `.resource-${randomUUID()}.tmp`,
@@ -310,6 +434,8 @@ async function importResource(
     temporary = undefined;
 
     const digest = hash.digest("hex");
+    if (source.expectedDigest !== undefined && source.expectedDigest !== digest) throw new StorageFailure();
+    await source.admit?.();
     const existing = manifest.resources.filter((record) =>
       record.digest === digest
     );
@@ -336,6 +462,7 @@ async function importResource(
     const targetPath = join(resourceDirectory.path, `${digest}.bin`);
     await withDirectoryGuard(resourceDirectory.path, async (guard) => {
       await guard.assertStable();
+      await assertSourceStable(source, initial);
       try {
         await lstat(targetPath);
         throw new StorageFailure();
@@ -344,6 +471,7 @@ async function importResource(
           throw error;
         }
       }
+      await source.admit?.();
       await rename(temporaryPath, targetPath);
       temporaryCreated = false;
       publishedPath = targetPath;
@@ -362,11 +490,13 @@ async function importResource(
     const resources = [...manifest.resources, record].sort((left, right) =>
       left.id < right.id ? -1 : left.id > right.id ? 1 : 0
     );
+    await assertSourceStable(source, initial);
     await writeAtomicJson(
       taskDirectory.path,
       MANIFEST_FILE,
       { resources, schema_version: 1 },
       taskDirectory.identity,
+      source.admit,
     );
     publishedPath = undefined;
     return resourceRefSchema.parse({
@@ -387,7 +517,7 @@ async function importResource(
   }
 }
 
-function parseSource(value: TaskResourceImportSource): TaskResourceImportSource {
+function parseSource(value: TaskResourceImportSource,document:boolean): TaskResourceImportSource {
   if (
     value === null ||
     typeof value !== "object" ||
@@ -401,24 +531,24 @@ function parseSource(value: TaskResourceImportSource): TaskResourceImportSource 
     value.displayName.includes("\\") ||
     value.displayName.includes("\u0000") ||
     typeof value.mediaType !== "string" ||
-    !MEDIA_TYPES.has(value.mediaType)
+    !(document?DOCUMENT_TYPES:MEDIA_TYPES).has(value.mediaType)
   ) {
     throw new StorageFailure();
   }
   return value;
 }
 
-function sourceSnapshot(metadata: FileMetadata): SourceSnapshot {
+function sourceSnapshot(metadata: Awaited<ReturnType<TaskResourceImportHandle["stat"]>>,maxBytes:number): SourceSnapshot {
   if (
     !metadata.isFile() ||
     metadata.nlink !== 1 ||
     !Number.isSafeInteger(metadata.size) ||
     metadata.size < 0 ||
-    metadata.size > MAX_TASK_RESOURCE_BYTES
+    metadata.size > maxBytes
   ) {
     throw new StorageFailure();
   }
-  return { dev: metadata.dev, ino: metadata.ino, size: metadata.size };
+  return { identity: "identity" in metadata ? nativeFileIdentitySchema.parse(metadata.identity) : JSON.stringify([String(metadata.dev),String(metadata.ino)]), size: metadata.size };
 }
 
 async function assertSourceStable(
@@ -426,10 +556,9 @@ async function assertSourceStable(
   expected: SourceSnapshot,
 ): Promise<void> {
   await source.assertIdentity();
-  const current = sourceSnapshot(await source.handle.stat());
+  const current = sourceSnapshot(await source.handle.stat(),DOCUMENT_TYPES.has(source.mediaType)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES);
   if (
-    current.dev !== expected.dev ||
-    current.ino !== expected.ino ||
+    current.identity !== expected.identity ||
     current.size !== expected.size
   ) {
     throw new StorageFailure();
@@ -499,11 +628,12 @@ function parseManifest(value: unknown, taskId: TaskId): TaskResourceManifest {
       record.display_name.includes("/") ||
       record.display_name.includes("\\") ||
       typeof record.media_type !== "string" ||
-      !MEDIA_TYPES.has(record.media_type) ||
+      (!MEDIA_TYPES.has(record.media_type) && !DOCUMENT_TYPES.has(record.media_type) && record.media_type !== "application/json") ||
       typeof record.size !== "number" ||
       !Number.isSafeInteger(record.size) ||
       record.size < 0 ||
-      record.size > MAX_TASK_RESOURCE_BYTES
+      record.size > (DOCUMENT_TYPES.has(record.media_type)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES) ||
+      (record.media_type === "application/json" && record.size > MAX_TASK_JSON_BYTES)
     ) {
       throw new StorageFailure();
     }
@@ -611,71 +741,49 @@ function assertDirectChild(
   }
 }
 
-async function readResource(
-  directory: ResourceDirectoryReference,
-  record: TaskResourceRecord,
-  signal: AbortSignal,
-): Promise<Uint8Array> {
-  const path = join(directory.path, `${record.digest}.bin`);
+async function readResource(directory: ResourceDirectoryReference, record: TaskResourceRecord, signal: AbortSignal): Promise<Uint8Array> {
+  if (record.media_type === "application/json") {
+    throwIfAborted(signal);
+    const original = await readCreateOnlyAtomicJsonBytes(directory.path, jsonFileName(record.digest), value => z.record(z.string(), z.json()).parse(value), directory.identity, MAX_TASK_JSON_BYTES);
+    throwIfAborted(signal);
+    if (!original || original.bytes.length !== record.size || createHash("sha256").update(original.bytes).digest("hex") !== record.digest) throw new StorageFailure();
+    return original.bytes;
+  }
+  const parts: Uint8Array[] = [];
+  for await (const chunk of resourceChunks(directory, record, signal)) parts.push(chunk);
+  return new Uint8Array(Buffer.concat(parts));
+}
+
+async function* resourceChunks(directory: ResourceDirectoryReference, record: TaskResourceRecord, signal: AbortSignal): AsyncGenerator<Uint8Array> {
+  const json = record.media_type === "application/json";
+  if (json) await readCreateOnlyAtomicJson(directory.path, jsonFileName(record.digest), value => z.record(z.string(), z.json()).parse(value), directory.identity, MAX_TASK_JSON_BYTES);
+  const path = join(directory.path, json ? jsonFileName(record.digest) : `${record.digest}.bin`);
+  const guard = await DirectoryGuard.tryOpen(directory.path, directory.identity);
+  if (!guard) throw new StorageFailure();
   let handle: FileHandle | undefined;
   try {
-    return await withDirectoryGuard(directory.path, async (guard) => {
-      throwIfAborted(signal);
-      const before = await lstat(path);
-      if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1) {
-        throw new StorageFailure();
-      }
-      handle = await open(path, constants.O_RDONLY | noFollowFlag());
-      const opened = await handle.stat();
-      if (
-        !opened.isFile() ||
-        opened.nlink !== 1 ||
-        opened.dev !== before.dev ||
-        opened.ino !== before.ino ||
-        opened.size !== record.size
-      ) {
-        throw new StorageFailure();
-      }
-      const bytes = Buffer.allocUnsafe(record.size);
-      const hash = createHash("sha256");
-      let position = 0;
-      while (position < record.size) {
-        throwIfAborted(signal);
-        const length = Math.min(TASK_RESOURCE_CHUNK_BYTES, record.size - position);
-        const result = await handle.read(bytes, position, length, position);
-        if (result.bytesRead <= 0 || result.bytesRead > length) {
-          throw new StorageFailure();
-        }
-        hash.update(bytes.subarray(position, position + result.bytesRead));
-        position += result.bytesRead;
-      }
-      const probe = Buffer.allocUnsafe(1);
-      const { bytesRead } = await handle.read(probe, 0, 1, record.size);
-      const [after, final] = await Promise.all([lstat(path), handle.stat()]);
-      if (
-        bytesRead !== 0 ||
-        position !== record.size ||
-        after.isSymbolicLink() ||
-        !after.isFile() ||
-        after.nlink !== 1 ||
-        after.dev !== before.dev ||
-        after.ino !== before.ino ||
-        final.dev !== before.dev ||
-        final.ino !== before.ino ||
-        final.size !== record.size ||
-        hash.digest("hex") !== record.digest
-      ) {
-        throw new StorageFailure();
-      }
-      await guard.assertStable();
-      await handle.close();
-      handle = undefined;
-      return new Uint8Array(bytes);
-    }, directory.identity);
-  } catch (error) {
-    await handle?.close().catch(() => undefined);
-    throw error;
-  }
+    throwIfAborted(signal);
+    const before = await lstat(path);
+    if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1) throw new StorageFailure();
+    handle = await open(path, constants.O_RDONLY | noFollowFlag());
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== record.size) throw new StorageFailure();
+    const hash = createHash("sha256");
+    let position = 0;
+    while (position < record.size) {
+      throwIfAborted(signal); await guard.assertStable();
+      const bytes = Buffer.allocUnsafe(Math.min(TASK_RESOURCE_CHUNK_BYTES, record.size - position));
+      const result = await handle.read(bytes, 0, bytes.byteLength, position);
+      if (result.bytesRead <= 0 || result.bytesRead > bytes.byteLength) throw new StorageFailure();
+      const chunk = bytes.subarray(0, result.bytesRead); hash.update(chunk); position += result.bytesRead;
+      yield chunk;
+    }
+    const probe = Buffer.allocUnsafe(1);
+    const { bytesRead } = await handle.read(probe, 0, 1, record.size);
+    const [after, final] = await Promise.all([lstat(path), handle.stat()]);
+    if (bytesRead !== 0 || position !== record.size || after.isSymbolicLink() || !after.isFile() || after.nlink !== 1 || after.dev !== before.dev || after.ino !== before.ino || final.dev !== before.dev || final.ino !== before.ino || final.size !== record.size || hash.digest("hex") !== record.digest) throw new StorageFailure();
+    await guard.assertStable();
+  } finally { await handle?.close(); await guard.close(); }
 }
 
 function throwIfAborted(signal: AbortSignal): void {

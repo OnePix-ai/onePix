@@ -269,6 +269,7 @@ function providerBoundaryRunner(
       async execute(context, services, signal) {
         if (index === 0) {
           await services.content.title({
+      task_id: "task_standard_original",
             narrations: ["Safe narration."],
             selection: directSelection,
             source_text: "Safe source.",
@@ -331,6 +332,7 @@ describe("Standard content adversaries", () => {
     });
 
     await service.visualPrompts({
+      task_id: "task_standard_original",
       category: "image",
       max_words: 4,
       min_words: 2,
@@ -363,6 +365,7 @@ describe("Standard content adversaries", () => {
     });
 
     await service.narrations({
+      task_id: "task_standard_original",
       max_words: 20,
       min_words: 5,
       n_scenes: 1,
@@ -421,6 +424,7 @@ describe("Standard content adversaries", () => {
       });
 
       const error = await service.title({
+      task_id: "task_standard_original",
         narrations: ["Safe narration."],
         selection: directSelection,
         source_text: "Safe source.",
@@ -456,6 +460,7 @@ describe("Standard content adversaries", () => {
     });
 
     const error = await service.title({
+      task_id: "task_standard_original",
       narrations: ["Safe narration."],
       selection: directSelection,
       source_text: "Safe source.",
@@ -532,6 +537,7 @@ describe("Standard content adversaries", () => {
       response_format: "text" as const,
       run(service: StandardContentService) {
         return service.title({
+      task_id: "task_standard_original",
           narrations: ["Safe narration."],
           selection: directSelection,
           source_text: "Safe source.",
@@ -545,6 +551,7 @@ describe("Standard content adversaries", () => {
       response_format: "json" as const,
       run(service: StandardContentService) {
         return service.narrations({
+      task_id: "task_standard_original",
           max_words: 20,
           min_words: 5,
           n_scenes: 1,
@@ -559,6 +566,7 @@ describe("Standard content adversaries", () => {
       response_format: "json" as const,
       run(service: StandardContentService) {
         return service.visualPrompts({
+      task_id: "task_standard_original",
           category: "image",
           max_words: 60,
           min_words: 30,
@@ -616,6 +624,7 @@ describe("Standard content adversaries", () => {
     });
 
     await expect(service.title({
+      task_id: "task_standard_original",
       narrations: ["Safe narration."],
       selection: directSelection,
       source_text: "Safe source.",

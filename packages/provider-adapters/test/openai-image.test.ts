@@ -1,3 +1,4 @@
+import {openAiImageConfiguration} from "../src/openai-image/configuration.js";
 import { createHash } from "node:crypto";
 
 import { describe, expect, it, vi } from "vitest";
@@ -891,6 +892,12 @@ describe("OpenAI Image edits", () => {
 });
 
 describe("OpenAI Image input validation", () => {
+  it("binds only the actual adapter dimension declaration before dispatch",async()=>{
+    const http=new ScriptedMediaHttp(imageReply()),{adapter}=adapterFor(http);
+    await expectFailure(adapter.generate({...REQUEST,dimension_constraints:{...openAiImageConfiguration,version:"foreign"}},new AbortController().signal),"CONFIG_INVALID",false);
+    expect(http.requests).toHaveLength(0);
+    await adapter.generate({...REQUEST,dimension_constraints:openAiImageConfiguration},new AbortController().signal);expect(http.requests).toHaveLength(1);
+  });
   it.each([
     [640, 1024],
     [1920, 640],
@@ -904,6 +911,7 @@ describe("OpenAI Image input validation", () => {
 
   it.each([
     [639, 1024, "non-multiple/minimum"],
+    [1080, 1920, "original entry output is not a multiple of sixteen"],
     [640, 1008, "below minimum pixels"],
     [3856, 2144, "edge over 3840"],
     [3840, 2176, "above maximum pixels"],

@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./snapshot": "./src/core/snapshot.ts",
     "./node": "./src/node/index.ts",
     "./node/utility-media-http-boundary": "./src/node/utility-media-http-boundary.ts",
     "./node/utility-speech-http-boundary": "./src/node/utility-speech-http-boundary.ts"

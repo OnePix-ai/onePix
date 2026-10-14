@@ -1,6 +1,9 @@
 import {
   agentApprovalDecisionV1Schema,
   agentGoalRequestSchema,
+  agentPlanningAdmissionSchema,
+  agentSessionIdSchema,
+  type AgentPlanningAdmissionV1,
   agentPlanBundleSchema,
   agentSessionSchema,
   agentTraceLinkSchema,
@@ -12,7 +15,7 @@ import {
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
 
-import { canonicalJson } from "./canonical.js";
+import { canonicalJson, canonicalSha256 } from "./canonical.js";
 import {
   agentActivityId,
   projectAgentActivityLabel,
@@ -67,7 +70,88 @@ export class AgentPlanningCoordinator {
     this.#dependencies = dependencies;
   }
 
-  async plan(rawGoal: AgentGoalRequestV1): Promise<AgentSessionV1> {
+  async claimPlanningSession(
+    rawId: string,
+    rawGoal: AgentGoalRequestV1,
+    rawAdmission: AgentPlanningAdmissionV1,
+  ): Promise<{ readonly created: boolean; readonly session: AgentSessionV1 }> {
+    if (this.#disposed) throw Error("agent_coordinator_disposed");
+    const id = agentSessionIdSchema.parse(rawId);
+    const goal = agentGoalRequestSchema.parse(rawGoal);
+    const admission = agentPlanningAdmissionSchema.parse(rawAdmission);
+    if (canonicalJson(admission.submitted_goal) !== canonicalJson(goal) || admission.submitted_goal_digest !== await canonicalSha256(goal)) {
+      throw Error("planning_original_request_conflict");
+    }
+    const candidate = agentSessionSchema.parse({
+      agent_session_id: id,
+      created_at: this.#dependencies.clock.now(),
+      updated_at: this.#dependencies.clock.now(),
+      revision: 0,
+      schema_version: 1,
+      status: "idle",
+      goal_request: goal,
+      planning_admission: admission,
+    });
+    // Native-backed CAS is completed before defaults, readiness, prepare or model calls.
+    const original = await this.#dependencies.sessions.get(id);
+    if (!original && await this.#dependencies.sessions.save(candidate, null)) {
+      return { created: true, session: candidate };
+    }
+    const retained = original ?? await this.#dependencies.sessions.get(id);
+    if (!retained) throw Error("planning_original_session_unknown");
+    if (!retained.planning_admission || canonicalJson(retained.planning_admission) !== canonicalJson(admission)) {
+      throw Error("planning_original_request_conflict");
+    }
+    return { created: false, session: retained };
+  }
+
+  async refuseClaimedPlanningSession(
+    rawId: string,
+    rawAdmission: AgentPlanningAdmissionV1,
+  ): Promise<AgentSessionV1> {
+    if (this.#disposed) throw Error("agent_coordinator_disposed");
+    const id = agentSessionIdSchema.parse(rawId);
+    const admission = agentPlanningAdmissionSchema.parse(rawAdmission);
+    const original = await this.#dependencies.sessions.get(id);
+    if (!original?.planning_admission || original.status !== "idle" ||
+      original.authoritative_goal_digest || original.revision !== 0 ||
+      canonicalJson(original.planning_admission) !== canonicalJson(admission) ||
+      canonicalJson(original.goal_request) !== canonicalJson(admission.submitted_goal)) {
+      throw Error("planning_original_session_not_claimable");
+    }
+    return this.#transition(original, {
+      type: "planning.refused",
+      timestamp: this.#dependencies.clock.now(),
+    });
+  }
+
+  async planClaimed(
+    rawId: string,
+    rawGoal: AgentGoalRequestV1,
+    options?: { readonly signal: AbortSignal },
+  ): Promise<AgentSessionV1> {
+    if (this.#disposed) throw Error("agent_coordinator_disposed");
+    const id = agentSessionIdSchema.parse(rawId);
+    const original = await this.#dependencies.sessions.get(id);
+    if (!original?.planning_admission || original.status !== "idle" || original.authoritative_goal_digest) {
+      throw Error("planning_original_session_not_claimable");
+    }
+    const goal = agentGoalRequestSchema.parse(rawGoal);
+    const authoritativeGoalDigest = await canonicalSha256(goal);
+    const bound = agentSessionSchema.parse({
+      ...original,
+      goal_request: goal,
+      authoritative_goal_digest: authoritativeGoalDigest,
+      revision: original.revision + 1,
+      updated_at: this.#dependencies.clock.now(),
+    });
+    if (!await this.#dependencies.sessions.save(bound, original.revision)) {
+      throw Error("planning_original_session_not_claimable");
+    }
+    return this.#planSession(bound, options);
+  }
+
+  async plan(rawGoal: AgentGoalRequestV1,options?:{readonly signal:AbortSignal}): Promise<AgentSessionV1> {
     if (this.#disposed) throw new Error("agent_coordinator_disposed");
     const goal = agentGoalRequestSchema.parse(rawGoal);
     const agentSessionId = this.#dependencies.ids.nextSessionId();
@@ -80,11 +164,21 @@ export class AgentPlanningCoordinator {
       status: "idle",
       updated_at: this.#dependencies.clock.now(),
     });
+    return this.#planSession(session, options, true);
+  }
+
+  async #planSession(initial: AgentSessionV1, options?: { readonly signal: AbortSignal }, initialWrite = false): Promise<AgentSessionV1> {
+    let session = initial;
+    const goal = initial.goal_request;
+    const agentSessionId = initial.agent_session_id;
     const controller = new AbortController();
+    const abortOriginal=()=>controller.abort(options?.signal.reason);
+    options?.signal.addEventListener("abort",abortOriginal,{once:true});
+    if(options?.signal.aborted)abortOriginal();
     this.#planningControllers.set(agentSessionId, controller);
     let releasePrepared: (() => void) | undefined;
     try {
-      if (!await this.#dependencies.sessions.save(session, null)) {
+      if (initialWrite && !await this.#dependencies.sessions.save(session, null)) {
         throw new Error("Agent session ID is already in use");
       }
       if (controller.signal.aborted) return session;
@@ -96,7 +190,7 @@ export class AgentPlanningCoordinator {
 
       let prepared;
       try {
-        prepared = await this.#dependencies.preparer.prepare(goal, agentSessionId);
+        prepared = await this.#dependencies.preparer.prepare(goal, agentSessionId,{signal:controller.signal});
         releasePrepared = prepared.release;
       } catch (error) {
         return this.#fail(session, publicPlanningFailure(error, {
@@ -346,6 +440,7 @@ export class AgentPlanningCoordinator {
         // Provider snapshot cleanup must not replace the persisted planning result.
       }
       this.#planningControllers.delete(agentSessionId);
+      options?.signal.removeEventListener("abort",abortOriginal);
     }
   }
 

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { toolReferenceSchema, type ContractVersion } from "@onepix/domain";
@@ -208,32 +208,93 @@ describe("declarative Skill boundary", () => {
     }
   });
 
-  test("loads the packaged library-management Skill with only narrow library Tools", () => {
-    const resourcePath = fileURLToPath(new URL(
-      "../../resources/skills/library-management.v1.json",
-      import.meta.url,
-    ));
+  test("keeps retired defaults unpackaged while registering an explicit user Skill with narrow library Tools", () => {
+    const skillsRoot = new URL("../../resources/skills/", import.meta.url);
+    const sourceNames = readdirSync(skillsRoot);
+    const sourceIds = sourceNames.map(name => (readJson(fileURLToPath(new URL(`${name}/skill.json`, skillsRoot))) as { id: string }).id);
+    const bundleNames = sourceNames;
+    const compiled = readJson(fileURLToPath(new URL(
+      "../../resources/compiled-skills/index.v2.json", import.meta.url,
+    ))) as { schema_version: number; entries: { id: string }[] };
+    expect(compiled.schema_version).toBe(2);
+    for (const retired of ["library-management", "configuration-management"]) {
+      expect(sourceNames).not.toContain(retired);
+      expect(sourceIds).not.toContain(retired);
+      expect(bundleNames).not.toContain(retired);
+      expect(compiled.entries.map(({ id }) => id)).not.toContain(retired);
+    }
+
+    let portCalls = 0;
     const definitions = createLibraryToolDefinitions({
       async list() {
+        portCalls += 1;
         return [];
       },
       async mutate(input) {
+        portCalls += 1;
         return { record_id: input.record_id, status: "conflict" };
       },
     });
-    const registry = new SkillRegistry(new ToolRegistry(definitions), [readJson(resourcePath)]);
-    const manifest = registry.resolve({ id: "library-management", version: "1.0.0" });
-
-    expect(manifest).toMatchObject({
-      allowed_tools: [
-        { id: "library.read", version: "1.0.0" },
-        { id: "library.draft-upsert", version: "1.0.0" },
-        { id: "library.change-request", version: "1.0.0" },
-      ],
+    const allowedTools = [
+      { id: "library.read", version: "1.0.0" },
+      { id: "library.draft-upsert", version: "1.0.0" },
+      { id: "library.change-request", version: "1.0.0" },
+    ] as const;
+    const tools = new ToolRegistry(definitions);
+    expect(tools.keys()).toEqual([
+      "library.change-request@1.0.0",
+      "library.draft-upsert@1.0.0",
+      "library.read@1.0.0",
+    ]);
+    // This local data-only user fixture is not a packaged default or runtime bundle.
+    const userSkill: SkillManifestV1 = {
+      allowed_tools: allowedTools,
       approval_policy: "explicit-before-start",
-      id: "library-management",
+      execution: {
+        allowed_commands: allowedTools,
+        completion_artifact_kinds: ["library-record"],
+        max_retries: 0,
+        max_turns: 1,
+        worker_role: "test-user-library-worker",
+      },
+      id: "test.user-library",
+      input_schema: { type: "string" },
+      instructions: "Inspect the selected library record and request only its declared change.",
+      output_schema: { type: "string" },
       schema_version: 1,
       version: "1.0.0",
-    });
+    };
+    const registry = new SkillRegistry(tools, [userSkill], allowedTools);
+    const reference = { id: userSkill.id, version: userSkill.version };
+    const manifest = registry.resolve(reference);
+    expect(registry.keys()).toEqual(["test.user-library@1.0.0"]);
+    expect(manifest).toEqual(userSkill);
+    expect(Object.isFrozen(manifest)).toBe(true);
+    expect(manifest).not.toHaveProperty("execute");
+    expect(registry.resolveRuntime(reference)).toBeUndefined();
+
+    for (const forbidden of [
+      { id: "library.write", version: "1.0.0" },
+      { id: "library.read", version: "2.0.0" },
+      { id: "configuration.update", version: "1.0.0" },
+    ] as const) {
+      expect(() => registry.register({
+        ...userSkill,
+        id: "test.invalid-user-library",
+        allowed_tools: [...allowedTools, forbidden],
+      })).toThrow("Unknown Tool");
+    }
+    expect(() => registry.register({
+      ...userSkill,
+      id: "test.invalid-user-command",
+      execution: {
+        ...userSkill.execution,
+        allowed_commands: [
+          ...allowedTools,
+          { id: "workspace.write-text", version: "1.0.0" },
+        ],
+      },
+    })).toThrow("Unknown Agent command");
+    expect(portCalls).toBe(0);
   });
 });

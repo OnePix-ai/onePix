@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,8 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable gate runner intentionally has no declaration file.
 import { HISTORY_STORAGE_GATE_PHASES, runHistoryStorageGate } from "../../scripts/quality/history-storage/gate.mjs";
-// @ts-expect-error Executable compatibility runner intentionally has no declaration file.
-import { runHistoryStorageLegacyCompatibility } from "../../scripts/run-history-storage-legacy-compatibility.mjs";
+
 // @ts-expect-error Executable production scan intentionally has no declaration file.
 import { scanHistoryStorageProductionSources } from "../../scripts/run-history-storage-production-scan.mjs";
 
@@ -27,38 +26,27 @@ describe("History Storage local gate runner", () => {
     })).resolves.toBe("pass");
   });
 
-  it("runs legacy compatibility only from the repository-owned fixture", async () => {
+  it.each([
+    ["missing manifest", 'addBuffer("onepix-export.json"', 'addBuffer("removed.json"', "export allowlist is incomplete"],
+    ["sensitive state", "", '\naddBuffer("credential.json", secret);\n', "runtime-only or sensitive state"],
+  ])("rejects canonical history %s", async (_label, before, after, message) => {
     const repositoryRoot = join(import.meta.dirname, "../..");
-    const runnerSource = await readFile(
-      join(repositoryRoot, "scripts", "run-history-storage-legacy-compatibility.mjs"),
-      "utf8",
-    );
-    expect(runnerSource).not.toMatch(/"reference",\s*"python"/u);
-
-    const fixtureRoot = join(
-      repositoryRoot,
-      "tests",
-      "fixtures",
-      "compatibility",
-      "history",
-      "v1",
-    );
-    const fixtureDigests = Object.fromEntries(await Promise.all(
-      ["index.json", "metadata.json", "storyboard.json"].map(async (name) => [
-        name,
-        createHash("sha256").update(await readFile(join(fixtureRoot, name))).digest("hex"),
-      ]),
-    ));
-    expect(fixtureDigests).toEqual({
-      "index.json": "fbb75118d56a982a4cabecfc93a68622e8e9a455a09e009e969921f704f10bb8",
-      "metadata.json": "87ee2db5664cdcc9ff7e30d1bd7fa194a681d1f09ff946f68c779f3cda08382a",
-      "storyboard.json": "5de01fd383f4b0e33e6688d2df039607bd48aee041fbf0c558f4019f2b033a31",
-    });
-    await expect(runHistoryStorageLegacyCompatibility()).resolves.toEqual({
-      repeats: 2,
-      task_id: "20250102_030405_abcd",
-    });
+    const target = join(repositoryRoot, "packages/node-engine/src/internal/utility/history/export-service.ts");
+    let mutated = false;
+    await expect(scanHistoryStorageProductionSources(repositoryRoot, {
+      scanBaseline: async () => "pass",
+      readText: async (path: string) => {
+        const source = await readFile(path, "utf8");
+        if (path !== target) return source;
+        const changed = before === "" ? source + after : source.replace(before, after);
+        expect(changed).not.toBe(source);
+        mutated = true;
+        return changed;
+      },
+    })).rejects.toThrow(message);
+    expect(mutated).toBe(true);
   });
+
 
   it("runs the fixed local-only phases and writes candidate-bound evidence", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-history-storage-gate-"));
@@ -90,7 +78,6 @@ describe("History Storage local gate runner", () => {
       "formatting",
       "typecheck",
       "full-vitest",
-      "legacy-compatibility",
       "import-export-security",
       "build",
       "electron-e2e",

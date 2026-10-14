@@ -9,6 +9,7 @@ import {
   realpath,
   rm,
   symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
@@ -156,11 +157,11 @@ async function createCurrentTask(tasksRoot: string): Promise<void> {
   await writeFile(join(taskRoot, ".render.tmp"), "signed-url\n");
 }
 
-async function createLegacyTask(tasksRoot: string, taskId: TaskId): Promise<string> {
+async function createMetadataOnlyTask(tasksRoot: string, taskId: TaskId): Promise<string> {
   const store = new FsTaskStore(tasksRoot);
   await store.saveRun(taskRunSchema.parse({
     created_at: CREATED_AT,
-    pipeline_id: "legacy-history",
+    pipeline_id: "custom.pipeline",
     pipeline_version: "1.0.0",
     provider_invocation_scope: "direct",
     schema_version: 1,
@@ -170,7 +171,7 @@ async function createLegacyTask(tasksRoot: string, taskId: TaskId): Promise<stri
   }));
   await store.saveMetadata(taskId, taskMetadataSchema.parse({
     created_at: CREATED_AT,
-    input: { title: "Legacy export" },
+    input: { title: "Unknown pipeline export" },
     status: "completed",
     task_id: taskId,
   }));
@@ -248,25 +249,66 @@ describe("HistoryExportService", () => {
     );
   });
 
-  it("exports manifest-backed legacy media exactly once", async () => {
-    const taskId = "task_export_legacy_manifest" as TaskId;
-    await createLegacyTask(tasksRoot, taskId);
+  it("archives the exact creation output and never an unrelated final video", async () => {
+    await createCurrentTask(tasksRoot);
+    const repository = new FsHistoryRepository(tasksRoot);
+    const taskId = TASK_ID;
+    const finalId = `art_${"v".repeat(26)}`;
+  const output = {
+    schema_version: 1,
+    task_id: taskId,
+    pipeline: { id: "creation.compose", version: "1.0.0" },
+    final_video: { schema_version: 1, task_id: taskId, id: finalId, digest: sha256(Buffer.from("new-creation-video")), kind: "video" },
+    thumbnail: { schema_version: 1, task_id: taskId, id: `art_${"i".repeat(26)}`, digest: "d".repeat(64), kind: "image" },
+    receipt_ref: { schema_version: 1, task_id: taskId, id: `res_${"r".repeat(26)}`, digest: "f".repeat(64) },
+    work: { id: "authored", revision: 17, digest: "e".repeat(64) },
+    variant: { id: "authored", revision: 0, purpose: "preview", policy_version: "composition-v1" },
+    probe: { format: { duration: 3, format_name: "mp4" }, streams: [{ codec_type: "video", codec_name: "h264", width: 1080, height: 1920, pixel_format: "yuv420p", r_frame_rate: "30/1" }] },
+    evidence: { schema_version: 1, work: { id: "authored", revision: 17 }, video: { width: 1080, height: 1920, frames: 90, fps: { numerator: 30, denominator: 1 } }, audio: null, motion: [], sources: [], rasters: [] },
+  };
+    await new FsArtifactStore(tasksRoot, { now: () => new Date(CREATED_AT) }).put({ task_id: taskId, kind: "video",
+      path: `media/${finalId}.mp4`, bytes: Buffer.from("new-creation-video") });
+    const base = await repository.load(taskId);
+    if (base === undefined) throw new Error("missing fixture");
+    const makeBundle = (value: typeof output) => ({ ...base,
+      run: { ...base.run, pipeline_id: "creation.compose" },
+      events: [{ schema_version: 1 as const, task_id: taskId, journal_sequence: 0,
+        kind: "pipeline" as const, event: { schema_version: 1 as const, sequence: 0,
+          timestamp: CREATED_AT, type: "pipeline.completed" as const, output: value } }],
+    });
+    for (const [index, value] of [output,
+      { ...output, task_id: "task_wrong" },
+      { ...output, final_video: { ...output.final_video, digest: "b".repeat(64) } },
+      { ...output, evidence: { ...output.evidence, work: { id: "wrong", revision: 17 } } },
+    ].entries()) {
+      const service = new HistoryExportService(tasksRoot, { load: async () => makeBundle(value) });
+      const destination = join(exportsRoot, `creation-${index}.zip`);
+      await service.export(grant(destination), SIGNAL);
+      const final = parseStoredZip(await readFile(destination)).find(entry => entry.name === "final.mp4");
+      if (index === 0) expect(final?.bytes.toString()).toBe("new-creation-video");
+      else expect(final).toBeUndefined();
+    }
+  });
+
+  it("exports indexed media exactly once", async () => {
+    const taskId = "task_export_indexed_media" as TaskId;
+    await createMetadataOnlyTask(tasksRoot, taskId);
     const artifacts = new FsArtifactStore(tasksRoot, {
       now: () => new Date(CREATED_AT),
     });
     await artifacts.put({
-      bytes: Buffer.from("legacy-final"),
+      bytes: Buffer.from("indexed-final"),
       kind: "video",
       path: "final.mp4",
       task_id: taskId,
     });
     await artifacts.put({
-      bytes: Buffer.from("legacy-frame"),
+      bytes: Buffer.from("indexed-frame"),
       kind: "image",
       path: "frames/001.png",
       task_id: taskId,
     });
-    const destination = join(exportsRoot, "legacy-manifest.zip");
+    const destination = join(exportsRoot, "indexed-media.zip");
     const repository = new FsHistoryRepository(tasksRoot);
 
     await expect(new HistoryExportService(tasksRoot, repository).export(
@@ -304,14 +346,16 @@ describe("HistoryExportService", () => {
       .rejects.toMatchObject({ code: "STORAGE_FAILED" });
   });
 
-  it("rejects symlink, hard-link, oversized, and case-colliding legacy media", async () => {
+  it("rejects symlink, hard-link, oversized, and case-colliding indexed media", async () => {
     const repository = new FsHistoryRepository(tasksRoot);
     const service = new HistoryExportService(tasksRoot, repository);
     const outside = join(sandbox, "outside.mp4");
     await writeFile(outside, "outside");
 
     const symlinkId = "task_export_symlink" as TaskId;
-    const symlinkRoot = await createLegacyTask(tasksRoot, symlinkId);
+    const symlinkRoot = await createMetadataOnlyTask(tasksRoot, symlinkId);
+    await new FsArtifactStore(tasksRoot, { now: () => new Date(CREATED_AT) }).put({ task_id: symlinkId, kind: "video", path: "final.mp4", bytes: Buffer.from("outside") });
+    await unlink(join(symlinkRoot, "final.mp4"));
     await symlink(outside, join(symlinkRoot, "final.mp4"));
     await expect(service.export(
       grant(join(exportsRoot, "symlink.zip"), false, symlinkId),
@@ -319,7 +363,9 @@ describe("HistoryExportService", () => {
     )).rejects.toMatchObject({ code: "STORAGE_FAILED" });
 
     const hardlinkId = "task_export_hardlink" as TaskId;
-    const hardlinkRoot = await createLegacyTask(tasksRoot, hardlinkId);
+    const hardlinkRoot = await createMetadataOnlyTask(tasksRoot, hardlinkId);
+    await new FsArtifactStore(tasksRoot, { now: () => new Date(CREATED_AT) }).put({ task_id: hardlinkId, kind: "video", path: "final.mp4", bytes: Buffer.from("outside") });
+    await unlink(join(hardlinkRoot, "final.mp4"));
     await link(outside, join(hardlinkRoot, "final.mp4"));
     await expect(service.export(
       grant(join(exportsRoot, "hardlink.zip"), false, hardlinkId),
@@ -327,7 +373,8 @@ describe("HistoryExportService", () => {
     )).rejects.toMatchObject({ code: "STORAGE_FAILED" });
 
     const oversizedId = "task_export_oversized" as TaskId;
-    const oversizedRoot = await createLegacyTask(tasksRoot, oversizedId);
+    const oversizedRoot = await createMetadataOnlyTask(tasksRoot, oversizedId);
+    await new FsArtifactStore(tasksRoot, { now: () => new Date(CREATED_AT) }).put({ task_id: oversizedId, kind: "video", path: "final.mp4", bytes: Buffer.from("bounded") });
     const oversized = await open(join(oversizedRoot, "final.mp4"), "w", 0o600);
     await oversized.truncate(MAX_ARTIFACT_BYTES + 1);
     await oversized.close();
@@ -337,11 +384,12 @@ describe("HistoryExportService", () => {
     )).rejects.toMatchObject({ code: "STORAGE_FAILED" });
 
     const duplicateId = "task_export_duplicate" as TaskId;
-    const duplicateRoot = await createLegacyTask(tasksRoot, duplicateId);
+    const duplicateRoot = await createMetadataOnlyTask(tasksRoot, duplicateId);
     await mkdir(join(duplicateRoot, "frames"));
     await writeFile(join(duplicateRoot, "frames", "A.png"), "one");
     await writeFile(join(duplicateRoot, "frames", "a.png"), "two");
     if ((await readdir(join(duplicateRoot, "frames"))).length === 2) {
+      await writeFile(join(duplicateRoot, "artifacts.json"), JSON.stringify({ schema_version: 1, artifacts: ["A.png", "a.png"].map((name, index) => ({ schema_version: 1, task_id: duplicateId, kind: "image", path: `frames/${name}`, created_at: CREATED_AT, size: 3, sha256: sha256(Buffer.from(index ? "two" : "one")) })) }));
       await expect(service.export(
         grant(join(exportsRoot, "duplicate.zip"), false, duplicateId),
         SIGNAL,
@@ -349,7 +397,7 @@ describe("HistoryExportService", () => {
     }
 
     const traversalId = "task_export_traversal" as TaskId;
-    const traversalRoot = await createLegacyTask(tasksRoot, traversalId);
+    const traversalRoot = await createMetadataOnlyTask(tasksRoot, traversalId);
     await writeFile(join(traversalRoot, "artifacts.json"), JSON.stringify({
       artifacts: [{
         created_at: CREATED_AT,
@@ -370,13 +418,13 @@ describe("HistoryExportService", () => {
 
   it("cancels streaming work and removes every private temporary archive", async () => {
     const taskId = "task_export_cancel" as TaskId;
-    const taskRoot = await createLegacyTask(tasksRoot, taskId);
-    const media = await open(join(taskRoot, "final.mp4"), "w", 0o600);
+    const taskRoot = await createMetadataOnlyTask(tasksRoot, taskId);
+    await new FsArtifactStore(tasksRoot, { now: () => new Date(CREATED_AT) }).put({ task_id: taskId, kind: "video", path: "final.mp4", bytes: Buffer.alloc(Math.min(64 * 1_024 * 1_024, MAX_HISTORY_EXPORT_BYTES)) });
+    const media = await open(join(taskRoot, "final.mp4"), "r");
     const handlePrototype = Object.getPrototypeOf(media) as {
       read: (...args: readonly unknown[]) => Promise<unknown>;
     };
     const originalRead = handlePrototype.read;
-    await media.truncate(Math.min(64 * 1_024 * 1_024, MAX_HISTORY_EXPORT_BYTES));
     await media.close();
     const repository = new FsHistoryRepository(tasksRoot);
     const service = new HistoryExportService(tasksRoot, repository);

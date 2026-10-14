@@ -56,6 +56,7 @@ async function productionSource(): Promise<string> {
   const roots = [
     join(repositoryRoot, "apps", "desktop", "src"),
     join(repositoryRoot, "packages", "provider-adapters", "src"),
+    join(repositoryRoot, "packages", "node-engine", "src"),
   ];
   const sources: string[] = [];
   for (const root of roots) {
@@ -177,8 +178,12 @@ describe("Speech providers runtime contract", () => {
   });
 
   it("pins Edge Speech to the one closed origin without configurable credentials", async () => {
-    const runtime = await readFile(
+    const facade = await readFile(
       join(repositoryRoot, "apps", "desktop", "src", "utility", "speech", "edge-runtime.ts"),
+      "utf8",
+    );
+    const runtime = await readFile(
+      join(repositoryRoot, "packages", "node-engine", "src", "internal", "utility", "speech", "edge-runtime.ts"),
       "utf8",
     );
     const registration = await readFile(
@@ -186,6 +191,9 @@ describe("Speech providers runtime contract", () => {
       "utf8",
     );
 
+    expect(facade.trim()).toBe(
+      'export * from "../../../../../packages/node-engine/src/internal/utility/speech/edge-runtime.js";',
+    );
     expect(runtime).toContain('const EDGE_ORIGIN = "https://speech.platform.bing.com";');
     expect(registration).toContain('const ENDPOINT_ORIGIN = "https://speech.platform.bing.com";');
     expect(runtime).not.toMatch(/process\.env|credential_ref|api[_-]?key/iu);

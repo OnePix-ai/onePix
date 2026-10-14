@@ -471,6 +471,11 @@ describe("DirectTtsAdapter", () => {
       registrations: [registration],
       snapshot,
     });
+    const retained=registry.retain();
+    expect(retained.speechConfiguration!(snapshot.defaults.speech!)).toEqual({voice_ids:[],custom_voice_id_allowed:true,speed:{min:0.5,max:2},reference_audio:false});
+    expect(current.http.request).not.toHaveBeenCalled();
+    expect(()=>retained.speechConfiguration!({...snapshot.defaults.speech!,model_id:"foreign"})).toThrow();
+    retained.release();expect(()=>retained.speechConfiguration!(snapshot.defaults.speech!)).toThrow();
     const port = registry.resolveSpeech(snapshot.defaults.speech!);
 
     expect(port).toBeInstanceOf(ProviderSpeechAdapter);

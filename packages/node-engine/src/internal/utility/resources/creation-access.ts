@@ -1,0 +1,91 @@
+import {ResourceSelectionResolver} from "@onepix/library-management";
+import {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
+import {currentTaskComposition,taskSessionSchema,type ResourceRevisionRef} from "@onepix/domain";
+import { loadCreationResources, type CreationResourceBoundary } from "../task-session/creation-resources.js";
+import type { TaskSessionV1 } from "@onepix/domain";
+import { createHash } from "node:crypto";
+import { canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionService, type CreationSessionV1, type TaskSessionStore } from "@onepix/application";
+import { createCreationResourceReadCommands } from "../task-session/creation-resource-commands.js";
+import { createDesktopCreationResourceSources } from "./sources.js";
+import { textSkillEvaluationPolicyDigest } from "./text-skill-evaluator.js";
+
+const digest = (policy: unknown) => createHash("sha256").update(canonicalCreationValue(policy)).digest("hex");
+/** Semantic policy versions, not code hashes. Bump when the corresponding validation changes.
+ * Read and effect hosts must use these same keys when observing/publishing availability. */
+export const desktopCreationResourcePolicyKeys = Object.freeze({
+  knowledge: digest({version:1, owned_source:1, section_index:1}),
+  style: digest({version:1, semantic_profile:1, font_validation:1, representative_preview:1}),
+  skill: digest({version:1, compiled_bundle:2, task_bound_runtime:1, text_evaluation:textSkillEvaluationPolicyDigest}),
+});
+export interface DesktopCreationResourceAccessOptions {
+  readonly root: string;
+  readonly resourcesRoot: string;
+  readonly metadata: Pick<TaskSessionStore, "get">;
+  readonly sessions: Pick<CreationSessionService, "get">;
+  now(): string;
+  readonly preparation?:{
+    owner(task:TaskSessionV1,signal:AbortSignal,operationId?:string):Promise<{owner:Extract<import("@onepix/application").SystemStylePreparation["first_trigger"],{kind:"creator"}>["owner"];intent?:CreationResourceSelectionIntent;adopted?:boolean;check:()=>Promise<void>}>;
+    verify(trigger:Extract<import("@onepix/application").SystemStylePreparation["first_trigger"],{kind:"creator"}>,access:import("@onepix/application").ResourceAccessContext,signal:AbortSignal,check:()=>Promise<void>):Promise<void>;
+    prepare(trigger:Extract<import("@onepix/application").SystemStylePreparation["first_trigger"],{kind:"creator"}>,access:import("@onepix/application").ResourceAccessContext,signal:AbortSignal,check:()=>Promise<void>):Promise<void>;
+  };
+
+}
+
+/** One lazily initialized source set per utility instance, shared by every creator. */
+export function createDesktopCreationResourceAccess(options: DesktopCreationResourceAccessOptions) {
+  const {root, resourcesRoot, metadata, sessions, now} = options;
+  let pending: ReturnType<typeof createDesktopCreationResourceSources> | undefined;
+  const sources = () => {
+    if (!pending) {
+      pending = createDesktopCreationResourceSources({root,resourcesRoot,policyKeys:desktopCreationResourcePolicyKeys});
+      const attempt = pending;
+      void attempt.catch(() => { if (pending === attempt) pending = undefined; });
+    }
+    return pending;
+  };
+  return Object.freeze({sources,
+    async observe(rawTask:TaskSessionV1,signal=new AbortController().signal,requestedStyle?:ResourceRevisionRef){
+      const task=snapshotResourceOwnerInput(rawTask,taskSessionSchema);signal.throwIfAborted();
+      const selected=currentTaskComposition(task.agent_composition);if(!selected)throw Error("creation_resource_selection_unresolved");
+      const host=await sources(),scope=task.project_id?{kind:"project" as const,project_id:task.project_id}:{kind:"global" as const};
+      const access={actor:"agent" as const,task_scope:scope,allow_global:true};
+      const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
+      const choices:CreationResourceSelectionIntent["choices"]=[];
+      for(const kind of ["memory","style","skill","knowledge"] as const){
+        const refs=kind==="style"?requestedStyle?[requestedStyle]:selected.source_selections.styles??[]:kind==="knowledge"?selected.source_selections.knowledge:kind==="skill"?selected.source_selections.skills:[];
+        const requests:import("@onepix/library-management").ResourceSelectionRequest[]=refs.length?refs.map(ref=>({kind:"exact",ref})):[{kind:"default",resource_kind:kind,purpose:"creation"}];
+        for(const request of requests){signal.throwIfAborted();const observation=unwrapResource(await resolver.observe(access,request));choices.push({request,observation});}
+      }
+      const style=choices.find(choice=>choice.request.kind==="exact"?choice.request.ref.kind==="style":choice.request.resource_kind==="style");
+      const rendering_fallback=style?.observation.selection?null:(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;
+      if(rendering_fallback===undefined)throw Error("creation_neutral_fallback_missing");
+      signal.throwIfAborted();return creationResourceSelectionIntentSchema.parse({schema_version:1,choices,rendering_fallback});
+    },
+    async resolve(taskSession: TaskSessionV1, boundary: CreationResourceBoundary = {}) {
+      const task=snapshotResourceOwnerInput(taskSession,taskSessionSchema),signal=boundary.signal??new AbortController().signal;
+      const admitted=options.preparation&&!boundary.initializing?await options.preparation.owner(task,signal,boundary.admissionOperationId):undefined;
+      return loadCreationResources({ taskSession:task, ...boundary, sources, metadata,
+        ...(admitted?{readiness:admitted.intent,readinessCommitted:admitted.adopted,prepareResource:async(ref:ResourceRevisionRef)=>{
+          await admitted.check();
+          const host=await sources();if(!host.inventory.isSystemId(ref.kind,ref.id))return;
+          await options.preparation![admitted.adopted?"verify":"prepare"]({kind:"creator",task_session_id:task.task_session_id,owner:admitted.owner,metadata_digest:digest(task),ref},{actor:"agent",task_scope:task.project_id?{kind:"project",project_id:task.project_id}:{kind:"global"},allow_global:true},signal,admitted.check);
+          await admitted.check();
+        }}:{}) });
+    },
+    async recheck(rawTask:TaskSessionV1,boundary:CreationResourceBoundary){
+      const task=snapshotResourceOwnerInput(rawTask,taskSessionSchema),signal=boundary.signal??new AbortController().signal;
+      if(!options.preparation)throw Error("creation_preparation_unavailable");
+      const admitted=await options.preparation.owner(task,signal,boundary.admissionOperationId),host=await sources();
+      const context={actor:"agent" as const,task_scope:task.project_id?{kind:"project" as const,project_id:task.project_id}:{kind:"global" as const},allow_global:true},resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
+      await admitted.check();
+      if(!admitted.adopted)for(const choice of admitted.intent?.choices??[])unwrapResource(await resolver.recheck(context,choice.observation));
+      for(const ref of [...(admitted.intent?.choices??[]).flatMap(choice=>choice.observation.selection?[choice.observation.selection.ref]:[]),...(admitted.intent?.rendering_fallback?[admitted.intent.rendering_fallback]:[])])unwrapResource(await resolver.resolve(context,{kind:"exact",ref}));
+      await admitted.check();signal.throwIfAborted();
+    },
+    async commands(session: CreationSessionV1) {
+    // Detach before initialization yields, so callers cannot retarget the original owner.
+    const original = snapshotResourceOwnerInput(session,creationSessionSchema);
+    const host = await sources();
+    return createCreationResourceReadCommands({toolkit:host.toolkit,original,metadata,sessions,now});
+  }});
+}

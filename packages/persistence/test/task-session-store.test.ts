@@ -1,4 +1,6 @@
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import {recordFileName,writeAgentRecord} from "../src/agent-record-file.js";
+import { AgentRecordParseCache, listAgentRecords } from "../src/agent-record-file.js";
+import { chmod, mkdtemp, rm,readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -45,6 +47,48 @@ function session(
 }
 
 describe("FileTaskSessionStore", () => {
+  it("reuses verified record decoding while seeing cross-instance updates and tampering", async () => {
+    const first = new FileTaskSessionStore(root);
+    const second = new FileTaskSessionStore(root);
+    const initial = session("f", "Original", "2026-09-02T00:00:00Z");
+    await first.save(initial, null);
+    let decodes = 0;
+    const parse = (value: unknown) => { decodes += 1; return taskSessionSchema.parse(value); };
+    const cache = new AgentRecordParseCache<TaskSessionV1>();
+    const list = () => listAgentRecords(root, "task-sessions", parse, value => value.task_session_id, undefined, cache);
+    expect((await list())[0]?.display_title).toBe("Original");
+    expect((await list())[0]?.display_title).toBe("Original");
+    expect(decodes).toBe(1);
+    await second.save({ ...initial, revision: 1, display_title: "Changed" }, 0);
+    expect((await list())[0]?.display_title).toBe("Changed");
+    expect(decodes).toBe(2);
+    const file = join(root, "task-sessions", recordFileName(initial.task_session_id));
+    const { writeFile } = await import("node:fs/promises");
+    const corrupt = JSON.parse(await readFile(file, "utf8"));
+    corrupt.record.display_title = "Forged";
+    await writeFile(file, JSON.stringify(corrupt));
+    await expect(list()).rejects.toThrow();
+    expect(decodes).toBe(2);
+  });
+  it("preserves the original task JSON as immutable history on an actual composition replacement",async()=>{
+    const store=new FileTaskSessionStore(root),original={...session("a","Film","2026-09-02T00:00:00Z"),agent_composition:{context_documents:[{document_id:"old-source",display_label:"old.md"}],selected_skills:[]}};
+    expect(await store.save(original,null)).toBe(true);
+    const current=taskSessionSchema.parse({...original,revision:1,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}}});
+    expect(await store.save(current,0)).toBe(true);
+    const saved=JSON.parse(await readFile(join(root,"task-session-composition-history",recordFileName(`${original.task_session_id}.revision.0`)),"utf8"));
+    expect(saved.record).toEqual(original);
+    expect((await store.get(original.task_session_id))!.agent_composition).toEqual(current.agent_composition);
+  });
+
+  it("fails closed on conflicting history without overwriting the original task or prior snapshot",async()=>{
+    const store=new FileTaskSessionStore(root),original={...session("b","Film","2026-09-02T00:00:00Z"),agent_composition:{context_documents:[{document_id:"old-source",display_label:"old.md"}],selected_skills:[]}};
+    await store.save(original,null);const conflicting={...original,display_title:"Different original"};
+    await writeAgentRecord(root,"task-session-composition-history",`${original.task_session_id}.revision.0`,conflicting);
+    const current=taskSessionSchema.parse({...original,revision:1,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}}});
+    await expect(store.save(current,0)).rejects.toMatchObject({code:"composition_history_conflict"});
+    expect(await store.get(original.task_session_id)).toEqual(original);
+    const preserved=JSON.parse(await readFile(join(root,"task-session-composition-history",recordFileName(`${original.task_session_id}.revision.0`)),"utf8"));expect(preserved.record).toEqual(conflicting);
+  });
   it("enforces compare-and-swap across store instances", async () => {
     const first = new FileTaskSessionStore(root);
     const second = new FileTaskSessionStore(root);

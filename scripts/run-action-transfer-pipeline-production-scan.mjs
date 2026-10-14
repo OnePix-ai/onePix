@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { assertCanonicalLocalTaskFixtureRouting, assertCanonicalProviderTaskFixtureRouting } from "./run-digital-human-pipeline-production-scan.mjs";
 import { scanImageToVideoPipelineProductionSources } from "./run-image-to-video-pipeline-production-scan.mjs";
 
 export async function scanActionTransferPipelineProductionSources(repositoryRoot, options = {}) {
@@ -9,9 +10,9 @@ export async function scanActionTransferPipelineProductionSources(repositoryRoot
   const scanBaseline = options.scanBaseline ?? scanImageToVideoPipelineProductionSources;
   await scanBaseline(root);
 
-  const utilitySource = await readFile(
-    join(root, "apps", "desktop", "src", "utility", "index.ts"),
-    "utf8",
+  const readText = options.readText ?? ((path) => readFile(path, "utf8"));
+  const utilitySource = await readText(
+    join(root, "packages", "node-engine", "src", "internal", "utility", "assembly.ts"),
   );
   assertActionTransferFixtureGuard(utilitySource);
   if (
@@ -40,24 +41,20 @@ export async function scanActionTransferPipelineProductionSources(repositoryRoot
 
 function assertActionTransferFixtureGuard(source) {
   if (
+    !/const\s+localTaskFixtures\s*=\s*readUtilityProviderTaskFixtureSetting\(\s*executionMode\s*,\s*process\.env\.ONEPIX_E2E_TEST_MODE\s*,\s*fixtureCapabilities\s*,\s*process\.env\.ONEPIX_LOCAL_TASK_FIXTURES\s*,?\s*\)/u
+      .test(source)
+  ) {
+    throw new Error("Action Transfer pipeline local-task fixture isolation guard is missing");
+  }
+  assertCanonicalLocalTaskFixtureRouting(source, "Action Transfer pipeline");
+  if (
     !/const\s+fixtureActionTransferTask\s*=\s*fixtureVideoBytes\s*===\s*undefined\s*\?/u
       .test(source) ||
     !/createUtilityFixtureActionTransferServices\(/u.test(source)
   ) {
     throw new Error("Action Transfer pipeline deterministic Action Transfer registration guard is missing");
   }
-  if (
-    !/if\s*\(\s*id\s*===\s*["']action-transfer["']\s*\)\s*return\s+fixtureActionTransferTask/u
-      .test(source)
-  ) {
-    throw new Error("Action Transfer pipeline Action Transfer local task guard is missing");
-  }
-  if (
-    !/providerTasks\s*:\s*fixtureCapabilities\s*&&\s*!providerTaskFixtures\s*\?\s*undefined\s*:\s*\{[\s\S]*?actionTransferTaskServices/u
-      .test(source)
-  ) {
-    throw new Error("Action Transfer pipeline Action Transfer provider registration guard is missing");
-  }
+  assertCanonicalProviderTaskFixtureRouting(source, "Action Transfer pipeline");
   if (
     !/const\s+runtimeProviderHost\s*=\s*fixtureCapabilities\s*\?/u.test(source) ||
     !/listActionTransferCapabilities:\s*async\s*\(\)\s*=>\s*\n?\s*Object\.freeze\(\[fixtureActionTransferCapability\]\)/u
@@ -70,9 +67,10 @@ function assertActionTransferFixtureGuard(source) {
 async function loadFixtureSetting(repositoryRoot) {
   const moduleUrl = pathToFileURL(join(
     repositoryRoot,
-    "apps",
-    "desktop",
+    "packages",
+    "node-engine",
     "src",
+    "internal",
     "utility-execution-mode.ts",
   ));
   moduleUrl.searchParams.set("action-transfer-pipeline-scan", `${String(process.pid)}-${String(Date.now())}`);

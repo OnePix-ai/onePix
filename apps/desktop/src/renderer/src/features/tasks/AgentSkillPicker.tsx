@@ -1,8 +1,6 @@
-import {
-  MAX_AGENT_SKILLS,
-  type AgentSkillReferenceV1,
-} from "@onepix/agent-contracts";
-import type { RendererLibrarySummaryV1 } from "@onepix/contracts";
+import {sameResourceRevision,type ResourceDescriptor,type ResourceRevisionRef} from "@onepix/domain";
+import type {TaskResourceTarget} from "@onepix/contracts";
+import {sourceIdentity as skillIdentity} from "./task-source-composition.js";
 import { Puzzle, X } from "lucide-react";
 import {
   useCallback,
@@ -18,14 +16,16 @@ import { createPortal } from "react-dom";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 
-type AgentSkillLibraryApi = Pick<OnePixApi["library"], "list">;
+type AgentSkillLibraryApi = OnePixApi["taskResources"];
 
 export interface AgentSkillPickerProps {
   readonly disabled?: boolean;
-  readonly libraryApi: AgentSkillLibraryApi;
-  readonly onChange: (selected: readonly AgentSkillReferenceV1[]) => void;
+  readonly resourceApi: AgentSkillLibraryApi;
+  readonly target:TaskResourceTarget;
+  readonly kind?:"knowledge"|"skill"|"style";
+  readonly onChange: (selected: readonly ResourceRevisionRef[]) => void;
   readonly onValidityChange?: (valid: boolean) => void;
-  readonly selected: readonly AgentSkillReferenceV1[];
+  readonly selected: readonly ResourceRevisionRef[];
 }
 
 type LoadState = "error" | "idle" | "loading" | "ready";
@@ -35,14 +35,11 @@ interface PopupLayout {
   readonly top: number;
   readonly width: number;
 }
-type SelectableSkillSummary = RendererLibrarySummaryV1 & {
-  readonly skill_reference: AgentSkillReferenceV1;
-  readonly version: string;
-};
+type SelectableSkillSummary = ResourceDescriptor;
 
 export function AgentSkillPicker({
   disabled = false,
-  libraryApi,
+  resourceApi, target, kind="skill",
   onChange,
   onValidityChange,
   selected,
@@ -56,26 +53,36 @@ export function AgentSkillPicker({
   const popupRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
+  const generation=useRef(0);
+  const targetKey=JSON.stringify(target);
+  const MAX_AGENT_SKILLS=kind==="skill"?64:kind==="style"?1:32;
+  useLayoutEffect(()=>{generation.current++;setRecords([]);setState("idle");return()=>{generation.current++;};},[resourceApi,targetKey,kind]);
   const load = useCallback(async (): Promise<void> => {
+    const token=++generation.current;
     setState("loading");
     try {
-      const page = await libraryApi.list({
-        kind: "skill",
-        limit: 100,
-        offset: 0,
-        status: "active",
-      });
-      setRecords(selectableSkillSummaries(page.items));
-      setState("ready");
+      const found:ResourceDescriptor[]=[];
+      let cursor:import("@onepix/domain").ResourceCatalogCursor|undefined;
+      do {
+        const result=await resourceApi.list({target,kind,...(cursor?{cursor}:{})});
+        if(token!==generation.current)return;
+        if(result.kind!=="list")throw Error("Invalid resource response");
+        found.push(...result.page.items);cursor=result.page.next_cursor;
+        if(found.length>4096)throw Error("Resource catalog exceeds this picker limit");
+      }while(cursor);
+      const effective=found.filter(record=>!selected.some(ref=>sameResourceRevision(ref,record.ref))&&record.status.lifecycle==="live"&&record.status.requested_enabled&&record.status.effective_ref&&sameResourceRevision(record.ref,record.status.effective_ref));
+      const checked=await Promise.all(selected.map(async ref=>{try{const result=await resourceApi.resolve({target,ref});return result.kind==="resolve"?result.descriptor:undefined;}catch{return undefined;}}));
+      if(token!==generation.current)return;
+      for(const record of checked)if(record&&record.status.lifecycle==="live"&&record.status.requested_enabled&&record.status.effective_ref&&sameResourceRevision(record.ref,record.status.effective_ref)&&!effective.some(item=>sameResourceRevision(item.ref,record.ref)))effective.push(record);
+      setRecords(effective);setState("ready");
     } catch {
-      setRecords([]);
-      setState("error");
+      if(token!==generation.current)return;
+      setRecords([]);setState("error");
     }
-  }, [libraryApi]);
+  }, [resourceApi,targetKey,kind,selected]);
 
-  useEffect(() => {
-    if (state === "idle" && (open || selected.length > 0)) void load();
-  }, [load, open, selected.length, state]);
+  const selectedKey=JSON.stringify(selected);
+  useEffect(() => { if(selected.length>0)void load(); }, [selectedKey,resourceApi,targetKey,kind]);
 
   const close = useCallback((restoreFocus: boolean): void => {
     setOpen(false);
@@ -140,7 +147,7 @@ export function AgentSkillPicker({
   }, [close, disabled, open]);
 
   const available = useMemo(
-    () => new Map(records.map((record) => [skillIdentity(record.skill_reference), record])),
+    () => new Map(records.map((record) => [skillIdentity(record.ref), record])),
     [records],
   );
   const selectionValid = selected.length === 0 || (
@@ -154,7 +161,7 @@ export function AgentSkillPicker({
   }, [onValidityChange, selectionValid]);
 
   const toggle = useCallback((record: SelectableSkillSummary): void => {
-    const reference = record.skill_reference;
+    const reference = record.ref;
     const identity = skillIdentity(reference);
     if (selected.some((candidate) => skillIdentity(candidate) === identity)) {
       onChange(selected.filter((candidate) => skillIdentity(candidate) !== identity));
@@ -163,7 +170,7 @@ export function AgentSkillPicker({
     if (selected.length < MAX_AGENT_SKILLS) onChange([...selected, reference]);
   }, [onChange, selected]);
 
-  const remove = useCallback((reference: AgentSkillReferenceV1): void => {
+  const remove = useCallback((reference: ResourceRevisionRef): void => {
     const identity = skillIdentity(reference);
     onChange(selected.filter((candidate) => skillIdentity(candidate) !== identity));
   }, [onChange, selected]);
@@ -176,13 +183,13 @@ export function AgentSkillPicker({
         aria-haspopup="dialog"
         className="agent-attachment-button"
         disabled={disabled}
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => {setOpen((current) => !current);if(!open)void load();}}
         ref={triggerRef}
-        title={t("agent.skillPicker.add")}
+        title={kind==="knowledge"?"Knowledge":kind==="style"?t("renderStyles.heading"):t("agent.skillPicker.add")}
         type="button"
       >
         <Puzzle aria-hidden="true" size={16} />
-        {t("agent.skillPicker.add")}
+        {kind==="knowledge"?"Knowledge":kind==="style"?t("renderStyles.heading"):t("agent.skillPicker.add")}
       </button>
 
       {selected.length > 0 ? (
@@ -190,11 +197,11 @@ export function AgentSkillPicker({
           {selected.map((reference) => {
             const record = available.get(skillIdentity(reference));
             const unavailable = state === "ready" && record === undefined;
-            const label = record?.display_name ?? reference.id;
+            const label = record?.name ?? reference.id;
             return (
               <span className="agent-skill-tag" key={skillIdentity(reference)}>
                 <span>
-                  {label} · {reference.version}
+                  {label} · {reference.revision}
                   {unavailable ? ` · ${t("agent.skillPicker.unavailable")}` : ""}
                 </span>
                 <button
@@ -254,7 +261,7 @@ export function AgentSkillPicker({
             ) : (
               <div className="agent-skill-picker__choices">
                 {records.map((record) => {
-                  const identity = skillIdentity(record.skill_reference);
+                  const identity = skillIdentity(record.ref);
                   const checked = selected.some((candidate) =>
                     skillIdentity(candidate) === identity
                   );
@@ -266,8 +273,8 @@ export function AgentSkillPicker({
                         onChange={() => toggle(record)}
                         type="checkbox"
                       />
-                      <span>{record.display_name}</span>
-                      <small>{record.version}</small>
+                      <span>{record.name}</span>
+                      <small>{record.ref.revision}</small>
                     </label>
                   );
                 })}
@@ -279,46 +286,4 @@ export function AgentSkillPicker({
       ) : null}
     </div>
   );
-}
-
-function skillIdentity(reference: {
-  readonly id: string;
-  readonly version?: string | undefined;
-}): string {
-  return `${reference.id}@${reference.version ?? ""}`;
-}
-
-function selectableSkillSummaries(
-  records: readonly unknown[],
-): readonly SelectableSkillSummary[] {
-  const selected = new Map<string, SelectableSkillSummary>();
-  for (const record of records) {
-    if (!isSelectableSkillSummary(record)) continue;
-    const identity = skillIdentity(record.skill_reference);
-    if (!selected.has(identity)) selected.set(identity, record);
-  }
-  return [...selected.values()].sort((left, right) =>
-    left.display_name.localeCompare(right.display_name) ||
-    skillIdentity(left).localeCompare(skillIdentity(right))
-  );
-}
-
-function isSelectableSkillSummary(
-  value: unknown,
-): value is SelectableSkillSummary {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as Partial<RendererLibrarySummaryV1>;
-  return record.kind === "skill" &&
-    record.status === "active" &&
-    typeof record.id === "string" &&
-    record.id.length > 0 &&
-    typeof record.display_name === "string" &&
-    record.display_name.length > 0 &&
-    typeof record.version === "string" &&
-    record.version.length > 0 &&
-    record.skill_reference !== undefined &&
-    typeof record.skill_reference.id === "string" &&
-    record.skill_reference.id.length > 0 &&
-    typeof record.skill_reference.version === "string" &&
-    record.skill_reference.version === record.version;
 }

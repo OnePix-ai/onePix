@@ -368,6 +368,7 @@ function hostHarness(options: {
   http?: ScriptedHttp;
   removalReservations?: ProviderRemovalReservationBarrier;
   withTokenPlanDirectMedia?: boolean;
+  workflows?:UtilityProviderHostDependencies["workflows"];
 } = {}) {
   const clock = options.clock ?? new ManualClock();
   const http = options.http ?? new ScriptedHttp();
@@ -390,6 +391,7 @@ function hostHarness(options: {
   let transportConstructions = 0;
   const dependencies: UtilityProviderHostDependencies = {
     clock,
+    ...(options.workflows?{workflows:options.workflows}:{}),
     credentialResolver: options.credentialResolver ?? credentialResolver,
     createHttpTransport() {
       transportConstructions += 1;
@@ -2044,4 +2046,12 @@ describe("UtilityProviderHost", () => {
     expect(host.currentSnapshotId()).toBeNull();
     expect(http.requests).toHaveLength(0);
   });
+});
+
+it("restores exact task provider bindings by read only lookup without global migration",async()=>{
+ const migration=vi.fn(async()=>{throw Error("restore_must_not_migrate");}),lookup=vi.fn(async()=>Object.freeze([]));
+ const workflows={bindings:{migrateLegacyBindings:migration,runningHubMappingsForTask:lookup},catalog:{entries:[],comfyUiBundles:[],runningHubMappings:[],runningHubSources:[]},clientId:()=>"unused",createComfyUiRuntime:()=>{throw Error("unused");},resources:{},runningHubMaterializer:{}} as unknown as NonNullable<UtilityProviderHostDependencies["workflows"]>;
+ const {host}=hostHarness({workflows});await host.applyStartupSnapshot(SNAPSHOT_A);
+ const lease=await host.restore(SNAPSHOT_A,"task_original_recovery");
+ expect(lease.snapshot_id).toBe(SNAPSHOT_A.snapshot_id);expect(lookup).toHaveBeenCalledWith("task_original_recovery",SNAPSHOT_A.snapshot_id);expect(migration).not.toHaveBeenCalled();lease.release();
 });

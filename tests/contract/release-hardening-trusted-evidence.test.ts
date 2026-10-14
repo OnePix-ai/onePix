@@ -24,6 +24,7 @@ import {
   createReleaseHardeningTrustedTargetRecord,
   createReleaseHardeningTargetEvidenceBundle,
   RELEASE_HARDENING_TRUSTED_TARGETS,
+  validateReleaseHardeningTrustedTargetRecord,
   validateReleaseHardeningTrustedTargetSet,
   verifyReleaseHardeningPublicationArtifacts,
 } from "../../scripts/quality/release-hardening/trusted-evidence.mjs";
@@ -106,7 +107,7 @@ function nativeFsGuard(
     helper_file: `${directory}/${target === "win32-x64" ? "onepix-fs-guard.exe" : "onepix-fs-guard"}`,
     manifest_file: `${directory}/manifest.json`,
     manifest_sha256: sha(`native-manifest:${target}`),
-    protocol_version: "1.1" as const,
+    protocol_version: "2.0" as const,
     sha256: sha(`native-helper:${target}`),
     state: "verified" as const,
     target,
@@ -360,6 +361,18 @@ async function writeTrustedReports(root: string) {
 }
 
 describe("ReleaseHardening trusted target evidence", () => {
+  it("rejects previous native protocol 1.1 in trusted native evidence", () => {
+    const current = targetRecord("linux-x64");
+    const previous = {
+      ...current,
+      native_fs_guard: { ...current.native_fs_guard, protocol_version: "1.1" },
+    };
+    expect(() => validateReleaseHardeningTrustedTargetRecord(previous, {
+      candidate_manifest: candidate(),
+      now: new Date(createdAt),
+    })).toThrow("ReleaseHardening native filesystem guard evidence is invalid or misplaced");
+  });
+
   it("CLI collects one strict manifest-bound target bundle from real files", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-release-hardening-target-collect-cli-"));
     const releaseRoot = join(root, "release");
@@ -418,12 +431,12 @@ describe("ReleaseHardening trusted target evidence", () => {
             binary_version: "0.1.0",
             byte_size: Buffer.byteLength("native-helper"),
             path: "native/onepix-fs-guard/onepix-fs-guard",
-            protocol_version: "1.1",
+            protocol_version: "2.0",
             sha256: sha("native-helper"),
             target: "darwin-x64",
           }],
         })}\n`),
-        protocol_version: "1.1",
+        protocol_version: "2.0",
         sha256: sha("native-helper"),
         state: "verified",
         target: "darwin-x64",
@@ -468,7 +481,7 @@ describe("ReleaseHardening trusted target evidence", () => {
             binary_version: "0.1.0",
             byte_size: Buffer.byteLength("native-helper"),
             path: "native/onepix-fs-guard/onepix-fs-guard",
-            protocol_version: "1.1",
+            protocol_version: "2.0",
             sha256: sha("native-helper"),
             target: "darwin-x64",
           }],

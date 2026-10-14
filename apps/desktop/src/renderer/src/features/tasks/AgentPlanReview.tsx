@@ -136,6 +136,7 @@ export function AgentPlanReview({
         </p>
       </div>
 
+      <p className="quiet-text">{t("creation.unknownCost")} · {t("creation.maxCalls")}: {plan.budget.max_tool_calls}</p>
       <dl className="agent-plan-metrics" aria-label={t("agent.review.estimates")}>
         <div>
           <dt><Coins aria-hidden="true" size={15} />{t("agent.review.cost")}</dt>
@@ -168,9 +169,13 @@ export function AgentPlanReview({
           <h4>{t("agent.review.citations")}</h4>
           <ul className="agent-citation-list">
             {plan.citations.map((citation) => (
-              <li key={`${citation.document_id}:${citation.chunk_id}`}>
+              <li key={JSON.stringify(citation)}>
                 <span className="agent-citation-label">{citation.display_label}</span>
-                <small>{citation.chunk_id}</small>
+                {"kind" in citation ? <>
+                  <small>{citation.proof.kind === "indexed_excerpt" ? `${citation.proof.resource_ref.id} / ${citation.proof.section_id} / ${citation.proof.chunk_id}` : `${citation.proof.page.ref.id} / ${citation.proof.page.source.kind === "knowledge_section" ? citation.proof.page.source.section_id : ""} / ${citation.proof.page.offset}`}</small>
+                  <p>{citation.supplied_text}</p>
+                  <small>{citation.metadata.interpretation} · {citation.metadata.evidence.authority.level} · {citation.metadata.attribution} · {citation.metadata.origin.kind} · {citation.metadata.usage.state}</small>
+                </> : <small>{citation.chunk_id}</small>}
               </li>
             ))}
           </ul>

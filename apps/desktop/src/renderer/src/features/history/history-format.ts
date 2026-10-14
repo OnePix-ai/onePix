@@ -11,7 +11,6 @@ const PIPELINE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   "asset-based": "Asset-based Video",
   "digital-human": "Digital Human",
   "image-to-video": "Image to Video",
-  "legacy-history": "Legacy Video",
   standard: "Standard Video",
 });
 const PIPELINE_KEYS: Readonly<Record<string, MessageKey>> = Object.freeze({
@@ -19,7 +18,6 @@ const PIPELINE_KEYS: Readonly<Record<string, MessageKey>> = Object.freeze({
   "asset-based": "history.pipeline.assetBased",
   "digital-human": "history.pipeline.digitalHuman",
   "image-to-video": "history.pipeline.imageToVideo",
-  "legacy-history": "history.pipeline.legacy",
   standard: "history.pipeline.standard",
 });
 const STATUS_LABELS: Readonly<
@@ -31,6 +29,7 @@ const STATUS_LABELS: Readonly<
   interrupted: "Interrupted",
   pending: "Pending",
   running: "Running",
+  awaiting_review: "Awaiting review",
 });
 const STATUS_KEYS: Readonly<
   Record<HistoryTaskSummaryV1["status"], MessageKey>
@@ -41,6 +40,7 @@ const STATUS_KEYS: Readonly<
   interrupted: "history.status.interrupted",
   pending: "history.status.pending",
   running: "history.status.running",
+  awaiting_review: "history.status.awaitingReview",
 });
 
 export function formatHistoryTimestamp(

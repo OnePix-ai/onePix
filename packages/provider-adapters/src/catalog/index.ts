@@ -7,6 +7,6 @@ export {
   assertProfileMatchesTemplate,
   createProfileFromProviderTemplate,
   createProfileFromTemplate,
-  providerSnapshotMigrationCatalog,
+
   type CreateProfileFromTemplateInput,
 } from "./profile-template.js";

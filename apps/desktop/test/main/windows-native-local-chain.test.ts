@@ -1,0 +1,65 @@
+import {it,expect} from "vitest";
+import {mkdtemp,mkdir,realpath,writeFile,readFile,rename} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join,resolve} from "node:path";
+import {createHash} from "node:crypto";
+import {FsProjectRepository,FsTaskWorkspaceStore,TaskResourceStore,FsArtifactStore,FsProjectOutputIntentStore,registerNativeGlobalWorkspace,FileWorkspaceOperationStore} from "@onepix/persistence";
+import {NativeSourceClient} from "../../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
+import {NativeFsGuardClient} from "../../src/native-fs-guard/client.js";
+import {NativeWorkspaceClient} from "../../src/native-fs-guard/workspace-client.js";
+import {NativeProjectMutationLease} from "../../src/main/project-mutation-lease.js";
+import {ProjectService} from "../../src/main/project-service.js";
+import {ProjectFileService} from "../../src/main/project-file-service.js";
+import {ProjectPreviewProtocol} from "../../src/main/project-preview-protocol.js";
+import {WorkspaceHost} from "../../src/main/workspace-host.js";
+import {ProjectOutputPublisher} from "../../src/utility/project-output-publisher.js";
+import {testRecordLeaseResolver} from "../../../../tests/support/configure-record-lease.js";
+const sha=(value:Uint8Array)=>createHash("sha256").update(value).digest("hex");
+it("current native binary joins actual Main registration source preview workspace journal and publisher",async()=>{
+ const base=await realpath(await mkdtemp(join(tmpdir(),"onepix-current-native-chain-")));
+ const global=join(base,"global"),project=join(base,"项目"),tasks=join(base,"tasks"),leases=join(base,"leases"),agent=join(base,"agent");
+ for(const path of [global,project,tasks,leases,agent])await mkdir(path);
+ await writeFile(join(project,"你好.txt"),"original text");
+ const png=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,0]);await writeFile(join(project,"image.png"),png);
+ const clock={now:()=>new Date("2026-10-04T00:00:00.000Z")};const source=new NativeSourceClient(testRecordLeaseResolver);
+ const globalRootIdentity=await registerNativeGlobalWorkspace(agent,global,expected=>source.root(global,expected));
+ expect(globalRootIdentity).toMatch(/^nfi1:/);expect(await registerNativeGlobalWorkspace(agent,global,expected=>source.root(global,expected))).toBe(globalRootIdentity);
+ const projects=new FsProjectRepository(join(base,"projects"));const resources=new TaskResourceStore(tasks);const workspaces=new FsTaskWorkspaceStore(tasks);
+ const preview=new ProjectPreviewProtocol({globalWorkspaceRoot:global,globalRootIdentity,nativeSource:source,projects});
+ const files=new ProjectFileService({nativeSource:source,globalRootIdentity,globalWorkspaceRoot:global,projects,resources,previewProtocol:preview,shell:{openPath:async()=>""},agentDocuments:{ingest:async()=>{throw Error("unused");},deleteIfOwned:async()=>false}});
+ const target=`${process.platform}-${process.arch}` as "darwin-x64";const native=new NativeFsGuardClient({executionMode:"development",leaseRoot:leases,resourcesRoot:resolve(".cache/native-fs-guard",target),target});
+ const service=new ProjectService({clock,files,projects,workspaces,mutationLease:new NativeProjectMutationLease(native),nextProjectId:()=>"project_01k00000000000000000000000",nextSelectionId:()=>"project_selection_01k00000000000000000000000",picker:{showOpenDialog:async()=>({canceled:false,filePaths:[project]})}});
+ const selection=(await service.pickFolder())!;const summary=await service.create(selection.selection_id,"项目");const stored=(await projects.get(summary.project_id))!;
+ expect(stored.root_identity).toBe(await source.root(project));
+ const scope={kind:"project" as const,project_id:stored.project_id};const page=await files.list({scope,parent_node_id:null,cursor:null});expect(page.items).toHaveLength(2);
+ const text=await files.readRelativeText({scope,relative_path:"你好.txt",max_bytes:100,offset:0,length:100});expect(text.text).toBe("original text");
+ const image=page.items.find(node=>node.label==="image.png")!;const grant=await files.preview({scope,node_id:image.node_id});expect(grant.kind).toBe("media");if(grant.kind!=="media")throw Error("media grant missing");
+ const response=await preview.handle({url:grant.url,method:"GET"});expect(response.status).toBe(200);expect(new Uint8Array(await response.arrayBuffer())).toEqual(png);
+ await rename(join(project,"image.png"),join(project,"old-image.png"));await writeFile(join(project,"image.png"),png);expect((await preview.handle({url:grant.url,method:"GET"})).status).toBe(404);
+ const nativeWorkspace=new NativeWorkspaceClient({leaseRoot:leases,resolver:testRecordLeaseResolver});
+ const host=new WorkspaceHost({now:()=>Date.parse("2026-10-04T00:00:00Z"),files,native:nativeWorkspace,evidence:new FileWorkspaceOperationStore(agent),authenticate:async()=>({scope,operation_id:"a".repeat(64),lease_id:stored.project_id,grant:{schema_version:1,grant_id:"grant_original",root_id:"root_project",root_identity:stored.root_identity!,root_revision:stored.revision,task_id:"task_original",session_id:"task_session_01k00000000000000000000000",readable_prefixes:[""],writable_prefixes:[""],operations:["write"],expires_at:"2026-10-05T00:00:00.000Z",revision:0,max_operations:3,max_bytes:1024}})});
+ const request={session_id:"task_session_01k00000000000000000000000",action_id:"action_write",command:{schema_version:1,root_id:"root_project",operation:"write",path:"note.txt",text:"native content",expected_sha256:null}};
+ const receipt=await host.execute(request,new AbortController().signal);expect(receipt).toMatchObject({status:"committed"});expect(await host.lookup(request,new AbortController().signal)).toEqual(receipt);expect(await readFile(join(project,"note.txt"),"utf8")).toBe("native content");
+ const task="run_original";const owner="owner_original";const workspace=(task_id:string)=>({schema_version:1 as const,task_id,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"原发布",output_policy:"project" as const,project_id:stored.project_id});
+ const artifacts=new FsArtifactStore(tasks,clock);const bytes=Buffer.from("{\"original\":true}");await artifacts.put({task_id:task,path:"manifest.json",kind:"manifest",bytes});
+ const intents=new FsProjectOutputIntentStore(tasks,clock);const publisher=new ProjectOutputPublisher({artifacts,globalWorkspaceRoot:global,globalRootIdentity:async()=>globalRootIdentity,intents,nativeClient:native,projects,workspaces:{load:async id=>workspace(id)},outputOwner:{resolve:async()=>({output_owner_task_id:owner,workspace:workspace(owner),expected_root_identity:stored.root_identity!,expected_root_revision:stored.revision})}});
+ await publisher.complete(task);expect((await intents.load(task))?.state).toBe("committed");await publisher.complete(task);
+ expect(sha(await readFile(join(project,"onepix-output",owner,"media",task,"manifest.json")))).toBe(sha(bytes));
+});
+it.each(["unknown","replacement","missing"])("%s global registration keeps guarded retirement and registered project bytes usable",async mode=>{
+ const {initializeNativeGlobalWorkspace}=await import("@onepix/persistence");
+
+ const base=await realpath(await mkdtemp(join(tmpdir(),"onepix-global-unavailable-")));const agent=join(base,"agent"),global=join(base,"global"),project=join(base,"project");
+ await mkdir(agent);await mkdir(global);await mkdir(project);if(mode==="unknown")await mkdir(join(agent,"workspace-root-registrations-v2"));await writeFile(join(project,"notes.txt"),"original project bytes");await writeFile(join(global,"clip.mp4"),"retained global media");
+ const source=new NativeSourceClient(testRecordLeaseResolver);let rootCaptures=0;
+ if(mode!=="unknown"){await registerNativeGlobalWorkspace(agent,global,expected=>source.root(global,expected));await rename(global,join(base,"original-global"));if(mode==="replacement")await mkdir(global);}
+
+ const globalRootIdentity=await initializeNativeGlobalWorkspace(agent,global,async expected=>{rootCaptures++;return source.root(global,expected);});expect(globalRootIdentity).toBeUndefined();expect(rootCaptures).toBe(mode==="unknown"?0:1);
+ const projects=new FsProjectRepository(join(base,"projects"));const stored=await projects.create({schema_version:1,project_id:"project_01k00000000000000000000000",root_path:project,root_identity:await source.root(project),display_name:"original",created_at:"2026-10-04T00:00:00.000Z",updated_at:"2026-10-04T00:00:00.000Z"});
+ const preview=new ProjectPreviewProtocol({globalWorkspaceRoot:global,globalRootIdentity,nativeSource:source,projects});
+ const files=new ProjectFileService({nativeSource:source,globalRootIdentity,globalWorkspaceRoot:global,projects,resources:new TaskResourceStore(join(base,"tasks")),previewProtocol:preview,shell:{openPath:async()=>""},agentDocuments:{ingest:async()=>{throw Error("unused");},deleteIfOwned:async()=>false}});
+ expect((await files.readRelativeText({scope:{kind:"project",project_id:stored.project_id},relative_path:"notes.txt",max_bytes:100,offset:0,length:100})).text).toBe("original project bytes");
+ await expect(files.list({scope:{kind:"global"},parent_node_id:null,cursor:null})).rejects.toMatchObject({code:"PROJECT_FILE_UNAVAILABLE"});
+ expect(await initializeNativeGlobalWorkspace(agent,global,async expected=>{rootCaptures++;return source.root(global,expected);})).toBeUndefined();expect(rootCaptures).toBe(mode==="unknown"?0:2);
+ expect(await readFile(join(project,"notes.txt"),"utf8")).toBe("original project bytes");expect(await readFile(join(mode==="unknown"?global:join(base,"original-global"),"clip.mp4"),"utf8")).toBe("retained global media");
+});

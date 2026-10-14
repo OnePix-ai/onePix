@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { researchSearchConnectorPinSchema, type ResearchSearchConnectorPin } from "@onepix/research";
 import {
   searchConnectorIdSchema,
   searchConnectorSettingsViewSchema,
@@ -18,6 +20,7 @@ const persistentSettingsSchema = z.object({
   schema_version: z.literal(1),
 }).strict();
 const credentialsSchema = z.object({
+  versions: z.object({exa:z.uuid().optional(),tavily:z.uuid().optional()}).strict().optional(),
   exa: z.string().min(1).max(4_096).optional(),
   tavily: z.string().min(1).max(4_096).optional(),
 }).strict();
@@ -62,6 +65,7 @@ export class SearchConnectorSettingsService {
     const secret = z.string().trim().min(1).max(4_096).parse(rawSecret);
     return this.#mutate(async (settings, credentials) => {
       credentials[id] = secret;
+      credentials.versions = {...credentials.versions, [id]: randomUUID()};
       await this.#saveCredentials(credentials);
       return settings;
     });
@@ -71,6 +75,7 @@ export class SearchConnectorSettingsService {
     const id = searchConnectorIdSchema.parse(rawId);
     return this.#mutate(async (settings, credentials) => {
       delete credentials[id];
+      if (credentials.versions) delete credentials.versions[id];
       settings.connectors[id].enabled = false;
       settings.connectors[id].primary = false;
       selectPrimary(settings);
@@ -113,6 +118,7 @@ export class SearchConnectorSettingsService {
 
   async resolveCredential(rawId: SearchConnectorId): Promise<string> {
     const id = searchConnectorIdSchema.parse(rawId);
+    await this.#writes;
     const credentials = await this.#loadCredentials();
     const secret = credentials[id];
     if (secret === undefined) {
@@ -122,6 +128,35 @@ export class SearchConnectorSettingsService {
       );
     }
     return secret;
+  }
+
+  async pinConnector(rawId: SearchConnectorId): Promise<ResearchSearchConnectorPin> {
+    const id = searchConnectorIdSchema.parse(rawId);
+    let pin!: ResearchSearchConnectorPin;
+    await this.#mutate(async (settings, credentials) => {
+      if (!settings.connectors[id].enabled || credentials[id] === undefined) throw originalUnavailable();
+      // Existing encrypted records retain their secret; metadata is assigned only for a new pin.
+      if (!credentials.versions?.[id]) {
+        credentials.versions = {...credentials.versions, [id]: randomUUID()};
+        await this.#saveCredentials(credentials);
+      }
+      pin = researchSearchConnectorPinSchema.parse({connector_id:id,credential_version:credentials.versions[id],adapter_version:"1.0.0"});
+      return settings;
+    });
+    return Object.freeze(pin);
+  }
+
+  resolvePinnedCredential(rawPin: ResearchSearchConnectorPin): Promise<string> {
+    const pin = researchSearchConnectorPinSchema.parse(rawPin);
+    // Serialize with setters: version and secret come from the same encrypted record.
+    const operation = this.#writes.then(async () => {
+      const [settings, credentials] = await Promise.all([this.#loadSettings(), this.#loadCredentials()]);
+      const secret = credentials[pin.connector_id];
+      if (!settings.connectors[pin.connector_id].enabled || secret === undefined || credentials.versions?.[pin.connector_id] !== pin.credential_version) throw originalUnavailable();
+      return secret;
+    });
+    this.#writes = operation.then(() => undefined, () => undefined);
+    return operation;
   }
 
   #mutate(
@@ -206,4 +241,8 @@ function persistenceFailure(): SearchConnectorSettingsError {
     "SEARCH_CONNECTOR_PERSISTENCE_FAILED",
     "Search connector persistence failed",
   );
+}
+
+function originalUnavailable(): SearchConnectorSettingsError {
+  return new SearchConnectorSettingsError("SEARCH_CONNECTOR_ORIGINAL_UNAVAILABLE", "Original search connector is unavailable");
 }

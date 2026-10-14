@@ -293,3 +293,13 @@ export {
   type StandardWorkspacePort,
   type OrderedMapOptions,
 } from "./standard/index.js";
+
+export { createCreationCompositionDefinition, creationCompositionInputSchema, creationCompositionOutputSchema, creationCompositionContextSchema, isCreationCompositionPipeline, type CreationCompositionPipelineInput, type CreationCompositionPipelineOutput, type CreationCompositionPipelinePort, type CreationCompositionPipelineServices } from "./creation-composition/definition.js";
+export type { FullPipelineCompositionPort, FullPipelineCompositionRequest, FullPipelineCompositionPublication } from "./full-pipeline-composition.js";
+
+export type { FullPipelineMaterializeRequest, FullPipelineMaterializedSource } from "./full-pipeline-composition.js";
+
+export {createAssetAnalysisDefinition,type AssetAnalysisPipelineServices,type AssetAnalysisDefinition} from "./asset-analysis/definition.js";
+
+export { pipelineProductionDraft } from "./production-phase.js";
+export { buildAuthoredWork, type AuthoredWorkFacts, type AuthoredSourceFact } from "./authored-work-builder.js";

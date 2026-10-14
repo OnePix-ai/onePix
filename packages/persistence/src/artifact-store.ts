@@ -81,6 +81,7 @@ export class FsArtifactStore implements ArtifactStore {
         if (request.bytes.byteLength > MAX_ARTIFACT_BYTES) {
           throw new StorageFailure();
         }
+        await request.admit?.();
         const bytes = Buffer.from(request.bytes);
         const sha256 = sha256Hex(bytes);
         return await withProcessTaskLock(this.#tasksRoot, request.task_id, async () => {
@@ -97,11 +98,12 @@ export class FsArtifactStore implements ArtifactStore {
             if (target === undefined) {
               throw new StorageFailure();
             }
-            await recoverArtifactPublication(target);
+            await recoverArtifactPublication(target, request.admit);
             const persisted = await readArtifactBytes(taskDirectory, existing);
             if (!persisted.equals(bytes)) {
               throw new StorageFailure();
             }
+            await request.admit?.();
             await clearMatchingPendingArtifact(taskDirectory, existing);
             return existing;
           }
@@ -125,19 +127,20 @@ export class FsArtifactStore implements ArtifactStore {
               PENDING_ARTIFACT_FILE,
               { artifact: record, schema_version: 1 },
               taskDirectory.identity,
+              request.admit,
             );
           }
           const target = await ensureArtifactTarget(taskDirectory, request.path);
           if (await artifactTargetExists(target)) {
-            await recoverArtifactPublication(target);
+            await recoverArtifactPublication(target, request.admit);
             const persisted = await readArtifactBytes(taskDirectory, record);
             if (!persisted.equals(bytes)) {
               throw new StorageFailure();
             }
           } else if (
-            !(await recoverUnpublishedArtifact(target, record, bytes, taskDirectory))
+            !(await recoverUnpublishedArtifact(target, record, bytes, taskDirectory, request.admit))
           ) {
-            await writeArtifactAtomically(target, bytes, taskDirectory);
+            await writeArtifactAtomically(target, bytes, taskDirectory, request.admit);
           }
           const artifacts = [...manifest.artifacts, record]
             .sort((left, right) => compareText(left.path, right.path));
@@ -146,7 +149,9 @@ export class FsArtifactStore implements ArtifactStore {
             ARTIFACTS_FILE,
             { artifacts, schema_version: 1 },
             taskDirectory.identity,
+            request.admit,
           );
+          await request.admit?.();
           await removePendingArtifact(taskDirectory);
           return record;
         });
@@ -160,6 +165,19 @@ export class FsArtifactStore implements ArtifactStore {
     taskId: TaskId,
     path: RelativeArtifactPath,
   ): Promise<Uint8Array | undefined> {
+    return this.#read(taskId, path);
+  }
+
+  async getVerified(expected: ArtifactRecord): Promise<Uint8Array | undefined> {
+    try {
+      const record = artifactRecordSchema.parse(expected);
+      return await this.#read(record.task_id, record.path, record);
+    } catch (error) {
+      throw asStorageFailure(error);
+    }
+  }
+
+  async #read(taskId: TaskId, path: RelativeArtifactPath, expected?: ArtifactRecord): Promise<Uint8Array | undefined> {
     try {
       const parsedTaskId = validateTaskId(taskId);
       const parsedPath = parsePortablePath(path);
@@ -170,7 +188,7 @@ export class FsArtifactStore implements ArtifactStore {
         }
         const manifest = await loadManifest(taskDirectory, parsedTaskId);
         const record = manifest.artifacts.find(({ path: candidate }) => candidate === parsedPath);
-        if (record === undefined) {
+        if (record === undefined || expected && !artifactRecordsEqual(record, expected)) {
           return undefined;
         }
         return readArtifactBytes(taskDirectory, record);
@@ -206,7 +224,7 @@ export class FsArtifactStore implements ArtifactStore {
 }
 
 function parsePutRequest(input: ArtifactPutRequest): ArtifactPutRequest {
-  if (!isPlainObject(input) || !hasExactKeys(input, ["bytes", "kind", "path", "task_id"])) {
+  if (!isPlainObject(input) || !hasExactKeys(input, ["bytes", "kind", "path", "task_id", ...(Object.hasOwn(input, "admit") ? ["admit"] : [])]) || (Object.hasOwn(input, "admit") && typeof input.admit !== "function")) {
     throw new StorageFailure();
   }
   if (!(input.bytes instanceof Uint8Array)) {
@@ -217,7 +235,7 @@ function parsePutRequest(input: ArtifactPutRequest): ArtifactPutRequest {
   if (typeof input.kind !== "string" || input.kind.length === 0 || input.kind.length > 128) {
     throw new StorageFailure();
   }
-  return { bytes: input.bytes, kind: input.kind, path, task_id: taskId };
+  return { bytes: input.bytes, kind: input.kind, path, task_id: taskId, ...(input.admit === undefined ? {} : { admit: input.admit }) };
 }
 
 function parsePortablePath(value: unknown): RelativeArtifactPath {
@@ -495,6 +513,7 @@ async function writeArtifactAtomically(
   target: ArtifactTarget,
   bytes: Buffer,
   taskDirectory: TaskDirectoryReference,
+  admit?: () => Promise<void>,
 ): Promise<void> {
   const temporaryPath = join(target.directory.path, `.${target.fileName}.${randomUUID()}.tmp`);
   let handle: FileHandle | undefined;
@@ -507,6 +526,8 @@ async function writeArtifactAtomically(
       if ((await findArtifactTemporaryName(target)) !== undefined) {
         throw new StorageFailure();
       }
+      await admit?.();
+      await guard.assertStable();
       handle = await open(
         temporaryPath,
         constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollowFlag(),
@@ -527,6 +548,9 @@ async function writeArtifactAtomically(
       await guard.assertStable();
       await assertMissing(target.path);
       await ownedRegularFile(temporaryPath, identity);
+      await admit?.();
+      await guard.assertStable();
+      await assertMissing(target.path);
       await link(temporaryPath, target.path);
       published = true;
       await guard.assertStable();
@@ -546,7 +570,7 @@ async function writeArtifactAtomically(
     }, target.directory.identity);
   } catch (error) {
     await handle?.close().catch(() => undefined);
-    if (!published && identity !== undefined) {
+    if (!published && identity !== undefined && admit === undefined) {
       await cleanupOwnedFile(temporaryPath, identity);
     }
     throw asStorageFailure(error);
@@ -558,6 +582,7 @@ async function recoverUnpublishedArtifact(
   record: ArtifactRecord,
   expectedBytes: Buffer,
   taskDirectory: TaskDirectoryReference,
+  admit?: () => Promise<void>,
 ): Promise<boolean> {
   let handle: FileHandle | undefined;
   try {
@@ -599,6 +624,9 @@ async function recoverUnpublishedArtifact(
         throw new StorageFailure();
       }
       await ownedRegularFile(temporaryPath, before);
+      await admit?.();
+      await guard.assertStable();
+      await assertMissing(target.path);
       await link(temporaryPath, target.path);
       await guard.assertStable();
       await ownedRegularFile(temporaryPath, before, 2);
@@ -616,7 +644,7 @@ async function recoverUnpublishedArtifact(
   }
 }
 
-async function recoverArtifactPublication(target: ArtifactTarget): Promise<void> {
+async function recoverArtifactPublication(target: ArtifactTarget, admit?: () => Promise<void>): Promise<void> {
   await withDirectoryGuard(target.directory.path, async (guard) => {
     await guard.assertStable();
     const targetMetadata = await lstat(target.path);
@@ -643,6 +671,8 @@ async function recoverArtifactPublication(target: ArtifactTarget): Promise<void>
       dev: targetMetadata.dev,
       ino: targetMetadata.ino,
     }, 2);
+    await guard.assertStable();
+    await admit?.();
     await guard.assertStable();
     await unlink(companion);
     await ownedRegularFile(target.path, {

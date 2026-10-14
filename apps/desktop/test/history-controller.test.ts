@@ -127,12 +127,12 @@ describe("history display formatting", () => {
 
   it("uses stable pipeline and status labels with a safe unknown fallback", () => {
     expect(historyPipelineLabel("standard")).toBe("Standard Video");
-    expect(historyPipelineLabel("legacy-history")).toBe("Legacy Video");
     expect(historyPipelineLabel("custom.pipeline")).toBe("custom.pipeline");
     expect(historyPipelineLabel("../unsafe")).toBe("Unknown pipeline");
     expect([
       "pending",
       "running",
+      "awaiting_review",
       "completed",
       "failed",
       "cancelled",
@@ -140,6 +140,7 @@ describe("history display formatting", () => {
     ].map((status) => historyStatusLabel(status as never))).toEqual([
       "Pending",
       "Running",
+      "Awaiting review",
       "Completed",
       "Failed",
       "Cancelled",

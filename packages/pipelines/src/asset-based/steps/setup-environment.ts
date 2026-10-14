@@ -86,6 +86,7 @@ export async function setupAssetBasedEnvironment(
     throw assetBasedPlanningStateFailure;
   }
   throwIfCancelled(signal);
+  const prepared = await services.composition?.prepare?.(runtime.taskId, signal);
   await services.workspace.prepare(runtime.taskId, signal);
   throwIfCancelled(signal);
   let template;
@@ -119,6 +120,7 @@ export async function setupAssetBasedEnvironment(
   }
   const parsed = assetBasedContextSchema.safeParse({
     analyzed_assets: analyzedAssets,
+    ...(prepared ? { prepared_style: prepared.style, ...(prepared.recipes ? { prepared_recipes: prepared.recipes } : {}) } : {}),
     final_probe: null,
     final_video: null,
     input,

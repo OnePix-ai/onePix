@@ -8,15 +8,15 @@ export async function scanHistoryStorageProductionSources(repositoryRoot, option
   const root = resolve(repositoryRoot);
   const scanBaseline = options.scanBaseline ?? scanActionTransferPipelineProductionSources;
   await scanBaseline(root);
+  const readText = options.readText ?? ((path) => readFile(path, "utf8"));
 
   const [mainSource, preloadSource, exportSource, workspace] = await Promise.all([
-    readFile(join(root, "apps", "desktop", "src", "main", "index.ts"), "utf8"),
-    readFile(join(root, "apps", "desktop", "src", "preload", "api.ts"), "utf8"),
-    readFile(
-      join(root, "apps", "desktop", "src", "utility", "history", "export-service.ts"),
-      "utf8",
+    readText(join(root, "apps", "desktop", "src", "main", "index.ts")),
+    readText(join(root, "apps", "desktop", "src", "preload", "api.ts")),
+    readText(
+      join(root, "packages", "node-engine", "src", "internal", "utility", "history", "export-service.ts"),
     ),
-    readFile(join(root, "pnpm-workspace.yaml"), "utf8"),
+    readText(join(root, "pnpm-workspace.yaml")),
   ]);
 
   assertHistoryFixtureGuard(mainSource);
@@ -112,9 +112,10 @@ function assertWorkspaceAllowBuilds(source) {
 async function loadFixtureSetting(repositoryRoot) {
   const moduleUrl = pathToFileURL(join(
     repositoryRoot,
-    "apps",
-    "desktop",
+    "packages",
+    "node-engine",
     "src",
+    "internal",
     "utility-execution-mode.ts",
   ));
   moduleUrl.searchParams.set("history-storage-scan", `${String(process.pid)}-${String(Date.now())}`);

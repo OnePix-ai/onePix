@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { } from "node:crypto";
 
 import {
   adapterIdentitySchema,
@@ -7,15 +7,14 @@ import {
   providerProfileIdSchema,
   providerSnapshotIdSchema,
   ProviderOperationError,
-  workflowDescriptorSchema,
-  type ProviderConfigSnapshot,
-  type WorkflowDescriptor,
+
+
 } from "@onepix/model-ports";
 import { z } from "zod";
 
-import { canonicalProviderJson } from "../core/canonical-json.js";
+import { } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
-import { verifyProviderConfigSnapshot } from "../core/snapshot.js";
+import { } from "../core/snapshot.js";
 import { runningHubMappingDigest } from "../runninghub/mapping.js";
 import {
   runningHubWorkflowBundleSchema,
@@ -26,8 +25,8 @@ import type { WorkflowTaskBinding } from "./contracts.js";
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
 const CORRELATION_ID = "correlation_01j00000000000000000000000";
 const MAX_BINDINGS = 4_096;
-const LEGACY_SCHEMA_VERSION = 1 as const;
-const PREVIOUS_SCHEMA_VERSION = 2 as const;
+
+
 const SCHEMA_VERSION = 3 as const;
 
 export interface WorkflowTaskIdentity {
@@ -64,18 +63,10 @@ interface CurrentBindingRecord {
   readonly recovery?: RunningHubTaskRecovery;
 }
 
-type LegacyWorkflowTaskBinding = Omit<WorkflowTaskBinding, "profile_id">;
 
-interface LegacyBindingRecord {
-  readonly binding: LegacyWorkflowTaskBinding;
-  readonly identity_key: string;
-  readonly record_version: 1;
-  readonly recovery?: RunningHubTaskRecovery;
-}
+type BindingRecord = CurrentBindingRecord;
 
-type BindingRecord = CurrentBindingRecord | LegacyBindingRecord;
-
-const legacyWorkflowTaskBindingSchema = z.object({
+const workflowTaskBindingBaseSchema = z.object({
   adapter: adapterIdentitySchema,
   client_id: z.string().min(1).max(256).optional(),
   external_task_ref: opaqueExternalTaskRefSchema,
@@ -85,27 +76,16 @@ const legacyWorkflowTaskBindingSchema = z.object({
   workflow_digest: z.string().regex(/^[a-f0-9]{64}$/u),
 }).strict();
 
-const workflowTaskBindingSchema = legacyWorkflowTaskBindingSchema.extend({
+const workflowTaskBindingSchema = workflowTaskBindingBaseSchema.extend({
   profile_id: providerProfileIdSchema,
 }).strict();
 
-const legacyBindingRecordSchema = z.object({
-  binding: legacyWorkflowTaskBindingSchema,
-  identity_key: z.string().min(1).max(1_024),
-}).strict();
 
 const runningHubTaskRecoverySchema = z.object({
   kind: z.literal("runninghub"),
   mapping: runningHubWorkflowBundleSchema,
 }).strict();
 
-const previousBindingRecordSchema = legacyBindingRecordSchema.extend({
-  recovery: runningHubTaskRecoverySchema.optional(),
-}).strict();
-
-const retainedLegacyBindingRecordSchema = previousBindingRecordSchema.extend({
-  record_version: z.literal(1),
-}).strict();
 
 const currentBindingRecordSchema = z.object({
   binding: workflowTaskBindingSchema,
@@ -114,23 +94,12 @@ const currentBindingRecordSchema = z.object({
   recovery: runningHubTaskRecoverySchema.optional(),
 }).strict();
 
-const legacyBindingDocumentSchema = z.object({
-  bindings: z.array(legacyBindingRecordSchema).max(MAX_BINDINGS),
-  schema_version: z.literal(LEGACY_SCHEMA_VERSION),
-}).strict();
 
 const bindingDocumentSchema = z.object({
-  bindings: z.array(z.discriminatedUnion("record_version", [
-    retainedLegacyBindingRecordSchema,
-    currentBindingRecordSchema,
-  ])).max(MAX_BINDINGS),
+  bindings: z.array(currentBindingRecordSchema).max(MAX_BINDINGS),
   schema_version: z.literal(SCHEMA_VERSION),
 }).strict();
 
-const previousBindingDocumentSchema = z.object({
-  bindings: z.array(previousBindingRecordSchema).max(MAX_BINDINGS),
-  schema_version: z.literal(PREVIOUS_SCHEMA_VERSION),
-}).strict();
 
 export class WorkflowTaskBindingStore {
   readonly #persistence: WorkflowTaskBindingPersistence;
@@ -149,9 +118,7 @@ export class WorkflowTaskBindingStore {
     await this.#persistence.update((current) => {
       const document = parseDocument(current);
       if (document.bindings.some((record) =>
-        record.identity_key === identityKey ||
-        record.record_version === 1 &&
-        record.identity_key === legacyWorkflowTaskIdentityKey(snapshot)
+        record.identity_key === identityKey
       )) {
         throw invalidBinding();
       }
@@ -196,25 +163,6 @@ export class WorkflowTaskBindingStore {
     });
   }
 
-  async migrateLegacyBindings(
-    snapshotValue: ProviderConfigSnapshot,
-    descriptorValues: readonly WorkflowDescriptor[],
-    taskIdValue: string,
-  ): Promise<void> {
-    const snapshot = verifyProviderConfigSnapshot(snapshotValue);
-    const taskId = generationTaskIdSchema.parse(taskIdValue);
-    const descriptors = descriptorValues.map((descriptor) =>
-      workflowDescriptorSchema.parse(descriptor) as WorkflowDescriptor
-    );
-    await this.#persistence.update((current) => {
-      const document = parseDocument(current);
-      return snapshotDocument(document.bindings.map((record) =>
-        record.record_version === 2 || record.binding.task_id !== taskId
-          ? record
-          : migrateLegacyRecord(record, snapshot, descriptors)
-      ));
-    });
-  }
 
   async runningHubMappingsForTask(
     taskIdValue: string,
@@ -329,24 +277,9 @@ function snapshotBinding(binding: unknown): WorkflowTaskBinding {
   });
 }
 
-function snapshotLegacyBinding(binding: unknown): LegacyWorkflowTaskBinding {
-  const parsed = legacyWorkflowTaskBindingSchema.safeParse(binding);
-  if (!parsed.success) throw invalidBinding();
-  return Object.freeze({
-    adapter: Object.freeze({ ...parsed.data.adapter }),
-    ...(parsed.data.client_id === undefined
-      ? {}
-      : { client_id: parsed.data.client_id }),
-    external_task_ref: parsed.data.external_task_ref,
-    snapshot_id: parsed.data.snapshot_id,
-    submitted_at: parsed.data.submitted_at,
-    task_id: parsed.data.task_id,
-    workflow_digest: parsed.data.workflow_digest,
-  });
-}
 
 function snapshotRecovery(
-  binding: WorkflowTaskBinding | LegacyWorkflowTaskBinding,
+  binding: WorkflowTaskBinding,
   recovery: unknown,
 ): RunningHubTaskRecovery | undefined {
   if (recovery === undefined) return undefined;
@@ -385,36 +318,8 @@ function parseDocument(value: unknown | undefined): BindingDocument {
       ...(recovery === undefined ? {} : { recovery }),
     }));
   };
-  const appendLegacy = (record: z.infer<typeof previousBindingRecordSchema>) => {
-    const binding = snapshotLegacyBinding(record.binding);
-    const identityKey = legacyWorkflowTaskIdentityKey(binding);
-    if (record.identity_key !== identityKey || keys.has(identityKey)) {
-      throw invalidBinding();
-    }
-    keys.add(identityKey);
-    const recovery = snapshotRecovery(binding, record.recovery);
-    records.push(Object.freeze({
-      binding,
-      identity_key: identityKey,
-      record_version: 1,
-      ...(recovery === undefined ? {} : { recovery }),
-    }));
-  };
-  if (current.success) {
-    for (const record of current.data.bindings) {
-      if (record.record_version === 2) appendCurrent(record);
-      else appendLegacy(record);
-    }
-  } else {
-    const previous = previousBindingDocumentSchema.safeParse(value);
-    if (previous.success) {
-      for (const record of previous.data.bindings) appendLegacy(record);
-    } else {
-      const legacy = legacyBindingDocumentSchema.safeParse(value);
-      if (!legacy.success) throw invalidBinding();
-      for (const record of legacy.data.bindings) appendLegacy(record);
-    }
-  }
+  if (!current.success) throw invalidBinding();
+  for (const record of current.data.bindings) appendCurrent(record);
   return snapshotDocument(records);
 }
 
@@ -427,144 +332,6 @@ function snapshotDocument(bindings: readonly BindingRecord[]): BindingDocument {
   });
 }
 
-function legacyWorkflowTaskIdentityKey(
-  input: LegacyWorkflowTaskBinding,
-): string {
-  return JSON.stringify({
-    adapter_id: input.adapter.id,
-    adapter_version: input.adapter.version,
-    external_task_ref: input.external_task_ref,
-    provider_snapshot_id: input.snapshot_id,
-    workflow_digest: input.workflow_digest,
-  });
-}
-
-function migrateLegacyRecord(
-  record: LegacyBindingRecord,
-  snapshot: ProviderConfigSnapshot,
-  descriptors: readonly WorkflowDescriptor[],
-): CurrentBindingRecord {
-  const legacySnapshotId = projectedLegacySnapshotId(snapshot);
-  if (
-    record.binding.snapshot_id !== snapshot.snapshot_id &&
-    record.binding.snapshot_id !== legacySnapshotId
-  ) {
-    throw invalidBinding();
-  }
-  const matchingDescriptors = record.recovery === undefined
-    ? descriptors.filter((descriptor) =>
-      descriptor.digest === record.binding.workflow_digest &&
-      descriptor.adapter.id === record.binding.adapter.id &&
-      descriptor.adapter.version === record.binding.adapter.version
-    )
-    : [record.recovery.mapping.descriptor];
-  if (matchingDescriptors.length !== 1) throw invalidBinding();
-  const descriptor = matchingDescriptors[0]!;
-  const profiles = snapshot.profiles.filter((profile) =>
-    profile.enabled &&
-    profile.adapter.id === record.binding.adapter.id &&
-    profile.adapter.version === record.binding.adapter.version &&
-    profile.provider_id === descriptor.provider_id &&
-    profile.models.some((model) =>
-      model.verified &&
-      model.model_id === descriptor.model_id &&
-      model.capabilities.includes("workflow")
-    ) &&
-    (record.recovery === undefined ||
-      record.recovery.mapping.provider_digest === currentRunningHubDigest(profile) ||
-      record.recovery.mapping.provider_digest === legacyRunningHubDigest(profile))
-  );
-  if (profiles.length !== 1) throw invalidBinding();
-  const profile = profiles[0]!;
-  let recovery = record.recovery;
-  let workflowDigest = record.binding.workflow_digest;
-  if (
-    recovery !== undefined &&
-    recovery.mapping.provider_digest !== currentRunningHubDigest(profile)
-  ) {
-    if (recovery.mapping.provider_digest !== legacyRunningHubDigest(profile)) {
-      throw invalidBinding();
-    }
-    const provisional: RunningHubWorkflowBundle = {
-      ...recovery.mapping,
-      provider_digest: currentRunningHubDigest(profile),
-    };
-    const mapping = runningHubWorkflowBundleSchema.parse({
-      ...provisional,
-      descriptor: {
-        ...provisional.descriptor,
-        digest: runningHubMappingDigest(provisional),
-      },
-    }) as RunningHubWorkflowBundle;
-    recovery = Object.freeze({
-      kind: "runninghub",
-      mapping: freezeValue(mapping),
-    }) as RunningHubTaskRecovery;
-    workflowDigest = mapping.descriptor.digest;
-  }
-  const binding = snapshotBinding({
-    ...record.binding,
-    profile_id: profile.profile_id,
-    snapshot_id: snapshot.snapshot_id,
-    workflow_digest: workflowDigest,
-  });
-  const recoverySnapshot = snapshotRecovery(binding, recovery);
-  return Object.freeze({
-    binding,
-    identity_key: workflowTaskIdentityKey(binding),
-    record_version: 2,
-    ...(recoverySnapshot === undefined ? {} : { recovery: recoverySnapshot }),
-  });
-}
-
-function projectedLegacySnapshotId(snapshot: ProviderConfigSnapshot): string {
-  const profiles = snapshot.profiles.map(projectLegacyProfile);
-  const defaults = Object.fromEntries(Object.entries(snapshot.defaults).map(
-    ([capability, selection]) => {
-      if (selection === undefined) return [capability, selection];
-      const { profile_id: _profileId, ...legacy } = selection;
-      return [capability, legacy];
-    },
-  ));
-  const digest = createHash("sha256").update(canonicalProviderJson({
-    defaults,
-    profiles,
-    revision: snapshot.revision,
-    schema_version: 3,
-  }), "utf8").digest("hex");
-  return `provider_snapshot_${digest}`;
-}
-
-function projectLegacyProfile(profile: ProviderConfigSnapshot["profiles"][number]) {
-  const {
-    alias: _alias,
-    config: _config,
-    template_id: _templateId,
-    template_version: _templateVersion,
-    ...legacy
-  } = profile;
-  return legacy;
-}
-
-function currentRunningHubDigest(
-  profile: ProviderConfigSnapshot["profiles"][number],
-): string {
-  const { enabled: _enabled, ...mappingProfile } = profile;
-  return createHash("sha256").update(
-    `onepix-runninghub-provider-v2\0${canonicalProviderJson(mappingProfile)}`,
-    "utf8",
-  ).digest("hex");
-}
-
-function legacyRunningHubDigest(
-  profile: ProviderConfigSnapshot["profiles"][number],
-): string {
-  const { enabled: _enabled, ...mappingProfile } = projectLegacyProfile(profile);
-  return createHash("sha256").update(
-    `onepix-runninghub-provider-v2\0${canonicalProviderJson(mappingProfile)}`,
-    "utf8",
-  ).digest("hex");
-}
 
 class MemoryBindingPersistence implements WorkflowTaskBindingPersistence {
   #document: unknown;

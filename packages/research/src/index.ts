@@ -31,3 +31,6 @@ export {
   type BrowserReadRequestV1,
   type BrowserResearchPort,
 } from "./browser.js";
+
+export { researchSearchConnectorPinSchema, type ResearchSearchConnectorPin } from "./search-profile.js";
+export { browserObservedPageSchema, browserElementSchema, browserObservationSchema, creatorBrowserInputs, type BrowserObservationV1, type BrowserObservedPageV1, type CreatorBrowserTool, type CreatorBrowserInput } from "./browser.js";

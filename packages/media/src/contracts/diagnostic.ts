@@ -33,6 +33,8 @@ export const mediaDiagnosticSchema = z
       .optional(),
     artifact_ref: artifactRefSchema.optional(),
     code: mediaDiagnosticCodeSchema,
+    affected_ids: z.array(z.string().min(1)).optional(),
+    composition_code: z.enum(["INVALID", "LIMIT", "GAP", "MISSING_CONTENT", "SOURCE_RANGE", "SOURCE_TIMING", "TEXT_EVIDENCE", "MOTION_UNFULFILLED", "OUTPUT_INVALID"]).optional(),
     correlation_id: z.string().regex(/^correlation_[a-z0-9]{26}$/u),
     detail: z.string().min(1),
     exit_code: z.number().int().optional(),

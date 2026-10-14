@@ -1,8 +1,8 @@
-import { mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer, type Server } from "node:http";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -13,7 +13,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
-import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
+import { observeElectronProcess, onePixElectronArgs, waitForInitializedTask } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
@@ -180,6 +180,7 @@ async function launchNamedLlmApp(profilePath: string): Promise<{
       ONEPIX_E2E_TEST_MODE: "1",
       ONEPIX_PROVIDER_TASK_FIXTURES: "1",
       ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
+      ONEPIX_PRODUCT_ENTRY_ASSEMBLY_DIAGNOSTIC: "1",
     },
     timeout: 20_000,
   });
@@ -400,7 +401,7 @@ async function capabilityOperationCount(
 ): Promise<number> {
   try {
     const text = await readFile(
-      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter((line) =>
@@ -414,6 +415,9 @@ async function capabilityOperationCount(
 test("runs Quick Create through the production desktop pipeline", async ({}, testInfo) => {
   test.setTimeout(240_000);
   let electronApp: ElectronApplication | undefined;
+  const stderrChunks: Buffer[] = [];
+  let stderrBytes = 0;
+  let processExit: { code: number | null; signal: string | null } | undefined;
   const profilePath = testInfo.outputPath("quick-create-profile");
   await rm(profilePath, { force: true, recursive: true });
   await mkdir(profilePath, { recursive: true });
@@ -429,11 +433,20 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
+        ONEPIX_PROVIDER_TASK_FIXTURES: "1",
+        ONEPIX_METADATA_FAILURE_FIXTURE: "1",
+        ONEPIX_TASK_ADMISSION_OBSERVATION: "1",
         ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
       },
       timeout: 20_000,
     });
     electronApp = app;
+    app.process().stderr?.on("data", (chunk: Buffer) => {
+      const retained = Buffer.from(chunk).subarray(0, Math.max(0, 65_536 - stderrBytes));
+      stderrBytes += retained.length;
+      if (retained.length > 0) stderrChunks.push(retained);
+    });
+    app.process().once("exit", (code, signal) => { processExit = { code, signal }; });
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
@@ -451,15 +464,14 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "batch",
       "health",
       "history",
-      "library",
       "project",
       "providers",
-      "renderStyles",
       "resource",
       "searchConnectors",
       "settings",
       "storage",
       "task",
+      "taskResources",
       "taskSession",
       "templates",
       "updates",
@@ -471,7 +483,8 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     await page.getByRole("button", { name: "Select BGM" }).click();
     await expect(page.getByText("bgm.wav")).toBeVisible();
     await page.getByRole("button", { exact: true, name: "Create" }).click();
-    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    await waitForInitializedTask(app, profilePath, 1);
+    expect(await terminalStatus(page)).toBe("completed");
     expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
       selections: [
         { purpose: "text", selection: DETERMINISTIC_SELECTION },
@@ -480,7 +493,6 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       ],
       visualProvider: "dashscope",
     });
-    expect(await terminalStatus(page)).toBe("completed");
     await expect(page.getByRole("list", { name: "Task warnings" })).toContainText(
       "Some task history could not be saved",
     );
@@ -505,6 +517,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "[onepix-fixture-fail-until-resume] Fixed failure.",
     );
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 2);
     await selectGeneratedVersion(page, 2);
     await expect(page.locator(".task-status")).toHaveText("Failed", {
       timeout: 20_000,
@@ -534,6 +547,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "text.generate",
     );
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 3);
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect
       .poll(() => capabilityOperationCount(profilePath, "text.generate"))
@@ -554,6 +568,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "text.generate",
     );
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 4);
     await expect
       .poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCrash);
@@ -633,23 +648,54 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     ).toBe(1);
 
     const resourceManifests = await filesNamed(profilePath, "task-resources.json");
-    expect(resourceManifests).toHaveLength(1);
-    const manifestText = await readFile(resourceManifests[0]!, "utf8");
-    expect(manifestText).not.toMatch(/\/(?:Users|private|tmp)\//u);
-    const manifest = JSON.parse(manifestText) as {
-      readonly resources: readonly {
-        readonly digest: string;
-        readonly display_name: string;
-        readonly id: string;
-        readonly task_id: string;
-      }[];
-    };
-    expect(manifest.resources).toHaveLength(1);
-    expect(manifest.resources[0]?.display_name).toBe("bgm.wav");
-    expect(manifest.resources[0]?.task_id).toBe(snapshot.taskStarts[0]?.taskId);
+    const completedOwners = snapshot.taskStarts.filter((_, index) => index !== 2)
+      .map(start => start.taskId);
+    const ownerIds = resourceManifests.map(path => basename(dirname(path)));
+    for (const taskId of completedOwners) expect(ownerIds).toContain(taskId);
+    const previewManifests = resourceManifests.filter(path =>
+      !snapshot.taskStarts.some(start => basename(dirname(path)) === start.taskId));
+    expect(previewManifests).toHaveLength(1);
+    const previewDirectory = dirname(previewManifests[0]!);
+    const previewTaskId = basename(previewDirectory);
+    const previewOwner = JSON.parse(await readFile(join(previewDirectory, "style-preview-owner.json"), "utf8"));
+    expect(previewOwner).toMatchObject({
+      actor: "system", schema_version: 1, task_id: previewTaskId,
+      request: { purpose: "representative", style: { kind: "style" } },
+      scope: { kind: "global" },
+    });
+    expect(JSON.parse(await readFile(join(previewDirectory, "metadata.json"), "utf8")))
+      .toMatchObject({ input: { admission: previewOwner, kind: "style-preview" }, status: "completed", task_id: previewTaskId });
+    const manifests = await Promise.all(resourceManifests.map(async path => {
+      const manifestText = await readFile(path, "utf8");
+      expect(manifestText).not.toMatch(/\/(?:Users|private|tmp)\//u);
+      const manifest = JSON.parse(manifestText) as {
+        readonly schema_version: number;
+        readonly resources: readonly {
+          readonly digest: string;
+          readonly display_name: string;
+          readonly id: string;
+          readonly task_id: string;
+        }[];
+      };
+      expect(manifest.schema_version).toBe(1);
+      // Current creation also retains task-owned style/source evidence.
+      expect(manifest.resources.length).toBeGreaterThan(0);
+      expect(new Set(manifest.resources.map(resource => resource.id)).size)
+        .toBe(manifest.resources.length);
+      for (const resource of manifest.resources) {
+        expect(resource.id).toMatch(/^res_[a-z0-9]{26}$/u);
+        expect(resource.digest).toMatch(/^[a-f0-9]{64}$/u);
+        expect(resource.task_id).toBe(basename(dirname(path)));
+      }
+      return manifest;
+    }));
+    const bgmResources = manifests.flatMap(manifest => manifest.resources)
+      .filter(resource => resource.display_name === "bgm.wav");
+    expect(bgmResources).toHaveLength(1);
+    expect(bgmResources[0]?.task_id).toBe(snapshot.taskStarts[0]?.taskId);
 
     const auditText = await readFile(
-      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     const audit = auditText.trim().split("\n").map(
@@ -669,6 +715,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
         profilePath,
         "home",
         ".onepix",
+        "runtime-v1",
         "data",
         "tasks",
         snapshot.taskStarts[0]!.taskId,
@@ -680,7 +727,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       .toEqual(new Set(["audio", "image", "video"]));
 
     const utilityAuditText = await readFile(
-      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-utility-events.jsonl"),
+      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-utility-events.jsonl"),
       "utf8",
     );
     expect(utilityAuditText).not.toMatch(
@@ -713,6 +760,14 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     }
   } finally {
     await electronApp?.close().catch(() => undefined);
+    try {
+      await writeFile(testInfo.outputPath("quick-create-electron-stderr.txt"), Buffer.concat([
+        Buffer.from(JSON.stringify({ processExit, retained_bytes: stderrBytes }) + "\n"),
+        ...stderrChunks,
+      ]));
+    } catch {
+      testInfo.annotations.push({ type: "diagnostic", description: "Electron process diagnostic could not be saved" });
+    }
   }
 });
 
@@ -760,6 +815,7 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill("Exact Production selection.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 1);
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const firstAtStart = structuredClone((await diagnostics(app)).taskStarts[0]!);
     expect(firstAtStart.selections).toMatchObject([
@@ -782,6 +838,7 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill("Exact Staging selection.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 2);
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(2);
     await selectGeneratedVersion(page, 2);
     await terminalStatus(page);
@@ -825,8 +882,29 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
 });
 
 test("selects the exact named LLM profile across Utility restart with safe diagnostics", async ({}, testInfo) => {
-  test.setTimeout(120_000);
+  // Covers two full storyboard/final creations across app and Utility restarts.
+  // Keep each stage deadline; the selected overall budget is not a total-latency gate.
+  test.setTimeout(360_000);
   let electronApp: ElectronApplication | undefined;
+  let observeProcess: (() => Promise<void>) | undefined;
+  const restartObservations: unknown[] = [];
+  const observe = (stage: string, value: unknown): void => {
+    if (restartObservations.length < 64) restartObservations.push({ at: new Date().toISOString(), stage, value });
+  };
+  const observeBoundary = async (app: ElectronApplication, page: Page, stage: string): Promise<void> => {
+    observe(stage, {
+      main: await diagnostics(app),
+      renderer: await page.evaluate(() => ({
+        location: window.location.href,
+        task_status: document.querySelector(".task-status")?.textContent?.trim(),
+        buttons: Array.from(document.querySelectorAll("button")).filter(button =>
+          /^(?:Edit and generate again|Create|Retry)$/u.test(button.textContent?.trim() ?? "")
+        ).map(button => ({ name: button.textContent?.trim(), disabled: button.disabled })),
+        task_sessions: document.querySelectorAll(".project-sidebar-task").length,
+      })),
+    });
+    await writeFile(join(profilePath, "named-restart-boundary-observation.json"), JSON.stringify(restartObservations, null, 2)).catch(() => undefined);
+  };
   const fixture = await listenNamedLlmFixture();
   const profilePath = testInfo.outputPath("quick-create-named-llm");
   await rm(profilePath, { force: true, recursive: true });
@@ -866,6 +944,10 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
     app = restarted.app;
     page = restarted.page;
     electronApp = app;
+    observeProcess = observeElectronProcess(app, profilePath);
+    page.on("framenavigated", frame => { if (frame === page.mainFrame()) observe("renderer.navigation", frame.url()); });
+    page.on("pageerror", error => observe("renderer.error", error.message.slice(0, 512)));
+    page.on("crash", () => observe("renderer.crash", true));
     const selection = {
       model_id: NAMED_LLM_MODEL_ID,
       profile_id: created.profile_id,
@@ -903,6 +985,7 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
         `Named LLM exact selection ${String(expectedStarts)}.`,
       );
       await page.getByRole("button", { exact: true, name: "Create" }).click();
+      await waitForInitializedTask(app, profilePath, expectedStarts);
       await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
         .toBe(expectedStarts);
       await selectGeneratedVersion(page, expectedStarts);
@@ -921,10 +1004,12 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
       })).not.toMatch(/credential|endpoint|http|path|prompt|request|response|secret/iu);
       terminalStatuses.push(await terminalStatus(page));
       if (expectedStarts === 1) {
+        await observeBoundary(app, page, "first-run-terminal");
         await crashUtility(app);
         await expect.poll(async () => (await diagnostics(app)).utilityReady, {
           timeout: 20_000,
         }).toBe(true);
+        await observeBoundary(app, page, "utility-ready-after-crash");
       }
     }
     expect(fixture.requests).toEqual([
@@ -945,7 +1030,9 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
     ]);
     expect(terminalStatuses).toEqual(["completed", "completed"]);
   } finally {
+    await writeFile(join(profilePath, "named-restart-boundary-observation.json"), JSON.stringify(restartObservations, null, 2)).catch(() => undefined);
     await electronApp?.close().catch(() => undefined);
+    await observeProcess?.();
     await fixture.close().catch(() => undefined);
   }
 });
@@ -1036,6 +1123,7 @@ test("persists two same-template TTS profiles across restart and starts tasks wi
         `[onepix-fixture-delay-once] Exact TTS voice ${String(index + 1)}.`,
       );
       await page.getByRole("button", { exact: true, name: "Create" }).click();
+      await waitForInitializedTask(app, profilePath, index + 1);
       await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
         .toBe(index + 1);
       const start = structuredClone((await diagnostics(app)).taskStarts.at(-1)!);

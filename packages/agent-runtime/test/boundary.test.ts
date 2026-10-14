@@ -49,6 +49,7 @@ describe("@onepix/agent-runtime package boundary", () => {
       "OnePixAgentsModelProvider",
       "OpenAiAgentsConfigurationPlanningAdapter",
       "OpenAiAgentsConversationAdapter",
+      "OpenAiAgentsCreationAdapter",
       "OpenAiAgentsPlanningAdapter",
       "OpenAiAgentsRenderStyleAdapter",
       "OpenAiPlanningResearchAdapter",

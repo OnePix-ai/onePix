@@ -1,0 +1,25 @@
+import {createHash} from "node:crypto";
+import {expect,it,vi} from "vitest";
+import {canonicalCreationValue} from "@onepix/application";
+import {readCreationProducedProviderResult} from "../../src/utility/task-session/creation-provider-accounting.js";
+const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+it.each(["exact","unknown","foreign-task","wrong-request","wrong-snapshot","wrong-artifact","wrong-response"])("reads %s real original TTS output without inventing a selection field on the provider call",async mode=>{
+ const task_id="task_original",selection={provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"speech"},request={task_id,correlation_id:`correlation_${"b".repeat(26)}`,selection,text:"Actual narration",voice:"voice_a",speed:0.85,format:"wav",budget:{max_duration_seconds:30,max_text_characters:100}},artifact={schema_version:1,id:`art_${"c".repeat(26)}`,task_id,kind:"audio",digest:"c".repeat(64)},ref={schema_version:1,id:`res_${"d".repeat(26)}`,task_id,digest:"d".repeat(64)};
+ const call_id=`provider_${digest({task_id,capability:"speech",correlation_id:request.correlation_id}).slice(0,48)}`,call={id:call_id,capability:"speech",provider_task_id:mode==="foreign-task"?"task_foreign":task_id,request_digest:mode==="wrong-request"?"f".repeat(64):digest(request),provider_snapshot_digest:mode==="wrong-snapshot"?"f".repeat(64):"e".repeat(64),status:mode==="unknown"?"unknown":"succeeded",result_ref:ref};
+ const parent={task_id,task_session_id:"session_original",operation_id:"operation_original",provider_snapshot:{id:`provider_snapshot_${"e".repeat(64)}`,digest:"e".repeat(64)}},state={operations:[{id:parent.operation_id,provider_calls:[call]}]};
+ const response={schema_version:1,kind:"creation-provider-result",call_id,request_digest:mode==="wrong-response"?"f".repeat(64):digest(request),provider_task_id:task_id,provider_snapshot_digest:"e".repeat(64),output:{adapter:{id:"fixture",version:"1.0.0"},artifact:mode==="wrong-artifact"?{...artifact,digest:"f".repeat(64)}:artifact,channels:1,duration_seconds:1,format:"wav",sample_rate:48000,diagnostics:[]}};
+ const resources={resolve:vi.fn(async()=>({bytes:new TextEncoder().encode(JSON.stringify(response))}))};
+ const read=()=>readCreationProducedProviderResult({parent,state,request,capability:"speech",artifact,resources} as never,new AbortController().signal);
+ if(mode==="exact"){expect(await read()).toEqual({kind:"provider-result",call_id,result_ref:ref,request,request_digest:digest(request),provider_snapshot_digest:"e".repeat(64)});expect(call).not.toHaveProperty("selection");}else await expect(read()).rejects.toThrow();
+ if(mode==="unknown")expect(resources.resolve).not.toHaveBeenCalled();
+});
+
+it.each(["exact","unknown","wrong-ref","wrong-adapter","wrong-body","missing-call"])("authenticates %s workflow submit as submission provenance, never completed media",async mode=>{
+ const module=await import("../../src/utility/task-session/creation-provider-accounting.js") as unknown as {readCreationWorkflowSubmission:(input:unknown,signal:AbortSignal)=>Promise<unknown>};expect(module.readCreationWorkflowSubmission).toBeTypeOf("function");
+ const task_id="task_original",request={task_id,correlation_id:`correlation_${"0".repeat(24)}av`,selection:{provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"video",workflow_id:"workflow-original"},resources:[],artifacts:[],parameters:{operation:"video"}},adapter={id:"fixture",version:"1.0.0"},external_task_ref="external_original",snapshot="e".repeat(64),call_id=`provider_${digest({task_id,capability:"workflow",correlation_id:request.correlation_id}).slice(0,48)}`,result_ref={schema_version:1,id:`res_${"d".repeat(26)}`,task_id,digest:"d".repeat(64)};
+ const parent={task_id,operation_id:"operation_original",provider_snapshot:{id:`provider_snapshot_${snapshot}`,digest:snapshot}},call={id:call_id,capability:"workflow",provider_task_id:task_id,request_digest:digest(request),provider_snapshot_digest:snapshot,status:mode==="unknown"?"unknown":"succeeded",result_ref},state={operations:[{id:parent.operation_id,provider_calls:mode==="missing-call"?[]:[call]}]};
+ const output={schema_version:1,adapter:mode==="wrong-adapter"?{...adapter,id:"other"}:adapter,external_task_ref:mode==="wrong-ref"?"other":external_task_ref,submitted_at:"2026-10-02T00:00:00Z"},response={schema_version:1,kind:"creation-provider-result",call_id,provider_task_id:task_id,request_digest:mode==="wrong-body"?"f".repeat(64):digest(request),provider_snapshot_digest:snapshot,output},resources={resolve:vi.fn(async()=>({bytes:new TextEncoder().encode(JSON.stringify(response))}))};
+ const read=()=>module.readCreationWorkflowSubmission({parent,state,request,external_task_ref,adapter,resources},new AbortController().signal);
+ if(mode==="exact")expect(await read()).toEqual({call_id,result_ref,request_digest:digest(request),provider_snapshot_digest:snapshot,external_task_ref,adapter});else await expect(read()).rejects.toThrow();
+ if(mode==="unknown"||mode==="missing-call")expect(resources.resolve).not.toHaveBeenCalled();
+});

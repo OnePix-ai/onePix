@@ -8,6 +8,7 @@ import type { AgentSessionStore } from "@onepix/agent-planning";
 import {
   AgentStoreError,
   listAgentRecords,
+  listSourceAgentRecords,
   readAgentRecord,
   withAgentRecordLease,
   writeAgentRecord,
@@ -37,6 +38,10 @@ export class FileAgentSessionStore implements AgentSessionStore {
       (value) => agentSessionSchema.parse(value),
       (session) => session.agent_session_id,
     );
+  }
+
+  async listReadOnly():Promise<readonly AgentSessionV1[]> {
+    return listSourceAgentRecords(this.root,namespace,value=>agentSessionSchema.parse(value),session=>session.agent_session_id);
   }
 
   async list(): Promise<readonly AgentSessionV1[]> {

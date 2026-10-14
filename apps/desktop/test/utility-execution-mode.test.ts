@@ -132,3 +132,13 @@ describe("Utility execution mode", () => {
     )).toThrow("Utility Batch fixture setting is invalid");
   });
 });
+
+it("keeps controlled external capabilities separate from local tasks and persistence failures", async () => {
+  const { readUtilityFailureFixtureSetting } = await import("../src/utility-execution-mode.js");
+  expect(readUtilityFailureFixtureSetting("development", "1", true, undefined)).toBe(false);
+  expect(readUtilityFailureFixtureSetting("development", "1", true, "1")).toBe(true);
+  for (const [mode, e2e, external] of [["packaged", "1", true], ["development", undefined, true], ["development", "1", false]] as const) {
+    expect(readUtilityFailureFixtureSetting(mode, e2e, external, "1")).toBe(false);
+  }
+  expect(() => readUtilityFailureFixtureSetting("development", "1", true, "true")).toThrow("Utility failure fixture setting is invalid");
+});

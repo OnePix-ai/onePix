@@ -42,6 +42,7 @@ describe("BrowserResearchBridgeClient", () => {
     const pending = client.open({ schema_version: 1, url: "https://example.com/" }, new AbortController().signal);
     port.emit("message", { data: {
       operation: "open",
+      sequence: 1,
       request_id: `browser_${"b".repeat(32)}`,
       result: snapshot,
       schema_version: 1,

@@ -14,6 +14,7 @@ import {
   createDirectMediaTaskBindingDocument,
   createDirectMediaTaskRecovery,
   createProviderConfigSnapshot,
+  createProfileFromTemplate,
   DefaultDirectMediaTaskBindingStore,
   directMediaTaskBindingDigest,
   directMediaTaskIdentityKey,
@@ -358,88 +359,69 @@ describe("direct media task binding documents and ownership", () => {
 });
 
 describe("direct media task state and store port", () => {
-  it("migrates a frozen BASE V1 binding through its exact retained V4 profile", async () => {
-    const fixture = JSON.parse(await readFile(
+  it("reads empty current bindings for a modern optional-credential text profile without legacy projection or writes", async () => {
+    const base = createProfileFromTemplate({
+      alias: "Current onePix",
+      profile_id: PROFILE_ID,
+      template_id: "oneapi",
+    });
+    const selected = {
+      profile_id: PROFILE_ID,
+      provider_id: base.provider_id,
+      model_id: base.models[0]!.model_id,
+    };
+    const current = createProviderConfigSnapshot({
+      schema_version: 6,
+      revision: 1,
+      defaults: { text: selected },
+      agent_defaults: { planning: selected },
+      profiles: [{ ...base, enabled: true, credential_ref: CREDENTIAL_REF }],
+    });
+    let reads = 0;
+    let writes = 0;
+    const persistence = {
+      load: async () => {
+        reads += 1;
+        return createDirectMediaTaskBindingDocument([]);
+      },
+      update: async (transform: (value: unknown) => unknown) => {
+        writes += 1;
+        transform(createDirectMediaTaskBindingDocument([]));
+      },
+    };
+    const store = new DefaultDirectMediaTaskBindingStore(persistence, {
+      isDurable: async () => true,
+    });
+
+    await expect(store.findRecoverableByTaskSnapshot({
+      snapshot: current,
+      task_id: TASK_ID,
+    })).resolves.toEqual([]);
+    expect(reads).toBe(1);
+    expect(writes).toBe(0);
+  });
+
+  it("refuses a frozen legacy task binding without migrating or changing its original bytes", async () => {
+    const original = await readFile(
       new URL("./fixtures/direct-media-task-binding-v1.json", import.meta.url),
       "utf8",
-    )) as unknown;
-    class FixturePersistence implements DirectMediaTaskBindingPersistence {
-      document = structuredClone(fixture);
-
-      async load(): Promise<unknown> {
-        return structuredClone(this.document);
-      }
-
-      async update(transform: (current: unknown) => unknown): Promise<void> {
-        this.document = structuredClone(transform(structuredClone(this.document)));
-      }
-    }
-    const persistence = new FixturePersistence();
-    const store = new DefaultDirectMediaTaskBindingStore(
-      persistence,
-      { isDurable: async () => true },
     );
-    const retainedSnapshot = snapshot();
-    const [migrated] = await store.findRecoverableByTaskSnapshot({
-      snapshot: retainedSnapshot,
-      task_id: TASK_ID,
-    });
+    const fixture = JSON.parse(original) as unknown;
+    let writes = 0;
+    const store = new DefaultDirectMediaTaskBindingStore({
+      load: async () => fixture,
+      update: async () => { writes += 1; },
+    }, { isDurable: async () => true });
 
-    expect(migrated).toMatchObject({
-      identity: {
-        profile_id: PROFILE_ID,
-        snapshot_id: retainedSnapshot.snapshot_id,
-      },
-      profile: { value: profile() },
-      schema_version: 2,
-      state: "submitted",
-    });
-    expect(persistence.document).toMatchObject({ schema_version: 2 });
-    const polling = await store.transition({
-      expected_state: "submitted",
-      identity: migrated!.identity,
-      next_state: "polling",
-    });
-    await expect(store.complete({
-      expected_state: "polling",
-      identity: polling.identity,
-      observation: {
-        digest: "f".repeat(64),
-        kind: "safe-failure",
-        task_id: TASK_ID,
-      },
-    })).resolves.toMatchObject({ state: "polling" });
-
-    persistence.document = structuredClone(fixture);
-    const [cancelCandidate] = await store.findRecoverableByTaskSnapshot({
-      snapshot: retainedSnapshot,
-      task_id: TASK_ID,
-    });
-    const detached = await store.transition({
-      expected_state: "submitted",
-      identity: cancelCandidate!.identity,
-      next_state: "detached",
-    });
-    await expect(store.complete({
-      expected_state: "detached",
-      identity: detached.identity,
-      observation: {
-        digest: "e".repeat(64),
-        kind: "safe-failure",
-        task_id: TASK_ID,
-      },
-    })).resolves.toMatchObject({ state: "detached" });
-
-    const substitute = profile(model(), {
-      profile_id: "provider_profile_01j00000000000000000000001",
-    });
-    persistence.document = structuredClone(fixture);
     await expect(store.findRecoverableByTaskSnapshot({
-      snapshot: snapshot(substitute),
+      snapshot: snapshot(),
       task_id: TASK_ID,
-    })).rejects.toMatchObject({
-      failure: { code: "CONFIG_INVALID" },
-    });
+    })).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    expect(writes).toBe(0);
+    expect(await readFile(
+      new URL("./fixtures/direct-media-task-binding-v1.json", import.meta.url),
+      "utf8",
+    )).toBe(original);
   });
 
   it("allows only submitted to polling/detached and polling to detached transitions", () => {
@@ -661,10 +643,8 @@ describe("direct media task state and store port", () => {
     ];
     let loads = 0;
     const store = new DefaultDirectMediaTaskBindingStore({
-      load: async () => undefined,
-      update: async (transform) => {
-        transform(structuredClone(documents[Math.min(loads++, 1)]));
-      },
+      load: async () => structuredClone(documents[Math.min(loads++, 1)]),
+      update: async () => { throw new Error("recovery_must_be_read_only"); },
     }, { isDurable: async () => true });
     const query: DirectMediaTaskRecoveryQuery = {
       snapshot: bindInput().snapshot,
@@ -712,8 +692,8 @@ describe("direct media task state and store port", () => {
 
     for (const document of malformedDocuments) {
       const store = new DefaultDirectMediaTaskBindingStore({
-        load: async () => undefined,
-        update: async (transform) => { transform(document); },
+        load: async () => document,
+        update: async () => { throw new Error("recovery_must_be_read_only"); },
       }, { isDurable: async () => true });
       await expect(
         store.findRecoverableByTaskSnapshot(query),

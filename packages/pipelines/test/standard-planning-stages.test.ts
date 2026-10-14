@@ -155,6 +155,7 @@ function planningFixture(overrides: FixtureOverrides = {}) {
     overrides.mode === "fixed"
       ? {
         schema_version: 2 as const,
+        authoring: { schema_version: 1, narration: true, visual_kind: category === "static" ? "graphic" : category },
         mode: "fixed" as const,
         split_mode: overrides.split_mode ?? "paragraph",
         text: overrides.text ?? "First.\n\nSecond.",
@@ -167,6 +168,7 @@ function planningFixture(overrides: FixtureOverrides = {}) {
       }
       : {
         schema_version: 2 as const,
+        authoring: { schema_version: 1, narration: true, visual_kind: category === "static" ? "graphic" : category },
         mode: "generate" as const,
         n_scenes: overrides.n_scenes ?? 2,
         text: overrides.text ?? "A short source.",
@@ -315,30 +317,10 @@ describe("Standard planning stages", () => {
     expect(context.storyboard?.frames.map(({ index }) => index)).toEqual([0, 1]);
   });
 
-  it("matches explicit no-provider visual input only to static templates", async () => {
-    const staticFixture = planningFixture({ template_category: "static" });
-    await expect(setupEnvironment(
-      { ...staticFixture.input, visual: visualSelection },
-      staticFixture.services,
-      signal,
-      staticFixture.runtime,
-    )).rejects.toEqual({
-      code: "WORKFLOW_FAILED",
-      message: "Standard planning state is invalid",
-      retryable: false,
-    });
-
-    const imageFixture = planningFixture({ template_category: "image" });
-    await expect(setupEnvironment(
-      { ...imageFixture.input, visual: { mode: "none" } },
-      imageFixture.services,
-      signal,
-      imageFixture.runtime,
-    )).rejects.toEqual({
-      code: "WORKFLOW_FAILED",
-      message: "Standard planning state is invalid",
-      retryable: false,
-    });
+  it("does not use template category to change an explicitly authored graphic shot", async () => {
+    const fixture=planningFixture({template_category:"image"});
+    const context=await setupEnvironment({...fixture.input,visual:{mode:"none"},authoring:{schema_version:1,narration:true,visual_kind:"graphic"}},fixture.services,signal,fixture.runtime);
+    expect(context.input.authoring?.visual_kind).toBe("graphic");expect(context.template_category).toBe("image");
   });
 
   it("selects exactly n_scenes generated narrations in source order", async () => {
@@ -346,6 +328,7 @@ describe("Standard planning stages", () => {
     const context = await runPlanningStages(fixture);
     expect(context.narrations).toEqual(["One.", "Two."]);
     expect(fixture.calls.narrations).toEqual([{
+      task_id: taskId,
       max_words: 20,
       min_words: 5,
       n_scenes: 2,
@@ -369,6 +352,7 @@ describe("Standard planning stages", () => {
     const fixed = planningFixture({ mode: "fixed", template_category: "static", generatedTitle: "  " + "😀".repeat(16) + "  " });
     const fixedContext = await runPlanningStages(fixed);
     expect(fixed.calls.title).toEqual([{
+      task_id: taskId,
       narrations: ["First.", "Second."],
       selection: textSelection,
       source_text: "First.\n\nSecond.",
@@ -379,6 +363,7 @@ describe("Standard planning stages", () => {
     const generated = planningFixture({ generatedTitle: "Automatic title" });
     await runPlanningStages(generated);
     expect(generated.calls.title).toEqual([{
+      task_id: taskId,
       narrations: ["Generated first.", "Generated second."],
       selection: textSelection,
       source_text: "A short source.",
@@ -390,6 +375,7 @@ describe("Standard planning stages", () => {
     const fixture = planningFixture({ template_category, n_scenes: 2 });
     const context = await runPlanningStages(fixture);
     expect(fixture.calls.visualPrompts).toEqual([{
+      task_id: taskId,
       category: template_category,
       max_words: 4,
       min_words: 2,
@@ -397,14 +383,14 @@ describe("Standard planning stages", () => {
       selection: textSelection,
       source_text: "A short source.",
     }]);
-    expect(context.visual_prompts).toEqual(["Cinematic: first visual", "Cinematic: second visual"]);
+    expect(context.visual_prompts).toEqual(["first visual", "second visual"]);
   });
 
-  it("applies a descriptor prompt prefix without mutating future planning", async () => {
+  it("keeps obsolete template prefixes out of authored provider prompts", async () => {
     const prefixed = planningFixture({ visual_prefix: "Immutable: " });
     const unprefixed = planningFixture({ visual_prefix: "Clean: " });
-    expect((await runPlanningStages(prefixed)).visual_prompts).toEqual(["Immutable: first visual", "Immutable: second visual"]);
-    expect((await runPlanningStages(unprefixed)).visual_prompts).toEqual(["Clean: first visual", "Clean: second visual"]);
+    expect((await runPlanningStages(prefixed)).visual_prompts).toEqual(["first visual", "second visual"]);
+    expect((await runPlanningStages(unprefixed)).visual_prompts).toEqual(["first visual", "second visual"]);
   });
 
   it("uses the injected timestamp and keeps Storyboard fields task-owned", async () => {
@@ -427,7 +413,7 @@ describe("Standard planning stages", () => {
       created_at: "2026-07-26T09:10:11.000Z",
       duration: 0,
       image_path: null,
-      image_prompt: "Cinematic: first visual",
+      image_prompt: "first visual",
       index: 0,
       media_type: "video",
       narration: "Generated first.",
@@ -633,8 +619,8 @@ describe("Standard planning stages", () => {
     context = await planVisuals(context, fixture.services, signal);
 
     expect(context.visual_prompts).toEqual([
-      "Cinematic: 白兔闻花",
-      "Cinematic: 抱着萝卜",
+      "白兔闻花",
+      "抱着萝卜",
     ]);
   });
 
@@ -651,8 +637,8 @@ describe("Standard planning stages", () => {
     context = await planVisuals(context, fixture.services, signal);
 
     expect(context.visual_prompts).toEqual([
-      "Cinematic: 白兔闻花",
-      "Cinematic: 抱着萝卜",
+      "白兔闻花",
+      "抱着萝卜",
     ]);
   });
 
@@ -672,8 +658,8 @@ describe("Standard planning stages", () => {
     expect(context.title).toBe("Basic Bearer pr");
     context = await planVisuals(context, fixture.services, signal);
     expect(context.visual_prompts).toEqual([
-      "Cinematic: visit https://example.test",
-      "Cinematic: watch wss://example.test",
+      "visit https://example.test",
+      "watch wss://example.test",
     ]);
   });
 
@@ -865,4 +851,26 @@ describe("Standard planning stages", () => {
     expect(parseStandardCapabilityDescriptor(descriptor)).toEqual(descriptor);
     expect(() => parseStandardCapabilityResolution(request, descriptor)).toThrow();
   });
+});
+
+it("prepares original style before production effects", async () => {
+  const value = planningFixture();
+  const calls: string[] = [];
+  const services = { ...value.services, composition: {
+    prepare: async () => { calls.push("prepare"); throw Error("selected_style_unavailable"); },
+    compose: async () => { throw Error("unexpected composition"); },
+  }, templates: { describe: async () => { calls.push("template"); throw Error("unexpected template"); } } };
+  await expect(setupEnvironment(value.input, services, signal, value.runtime)).rejects.toThrow("selected_style_unavailable");
+  expect(calls).toEqual(["prepare"]);
+});
+
+
+it("accepts the actual controlled interactive two-shot response under its unchanged original word bounds",async()=>{
+ const {readFile}=await import("node:fs/promises"),{controlledVisualPrompts}=await import("../../../tests/e2e/fixtures/product-entry-pipeline-model.js");
+ const original=JSON.parse(await readFile("tests/fixtures/product-entry/interactive01-plan-visuals.json","utf8")),context=standardContextSchema.parse(original.context);
+ expect(context.input.visual.min_prompt_words).toBe(30);expect(context.input.authoring?.output).toMatchObject({width:1080,height:1920,duration_frames:180});
+ const old=planningFixture({generatedVisualPrompts:original.response});await expectFrozenWorkflowFailure(planVisuals(context,old.services,signal),"Visual prompt planning failed");
+ const prompts=controlledVisualPrompts(true),current=planningFixture({generatedVisualPrompts:prompts});
+ expect((await planVisuals(context,current.services,signal)).visual_prompts).toEqual(prompts);
+ expect(controlledVisualPrompts(false)).toEqual([original.response[0]]);
 });

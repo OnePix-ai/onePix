@@ -1,13 +1,17 @@
 // @vitest-environment happy-dom
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { canonicalCreationValue } from "@onepix/application/canonical-creation-value";
+import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { agentSessionViewSchema } from "@onepix/contracts";
+import { agentCurrentSessionValueSchema, agentDocumentViewSchema, agentSessionViewSchema } from "@onepix/contracts";
 import type {
+  AgentCurrentSessionValueV1,
   AgentPlanRequestIpcV1,
   AgentDocumentViewV1,
   AgentSessionViewV1,
@@ -51,6 +55,26 @@ const AGENT_PLANNING_DEFAULT = {
   provider_id: "planning-provider",
 } as const;
 
+// Pure typed UI protocol fixture: no native owner, persisted receipt or generation permission.
+const PLANNING_OWNER = { owner_id: "controlled_schema_owner", owner_token: "a".repeat(64) };
+const AWAITING_NEW_TASK = agentSessionViewSchema.parse({
+  agent_session_id: `agt_${"a".repeat(32)}`, owner_token: `agt_owner_${"a".repeat(64)}`,
+  created_at: "2026-08-27T12:00:00.000Z", updated_at: "2026-08-27T12:01:00.000Z",
+  schema_version: 1, revision: 1, status: "awaiting_approval",
+  plan: {
+    approval_points: [{ checkpoint_id: "approve-output", description: "Review output", stage: "produce_assets" }],
+    budget: { max_approval_points: 1, max_cost_microunits: 50000, max_time_ms: 60000, max_tool_calls: 8 },
+    bundle_digest: "d".repeat(64), context_digest: "f".repeat(64),
+    capability_selections: [{ ...AGENT_PLANNING_DEFAULT, purpose: "text" }],
+    capability_requirements: ["content.generate"], citations: [],
+    estimates: { approval_points: 1, cost_microunits: 25000, time_ms: 20000, tool_calls: 2 },
+    output_kinds: ["video"], pipeline: { id: "standard", version: "1.0.0" },
+    plan_id: `pln_${"a".repeat(32)}`, skill: { id: "script-to-video", version: "1.0.0" },
+    steps: [{ description: "Generate script", id: "generate-script", stage: "generate_content", tools: [{ id: "content.generate", version: "1.0.0" }] }],
+    warnings: [],
+  },
+});
+
 function failedAgentSession(goal: string, seed: string): AgentSessionViewV1 {
   return agentSessionViewSchema.parse({
     agent_session_id: `agt_${seed.repeat(32)}`,
@@ -91,21 +115,62 @@ function deferred<Value>() {
 }
 
 function apiHarness() {
+  const imports: NonNullable<AgentCurrentSessionValueV1["planning_recovery"]>["imports"] = [];
+  const plans: NonNullable<AgentCurrentSessionValueV1["planning_recovery"]>["plans"] = [];
+  const states: NonNullable<AgentCurrentSessionValueV1["planning_states"]> = [];
+  let latestPlanOperation: string | undefined;
+  let currentSession: AgentSessionViewV1 | undefined;
+  const currentValue = (overrides: Pick<AgentCurrentSessionValueV1, "availability" | "session">): AgentCurrentSessionValueV1 =>
+    agentCurrentSessionValueSchema.parse({
+      ...overrides,
+      session: latestPlanOperation === undefined ? overrides.session : currentSession ?? overrides.session,
+      planning_recovery: { owner: PLANNING_OWNER, imports, plans }, planning_states: states,
+    });
+  const committedDocument = (original: AgentDocumentViewV1): AgentDocumentViewV1 => {
+    if (original.attachment !== undefined) throw Error("controlled_ui_original_attachment_required");
+    const operationId = `controlled_ui_import_${imports.length + 1}`;
+    const receiptDigest = createHash("sha256").update(canonicalCreationValue({ owner: PLANNING_OWNER, original, operationId })).digest("hex");
+    const document = agentDocumentViewSchema.parse({ ...original, attachment: {
+      owner: PLANNING_OWNER, operation_id: operationId, receipt_digest: receiptDigest,
+    } });
+    imports.push({ operation_id: operationId, status: "committed", kind: "project_file", receipt_digest: receiptDigest, document });
+    return document;
+  };
   const taskStart = vi.fn<OnePixApi["task"]["start"]>(async (taskId) => ({ task_id: taskId }));
   const batchStart = vi.fn<OnePixApi["batch"]["start"]>(async () => ({ batch_id: "batch_workspace" }));
   const agentPlan = vi.fn<OnePixApi["agent"]["plan"]>(async () => {
     throw new Error("not needed for adapter assertion");
   });
+  const controlledPlan: OnePixApi["agent"]["plan"] = async request => {
+    // The direct adapter-only negative still reaches its original deliberate refusal.
+    if (!request.planning) return agentPlan(request);
+    const planning = request.planning;
+    if (planning.owner === undefined || canonicalCreationValue(planning.owner) !== canonicalCreationValue(PLANNING_OWNER)) throw Error("controlled_ui_planning_owner_required");
+    const base = schemaPlanningSelectionFixture({ schema_version: 1, kind: "agent_plan",
+      plan_operation_id: planning.plan_operation_id, request: request.request, workspace: request.workspace,
+      ...(request.task_session_id ? { task_session_id: request.task_session_id } : {}),
+    });
+    const { selection_digest: _digest, ...unsigned } = { ...base, owner_id: planning.owner.owner_id, receipts: planning.receipts };
+    const selection = { ...unsigned, selection_digest: createHash("sha256").update(canonicalCreationValue(unsigned)).digest("hex") };
+    plans.push({ plan_operation_id: planning.plan_operation_id, status: "admitted", selection });
+    states.push({ owner_id: planning.owner.owner_id, plan_operation_id: planning.plan_operation_id, status: "unknown" });
+    latestPlanOperation = planning.plan_operation_id;
+    const session = await agentPlan(request); // Rejection keeps the exact original operation UNKNOWN.
+    const index = states.findIndex(item => item.plan_operation_id === planning.plan_operation_id);
+    states[index] = { owner_id: planning.owner.owner_id, plan_operation_id: planning.plan_operation_id, status: "available", session };
+    if (latestPlanOperation === planning.plan_operation_id) currentSession = session;
+    return session;
+  };
   const api = {
     agent: {
       approveAndStart: vi.fn(),
       cancel: vi.fn(),
-      current: vi.fn(async () => ({
+      current: vi.fn<OnePixApi["agent"]["current"]>(async () => currentValue({
         availability: { available: false, reason: "provider_unavailable" },
         session: null,
       })),
       importDocument: vi.fn(),
-      plan: agentPlan,
+      plan: controlledPlan,
       reject: vi.fn(),
       removeDocument: vi.fn(),
       subscribe: vi.fn(() => () => undefined),
@@ -141,7 +206,7 @@ function apiHarness() {
     },
     templates: { list: vi.fn(async () => []) },
   } as unknown as OnePixApi;
-  return { agentPlan, api, batchStart, taskStart };
+  return { agentPlan, api, batchStart, taskStart, currentValue, committedDocument };
 }
 
 function renderWorkspace(
@@ -320,7 +385,7 @@ describe("NewTaskWorkspace", () => {
     const onFileReferenceTargetChange = vi.fn((next: TaskFileReferenceTarget | undefined) => {
       target = next;
     });
-    renderWorkspace({
+    const { harness } = renderWorkspace({
       display_title: "新任务",
       locked: false,
       output_policy: "global",
@@ -336,9 +401,9 @@ describe("NewTaskWorkspace", () => {
     };
     await act(async () => {
       if (target?.kind !== "agent") throw new TypeError("Agent target missing");
-      target.receive(document);
+      target.receive(harness.committedDocument(document));
     });
-    expect(screen.getByText("项目创作说明.md")).toBeDefined();
+    expect(screen.getByRole("button", { name: "移除 项目创作说明.md" })).toBeDefined();
 
     await switchToManualParameters();
     await waitFor(() => {
@@ -371,7 +436,7 @@ describe("NewTaskWorkspace", () => {
     let target: TaskFileReferenceTarget | undefined;
     const planned = deferred<AgentSessionViewV1>();
     const harness = apiHarness();
-    vi.mocked(harness.api.agent.current).mockResolvedValue({
+    vi.mocked(harness.api.agent.current).mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -379,7 +444,7 @@ describe("NewTaskWorkspace", () => {
         planning_default: AGENT_PLANNING_DEFAULT,
       },
       session: null,
-    });
+    }));
     harness.agentPlan.mockReturnValue(planned.promise);
     renderWorkspace({
       display_title: "新任务",
@@ -401,19 +466,14 @@ describe("NewTaskWorkspace", () => {
     await user.click(screen.getByRole("button", { name: "开始" }));
     await waitFor(() => expect(target).toBeUndefined());
 
-    await act(async () => planned.resolve({
-      agent_session_id: "agent_session_workspace",
-      owner_token: "agent_owner_workspace",
-      revision: 1,
-      status: "awaiting_approval",
-    } as AgentSessionViewV1));
+    await act(async () => planned.resolve(AWAITING_NEW_TASK));
     await waitFor(() => expect(target).toBeUndefined());
   });
 
   it("passes selected project and deduplicated global document scopes into Agent planning", async () => {
     let target: TaskFileReferenceTarget | undefined;
     const harness = apiHarness();
-    vi.mocked(harness.api.agent.current).mockResolvedValue({
+    vi.mocked(harness.api.agent.current).mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -421,7 +481,7 @@ describe("NewTaskWorkspace", () => {
         planning_default: AGENT_PLANNING_DEFAULT,
       },
       session: null,
-    });
+    }));
     renderWorkspace({
       display_title: "新任务",
       locked: false,
@@ -446,9 +506,9 @@ describe("NewTaskWorkspace", () => {
     for (const reference of references) {
       await act(async () => {
         if (target?.kind !== "agent") throw new TypeError("Agent target missing");
-        target.receive(reference);
+        target.receive(harness.committedDocument(reference));
       });
-      await screen.findByText(reference.display_label);
+      await screen.findByRole("button", { name: `移除 ${reference.display_label}` });
     }
 
     const user = userEvent.setup();
@@ -582,7 +642,7 @@ describe("NewTaskWorkspace", () => {
 
   it("does not restore a previous Agent conversation for a fresh draft revision", async () => {
     const harness = apiHarness();
-    vi.mocked(harness.api.agent.current).mockResolvedValue({
+    vi.mocked(harness.api.agent.current).mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -590,7 +650,7 @@ describe("NewTaskWorkspace", () => {
         planning_default: AGENT_PLANNING_DEFAULT,
       },
       session: failedAgentSession("上一个任务的历史对话", "a"),
-    });
+    }));
 
     renderWorkspace({
       display_title: "新任务",
@@ -617,15 +677,15 @@ describe("NewTaskWorkspace", () => {
     } as const;
     const previous = failedAgentSession("旧草稿对话", "a");
     const currentDraft = failedAgentSession("本草稿创建的对话", "c");
-    vi.mocked(harness.api.agent.current).mockResolvedValue({
+    vi.mocked(harness.api.agent.current).mockImplementation(async () => harness.currentValue({
       availability,
       session: previous,
-    });
+    }));
     harness.agentPlan.mockImplementation(async () => {
-      vi.mocked(harness.api.agent.current).mockResolvedValue({
+      vi.mocked(harness.api.agent.current).mockImplementation(async () => harness.currentValue({
         availability,
         session: currentDraft,
-      });
+      }));
       return currentDraft;
     });
     renderWorkspace({
@@ -680,7 +740,7 @@ describe("NewTaskWorkspace", () => {
     expect((screen.getByRole("switch", {
       name: "手动参数",
     }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", {
+    expect((within(screen.getByRole("group", { name: "Agent 创作区" })).getByRole("button", {
       name: "渲染样式",
     }) as HTMLButtonElement).disabled).toBe(true);
     rendered.rerenderWorkspace({
@@ -726,7 +786,7 @@ describe("NewTaskWorkspace", () => {
 
   it("blocks creation after project removal until global output is explicitly reconfirmed", async () => {
     const harness = apiHarness();
-    vi.mocked(harness.api.agent.current).mockResolvedValue({
+    vi.mocked(harness.api.agent.current).mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -734,7 +794,7 @@ describe("NewTaskWorkspace", () => {
         planning_default: AGENT_PLANNING_DEFAULT,
       },
       session: null,
-    });
+    }));
     const rendered = renderWorkspace({
       display_title: "项目已移除任务",
       locked: false,
@@ -837,7 +897,8 @@ describe("NewTaskWorkspace", () => {
 
   it("submits Smart planning through the same project workspace and locks the draft", async () => {
     const harness = apiHarness();
-    vi.mocked(harness.api.agent.current).mockResolvedValue({
+    harness.agentPlan.mockResolvedValue(AWAITING_NEW_TASK);
+    vi.mocked(harness.api.agent.current).mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -845,7 +906,7 @@ describe("NewTaskWorkspace", () => {
         planning_default: AGENT_PLANNING_DEFAULT,
       },
       session: null,
-    });
+    }));
     const onWorkspaceLocked = vi.fn();
     renderWorkspace({
       display_title: "春季新品短片",
@@ -878,7 +939,7 @@ describe("NewTaskWorkspace", () => {
 
   it("resets an explicit Agent planning override for a fresh draft revision", async () => {
     const harness = apiHarness();
-    vi.mocked(harness.api.agent.current).mockResolvedValue({
+    vi.mocked(harness.api.agent.current).mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -893,7 +954,7 @@ describe("NewTaskWorkspace", () => {
         ],
       },
       session: null,
-    });
+    }));
     const view = renderWorkspace({
       display_title: "新任务",
       locked: false,
@@ -966,7 +1027,7 @@ describe("scopedOnePixApi", () => {
     });
   });
 
-  it("persists a manual task before starting and links the returned run", async () => {
+  it("binds the persisted manual session in the start request without redundant renderer linking", async () => {
     const harness = apiHarness();
     const sessionId = `task_session_${"a".repeat(26)}`;
     const createManual = vi.fn(async (request) => ({
@@ -1010,296 +1071,10 @@ describe("scopedOnePixApi", () => {
       harness.taskStart.mock.invocationCallOrder[0]!,
     );
     expect(persisted).toHaveBeenCalledWith(expect.stringMatching(/^task_session_/u));
-    expect(update).toHaveBeenCalledWith(expect.objectContaining({
-      run_task_id: "task_workspace_direct",
-    }));
+    expect(harness.taskStart).toHaveBeenCalledWith("task_workspace_direct",expect.anything(),expect.anything(),expect.stringMatching(/^task_session_/u));
+    expect(update).not.toHaveBeenCalled();
+    expect(harness.api.task.cancel).not.toHaveBeenCalled();
     expect(sessionId).toMatch(/^task_session_/u);
-  });
-
-  it("retries an ambiguous run-link response before cancelling the started task", async () => {
-    const harness = apiHarness();
-    vi.mocked(harness.api.task.cancel).mockResolvedValue({ task_id: "task_workspace_retry" });
-    const created = {
-      agent_attempt_ids: [],
-      conversation: [],
-      created_at: "2026-09-02T00:00:00.000Z",
-      display_title: "手动兔子短片",
-      kind: "manual" as const,
-      manual_draft: { kind: "motion" as const, prompt: "兔子跳舞" },
-      output_policy: "global" as const,
-      phase: "draft" as const,
-      revision: 0,
-      runs: [],
-      schema_version: 1 as const,
-      task_session_id: `task_session_${"r".repeat(26)}` as const,
-      updated_at: "2026-09-02T00:00:00.000Z",
-    };
-    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
-      .mockRejectedValueOnce(Object.assign(new Error("ambiguous response"), {
-        code: "internal_error",
-        retryable: true,
-      }))
-      .mockResolvedValue({
-        ...created,
-        phase: "running",
-        revision: 1,
-        runs: [{
-          artifact_available: false,
-          ordinal: 1,
-          selected: true,
-          status: "running",
-          task_id: "task_workspace_retry",
-          updated_at: created.updated_at,
-        }],
-      });
-    Object.assign(harness.api, {
-      taskSession: {
-        createManual: vi.fn(async () => created),
-        update,
-      },
-    });
-    const scoped = scopedOnePixApi(harness.api, {
-      display_title: created.display_title,
-      output_policy: "global",
-    }, {
-      draft: () => created.manual_draft,
-      persisted: vi.fn(),
-    });
-
-    await expect(scoped.task.start(
-      "task_workspace_retry",
-      { pipeline_id: "image-to-video" } as never,
-    )).resolves.toEqual({ task_id: "task_workspace_retry" });
-
-    expect(update).toHaveBeenCalledTimes(2);
-    expect(update.mock.calls[1]?.[0]).toEqual(update.mock.calls[0]?.[0]);
-    expect(harness.taskStart).toHaveBeenCalledTimes(1);
-    expect(harness.api.task.cancel).not.toHaveBeenCalled();
-  });
-
-  it("reconciles an already-linked run after repeated ambiguous responses", async () => {
-    const harness = apiHarness();
-    vi.mocked(harness.api.task.cancel).mockResolvedValue({ task_id: "task_workspace_linked" });
-    const created = {
-      agent_attempt_ids: [],
-      conversation: [],
-      created_at: "2026-09-02T00:00:00.000Z",
-      display_title: "手动兔子短片",
-      kind: "manual" as const,
-      manual_draft: { kind: "motion" as const, prompt: "兔子跳舞" },
-      output_policy: "global" as const,
-      phase: "draft" as const,
-      revision: 0,
-      runs: [],
-      schema_version: 1 as const,
-      task_session_id: `task_session_${"s".repeat(26)}` as const,
-      updated_at: "2026-09-02T00:00:00.000Z",
-    };
-    const linked = {
-      ...created,
-      phase: "running" as const,
-      revision: 1,
-      runs: [{
-        artifact_available: false,
-        ordinal: 1,
-        selected: true,
-        status: "running" as const,
-        task_id: "task_workspace_linked",
-        updated_at: created.updated_at,
-      }],
-    };
-    const ambiguous = Object.assign(new Error("ambiguous response"), {
-      code: "internal_error",
-      retryable: true,
-    });
-    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
-      .mockRejectedValueOnce(ambiguous)
-      .mockRejectedValueOnce(ambiguous);
-    const get = vi.fn<OnePixApi["taskSession"]["get"]>(async () => linked);
-    Object.assign(harness.api, {
-      taskSession: {
-        createManual: vi.fn(async () => created),
-        get,
-        update,
-      },
-    });
-    const scoped = scopedOnePixApi(harness.api, {
-      display_title: created.display_title,
-      output_policy: "global",
-    }, {
-      draft: () => created.manual_draft,
-      persisted: vi.fn(),
-    });
-
-    await expect(scoped.task.start(
-      "task_workspace_linked",
-      { pipeline_id: "image-to-video" } as never,
-    )).resolves.toEqual({ task_id: "task_workspace_linked" });
-
-    expect(update).toHaveBeenCalledTimes(2);
-    expect(get).toHaveBeenCalledWith({
-      schema_version: 1,
-      task_session_id: created.task_session_id,
-    });
-    expect(harness.taskStart).toHaveBeenCalledTimes(1);
-    expect(harness.api.task.cancel).not.toHaveBeenCalled();
-  });
-
-  it("keeps the started task when run-link reconciliation remains unavailable", async () => {
-    const harness = apiHarness();
-    vi.mocked(harness.api.task.cancel).mockResolvedValue({ task_id: "task_workspace_uncertain" });
-    const created = {
-      agent_attempt_ids: [],
-      conversation: [],
-      created_at: "2026-09-02T00:00:00.000Z",
-      display_title: "手动兔子短片",
-      kind: "manual" as const,
-      manual_draft: { kind: "motion" as const, prompt: "兔子跳舞" },
-      output_policy: "global" as const,
-      phase: "draft" as const,
-      revision: 0,
-      runs: [],
-      schema_version: 1 as const,
-      task_session_id: `task_session_${"t".repeat(26)}` as const,
-      updated_at: "2026-09-02T00:00:00.000Z",
-    };
-    const ambiguous = () => Object.assign(new Error("utility unavailable"), {
-      code: "internal_error",
-      retryable: true,
-    });
-    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
-      .mockRejectedValueOnce(ambiguous())
-      .mockRejectedValueOnce(ambiguous());
-    const get = vi.fn<OnePixApi["taskSession"]["get"]>()
-      .mockRejectedValueOnce(ambiguous());
-    Object.assign(harness.api, {
-      taskSession: {
-        createManual: vi.fn(async () => created),
-        get,
-        update,
-      },
-    });
-    const scoped = scopedOnePixApi(harness.api, {
-      display_title: created.display_title,
-      output_policy: "global",
-    }, {
-      draft: () => created.manual_draft,
-      persisted: vi.fn(),
-    });
-
-    await expect(scoped.task.start(
-      "task_workspace_uncertain",
-      { pipeline_id: "image-to-video" } as never,
-    )).resolves.toEqual({ task_id: "task_workspace_uncertain" });
-
-    expect(update).toHaveBeenCalledTimes(2);
-    expect(get).toHaveBeenCalledTimes(1);
-    expect(harness.taskStart).toHaveBeenCalledTimes(1);
-    expect(harness.api.task.cancel).not.toHaveBeenCalled();
-  });
-
-  it("cancels the started task when reconciliation confirms the run is not linked", async () => {
-    const harness = apiHarness();
-    vi.mocked(harness.api.task.cancel).mockResolvedValue({ task_id: "task_workspace_unlinked" });
-    const created = {
-      agent_attempt_ids: [],
-      conversation: [],
-      created_at: "2026-09-02T00:00:00.000Z",
-      display_title: "手动兔子短片",
-      kind: "manual" as const,
-      manual_draft: { kind: "motion" as const, prompt: "兔子跳舞" },
-      output_policy: "global" as const,
-      phase: "draft" as const,
-      revision: 0,
-      runs: [],
-      schema_version: 1 as const,
-      task_session_id: `task_session_${"u".repeat(26)}` as const,
-      updated_at: "2026-09-02T00:00:00.000Z",
-    };
-    const ambiguous = () => Object.assign(new Error("ambiguous response"), {
-      code: "internal_error",
-      retryable: true,
-    });
-    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
-      .mockRejectedValueOnce(ambiguous())
-      .mockRejectedValueOnce(ambiguous());
-    Object.assign(harness.api, {
-      taskSession: {
-        createManual: vi.fn(async () => created),
-        get: vi.fn(async () => created),
-        update,
-      },
-    });
-    const scoped = scopedOnePixApi(harness.api, {
-      display_title: created.display_title,
-      output_policy: "global",
-    }, {
-      draft: () => created.manual_draft,
-      persisted: vi.fn(),
-    });
-
-    await expect(scoped.task.start(
-      "task_workspace_unlinked",
-      { pipeline_id: "image-to-video" } as never,
-    )).rejects.toMatchObject({ code: "internal_error", retryable: true });
-
-    expect(harness.taskStart).toHaveBeenCalledTimes(1);
-    expect(harness.api.task.cancel).toHaveBeenCalledWith("task_workspace_unlinked");
-  });
-
-  it("does not arbitrate a definitive second run-link failure", async () => {
-    const harness = apiHarness();
-    vi.mocked(harness.api.task.cancel).mockResolvedValue({ task_id: "task_workspace_missing" });
-    const created = {
-      agent_attempt_ids: [],
-      conversation: [],
-      created_at: "2026-09-02T00:00:00.000Z",
-      display_title: "手动兔子短片",
-      kind: "manual" as const,
-      manual_draft: { kind: "motion" as const, prompt: "兔子跳舞" },
-      output_policy: "global" as const,
-      phase: "draft" as const,
-      revision: 0,
-      runs: [],
-      schema_version: 1 as const,
-      task_session_id: `task_session_${"v".repeat(26)}` as const,
-      updated_at: "2026-09-02T00:00:00.000Z",
-    };
-    const retryable = Object.assign(new Error("utility unavailable"), {
-      code: "internal_error",
-      retryable: true,
-    });
-    const definitive = Object.assign(new Error("task session not found"), {
-      code: "not_found",
-      retryable: false,
-    });
-    const update = vi.fn<OnePixApi["taskSession"]["update"]>()
-      .mockRejectedValueOnce(retryable)
-      .mockRejectedValueOnce(definitive);
-    const get = vi.fn<OnePixApi["taskSession"]["get"]>()
-      .mockRejectedValueOnce(retryable);
-    Object.assign(harness.api, {
-      taskSession: {
-        createManual: vi.fn(async () => created),
-        get,
-        update,
-      },
-    });
-    const scoped = scopedOnePixApi(harness.api, {
-      display_title: created.display_title,
-      output_policy: "global",
-    }, {
-      draft: () => created.manual_draft,
-      persisted: vi.fn(),
-    });
-
-    await expect(scoped.task.start(
-      "task_workspace_missing",
-      { pipeline_id: "image-to-video" } as never,
-    )).rejects.toBe(definitive);
-
-    expect(get).not.toHaveBeenCalled();
-    expect(harness.api.task.cancel).toHaveBeenCalledWith("task_workspace_missing");
   });
 
   it("starts a batch once and cancels it when reconciliation confirms no run link", async () => {
@@ -1391,10 +1166,127 @@ describe("scopedOnePixApi", () => {
 
     expect(createManual).not.toHaveBeenCalled();
     expect(persisted).not.toHaveBeenCalled();
-    expect(update).toHaveBeenCalledWith(expect.objectContaining({
-      expected_revision: 4,
-      run_task_id: "task_workspace_rerun",
-      task_session_id: existing.task_session_id,
+    expect(update).not.toHaveBeenCalled();
+    expect(harness.taskStart).toHaveBeenCalledWith("task_workspace_rerun",expect.anything(),expect.anything(),existing.task_session_id);
+  });
+
+  function editableManualSession(): TaskSessionDetailViewV1 {
+    return {
+      agent_attempt_ids: [],
+      conversation: [],
+      created_at: "2026-09-02T00:00:00.000Z",
+      display_title: "手动兔子短片",
+      kind: "manual",
+      manual_draft: { kind: "motion", prompt: "兔子跳舞" },
+      output_policy: "global",
+      phase: "idle",
+      revision: 4,
+      runs: [],
+      schema_version: 1,
+      task_session_id: `task_session_${"m".repeat(26)}`,
+      updated_at: "2026-09-02T00:03:00.000Z",
+    };
+  }
+
+  it("submits an edited draft after a run advances only the session metadata revision", async () => {
+    const harness = apiHarness();
+    const existing = editableManualSession();
+    const current = { ...existing, phase: "running" as const, revision: 5 };
+    const draft = { kind: "motion" as const, prompt: "兔子再次跳舞" };
+    const get = vi.fn<OnePixApi["taskSession"]["get"]>(async () => current);
+    const update = vi.fn<OnePixApi["taskSession"]["update"]>(async (request) => {
+      if (request.expected_revision !== current.revision) throw Error("revision_conflict");
+      return { ...current, manual_draft: request.draft!, revision: 6 };
+    });
+    Object.assign(harness.api, { taskSession: { get, update } });
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: existing.display_title,
+      output_policy: "global",
+    }, { draft: () => draft, existing, persisted: vi.fn() });
+
+    await scoped.task.start("task_workspace_rerun", { pipeline_id: "image-to-video" } as never);
+
+    expect(get).toHaveBeenCalledOnce();
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ draft, expected_revision: 5 }));
+    expect(harness.taskStart).toHaveBeenCalledWith(
+      "task_workspace_rerun", expect.anything(), expect.anything(), existing.task_session_id,
+    );
+  });
+
+  it.each([
+    { manual_draft: { kind: "motion" as const, prompt: "另一处编辑的草稿" } },
+    { output_policy: "project" as const, project_id: PROJECT_A },
+    { project_id: PROJECT_A },
+    { kind: "agent" as const },
+    { display_title: "另一处修改的名称" },
+    { task_session_id: `task_session_${"n".repeat(26)}` },
+    { agent_composition: {
+      schema_version: 2 as const,
+      source_selections: {
+        knowledge: [{ kind: "knowledge" as const, id: "brand-voice", revision: 1,
+          digest: "a".repeat(64), scope: { kind: "global" as const } }],
+        skills: [],
+      },
+    } },
+    { creation: {
+      aggregate_revision: 1,
+      artifact_previews: { items: [], offset: 0, total_count: 0 },
+      confirmations: { items: [], offset: 0, total_count: 0 },
+      creation_id: "creation_manual",
+      current_mode: "interactive" as const,
+      current_stage: "brief" as const,
+      document_revision: 0,
+      phase: "working" as const,
+      recoverable_status: { code: "ready_to_continue" as const, label: "Ready to continue" as const },
+      schema_version: 1 as const,
+      task_session_id: `task_session_${"m".repeat(26)}`,
+    } },
+  ])("does not overwrite an externally changed manual edit baseline: %j", async (change) => {
+    const harness = apiHarness();
+    const existing = editableManualSession();
+    const get = vi.fn<OnePixApi["taskSession"]["get"]>(async () => ({
+      ...existing, ...change, revision: 5,
     }));
+    const update = vi.fn<OnePixApi["taskSession"]["update"]>(async () => existing);
+    Object.assign(harness.api, { taskSession: { get, update } });
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: existing.display_title,
+      output_policy: "global",
+    }, {
+      draft: () => ({ kind: "motion", prompt: "兔子再次跳舞" }),
+      existing,
+      persisted: vi.fn(),
+    });
+
+    await expect(scoped.task.start("task_workspace_rerun", {} as never))
+      .rejects.toThrow("task_session_edit_conflict");
+
+    expect(update).not.toHaveBeenCalled();
+    expect(harness.taskStart).not.toHaveBeenCalled();
+  });
+
+  it("preserves the host revision conflict when another update races the refreshed edit", async () => {
+    const harness = apiHarness();
+    const existing = editableManualSession();
+    const get = vi.fn<OnePixApi["taskSession"]["get"]>(async () => ({ ...existing, revision: 5 }));
+    const update = vi.fn<OnePixApi["taskSession"]["update"]>(async () => {
+      throw Error("revision_conflict");
+    });
+    Object.assign(harness.api, { taskSession: { get, update } });
+    const scoped = scopedOnePixApi(harness.api, {
+      display_title: existing.display_title,
+      output_policy: "global",
+    }, {
+      draft: () => ({ kind: "motion", prompt: "兔子再次跳舞" }),
+      existing,
+      persisted: vi.fn(),
+    });
+
+    await expect(scoped.task.start("task_workspace_rerun", {} as never))
+      .rejects.toThrow("revision_conflict");
+
+    expect(get).toHaveBeenCalledOnce();
+    expect(update).toHaveBeenCalledOnce();
+    expect(harness.taskStart).not.toHaveBeenCalled();
   });
 });

@@ -202,6 +202,7 @@ describe("Domain schemas", () => {
       "determine_title",
       "plan_visuals",
       "initialize_storyboard",
+      "prepare_production",
       "produce_assets",
       "post_production",
       "finalize",

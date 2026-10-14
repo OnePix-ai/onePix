@@ -4,7 +4,8 @@ import type {
   TextGenerationPort,
   WorkflowExecutionPort,
 } from "@onepix/model-ports";
-import { resourceRefSchema } from "@onepix/domain";
+import {selectImageGenerationSize} from "@onepix/model-ports";
+import { artifactRefSchema, resourceRefSchema } from "@onepix/domain";
 import {
   FsTaskResourceUsageStore,
   type TaskResourceUsageStore,
@@ -263,10 +264,15 @@ describe("TaskResourceUsageRecorder", () => {
         };
       },
     };
+    let imageReleased=false;
+    const imageConfiguration={schema_version:1 as const,id:"original.image",version:"1",dimensions:{kind:"range" as const,multiple:16,min_edge:16,max_edge:3840,min_pixels:655360,max_pixels:8294400,max_aspect_ratio:3}};
+    const accounted:unknown[]=[];
     const lease = {
       catalog: [],
       defaults: {},
-      release() {},
+      release() {imageReleased=true;},
+      imageConfiguration(selection:{model_id:string}){if(imageReleased||selection.model_id!=="fixture-model")throw Error("original_image_selection_unavailable");return imageConfiguration;},
+      resolveImage:()=>({generate:async(request:import("@onepix/model-ports").ImageGenerationRequest)=>({adapter:{id:"fixture",version:"1.0.0"},artifact:artifactRefSchema.parse({schema_version:1,task_id:request.task_id,id:`art_${"a".repeat(26)}`,kind:"image",digest:"a".repeat(64)}),diagnostics:[],width:request.width,height:request.height,mime_type:"image/png",task_id:request.task_id})}),
       resolveText: () => text,
       resolveWorkflow: () => workflow,
       snapshot: { profiles: [] },
@@ -274,6 +280,7 @@ describe("TaskResourceUsageRecorder", () => {
       workflow_catalog: [],
     } as unknown as ProviderRegistryLease;
     const host = createTaskResourceUsageProviderHost({
+      accounting:{run:async(input,_signal,dispatch)=>{accounted.push(structuredClone(input));return dispatch();}},
       host: {
         retainAgentCurrent: () => lease,
         retainCurrent: () => lease,
@@ -330,10 +337,18 @@ describe("TaskResourceUsageRecorder", () => {
       task_id: TASK_ID,
     }, new AbortController().signal);
 
+    const imageSelection={model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider"};
+    const output={width:1080,height:1920};
+    expect(wrapped.imageConfiguration!(imageSelection)).toEqual(imageConfiguration);
+    expect(()=>wrapped.imageConfiguration!({...imageSelection,model_id:"foreign"})).toThrow("original_image_selection_unavailable");
+    const imageRequest={...selectImageGenerationSize(output,wrapped.imageConfiguration!(imageSelection)),task_id:TASK_ID,correlation_id:`correlation_${"e".repeat(26)}`,selection:imageSelection,inputs:[],parameters:{},prompt:"Original portrait material"};
+    await wrapped.resolveImage(imageSelection).generate(imageRequest,new AbortController().signal);
+    expect(accounted.at(-1)).toMatchObject({capability:"image",snapshot:lease.snapshot,request:{width:1088,height:1920,dimension_constraints:imageConfiguration}});
+    expect(output).toEqual({width:1080,height:1920});wrapped.release();expect(()=>wrapped.imageConfiguration!(imageSelection)).toThrow("original_image_selection_unavailable");
     expect(transportAttempts).toBe(3);
     expect(workflowPolls).toBe(2);
     expect(await recorder.load(TASK_ID)).toMatchObject({
-      generation_requests: 2,
+      generation_requests: 3,
       input_tokens: 4,
       output_tokens: 2,
       token_reporting: "complete",
@@ -360,6 +375,7 @@ describe("TaskResourceUsageRecorder", () => {
       workflow_catalog: [],
     } as unknown as ProviderRegistryLease;
     const wrapped = createTaskResourceUsageProviderHost({
+      accounting:{run:async(_input,_signal,dispatch)=>dispatch()},
       host: {
         retainAgentCurrent: () => lease,
         retainCurrent: () => lease,
@@ -395,6 +411,30 @@ describe("TaskResourceUsageRecorder", () => {
       output_tokens: null,
       token_reporting: "not_applicable",
     });
+  });
+
+  it("marks unavailable prior-process planning measurements without inventing observations", async () => {
+    const session=`agt_${"a".repeat(32)}`, digest="b".repeat(64), task=`task_${"c".repeat(26)}` as const;
+    const store=new FsTaskResourceUsageStore(tasksRoot);
+    const fresh=new AgentTaskResourceUsageRecorder({clock:{now:()=>monotonic},epoch_id:`task_usage_epoch_${"f".repeat(26)}`,store});
+    await expect(fresh.bindBeforeStart(digest,task)).rejects.toThrow("agent_resource_usage_binding_missing");
+    fresh.restoreAuthenticatedPlan(session,digest);
+    await fresh.bindBeforeStart(digest,task);
+    const before=await store.load(task);
+    expect(before).toMatchObject({planning_measurements:"unavailable",first_response_ms:null,input_tokens:null,output_tokens:null,generation_requests:0});
+    const restarted=new AgentTaskResourceUsageRecorder({clock:{now:()=>monotonic},epoch_id:`task_usage_epoch_${"e".repeat(26)}`,store});
+    restarted.restoreAuthenticatedPlan(session,digest);
+    await restarted.bindBeforeStart(digest,task);
+    expect(await store.load(task)).toEqual(before);
+    await recorder.startGeneration({task_id:task,idempotency_key:`task_usage_observation_${"1".repeat(64)}`,request_key:`task_usage_request_${"2".repeat(64)}`,token_applicable:true});
+    await recorder.validateGeneration({task_id:task,idempotency_key:`task_usage_observation_${"3".repeat(64)}`,request_key:`task_usage_request_${"2".repeat(64)}`,usage:{input_tokens:7,output_tokens:3}});
+    const measured=await new FsTaskResourceUsageStore(tasksRoot).load(task);
+    expect(measured).toMatchObject({planning_measurements:"unavailable",input_tokens:7,output_tokens:3,generation_requests:1,token_reporting:"complete"});
+    await restarted.bindBeforeStart(digest,task);
+    expect(await store.load(task)).toEqual(measured);
+    const active=new AgentTaskResourceUsageRecorder({clock:{now:()=>monotonic},epoch_id:`task_usage_epoch_${"d".repeat(26)}`,store});
+    active.beginPlanning(session);
+    expect(()=>active.restoreAuthenticatedPlan(session,digest)).toThrow("agent_resource_usage_session_unavailable");
   });
 
   it("buffers Agent planning usage by session and binds it only to the approved task", async () => {
@@ -652,4 +692,9 @@ describe("TaskResourceUsageRecorder", () => {
     await expect(provisional.settlePlanning(agentSessionId, configurationTaskId))
       .rejects.toThrow(/session_unavailable/iu);
   });
+});
+
+it("requires provider accounting before any task provider can be dispatched",()=>{
+ const host={retainAgentCurrent:()=>{throw Error("provider reached");},retainCurrent:()=>{throw Error("provider reached");},restore:async()=>{throw Error("provider reached");}};
+ expect(()=>createTaskResourceUsageProviderHost({host,recorder:{} as TaskResourceUsageRecorder} as never)).toThrow("creation_provider_accounting_required");
 });

@@ -41,6 +41,7 @@ describe("ExternalSearchBridgeHost", () => {
     host.attach(port);
     port.emit("message", {
       request: { max_results: 1, query: "onePix", safe_search: "strict", schema_version: 1 },
+      sequence: 1,
       request_id: `search_${"b".repeat(32)}`,
       schema_version: 1,
     });
@@ -62,6 +63,7 @@ describe("ExternalSearchBridgeHost", () => {
     });
     host.attach(port);
     port.emit("message", {
+      sequence: 1,
       request_id: `search_${"e".repeat(32)}`,
       schema_version: 1,
       type: "availability",
@@ -70,6 +72,7 @@ describe("ExternalSearchBridgeHost", () => {
 
     expect(port.posted).toEqual([{
       connectors: ["tavily", "exa"],
+      sequence: 1,
       request_id: `search_${"e".repeat(32)}`,
       schema_version: 1,
       status: "available",
@@ -99,6 +102,7 @@ describe("ExternalSearchBridgeHost", () => {
     port.emit("message", {
       connectors: ["tavily"],
       request: { max_results: 1, query: "onePix", safe_search: "strict", schema_version: 1 },
+      sequence: 1,
       request_id: `search_${"f".repeat(32)}`,
       schema_version: 1,
     });

@@ -218,9 +218,10 @@ describe("VerifiedSpeechAudioProcessor", () => {
     const source = new Uint8Array([1, 2, 3, 4]);
     runner.originalInput = source;
 
+    const signal = new AbortController().signal;
     const pending = processor.process(
       request(format, { bytes: source }),
-      new AbortController().signal,
+      signal,
     );
     source.fill(9);
     const result = await pending;
@@ -249,16 +250,22 @@ describe("VerifiedSpeechAudioProcessor", () => {
       binaryInput: { bytes: expectedBytes, maxBytes: 1_024 },
       executable: "ffmpeg",
     });
-    expect(runner.calls[2]).toMatchObject({
+    expect(runner.calls[2]).toStrictEqual({
       argv: [
         "-v", "error", "-show_entries",
-        "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration",
+        "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration,time_base,start_pts,duration_ts,nb_read_frames",
         "-of", "json", workspace.candidate!.path,
       ],
       candidatePaths: [workspace.candidates[1]!.path],
       candidateRoot: workspace.candidates[1]!.root,
+      correlationId: CORRELATION_ID,
+      cwd: workspace.work,
       executable: "ffprobe",
-    });
+      logBudgetBytes: 262_144,
+      signal,
+      timeoutMs: 15_000,
+    } satisfies MediaProcessRunRequest);
+    expect(runner.calls[2]?.signal).toBe(signal);
     expect(runner.calls[2]?.binaryInput).toBeUndefined();
     expect(workspace.candidates).toHaveLength(2);
     expect(runner.sourceWasCopied).toBe(true);

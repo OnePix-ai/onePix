@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -258,6 +259,28 @@ function createWindowHarness(options: WindowHarnessOptions = {}) {
 }
 
 describe("main security policy", () => {
+  it("retains authenticated project preview schemes in actual renderer meta CSP", async () => {
+    const html = await readFile(new URL("../src/renderer/index.html", import.meta.url), "utf8");
+    const policy = /content="([^"]+)"/u.exec(html)?.[1];
+    expect(policy).toBeDefined();
+    const directives = new Map(policy!.split(";").map(value => {
+      const [name, ...sources] = value.trim().split(/\s+/u);
+      return [name, sources] as const;
+    }));
+    const headers = new Map(contentSecurityPolicy.split(";").map(value => {
+      const [name, ...sources] = value.trim().split(/\s+/u);
+      return [name, sources] as const;
+    }));
+    expect(headers.get("img-src")).toContain("onepix-project:");
+    expect(headers.get("media-src")).toContain("onepix-project:");
+    expect(headers.get("connect-src")).toEqual(["'none'"]);
+    expect(directives.get("img-src")).toContain("onepix-project:");
+    expect(directives.get("media-src")).toContain("onepix-project:");
+    expect(directives.get("connect-src")).toEqual(["'none'"]);
+    expect(directives.get("script-src")).toEqual(["'self'"]);
+    expect(directives.get("style-src")).toEqual(["'self'"]);
+  });
+
   it("keeps the exact hardened web preferences and CSP", () => {
     expect(secureWebPreferences).toEqual({
       contextIsolation: true,

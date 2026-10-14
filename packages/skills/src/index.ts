@@ -14,14 +14,21 @@ export {
   SkillRegistry,
   type ResolvedSkillV2,
 } from "./registry.js";
-export { projectSkillManifestV1 } from "./compatibility.js";
+export { createSkillPlanningMetadata } from "./planning.js";
 export {
   DynamicSkillCatalog,
   type SkillCatalogPort,
 } from "./dynamic-catalog.js";
 export {
   compiledSkillBundleV2Schema,
+  skillBundleManifestV2Schema,
+  skillBundlePathV2Schema,
   skillBundleSourceV2Schema,
+  MAX_SKILL_BUNDLE_FILES,
+  MAX_SKILL_BUNDLE_BYTES,
+  MAX_SKILL_BUNDLE_TEXT_FILE_BYTES,
+  MAX_SKILL_BUNDLE_ASSET_BYTES,
+  MAX_SKILL_MARKDOWN_BYTES,
   type CompiledSkillBundleV2,
   type SkillBundleFileV2,
   type SkillBundleManifestV2,

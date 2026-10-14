@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { _electron, expect, test, type ElectronApplication } from "@playwright/test";
+import { taskSessionPageViewSchema } from "@onepix/contracts";
 import react from "@vitejs/plugin-react";
 import { createServer, type ViteDevServer } from "vite";
 
@@ -450,6 +451,10 @@ test("starts one project task and one global task then groups them under the pro
     await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();
     await expect(page.getByRole("button", { exact: true, name: "Project batch" })).toBeVisible();
     await expect(page.getByRole("button", { exact: true, name: "Global batch" })).toBeVisible();
+    const currentTasks = taskSessionPageViewSchema.parse(await page.evaluate(() =>
+      window.onePix.taskSession.list({ schema_version: 1, page_size: 100 })));
+    expect(currentTasks.items.filter(task => ["Project batch", "Global batch"].includes(task.display_title)))
+      .toHaveLength(2);
     const starts = (await workspaceFixtureCalls(application)).filter((call) =>
       call.operation === "startTask"
     );
@@ -580,6 +585,11 @@ test("renames and deletes a completed task through icon-only task actions", asyn
   }
 });
 
+async function openCurrentResult(page: import("@playwright/test").Page, title: string): Promise<void> {
+  await page.getByRole("button", { name: `More actions for ${title}`, exact: true }).click();
+  await page.getByRole("menuitem", { name: "View result", exact: true }).click();
+}
+
 test("projects live and restored project/global usage without counting paused wait time", async () => {
   test.setTimeout(60_000);
   const profile = await mkdtemp(join(tmpdir(), "onepix-project-metrics-"));
@@ -596,25 +606,25 @@ test("projects live and restored project/global usage without counting paused wa
     await startBatchTask(page, "Unavailable metrics");
 
     await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();
-    await page.getByRole("button", { exact: true, name: "Completed project metrics" }).click();
+    await openCurrentResult(page, "Completed project metrics");
     await expect(page.locator(".history-detail .history-status")).toHaveText("Completed");
     await expect(page.getByText("Completed project metrics", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Spring launch", { exact: true }).last()).toBeVisible();
     await expectCompleteMetrics(page, "1m 5s");
 
-    await page.getByRole("button", { exact: true, name: "Running project metrics" }).click();
+    await openCurrentResult(page, "Running project metrics");
     await expect(page.locator(".history-detail .history-status")).toHaveText("Running");
     await expect(page.getByText("Running project metrics", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Spring launch", { exact: true }).last()).toBeVisible();
     await expectCompleteMetrics(page, "3s");
 
-    await page.getByRole("button", { exact: true, name: "Completed global metrics" }).click();
+    await openCurrentResult(page, "Completed global metrics");
     await expect(page.locator(".history-detail .history-status")).toHaveText("Completed");
     await expect(page.getByText("Completed global metrics", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Other", { exact: true }).last()).toBeVisible();
     await expectCompleteMetrics(page, "1m 5s");
 
-    await page.getByRole("button", { exact: true, name: "Running global metrics" }).click();
+    await openCurrentResult(page, "Running global metrics");
     await expect(page.locator(".history-detail .history-status")).toHaveText("Running");
     await expect(page.getByText("Running global metrics", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Other", { exact: true }).last()).toBeVisible();
@@ -624,7 +634,7 @@ test("projects live and restored project/global usage without counting paused wa
     await transitionWorkspaceFixtureTask(application, "Running global metrics", "resume");
     await expectCompleteMetrics(page, "5s");
 
-    await page.getByRole("button", { exact: true, name: "Partial metrics" }).click();
+    await openCurrentResult(page, "Partial metrics");
     await expect(page.getByLabel("Requests")).toHaveText("2");
     await expect(page.getByLabel("Input tokens")).toHaveText("—");
     await expect(page.getByLabel("Output tokens")).toHaveText("≥ 678");
@@ -632,7 +642,7 @@ test("projects live and restored project/global usage without counting paused wa
     await expect(page.getByLabel("Active execution duration")).toHaveText("4s");
     await expect(page.getByLabel("Cache hit rate")).toHaveText("—");
 
-    await page.getByRole("button", { exact: true, name: "Unavailable metrics" }).click();
+    await openCurrentResult(page, "Unavailable metrics");
     await expect(page.locator(".task-resource-status [role='status']"))
       .toHaveText("Task resource status is unavailable");
     for (const label of [
@@ -655,7 +665,7 @@ test("projects live and restored project/global usage without counting paused wa
     await application.close();
     application = await launchWorkspaceFixture(profile);
     const restarted = await application.firstWindow({ timeout: 20_000 });
-    await restarted.getByRole("button", { exact: true, name: "Running global metrics" }).click();
+    await openCurrentResult(restarted, "Running global metrics");
     await expect(restarted.getByText("Running global metrics", { exact: true }).first())
       .toBeVisible();
     await expect(restarted.getByText("Other", { exact: true }).last()).toBeVisible();

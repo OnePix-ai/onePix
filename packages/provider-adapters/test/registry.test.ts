@@ -1436,3 +1436,28 @@ describe("ProviderRegistryManager", () => {
     expect(() => build(snapshot([first], {}, 4), [shared])).not.toThrow();
   });
 });
+
+it("reads image reference roles from the exact retained protocol binding, with no model-name inference",()=>{
+ const parameters=createDirectMediaParameterValidator({}),configured=model({adapter:{id:"dashscope",version:"1.0.0"},capabilities:["image"],model_id:"image-arbitrary-name",provider_id:"dashscope",version:"2026-01-01",parameter_schema:parameters.parameter_schema});
+ const binding=createDirectMediaModelBinding({model:configured,parameters,profile_id:profileId(configured),protocol:createDirectMediaProtocolBinding({adapter:configured.adapter,capability:"image",input_roles:["reference_image"],model_id:configured.model_id,model_version:configured.version,operation:"dashscope-image",output_policy:"dashscope-managed",protocol:"dashscope-image-2.7-sync",provider_id:configured.provider_id,submission:"synchronous",supports_cancel:false,version:"1.0.0"})});
+ const registry=build(snapshot([configured]),[registration(configured,{createImage:()=>({} as ImageGenerationPort),directMediaBindings:[binding]})]),lease=registry.retain();
+ expect(lease.imageInputRoles!(selection(configured))).toEqual(["reference_image"]);expect(Object.isFrozen(lease.imageInputRoles!(selection(configured)))).toBe(true);
+ expectCapabilityUnavailable(()=>lease.imageInputRoles!({...selection(configured),model_id:"foreign"}));lease.release();expect(()=>lease.imageInputRoles!(selection(configured))).toThrow();
+});
+
+it("retains exact workflow resource/artifact slot order under its original workflow digest",()=>{
+ const configured=model({capabilities:["workflow"],model_id:"workflow-runtime"}),ready=workflow(configured),source={workflow_digest:ready.digest,inputs:[{parameter:"first_frame",source:"resource" as const,required:true},{parameter:"reference_image",source:"artifact" as const,required:false}]};
+ const create=(proof=source)=>build(snapshot([configured]),[{...registration(configured,{createWorkflow:()=>({} as WorkflowExecutionPort),workflows:[ready]}),workflow_reference_inputs:{[ready.workflow_id]:proof}}]);
+ const registry=create(),lease=registry.retain(),chosen=selection(configured,ready.workflow_id);
+ expect(lease.workflowReferenceInputs!(chosen)).toEqual(source);source.inputs.reverse();expect(lease.workflowReferenceInputs!(chosen)?.inputs[0]!.parameter).toBe("first_frame");
+ expect(()=>create({...source,workflow_digest:"b".repeat(64)})).toThrow();expectCapabilityUnavailable(()=>lease.workflowReferenceInputs!({...chosen,workflow_id:"foreign"}));lease.release();expect(()=>lease.workflowReferenceInputs!(chosen)).toThrow();
+});
+
+it("reads image dimensions only through the exact original guarded lease",()=>{
+ const parameters=createDirectMediaParameterValidator({}),configured=model({adapter:{id:"dashscope",version:"1.0.0"},capabilities:["image"],model_id:"image-arbitrary-name",provider_id:"dashscope",version:"2026-01-01",parameter_schema:parameters.parameter_schema}),configuration={schema_version:1 as const,id:"fixture.dimensions",version:"1",dimensions:{kind:"sizes" as const,sizes:[{width:1024,height:1024}]}};
+ const binding=createDirectMediaModelBinding({model:configured,parameters,profile_id:profileId(configured),protocol:createDirectMediaProtocolBinding({adapter:configured.adapter,capability:"image",input_roles:["reference_image"],model_id:configured.model_id,model_version:configured.version,operation:"dashscope-image",output_policy:"dashscope-managed",protocol:"dashscope-image-2.7-sync",provider_id:configured.provider_id,submission:"synchronous",supports_cancel:false,version:"1.0.0"})});
+ const registry=build(snapshot([configured]),[{...registration(configured,{directMediaBindings:[binding],createImage:()=>({generate:async()=>{throw Error("not dispatched");}})}),image_configurations:{[configured.model_id]:configuration}}]),lease=registry.retain();
+ expect(lease.imageConfiguration!(selection(configured))).toEqual(configuration);expect(Object.isFrozen(lease.imageConfiguration!(selection(configured)))).toBe(true);
+ expectCapabilityUnavailable(()=>lease.imageConfiguration!({...selection(configured),model_id:"foreign"}));
+ lease.release();expect(()=>lease.imageConfiguration!(selection(configured))).toThrow();
+});

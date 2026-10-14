@@ -30,23 +30,15 @@ export function createQuickCreatePipelineRequest(
   options: CreateQuickCreatePipelineRequestOptions,
 ): PipelineRequestV1 {
   const parsedDraft = standardDraftInputSchema.parse(draftValue);
-  const speechSpeed = resolveSpeechSpeedForSelection(
-    options.catalog,
-    parsedDraft.speech.selection,
-    parsedDraft.speech.speed,
-  );
-  const draft = speechSpeed === parsedDraft.speech.speed
-    ? parsedDraft
-    : {
-        ...parsedDraft,
-        speech: {
-          ...parsedDraft.speech,
-          ...(speechSpeed === undefined ? {} : { speed: speechSpeed }),
-        },
-      };
+  let draft = parsedDraft;
   assertProviderSelectionAvailable(options.catalog, draft.text_selection, ["text"]);
-  assertProviderSelectionAvailable(options.catalog, draft.speech.selection, ["speech"]);
-  assertSpeechVoiceAuthority(options.catalog, draft.speech, options.voiceAuthority);
+  if (draft.authoring?.narration !== false) {
+    if (!draft.speech) throw Error("Narration requires a speech selection");
+    const speechSpeed = resolveSpeechSpeedForSelection(options.catalog, draft.speech.selection, draft.speech.speed);
+    draft = { ...draft, speech: { ...draft.speech, ...(speechSpeed === undefined ? {} : { speed: speechSpeed }) } };
+    assertProviderSelectionAvailable(options.catalog, draft.speech!.selection, ["speech"]);
+    assertSpeechVoiceAuthority(options.catalog, draft.speech!, options.voiceAuthority);
+  }
   if (!("mode" in draft.visual)) {
     assertProviderSelectionAvailable(options.catalog, draft.visual, ["image", "video"]);
   }

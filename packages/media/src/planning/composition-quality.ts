@@ -1,0 +1,53 @@
+import {creationQualityFindingSchema,type ArtifactRef,type CreationDocumentV1,type CreationQualityFindingV1,type CreationQualityTargetV1} from "@onepix/domain";
+import {compositionEvidenceSchema,compositionSceneSchema,type CompositionEvidence,type CompositionScene} from "../contracts/composition.js";
+
+/** Facts from an authenticated composition publication. This does not authenticate receipts or call providers. */
+export function assessCompositionQuality(input:{document:CreationDocumentV1;artifact:ArtifactRef;evidence:CompositionEvidence;scenes:readonly CompositionScene[]}):CreationQualityFindingV1[]{
+ const {document,artifact}=input,evidence=compositionEvidenceSchema.parse(input.evidence),scenes=input.scenes.map(scene=>compositionSceneSchema.parse(scene));
+ if(evidence.work.id!==document.id||evidence.work.revision!==document.revision||artifact.kind!=="video")throw Error("quality_composition_work_mismatch");
+ const findings:CreationQualityFindingV1[]=[],spec=document.brief.output,whole={kind:"work" as const,id:document.id},clock={numerator:spec.fps.denominator,denominator:spec.fps.numerator};
+ const complete={kind:"complete" as const,examined_frames:evidence.video.frames,total_frames:evidence.video.frames,unobserved:false as const,truncated:false as const};
+ const add=(value:CreationQualityFindingV1)=>findings.push(creationQualityFindingSchema.parse(value));
+ const fact=(id:string,category:CreationQualityFindingV1["category"],status:CreationQualityFindingV1["status"],explanation:string,targets:CreationQualityTargetV1[]=[whole]):CreationQualityFindingV1=>({id,category,source:"hard-check",status,targets,evidence:[artifact],coverage:complete,uncertainty:"none",explanation,remedies:[]});
+ const profile=evidence.video.width===spec.width&&evidence.video.height===spec.height&&evidence.video.fps.numerator*spec.fps.denominator===spec.fps.numerator*evidence.video.fps.denominator&&Math.abs(evidence.video.frames-spec.duration_frames)<=spec.duration_tolerance_frames;
+ add(fact("output_profile","output-profile",profile?"pass":"fail",profile?"Published frame count, dimensions and frame rate match the authored output.":"Published frame count, dimensions or frame rate differ from the authored output."));
+ let end=0;const holes:CreationQualityTargetV1[]=[];
+ for(const clip of document.timeline.clips){if(clip.start_frame!==end||clip.duration_frames<1)holes.push({kind:"clip",id:clip.id});end=clip.start_frame+clip.duration_frames;}
+ if(end!==spec.duration_frames)holes.push(whole);
+ add(fact("timeline_extent","timeline",holes.length?"fail":"pass",holes.length?"The authored visual cores do not cover the exact output extent.":"Every authored visual core touches the next and covers the exact output extent.",holes.length?holes:[whole]));
+ const decoded=evidence.decoded_visual;
+ if(!decoded)add({...fact("decoded_unavailable","blank-frames","not-covered","No complete decoded luminance evidence was retained."),coverage:{kind:"unavailable",reason:"decoded visual evidence missing"},uncertainty:"unknown"});
+ else{
+  if(decoded.output_digest!==artifact.digest||decoded.coverage.total_frames!==evidence.video.frames)throw Error("quality_decoded_output_mismatch");
+  const coverage={kind:"complete" as const,examined_frames:decoded.coverage.examined_frames,total_frames:decoded.coverage.total_frames,unobserved:false as const,truncated:false as const};
+  if(!decoded.intervals.length)add({...fact("decoded_luminance","blank-frames","pass","No dark or low-information interval under decoded-luminance-v1; this does not assess artistic content."),coverage});
+  for(const [index,interval] of decoded.intervals.entries()){
+   const targets=document.timeline.clips.filter(clip=>BigInt(clip.start_frame)*BigInt(spec.fps.denominator)*BigInt(decoded.time_base.denominator)<BigInt(interval.end_pts)*BigInt(decoded.time_base.numerator)*BigInt(spec.fps.numerator)&&BigInt(clip.start_frame+clip.duration_frames)*BigInt(spec.fps.denominator)*BigInt(decoded.time_base.denominator)>BigInt(interval.start_pts)*BigInt(decoded.time_base.numerator)*BigInt(spec.fps.numerator)).map(clip=>({kind:"shot" as const,id:clip.shot_id}));
+   add({...fact(`decoded_interval_${index}`,"blank-frames","concern",`${interval.classification} decoded interval under decoded-luminance-v1. Intentional darkness or transitions can explain this observation.`,targets.length?targets:[whole]),interval:{time_base:decoded.time_base,start_pts:interval.start_pts,end_pts:interval.end_pts},coverage,uncertainty:"limited"});
+  }
+ }
+ const first=document.timeline.clips[0]?.shot_id;
+ for(const shot of document.shots){
+  const clip=document.timeline.clips.find(value=>value.shot_id===shot.id),scene=scenes.find(value=>value.shot_id===shot.id);
+  for(const role of ["title","caption"] as const){
+   const content=role==="title"?(shot.recipe?.title??(first===shot.id?document.brief.title:"")):(shot.caption??"");if(!content)continue;
+   const cue=`${role}:${shot.id}`,target={kind:"cue" as const,id:cue},timing=role==="caption"?(shot.caption_timing??{start_frame:0,duration_frames:shot.duration_frames}):{start_frame:0,duration_frames:shot.duration_frames};
+   const planes=scene?.layers.filter(layer=>layer.kind==="raster"&&layer.text?.measurement.role===role)??[];
+   const plane=planes[0],text=plane?.kind==="raster"?plane.text:undefined;
+   const base={...fact(`text_${role}_${shot.id}`,"text-bounds","not-covered","This authored cue has no complete retained measured raster proof.",[target]),coverage:{kind:"authored-text" as const,expected_ids:[cue],examined_ids:[] as string[]},...(clip?{interval:{time_base:clock,start_pts:String(clip.start_frame+timing.start_frame),end_pts:String(clip.start_frame+timing.start_frame+timing.duration_frames)}}:{})};
+   if(planes.length>1)throw Error("quality_text_correspondence_mismatch");
+   if(text&&plane?.kind==="raster"){
+    const m=text.measurement,raster=evidence.rasters.find(value=>value.id===plane.id&&value.revision===plane.revision&&value.artifact.digest===plane.artifact.digest&&value.artifact.id===plane.artifact.id&&value.artifact.task_id===plane.artifact.task_id&&value.measurement_ref?.digest===text.measurement_ref.digest&&value.measurement_ref.id===text.measurement_ref.id&&value.measurement_ref.task_id===text.measurement_ref.task_id);
+    if(m.work.id!==document.id||m.work.revision!==document.revision||m.shot_id!==shot.id||m.content!==content||m.width!==spec.width||m.height!==spec.height||m.raster_digest!==plane.artifact.digest||plane.start_frame!==timing.start_frame||plane.duration_frames!==timing.duration_frames)throw Error("quality_text_correspondence_mismatch");
+    if(raster){const s=m.safe_area,valid=m.bounds.every(b=>b.x>=s.x&&b.y>=s.y&&b.x+b.width<=s.x+s.width&&b.y+b.height<=s.y+s.height&&b.x>=0&&b.y>=0&&b.x+b.width<=m.width&&b.y+b.height<=m.height);add({...base,status:valid?"pass":"fail",evidence:[text.measurement_ref],coverage:{...base.coverage,examined_ids:[cue]},explanation:valid?"All measured fragments of this exact rendered cue fit the output and safe area.":"A measured fragment of this exact rendered cue exceeds the output or safe area."});}
+    else add(base);
+   }else add(base);
+   // Small explicit rule set. Genuine quotations remain contextual concerns, never publication failures.
+   const tokens=content.match(/\blorem ipsum\b|\bplaceholder\b|\bexample (?:title|caption|text)\b|示例(?:标题|字幕|文案)|占位(?:文字|文本|标题|字幕)/giu);
+   if(tokens)add({...fact(`copy_${role}_${shot.id}`,"placeholder-copy","concern",`authored-copy-v1 matched ${JSON.stringify(tokens)}. Verify whether this is intended quotation or unfinished copy.`,[target]),coverage:{kind:"authored-text",expected_ids:[cue],examined_ids:[cue]},uncertainty:"limited",remedies:shot.locked.caption?[]:[{kind:"text",target,explanation:"Review and replace only unintended example copy in this cue.",estimated_cost:{kind:"local"}}]});
+  }
+ }
+ add({...fact("audio_content_unavailable","audio-content","not-covered",evidence.audio?"Audio extent was verified by composition; spoken meaning and perceptual voice similarity were not assessed.":"The composition has no audio track. Optional narration and intentional silence are not failures."),coverage:{kind:"unavailable",reason:"No admitted transcription or perceptual audio assessment"},uncertainty:"unknown"});
+ add({...fact("visual_content_unavailable","visual-content","not-covered","Decoded luminance does not establish semantic visual quality or identity consistency."),coverage:{kind:"unavailable",reason:"No admitted sampled vision assessment"},uncertainty:"unknown"});
+ return findings;
+}

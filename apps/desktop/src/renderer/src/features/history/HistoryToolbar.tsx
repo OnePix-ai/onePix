@@ -22,7 +22,6 @@ const PIPELINE_IDS = [
   "digital-human",
   "image-to-video",
   "action-transfer",
-  "legacy-history",
 ] as const;
 
 export interface HistoryToolbarProps {

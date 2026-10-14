@@ -133,7 +133,7 @@ export function createTtsVoiceCatalogSource(
   });
 }
 
-function initialCatalog(
+export function initialCatalog(
   profile: SafeProviderProfileV4,
   model: ModelDescriptor,
   binding: DirectTtsProtocolBinding,

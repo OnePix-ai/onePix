@@ -10,30 +10,31 @@ describe("onePix user data layout", () => {
     const layout = createOnePixUserDataLayout("/Users/alice", "posix");
 
     expect(layout).toEqual({
-      agentRoot: "/Users/alice/.onepix/data/agent",
-      backupsRoot: "/Users/alice/.onepix/config/backups",
-      batchesRoot: "/Users/alice/.onepix/data/batches",
-      cacheRoot: "/Users/alice/.onepix/cache",
-      configRoot: "/Users/alice/.onepix/config",
-      credentialsFile: "/Users/alice/.onepix/config/credentials.bin",
-      dataRoot: "/Users/alice/.onepix/data",
-      mediaCacheRoot: "/Users/alice/.onepix/cache/media",
-      projectLeasesRoot: "/Users/alice/.onepix/data/project-leases",
-      projectsRoot: "/Users/alice/.onepix/data/projects",
-      providersBackupFile: "/Users/alice/.onepix/config/backups/providers.json.previous",
-      providersFile: "/Users/alice/.onepix/config/providers.json",
-      renderStylesRoot: "/Users/alice/.onepix/data/render-styles",
+      agentRoot: "/Users/alice/.onepix/runtime-v1/data/agent",
+      backupsRoot: "/Users/alice/.onepix/runtime-v1/config/backups",
+      batchesRoot: "/Users/alice/.onepix/runtime-v1/data/batches",
+      cacheRoot: "/Users/alice/.onepix/runtime-v1/cache",
+      configRoot: "/Users/alice/.onepix/runtime-v1/config",
+      credentialsFile: "/Users/alice/.onepix/runtime-v1/config/credentials.bin",
+      dataRoot: "/Users/alice/.onepix/runtime-v1/data",
+      mediaCacheRoot: "/Users/alice/.onepix/runtime-v1/cache/media",
+      projectLeasesRoot: "/Users/alice/.onepix/runtime-v1/data/project-leases",
+      projectsRoot: "/Users/alice/.onepix/runtime-v1/data/projects",
+      providersBackupFile: "/Users/alice/.onepix/runtime-v1/config/backups/providers.json.previous",
+      providersFile: "/Users/alice/.onepix/runtime-v1/config/providers.json",
+      renderStylesRoot: "/Users/alice/.onepix/runtime-v1/data/render-styles",
       root: "/Users/alice/.onepix",
-      searchConnectorsBackupFile: "/Users/alice/.onepix/config/backups/search-connectors.json.previous",
-      searchConnectorsFile: "/Users/alice/.onepix/config/search-connectors.json",
-      searchCredentialsFile: "/Users/alice/.onepix/config/search-credentials.bin",
-      settingsBackupFile: "/Users/alice/.onepix/config/backups/settings.json.previous",
-      settingsFile: "/Users/alice/.onepix/config/settings.json",
-      tasksRoot: "/Users/alice/.onepix/data/tasks",
-      voiceCatalogsBackupFile: "/Users/alice/.onepix/config/backups/voice-catalogs.json.previous",
-      voiceCatalogsFile: "/Users/alice/.onepix/config/voice-catalogs.json",
+      runtimeRoot: "/Users/alice/.onepix/runtime-v1",
+      searchConnectorsBackupFile: "/Users/alice/.onepix/runtime-v1/config/backups/search-connectors.json.previous",
+      searchConnectorsFile: "/Users/alice/.onepix/runtime-v1/config/search-connectors.json",
+      searchCredentialsFile: "/Users/alice/.onepix/runtime-v1/config/search-credentials.bin",
+      settingsBackupFile: "/Users/alice/.onepix/runtime-v1/config/backups/settings.json.previous",
+      settingsFile: "/Users/alice/.onepix/runtime-v1/config/settings.json",
+      tasksRoot: "/Users/alice/.onepix/runtime-v1/data/tasks",
+      voiceCatalogsBackupFile: "/Users/alice/.onepix/runtime-v1/config/backups/voice-catalogs.json.previous",
+      voiceCatalogsFile: "/Users/alice/.onepix/runtime-v1/config/voice-catalogs.json",
       workspaceRoot: "/Users/alice/.onepix/data/workspace",
-      workflowMappingsFile: "/Users/alice/.onepix/data/workflow-mappings.json",
+      workflowMappingsFile: "/Users/alice/.onepix/runtime-v1/data/workflow-mappings.json",
     });
     expect(Object.isFrozen(layout)).toBe(true);
   });
@@ -43,19 +44,19 @@ describe("onePix user data layout", () => {
 
     expect(layout.root).toBe("C:\\Users\\alice\\.onepix");
     expect(layout.providersFile).toBe(
-      "C:\\Users\\alice\\.onepix\\config\\providers.json",
+      "C:\\Users\\alice\\.onepix\\runtime-v1\\config\\providers.json",
     );
     expect(layout.mediaCacheRoot).toBe(
-      "C:\\Users\\alice\\.onepix\\cache\\media",
+      "C:\\Users\\alice\\.onepix\\runtime-v1\\cache\\media",
     );
     expect(layout.renderStylesRoot).toBe(
-      "C:\\Users\\alice\\.onepix\\data\\render-styles",
+      "C:\\Users\\alice\\.onepix\\runtime-v1\\data\\render-styles",
     );
     expect(layout.voiceCatalogsFile).toBe(
-      "C:\\Users\\alice\\.onepix\\config\\voice-catalogs.json",
+      "C:\\Users\\alice\\.onepix\\runtime-v1\\config\\voice-catalogs.json",
     );
     expect(layout.voiceCatalogsBackupFile).toBe(
-      "C:\\Users\\alice\\.onepix\\config\\backups\\voice-catalogs.json.previous",
+      "C:\\Users\\alice\\.onepix\\runtime-v1\\config\\backups\\voice-catalogs.json.previous",
     );
   });
 

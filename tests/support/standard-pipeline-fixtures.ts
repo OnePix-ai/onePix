@@ -6,10 +6,15 @@ import { fileURLToPath } from "node:url";
 import {
   createBatchUseCase,
   createStandardInput,
+  buildProductionPlan, canonicalCreationValue, productionPhaseDraftSchema,
+  productionPhasePolicySchema, productionPhaseResultSchema, productionPhaseTargets,
+  type ProductionPhaseDraft, type ProductionPhaseResult, type ProductionPlan,
   type StandardDraftInputV2,
 } from "@onepix/application";
 import {
   artifactRefSchema,
+  creationDocumentSchema, pipelineCheckpointSchema, pipelineStages,
+  type CreationDocumentV1, type PipelineCheckpointV1,
   resourceRefSchema,
   templateBundleRefSchema,
   type PipelineEventV1,
@@ -22,7 +27,9 @@ import {
 } from "@onepix/media";
 import {
   createStandardDefinition,
-  PipelineRunner,
+  PipelineRunner, pipelineProductionDraft, standardContextSchema,
+  type FullPipelineCompositionRequest, type FullPipelineCompositionPublication,
+  type FullPipelineMaterializeRequest, type FullPipelineMaterializedSource,
   type StandardCapabilityDescriptor,
   type StandardServices,
 } from "@onepix/pipelines";
@@ -33,7 +40,6 @@ import { createStandardPipelineMemoryAudit, installStandardPipelineNetworkDenial
 
 import {
   normalizeStandardPipelineProgress,
-  type CanonicalStandardPipelineProgress,
   type JsonObject,
   type JsonValue,
 } from "./semantic-comparator.js";
@@ -97,7 +103,7 @@ interface StandardPipelineExternalIoAudit {
   deny(boundary: string): never;
 }
 
-interface TypeScriptProgressEvidence {
+export interface TypeScriptProgressEvidence {
   readonly action: string;
   readonly consumed_stage_progress: readonly number[];
   readonly projected_progress: number;
@@ -107,7 +113,9 @@ interface TypeScriptProgressEvidence {
     | "stage.completed"
     | "stage.progress"
     | "stage.started";
-  readonly stage: CanonicalStandardPipelineProgress["stage"];
+  readonly stage: PipelineStage;
+  readonly source_event_index: number;
+  readonly source_sequence: number;
 }
 
 interface ServiceProgressEvidence {
@@ -129,6 +137,7 @@ export interface StandardPipelineFixtureResult {
   readonly seed: 1;
   readonly serviceCalls: readonly string[];
   readonly serviceProgress: readonly ServiceProgressEvidence[];
+  readonly current: CurrentFixtureEvidence;
 }
 
 const repositoryRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -333,6 +342,12 @@ function draftFor(id: StandardPipelineScenarioId): StandardDraftInputV2 {
   return {
     ...(value as Omit<StandardDraftInputV2, "schema_version" | "speech" | "text_selection" | "visual">),
     schema_version: 2,
+    ...(id.startsWith("template.") ? { authoring: {
+      schema_version: 1 as const, narration: true,
+      visual_kind: category === "static" ? "graphic" as const : category,
+      output: { schema_version: 1 as const, ...scenarioCanvas(id),
+        fps: { numerator: 30, denominator: 1 }, duration_frames: 150, duration_tolerance_frames: 0 },
+    } } : {}),
     speech: {
       mode: "direct",
       selection: {
@@ -417,27 +432,15 @@ function artifact(
 }
 
 function frameIndex(value: unknown): number {
-  if (
-    value !== null &&
-    typeof value === "object" &&
-    "parameters" in value &&
-    value.parameters !== null &&
-    typeof value.parameters === "object" &&
-    "frame_index" in value.parameters &&
-    typeof value.parameters.frame_index === "number"
-  ) {
-    return value.parameters.frame_index;
-  }
-  if (
-    value !== null &&
-    typeof value === "object" &&
-    "correlation_id" in value &&
-    typeof value.correlation_id === "string"
-  ) {
-    const match = /frame[._](\d+)/u.exec(value.correlation_id);
-    if (match !== null) return Number(match[1]);
-  }
-  throw new TypeError("Fixture request has no frame index");
+  if (value === null || typeof value !== "object") throw Error("fixture_frame_identity_missing");
+  const record = value as { parameters?: { frame_index?: unknown }; correlation_id?: unknown };
+  const token = typeof record.correlation_id === "string"
+    ? /^correlation_([0-9a-z]{24})(im|sp|vi)$/u.exec(record.correlation_id) : null;
+  const index = token ? Number.parseInt(token[1]!, 36) : undefined;
+  const parameter = record.parameters?.frame_index;
+  if (index === undefined || !Number.isSafeInteger(index) || index < 0 ||
+      parameter !== undefined && parameter !== index) throw Error("fixture_frame_identity_mismatch");
+  return index;
 }
 
 function descriptor(
@@ -476,175 +479,240 @@ function descriptor(
   };
 }
 
-function compatibilityProgress(
-  id: StandardPipelineScenarioId,
-  events: readonly PipelineEventV1[],
-  serviceCalls: readonly string[],
-  serviceProgress: readonly ServiceProgressEvidence[],
-): TypeScriptProgressEvidence[] {
-  const eventOf = (
-    type: TypeScriptProgressEvidence["source_type"],
-    stage: TypeScriptProgressEvidence["stage"],
-  ) => {
-    const event = events.find((candidate) =>
-      candidate.type === type &&
-      ("stage" in candidate ? candidate.stage === stage : true)
-    );
-    if (event === undefined) {
-      throw new TypeError(`Missing ${type} evidence for ${stage}`);
-    }
-    return event;
-  };
-  const stageProgress = (
-    stage: ServiceProgressEvidence["stage"],
-  ): Extract<PipelineEventV1, { type: "stage.progress" }>[] =>
-    events.filter(
-      (event): event is Extract<PipelineEventV1, { type: "stage.progress" }> =>
-        event.type === "stage.progress" && event.stage === stage,
-    );
-  const projected = (event: PipelineEventV1): number => {
-    const activity = projectTaskActivity(event);
-    if (activity === undefined) throw new TypeError("Main progress projection failed");
-    return activity.progress;
-  };
-  const create = (
-    stage: TypeScriptProgressEvidence["stage"],
-    action: string,
-    source: PipelineEventV1,
-    consumed: readonly number[] = [],
-  ): TypeScriptProgressEvidence => {
-    if (
-      source.type !== "pipeline.cancelled" &&
-      source.type !== "pipeline.completed" &&
-      source.type !== "stage.completed" &&
-      source.type !== "stage.progress" &&
-      source.type !== "stage.started"
-    ) {
-      throw new TypeError("Unsupported TypeScript progress source event");
-    }
-    return {
-      action,
-      consumed_stage_progress: consumed,
-      projected_progress: projected(source),
-      source_type: source.type,
-      stage,
-    };
-  };
-  const requireCall = (call: string): void => {
-    if (!serviceCalls.includes(call)) {
-      throw new TypeError(`Missing TypeScript service evidence: ${call}`);
+// Current evidence is logical DTO/in-memory causality only, never native ownership.
+const PHASE_ID = "shared_standard_controlled_phase";
+const digest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
+function requireSame(a: unknown, b: unknown, label: string): void {
+  if (!same(a, b)) throw Error(`fixture_${label}_mismatch`);
+}
+function detached<T>(value: T): T {
+  const copy = structuredClone(value);
+  const freeze = (item: unknown): void => {
+    if (item !== null && typeof item === "object") {
+      Object.values(item).forEach(freeze); Object.freeze(item);
     }
   };
-  const fromServiceProgress = (
-    call: string,
-    includeNext: boolean,
-  ): {
-    readonly consumed: readonly number[];
-    readonly source: PipelineEventV1;
-    readonly stage: ServiceProgressEvidence["stage"];
-  } => {
-    const observation = serviceProgress.find(
-      (candidate) => candidate.call === call,
-    );
-    if (observation === undefined) {
-      throw new TypeError(`Missing TypeScript progress evidence: ${call}`);
-    }
-    const progress = stageProgress(observation.stage);
-    const consumedCount =
-      observation.progressEventsSeen + (includeNext ? 1 : 0);
-    if (consumedCount > progress.length) {
-      throw new TypeError(`Incomplete TypeScript progress evidence: ${call}`);
-    }
-    if (consumedCount === 0) {
-      return {
-        consumed: [],
-        source: eventOf("stage.started", observation.stage),
-        stage: observation.stage,
-      };
-    }
-    return {
-      consumed: progress
-        .slice(0, consumedCount)
-        .map(({ progress: value }) => value),
-      source: progress[consumedCount - 1]!,
-      stage: observation.stage,
-    };
-  };
-  const mode = id === "standard.generate.single" || id === "error.cancel"
-    ? "generate"
-    : "fixed";
-  if (mode === "generate") requireCall("generate_narrations");
-  requireCall("generate_title");
-  const records: TypeScriptProgressEvidence[] = [
-    create(
-      "generate_content",
-      mode === "generate" ? "generate_narrations" : "split_script",
-      eventOf("stage.completed", "generate_content"),
-    ),
-    create(
-      "determine_title",
-      "generate_title",
-      eventOf("stage.completed", "determine_title"),
-    ),
-  ];
-  const category = scenarioCategory(id);
-  if (category !== "static") {
-    requireCall("visual_prompts");
-    records.push(
-      create(
-        "plan_visuals",
-        "visual_prompts.start",
-        eventOf("stage.started", "plan_visuals"),
-      ),
-      create(
-        "plan_visuals",
-        "visual_prompts.complete",
-        eventOf("stage.completed", "plan_visuals"),
-      ),
-    );
+  freeze(copy); return copy;
+}
+const logicalRef = (letter: string, value: unknown) => resourceRefSchema.parse({
+  schema_version: 1, task_id: taskId, id: `res_${letter.repeat(26)}`, digest: digest(value),
+});
+export interface CurrentFixtureEvidence {
+  canonical: ProductionPhaseDraft | null;
+  prepared: ProductionPhaseResult | null;
+  saved: PipelineCheckpointV1 | null;
+  reconciled: PipelineCheckpointV1 | null;
+  resolved_context: Record<string, unknown> | null;
+  plan: ProductionPlan | null;
+  checkpoint_context_digest: string | null;
+  target_seal: Parameters<typeof buildProductionPlan>[0]["target_seal"] | null;
+  checkpoint_log: Array<{ action: "save" | "load" | "remove"; digest: string | null; value: PipelineCheckpointV1 | null }>;
+  order: string[];
+  requests: Array<{ operation: string; request: unknown; result: unknown; signal_live: boolean }>;
+  composition: FullPipelineCompositionRequest | null;
+  publication: FullPipelineCompositionPublication | null;
+  verification: Parameters<NonNullable<NonNullable<StandardServices["composition"]>["verifyPublication"]>>[0] | null;
+  max_active_frames: number;
+  active_frames: number[];
+  frame_completion_order: number[];
+  signal_associations: Array<{frame_index: number; operation: string; same_worker_signal: true; live: boolean}>;
+  progress: TypeScriptProgressEvidence[];
+}
+function emptyCurrent(): CurrentFixtureEvidence {
+  return { canonical: null, prepared: null, saved: null, reconciled: null,
+    resolved_context: null, plan: null, checkpoint_context_digest: null, target_seal: null,
+    checkpoint_log: [], order: [], requests: [], composition: null, publication: null,
+    verification: null, max_active_frames: 0, active_frames: [], frame_completion_order: [], signal_associations: [], progress: [] };
+}
+function canonicalContext(raw: unknown): ProductionPhaseDraft {
+  const { production_preparation: _prepared, production_plan: _plan,
+    production_source_context: _source, ...original } = standardContextSchema.parse(raw);
+  return productionPhaseDraftSchema.parse(pipelineProductionDraft("standard", standardContextSchema.parse(original)));
+}
+function logicalDraft(canonical: ProductionPhaseDraft): CreationDocumentV1 {
+  let start = 0;
+  const artifacts = canonical.shots.map((shot, index) => {
+    const hash = digest({ kind: "logical-placeholder", task_id: canonical.task_id, shot_id: shot.id });
+    return { id: `placeholder_${index}`, revision: 0, kind: "image", digest: hash, dependencies: [],
+      content: artifactRefSchema.parse({ schema_version: 1, task_id: canonical.task_id,
+        id: `art_${String(index).padStart(26, "0")}`, kind: "image", digest: hash }),
+      placeholder: { schema_version: 1, kind: "storyboard", phase_id: PHASE_ID } };
+  });
+  return creationDocumentSchema.parse({ schema_version: 1, id: `work_${canonical.task_id}`, revision: 0,
+    brief: { title: canonical.title, objective: canonical.objective, language: "zh-CN", output: canonical.output }, artifacts,
+    shots: canonical.shots.map((shot, index) => {
+      const visual = { id: artifacts[index]!.id, revision: 0 };
+      return { id: shot.id, intent: shot.text, caption: shot.text, ...(shot.narration ? { narration: shot.narration } : {}),
+        duration_frames: shot.duration_frames, candidates: [visual], selected_visual: visual,
+        visual_motion: shot.visual_motion ?? { kind: "still" }, locked: { visual: false, duration: false, caption: false } };
+    }),
+    timeline: { clips: canonical.shots.map((shot, index) => {
+      const start_frame = start; start += shot.duration_frames;
+      return { id: `clip_${index}`, shot_id: shot.id, artifact: { id: artifacts[index]!.id, revision: 0 },
+        start_frame, duration_frames: shot.duration_frames, source_in_frame: shot.source_in_frame ?? 0 };
+    }) }, audio_tracks: [], resource_bindings: [],
+  });
+}
+export function assertStandardFixtureBarrier(evidence: CurrentFixtureEvidence, raw: unknown, reconciled = true): void {
+  if (!evidence.canonical || !evidence.prepared || !evidence.saved) throw Error("fixture_saved_preparation_required");
+  const saved = pipelineCheckpointSchema.parse(evidence.saved);
+  if (saved.completed_stage !== "prepare_production" || saved.next_stage !== "produce_assets" ||
+      saved.task_id !== taskId || saved.pipeline_id !== "standard" || saved.pipeline_version !== "1.0.0" ||
+      !saved.original_request || saved.original_request.pipeline_id !== "standard" ||
+      saved.original_request.pipeline_version !== "1.0.0" || saved.request_sha256 !== digest(saved.original_request)) {
+    throw Error("fixture_original_checkpoint_identity_mismatch");
   }
-  if (id === "error.cancel") {
-    records.push(
-      create(
-        "produce_assets",
-        "frame.0.start",
-        eventOf("stage.started", "produce_assets"),
-      ),
-    );
-    const cancelled = events.find((event) => event.type === "pipeline.cancelled");
-    if (cancelled === undefined) throw new TypeError("Cancellation evidence is missing");
-    return records;
+  const acknowledged = evidence.checkpoint_log.find(row => row.action === "save" && row.digest === digest(saved));
+  if (!acknowledged) throw Error("fixture_acknowledged_checkpoint_required");
+  requireSame(acknowledged.value, saved, "acknowledged_checkpoint");
+  const context = standardContextSchema.parse(raw);
+  requireSame(context, saved.context, "saved_context");
+  requireSame(saved.original_request.input, context.input, "original_request_input");
+  requireSame(canonicalContext(context), evidence.canonical, "canonical_dependencies");
+  const prepared = productionPhaseResultSchema.parse(context.production_preparation);
+  requireSame(prepared, evidence.prepared, "original_preparation");
+  if (prepared.phase_id !== PHASE_ID || prepared.status !== "unavailable" || prepared.request_digest !== digest(evidence.canonical) ||
+      prepared.draft_ref.task_id !== taskId || prepared.assessment_ref.task_id !== taskId ||
+      prepared.draft_ref.digest !== digest(prepared.draft)) throw Error("fixture_phase_identity_mismatch");
+  requireSame(prepared.draft, logicalDraft(evidence.canonical), "original_logical_work");
+  const policy = productionPhasePolicySchema.parse(context.input.production_phase);
+  requireSame(evidence.target_seal, { schema_version: 1, selector: policy.automatic_repair.target_selector,
+    request_digest: prepared.request_digest, policy_digest: digest(policy), draft_digest: digest(prepared.draft),
+    targets: productionPhaseTargets(prepared.draft) }, "original_target_seal");
+  if (reconciled) {
+    if (!evidence.reconciled) throw Error("fixture_reconciled_preparation_required");
+    requireSame(evidence.reconciled, saved, "reconciled_checkpoint");
   }
+}
+function currentProgressRecord(events: readonly PipelineEventV1[], stage: PipelineStage, action: string): TypeScriptProgressEvidence {
+  const indices = events.flatMap((event, index) => "stage" in event && event.stage === stage &&
+    (event.type === "stage.started" || event.type === "stage.progress") ? [index] : []);
+  const index = indices.at(-1);
+  if (index === undefined) throw Error("fixture_progress_source_missing");
+  const source = events[index]!;
+  if (source.type !== "stage.started" && source.type !== "stage.progress") throw Error("fixture_progress_source_invalid");
+  const activity = projectTaskActivity(source);
+  if (!activity) throw Error("fixture_main_projection_missing");
+  return { action, stage, source_type: source.type, source_event_index: index, source_sequence: source.sequence,
+    projected_progress: activity.progress, consumed_stage_progress: events.slice(0, index + 1).flatMap(event =>
+      event.type === "stage.progress" && event.stage === stage ? [event.progress] : []) };
+}
+export function assertCurrentStandardProgress(records: readonly TypeScriptProgressEvidence[], events: readonly PipelineEventV1[], frameCount: number): void {
+  for (const row of records) {
+    if (!/^frame\.[0-9]+\.(start|complete)$|^compose_final$/u.test(row.action) ||
+        !["produce_assets", "post_production"].includes(row.stage)) throw Error("Unsupported current action/source");
+    const event = events[row.source_event_index];
+    if (!event || event.sequence !== row.source_sequence || event.type !== row.source_type ||
+        !("stage" in event) || event.stage !== row.stage || !["stage.started", "stage.progress"].includes(event.type)) {
+      throw Error("Unsupported current action/source");
+    }
+    const slice = events.slice(0, row.source_event_index + 1).flatMap(source =>
+      source.type === "stage.progress" && source.stage === row.stage ? [source.progress] : []);
+    if (slice.some((value, i) => i > 0 && value <= slice[i - 1]!) || !same(slice, row.consumed_stage_progress)) {
+      throw Error("Current source slice must be monotone and cumulative");
+    }
+    const last = event.type === "stage.progress" ? event.progress : 0;
+    const expected = Math.min(.99, (pipelineStages.indexOf(row.stage as typeof pipelineStages[number]) + last) / 9);
+    if (row.projected_progress !== expected) throw Error("Current Main projection mismatch");
+    if (row.action.endsWith(".complete") && (event.type !== "stage.progress" ||
+        row.stage !== "produce_assets" || slice.length === 0 ||
+        !Number.isInteger(slice.length / 2) || frameCount !== 2 || ![.5, 1].includes(last))) {
+      throw Error("Current frame completion source mismatch");
+    }
+  }
+}
 
-  for (const call of serviceCalls) {
-    const match = /^frame\.(start|complete):(\d+)$/u.exec(call);
-    if (match === null) continue;
-    const evidence = fromServiceProgress(call, match[1] === "complete");
-    records.push(
-      create(
-        evidence.stage,
-        `frame.${match[2]}.${match[1]}`,
-        evidence.source,
-        evidence.consumed,
-      ),
-    );
+export function validateCurrentComposition(evidence: CurrentFixtureEvidence, request: FullPipelineCompositionRequest): void {
+  if (!evidence.resolved_context || !evidence.plan || !evidence.canonical || !evidence.prepared) throw Error("fixture_original_plan_required");
+  assertStandardFixtureBarrier(evidence, evidence.resolved_context);
+  if (request.task_id !== taskId || request.pipeline_id !== "standard" || request.phase !== undefined || request.feedback_derivation !== undefined) throw Error("fixture_compose_identity_mismatch");
+  const context = standardContextSchema.parse(request.context), canonical = evidence.canonical;
+  requireSame(context.production_source_context, evidence.saved!.context, "composition_original_context");
+  requireSame(context.production_plan, evidence.plan, "composition_original_plan");
+  requireSame(context.production_preparation, evidence.prepared, "composition_original_preparation");
+  requireSame(context.input, evidence.saved!.original_request!.input, "composition_original_input");
+  requireSame(context.narrations, canonical.shots.map(shot => shot.text), "composition_narrations");
+  requireSame(context.visual_prompts, canonical.shots.map(shot => shot.visual_prompt ?? null), "composition_prompts");
+  const doc = creationDocumentSchema.parse(request.document), before = evidence.prepared.draft;
+  requireSame(doc.brief, before.brief, "composition_brief");
+  if (doc.id !== before.id || doc.revision !== before.revision + 1 || doc.shots.length !== canonical.shots.length ||
+      doc.timeline.clips.length !== canonical.shots.length || context.task_id !== taskId || context.title !== canonical.title) throw Error("fixture_composition_work_identity_mismatch");
+  requireSame(doc.resource_bindings, before.resource_bindings, "composition_resource_pins");
+  requireSame(evidence.plan.document, before, "sealed_prepared_document");
+  requireSame(evidence.plan.work, {id: before.id, revision: before.revision, digest: digest(before)}, "sealed_work");
+  if (evidence.plan.checkpoint_digest !== digest(evidence.resolved_context) || evidence.checkpoint_context_digest !== digest(evidence.saved)) throw Error("fixture_distinct_checkpoint_context_digest_mismatch");
+  requireSame(doc.artifacts.slice(0, before.artifacts.length), before.artifacts, "composition_placeholder_provenance");
+  const expectedInventory: typeof context.inventory = [];
+  const generated = evidence.requests.filter(row => ["speech.publish", "workflow.collect", "graphic.publish"].includes(row.operation));
+  const artifactByContent = (content: unknown) => {
+    const items = doc.artifacts.filter(item => same(item.content, content));
+    const [item] = items;
+    if (items.length !== 1 || !item || ("placeholder" in item && item.placeholder) || item.dependencies.length) throw Error("fixture_selected_publication_join_mismatch");
+    return item;
+  };
+  let start = 0;
+  const narrationClips: CreationDocumentV1["audio_tracks"][number]["clips"] = [];
+  for (const [index, original] of canonical.shots.entries()) {
+    const source = generated.filter(row => frameIndexFromRecord(row) === index);
+    const speech = source.find(row => row.operation === "speech.publish");
+    const visual = source.find(row => row.operation !== "speech.publish");
+    if (!speech || !visual || source.length !== 2) throw Error("fixture_exact_frame_publications_required");
+    const speechResult = speech.result as Awaited<ReturnType<StandardServices["assets"]["synthesizeSpeech"]>>;
+    const visualResult = visual.result as Awaited<ReturnType<StandardServices["assets"]["collectWorkflow"]>>;
+    const selected = artifactByContent(visualResult.artifact), narration = artifactByContent(speechResult.artifact);
+    requireSame({id: selected.id, revision: selected.revision}, {id: `${PHASE_ID}_final_visual_${index}`, revision: 0}, "selected_work_ref");
+    requireSame({id: narration.id, revision: narration.revision}, {id: `${PHASE_ID}_final_narration_${index}`, revision: 0}, "narration_work_ref");
+    const ref = { id: selected.id, revision: selected.revision }, speechRef = { id: narration.id, revision: narration.revision };
+    requireSame(selected.digest, visualResult.artifact.digest, "selected_visual_digest");
+    requireSame(doc.shots[index]!.visual_motion, { kind: visualResult.artifact.kind === "video" ? "native_video" : "still" }, "visual_motion");
+    requireSame(narration.digest, speechResult.artifact.digest, "narration_digest");
+    const shot = doc.shots[index]!;
+    requireSame({ id: shot.id, intent: shot.intent, caption: shot.caption, narration: shot.narration, duration_frames: shot.duration_frames,
+      candidates: shot.candidates, selected_visual: shot.selected_visual, locked: shot.locked },
+      { id: original.id, intent: original.text, caption: original.text, narration: original.narration,
+        duration_frames: original.duration_frames, candidates: [...before.shots[index]!.candidates, ref], selected_visual: ref, locked: before.shots[index]!.locked }, "composition_shot");
+    requireSame(doc.timeline.clips[index], { id: `clip_${index}`, shot_id: original.id, artifact: ref,
+      start_frame: start, duration_frames: original.duration_frames, source_in_frame: original.source_in_frame ?? 0 }, "composition_timeline");
+    narrationClips.push({ id: `narration_clip_${index}`, artifact: speechRef, start_frame: start,
+      duration_frames: (index + 1) * 30, source_in_frame: 0, gain: 1,
+      narration_binding: { schema_version: 1, shot_id: original.id, parts: [original.text] } });
+    expectedInventory.push({ artifact: speechResult.artifact, frame_index: index, operation: "speech", path: speechResult.path,
+      size_bytes: speechResult.size, probe: speechResult.probe });
+    expectedInventory.push({ artifact: visualResult.artifact, frame_index: index,
+      operation: visual.operation === "graphic.publish" ? "composed" : "visual", path: visualResult.path, size_bytes: visualResult.size,
+      ...(visualResult.probe ? { probe: visualResult.probe } : {}) });
+    start += original.duration_frames;
   }
-  requireCall("post.compose");
-  const post = fromServiceProgress("post.compose", false);
-  records.push(
-    create(
-      post.stage,
-      "compose_final",
-      post.source,
-      post.consumed,
-    ),
-    create(
-      "finalize",
-      "complete",
-      eventOf("pipeline.completed", "finalize"),
-    ),
-  );
-  return records;
+  const tracks: CreationDocumentV1["audio_tracks"] = [{ id: "narration", role: "narration", locked: true, clips: narrationClips }];
+  const musicCalls = evidence.requests.filter(row => row.operation === "music.materialize"), bgm = context.input.bgm;
+  if (bgm.mode === "none") { if (musicCalls.length) throw Error("fixture_unselected_music"); }
+  else {
+    if (musicCalls.length !== 1) throw Error("fixture_original_music_required");
+    const music = musicCalls[0]!.result as FullPipelineMaterializedSource;
+    const selected = artifactByContent(music.artifact), ref = { id: selected.id, revision: selected.revision };
+    requireSame(ref, {id: `${PHASE_ID}_final_music`, revision: 0}, "music_work_ref");
+    const clips: CreationDocumentV1["audio_tracks"][number]["clips"] = [];
+    for (let position = 0; position < canonical.output.duration_frames; position += 60) {
+      clips.push({ id: `music_${clips.length}`, artifact: ref, start_frame: position,
+        duration_frames: Math.min(60, canonical.output.duration_frames - position), source_in_frame: 0, gain: bgm.volume });
+      if (bgm.mode === "truncate") break;
+    }
+    tracks.push({ id: "music", role: "music", locked: true, clips });
+    expectedInventory.push({ artifact: music.artifact, frame_index: null, operation: "music", path: music.path,
+      size_bytes: music.size, probe: music.probe!, source_receipt: music.source_receipt });
+  }
+  requireSame(context.inventory, expectedInventory, "composition_full_inventory");
+  requireSame(doc.audio_tracks, tracks, "composition_audio_tracks");
+  if (doc.artifacts.length !== before.artifacts.length + generated.length + musicCalls.length ||
+      doc.audio_tracks.some(track => track.role === "effect")) throw Error("fixture_phantom_source_or_effect");
+  requireSame(context.progress, { completed_work: generated.length + musicCalls.length, total_work: generated.length + musicCalls.length }, "composition_units");
+  if (!context.storyboard || context.storyboard.total_duration !== start / 30 || context.storyboard.title !== canonical.title) throw Error("fixture_storyboard_clock_mismatch");
+}
+function frameIndexFromRecord(row: CurrentFixtureEvidence["requests"][number]): number {
+  if (row.operation === "graphic.publish") return (row.request as {frame_index: number}).frame_index;
+  if (row.operation === "workflow.collect") return frameIndex((row.request as {request: unknown}).request);
+  return frameIndex(row.request);
 }
 
 async function runBatch(
@@ -725,6 +793,7 @@ async function runBatch(
     seed: 1,
     serviceCalls,
     serviceProgress: [],
+    current: emptyCurrent(),
   };
 }
 
@@ -762,6 +831,7 @@ async function runStandard(
       seed: 1,
       serviceCalls: [],
       serviceProgress: [],
+      current: emptyCurrent(),
     };
   }
 
@@ -770,310 +840,257 @@ async function runStandard(
   const events: PipelineEventV1[] = [];
   const serviceCalls: string[] = [];
   const serviceProgress: ServiceProgressEvidence[] = [];
-  const probes = new Map<string, NormalizedProbe>();
+  const current = emptyCurrent();
   const controller = new AbortController();
   let metadata: JsonObject = {};
-  let speechSequence = 0;
-  let frameOneComplete!: () => void;
-  const frameOneCompleted = new Promise<void>((resolve) => {
-    frameOneComplete = resolve;
-  });
-  const visualPrompt = (index: number) => `Fixture visual ${index + 1}`;
-  const recordProgressCall = (
-    call: string,
-    stage: ServiceProgressEvidence["stage"],
-  ): void => {
-    serviceCalls.push(call);
-    serviceProgress.push({
-      call,
-      progressEventsSeen: events.filter(
-        (event) => event.type === "stage.progress" && event.stage === stage,
-      ).length,
-      stage,
-    });
+  let retained: PipelineCheckpointV1 | undefined;
+  let releaseFrameOne!: () => void;
+  const frameOneCompleted = new Promise<void>(resolve => { releaseFrameOne = resolve; });
+  let pendingVisual: number | undefined;
+  const active = new Set<number>();
+  const frameSignals = new Map<number, AbortSignal>();
+  const frameSignal = (index: number, operation: string, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (frameSignals.get(index) !== signal) throw Error("fixture_actual_worker_signal_mismatch");
+    current.signal_associations.push({frame_index: index, operation, same_worker_signal: true, live: !signal.aborted});
   };
-
+  const workflow = new Map<string, Parameters<StandardServices["assets"]["submitWorkflow"]>[0]>();
+  const record = (operation: string, request: unknown, result: unknown, signal: AbortSignal) => {
+    current.requests.push(detached({ operation, request, result, signal_live: !signal.aborted }));
+    current.order.push(operation); serviceCalls.push(operation);
+  };
+  const ready = (signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (!current.resolved_context || !current.plan) throw Error("fixture_effect_before_resolution");
+    assertStandardFixtureBarrier(current, current.resolved_context);
+  };
+  const planned = () => {
+    if (!current.canonical) throw Error("fixture_canonical_required");
+    return current.canonical;
+  };
+  const awaitFrameOne = (signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+    const abort = () => { signal.removeEventListener("abort", abort); reject(signal.reason); };
+    if (signal.aborted) { reject(signal.reason); return; }
+    signal.addEventListener("abort", abort, { once: true });
+    frameOneCompleted.then(() => { signal.removeEventListener("abort", abort); resolve(); }, reject);
+  });
+  const observe = (call: string, stage: ServiceProgressEvidence["stage"]) => {
+    serviceCalls.push(call); current.order.push(call);
+    serviceProgress.push({ call, stage, progressEventsSeen: events.filter(event => event.type === "stage.progress" && event.stage === stage).length });
+    current.progress.push(currentProgressRecord(events, stage, call.replace(/^frame\.(start|complete):(\d+)$/u, "frame.$2.$1")));
+  };
+  const unexpected = async (): Promise<never> => { throw Error("fixture_obsolete_port_invoked"); };
+  const visualPublication = (index: number, kind: "image" | "video") => {
+    const out = planned().output;
+    return { artifact: artifact(20 + index, kind), path: `frames/${index}/visual.${kind === "video" ? "mp4" : "png"}`,
+      size: 200 + index, ...(kind === "video" ? { probe: videoProbe(planned().shots[index]!.duration_frames * out.fps.denominator / out.fps.numerator, out) } : {}) };
+  };
+  const validateVisual = (request: Parameters<StandardServices["assets"]["submitWorkflow"]>[0]) => {
+    const index = frameIndex(request), canonical = planned(), context = standardContextSchema.parse(current.resolved_context);
+    const kind = context.input.authoring!.shots?.[index]?.visual_kind ?? context.input.authoring!.visual_kind;
+    const selection = "mode" in context.input.visual ? null : {
+      model_id: context.input.visual.model_id, profile_id: context.input.visual.profile_id,
+      provider_id: context.input.visual.provider_id, ...("workflow_id" in context.input.visual ? {workflow_id: context.input.visual.workflow_id} : {}),
+    };
+    requireSame(request, { artifacts: [], correlation_id: `correlation_${index.toString(36).padStart(24, "0")}${kind === "video" ? "vi" : "im"}`,
+      parameters: { frame_index: index, height: canonical.output.height, operation: kind,
+        prompt: canonical.shots[index]!.visual_prompt, width: canonical.output.width }, resources: [], selection, task_id: taskId }, "workflow_request");
+    return { index, kind: kind === "video" ? "video" as const : "image" as const };
+  };
   const services: StandardServices = {
+    productionPhase: {
+      async prepare(raw, signal) {
+        signal.throwIfAborted();
+        const canonical = productionPhaseDraftSchema.parse(raw);
+        if (canonical.task_id !== taskId || canonical.pipeline_id !== "standard" || canonical.shots.some(shot => shot.source)) throw Error("fixture_canonical_identity_mismatch");
+        requireSame(canonical, canonicalContext(canonical.context), "canonical_context");
+        const draft = logicalDraft(canonical);
+        const prepared = productionPhaseResultSchema.parse({ schema_version: 1, phase_id: PHASE_ID,
+          request_digest: digest(canonical), status: "unavailable", reason: "Controlled logical fixture; no native proxy or media effects",
+          draft, draft_ref: logicalRef("d", draft), assessment_ref: logicalRef("a", { status: "unavailable" }),
+          ...(canonical.narration_requested ? { missing_audio: "Logical preparation precedes controlled speech publication" } : {}) });
+        const policy = productionPhasePolicySchema.parse(standardContextSchema.parse(canonical.context).input.production_phase);
+        current.canonical = detached(canonical); current.prepared = detached(prepared);
+        current.target_seal = detached({ schema_version: 1, selector: policy.automatic_repair.target_selector,
+          request_digest: prepared.request_digest, policy_digest: digest(policy), draft_digest: digest(draft), targets: productionPhaseTargets(draft) });
+        current.order.push("phase.prepare"); signal.throwIfAborted(); return detached(prepared);
+      },
+      async reconcile(checkpoint, signal) {
+        signal.throwIfAborted();
+        if (!retained) throw Error("fixture_saved_preparation_required");
+        requireSame(checkpoint, retained, "retained_checkpoint");
+        assertStandardFixtureBarrier(current, checkpoint.context, false);
+        current.reconciled = detached(checkpoint); current.order.push("phase.reconcile");
+        signal.throwIfAborted(); return undefined;
+      },
+      async resolveProduction(request, signal) {
+        signal.throwIfAborted();
+        if (request.task_id !== taskId || request.pipeline_id !== "standard") throw Error("fixture_resolution_identity_mismatch");
+        assertStandardFixtureBarrier(current, request.context);
+        const context = standardContextSchema.parse(request.context), canonical = planned(), prepared = current.prepared!;
+        const policy = productionPhasePolicySchema.parse(context.input.production_phase);
+        const plan = buildProductionPlan({ phase_id: prepared.phase_id, request_digest: prepared.request_digest,
+          // Current buildProductionPlan consumes context digest; checkpoint digest is separately retained below.
+          checkpoint_digest: digest(context), canonical, prepared: prepared.draft, current: prepared.draft, policy,
+          target_seal: current.target_seal!, parent_allowance_digest: digest({ kind: "controlled-logical-allowance", native_authority: false }),
+          feedback_event_ids: [] }, digest);
+        current.checkpoint_context_digest = digest(current.saved);
+        current.resolved_context = detached(request.context); current.plan = detached(plan); current.order.push("phase.resolve");
+        signal.throwIfAborted(); return detached(plan);
+      },
+    },
     assets: {
-      async cancelWorkflow(request) {
-        serviceCalls.push(`frame.cancel:${frameIndex(request.request)}`);
+      async cancelWorkflow(request, signal) { record("workflow.cancel", request, null, signal); },
+      async collectWorkflow(request, signal) {
+        ready(signal); const { index, kind } = validateVisual(request.request); frameSignal(index, "workflow.collect", signal);
+        const submitted = workflow.get(request.external_task_ref);
+        if (!submitted) throw Error("fixture_workflow_original_reference_missing");
+        requireSame(submitted, request.request, "workflow_submission_join");
+        const expected = `fixture.${index}.${kind}`;
+        if (request.external_task_ref !== expected || !current.checkpoint_log.some(row => row.action === "save" &&
+          row.value?.external_task_refs[`frame.${index}.${kind}`] === expected)) throw Error("fixture_workflow_checkpoint_reference_missing");
+        const published = { ...visualPublication(index, kind), probe: kind === "video" ? visualPublication(index, kind).probe! : null };
+        record("workflow.collect", request, published, signal);
+        if (pendingVisual !== undefined) throw Error("fixture_visual_progress_association_overlap");
+        pendingVisual = index;
+        return published;
       },
-      async collectWorkflow(request) {
-        const index = frameIndex(request.request);
-        const operation = String(request.request.parameters.operation);
-        const kind = operation === "video" ? "video" : "image";
-        const published = artifact(20 + index, kind);
-        return {
-          artifact: published,
-          path: `frames/${index}/visual.${kind === "video" ? "mp4" : "png"}`,
-          probe: kind === "video" ? videoProbe(index + 1, canvas) : null,
-          size: 200 + index,
-        };
+      generateImage: unexpected, generateVideo: unexpected, publishStatic: unexpected, render: unexpected,
+      async publishGraphic(request, signal) {
+        ready(signal);
+        if (!Number.isSafeInteger(request.frame_index) || request.frame_index < 0 || request.frame_index >= planned().shots.length ||
+            standardContextSchema.parse(current.resolved_context).input.authoring?.visual_kind !== "graphic") throw Error("fixture_graphic_target_mismatch");
+        frameSignal(request.frame_index, "graphic.publish", signal);
+        requireSame(request, { task_id: taskId, frame_index: request.frame_index,
+          width: planned().output.width, height: planned().output.height }, "graphic_request");
+        const published = { artifact: artifact(30 + request.frame_index, "image"), path: `frames/${request.frame_index}/composed.png`, size: 300 + request.frame_index };
+        record("graphic.publish", request, published, signal);
+        if (pendingVisual !== undefined) throw Error("fixture_visual_progress_association_overlap");
+        pendingVisual = request.frame_index; return published;
       },
-      async generateImage(request) {
-        const index = frameIndex(request);
-        return {
-          artifact: artifact(20 + index, "image"),
-          path: `frames/${index}/visual.png`,
-          size: 200 + index,
-        };
+      async submitWorkflow(request, signal) {
+        ready(signal); const { index, kind } = validateVisual(request); frameSignal(index, "workflow.submit", signal);
+        const submitted = { adapter: { id: request.selection.provider_id, version: "1.0.0" }, external_task_ref: `fixture.${index}.${kind}`,
+          schema_version: 1 as const, submitted_at: now };
+        workflow.set(submitted.external_task_ref, detached(request)); record("workflow.submit", request, submitted, signal); return submitted;
       },
-      async generateVideo(request) {
-        const index = frameIndex(request);
-        const published = artifact(20 + index, "video");
-        const probe = videoProbe(index + 1, canvas);
-        probes.set(published.id, probe);
-        return {
-          artifact: published,
-          path: `frames/${index}/visual.mp4`,
-          probe,
-          size: 200 + index,
-        };
-      },
-      async publishStatic(request) {
-        const index = frameIndex(request);
-        return {
-          artifact: artifact(30 + index, "image"),
-          image_summary: {
-            has_alpha: false,
-            height: canvas.height,
-            sha256: (30 + index).toString(16).padStart(64, "0"),
-            width: canvas.width,
-          },
-          path: `frames/${index}/composed.png`,
-          size: 300 + index,
-        };
-      },
-      async render(request) {
-        const index = frameIndex(request);
-        return {
-          artifact: artifact(30 + index, "image"),
-          image_summary: {
-            has_alpha: false,
-            height: canvas.height,
-            sha256: (30 + index).toString(16).padStart(64, "0"),
-            width: canvas.width,
-          },
-          path: `frames/${index}/composed.png`,
-          size: 300 + index,
-        };
-      },
-      async submitWorkflow(request) {
-        const index = frameIndex(request);
-        return {
-          adapter: {
-            id: request.selection.provider_id,
-            version: "1.0.0",
-          },
-          external_task_ref: `fixture.${index}.${String(request.parameters.operation)}`,
-          schema_version: 1,
-          submitted_at: now,
-        };
-      },
-      async synthesizeSpeech(_request) {
-        const index = speechSequence;
-        speechSequence += 1;
-        recordProgressCall(`frame.start:${index}`, "produce_assets");
-        if (id === "standard.runninghub.concurrent" && index === 0) {
-          await frameOneCompleted;
-        }
-        const published = artifact(10 + index, "audio");
-        return {
-          artifact: published,
-          path: `frames/${index}/speech.wav`,
-          probe: audioProbe(index + 1),
-          size: 100 + index,
-        };
+      async synthesizeSpeech(request, signal) {
+        ready(signal); const index = frameIndex(request), context = standardContextSchema.parse(current.resolved_context);
+        if (!context.input.speech) throw Error("fixture_unselected_speech");
+        requireSame(request, { budget: { max_duration_seconds: 3600, max_text_characters: 20000 },
+          correlation_id: `correlation_${index.toString(36).padStart(24, "0")}sp`, format: "wav", speed: context.input.speech.speed,
+          task_id: taskId, text: planned().shots[index]!.text, voice: context.input.speech.voice_id,
+          selection: context.input.speech.selection }, "speech_request");
+        frameSignals.set(index, signal); frameSignal(index, "speech.start", signal);
+        active.add(index); current.max_active_frames = Math.max(current.max_active_frames, active.size);
+        observe(`frame.start:${index}`, "produce_assets");
+        if (id === "standard.runninghub.concurrent" && index === 0) await awaitFrameOne(signal);
+        signal.throwIfAborted();
+        const published = { artifact: artifact(10 + index, "audio"), path: `frames/${index}/speech.wav`, probe: audioProbe(index + 1), size: 100 + index };
+        record("speech.publish", request, published, signal); return published;
       },
     },
-    capabilities: {
-      resolve: async (request) => descriptor(request, id),
+    composition: {
+      async materialize(request: FullPipelineMaterializeRequest, signal): Promise<FullPipelineMaterializedSource> {
+        ready(signal); const context = standardContextSchema.parse(current.resolved_context), music = context.input.bgm;
+        if (music.mode === "none" || !music.music) throw Error("fixture_unselected_music");
+        requireSame(request, { task_id: taskId, pipeline_id: "standard", context: current.resolved_context,
+          kind: "audio", source: { kind: "task-resource", ref: music.music }, production_plan: current.plan }, "music_materialize_request");
+        const result: FullPipelineMaterializedSource = { artifact: artifact(60, "audio"), path: "music/selected.wav", size: 600,
+          probe: audioProbe(2), source_receipt: logicalRef("m", { task_id: taskId, source: music.music, artifact: artifact(60, "audio") }) };
+        record("music.materialize", request, result, signal); return result;
+      },
+      async compose(request: FullPipelineCompositionRequest, signal): Promise<FullPipelineCompositionPublication> {
+        ready(signal);
+        validateCurrentComposition(current, request);
+        observe("compose_final", "post_production");
+        current.composition = detached(request);
+        const out = request.document.brief.output;
+        const result: FullPipelineCompositionPublication = { artifact: artifact(90, "video"), path: `media/${artifact(90, "video").id}.mp4`, size: 1200,
+          probe: videoProbe(out.duration_frames * out.fps.denominator / out.fps.numerator, out, 2),
+          owner_id: "controlled_logical_owner_not_native", receipt_ref: logicalRef("r", { task_id: taskId, document: request.document, artifact: artifact(90, "video") }),
+          work_ref: logicalRef("w", request.document) };
+        current.publication = detached(result); record("composition.compose", request, result, signal); return result;
+      },
+      async verifyPublication(request, signal) {
+        ready(signal);
+        if (!current.composition || !current.publication) throw Error("fixture_original_publication_required");
+        requireSame(request, { task_id: taskId, pipeline_id: "standard", document: current.composition.document, publication: current.publication }, "publication_verification");
+        current.verification = detached(request); record("composition.verify", request, null, signal);
+      },
     },
+    capabilities: { resolve: async request => descriptor(request, id) },
     clock: { now: () => new Date(now) },
     content: {
-      async narrations() {
-        serviceCalls.push("generate_narrations");
-        return ["Fixture generated narration"];
-      },
-      async title() {
-        serviceCalls.push("generate_title");
-        return "Fixture title";
-      },
-      async visualPrompts({ narrations }) {
-        serviceCalls.push("visual_prompts");
-        return narrations.map((_item, index) => visualPrompt(index));
-      },
+      async narrations(request, signal) { signal.throwIfAborted(); serviceCalls.push("generate_narrations"); return Array.from({length: request.n_scenes}, () => "Fixture generated narration"); },
+      async title(_request, signal) { signal.throwIfAborted(); serviceCalls.push("generate_title"); return "Fixture title"; },
+      async visualPrompts({ narrations }, signal) { signal.throwIfAborted(); serviceCalls.push("visual_prompts"); return narrations.map((_item, index) => `Fixture visual ${index + 1}`); },
     },
-    media: {
-      async concat(job) {
-        const published = artifactRefSchema.parse({
-          ...job.output,
-          digest: "c".repeat(64),
-        });
-        const probe = videoProbe(job.duration_ms / 1_000, canvas, job.audio_channels);
-        probes.set(published.id, probe);
-        return {
-          artifact: published,
-          path: `media/${published.id}.mp4`,
-          probe,
-          size: 900,
-        };
-      },
-      async mixBgm(job) {
-        recordProgressCall("post.compose", "post_production");
-        const published = artifactRefSchema.parse({
-          ...job.output,
-          digest: "d".repeat(64),
-        });
-        const probe = videoProbe(job.timeline_ms / 1_000, canvas, job.audio_channels);
-        probes.set(published.id, probe);
-        return {
-          artifact: published,
-          path: `media/${published.id}.mp4`,
-          probe,
-          size: 1_200,
-        };
-      },
-      async probe(media) {
-        const probe = probes.get(media.id);
-        if (probe === undefined) throw new TypeError(`Fixture probe is missing: ${media.id}`);
-        return probe;
-      },
-      async segment(job) {
-        const index = Number.parseInt(job.output.id.slice(4, 28), 36);
-        const published = artifactRefSchema.parse({
-          ...job.output,
-          digest: (40 + index).toString(16).padStart(64, "0"),
-        });
-        const probe = videoProbe(job.duration_ms / 1_000, canvas, 1);
-        probes.set(published.id, probe);
-        recordProgressCall(`frame.complete:${index}`, "produce_assets");
-        if (id === "standard.runninghub.concurrent" && index === 1) {
-          frameOneComplete();
-        }
-        return {
-          artifact: published,
-          path: `frames/${index}/segment.mp4`,
-          probe,
-          size: 400 + index,
-        };
-      },
-    },
+    media: { concat: unexpected, mixBgm: unexpected, segment: unexpected, probe: unexpected },
     persistence: {
-      async saveMetadata(_owner, value) {
-        serviceCalls.push("persistence.metadata");
-        metadata = value as unknown as JsonObject;
-      },
-      async saveStoryboard() {
-        serviceCalls.push("persistence.storyboard");
-        if (id === "standard.persistence-warning") {
-          throw new Error("fixture persistence failure");
-        }
-      },
+      async saveMetadata(owner, value, signal) { signal.throwIfAborted(); if (owner !== taskId) throw Error("fixture_persistence_owner_mismatch");
+        serviceCalls.push("persistence.metadata"); metadata = detached(value) as unknown as JsonObject; record("persistence.metadata.saved", {owner, value}, null, signal); },
+      async saveStoryboard(owner, value, signal) { signal.throwIfAborted(); if (owner !== taskId) throw Error("fixture_persistence_owner_mismatch");
+        serviceCalls.push("persistence.storyboard"); record("persistence.storyboard.attempt", {owner, value}, null, signal);
+        if (id === "standard.persistence-warning") { current.order.push("persistence.storyboard.failed"); throw Error("fixture persistence failure"); }
+        current.order.push("persistence.storyboard.saved"); },
     },
-    templates: {
-      async describe() {
-        return {
-          bundle: template,
-          canvas,
-          category,
-          compatible_resource_fields: [],
-          default_parameters: {},
-          frame_template: `template.${category}.${id.replaceAll(".", "_")}`,
-          media_workflow: category === "static"
-            ? null
-            : `workflow.${category}.fixture`,
-          visual_prompt_prefix: "",
-        };
-      },
-    },
-    workspace: {
-      async prepare() {
-        serviceCalls.push("workspace");
-      },
-    },
+    templates: { async describe() { return { bundle: template, canvas, category, compatible_resource_fields: [], default_parameters: {},
+      frame_template: `template.${category}.${id.replaceAll(".", "_")}`, media_workflow: category === "static" ? null : `workflow.${category}.fixture`, visual_prompt_prefix: "" }; } },
+    workspace: { async prepare() { serviceCalls.push("workspace"); } },
   };
   const runner = new PipelineRunner({
     checkpointStore: {
-      load: async () => undefined,
-      remove: async () => undefined,
-      save: async () => undefined,
-    },
-    clock: services.clock,
-    pipelineEventSink: {
-      async emit(event) {
-        events.push(event);
-        if (
-          id === "error.cancel" &&
-          event.type === "stage.started" &&
-          event.stage === "produce_assets"
-        ) {
-          controller.abort(new DOMException("Standard pipeline cancellation fixture", "AbortError"));
+      async load(owner) { if (owner !== taskId) throw Error("fixture_checkpoint_owner_mismatch");
+        current.checkpoint_log.push({ action: "load", digest: retained ? digest(retained) : null, value: retained ?? null });
+        return retained ? detached(retained) : undefined; },
+      async remove(owner) { if (owner !== taskId) throw Error("fixture_checkpoint_owner_mismatch");
+        current.checkpoint_log.push({ action: "remove", digest: retained ? digest(retained) : null, value: retained ?? null }); retained = undefined; },
+      async save(raw) {
+        const checkpoint = pipelineCheckpointSchema.parse(raw);
+        if (checkpoint.task_id !== taskId || checkpoint.pipeline_id !== "standard" || !checkpoint.original_request || checkpoint.request_sha256 !== digest(checkpoint.original_request)) throw Error("fixture_checkpoint_identity_mismatch");
+        retained = detached(checkpoint);
+        current.checkpoint_log.push(detached({ action: "save" as const, digest: digest(retained), value: retained }));
+        if (checkpoint.completed_stage === "prepare_production" && checkpoint.next_stage === "produce_assets") {
+          // External-reference publications may share the stage pair; retain the original acknowledged barrier separately.
+          if (!current.saved) { current.saved = detached(checkpoint); current.order.push("checkpoint.prepare.saved"); }
         }
       },
     },
-    requestHasher: { hash: async () => "a".repeat(64) },
-    sleeper: { sleep: async () => undefined },
-    traceSink: { emit: async () => undefined },
+    clock: services.clock,
+    pipelineEventSink: { async emit(event) {
+      events.push(detached(event));
+      if (event.type === "stage.progress" && event.stage === "produce_assets" && pendingVisual !== undefined) {
+        const index = pendingVisual; pendingVisual = undefined;
+        const units = planned().shots.length * 2 + Number(standardContextSchema.parse(current.resolved_context).input.bgm.mode !== "none");
+        const expected = (current.frame_completion_order.length + 1) * 2 / units;
+        if (event.progress !== expected || !active.has(index)) throw Error("fixture_frame_completion_progress_mismatch");
+        const worker = frameSignals.get(index);
+        if (!worker) throw Error("fixture_actual_worker_signal_missing");
+        frameSignal(index, "frame.complete.progress", worker);
+        observe(`frame.complete:${index}`, "produce_assets"); current.frame_completion_order.push(index); active.delete(index);
+        if (id === "standard.runninghub.concurrent" && index === 1) releaseFrameOne();
+      }
+      if (id === "error.cancel" && event.type === "stage.started" && event.stage === "produce_assets") {
+        controller.abort(new DOMException("Standard pipeline cancellation fixture", "AbortError"));
+      }
+    } },
+    requestHasher: { hash: async request => digest(request) }, sleeper: { sleep: async () => undefined }, traceSink: { emit: async () => undefined },
   });
-
   let output: JsonObject | null = null;
   let outcome: JsonValue;
   try {
-    const result = await runner.run({
-      definition: createStandardDefinition(),
-      input,
-      services,
-      signal: controller.signal,
-      taskId,
-    });
-    output = result.output as JsonObject;
-    outcome = {
-      frame_count: Number(output.frame_count),
-      status: result.status,
-    };
+    const result = await runner.run({ definition: createStandardDefinition(), input, services, signal: controller.signal, taskId });
+    if (result.status !== "completed") throw Error("Fixture requires a completed pipeline");
+    output = result.output as JsonObject; outcome = { frame_count: Number(output.frame_count), status: result.status };
   } catch (error) {
-    if (
-      id !== "error.cancel" ||
-      error === null ||
-      typeof error !== "object" ||
-      !("code" in error) ||
-      error.code !== "TASK_CANCELLED"
-    ) {
-      throw error;
-    }
-    outcome = { status: "cancelled" };
-    metadata = {
-      mode: input.mode,
-      pipeline: "standard",
-      status: "cancelled",
-    };
+    if (id !== "error.cancel" || error === null || typeof error !== "object" || !("code" in error) || error.code !== "TASK_CANCELLED") throw error;
+    outcome = { code: "TASK_CANCELLED", status: "cancelled" }; metadata = { mode: input.mode, pipeline: "standard", status: "cancelled" };
   }
-  const activities = events
-    .map(projectTaskActivity)
-    .filter(
-      (activity): activity is NonNullable<typeof activity> =>
-        activity !== undefined,
-    );
-  return {
-    activities,
-    events,
-    fixtureProbe: videoProbe(1, canvas) as unknown as JsonObject,
-    input: draft,
-    metadata,
-    outcome,
-    output,
-    progress: compatibilityProgress(
-      id,
-      events,
-      serviceCalls,
-      serviceProgress,
-    ),
-    scenarioId: id,
-    seed: 1,
-    serviceCalls,
-    serviceProgress,
-  };
+  current.active_frames = [...active];
+  const activities = events.map(projectTaskActivity).filter((activity): activity is NonNullable<typeof activity> => activity !== undefined);
+  return { activities, events, fixtureProbe: null, input: draft, metadata, outcome, output,
+    progress: current.progress, scenarioId: id, seed: 1, serviceCalls, serviceProgress, current };
 }
 
 export async function runStandardPipelineFixture(
@@ -1222,66 +1239,7 @@ function pythonServiceOrder(golden: GoldenManifest, id: StandardPipelineScenario
 }
 
 function typeScriptServiceOrder(result: StandardPipelineFixtureResult): JsonValue[] {
-  if (result.scenarioId === "batch.continue-after-failure") {
-    return result.serviceCalls.map((call) => {
-      const [phase, topic] = call.split(":", 2);
-      if (topic === undefined) throw new TypeError("Batch service call has no topic");
-      return {
-        action: phase === "batch.start" ? "batch.generate.start" : "batch.generate.complete",
-        topic,
-      };
-    });
-  }
-  if (result.outcome !== null && typeof result.outcome === "object" && !Array.isArray(result.outcome) && "code" in result.outcome) {
-    return [];
-  }
-  const actions: JsonValue[] = [];
-  for (const call of result.serviceCalls) {
-    const match = /^frame\.(start|complete):(\d+)$/u.exec(call);
-    if (match !== null) {
-      actions.push({
-        action: `frame.${match[1]}`,
-        frame_index: Number(match[2]),
-        stage: "produce_assets",
-      });
-      continue;
-    }
-    switch (call) {
-      case "workspace":
-        actions.push({ action: "workspace", stage: "setup_environment" });
-        break;
-      case "generate_narrations":
-        actions.push({
-          action: "generate_narrations",
-          stage: "generate_content",
-        });
-        break;
-      case "generate_title":
-        actions.push({ action: "generate_title", stage: "determine_title" });
-        break;
-      case "visual_prompts":
-        actions.push({ action: "visual_prompts", stage: "plan_visuals" });
-        break;
-      case "post.compose":
-        actions.push({ action: "compose_final", stage: "post_production" });
-        break;
-      case "persistence.metadata":
-        actions.push({ action: "persistence.metadata", stage: "finalize" });
-        break;
-      case "persistence.storyboard":
-        actions.push({ action: "persistence.storyboard", stage: "finalize" });
-        break;
-      default:
-        throw new TypeError(`Unsupported TypeScript service evidence: ${call}`);
-    }
-  }
-  if (result.outcome !== null && typeof result.outcome === "object" && !Array.isArray(result.outcome) && result.outcome.status === "cancelled") {
-    if (!result.events.some((event) => event.type === "pipeline.cancelled")) {
-      throw new TypeError("TypeScript cancellation event is missing");
-    }
-    actions.push({ action: "cancel", frame_index: 0, stage: "produce_assets" });
-  }
-  return actions;
+  return [...result.serviceCalls];
 }
 
 function pythonTraceStage(name: string): PipelineStage {
@@ -1576,37 +1534,8 @@ function pythonInventory(
 }
 
 function typeScriptInventory(result: StandardPipelineFixtureResult): JsonValue[] {
-  if (
-    result.output === null ||
-    result.scenarioId === "batch.continue-after-failure"
-  ) {
-    return [];
-  }
-  const inventory = array(result.output.inventory, "TypeScript inventory").map(
-    (item) => object(item, "TypeScript inventory item"),
-  );
-  const final = inventory.filter((record) => record.operation === "final");
-  if (final.length !== 1 || inventory.at(-1) !== final[0]) {
-    throw new TypeError(
-      "TypeScript artifact inventory must end with one final output",
-    );
-  }
-  return final.map((record) => {
-    return {
-      frame_index: requiredJson(
-        record.frame_index,
-        "TypeScript inventory frame index",
-      ),
-      kind: requiredJson(
-        object(record.artifact, "TypeScript inventory artifact").kind,
-        "TypeScript inventory artifact kind",
-      ),
-      operation: requiredJson(
-        record.operation,
-        "TypeScript inventory operation",
-      ),
-    };
-  });
+  if (result.output === null || result.scenarioId === "batch.continue-after-failure") return [];
+  return array(result.output.inventory, "Current full inventory");
 }
 
 function pythonProbe(golden: GoldenManifest): JsonValue {
@@ -1693,13 +1622,8 @@ export function projectStandardPipelineTypeScriptSemantics(
     metadata: typeScriptMetadata(result),
     outcome: result.outcome,
     probe_summary: typeScriptProbe(result),
-    progress: normalizeStandardPipelineProgress("typescript", result.progress).map(
-      ({ action, overall_progress, stage }) => ({
-        action,
-        overall_progress,
-        stage,
-      }),
-    ),
+    progress: result.progress as unknown as JsonValue[],
+    current: result.current as unknown as JsonObject,
     scenario_id: result.scenarioId,
     service_order: typeScriptServiceOrder(result),
     stage_order: typeScriptStageOrder(result),

@@ -1,5 +1,6 @@
 import {
   selectStandardDefaultTemplate,
+  pipelineRecipeAvailable,
   type CapabilitySelection,
   type DraftSpeechInput,
   type StandardDraftInputV2,
@@ -113,6 +114,8 @@ export function QuickCreateForm({
   const [selectionKey, setSelectionKey] = useState("");
   const [speechSelection, setSpeechSelection] =
     useState<CapabilitySelection>();
+  const [narrationEnabled, setNarrationEnabled] = useState(draft.narration_enabled ?? initialConfiguration?.speech !== null);
+  const [visualKind, setVisualKind] = useState<"image" | "video" | "graphic">(draft.visual_kind ?? "image");
   const [speechSpeed, setSpeechSpeed] = useState(draft.speech_speed);
   const [splitMode, setSplitMode] = useState<"line" | "paragraph" | "sentence">(
     draft.split_mode,
@@ -131,21 +134,11 @@ export function QuickCreateForm({
   const startInFlight = useRef(false);
   const selectionKeyRef = useRef("");
   const templateGeneration = useRef(0);
-  const visualCapabilityRef = useRef<"image" | "video" | undefined>(undefined);
 
   const updateTemplateSelection = useCallback((
     key: string,
-    candidates: readonly TemplateSummary[],
+    _candidates: readonly TemplateSummary[],
   ): void => {
-    const capability = candidates.find((template) => templateKey(template) === key)
-      ?.category;
-    const nextVisualCapability = capability === "image" || capability === "video"
-      ? capability
-      : undefined;
-    if (visualCapabilityRef.current !== nextVisualCapability) {
-      visualCapabilityRef.current = nextVisualCapability;
-      setVisualSelection(undefined);
-    }
     selectionKeyRef.current = key;
     setSelectionKey(key);
   }, []);
@@ -171,19 +164,20 @@ export function QuickCreateForm({
           return;
         }
         const visible = candidates.filter((template) => !template.hidden);
-        const requested = initialConfiguration === undefined
+        const configuredTemplate = initialConfiguration?.template;
+        const requested = configuredTemplate === undefined
           ? templateEntry === undefined
             ? undefined
             : visible.find((template) => matchesTemplateEntry(template, templateEntry))
           : visible.find((template) =>
-            template.id === initialConfiguration.template.id &&
-            template.version === initialConfiguration.template.version &&
-            template.digest === initialConfiguration.template.digest
+            template.id === configuredTemplate.id &&
+            template.version === configuredTemplate.version &&
+            template.digest === configuredTemplate.digest
         );
         setTemplates(visible);
         if (
           requested === undefined &&
-          (initialConfiguration !== undefined || templateEntry !== undefined)
+          (initialConfiguration?.template !== undefined || templateEntry !== undefined)
         ) {
           updateTemplateSelection("", visible);
           setError("tasks.error.sourceStyleUnavailable");
@@ -264,10 +258,7 @@ export function QuickCreateForm({
       updateTemplateSelection(templateKey(requested), templates);
     }
   }, [templateEntry, templates, updateTemplateSelection]);
-  const visualCapability = effectiveTemplate?.category === "image" ||
-      effectiveTemplate?.category === "video"
-    ? effectiveTemplate.category
-    : undefined;
+  const visualCapability = visualKind === "graphic" ? undefined : visualKind;
   const visualMode = visualCapability === undefined
     ? "deterministic" as const
     : "registered" as const;
@@ -275,8 +266,8 @@ export function QuickCreateForm({
     api.providers,
     speechSelection,
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
-    initialConfiguration?.speech.voice_id,
-    initialConfiguration?.speech.selection,
+    initialConfiguration?.speech?.voice_id,
+    initialConfiguration?.speech?.selection,
   );
   const speechSpeedPolicy = speechSpeedPolicyForSelection(
     capabilityCatalog.entries,
@@ -294,7 +285,7 @@ export function QuickCreateForm({
     : templateEntry !== undefined && matchesTemplateEntry(selectedTemplate, templateEntry)
     ? templateEntry.parameters
     : initialConfiguration !== undefined &&
-        matchesTemplateBundle(selectedTemplate, initialConfiguration.template)
+        initialConfiguration.template !== undefined && matchesTemplateBundle(selectedTemplate, initialConfiguration.template)
     ? initialConfiguration.template_params
     : defaultTemplateParameterValues(selectedTemplate), [
       initialConfiguration,
@@ -324,6 +315,8 @@ export function QuickCreateForm({
         min_prompt_words: minPromptWords,
         mode,
         n_scenes: nScenes,
+        narration_enabled: narrationEnabled,
+        visual_kind: visualKind,
         speech_speed: effectiveSpeechSpeed,
         split_mode: splitMode,
         text,
@@ -348,7 +341,8 @@ export function QuickCreateForm({
       minPromptWords,
       mode,
       nScenes,
-      selectedTemplate,
+      narrationEnabled,
+      visualKind,      selectedTemplate,
       selectedTemplateParameters,
       speechSelection,
       effectiveSpeechSpeed,
@@ -413,13 +407,13 @@ export function QuickCreateForm({
     }
     if (
       textSelection === undefined ||
-      speechSelection === undefined ||
-      voice.blocking ||
+      (narrationEnabled && (speechSelection === undefined || voice.blocking)) ||
       (visualMode === "registered" && visualSelection === undefined)
     ) {
       setError("tasks.error.workflowUnavailable");
       return;
     }
+    if (selectedTemplate && !pipelineRecipeAvailable(selectedTemplate)) { setError("tasks.error.recipeUnavailable"); return; }
     setError(undefined);
     let request: PipelineRequestV1;
     try {
@@ -429,18 +423,19 @@ export function QuickCreateForm({
           : { bgm: { mode: bgmMode, music: bgm.resource, volume: bgmVolume } }),
         execution: { runninghub_concurrency: concurrency },
         schema_version: 2 as const,
-        speech: speechDraft(
-          speechSelection,
+        authoring: { schema_version: 1 as const, narration: narrationEnabled, visual_kind: visualKind },
+        speech: narrationEnabled ? speechDraft(
+          speechSelection!,
           effectiveSpeechSpeed,
           referenceAudio?.resource,
           voice.voiceId,
-        ),
-        template: templateRef(effectiveTemplate),
+        ) : null,
+        ...(selectedTemplate ? { template: templateRef(selectedTemplate) } : {}),
         template_params: selectedTemplate !== undefined && templateEntry !== undefined &&
             matchesTemplateEntry(selectedTemplate, templateEntry)
           ? templateEntry.parameters
           : selectedTemplate !== undefined && initialConfiguration !== undefined &&
-              matchesTemplateBundle(selectedTemplate, initialConfiguration.template)
+              initialConfiguration.template !== undefined && matchesTemplateBundle(selectedTemplate, initialConfiguration.template)
           ? initialConfiguration.template_params
           : undefined,
         text,
@@ -566,7 +561,7 @@ export function QuickCreateForm({
           }} value={selectionKey}>
             <option value="">—</option>
             {templates.map((template) => (
-              <option key={templateKey(template)} value={templateKey(template)}>{template.displayName}</option>
+              <option disabled={!pipelineRecipeAvailable(template)} key={templateKey(template)} value={templateKey(template)}>{template.displayName}{pipelineRecipeAvailable(template) ? "" : ` (${t("tasks.recipeUnavailable")})`}</option>
             ))}
           </select>
         </label>
@@ -584,22 +579,23 @@ export function QuickCreateForm({
           onChange={setTextSelection}
           value={textSelection}
         />
+        <label className="field-label"><span>{t("tasks.narrationEnabled")}</span><input type="checkbox" checked={narrationEnabled} disabled={controlsDisabled} onChange={event => setNarrationEnabled(event.currentTarget.checked)} /></label>
         <CapabilityProfileSelect
           capability="speech"
           defaultSelection={resolveTaskCreationSelection({
-            configured: initialConfiguration?.speech.selection,
+            configured: initialConfiguration?.speech?.selection,
             fallback: capabilityCatalog.defaults.speech,
             omittedSelections,
             slot: "script.speech",
           })}
-          disabled={controlsDisabled || capabilityCatalogLoading}
+          disabled={!narrationEnabled || controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}
           onChange={setSpeechSelection}
           value={speechSelection}
         />
         <VoiceSelect
-          disabled={controlsDisabled}
+          disabled={!narrationEnabled || controlsDisabled}
           errorLabel={t("providers.voiceCatalogUnavailable")}
           label={t("tasks.avatar.voice")}
           loadingLabel={t("common.loading")}
@@ -608,15 +604,10 @@ export function QuickCreateForm({
         />
         <label className="field-label">
           <span>{t("tasks.visual")}</span>
-          <select disabled={controlsDisabled} onChange={() => undefined} value={visualMode}>
-            <option disabled={visualCapability !== undefined} value="deterministic">
-              {t("tasks.visual.deterministic")}
-            </option>
-            <option disabled={visualCapability === undefined} value="registered">
-              {t(visualCapability === undefined
-                ? "tasks.registeredWorkflowUnavailable"
-                : "tasks.registeredWorkflow")}
-            </option>
+          <select disabled={controlsDisabled} onChange={event => setVisualKind(event.currentTarget.value as "image" | "video" | "graphic")} value={visualKind}>
+            <option value="image">{t("tasks.visual.image")}</option>
+            <option value="video">{t("tasks.visual.video")}</option>
+            <option value="graphic">{t("tasks.visual.deterministic")}</option>
           </select>
         </label>
         {visualMode === "registered" && visualCapability !== undefined ? (
@@ -686,9 +677,10 @@ export function QuickCreateForm({
         </div>
       </details>
 
+      <p className="quiet-text">{t("creation.directCost")}</p>
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
-        <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || loading || preparedTaskId === undefined || effectiveTemplate === undefined || textSelection === undefined || speechSelection === undefined || voice.blocking || (visualMode === "registered" && visualSelection === undefined) || controlsDisabled} type="submit">
+        <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || loading || preparedTaskId === undefined || effectiveTemplate === undefined || textSelection === undefined || (narrationEnabled && (speechSelection === undefined || voice.blocking)) || (visualMode === "registered" && visualSelection === undefined) || controlsDisabled} type="submit">
           <Play aria-hidden="true" size={17} />
           <span>{t("common.createVideo")}</span>
         </button>

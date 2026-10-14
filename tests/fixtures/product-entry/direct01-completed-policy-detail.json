@@ -1,0 +1,648 @@
+{
+  "source": {
+    "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-agent-direct-completed-files-dh-01/e2e-product-entry-quick.el-23f70-ys-the-real-pipeline-output/original-2b75afcf-256b-4ae4-a8d3-b8c8fbdb01a0/ipc.jsonl",
+    "logical_bytes": 36926,
+    "logical_sha256": "ad287f8ba2ae9dd6cec9c7de2bc1da8d0ca027a0b6279c8decb9489e5ad6c88f"
+  },
+  "response": {
+    "event": "response",
+    "id": 45,
+    "channel": "task-session:get",
+    "response": {
+      "ok": true,
+      "value": {
+        "agent_attempt_ids": [],
+        "agent_composition": {
+          "schema_version": 2,
+          "source_selections": {
+            "knowledge": [],
+            "skills": []
+          }
+        },
+        "conversation": [
+          {
+            "creation": {
+              "event_id": "task_session_operation_de159b452c9f4ae38f9702b4c1",
+              "document_revision": 1,
+              "stage": "brief"
+            },
+            "event_id": "task_session_event_3b583f735a884b04a242896ccd",
+            "payload": {
+              "message": "Create a short silent portrait 1080 by 1920 video with one scene and no narration. Generate it now within my selected direct policy.",
+              "type": "user.message"
+            },
+            "schema_version": 1,
+            "sequence": 0,
+            "task_session_id": "task_session_164432948d62450aba0a191721",
+            "timestamp": "2026-10-07T08:04:36.947Z"
+          },
+          {
+            "creation": {
+              "event_id": "40ff334a-2b96-406f-919d-1f875495c63d",
+              "document_revision": 1,
+              "stage": "brief"
+            },
+            "event_id": "task_session_event_6e4c93432b70c7c6c57e19d8b0",
+            "payload": {
+              "type": "creation.stage",
+              "label": "Creation continued",
+              "status": "running",
+              "review": false
+            },
+            "schema_version": 1,
+            "sequence": 1,
+            "task_session_id": "task_session_164432948d62450aba0a191721",
+            "timestamp": "2026-10-07T08:04:43.207Z"
+          },
+          {
+            "creation": {
+              "event_id": "4a59a1af-c22f-4200-aa4e-32b694953bfe",
+              "document_revision": 1,
+              "stage": "brief"
+            },
+            "event_id": "task_session_event_c29d73b3ee6380bed7ff611863",
+            "payload": {
+              "type": "creation.stage",
+              "label": "Model request started",
+              "status": "running",
+              "review": false
+            },
+            "schema_version": 1,
+            "sequence": 2,
+            "task_session_id": "task_session_164432948d62450aba0a191721",
+            "timestamp": "2026-10-07T08:04:49.597Z"
+          },
+          {
+            "creation": {
+              "event_id": "446db222-5c95-42f3-851b-c9ab9893ab4c",
+              "document_revision": 1,
+              "stage": "brief"
+            },
+            "event_id": "task_session_event_752965db5c9a87770cd6afb5b9",
+            "payload": {
+              "type": "creation.stage",
+              "label": "Action started",
+              "status": "running",
+              "review": false
+            },
+            "schema_version": 1,
+            "sequence": 6,
+            "task_session_id": "task_session_164432948d62450aba0a191721",
+            "timestamp": "2026-10-07T08:04:51.736Z"
+          },
+          {
+            "creation": {
+              "event_id": "486a6a96-437f-4b95-ad9d-cd69efc4c346",
+              "document_revision": 1,
+              "stage": "brief"
+            },
+            "event_id": "task_session_event_e9982af28f2c589ca2a312745d",
+            "payload": {
+              "type": "creation.stage",
+              "label": "Action running",
+              "status": "running",
+              "review": false
+            },
+            "schema_version": 1,
+            "sequence": 7,
+            "task_session_id": "task_session_164432948d62450aba0a191721",
+            "timestamp": "2026-10-07T08:05:00.673Z"
+          }
+        ],
+        "created_at": "2026-10-07T08:04:10.450Z",
+        "creation": {
+          "orchestration_budget": {
+            "remaining_model_calls": 127,
+            "remaining_tool_calls": 127,
+            "remaining_active_ms": 1799885
+          },
+          "aggregate_revision": 18,
+          "artifact_previews": {
+            "items": [
+              {
+                "artifact": {
+                  "id": "phase_3174e963fe913b2bfcb0cf94062d92c3a01db29e_visual_0",
+                  "revision": 0
+                },
+                "preview": {
+                  "digest": "9c229118934be30100cd322a7b817796de83a73437eabb67aee7736e86f37a2a",
+                  "id": "art_16abdad91e4250a8d715feea02",
+                  "kind": "image",
+                  "schema_version": 1,
+                  "task_id": "task_a7a3847ea7653a2433202f406a"
+                }
+              },
+              {
+                "artifact": {
+                  "id": "phase_3174e963fe913b2bfcb0cf94062d92c3a01db29e_final_visual_0",
+                  "revision": 0
+                },
+                "preview": {
+                  "digest": "563599219369c087b176c7d7c7d4193d51470b258415ea2550515a0c566b7d4d",
+                  "id": "art_5a886304fa735985094bc54b16",
+                  "kind": "image",
+                  "schema_version": 1,
+                  "task_id": "task_a7a3847ea7653a2433202f406a"
+                }
+              },
+              {
+                "artifact": {
+                  "id": "final_92cb1d4bc561c8bf0baf3e3d4f13689d",
+                  "revision": 0
+                },
+                "preview": {
+                  "digest": "d41102de0296ca803074fbcadf96a53eaf570f9a1ee6996cc57492ee5381da9b",
+                  "id": "art_667e115107cb86cc9fafb9a48e",
+                  "kind": "video",
+                  "schema_version": 1,
+                  "task_id": "task_a7a3847ea7653a2433202f406a"
+                }
+              }
+            ],
+            "offset": 0,
+            "total_count": 3
+          },
+          "confirmations": {
+            "items": [],
+            "offset": 0,
+            "total_count": 0
+          },
+          "creation_id": "work_ba346a607b28dbb4c022e30457",
+          "current_mode": "direct",
+          "current_stage": "final",
+          "document_revision": 3,
+          "phase": "completed",
+          "quality_report": {
+            "status": "current",
+            "report": {
+              "schema_version": 1,
+              "id": "quality_634bd09a6877bab5e22a49a7b0437b02646ee548ef7663385e7d5f06650ddbf9",
+              "task_session_id": "task_session_164432948d62450aba0a191721",
+              "work": {
+                "id": "work_ba346a607b28dbb4c022e30457",
+                "revision": 3,
+                "digest": "0083978e10f2f8a414240a865db30e292029924c7f22938a19dc39e9a39b0bc3",
+                "render_input_digest": "5c7672009ee05dd53b721e544ed150a30cc6c7c2d25a723640202f212da2c717"
+              },
+              "stage": "final",
+              "policy_version": "quality-v1",
+              "created_at": "2026-10-07T08:06:36.643Z",
+              "origin": {
+                "operation_id": "25e17262-fcd5-418e-a8eb-c22e18c16126",
+                "admission_digest": "47135db2ffe4386b19ee5a87e61db37c6115f0eba1399ca79aea34d25d3e9f47",
+                "receipt": {
+                  "digest": "e29bfd7aa6a12d3c0fab207c56ff51914718cc96cce8828ea8dcb1edf85ea666",
+                  "id": "res_f51bf40a8c347f7e561dfeece4",
+                  "schema_version": 1,
+                  "task_id": "task_a7a3847ea7653a2433202f406a"
+                },
+                "publication": {
+                  "kind": "pipeline-run",
+                  "owner_id": "pipeline_991dadcc5c930a9cdd448923dbfbba649efbef158c777450e093769b4a5ef152",
+                  "owner_digest": "d5c2e7bfcd1fccd2d09d6d602ef44fc12f20892e2aa327766861c926bd89bb53"
+                }
+              },
+              "artifacts": [
+                {
+                  "digest": "d41102de0296ca803074fbcadf96a53eaf570f9a1ee6996cc57492ee5381da9b",
+                  "id": "art_667e115107cb86cc9fafb9a48e",
+                  "kind": "video",
+                  "schema_version": 1,
+                  "task_id": "task_a7a3847ea7653a2433202f406a"
+                }
+              ],
+              "findings": [
+                {
+                  "id": "output_profile",
+                  "category": "output-profile",
+                  "source": "hard-check",
+                  "status": "pass",
+                  "targets": [
+                    {
+                      "kind": "work",
+                      "id": "work_ba346a607b28dbb4c022e30457"
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "digest": "d41102de0296ca803074fbcadf96a53eaf570f9a1ee6996cc57492ee5381da9b",
+                      "id": "art_667e115107cb86cc9fafb9a48e",
+                      "kind": "video",
+                      "schema_version": 1,
+                      "task_id": "task_a7a3847ea7653a2433202f406a"
+                    }
+                  ],
+                  "coverage": {
+                    "kind": "complete",
+                    "examined_frames": 90,
+                    "total_frames": 90,
+                    "unobserved": false,
+                    "truncated": false
+                  },
+                  "uncertainty": "none",
+                  "explanation": "Published frame count, dimensions and frame rate match the authored output.",
+                  "remedies": []
+                },
+                {
+                  "id": "timeline_extent",
+                  "category": "timeline",
+                  "source": "hard-check",
+                  "status": "pass",
+                  "targets": [
+                    {
+                      "kind": "work",
+                      "id": "work_ba346a607b28dbb4c022e30457"
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "digest": "d41102de0296ca803074fbcadf96a53eaf570f9a1ee6996cc57492ee5381da9b",
+                      "id": "art_667e115107cb86cc9fafb9a48e",
+                      "kind": "video",
+                      "schema_version": 1,
+                      "task_id": "task_a7a3847ea7653a2433202f406a"
+                    }
+                  ],
+                  "coverage": {
+                    "kind": "complete",
+                    "examined_frames": 90,
+                    "total_frames": 90,
+                    "unobserved": false,
+                    "truncated": false
+                  },
+                  "uncertainty": "none",
+                  "explanation": "Every authored visual core touches the next and covers the exact output extent.",
+                  "remedies": []
+                },
+                {
+                  "id": "decoded_luminance",
+                  "category": "blank-frames",
+                  "source": "hard-check",
+                  "status": "pass",
+                  "targets": [
+                    {
+                      "kind": "work",
+                      "id": "work_ba346a607b28dbb4c022e30457"
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "digest": "d41102de0296ca803074fbcadf96a53eaf570f9a1ee6996cc57492ee5381da9b",
+                      "id": "art_667e115107cb86cc9fafb9a48e",
+                      "kind": "video",
+                      "schema_version": 1,
+                      "task_id": "task_a7a3847ea7653a2433202f406a"
+                    }
+                  ],
+                  "coverage": {
+                    "kind": "complete",
+                    "examined_frames": 90,
+                    "total_frames": 90,
+                    "unobserved": false,
+                    "truncated": false
+                  },
+                  "uncertainty": "none",
+                  "explanation": "No dark or low-information interval under decoded-luminance-v1; this does not assess artistic content.",
+                  "remedies": []
+                },
+                {
+                  "id": "text_title_brand_source",
+                  "category": "text-bounds",
+                  "source": "hard-check",
+                  "status": "pass",
+                  "targets": [
+                    {
+                      "kind": "cue",
+                      "id": "title:brand_source"
+                    }
+                  ],
+                  "interval": {
+                    "time_base": {
+                      "numerator": 1,
+                      "denominator": 30
+                    },
+                    "start_pts": "0",
+                    "end_pts": "90"
+                  },
+                  "evidence": [
+                    {
+                      "digest": "c07870dfc72e190a237d94bbac71b1208cc9b9f65c748eb62dd3d3451d3afbf5",
+                      "id": "res_6b6991de7e6523b95ffea05e43",
+                      "schema_version": 1,
+                      "task_id": "task_a7a3847ea7653a2433202f406a"
+                    }
+                  ],
+                  "coverage": {
+                    "kind": "authored-text",
+                    "examined_ids": [
+                      "title:brand_source"
+                    ],
+                    "expected_ids": [
+                      "title:brand_source"
+                    ]
+                  },
+                  "uncertainty": "none",
+                  "explanation": "All measured fragments of this exact rendered cue fit the output and safe area.",
+                  "remedies": []
+                },
+                {
+                  "id": "text_caption_brand_source",
+                  "category": "text-bounds",
+                  "source": "hard-check",
+                  "status": "pass",
+                  "targets": [
+                    {
+                      "kind": "cue",
+                      "id": "caption:brand_source"
+                    }
+                  ],
+                  "interval": {
+                    "time_base": {
+                      "numerator": 1,
+                      "denominator": 30
+                    },
+                    "start_pts": "0",
+                    "end_pts": "90"
+                  },
+                  "evidence": [
+                    {
+                      "digest": "16f3946bbcc51c44481a6ea7b4a39e5b40865bc9735fe121a9f4377ff6a3dc7c",
+                      "id": "res_d6b3e9e0852f99d67e559640d0",
+                      "schema_version": 1,
+                      "task_id": "task_a7a3847ea7653a2433202f406a"
+                    }
+                  ],
+                  "coverage": {
+                    "kind": "authored-text",
+                    "examined_ids": [
+                      "caption:brand_source"
+                    ],
+                    "expected_ids": [
+                      "caption:brand_source"
+                    ]
+                  },
+                  "uncertainty": "none",
+                  "explanation": "All measured fragments of this exact rendered cue fit the output and safe area.",
+                  "remedies": []
+                },
+                {
+                  "id": "audio_content_unavailable",
+                  "category": "audio-content",
+                  "source": "hard-check",
+                  "status": "not-covered",
+                  "targets": [
+                    {
+                      "kind": "work",
+                      "id": "work_ba346a607b28dbb4c022e30457"
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "digest": "d41102de0296ca803074fbcadf96a53eaf570f9a1ee6996cc57492ee5381da9b",
+                      "id": "art_667e115107cb86cc9fafb9a48e",
+                      "kind": "video",
+                      "schema_version": 1,
+                      "task_id": "task_a7a3847ea7653a2433202f406a"
+                    }
+                  ],
+                  "coverage": {
+                    "kind": "unavailable",
+                    "reason": "No admitted transcription or perceptual audio assessment"
+                  },
+                  "uncertainty": "unknown",
+                  "explanation": "The composition has no audio track. Optional narration and intentional silence are not failures.",
+                  "remedies": []
+                },
+                {
+                  "id": "visual_content_unavailable",
+                  "category": "visual-content",
+                  "source": "hard-check",
+                  "status": "not-covered",
+                  "targets": [
+                    {
+                      "kind": "work",
+                      "id": "work_ba346a607b28dbb4c022e30457"
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "digest": "d41102de0296ca803074fbcadf96a53eaf570f9a1ee6996cc57492ee5381da9b",
+                      "id": "art_667e115107cb86cc9fafb9a48e",
+                      "kind": "video",
+                      "schema_version": 1,
+                      "task_id": "task_a7a3847ea7653a2433202f406a"
+                    }
+                  ],
+                  "coverage": {
+                    "kind": "unavailable",
+                    "reason": "No admitted sampled vision assessment"
+                  },
+                  "uncertainty": "unknown",
+                  "explanation": "Decoded luminance does not establish semantic visual quality or identity consistency.",
+                  "remedies": []
+                }
+              ]
+            }
+          },
+          "recoverable_status": {
+            "code": "completed",
+            "label": "Creation completed"
+          },
+          "schema_version": 1,
+          "task_session_id": "task_session_164432948d62450aba0a191721"
+        },
+        "creation_readiness": {
+          "schema_version": 1,
+          "status": "ready",
+          "issues": []
+        },
+        "creation_parent_allowance": {
+          "schema_version": 1,
+          "owner_id": "df76491ad4efee2a02a188e1a072f163eba9fd522f6c604d3847963bb04d0688",
+          "version": 0,
+          "max_calls": 8,
+          "max_cost_microunits": 0,
+          "cost_policy": {
+            "kind": "unknown_allowed"
+          }
+        },
+        "creation_budget": {
+          "max_calls": 8,
+          "cost_policy": {
+            "kind": "unknown_allowed"
+          }
+        },
+        "creation_document": {
+          "schema_version": 1,
+          "id": "work_ba346a607b28dbb4c022e30457",
+          "revision": 3,
+          "brief": {
+            "title": "Source facts in",
+            "objective": "Create a short silent portrait 1080 by 1920 video with one scene and no narration. Generate it now within my selected direct policy.",
+            "language": "zh-CN",
+            "output": {
+              "schema_version": 1,
+              "width": 1080,
+              "height": 1920,
+              "fps": {
+                "numerator": 30,
+                "denominator": 1
+              },
+              "duration_frames": 90,
+              "duration_tolerance_frames": 0
+            }
+          },
+          "shots": [
+            {
+              "narration": {
+                "schema_version": 1,
+                "parts": [
+                  "A clear source fact leads to a useful next step."
+                ]
+              },
+              "id": "brand_source",
+              "intent": "A clear source fact leads to a useful next step.",
+              "duration_frames": 90,
+              "candidates": [
+                {
+                  "id": "phase_3174e963fe913b2bfcb0cf94062d92c3a01db29e_visual_0",
+                  "revision": 0
+                },
+                {
+                  "id": "phase_3174e963fe913b2bfcb0cf94062d92c3a01db29e_final_visual_0",
+                  "revision": 0
+                }
+              ],
+              "selected_visual": {
+                "id": "phase_3174e963fe913b2bfcb0cf94062d92c3a01db29e_final_visual_0",
+                "revision": 0
+              },
+              "caption": "A clear source fact leads to a useful next step.",
+              "visual_motion": {
+                "kind": "still"
+              },
+              "locked": {
+                "visual": false,
+                "duration": false,
+                "caption": false
+              }
+            }
+          ],
+          "artifacts": [
+            {
+              "id": "phase_3174e963fe913b2bfcb0cf94062d92c3a01db29e_visual_0",
+              "revision": 0,
+              "digest": "9c229118934be30100cd322a7b817796de83a73437eabb67aee7736e86f37a2a",
+              "dependencies": [],
+              "kind": "image",
+              "content": {
+                "digest": "9c229118934be30100cd322a7b817796de83a73437eabb67aee7736e86f37a2a",
+                "id": "art_16abdad91e4250a8d715feea02",
+                "kind": "image",
+                "schema_version": 1,
+                "task_id": "task_a7a3847ea7653a2433202f406a"
+              },
+              "placeholder": {
+                "schema_version": 1,
+                "kind": "storyboard",
+                "phase_id": "phase_3174e963fe913b2bfcb0cf94062d92c3a01db29e"
+              }
+            },
+            {
+              "id": "phase_3174e963fe913b2bfcb0cf94062d92c3a01db29e_final_visual_0",
+              "revision": 0,
+              "digest": "563599219369c087b176c7d7c7d4193d51470b258415ea2550515a0c566b7d4d",
+              "dependencies": [],
+              "kind": "image",
+              "content": {
+                "digest": "563599219369c087b176c7d7c7d4193d51470b258415ea2550515a0c566b7d4d",
+                "id": "art_5a886304fa735985094bc54b16",
+                "kind": "image",
+                "schema_version": 1,
+                "task_id": "task_a7a3847ea7653a2433202f406a"
+              }
+            },
+            {
+              "id": "final_92cb1d4bc561c8bf0baf3e3d4f13689d",
+              "revision": 0,
+              "digest": "d41102de0296ca803074fbcadf96a53eaf570f9a1ee6996cc57492ee5381da9b",
+              "dependencies": [],
+              "kind": "video",
+              "content": {
+                "digest": "d41102de0296ca803074fbcadf96a53eaf570f9a1ee6996cc57492ee5381da9b",
+                "id": "art_667e115107cb86cc9fafb9a48e",
+                "kind": "video",
+                "schema_version": 1,
+                "task_id": "task_a7a3847ea7653a2433202f406a"
+              }
+            }
+          ],
+          "timeline": {
+            "clips": [
+              {
+                "id": "clip_0",
+                "artifact": {
+                  "id": "phase_3174e963fe913b2bfcb0cf94062d92c3a01db29e_final_visual_0",
+                  "revision": 0
+                },
+                "start_frame": 0,
+                "duration_frames": 90,
+                "source_in_frame": 0,
+                "shot_id": "brand_source"
+              }
+            ]
+          },
+          "audio_tracks": [],
+          "resource_bindings": [
+            {
+              "ref": {
+                "id": "onepix-neutral",
+                "kind": "style",
+                "scope": {
+                  "kind": "global"
+                },
+                "revision": 1,
+                "digest": "1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"
+              }
+            }
+          ]
+        },
+        "creation_source_links": [],
+        "creation_source_links_truncated": false,
+        "creation_style_provenance": {
+          "ref": {
+            "id": "onepix-neutral",
+            "kind": "style",
+            "scope": {
+              "kind": "global"
+            },
+            "revision": 1,
+            "digest": "1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"
+          },
+          "source": "product_fallback",
+          "automatic_context_suppressed": false
+        },
+        "display_title": "新任务",
+        "kind": "agent",
+        "last_outcome": "completed",
+        "output_policy": "global",
+        "phase": "idle",
+        "revision": 1,
+        "runs": [
+          {
+            "artifact_available": true,
+            "ordinal": 1,
+            "selected": true,
+            "status": "completed",
+            "task_id": "task_a7a3847ea7653a2433202f406a",
+            "updated_at": "2026-10-07T08:04:55.327Z"
+          }
+        ],
+        "schema_version": 1,
+        "task_session_id": "task_session_164432948d62450aba0a191721",
+        "updated_at": "2026-10-07T08:04:55.327Z"
+      }
+    },
+    "at": 1791360401335
+  }
+}

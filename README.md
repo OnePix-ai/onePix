@@ -282,34 +282,37 @@ startup, performance, and stability reports before attestation.
 
 ## Agent-Assisted Creation
 
-Direct and Agent are peer creation entrances. Direct accepts explicit
-parameters; Agent turns a natural-language outcome into a reviewed plan, then
-uses a bounded manager/worker run to invoke only Skill-admitted commands. Both
-paths converge on the same deterministic Pipeline. See
-[Agent-native Generation](docs/agent-planning.md) for command, file, approval,
-completion, Provider, recovery, and CLI boundaries.
+Manual one-click creation and Agent creation use the same work documents,
+resource owners and deterministic Pipeline. Agent offers three policies:
+direct completion without mandatory reviews, approval of an exact saved plan
+followed by continuous execution, and interactive creation with the selected
+stage review policy. Current forms, conversation, previews and settings remain
+the entry surfaces. See [Agent creation and resources](docs/agent-planning.md)
+for authority, files, research, recovery and CLI boundaries.
 
-The Agent catalog contains eight executable declarative Skills and eleven
-CLI-visible commands across render styles, Memory, Knowledge, and Skills. Task
-templates are no longer a managed capability; creating from a similar task is
-a history-owned, typed creation preset. Manual RPC and Agent commands share one Utility-owned configuration
-service. Configuration changes use bounded snapshot -> typed DAG ->
-digest-bound approval -> deterministic manager/workers; this release adds no
-conversational settings UI, arbitrary workflow synthesis, mid-run approval
-resume, auto-activation, or independent mutation path. File commands remain
-inside the allocated run workspace, and Pipeline nodes stay internal unless
-they have a stable standalone schema and an owned application port.
-AgentRun snapshots are durable before observable events; automatic settlement
-needs two distinct successful runs with the same trusted structural facts, and
-can activate only Memory (Knowledge stays disabled; Skills stay declarative
-drafts).
+Styles describe presentation, Knowledge supplies source evidence, Memory holds
+stable preferences, and Skills describe bounded methods. Their versioned
+catalogs and validation/publication lifecycles are shared by settings and
+authorized Agent conversation; there is no fixed catalog count. Custom Skills
+require execution/judgement evidence before publication. System resources stay
+read-only, and updates to current defaults do not rewrite historical work pins.
+Authorized ordinary resource/file/research conversations can preserve a waiting
+review or completed video without automatically generating another video.
 
-Inspect the executable Skill/command catalog or validate an
-`AgentRunRequestV1` JSON artifact without executing effects:
+Desktop Utility and the delivered CLI instantiate the shared
+`@onepix/node-engine` host. Durable versioned intents bind the original message,
+work, model decision, operation and receipt to finite cumulative authority.
+UNKNOWN operations retain their original allowance and are lookup-only on
+recovery. Registered research/import owners can collect permitted source
+content into task resources; models receive no unrestricted filesystem,
+browser, Provider-secret or media-kernel access.
+
+Validate a current command request without effects, or inspect paginated
+capabilities through an explicitly configured local host:
 
 ```bash
-pnpm agent:cli capabilities
-pnpm agent:cli validate path/to/run-request.json
+pnpm agent:cli validate create path/to/create-request.json
+pnpm agent:cli --host path/to/installation.json capabilities
 ```
 
 Run the consolidated Release Hardening/Agent Creation local candidate gate from a clean commit:

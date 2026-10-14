@@ -7,7 +7,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./provider-profile-id": "./src/provider/profile-id.ts"
+    "./provider-profile-id": "./src/provider/profile-id.ts",
+    "./image-configuration": "./src/generation/image-configuration.ts",
+    "./provider-snapshot-id": "./src/provider/snapshot-id.ts"
   },
   "dependencies": {
     "@onepix/application": "workspace:*",

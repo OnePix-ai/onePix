@@ -11,7 +11,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
-import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
+import { onePixElectronArgs, waitForInitializedTask, observeElectronProcess } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
@@ -117,7 +117,7 @@ async function crashUtility(app: ElectronApplication): Promise<void> {
 async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
   try {
     const text = await readFile(
-      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter(Boolean).map(
@@ -200,7 +200,7 @@ async function waitForStage(
   await expect.poll(async () => {
     try {
       const journal = await readFile(
-        join(profilePath, "home", ".onepix", "data", "tasks", taskId, "events.ndjson"),
+        join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks", taskId, "events.ndjson"),
         "utf8",
       );
       return journal.split("\n").some((line) => {
@@ -270,6 +270,12 @@ async function layoutSnapshot(page: Page): Promise<{
     const clippedControls = [...document.querySelectorAll<HTMLElement>(
       "button, input, select, textarea, video",
     )].flatMap((control) => {
+      // Closed disclosure content can retain layout geometry without being visible.
+      // Inspect every ancestor so an inner summary cannot escape an outer fold.
+      for (let ancestor: HTMLElement | null = control; ancestor; ancestor = ancestor.parentElement) {
+        if (ancestor instanceof HTMLDetailsElement && !ancestor.open &&
+          !ancestor.querySelector(":scope > summary")?.contains(control)) return [];
+      }
       const box = control.getBoundingClientRect();
       return box.left < -0.5 || box.right > document.documentElement.clientWidth + 0.5
         ? [control.getAttribute("aria-label") ?? control.textContent?.trim() ?? control.tagName]
@@ -312,6 +318,7 @@ async function expectNonblankScreenshot(
 test("runs Digital Human product, custom, cancellation, and recovery offline", async ({}, testInfo) => {
   test.setTimeout(480_000);
   let electronApp: ElectronApplication | undefined;
+  let flushObservation = async () => {};
   const profilePath = testInfo.outputPath("digital-human-profile");
   await rm(profilePath, { force: true, recursive: true });
   await mkdir(profilePath, { recursive: true });
@@ -328,10 +335,12 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
         ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_LOCAL_TASK_FIXTURES: "1",
       },
       timeout: 20_000,
     });
     electronApp = app;
+    flushObservation = observeElectronProcess(app, profilePath);
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
@@ -350,6 +359,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Product name", "OnePix Camera");
     await replaceText(page, "Narration", "A supplied product narration.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 1);
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
     expect(exactFirstStart.providerSnapshotId)
@@ -439,6 +449,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await directVoice.fill("digital-human-voice");
     const startsBeforeDirectVoice = (await diagnostics(app)).taskStarts.length;
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, startsBeforeDirectVoice + 1);
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
       .toBe(startsBeforeDirectVoice + 1);
     const directVoiceStart = (await diagnostics(app)).taskStarts.at(-1)!;
@@ -456,6 +467,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     const startsBeforeCancel = (await diagnostics(app)).taskStarts.length;
     await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
+    await waitForInitializedTask(app, profilePath, startsBeforeCancel + 1);
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
       .toBe(startsBeforeCancel + 1);
     await selectGeneratedVersion(page, 2);
@@ -471,6 +483,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     const startsBeforeCrash = (await diagnostics(app)).taskStarts.length;
     await page.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
+    await waitForInitializedTask(app, profilePath, startsBeforeCrash + 1);
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
       .toBe(startsBeforeCrash + 1);
     await selectGeneratedVersion(page, 3);
@@ -499,6 +512,13 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await page.screenshot({ path: wideScreenshot, scale: "css" });
     await expectNonblankScreenshot(wideScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
+    await expect(page.locator(".workspace-root")).toHaveAttribute("data-viewport", "compact");
+    const continuation = page.locator("details.creation-intent");
+    const nextIntent = continuation.locator('textarea[aria-label="新一轮修改要求"]');
+    await expect(continuation).toHaveCount(1);
+    await expect(continuation).toHaveJSProperty("open", false);
+    await expect(nextIntent).toBeAttached();
+    await expect(nextIntent).toBeHidden();
     expect(await layoutSnapshot(page)).toEqual({
       activityInOutputPanel: false,
       blankMain: false,
@@ -510,6 +530,21 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     const compactScreenshot = testInfo.outputPath("digital-human-390x844.png");
     await page.screenshot({ path: compactScreenshot, scale: "css" });
     await expectNonblankScreenshot(compactScreenshot, 390, 844);
+
+    await continuation.locator(":scope > summary").click();
+    await expect(continuation).toHaveJSProperty("open", true);
+    await expect(nextIntent).toBeVisible();
+    expect(await layoutSnapshot(page)).toEqual({
+      activityInOutputPanel: false,
+      blankMain: false,
+      clippedControls: [],
+      overflow: false,
+      sourceModeOverlap: false,
+    });
+    await nextIntent.scrollIntoViewIfNeeded();
+    const expandedScreenshot = testInfo.outputPath("digital-human-390x844-continued.png");
+    await page.screenshot({ path: expandedScreenshot, scale: "css" });
+    await expectNonblankScreenshot(expandedScreenshot, 390, 844);
 
     const visibleSurface = await page.evaluate(() => [
       document.body.textContent ?? "",
@@ -578,5 +613,6 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     }
   } finally {
     await electronApp?.close().catch(() => undefined);
+    await flushObservation();
   }
 });

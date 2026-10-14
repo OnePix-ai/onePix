@@ -1,3 +1,10 @@
+import {selectImageGenerationSize} from "@onepix/model-ports";
+import {productionNarrationEnabled} from "../../production-plan.js";
+import {canonicalCreationValue} from "@onepix/application";
+import {continuityWorkflowProjection,continuityVisualProjection,continuityVoicePin,continuitySpeechProjection} from "../../continuity-inputs.js";
+import { materializePipelineEffects, selectedEffectSources } from "../../pipeline-effects.js";
+import { materializePipelineMusic } from "../../pipeline-music.js";
+import { standardAuthoringPlan } from "../authoring-plan.js";
 import type {
   JsonObject,
   PipelineStepRuntime,
@@ -9,12 +16,7 @@ import {
   type StoryboardFrame,
 } from "@onepix/domain";
 import {
-  imageSummarySchema,
-  isCanonicalVideoProbe,
-  mediaLimits,
   normalizedProbeSchema,
-  planSegment,
-  type MediaJob,
   type NormalizedProbe,
 } from "@onepix/media";
 import {
@@ -46,18 +48,14 @@ import {
   standardPublishedArtifactSchema,
   type StandardAssetPort,
   type StandardPublishedArtifact,
-  type StandardRenderedArtifact,
   type StandardServices,
-  type StandardStaticPublicationRequest,
   type StandardWorkflowPublishedArtifact,
 } from "../services.js";
 import {
-  matchesStandardIntendedArtifact,
   parseStandardInitializedContext,
   parseStandardProducedContext,
   standardFrameOperationToken,
   standardPlanningStateFailure,
-  standardSegmentArtifact,
   type StandardInitializedContext,
   type StandardSetupContext,
 } from "./state.js";
@@ -67,10 +65,6 @@ const frameProductionFailure = Object.freeze({
   message: "Standard frame production failed",
   retryable: false,
 });
-
-const renderedArtifactSchema = standardPublishedArtifactSchema.extend({
-  image_summary: imageSummarySchema,
-}).strict();
 
 const workflowPublishedArtifactSchema = standardPublishedArtifactSchema.extend({
   probe: normalizedProbeSchema.nullable(),
@@ -140,18 +134,6 @@ function parseMeasured(
   return published;
 }
 
-function parseRendered(
-  value: unknown,
-  taskId: string,
-): StandardRenderedArtifact {
-  const published = parseOrFail(renderedArtifactSchema, value);
-  requireOwnedArtifact(published.artifact, taskId, ["image"]);
-  if (published.image_summary.sha256 !== published.artifact.digest) {
-    throw frameProductionFailure;
-  }
-  return published;
-}
-
 function parseWorkflowPublished(
   value: unknown,
   taskId: string,
@@ -173,6 +155,7 @@ function inventoryItem(
     operation,
     path: published.path,
     size_bytes: published.size,
+    ...("probe" in published && published.probe ? { probe: published.probe } : {}),
   });
 }
 
@@ -181,13 +164,6 @@ function correlationId(
   operation: "image" | "speech" | "video",
 ): string {
   return `correlation_${standardFrameOperationToken(frameIndex, operation)}`;
-}
-
-function matchesSegmentOutput(
-  artifact: ArtifactRef,
-  job: Extract<MediaJob, { readonly kind: "segment" }>,
-): boolean {
-  return matchesStandardIntendedArtifact(artifact, job.output);
 }
 
 function visualSelection(
@@ -219,34 +195,30 @@ async function resolveCapability(
   }
 }
 
-async function resolveCapabilities(
-  context: StandardSetupContext,
-  services: StandardServices,
-  signal: AbortSignal,
-): Promise<{
-  readonly speech: StandardCapabilityDescriptor;
-  readonly visual: StandardCapabilityDescriptor | undefined;
-}> {
-  const speechSelection = context.input.speech.selection;
-  const speech = await resolveCapability({
-    media_kind: "audio",
-    registry_identity: speechSelection?.workflow_id ?? null,
-    selection: speechSelection,
-  }, services, signal);
-
-  if (context.template_category === "static") {
-    return { speech, visual: undefined };
+async function resolveCapabilities(context: StandardInitializedContext, services: StandardServices, signal: AbortSignal) {
+  const plan = standardAuthoringPlan(context);
+  const speechSelection = context.input.speech?.selection;
+  const speech = plan.shots.some(shot=>productionNarrationEnabled(context.production_plan,shot.id,plan.narration)) ? await resolveCapability({ media_kind: "audio", registry_identity: speechSelection?.workflow_id ?? null, selection: speechSelection }, services, signal) : undefined;
+  const speeches:(StandardCapabilityDescriptor|undefined)[]=[],voiceOutcomes:import("@onepix/application").ContinuityGenerationOutcome[]=[];
+  for(const shot of plan.shots){
+    if(!productionNarrationEnabled(context.production_plan,shot.id,plan.narration)){speeches.push(undefined);continue;}
+    const pin=plan.narration?continuityVoicePin(context,shot.id):undefined;
+    let descriptor=speech;
+    if(pin){
+      descriptor=canonicalCreationValue(pin.selection)===canonicalCreationValue(speech?.selection)?speech:await resolveCapability({media_kind:"audio",registry_identity:pin.selection.workflow_id??null,selection:pin.selection},services,signal);
+      if(!descriptor)throw frameProductionFailure;
+      const projected=continuitySpeechProjection(context,shot.id,descriptor);voiceOutcomes.push(...projected.outcomes);
+      if(!projected.speech)descriptor=speech;
+    }
+    speeches.push(descriptor);
   }
-
-  const selection = visualSelection(context);
-  const registryIdentity = selection?.workflow_id ??
-    (selection === null ? context.template.media_workflow : null);
-  const visual = await resolveCapability({
-    media_kind: context.template_category,
-    registry_identity: registryIdentity,
-    selection,
-  }, services, signal);
-  return { speech, visual };
+  const visuals: (StandardCapabilityDescriptor | undefined)[] = [];
+  for (const shot of plan.shots) {
+    if (shot.source || shot.source_artifact || shot.source_work || shot.visual_kind === "graphic") { visuals.push(undefined); continue; }
+    const selection = shot.selection ?? visualSelection(context);
+    visuals.push(await resolveCapability({ media_kind: shot.visual_kind, registry_identity: selection?.workflow_id ?? null, selection }, services, signal));
+  }
+  return { speech, speeches, voiceOutcomes, visuals };
 }
 
 function isRunningHubWorkflow(
@@ -257,52 +229,6 @@ function isRunningHubWorkflow(
     descriptor.adapter.id === "runninghub" &&
     descriptor.runninghub_eligible
   );
-}
-
-function renderResourceGrants(
-  context: StandardSetupContext,
-  visual: ArtifactRef | undefined,
-): Readonly<Record<string, ArtifactRef | ResourceRef>> {
-  const grants: Record<string, ArtifactRef | ResourceRef> = {};
-  if (
-    context.input.speech.reference_audio !== null &&
-    context.template.compatible_resource_fields.includes("reference_audio")
-  ) {
-    grants.reference_audio = context.input.speech.reference_audio;
-  }
-  if (
-    visual !== undefined &&
-    context.template.compatible_resource_fields.includes("visual")
-  ) {
-    grants.visual = visual;
-  }
-  return grants;
-}
-
-function renderRequest(
-  context: StandardSetupContext,
-  frame: StoryboardFrame,
-  visual: ArtifactRef | undefined,
-): StandardStaticPublicationRequest {
-  const parameters: JsonObject = {
-    ...context.template.default_parameters,
-    ...(context.input.template_params ?? {}),
-    frame_index: frame.index,
-    narration: frame.narration,
-  };
-  return {
-    budget: {
-      max_bytes: mediaLimits.maxPngBytes,
-      max_duration_ms: mediaLimits.renderTimeoutMs,
-      timeout_ms: mediaLimits.renderTimeoutMs,
-    },
-    bundle: context.template.bundle,
-    expected_canvas: context.template.canvas,
-    parameters,
-    purpose: "frame",
-    resource_grants: renderResourceGrants(context, visual),
-    task_id: context.task_id,
-  };
 }
 
 async function collectWorkflow(
@@ -365,7 +291,9 @@ async function speechForFrame(
   signal: AbortSignal,
   runtime: PipelineStepRuntime,
 ): Promise<MeasuredArtifact> {
-  if (descriptor.selection === null) throw frameProductionFailure;
+  const shot=standardAuthoringPlan(context).shots[frame.index]!,projected=continuitySpeechProjection(context,shot.id,descriptor);
+  const speech=projected.speech??context.input.speech;
+  if (descriptor.selection === null || !speech) throw frameProductionFailure;
   if (descriptor.execution === "workflow") {
     const request: Parameters<StandardAssetPort["submitWorkflow"]>[0] = Object.freeze({
       artifacts: [],
@@ -374,13 +302,13 @@ async function speechForFrame(
         format: "wav",
         frame_index: frame.index,
         operation: "speech",
-        speed: context.input.speech.speed,
+        speed: speech.speed,
         text: frame.narration,
-        voice_id: context.input.speech.voice_id,
+        voice_id: speech.voice_id,
       },
-      resources: context.input.speech.reference_audio === null
+      resources: speech.reference_audio === null
         ? []
-        : [context.input.speech.reference_audio],
+        : [speech.reference_audio],
       selection: descriptor.selection,
       task_id: context.task_id,
     });
@@ -403,13 +331,13 @@ async function speechForFrame(
     },
     correlation_id: correlationId(frame.index, "speech"),
     format: "wav",
-    ...(context.input.speech.reference_audio === null
+    ...(speech.reference_audio === null
       ? {}
-      : { reference_audio: context.input.speech.reference_audio }),
-    speed: context.input.speech.speed,
+      : { reference_audio: speech.reference_audio }),
+    speed: speech.speed,
     task_id: context.task_id,
     text: frame.narration,
-    voice: context.input.speech.voice_id,
+    voice: speech.voice_id,
   });
   return parseMeasured(
     await services.assets.synthesizeSpeech({
@@ -429,10 +357,13 @@ async function visualForFrame(
   signal: AbortSignal,
   runtime: PipelineStepRuntime,
 ): Promise<StandardPublishedArtifact> {
-  const kind = context.template_category;
-  if (kind === "static" || frame.image_prompt === null) {
+  const kind = frame.media_type;
+  if (kind === null || frame.image_prompt === null) {
     throw standardPlanningStateFailure;
   }
+  const shot=standardAuthoringPlan(context).shots[frame.index]!;
+  const workflowContinuity=descriptor.execution==="workflow"?continuityWorkflowProjection(context,shot.id,descriptor.reference_inputs):undefined;
+  const continuity=descriptor.execution==="workflow"?{inputs:[],outcomes:workflowContinuity!.outcomes}:continuityVisualProjection(context,shot.id,descriptor.media_kind==="image"?(descriptor.input_roles??[]).filter(role=>role==="reference_image"):descriptor.input_roles??[]);
   const parameters: JsonObject = {
     ...context.template.default_parameters,
     ...(context.input.template_params ?? {}),
@@ -441,16 +372,16 @@ async function visualForFrame(
 
   if (descriptor.execution === "workflow") {
     const request: Parameters<StandardAssetPort["submitWorkflow"]>[0] = Object.freeze({
-      artifacts: [],
+      artifacts: workflowContinuity!.artifacts,
       correlation_id: correlationId(frame.index, kind),
       parameters: {
         ...parameters,
-        height: context.template.canvas.height,
+        height: standardAuthoringPlan(context).output.height,
         operation: kind,
         prompt: frame.image_prompt,
-        width: context.template.canvas.width,
+        width: standardAuthoringPlan(context).output.width,
       },
-      resources: [],
+      resources: workflowContinuity!.resources,
       selection: descriptor.selection,
       task_id: context.task_id,
     });
@@ -467,17 +398,17 @@ async function visualForFrame(
   if (descriptor.selection === null) throw frameProductionFailure;
   const requestValue = {
     correlation_id: correlationId(frame.index, kind),
-    height: context.template.canvas.height,
-    inputs: [],
+    height: standardAuthoringPlan(context).output.height,
+    inputs: continuity.inputs,
     parameters: {},
     prompt: frame.image_prompt,
     selection: descriptor.selection,
     task_id: context.task_id,
-    width: context.template.canvas.width,
+    width: standardAuthoringPlan(context).output.width,
   };
   if (kind === "image") {
     const request: Parameters<StandardAssetPort["generateImage"]>[0] =
-      Object.freeze(requestValue);
+      Object.freeze({...requestValue,...selectImageGenerationSize({width:requestValue.width,height:requestValue.height},descriptor.image_configuration,shot.image_size),inputs:continuity.inputs.filter((input):input is {kind:"reference_image";resource:import("@onepix/domain").ResourceRef}=>input.kind==="reference_image")});
     return parsePublished(
       await services.assets.generateImage(request, signal),
       context.task_id,
@@ -501,98 +432,36 @@ async function completeUnit(
 }
 
 async function produceFrame(
-  context: StandardInitializedContext,
-  frame: StoryboardFrame,
-  descriptors: {
-    readonly speech: StandardCapabilityDescriptor;
-    readonly visual: StandardCapabilityDescriptor | undefined;
-  },
-  services: StandardServices,
-  signal: AbortSignal,
-  runtime: PipelineStepRuntime,
-  progress: StandardProgress,
+  context: StandardInitializedContext, frame: StoryboardFrame,
+  descriptors: { readonly speech: StandardCapabilityDescriptor | undefined; readonly speeches:readonly (StandardCapabilityDescriptor|undefined)[]; readonly visuals: readonly (StandardCapabilityDescriptor | undefined)[] },
+  services: StandardServices, signal: AbortSignal, runtime: PipelineStepRuntime, progress: StandardProgress,
 ): Promise<CompletedFrame> {
-  const speech = await speechForFrame(
-    context,
-    frame,
-    descriptors.speech,
-    services,
-    signal,
-    runtime,
-  );
-  await completeUnit(progress, runtime);
-
-  let visual: StandardPublishedArtifact | undefined;
-  if (context.template_category !== "static") {
-    if (descriptors.visual === undefined) throw standardPlanningStateFailure;
-    visual = await visualForFrame(
-      context,
-      frame,
-      descriptors.visual,
-      services,
-      signal,
-      runtime,
-    );
-    await completeUnit(progress, runtime);
-  }
-
-  const request = renderRequest(context, frame, visual?.artifact);
-  const composed = parseRendered(
-    context.template_category === "static"
-      ? await services.assets.publishStatic(request, signal)
-      : await services.assets.render(request, signal),
-    context.task_id,
-  );
-  await completeUnit(progress, runtime);
-
-  const segmentVisual = context.template_category === "video"
-    ? visual?.artifact
-    : composed.artifact;
-  const segmentJob = planSegment({
-    duration: speech.probe.format.duration,
-    output: standardSegmentArtifact(frame.index, context.task_id),
-    speech: speech.artifact,
-    ...(segmentVisual === undefined ? {} : { visual: segmentVisual }),
-  });
-  const segment = parseMeasured(
-    await services.media.segment(segmentJob, signal),
-    context.task_id,
-    ["video"],
-  );
-  if (
-    !matchesSegmentOutput(segment.artifact, segmentJob) ||
-    !isCanonicalVideoProbe(segment.probe, {
-      audio_channels: segmentJob.audio_channels,
-      duration_ms: segmentJob.duration_ms,
-    })
-  ) {
-    throw frameProductionFailure;
+  const plan = standardAuthoringPlan(context), shot = plan.shots[frame.index]!;
+  const speechDescriptor=descriptors.speeches[frame.index];
+  const speech = speechDescriptor ? await speechForFrame(context, frame, speechDescriptor, services, signal, runtime) : undefined;
+  if (speech) await completeUnit(progress, runtime);
+  let visual: StandardPublishedArtifact;
+  let sourceReceipt: ResourceRef | undefined;
+  if (shot.source || shot.source_artifact || shot.source_work) {
+    if (!services.composition?.materialize || shot.visual_kind === "graphic") throw Error("Original source materialization service is unavailable");
+    const materialized = await services.composition.materialize({ task_id: context.task_id, pipeline_id: "standard", context, kind: shot.visual_kind, source: shot.source ? { kind: "task-resource", ref: shot.source } : shot.source_work ? {kind:"creation-work",original:shot.source_work,target:{role:"visual",shot_id:shot.id}} : { kind: "specialized-output", artifact: shot.source_artifact! } }, signal);
+    sourceReceipt = materialized.source_receipt;
+    visual = shot.visual_kind === "video" ? parseMeasured({ artifact: materialized.artifact, path: materialized.path, size: materialized.size, probe: materialized.probe }, context.task_id, ["video"]) : parsePublished({ artifact: materialized.artifact, path: materialized.path, size: materialized.size }, context.task_id, ["image"]);
+  } else if (shot.visual_kind === "graphic") {
+    if (!services.assets.publishGraphic) throw Error("Deterministic graphic source service is unavailable");
+    visual = parsePublished(await services.assets.publishGraphic({ task_id: context.task_id, frame_index: frame.index, width: plan.output.width, height: plan.output.height }, signal), context.task_id, ["image"]);
+  } else {
+    const descriptor = descriptors.visuals[frame.index];
+    if (!descriptor) throw frameProductionFailure;
+    visual = await visualForFrame(context, frame, descriptor, services, signal, runtime);
   }
   await completeUnit(progress, runtime);
-
-  const completedFrame: StoryboardFrame = {
-    ...frame,
-    audio_path: speech.path,
-    composed_image_path: composed.path,
-    duration: segment.probe.format.duration,
-    image_path: context.template_category === "image"
-      ? visual?.path ?? null
-      : null,
-    video_path: context.template_category === "video"
-      ? visual?.path ?? null
-      : null,
-    video_segment_path: segment.path,
+  const duration = shot.duration_frames * plan.output.fps.denominator / plan.output.fps.numerator;
+  return {
+    frame: { ...frame, audio_path: speech?.path ?? null, composed_image_path: shot.visual_kind === "graphic" ? visual.path : null,
+      duration, image_path: shot.visual_kind === "image" ? visual.path : null, video_path: shot.visual_kind === "video" ? visual.path : null, video_segment_path: null },
+    inventory: [...(speech ? [inventoryItem(frame.index, "speech", speech)] : []), { ...inventoryItem(frame.index, shot.visual_kind === "graphic" ? "composed" : "visual", visual), ...(sourceReceipt ? { source_receipt: sourceReceipt } : {}) }],
   };
-  const inventory = [
-    inventoryItem(frame.index, "speech", speech),
-    ...(visual === undefined
-      ? []
-      : [inventoryItem(frame.index, "visual", visual)]),
-    inventoryItem(frame.index, "composed", composed),
-    inventoryItem(frame.index, "segment", segment),
-  ];
-  await completeUnit(progress, runtime);
-  return { frame: completedFrame, inventory };
 }
 
 export async function produceAssets(
@@ -604,12 +473,13 @@ export async function produceAssets(
   try {
     const context = parseStandardInitializedContext(contextValue, runtime);
     const descriptors = await resolveCapabilities(context, services, signal);
-    const dynamic = context.template_category !== "static";
-    const totalWork = context.storyboard.frames.length * (dynamic ? 5 : 4);
+    // Resolve every required role before the first provider effect, even with concurrent shots.
+    const continuity_results=[...descriptors.voiceOutcomes,...standardAuthoringPlan(context).shots.flatMap((shot,index)=>{const descriptor=descriptors.visuals[index];return descriptor?.execution==="workflow"?continuityWorkflowProjection(context,shot.id,descriptor.reference_inputs).outcomes:descriptor?continuityVisualProjection(context,shot.id,descriptor.media_kind==="image"?(descriptor.input_roles??[]).filter(role=>role==="reference_image"):descriptor.input_roles??[]).outcomes:[];})];
+    const totalWork = context.storyboard.frames.length + standardAuthoringPlan(context).shots.filter(shot=>productionNarrationEnabled(context.production_plan,shot.id,standardAuthoringPlan(context).narration)).length + Number(context.input.bgm.mode !== "none") + selectedEffectSources(context.input.authoring).length;
     const progress = new StandardProgress(totalWork);
     const limit =
-      isRunningHubWorkflow(descriptors.speech) ||
-      isRunningHubWorkflow(descriptors.visual)
+      descriptors.speeches.some(isRunningHubWorkflow) ||
+      descriptors.visuals.some(isRunningHubWorkflow)
         ? context.input.execution.runninghub_concurrency
         : 1;
     const completed = await orderedMapBounded(
@@ -628,6 +498,9 @@ export async function produceAssets(
     );
     const frames = completed.map(({ frame }) => frame);
     const inventory = completed.flatMap(({ inventory: items }) => items);
+    const music = await materializePipelineMusic(context, "standard", services.composition, signal);
+    if (music) { inventory.push(music); await completeUnit(progress, runtime); }
+    for (const effect of await materializePipelineEffects(context, "standard", services.composition, signal)) { inventory.push(effect); await completeUnit(progress, runtime); }
     const storyboard = {
       ...context.storyboard,
       frames,
@@ -638,6 +511,7 @@ export async function produceAssets(
     };
     const parsed = standardContextSchema.safeParse({
       ...context,
+      ...(continuity_results.length?{continuity_results}:{}),
       inventory,
       progress: { completed_work: totalWork, total_work: totalWork },
       storyboard,

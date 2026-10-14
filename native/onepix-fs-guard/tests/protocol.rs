@@ -6,11 +6,11 @@ fn i(n: u64, b: &str) -> InputFrame {
 fn token_ack_is_required_and_mismatch_closes() {
     let mut m = ProtocolMachine::new();
     assert!(matches!(
-        m.accept(i(0, r#""type":"hello","protocol_version":"1.1""#)),
+        m.accept(i(0, r#""type":"hello","protocol_version":"2.0""#)),
         Ok(Action::Emit(_))
     ));
     let digest = "a".repeat(64);
-    let a=m.accept(i(1,&format!(r#""type":"publish","project_id":"p","task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"{digest}""#))).unwrap();
+    let a=m.accept(i(1,&format!(r#""type":"publish","project_id":"p","task_id":"t","output_owner_task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"{digest}""#))).unwrap();
     let Action::AcquireLease { token, .. } = a else {
         panic!()
     };
@@ -33,7 +33,7 @@ fn token_ack_is_required_and_mismatch_closes() {
 #[test]
 fn rejects_duplicate_and_unsafe_paths() {
     assert!(parse_input_line(
-        r#"{"frame_sequence":0,"frame_sequence":1,"type":"hello","protocol_version":"1.1"}"#
+        r#"{"frame_sequence":0,"frame_sequence":1,"type":"hello","protocol_version":"2.0"}"#
     )
     .is_err());
     let h = "a".repeat(64);
@@ -61,7 +61,7 @@ fn raw_line_counts_newline_and_eof_exactly() {
 }
 #[test]
 fn output_budget_is_fallible_and_terminal() {
-    let hello = i(0, r#""type":"hello","protocol_version":"1.1""#);
+    let hello = i(0, r#""type":"hello","protocol_version":"2.0""#);
     let mut probe = ProtocolMachine::new();
     let size = match probe.accept(hello.clone()).unwrap() {
         Action::Emit(frame) => serde_json::to_vec(&frame).unwrap().len() as u64 + 1,
@@ -75,7 +75,7 @@ fn output_budget_is_fallible_and_terminal() {
         Err(GuardError::OutputBudgetExceeded)
     ));
     assert!(matches!(
-        small.accept(i(0, r#""type":"hello","protocol_version":"1.1""#)),
+        small.accept(i(0, r#""type":"hello","protocol_version":"2.0""#)),
         Err(GuardError::TerminalFrame)
     ));
 }
@@ -84,11 +84,11 @@ fn output_budget_is_fallible_and_terminal() {
 fn mutation_lease_keepalive_is_strictly_sequenced_and_acknowledged() {
     let mut machine = ProtocolMachine::new_lease();
     assert!(matches!(
-        machine.accept(i(0, r#""type":"hello","protocol_version":"1.1""#)),
+        machine.accept(i(0, r#""type":"hello","protocol_version":"2.0""#)),
         Ok(Action::Emit(OutputFrame::Ready {
             frame_sequence: 0,
             protocol_version,
-        })) if protocol_version == "1.1"
+        })) if protocol_version == "2.0"
     ));
     let Action::AcquireMutationLease { token, .. } = machine
         .accept(i(1, r#""type":"lease","project_id":"project-a""#))
@@ -133,7 +133,7 @@ fn mutation_lease_keepalive_rejects_wrong_state_order_duplicates_and_extra_keys(
 
     let mut before_lease = ProtocolMachine::new_lease();
     before_lease
-        .accept(i(0, r#""type":"hello","protocol_version":"1.1""#))
+        .accept(i(0, r#""type":"hello","protocol_version":"2.0""#))
         .unwrap();
     assert!(matches!(
         before_lease.accept(i(1, r#""type":"keepalive""#)),
@@ -161,7 +161,7 @@ fn mutation_lease_keepalive_rejects_wrong_state_order_duplicates_and_extra_keys(
 fn held_mutation_lease() -> ProtocolMachine {
     let mut machine = ProtocolMachine::new_lease();
     machine
-        .accept(i(0, r#""type":"hello","protocol_version":"1.1""#))
+        .accept(i(0, r#""type":"hello","protocol_version":"2.0""#))
         .unwrap();
     let Action::AcquireMutationLease { token, .. } = machine
         .accept(i(1, r#""type":"lease","project_id":"project-a""#))
@@ -176,4 +176,28 @@ fn held_mutation_lease() -> ProtocolMachine {
         })
         .unwrap();
     machine
+}
+
+#[test]
+fn publication_requires_an_independent_valid_output_owner() {
+    let digest = "a".repeat(64);
+    let missing = format!(r#"{{"frame_sequence":1,"type":"publish","project_id":"p","task_id":"run","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"{digest}"}}"#);
+    assert!(parse_input_line(&missing).is_err());
+    for owner in ["../escape", "", "a/b"] {
+        let mut machine = ProtocolMachine::new();
+        machine.accept(i(0, r#""type":"hello","protocol_version":"2.0""#)).unwrap();
+        let frame = format!(r#""type":"publish","project_id":"p","task_id":"run","output_owner_task_id":"{owner}","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"{digest}""#);
+        assert!(matches!(machine.accept(i(1, &frame)), Err(GuardError::MalformedFrame)));
+    }
+}
+#[test]
+fn native_identity_keeps_every_bit_with_a_platform_tag() {
+    use onepix_fs_guard::platform::{opaque, FileIdentity};
+    let value = FileIdentity { volume: 0xfedcba9876543210, mount: 7,
+        file: [0x80,0xff,1,2,3,4,5,6,7,8,9,10,11,12,13,0xfe] };
+    let tag = if cfg!(windows) { "windows" } else if cfg!(target_os="macos") { "darwin" } else { "linux" };
+    let expected = if cfg!(windows) {
+        format!("nfi1:{tag}:fedcba9876543210:80ff0102030405060708090a0b0c0dfe")
+    } else { format!("nfi1:{tag}:fedcba9876543210:0000000000000007:80ff0102030405060708090a0b0c0dfe") };
+    assert_eq!(opaque(value), expected);
 }

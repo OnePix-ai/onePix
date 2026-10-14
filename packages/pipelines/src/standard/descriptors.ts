@@ -1,3 +1,6 @@
+import {imageGenerationConstraintsSchema} from "@onepix/model-ports";
+import {workflowReferenceInputsSchema} from "@onepix/model-ports";
+import {speechConfigurationSchema} from "@onepix/model-ports";
 import {
   capabilitySelectionSchema,
   standardSafeJsonRecordSchema,
@@ -58,6 +61,9 @@ const standardCapabilitySelectionSchema = capabilitySelectionSchema.extend({
 }).strict();
 
 const standardDirectCapabilityDescriptorSchema = z.object({
+  image_configuration:imageGenerationConstraintsSchema.optional(),
+  speech_configuration:speechConfigurationSchema.optional(),
+  input_roles:z.array(z.enum(["reference_image","first_frame","last_frame","reference_audio","first_clip","reference_video","driving_audio"])).max(16).optional(),
   adapter: adapterIdentitySchema,
   execution: z.literal("direct"),
   media_kind: z.enum(["audio", "image", "video"]),
@@ -68,7 +74,10 @@ const standardDirectCapabilityDescriptorSchema = z.object({
 }).strict();
 
 const standardWorkflowCapabilityDescriptorSchema = z.object({
+  speech_configuration:speechConfigurationSchema.optional(),
+  input_roles:z.array(z.enum(["reference_image","first_frame","last_frame","reference_audio","first_clip","reference_video","driving_audio"])).max(16).optional(),
   adapter: adapterIdentitySchema,
+  reference_inputs:workflowReferenceInputsSchema.optional(),
   execution: z.literal("workflow"),
   media_kind: z.enum(["audio", "image", "video"]),
   registry_identity: standardRegistryIdentitySchema,

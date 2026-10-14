@@ -1,3 +1,4 @@
+import {imageGenerationConstraintsSchema} from "./image-configuration.js";
 import { z } from "zod";
 
 import {
@@ -31,6 +32,7 @@ export const imageGenerationInputSchema = z.object({
 export type ImageGenerationInput = z.infer<typeof imageGenerationInputSchema>;
 
 export const imageGenerationRequestSchema = z.object({
+  dimension_constraints:imageGenerationConstraintsSchema.optional(),
   correlation_id: correlationIdSchema,
   height: dimensionSchema,
   inputs: z.array(imageGenerationInputSchema).max(16),

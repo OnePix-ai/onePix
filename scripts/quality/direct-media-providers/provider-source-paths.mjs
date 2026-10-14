@@ -24,6 +24,7 @@ export const DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/node/untrusted-snapshot.ts",
   "packages/provider-adapters/src/node/utility-media-http-boundary.ts",
   "packages/provider-adapters/src/openai-image/adapter.ts",
+  "packages/provider-adapters/src/openai-image/configuration.ts",
   "packages/provider-adapters/src/openai-image/index.ts",
   "packages/provider-adapters/src/openai-image/registration.ts",
   "packages/provider-adapters/src/openai-image/schemas.ts",

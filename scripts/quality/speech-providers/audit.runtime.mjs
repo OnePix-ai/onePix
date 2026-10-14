@@ -212,6 +212,7 @@ export async function scanSpeechProvidersProductionSources(repositoryRoot) {
   const roots = [
     join(repositoryRoot, "apps", "desktop", "src"),
     join(repositoryRoot, "packages", "provider-adapters", "src"),
+    join(repositoryRoot, "packages", "node-engine", "src"),
   ];
   let files = 0;
   let bytes = 0;

@@ -1,0 +1,53 @@
+import { createHash } from "node:crypto";
+import { projectCreationJournalPage } from "@onepix/agent-execution";
+import { creationJournalEventSchema, type CreationJournalEventV1, type CreationJournalStore } from "@onepix/agent-contracts";
+import { taskConversationEventSchema, taskSessionIdSchema, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
+import type { TaskConversationPage, TaskConversationPageQuery, TaskConversationStore } from "@onepix/application";
+
+export function isCreationConversationEvent(event: CreationJournalEventV1): boolean {
+  const p=event.payload;
+  return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" ||
+    p.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(p.text) ||
+    ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation"].includes(p.type) ||
+    p.type === "model.decision" && p.decision.type === "submit_review";
+}
+
+/** Shared by page presentation and original-message evidence; internal notices are not user messages. */
+export function projectCreationConversationEvent(raw: CreationJournalEventV1): TaskConversationEventV1 | undefined {
+  const event = creationJournalEventSchema.parse(raw), payload = event.payload;
+  // Internal control text contains authority data and is deliberately not displayed.
+  const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text}).items[0];
+  const visible = payload.type === "user.message" ? { type: "user.message", message: payload.text }
+    : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
+    : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: "process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
+    : payload.type === "model.failure" && /^Model request failed: [A-Z_]+$/u.test(payload.message) ? {type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",reason:"model_request_failed",retryable:payload.message==="Model request failed: RATE_LIMITED"}
+    : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined}
+    : undefined;
+  if (!visible) return undefined;
+  return taskConversationEventSchema.parse({
+    schema_version: 1, task_session_id: event.task_session_id,
+    creation:{event_id:event.event_id,document_revision:event.document_revision,stage:event.stage},
+    event_id: `task_session_event_${createHash("sha256").update(JSON.stringify(event.event_id)).digest("hex").slice(0, 26)}`,
+    sequence: event.sequence, timestamp: event.timestamp, payload: visible,
+  });
+}
+
+/** Reads the original guarded creator journal without copying it into another conversation store. */
+export class CreationConversationReader implements Pick<TaskConversationStore, "page"> {
+  readonly #journal: Required<Pick<CreationJournalStore, "visit">>;
+  constructor(journal: Required<Pick<CreationJournalStore, "visit">>) { this.#journal = journal; }
+  async page(rawTask: TaskSessionId, query: TaskConversationPageQuery = {}): Promise<TaskConversationPage> {
+    const task = taskSessionIdSchema.parse(rawTask), after = query.after_sequence ?? -1, limit = query.limit ?? 50;
+    if (!Number.isSafeInteger(after) || after < -1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("creation_conversation_invalid_query");
+    const items: TaskConversationEventV1[] = [];
+    let previous = -1, more = false;
+    await this.#journal.visit(task, raw => {
+      const event = creationJournalEventSchema.parse(raw);
+      if (event.task_session_id !== task || event.sequence <= previous) throw new Error("creation_conversation_invalid_source");
+      previous = event.sequence;
+      if (event.sequence <= after || !isCreationConversationEvent(event)) return;
+      if (items.length < limit) items.push(projectCreationConversationEvent(event)!); else more = true;
+    });
+    return { items, ...(more ? { next_cursor: items.at(-1)!.sequence } : {}) };
+  }
+}

@@ -3,8 +3,14 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createScanner, SyntaxKind, type Scanner } from "typescript/unstable/ast";
-import { describe, expect, it } from "vitest";
+import {
+  isCallExpression, isExportDeclaration, isExternalModuleReference, isIdentifier,
+  isImportDeclaration, isImportEqualsDeclaration, isImportExpression, isImportTypeNode,
+  isLiteralTypeNode, isStringLiteral, type Node,
+} from "typescript/unstable/ast";
+import { API } from "typescript/unstable/sync";
+import { createVirtualFileSystem } from "typescript/unstable/fs";
+import { afterAll, describe, expect, it } from "vitest";
 
 interface PackageBoundary {
   readonly allowedImports?: ReadonlySet<string>;
@@ -138,94 +144,68 @@ async function sourceFiles(
   return nested.flat();
 }
 
-interface ScannedToken {
-  readonly kind: SyntaxKind;
-  readonly text: string;
-  readonly value: string;
-}
+// The scanner needs syntax only, not module resolution or type checking. Both
+// script kinds stay virtual under this invocation's TMPDIR; the native AST API
+// is shared for the worker and is closed after its tests finish.
+const syntaxConfig = join(tmpdir(), "onepix-boundary-syntax", "tsconfig.json");
+const syntaxTs = join(dirname(syntaxConfig), "source.ts");
+const syntaxTsx = join(dirname(syntaxConfig), "source.tsx");
+const syntaxFs = createVirtualFileSystem({
+  [syntaxConfig]: JSON.stringify({
+    compilerOptions: { noLib: true, noResolve: true },
+    files: [syntaxTs, syntaxTsx],
+  }),
+  [syntaxTs]: "",
+  [syntaxTsx]: "",
+});
+let syntaxApi: API | undefined;
+let syntaxProjectOpened = false;
+afterAll(() => syntaxApi?.close());
 
-function scanTokens(source: string): readonly ScannedToken[] {
-  const scanner: Scanner = createScanner(true, undefined, source);
-  const tokens: ScannedToken[] = [];
-  const expressionEndTokens = new Set<SyntaxKind>([
-    SyntaxKind.BigIntLiteral,
-    SyntaxKind.CloseBraceToken,
-    SyntaxKind.CloseBracketToken,
-    SyntaxKind.CloseParenToken,
-    SyntaxKind.FalseKeyword,
-    SyntaxKind.Identifier,
-    SyntaxKind.MinusMinusToken,
-    SyntaxKind.NoSubstitutionTemplateLiteral,
-    SyntaxKind.NullKeyword,
-    SyntaxKind.NumericLiteral,
-    SyntaxKind.PlusPlusToken,
-    SyntaxKind.PrivateIdentifier,
-    SyntaxKind.StringLiteral,
-    SyntaxKind.ThisKeyword,
-    SyntaxKind.TrueKeyword,
-  ]);
-  let previous: SyntaxKind | undefined;
-  for (;;) {
-    let kind = scanner.scan();
-    if (
-      (kind === SyntaxKind.SlashToken || kind === SyntaxKind.SlashEqualsToken) &&
-      (previous === undefined || !expressionEndTokens.has(previous))
-    ) {
-      kind = scanner.reScanSlashToken();
-    }
-    if (kind === SyntaxKind.EndOfFile) {
-      break;
-    }
-    tokens.push({ kind, text: scanner.getTokenText(), value: scanner.getTokenValue() });
-    previous = kind;
+function importsFromSource(source: string, fileName = "source.ts"): readonly string[] {
+  const syntaxFile = fileName.endsWith(".tsx") ? syntaxTsx : syntaxTs;
+  if (syntaxFs.writeFile === undefined) throw new TypeError("Virtual syntax writer is missing");
+  syntaxFs.writeFile(syntaxFile, source);
+  const api = syntaxApi ??= new API({ cwd: tmpdir(), fs: syntaxFs });
+  api.clearSourceFileCache();
+  const snapshot = api.updateSnapshot(syntaxProjectOpened
+    ? { fileChanges: { invalidateAll: true } }
+    : { openProjects: [syntaxConfig], fileChanges: { invalidateAll: true } });
+  syntaxProjectOpened = true;
+  try {
+    const parsed = snapshot.getProject(syntaxConfig)?.program.getSourceFile(syntaxFile);
+    if (parsed === undefined) throw new TypeError("Syntax source could not be parsed");
+    if (parsed.text !== source) throw new TypeError("Syntax source content is stale");
+    const imports = new Set<string>();
+    const add = (argument: Node | undefined, dynamic = false): void => {
+      if (argument === undefined || !isStringLiteral(argument)) {
+        throw new TypeError(dynamic
+          ? "Dynamic imports must use string literals"
+          : "Module imports must use string literals");
+      }
+      imports.add(argument.text);
+    };
+    const visit = (node: Node): void => {
+      if (isImportDeclaration(node)) {
+        add(node.moduleSpecifier);
+      } else if (isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
+        add(node.moduleSpecifier);
+      } else if (isImportEqualsDeclaration(node) && isExternalModuleReference(node.moduleReference)) {
+        add(node.moduleReference.expression);
+      } else if (isImportTypeNode(node)) {
+        add(isLiteralTypeNode(node.argument) ? node.argument.literal : undefined);
+      } else if (isCallExpression(node) && isImportExpression(node.expression)) {
+        add(node.arguments[0], true);
+      } else if (isCallExpression(node) && isIdentifier(node.expression) && node.expression.text === "require") {
+        add(node.arguments[0]);
+      }
+      node.forEachChild(visit);
+    };
+    visit(parsed);
+    return [...imports];
+  } finally {
+    snapshot.dispose();
   }
-  return tokens;
-}
-
-function importsFromSource(source: string): readonly string[] {
-  const imports = new Set<string>();
-  const tokens = scanTokens(source);
-  for (const [index, token] of tokens.entries()) {
-    if (token.kind !== SyntaxKind.ImportKeyword && token.kind !== SyntaxKind.ExportKeyword) {
-      continue;
-    }
-    const next = tokens[index + 1];
-    const following = tokens[index + 2];
-    if (token.kind === SyntaxKind.ImportKeyword && next?.kind === SyntaxKind.OpenParenToken) {
-      if (following?.kind !== SyntaxKind.StringLiteral) {
-        throw new TypeError("Dynamic imports must use string literals");
-      }
-      imports.add(following.value);
-      continue;
-    }
-    if (token.kind === SyntaxKind.ImportKeyword && next?.kind === SyntaxKind.StringLiteral) {
-      imports.add(next.value);
-      continue;
-    }
-    for (let cursor = index + 1; cursor < tokens.length; cursor += 1) {
-      const current = tokens[cursor]!;
-      if (current.kind === SyntaxKind.SemicolonToken) {
-        break;
-      }
-      if (
-        current.kind === SyntaxKind.FromKeyword &&
-        tokens[cursor + 1]?.kind === SyntaxKind.StringLiteral
-      ) {
-        imports.add(tokens[cursor + 1]!.value);
-        break;
-      }
-      if (
-        token.kind === SyntaxKind.ImportKeyword &&
-        current.text === "require" &&
-        tokens[cursor + 1]?.kind === SyntaxKind.OpenParenToken &&
-        tokens[cursor + 2]?.kind === SyntaxKind.StringLiteral
-      ) {
-        imports.add(tokens[cursor + 2]!.value);
-        break;
-      }
-    }
-  }
-  return [...imports];
 }
 
 async function importedModules(
@@ -235,7 +215,7 @@ async function importedModules(
 ): Promise<readonly string[]> {
   const imports = new Set<string>();
   for (const path of await sourceFiles(directory, excludedDirectories)) {
-    for (const specifier of importsFromSource(await readFile(path, "utf8"))) {
+    for (const specifier of importsFromSource(await readFile(path, "utf8"), path)) {
       if (specifier.startsWith(".")) {
         const target = resolve(dirname(path), specifier);
         const displacement = relative(packageRoot, target);
@@ -360,7 +340,7 @@ describe("Deterministic core import scanner", () => {
       }
       const imports = new Set<string>();
       for (const file of files) {
-        for (const specifier of importsFromSource(await readFile(file, "utf8"))) {
+        for (const specifier of importsFromSource(await readFile(file, "utf8"), file)) {
           imports.add(packageName(specifier));
         }
       }
@@ -465,6 +445,7 @@ describe("Deterministic core import scanner", () => {
     expect(media.exports).toEqual({ ".": "./src/index.ts", "./node": "./src/node/index.ts" });
     expect(resources.dependencies).toEqual({
       "@onepix/application": "workspace:*",
+      "@onepix/domain": "workspace:*",
       parse5: "8.0.0",
       postcss: "8.5.6",
       "postcss-value-parser": "4.2.0",
@@ -482,6 +463,52 @@ describe("Deterministic core import scanner", () => {
     expect(modelPorts.exports).toEqual({
       ".": "./src/index.ts",
       "./provider-profile-id": "./src/provider/profile-id.ts",
+      "./image-configuration": "./src/generation/image-configuration.ts",
+      "./provider-snapshot-id": "./src/provider/snapshot-id.ts",
     });
+  });
+});
+
+
+describe("Deterministic module loader recognition", () => {
+  it.each([
+    ["member import", "store.import(record);"],
+    ["nested member import", "host.resources.import(record);"],
+    ["private import", "class Owner { #import(value: unknown) { return value; } accept(value: unknown) { return this.#import(value); } }"],
+    ["public import method", "class Owner { import(value: unknown) { return value; } }"],
+    ["computed member import", 'store["import"](record);'],
+    ["member require", "bindings.require(record); store.require(record);"],
+  ])("ignores the ordinary %s name", (_name, source) => {
+    expect(importsFromSource(source)).toEqual([]);
+  });
+
+  it("discovers every literal module loader without reading methods or strings", () => {
+    expect(importsFromSource(`
+      import type { DomainType } from "@onepix/domain";
+      export type { Value } from "exported-package";
+      import adapter = require("equals-package");
+      const loaded = require("required-package");
+      const lazy = import("dynamic-package");
+      type Imported = import("type-package").Imported;
+      const text = 'import("not-a-module")';
+      const pattern = /import\\("also-not-a-module"\\)/;
+      store.import(value); bindings.require(value);
+    `)).toEqual([
+      "@onepix/domain", "exported-package", "equals-package", "required-package",
+      "dynamic-package", "type-package",
+    ]);
+  });
+
+  it.each([
+    ["dynamic expression", "const loaded = import(providerName);"],
+    ["leading literal dynamic expression", 'const loaded = import("package-" + suffix);'],
+    ["dynamic template", "const loaded = import(`package-${suffix}`);"],
+    ["constant dynamic template", "const loaded = import(`package-name`);"],
+    ["require expression", "const loaded = require(providerName);"],
+    ["leading literal require expression", 'const loaded = require("package-" + suffix);'],
+    ["require template", "const loaded = require(`package-name`);"],
+    ["import-equals expression", "import loaded = require(providerName);"],
+  ])("fails closed for an actual %s loader", (_name, source) => {
+    expect(() => importsFromSource(source)).toThrow(TypeError);
   });
 });

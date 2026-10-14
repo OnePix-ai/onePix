@@ -1,0 +1,294 @@
+{
+  "final_probe": null,
+  "final_video": null,
+  "input": {
+    "authoring": {
+      "narration": false,
+      "output": {
+        "duration_frames": 180,
+        "duration_tolerance_frames": 0,
+        "fps": {
+          "denominator": 1,
+          "numerator": 30
+        },
+        "height": 1920,
+        "schema_version": 1,
+        "width": 1080
+      },
+      "schema_version": 1,
+      "shots": [
+        {
+          "duration_frames": 90,
+          "id": "brand_source",
+          "recipe": {
+            "bundle": {
+              "digest": "8d1fceaeacc456fe69592d2e11341c95c02e455ca58eabc9049e1d4dd1a12bfc",
+              "id": "onepix.1080x1920.video-default",
+              "version": "1.0.0"
+            },
+            "parameters": {
+              "text": "Verify the original source date.",
+              "title": "Original source"
+            }
+          },
+          "visual_kind": "image"
+        },
+        {
+          "duration_frames": 90,
+          "id": "source_followup",
+          "visual_kind": "image"
+        }
+      ],
+      "visual_kind": "image"
+    },
+    "bgm": {
+      "mode": "none",
+      "music": null,
+      "volume": 0
+    },
+    "execution": {
+      "runninghub_concurrency": 1
+    },
+    "mode": "generate",
+    "n_scenes": 2,
+    "narration_max_words": 20,
+    "narration_min_words": 5,
+    "production_phase": {
+      "assessment": {
+        "mode": "local"
+      },
+      "automatic_repair": {
+        "max_attempts_per_input": 1,
+        "remedies": [
+          "text",
+          "source-selection",
+          "trim",
+          "timing",
+          "mix"
+        ],
+        "target_selector": {
+          "kind": "original-canonical-shot-set"
+        }
+      },
+      "final_generation": true,
+      "policy_version": "production-phase-v1",
+      "regeneration": [],
+      "schema_version": 1,
+      "storyboard_proxy": true
+    },
+    "schema_version": 2,
+    "speech": null,
+    "template": {
+      "digest": "732df21df6937ce2aa063cbbc99c2081750a3ee85658f24adeb9b11b99c33b5e",
+      "id": "onepix.1080x1920.image-default",
+      "version": "1.0.0"
+    },
+    "template_params": null,
+    "text": "A silent portrait source-preserving video with two distinct scenes. Use the discovered caption recipe on the source scene and automatic Style layout for the next step.",
+    "text_selection": {
+      "model_id": "entry-model",
+      "profile_id": "provider_profile_0c0c7667da3b42cc8a0edac7e4",
+      "provider_id": "ollama"
+    },
+    "video_fps": 30,
+    "visual": {
+      "max_prompt_words": 60,
+      "min_prompt_words": 30,
+      "model_id": "gpt-image-2",
+      "profile_id": "provider_profile_14c339cb716c4e7ea11ceb62d0",
+      "provider_id": "openai-image"
+    }
+  },
+  "inventory": [],
+  "narrations": [
+    "A clear source fact leads to a useful next step.",
+    "Compare the preserved original date before sharing the source."
+  ],
+  "prepared_recipes": [
+    {
+      "recipe": {
+        "bundle": {
+          "digest": "8d1fceaeacc456fe69592d2e11341c95c02e455ca58eabc9049e1d4dd1a12bfc",
+          "id": "onepix.1080x1920.video-default",
+          "version": "1.0.0"
+        },
+        "caption": "Verify the original source date.",
+        "layout": {
+          "description": "Selected media with a dark lower title and caption panel",
+          "id": "video-caption",
+          "layers": [
+            "media",
+            "title",
+            "caption"
+          ],
+          "regions": {
+            "caption": {
+              "height": 0.13,
+              "width": 0.86,
+              "x": 0.07,
+              "y": 0.78
+            },
+            "media": {
+              "height": 1,
+              "width": 1,
+              "x": 0,
+              "y": 0
+            },
+            "title": {
+              "height": 0.11,
+              "width": 0.86,
+              "x": 0.07,
+              "y": 0.67
+            }
+          }
+        },
+        "overrides": {
+          "caption": {
+            "background": "#17211F",
+            "max_lines": 4,
+            "safe_area": {
+              "bottom": 0.08,
+              "left": 0.06,
+              "right": 0.06,
+              "top": 0.05
+            },
+            "text_color": "#FFFFFF"
+          },
+          "colors": {
+            "accent": "#EF6754",
+            "ink": "#FFFFFF",
+            "muted": "#DFE6E3",
+            "surface": "#17211F"
+          },
+          "composition": {
+            "density": "balanced",
+            "text_align": "left"
+          }
+        },
+        "parameters": {
+          "text": "Verify the original source date.",
+          "title": "Original source"
+        },
+        "policy": "caption-recipe-v1",
+        "schema_version": 1,
+        "title": "Original source"
+      },
+      "target_shot_id": "brand_source"
+    }
+  ],
+  "prepared_style": {
+    "digest": "1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2",
+    "id": "onepix-neutral",
+    "kind": "style",
+    "revision": 1,
+    "scope": {
+      "kind": "global"
+    }
+  },
+  "progress": {
+    "completed_work": 0,
+    "total_work": 1
+  },
+  "provider_snapshot": {
+    "provider_snapshot_id": "provider_snapshot_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "provider_snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "schema_version": 1,
+  "storyboard": {
+    "completed_at": null,
+    "config": {
+      "api_video_params": {
+        "author": "@onePix",
+        "brand": "onePix",
+        "describe": "Agent-ready visual storytelling",
+        "index": "01",
+        "text": "\u628a\u7d20\u6750\u3001\u8282\u594f\u4e0e\u89c2\u70b9\u6574\u7406\u6210\u4e00\u6bb5\u6e05\u6670\u800c\u53ef\u4f20\u9012\u7684\u89c6\u89c9\u53d9\u4e8b\u3002",
+        "title": "\u8ba9\u6bcf\u4e00\u5e27\uff0c\u90fd\u6709\u660e\u786e\u7684\u8868\u8fbe"
+      },
+      "frame_template": "onepix.1080x1920.image-default",
+      "max_image_prompt_words": 60,
+      "max_narration_words": 20,
+      "media_height": 1920,
+      "media_width": 1080,
+      "media_workflow": "workflow.image.default",
+      "min_image_prompt_words": 30,
+      "min_narration_words": 5,
+      "n_storyboard": 2,
+      "ref_audio": null,
+      "task_id": "task_recipe_regression",
+      "template_params": null,
+      "tts_inference_mode": "none",
+      "tts_speed": null,
+      "tts_workflow": null,
+      "video_fps": 30,
+      "voice_id": null
+    },
+    "content_metadata": null,
+    "final_video_path": null,
+    "frames": [
+      {
+        "audio_path": null,
+        "composed_image_path": null,
+        "created_at": "2026-10-07T06:45:52.804Z",
+        "duration": 0,
+        "image_path": null,
+        "image_prompt": "A quiet library table in morning light with an open notebook and a clear handwritten source note beside a cup of tea, warm natural colors, detailed realistic photographic composition, no typography",
+        "index": 0,
+        "media_type": "image",
+        "narration": "A clear source fact leads to a useful next step.",
+        "video_path": null,
+        "video_segment_path": null
+      },
+      {
+        "audio_path": null,
+        "composed_image_path": null,
+        "created_at": "2026-10-07T06:45:52.804Z",
+        "duration": 0,
+        "image_path": null,
+        "image_prompt": "A bright reading room with a large wooden desk and preserved library records beside a sunlit window, soft afternoon shadows across carefully arranged archival folders, natural daylight, detailed realistic photographic composition, no typography",
+        "index": 1,
+        "media_type": "image",
+        "narration": "Compare the preserved original date before sharing the source.",
+        "video_path": null,
+        "video_segment_path": null
+      }
+    ],
+    "title": "Source facts in",
+    "total_duration": 0
+  },
+  "task_id": "task_recipe_regression",
+  "template": {
+    "bundle": {
+      "digest": "732df21df6937ce2aa063cbbc99c2081750a3ee85658f24adeb9b11b99c33b5e",
+      "id": "onepix.1080x1920.image-default",
+      "version": "1.0.0"
+    },
+    "canvas": {
+      "height": 1920,
+      "width": 1080
+    },
+    "category": "image",
+    "compatible_resource_fields": [
+      "visual"
+    ],
+    "default_parameters": {
+      "author": "@onePix",
+      "brand": "onePix",
+      "describe": "Agent-ready visual storytelling",
+      "index": "01",
+      "text": "\u628a\u7d20\u6750\u3001\u8282\u594f\u4e0e\u89c2\u70b9\u6574\u7406\u6210\u4e00\u6bb5\u6e05\u6670\u800c\u53ef\u4f20\u9012\u7684\u89c6\u89c9\u53d9\u4e8b\u3002",
+      "title": "\u8ba9\u6bcf\u4e00\u5e27\uff0c\u90fd\u6709\u660e\u786e\u7684\u8868\u8fbe"
+    },
+    "frame_template": "onepix.1080x1920.image-default",
+    "media_workflow": "workflow.image.default",
+    "visual_prompt_prefix": ""
+  },
+  "template_category": "image",
+  "title": "Source facts in",
+  "visual_prompts": [
+    "A quiet library table in morning light with an open notebook and a clear handwritten source note beside a cup of tea, warm natural colors, detailed realistic photographic composition, no typography",
+    "A bright reading room with a large wooden desk and preserved library records beside a sunlit window, soft afternoon shadows across carefully arranged archival folders, natural daylight, detailed realistic photographic composition, no typography"
+  ],
+  "warnings": [],
+  "workspace_path": "workspaces/task_recipe_regression"
+}

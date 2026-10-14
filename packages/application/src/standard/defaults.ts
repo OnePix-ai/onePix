@@ -1,3 +1,5 @@
+import { defaultProductionPhasePolicy } from "../creation/production-phase-policy.js";
+import { pipelineRecipeAvailable } from "../creation/pipeline-authoring.js";
 import { templateBundleRefSchema, type TemplateBundleRef } from "@onepix/domain";
 
 import {
@@ -61,11 +63,14 @@ export function createStandardInput(
       music,
       volume: draft.bgm?.volume ?? 0.2,
     };
+  const authoring = draft.authoring ?? { schema_version: 1 as const, narration: true, visual_kind: "mode" in draft.visual ? "graphic" as const : "image" as const };
   const shared = {
+    production_phase: draft.production_phase ?? defaultProductionPhasePolicy(),
+    authoring: { ...authoring, ...(authoring.recipe || !draft.template || !pipelineRecipeAvailable(draft.template) ? {} : { recipe: { bundle: draft.template, parameters: draft.template_params ?? {} } }) },
     bgm,
     execution: { runninghub_concurrency: draft.execution?.runninghub_concurrency ?? 1 },
     schema_version: 2 as const,
-    speech: normalizeSpeechInput(draft.speech),
+    speech: authoring.narration ? normalizeSpeechInput(draft.speech!) : null,
     template: draft.template ?? defaultTemplate,
     template_params: draft.template_params ?? null,
     text: draft.text,

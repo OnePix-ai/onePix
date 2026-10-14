@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { artifactRefSchema, sha256Schema } from "./media-ref.js";
 import { onePixErrorRecordSchema } from "./errors.js";
 import {
   historyJsonObjectSchema,
@@ -14,10 +15,15 @@ export const pipelineStages = [
   "determine_title",
   "plan_visuals",
   "initialize_storyboard",
+  "prepare_production",
   "produce_assets",
   "post_production",
   "finalize",
 ] as const;
+
+export const assetAnalysisPipelineStages=["setup_environment","analyze_assets","finalize"] as const;
+
+export const creationCompositionPipelineStages = ["setup_environment", "post_production", "finalize"] as const;
 
 export const digitalHumanPipelineStages = [
   "setup_environment",
@@ -58,6 +64,7 @@ export const pipelineStageSchema = z.enum([
     ...imageToVideoPipelineStages,
     ...actionTransferPipelineStages,
     ...audioTranscriptionPipelineStages,
+    ...assetAnalysisPipelineStages,
   ]),
 ]);
 
@@ -86,6 +93,17 @@ export const pipelineRequestSchema = z
   })
   .strict();
 
+export const pipelineReviewSchema = z.object({
+  schema_version: z.literal(1),
+  phase_id: z.string().min(1).max(128),
+  stage: z.literal("rough_cut"),
+  work: z.object({ id: z.string().min(1).max(128), revision: z.number().int().safe().min(0) }).strict(),
+  request_digest: sha256Schema,
+  checkpoint_digest: sha256Schema,
+  artifacts: z.array(artifactRefSchema).max(256),
+}).strict();
+export type PipelineReviewV1 = z.infer<typeof pipelineReviewSchema>;
+
 const pipelineEventBase = {
   schema_version: z.literal(1),
   sequence: z.number().int().min(0),
@@ -93,6 +111,7 @@ const pipelineEventBase = {
 };
 
 export const pipelineEventSchema = z.discriminatedUnion("type", [
+  z.object({ ...pipelineEventBase, type: z.literal("pipeline.awaiting_review"), review: pipelineReviewSchema }).strict(),
   z
     .object({
       ...pipelineEventBase,

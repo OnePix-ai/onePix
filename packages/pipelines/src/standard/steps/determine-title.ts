@@ -29,6 +29,7 @@ export async function determineTitle(
   }
   const generated = standardCheckpointTitleSchema.safeParse(
     await services.content.title({
+      task_id: context.task_id,
       narrations: context.narrations,
       source_text: context.input.text,
       selection: context.input.text_selection,

@@ -12,6 +12,7 @@ import {
 import type { NormalizedProbe } from "../contracts/probe.js";
 
 export interface ConcatPlanInput {
+  readonly frameRate?: number;
   readonly output: IntendedArtifact;
   readonly segments: readonly {
     readonly artifact: z.input<typeof artifactRefSchema>;
@@ -31,7 +32,7 @@ function deepFreeze<T>(value: T): T {
 
 export function planConcat(input: ConcatPlanInput): Extract<MediaJob, { readonly kind: "concat" }> {
   const { audio_channels, duration_ms, height, operation, width } =
-    deriveConcatPolicy(input.segments);
+    deriveConcatPolicy(input.segments, input.frameRate);
   return deepFreeze(
     mediaJobSchema.parse({
       audio_channels,
@@ -42,7 +43,7 @@ export function planConcat(input: ConcatPlanInput): Extract<MediaJob, { readonly
       output: input.output,
       segments: input.segments,
       verification: "reprobe_segments_and_match",
-      video: canonicalVideo,
+      video: { ...canonicalVideo, frameRate: input.frameRate ?? canonicalVideo.frameRate },
       width,
     }),
   ) as Extract<MediaJob, { readonly kind: "concat" }>;

@@ -1,208 +1,55 @@
-import { execFile } from "node:child_process";
-import { dirname, resolve } from "node:path";
-import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
-
 import { describe, expect, it } from "vitest";
-
 import { runAgentCli } from "../src/index.js";
-
-const execFileAsync = promisify(execFile);
-const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-
-const RUN_ID = `run_${"a".repeat(32)}`;
-const TASK_ID = `agtask_${"b".repeat(32)}`;
-
-function runArtifact() {
-  const budget = {
-    max_approval_points: 1,
-    max_cost_microunits: 100_000,
-    max_time_ms: 60_000,
-    max_tool_calls: 4,
-  };
-  return {
-    approval: {
-      approval_id: "approval-cli-test",
-      approved_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
-      budget,
-      bundle_digest: "c".repeat(64),
-    },
-    autonomy: {
-      allow_safe_local_reads: true,
-      allow_safe_local_writes: false,
-      max_parallel_workers: 1,
-    },
-    budget,
-    goal: "Create one video.",
-    learning_context: {
-      admitted_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
-      configuration_facts: [],
-      library_scope: { kind: "global" },
-      pipeline: { id: "standard", version: "1.0.0" },
-      render_styles: [],
-      schema_version: 1,
-      skills: [{ id: "script-to-video", version: "1.0.0" }],
-      template_bundles: [],
-    },
-    required_artifact_kinds: ["video"],
-    run_id: RUN_ID,
-    schema_version: 1,
-    tasks: [{
-      allocated_write_paths: [],
-      allowed_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
-      depends_on: [],
-      goal: "Execute the workflow.",
-      id: TASK_ID,
-      max_retries: 1,
-      max_turns: 4,
-      required_artifact_kinds: ["video"],
-      skill: { id: "script-to-video", version: "1.0.0" },
-      worker_role: "script-to-video-worker",
-    }],
-  };
+const task=`task_session_${"a".repeat(26)}`;
+const request={schema_version:1,task_session_id:task};
+function harness(source=JSON.stringify(request)) {
+ const stdout:string[]=[],stderr:string[]=[];
+ return {stdout,stderr,io:{async readText(){return source;},stdout:(s:string)=>{stdout.push(s);},stderr:(s:string)=>{stderr.push(s);}}};
 }
-
-function io(files: Readonly<Record<string, string>> = {}) {
-  const stdout: string[] = [];
-  const stderr: string[] = [];
-  const reads: string[] = [];
-  const readLimits: number[] = [];
-  return {
-    io: {
-      async readText(path: string, maxBytes: number) {
-        reads.push(path);
-        readLimits.push(maxBytes);
-        const value = files[path];
-        if (value === undefined) throw new Error("missing");
-        return value;
-      },
-      stderr(value: string) { stderr.push(value); },
-      stdout(value: string) { stdout.push(value); },
-    },
-    reads,
-    readLimits,
-    stderr,
-    stdout,
-  };
-}
-
-describe("onePix Agent CLI boundary", () => {
-  it("runs the real package entry under the supported Node runtime", async () => {
-    const { stdout } = await execFileAsync(
-      process.execPath,
-      [
-        "--experimental-transform-types",
-        "--import",
-        "./scripts/register-typescript-relative-loader.mjs",
-        "scripts/onepix-agent.mjs",
-        "capabilities",
-      ],
-      { cwd: repositoryRoot, encoding: "utf8", timeout: 20_000 },
-    );
-
-    expect(JSON.parse(stdout)).toMatchObject({
-      commands: expect.arrayContaining(["pipeline.execute@1.0.0"]),
-      schema_version: 1,
-      skills: expect.arrayContaining(["library-management@1.0.0"]),
-    });
-  });
-
-  it("prints the exact sorted reviewed Skill and command capability catalog", async () => {
-    const harness = io();
-
-    const code = await runAgentCli(["capabilities"], harness.io);
-
-    expect(code).toBe(0);
-    expect(JSON.parse(harness.stdout.join(""))).toEqual({
-      commands: [
-        "browser.close@1.0.0",
-        "browser.find@1.0.0",
-        "browser.follow@1.0.0",
-        "browser.open@1.0.0",
-        "browser.read@1.0.0",
-        "library.change-request@1.0.0",
-        "library.draft-upsert@1.0.0",
-        "library.read@1.0.0",
-        "pipeline.execute@1.0.0",
-        "render-style.create@1.0.0",
-        "render-style.list@1.0.0",
-        "render-style.remove@1.0.0",
-        "render-style.update@1.0.0",
-        "web.search@1.0.0",
-        "workspace.create-directory@1.0.0",
-        "workspace.list@1.0.0",
-        "workspace.move@1.0.0",
-        "workspace.read-text@1.0.0",
-        "workspace.remove@1.0.0",
-        "workspace.write-text@1.0.0",
-      ],
-      schema_version: 1,
-      skills: [
-        "action-transfer@1.0.0",
-        "audio-transcription@1.0.0",
-        "asset-based@1.0.0",
-        "batch@1.0.0",
-        "browser-research@1.0.0",
-        "configuration-management@1.0.0",
-        "digital-human@1.0.0",
-        "image-to-video@1.0.0",
-        "library-management@1.0.0",
-        "research-synthesis@1.0.0",
-        "screenplay-writing@1.0.0",
-        "script-to-video@1.0.0",
-        "video-production-planning@1.0.0",
-        "web-research@1.0.0",
-        "workspace-authoring@1.0.0",
-      ],
-    });
-    expect(harness.stderr).toEqual([]);
-  });
-
-  it("validates only the explicitly named JSON run artifact", async () => {
-    const harness = io({ "fixtures/run.json": JSON.stringify(runArtifact()) });
-
-    const code = await runAgentCli(["validate", "fixtures/run.json"], harness.io);
-
-    expect(code).toBe(0);
-    expect(harness.reads).toEqual(["fixtures/run.json"]);
-    expect(harness.readLimits).toEqual([4 * 1_024 * 1_024]);
-    expect(JSON.parse(harness.stdout.join(""))).toEqual({
-      ok: true,
-      run_id: RUN_ID,
-      schema_version: 1,
-      tasks: 1,
-    });
-  });
-
-  it("fails closed for malformed artifacts and unknown commands", async () => {
-    const malformed = io({ "run.json": JSON.stringify({ ...runArtifact(), shell: true }) });
-    expect(await runAgentCli(["validate", "run.json"], malformed.io)).toBe(1);
-    expect(malformed.stderr.join(""))
-      .toBe("Agent run artifact is invalid.\n");
-    expect(malformed.stdout).toEqual([]);
-
-    const unknown = io();
-    expect(await runAgentCli(["run", "run.json"], unknown.io)).toBe(2);
-    expect(unknown.stderr.join(""))
-      .toBe("Usage: onepix-agent capabilities | validate <run.json>\n");
-    expect(unknown.reads).toEqual([]);
-  });
-
-  it("rejects duplicate JSON keys instead of accepting the last value", async () => {
-    const source = JSON.stringify(runArtifact()).replace(
-      `"run_id":"${RUN_ID}"`,
-      `"run_id":"${RUN_ID}","run_id":"${RUN_ID}"`,
-    );
-    const duplicate = io({ "run.json": source });
-
-    expect(await runAgentCli(["validate", "run.json"], duplicate.io)).toBe(1);
-    expect(duplicate.stderr).toEqual(["Agent run artifact is invalid.\n"]);
-  });
-
-  it("rejects an oversized run artifact before parsing JSON", async () => {
-    const oversized = io({ "run.json": " ".repeat(4 * 1_024 * 1_024 + 1) });
-
-    expect(await runAgentCli(["validate", "run.json"], oversized.io)).toBe(1);
-    expect(oversized.stderr).toEqual(["Agent run artifact is invalid.\n"]);
-  });
+describe("delivered creation CLI boundary",()=>{
+ it.each(["OPERATION_ID_REUSED", "REVIEW_CONFLICT"] as const)("reports typed creation %s as a safe conflict",async code=>{
+  const {CreationSessionError}=await import("@onepix/application");const h=harness();
+  expect(await runAgentCli(["inspect","request.json"],h.io,{execute:async()=>{throw new CreationSessionError(code);}})).toBe(3);
+  expect(JSON.parse(h.stdout.join(""))).toEqual({schema_version:1,status:"conflict",command:"inspect",error:"REVISION_CONFLICT"});
+ });
+ it("never guesses conflict from arbitrary sensitive exception messages",async()=>{
+  const h=harness();expect(await runAgentCli(["inspect","request.json"],h.io,{execute:async()=>{throw Error("OPERATION_ID_REUSED provider-secret /private/credentials");}})).toBe(5);
+  expect(h.stdout.join("")).not.toMatch(/provider-secret|credentials|OPERATION_ID_REUSED/u);
+ });
+ it("does not enter a command whose observation was already aborted", async()=>{
+  const h=harness(), control=new AbortController();control.abort();let entered=false;
+  expect(await runAgentCli(["inspect","request.json"],h.io,{execute:async()=>{entered=true;return{status:"ready",value:null};}},control.signal)).toBe(13);
+  expect(entered).toBe(false);
+ });
+ it("reports observation interruption after the original accepted work drains",async()=>{
+  const h=harness(),control=new AbortController(),release=Promise.withResolvers<void>();let drained=false;
+  const original=runAgentCli(["inspect","request.json"],h.io,{execute:async()=>{control.abort();await release.promise;drained=true;return{status:"completed",value:{durable:true}};}},control.signal);
+  await Promise.resolve();expect(h.stdout).toEqual([]);release.resolve();expect(await original).toBe(13);expect(drained).toBe(true);
+  expect(JSON.parse(h.stdout.join(""))).toMatchObject({status:"unknown",error:"OBSERVATION_INTERRUPTED"});
+ });
+ it("reports an absent host instead of advertising static executable capabilities",async()=>{
+  const h=harness();expect(await runAgentCli(["capabilities"],h.io)).toBe(4);
+  expect(JSON.parse(h.stdout.join(""))).toMatchObject({schema_version:1,status:"unavailable",error:"HOST_UNAVAILABLE"});
+ });
+ it("validates current requests offline without trusting old grant artifacts",async()=>{
+  const h=harness();expect(await runAgentCli(["validate","inspect","request.json"],h.io)).toBe(0);
+  expect(JSON.parse(h.stdout.join(""))).toMatchObject({status:"valid",command:"inspect"});
+  const old=harness(JSON.stringify({...request,approval:{approved_commands:[]}}));
+  expect(await runAgentCli(["validate","inspect","request.json"],old.io)).toBe(2);
+ });
+ it.each(['{"schema_version":1,"schema_version":1}',JSON.stringify({...request,operation_id:"edit"})," ".repeat(4*1024*1024+1)])("refuses malformed, foreign-field or oversized input without exposing it",async source=>{
+  const h=harness(source);expect(await runAgentCli(["validate","inspect","request.json"],h.io)).toBe(2);
+  expect(h.stdout.join("")).not.toContain(source);
+ });
+ it("requires original aggregate and work revisions for mutation",async()=>{
+  const h=harness(JSON.stringify({...request,operation_id:`task_session_operation_${"b".repeat(26)}`,expected_revision:2}));
+  expect(await runAgentCli(["validate","continue","request.json"],h.io)).toBe(2);
+  const current=harness(JSON.stringify({...request,operation_id:`task_session_operation_${"b".repeat(26)}`,expected_revision:2,document_revision:1}));
+  expect(await runAgentCli(["validate","continue","request.json"],current.io)).toBe(0);
+ });
+});
+it("requires the exact reviewed plan identity and digest for approval",async()=>{
+ const {creationCliSchemas}=await import("../src/cli.js");
+ const request={schema_version:1,task_session_id:`task_session_${"a".repeat(26)}`,expected_revision:0,idempotency_key:`task_session_operation_${"b".repeat(26)}`};
+ expect(creationCliSchemas.approve.safeParse(request).success).toBe(false);
 });

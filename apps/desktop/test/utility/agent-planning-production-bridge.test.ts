@@ -1,3 +1,4 @@
+import { strictJsonRecordSchema } from "@onepix/model-ports";
 import {
   agentPlanCandidateV2Schema,
   agentPlanRequestV2Schema,
@@ -172,7 +173,7 @@ describe("Desktop Agent planning production bridge", () => {
     const textPort = new CapturingTextGenerationPort({
       adapter: { id: "fixture-text", version: "1.0.0" },
       diagnostics: [],
-      response: candidate,
+      response: strictJsonRecordSchema.parse(candidate),
       response_format: "json",
       usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
     });

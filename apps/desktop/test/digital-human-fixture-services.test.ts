@@ -223,6 +223,7 @@ describe("Utility Digital Human fixture services", () => {
   it("records product-name text, image, speech, and video operations in order", async () => {
     const harness = createHarness();
     await expect(harness.services.content.productScript({
+      task_id: TASK_ID,
       max_output_tokens: 8_192,
       prompt: "DIGITAL_HUMAN_PRODUCT_SCRIPT_V1\nProduct name (JSON): \"OnePix Camera\"",
       response_format: "text",
@@ -275,6 +276,7 @@ describe("Utility Digital Human fixture services", () => {
   it("rejects an unavailable text profile before fixture provider execution", async () => {
     const harness = createHarness();
     await expect(harness.services.content.productScript({
+      task_id: TASK_ID,
       max_output_tokens: 8_192,
       prompt: "DIGITAL_HUMAN_PRODUCT_SCRIPT_V1",
       response_format: "text",

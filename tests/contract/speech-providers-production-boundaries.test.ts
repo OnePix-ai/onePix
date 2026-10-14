@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,6 +14,9 @@ import { WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/
 import { DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/direct-media-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable process policy intentionally has no declaration file.
 import { isProviderCoreMediaRuntimeInvocationAllowed, isProviderCoreOwnedDirectoryScanInvocationAllowed, isProviderCoreQuickCreateElectronInvocationAllowed } from "../../scripts/quality/provider-core/network-policy.mjs";
+
+// @ts-expect-error Executable audit runtime intentionally has no declaration file.
+import { scanSpeechProvidersProductionSources } from "../../scripts/quality/speech-providers/audit.runtime.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const packagePolicyPath = join(repositoryRoot, "scripts", "quality", "speech-providers", "package-policy.mjs");
@@ -39,7 +42,66 @@ async function loadSpeechProvidersSourcePaths(): Promise<readonly string[]> {
   return module.SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS;
 }
 
+async function speechProductionFixture(): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-speech-source-scan-")));
+  try {
+    for (const path of [
+      "apps/desktop/src",
+      "packages/provider-adapters/src",
+      "packages/node-engine/src/internal/utility/speech",
+      "packages/node-engine/src/internal/utility/standard",
+    ]) {
+      await mkdir(join(root, path), { recursive: true });
+    }
+    return root;
+  } catch (error) {
+    await rm(root, { force: true, recursive: true });
+    throw error;
+  }
+}
+
 describe("Speech providers production boundaries", () => {
+  it.each([
+    ["speech/edge-runtime.ts", "const EDGE_ORIGIN = 'https://speech.invalid';", /Edge Speech origin/iu],
+    ["speech/edge-runtime.ts", "const selected = process.env.ONEPIX_SPEECH_ADAPTER;", /legacy Speech selector/iu],
+    ["speech/edge-runtime.ts", "fetch('/api/prompt');", /raw ComfyUI Speech bypass/iu],
+    ["speech/edge-runtime.ts", "import OpenAI from 'openai';", /vendor SDK/iu],
+    ["speech/edge-runtime.ts", "const url = 'https://speech.invalid/audio?X-Amz-Signature=0123456789abcdef';", /signed URL/iu],
+    ["assembly.ts", "createUtilityDeterministicSpeechAdapter();", /deterministic production Speech registration/iu],
+  ])("rejects forbidden current node-engine source during the actual scan: %s / %s", async (path, source, message) => {
+    const root = await speechProductionFixture();
+    try {
+      const target = join(root, "packages/node-engine/src/internal/utility", path);
+      await writeFile(target, "export const currentSource = true;\n");
+      await expect(scanSpeechProvidersProductionSources(root)).resolves.toBe("pass");
+      await writeFile(target, source);
+      await expect(scanSpeechProvidersProductionSources(root)).rejects.toThrow(message);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("scans the current closed Edge origin and fixture-only engine composition without rejecting them", async () => {
+    const root = await speechProductionFixture();
+    try {
+      await writeFile(
+        join(root, "packages/node-engine/src/internal/utility/speech/edge-runtime.ts"),
+        'const EDGE_ORIGIN = "https://speech.platform.bing.com";\n',
+      );
+      await writeFile(
+        join(root, "packages/node-engine/src/internal/utility/standard/services.ts"),
+        "if (fixtureCapabilities?.speech) createUtilityDeterministicSpeechAdapter();\n",
+      );
+      await expect(scanSpeechProvidersProductionSources(root)).resolves.toBe("pass");
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("bounded-scans current Speech production trees including node-engine", async () => {
+    await expect(scanSpeechProvidersProductionSources(repositoryRoot)).resolves.toBe("pass");
+  });
+
   it.each([
     ["apps/desktop/src/utility/index.ts", "const selected = process.env.ONEPIX_SPEECH_ADAPTER", /selector/iu],
     ["apps/desktop/src/utility/index.ts", "createUtilityDeterministicSpeechAdapter()", /deterministic/iu],

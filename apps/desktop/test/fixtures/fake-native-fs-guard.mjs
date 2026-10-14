@@ -61,12 +61,12 @@ lines.on("line", (line) => {
   try { frame = JSON.parse(line); } catch { fail(); return; }
   if (frame.frame_sequence !== inputSequence++) { fail(); return; }
   if (frame.type === "hello") {
-    write({ type: "ready", protocol_version: wrongReadyVersion ? "2.0" : "1.1" });
+    write({ type: "ready", protocol_version: wrongReadyVersion ? "1.1" : "2.0" });
     return;
   }
   if (frame.type === "lease") {
     projectId = frame.project_id;
-    write({ type: "lease-acquired", root_identity: "opaque-lease-identity" });
+    write({ type: "lease-acquired", root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000002" });
     scheduleLeaseIdleTimeout();
     return;
   }
@@ -123,7 +123,7 @@ lines.on("line", (line) => {
     }
     if (projectId === "bad-sequence") outputSequence += 1;
     if (projectId === "idle-timeout") return;
-    write({ type: "lease-acquired", root_identity: "opaque-project-identity" });
+    write({ type: "lease-acquired", root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000002" });
     return;
   }
   if (frame.type === "manifest") {
@@ -134,7 +134,7 @@ lines.on("line", (line) => {
   }
   if (frame.type === "probe") {
     write({
-      type: projectId === "probe-swapped-terminal" ? "committed" : "already-committed-exact",
+      type: projectId === "probe-swapped-terminal" ? "committed" : "exact-publication-proof",
       attempt_id: attemptId,
       manifest_sha256: manifestSha256,
     });
@@ -173,12 +173,12 @@ lines.on("line", (line) => {
       return;
     }
     const terminal = {
-      type: projectId === "publish-swapped-terminal" ? "already-committed-exact" : "committed",
+      type: projectId === "publish-swapped-terminal" ? "exact-publication-proof" : "committed",
       attempt_id: projectId === "wrong-attempt-binding" ? "wrong-attempt" : attemptId,
       manifest_sha256: manifestSha256,
     };
     write(terminal);
-    if (projectId === "trailing-frame") write({ type: "ready", protocol_version: "1.1" });
+    if (projectId === "trailing-frame") write({ type: "ready", protocol_version: "2.0" });
     if (projectId === "duplicate-terminal") write(terminal);
     if (projectId === "delayed-exit") setTimeout(closeInput, 100);
     else closeInput();

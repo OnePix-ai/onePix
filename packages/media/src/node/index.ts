@@ -133,3 +133,7 @@ export {
   type VerifiedSpeechAudio,
   type VerifiedSpeechAudioProcessorOptions,
 } from "./speech-audio-processor.js";
+
+export { verifiedMediaOutputSchema, type VerifiedMediaOutput, type VerifiedMediaOutputHook } from "./verified-output.js";
+
+export { createGraphicSource, createStoryboardSource } from "./graphic-source.js";

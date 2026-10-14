@@ -1,4 +1,12 @@
+import {creationAnalysisScopeSchema} from "@onepix/domain";
 import {
+  agentCitationSchema,
+  agentKnowledgeQueryReportSchema,
+  agentPlanningMethodProjectionSchema,
+  agentPlanningResearchOwnerSchema,
+  planningSkillSelectionSchema,
+  type AgentKnowledgeQueryReportV1,
+  parseCreationAppliedResources, creationAppliedResourceProof, creationResourceContextIssuesSchema, type CreationResourceContextIssue,
   agentCapabilityCatalogSchema,
   agentContextScopeSchema,
   agentContextV2Schema,
@@ -18,6 +26,7 @@ import {
   type JsonPreflightOptions,
 } from "@onepix/agent-contracts";
 import {
+  creationResourceSourcePageSchema,
   pipelineReferenceSchema,
   skillReferenceSchema,
 } from "@onepix/domain";
@@ -27,6 +36,7 @@ import {
   type MemoryStore,
 } from "@onepix/memory";
 import {
+  admittedRetrievalChunksSchema,
   sha256Utf8,
   type DocumentStore,
   type RetrievalResultV1,
@@ -73,7 +83,17 @@ const contextAssemblyInputDataSchema = z
     prompt_digest: z.string().regex(/^[a-f0-9]{64}$/u),
     request: agentPlanRequestV2Schema,
     retrieval_limit: z.number().int().min(1).max(MAX_MEMORY_QUERY_LIMIT).optional(),
+    admitted_chunks: admittedRetrievalChunksSchema.optional(),
     selected_skills: z.array(skillReferenceSchema).min(1).max(64),
+    source_guidance:z.array(creationResourceSourcePageSchema).max(32).optional(),
+    source_citations:z.array(agentCitationSchema.refine(citation=>"kind" in citation)).max(64).optional(),
+    source_guidance_issues:creationResourceContextIssuesSchema.optional(),
+    knowledge_query: agentKnowledgeQueryReportSchema.optional(),
+    planning_methods: z.array(agentPlanningMethodProjectionSchema).max(64).optional(),
+    planning_skill_selection: planningSkillSelectionSchema.optional(),
+    planning_research_owner: agentPlanningResearchOwnerSchema.optional(),
+    analysis_scope:creationAnalysisScopeSchema.optional(),
+    owned_skill_metadata: z.array(agentSkillMetadataSchema).max(64).optional(),
     tool_metadata: z.array(agentToolMetadataSchema).max(256),
   })
   .strict()
@@ -81,6 +101,18 @@ const contextAssemblyInputDataSchema = z
     addUniqueReferenceIssues(input.available_pipelines, context, "available_pipelines");
     addUniqueReferenceIssues(input.selected_skills, context, "selected_skills");
     addUniqueReferenceIssues(input.tool_metadata, context, "tool_metadata");
+    if (input.knowledge_query) {
+      const suppliedCount = (input.source_citations ?? []).filter(
+        citation => "kind" in citation && citation.proof.kind === "indexed_excerpt",
+      ).length;
+      if (input.knowledge_query.supplied_count !== suppliedCount) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["knowledge_query", "supplied_count"],
+          message: "Query coverage must match the supplied indexed citations",
+        });
+      }
+    }
   });
 
 function addUniqueReferenceIssues(
@@ -167,6 +199,7 @@ function delimitedRetrieval(result: RetrievalResultV1): string {
 interface RankedContextItem {
   readonly item: AgentContextItemV1;
   readonly retrieval: boolean;
+  readonly automatic?: boolean;
   readonly score: number;
 }
 
@@ -188,7 +221,9 @@ export interface AssembledAgentContextV2 {
 }
 
 export interface AgentContextAssemblyReportV1 {
+  readonly source_guidance?:{readonly proofs:readonly import("@onepix/domain").CreationResourceSourceProof[];readonly issues:readonly CreationResourceContextIssue[];readonly digest:string};
   readonly knowledge: {
+    readonly query?: AgentKnowledgeQueryReportV1;
     readonly citations: readonly AgentCitationV1[];
     readonly retained_count: number;
     readonly retrieved_count: number;
@@ -213,6 +248,8 @@ export class ContextAssembler {
 
   async assemble(rawInput: ContextAssemblyInput): Promise<AssembledAgentContextV2> {
     const input = parseAssemblyInput(rawInput);
+    const guidanceIssues=input.source_guidance_issues??[];
+    const guidance=input.source_guidance===undefined?undefined:parseCreationAppliedResources(input.source_guidance);
     const pipelineKeys = new Set(input.available_pipelines.map(referenceKey));
     if (!pipelineKeys.has(referenceKey(input.request.pipeline))) {
       throw new Error("Requested pipeline is absent from the available pipeline snapshot");
@@ -295,7 +332,9 @@ export class ContextAssembler {
         });
       } else {
         const memoryActivityId = await startActivity("memory_loading");
-        memoryItems = await this.#memoryItems(scopes);
+        memoryItems = input.admitted_chunks === undefined
+          ? await this.#memoryItems(scopes)
+          : [];
         await completeActivity({
           activity_id: memoryActivityId,
           agent_session_id: agentSessionId,
@@ -312,9 +351,28 @@ export class ContextAssembler {
           input.request.constraints,
           scopes,
           input.retrieval_limit ?? DEFAULT_RETRIEVAL_LIMIT,
+          input.admitted_chunks,
         );
       }
-      const items = [...memoryItems, ...retrievalItems];
+      const sourceItems: RankedContextItem[] = [];
+      for (const citation of input.source_citations ?? []) {
+        if (!("kind" in citation)) throw Error("Only shared resource sources belong in source citations");
+        const proof = citation.proof;
+        const expected = proof.kind === "indexed_excerpt" ? proof.chunk_digest : proof.page.page_digest;
+        if (await sha256Utf8(citation.supplied_text) !== expected) throw Error("Shared resource citation text does not match its owner proof");
+        if (proof.kind === "section_page" && !(guidance ?? []).some(page => canonicalJson(creationAppliedResourceProof(page)) === canonicalJson(proof.page) && page.text === citation.supplied_text)) throw Error("Shared section citation is absent from retained source guidance");
+        const content = canonicalJson(citation);
+        sourceItems.push({
+          item: {
+            citation, content, content_digest: await sha256Utf8(content), scope: citation.scope,
+            stable_id: await boundedStableId("shared-knowledge", canonicalJson(proof)), truncated: false,
+          },
+          retrieval: false,
+          automatic: input.knowledge_query !== undefined && proof.kind === "indexed_excerpt",
+          score: Number.POSITIVE_INFINITY,
+        });
+      }
+      const items = [...memoryItems, ...retrievalItems, ...sourceItems];
 
       const availablePipelines = [...input.available_pipelines]
       .sort((left, right) => compareText(referenceKey(left), referenceKey(right)));
@@ -331,6 +389,10 @@ export class ContextAssembler {
 
       const retained = [...items];
       for (;;) {
+      const queryReport = input.knowledge_query ? {
+        ...input.knowledge_query,
+        retained_count: retained.filter(item => item.automatic).length,
+      } : undefined;
       const rawContext = {
         agent_session_id: input.request.agent_session_id,
         allocated_target_artifacts: input.request.target_artifacts,
@@ -339,6 +401,13 @@ export class ContextAssembler {
         available_tools: tools,
         capability_catalog: input.capability_catalog,
         context_digest: "0".repeat(64),
+        ...(guidance?.length?{source_guidance:guidance}:{}),
+        ...(guidanceIssues.length?{source_guidance_issues:guidanceIssues}:{}),
+        ...(queryReport ? { knowledge_query: queryReport } : {}),
+        ...(input.planning_methods ? { planning_methods: input.planning_methods } : {}),
+        ...(input.planning_skill_selection ? { planning_skill_selection: input.planning_skill_selection } : {}),
+        ...(input.analysis_scope?{analysis_scope:input.analysis_scope}:{}),
+        ...(input.planning_research_owner ? { planning_research_owner: input.planning_research_owner } : {}),
         context_items: retained
           .map(({ item }) => item)
           .sort((left, right) => compareText(left.stable_id, right.stable_id)),
@@ -364,14 +433,13 @@ export class ContextAssembler {
         if (textEncoder.encode(serializedContext).byteLength > input.max_context_bytes) {
           throw new Error("Context budget changed during canonicalization");
         }
-        const retainedRetrieval = retained
-          .filter(({ retrieval }) => retrieval)
-          .sort((left, right) => compareText(left.item.stable_id, right.item.stable_id));
         const report: AgentContextAssemblyReportV1 = {
+          ...((guidance?.length||guidanceIssues.length)?{source_guidance:{proofs:(guidance??[]).map(creationAppliedResourceProof),issues:guidanceIssues,digest:await canonicalSha256({proofs:(guidance??[]).map(creationAppliedResourceProof),issues:guidanceIssues})}}:{}),
           knowledge: {
-            citations: retainedRetrieval.map(({ item }) => item.citation!),
-            retained_count: retainedRetrieval.length,
-            retrieved_count: retrievalItems.length,
+            ...(queryReport ? { query: queryReport } : {}),
+            citations: retained.filter(({item})=>item.citation).map(({item})=>item.citation!),
+            retained_count: retained.filter(({ item }) => item.citation !== undefined).length,
+            retrieved_count: retrievalItems.length + sourceItems.length,
           },
           memory: {
             item_count: memoryItems.length,
@@ -400,7 +468,7 @@ export class ContextAssembler {
 
       const removable = retained
         .map((item, index) => ({ ...item, index }))
-        .filter(({ retrieval }) => retrieval)
+        .filter(({ retrieval, automatic }) => retrieval || automatic)
         .sort((left, right) => left.score - right.score || compareText(right.item.stable_id, left.item.stable_id))[0];
       if (removable === undefined) {
         throw new Error("Context budget is too small for required non-retrieval context");
@@ -422,6 +490,19 @@ export class ContextAssembler {
   }
 
   async #skillMetadata(input: ContextAssemblyInput): Promise<readonly AgentSkillMetadataV1[]> {
+    if (input.owned_skill_metadata) {
+      const manifests = input.owned_skill_metadata;
+      const proofs = input.planning_methods;
+      if (!proofs || manifests.length !== proofs.length ||
+          manifests.some(manifest => !proofs.some(proof => proof.ref.id === manifest.id)) ||
+          input.selected_skills.some(selected => !manifests.some(manifest => referenceKey(manifest) === referenceKey(selected)))) {
+        throw Error("Owned planning methods do not cover the actual selected sources");
+      }
+      if (new Set(manifests.map(referenceKey)).size !== manifests.length) {
+        throw Error("Duplicate owned planning method");
+      }
+      return deepFreeze([...manifests].sort((left, right) => compareText(referenceKey(left), referenceKey(right))));
+    }
     const resolved: Array<{
       readonly manifest: SkillManifestV1 | ResolvedSkillV2;
       readonly source: "v1" | "v2";
@@ -564,11 +645,13 @@ export class ContextAssembler {
     constraints: unknown,
     scopes: readonly MemoryScopeV1[],
     limit: number,
+    admittedChunks?: ContextAssemblyInput["admitted_chunks"],
   ): Promise<readonly RankedContextItem[]> {
     const results = await this.#dependencies.retriever.retrieve({
       limit,
       query: `${goal}\n${canonicalJson(constraints)}`,
       scopes,
+      ...(admittedChunks === undefined ? {} : { admitted_chunks: admittedChunks }),
     });
     const selectedScopes = new Set(scopes);
     const items: RankedContextItem[] = [];
@@ -577,6 +660,16 @@ export class ContextAssembler {
         throw new Error("Retrieval result is outside the selected context snapshot");
       }
       const document = await this.#dependencies.documents.get(result.chunk_id);
+      const admitted = admittedChunks?.find(chunk => chunk.chunk_id === result.chunk_id);
+      if (admittedChunks !== undefined && (
+        !admitted || !document || admitted.document_id !== result.document_id ||
+        admitted.source_sha256 !== document.source_sha256 ||
+        admitted.content_digest !== result.content_sha256 ||
+        admitted.byte_length !== textEncoder.encode(result.content).byteLength ||
+        admitted.display_label !== result.display_label || admitted.scope !== result.scope
+      )) {
+        throw new Error("Retrieval result is outside the admitted attachment snapshot");
+      }
       if (
         document === undefined ||
         document.id !== result.chunk_id ||

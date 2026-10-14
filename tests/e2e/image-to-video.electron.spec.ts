@@ -11,7 +11,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
-import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
+import { onePixElectronArgs, waitForInitializedTask, observeElectronProcess } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
@@ -158,7 +158,7 @@ async function waitForStage(
   await expect.poll(async () => {
     try {
       const journal = await readFile(
-        join(profilePath, "home", ".onepix", "data", "tasks", taskId, "events.ndjson"),
+        join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks", taskId, "events.ndjson"),
         "utf8",
       );
       return journal.split("\n").some((line) => {
@@ -182,6 +182,7 @@ async function resourceManifest(
     profilePath,
     "home",
     ".onepix",
+    "runtime-v1",
     "data",
     "tasks",
     taskId,
@@ -205,7 +206,7 @@ function resourceId(manifest: ResourceManifest, displayName: string): string {
 async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
   try {
     const text = await readFile(
-      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter(Boolean).map(
@@ -330,6 +331,7 @@ async function expectNonblankScreenshot(
 test("runs Motion first-image-only, cancellation, and recovery offline", async ({}, testInfo) => {
   test.setTimeout(360_000);
   let electronApp: ElectronApplication | undefined;
+  let flushObservation = async () => {};
   const profilePath = testInfo.outputPath("image-to-video-profile");
   await rm(profilePath, { force: true, recursive: true });
   await mkdir(profilePath, { recursive: true });
@@ -346,10 +348,12 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
         ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_LOCAL_TASK_FIXTURES: "1",
       },
       timeout: 20_000,
     });
     electronApp = app;
+    flushObservation = observeElectronProcess(app, profilePath);
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
@@ -364,6 +368,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await selectTwoImages(page);
     await replacePrompt(page, "A slow camera push-in.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 1);
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
     expect(exactFirstStart.providerSnapshotId)
@@ -385,6 +390,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await selectTwoImages(page);
     await replacePrompt(page, "[onepix-fixture-delay-once] Cancel this motion.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 2);
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(2);
     await selectGeneratedVersion(page, 2);
     const cancelledTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
@@ -399,6 +405,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await selectTwoImages(page);
     await replacePrompt(page, "[onepix-fixture-delay-once] Recover this motion.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 3);
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(3);
     await selectGeneratedVersion(page, 3);
     const resumedTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
@@ -429,6 +436,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await expectNonblankScreenshot(wideScreenshot, 1280, 800);
 
     await page.setViewportSize({ height: 844, width: 390 });
+    await expect(page.locator(".workspace-root")).toHaveAttribute("data-viewport", "compact");
     expect(await layoutSnapshot(page)).toEqual({
       actionReachable: true,
       activityInOutputPanel: false,
@@ -495,7 +503,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     }
 
     const artifacts = JSON.parse(await readFile(
-      join(profilePath, "home", ".onepix", "data", "tasks", resumedTaskId, "artifacts.json"),
+      join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks", resumedTaskId, "artifacts.json"),
       "utf8",
     )) as { readonly artifacts: readonly { readonly kind: string; readonly path: string }[] };
     expect(artifacts.artifacts).toContainEqual(expect.objectContaining({
@@ -504,5 +512,6 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     }));
   } finally {
     await electronApp?.close().catch(() => undefined);
+    await flushObservation();
   }
 });

@@ -18,9 +18,9 @@ import {
 } from "./document-store.js";
 
 const retrievalQuerySafetyOptions: JsonPreflightOptions = {
-  maxArrayItems: MAX_MEMORY_QUERY_SCOPES,
+  maxArrayItems: 1_024,
   maxDepth: 8,
-  maxNodes: 128,
+  maxNodes: 2_048,
   maxObjectKeys: 8,
   maxSerializedBytes: 65_536,
   maxStringBytes: 65_536,
@@ -36,6 +36,12 @@ const citationSafetyOptions: JsonPreflightOptions = {
 };
 
 export interface RetrievalQueryV1 {
+  readonly admitted_chunks?: readonly {
+    readonly chunk_id:string; readonly document_id:string; readonly source_sha256:string;
+    readonly content_digest:string; readonly byte_length:number; readonly scope:MemoryScopeV1; readonly display_label:string;
+  }[];
+  /** Exact caller-verified selection. An empty selection performs no scope sweep. */
+  readonly chunk_ids?: readonly DocumentId[];
   readonly limit: number;
   readonly query: string;
   readonly scopes: readonly MemoryScopeV1[];
@@ -73,8 +79,23 @@ export interface Retriever {
   retrieve(query: RetrievalQueryV1): Promise<readonly RetrievalResultV1[]>;
 }
 
+export const admittedRetrievalChunksSchema = z.array(z.object({
+  chunk_id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u),
+  document_id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u),
+  source_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  content_digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  byte_length: z.number().int().min(1).max(65_536),
+  scope: memoryScopeSchema,
+  display_label: z.string().min(1).max(192),
+}).strict()).max(1_024).refine(
+  chunks => new Set(chunks.map(chunk => chunk.chunk_id)).size === chunks.length,
+  "Admitted chunk identities must be unique",
+);
+
 const retrievalQuerySchema = z
   .object({
+    admitted_chunks: admittedRetrievalChunksSchema.optional(),
+    chunk_ids: z.array(z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u)).max(1_024).optional(),
     limit: z.number().int().min(1).max(MAX_MEMORY_QUERY_LIMIT),
     query: z.string(),
     scopes: z.array(memoryScopeSchema).min(1).max(MAX_MEMORY_QUERY_SCOPES),
@@ -84,6 +105,10 @@ const retrievalQuerySchema = z
     if (new Set(query.scopes).size !== query.scopes.length) {
       context.addIssue({ code: "custom", message: "Retrieval query scopes must be unique" });
     }
+    if (query.chunk_ids && new Set(query.chunk_ids).size !== query.chunk_ids.length) {
+      context.addIssue({ code: "custom", message: "Retrieval chunk selection must be unique" });
+    }
+    if (query.admitted_chunks && (query.chunk_ids || new Set(query.admitted_chunks.map(proof=>proof.chunk_id)).size!==query.admitted_chunks.length)) context.addIssue({code:"custom",message:"Admitted proof selection must be unambiguous"});
   }) as z.ZodType<RetrievalQueryV1>;
 
 const citationSchema = z
@@ -106,6 +131,8 @@ export function snapshotRetrievalQueryInput(value: unknown): RetrievalQueryV1 {
   const parsed = retrievalQuerySchema.safeParse(snapshot.value);
   if (!parsed.success) throw retrievalBoundaryError();
   return Object.freeze({
+    ...(parsed.data.admitted_chunks===undefined?{}:{admitted_chunks:Object.freeze(parsed.data.admitted_chunks.map(proof=>Object.freeze({...proof})))}),
+    ...(parsed.data.chunk_ids === undefined ? {} : { chunk_ids: Object.freeze([...parsed.data.chunk_ids]) }),
     limit: parsed.data.limit,
     query: parsed.data.query,
     scopes: Object.freeze([...parsed.data.scopes]),

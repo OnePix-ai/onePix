@@ -290,6 +290,7 @@ describe("PipelineRunner recovery lifecycle", () => {
       "determine_title",
       "plan_visuals",
       "initialize_storyboard",
+      "prepare_production",
       "produce_assets",
       "post_production",
       "finalize",
@@ -333,6 +334,7 @@ describe("PipelineRunner recovery lifecycle", () => {
       "generate_content",
       "plan_visuals",
       "initialize_storyboard",
+      "prepare_production",
       "produce_assets",
       "post_production",
       "finalize",
@@ -363,7 +365,7 @@ describe("PipelineRunner recovery lifecycle", () => {
     await run(runner, definition, createServices());
 
     expect(observed).toMatchObject({
-      completed_stage: "initialize_storyboard",
+      completed_stage: "prepare_production",
       next_stage: "produce_assets",
       external_task_refs: { "frame.0.image": "job_fixture_01" },
     });

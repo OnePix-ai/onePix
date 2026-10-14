@@ -12,6 +12,8 @@ import type {
 
 import {
   AgentStoreError,
+  AgentRecordParseCache,
+  canonicalAgentJson,
   deleteAgentRecord,
   deleteAgentRecordWithLease,
   listAgentRecords,
@@ -23,6 +25,7 @@ import {
 const sessionNamespace = "task-sessions";
 const searchNamespace = "task-session-search";
 const MAX_SEARCH_MESSAGE_CODE_POINTS = 2_048;
+const parseSessionRecord = (value: unknown): TaskSessionV1 => taskSessionSchema.parse(value);
 
 interface TaskSessionSearchProjectionV1 {
   readonly display_title: string;
@@ -149,6 +152,8 @@ function validateListQuery(query: TaskSessionListQuery): {
 
 export class FileTaskSessionStore implements TaskSessionStore {
   readonly root: string;
+  readonly #sessionsCache = new AgentRecordParseCache<TaskSessionV1>();
+  readonly #searchCache = new AgentRecordParseCache<TaskSessionSearchProjectionV1>();
 
   constructor(root: string) {
     this.root = root;
@@ -171,15 +176,19 @@ export class FileTaskSessionStore implements TaskSessionStore {
       listAgentRecords(
         this.root,
         sessionNamespace,
-        (value) => taskSessionSchema.parse(value),
+        parseSessionRecord,
         (session) => session.task_session_id,
+        undefined,
+        this.#sessionsCache,
       ),
-      listAgentRecords(
+      query.search ? listAgentRecords(
         this.root,
         searchNamespace,
         parseSearchProjection,
         (projection) => projection.task_session_id,
-      ),
+        undefined,
+        this.#searchCache,
+      ) : Promise.resolve([]),
     ]);
     const projectionById = new Map(projections.map((projection) => [
       projection.task_session_id,
@@ -262,6 +271,14 @@ export class FileTaskSessionStore implements TaskSessionStore {
           session.revision !== expectedRevision + 1
         ) {
           return false;
+        }
+        // Preserve the prior complete task snapshot before a real selection change.
+        // A crash after this append can only leave extra history, never destroy the old selection.
+        if(current && canonicalAgentJson(current.agent_composition??null)!==canonicalAgentJson(session.agent_composition??null)){
+          const identity=`${current.task_session_id}.revision.${current.revision}`;
+          const history=await readAgentRecord(this.root,"task-session-composition-history",identity,value=>taskSessionSchema.parse(value),value=>`${value.task_session_id}.revision.${value.revision}`);
+          if(history && canonicalAgentJson(history)!==canonicalAgentJson(current))throw new AgentStoreError("composition_history_conflict");
+          if(!history)await writeAgentRecord(this.root,"task-session-composition-history",identity,current);
         }
         await writeAgentRecord(
           this.root,

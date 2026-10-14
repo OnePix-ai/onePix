@@ -23,8 +23,7 @@ import {
   validateTasksRoot,
 } from "./atomic-json.js";
 import { FsHistoryRepository } from "./history-repository.js";
-import { LegacyHistoryReader } from "./legacy-history.js";
-import { FsTaskIndex } from "./task-index.js";
+import { } from "./task-index.js";
 import { withProcessRootLock, withProcessTaskLock } from "./task-lock.js";
 import { FsTaskStore } from "./task-store.js";
 
@@ -89,9 +88,7 @@ export class FsHistoryDeletion {
   readonly #deletionWarnings = new Set<TaskId>();
   readonly #filesystem: HistoryDeletionFileSystem;
   readonly #index: HistoryDeletionIndex;
-  readonly #legacy: LegacyHistoryReader;
   readonly #nextTrashId: () => string;
-  readonly #taskIndex: FsTaskIndex;
   readonly #taskStore: FsTaskStore;
   readonly #tasksRoot: string;
 
@@ -102,8 +99,6 @@ export class FsHistoryDeletion {
     this.#index = options.index ?? new FsHistoryRepository(this.#tasksRoot);
     this.#nextTrashId = options.nextTrashId ?? (() => randomBytes(16).toString("hex"));
     this.#taskStore = new FsTaskStore(this.#tasksRoot);
-    this.#taskIndex = new FsTaskIndex(this.#tasksRoot);
-    this.#legacy = new LegacyHistoryReader(this.#tasksRoot);
   }
 
   async delete(taskIdValue: TaskId, signal: AbortSignal): Promise<HistoryDeletedResult> {
@@ -209,17 +204,7 @@ export class FsHistoryDeletion {
   }
 
   async #loadCurrentRun(taskId: TaskId): Promise<TaskRunV1 | undefined> {
-    const stored = await this.#taskStore.loadRun(taskId);
-    const run = stored ?? (await this.#taskIndex.list()).find(
-      (candidate) => candidate.task_id === taskId,
-    );
-    if (run?.pipeline_id === "legacy-history" && stored === undefined) {
-      const metadata = await this.#legacy.loadMetadata(taskId);
-      if (metadata === undefined || metadata.status !== run.status) {
-        throw new StorageFailure();
-      }
-    }
-    return run;
+    return this.#taskStore.loadRun(taskId);
   }
 
   async #canonicalTaskRoot(taskId: TaskId): Promise<string> {

@@ -10,7 +10,3 @@ export {
   createAssetBasedInput,
   type CreateAssetBasedInputOptions,
 } from "./defaults.js";
-export {
-  recoverAssetBasedInputV1,
-  type AssetBasedV1RetainedSnapshot,
-} from "./compatibility.js";

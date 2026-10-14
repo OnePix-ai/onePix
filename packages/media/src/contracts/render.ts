@@ -11,6 +11,7 @@ import {
 import { mediaDiagnosticSchema } from "./diagnostic.js";
 import { imageSummarySchema } from "./image.js";
 import { mediaLimits } from "./policy.js";
+import { renderTextFieldsSchema, renderTextMeasurementsSchema } from "./render-text.js";
 
 const opaqueIdentifier = (prefix: string) =>
   z.string().regex(new RegExp(`^${prefix}_[a-z0-9]{26}$`, "u"));
@@ -44,6 +45,7 @@ export const renderRequestSchema = z
     correlation_id: opaqueIdentifier("correlation"),
     expected_canvas: renderCanvasSchema,
     max_png_bytes: z.number().int().positive().max(mediaLimits.maxPngBytes),
+    measure_text: renderTextFieldsSchema.optional(),
     parameters: z.record(z.string(), z.json()),
     purpose: z.enum(["frame", "preview"]),
     request_id: opaqueIdentifier("render"),
@@ -54,6 +56,16 @@ export const renderRequestSchema = z
   })
   .strict()
   .superRefine((request, context) => {
+    for (const field of request.measure_text ?? []) {
+      const text = request.parameters[field];
+      if (typeof text !== "string" || text.length === 0 || text.length > 20_000) {
+        context.addIssue({
+          code: "custom",
+          message: "Measured fields must reference bounded nonempty string parameters",
+          path: ["measure_text"],
+        });
+      }
+    }
     const identitiesByDigest = new Map<string, string>();
     const identitiesByTarget = new Map<string, string>();
     for (const [parameter, grant] of Object.entries(request.resource_grants)) {
@@ -109,6 +121,7 @@ export const renderResultSchema = z
     render_duration_ms: z.number().int().nonnegative(),
     schema_version: z.literal(1),
     task_id: taskIdSchema,
+    text_measurements: renderTextMeasurementsSchema.optional(),
     width: positiveInteger,
   })
   .strict()

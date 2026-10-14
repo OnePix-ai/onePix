@@ -75,6 +75,21 @@ describe("Renderer preview protocol", () => {
     await rm(temporaryRoot, { force: true, recursive: true });
   });
 
+  it("registers exact video bytes with bounded range playback and rejects an altered immutable source", async () => {
+    const bytes=Buffer.from([0,0,0,24,102,116,121,112,105,115,111,109,0,0,0,0,109,112,52,50,0,0,0,0]);
+    const sha=createHash("sha256").update(bytes).digest("hex");
+    await writeFile(join(tasksRoot,taskId,"previews",`${sha}.mp4`),bytes);
+    const ref=previewRefSchema.parse({...preview(),digest:sha,media_type:"video/mp4"});
+    const registry=await createPreviewAccessRegistry(tasksRoot,{clock:{now:()=>new Date(now)}});
+    const access=await registry.authorize(ref,taskId),url=registry.urlFor(access);
+    expect(url).toBe(`onepix-media://${ref.id}/${sha}.mp4`);
+    const response=await registry.respond({url,method:"GET",headers:new Headers({Range:"bytes=0-7"})});
+    expect(response.status).toBe(206);expect(response.headers.get("content-type")).toBe("video/mp4");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array(bytes.subarray(0,8)));
+    await writeFile(join(tasksRoot,taskId,"previews",`${sha}.mp4`),Buffer.alloc(bytes.length));
+    expect((await registry.respond({url,method:"GET"})).status).toBe(404);
+  });
+
   async function setup(reference = preview(), ownerTaskId = taskId) {
     const registry = await createPreviewAccessRegistry(tasksRoot, {
       clock: { now: () => new Date(now) },

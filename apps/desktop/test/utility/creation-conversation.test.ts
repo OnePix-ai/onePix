@@ -1,0 +1,108 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { creationJournalEventSchema } from "@onepix/agent-contracts";
+import { taskSessionSchema } from "@onepix/domain";
+import { FileCreationJournalStore, FileTaskSessionStore } from "@onepix/persistence";
+import { DesktopMemoryEvidence } from "../../src/utility/resources/memory-evidence.js";
+import { CreationConversationReader, projectCreationConversationEvent } from "../../src/utility/task-session/creation-conversation.js";
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+const task = `task_session_${"a".repeat(26)}`;
+const timestamp = "2026-09-09T00:00:00Z";
+const access = { actor: "agent" as const, task_scope: { kind: "global" as const }, allow_global: true };
+const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 1, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp, document_revision: 1, stage: "brief", payload });
+it("shows a durable model failure as an actionable conversation failure while preserving unknown results",()=>{
+ const failed=projectCreationConversationEvent(event(2,{type:"model.failure",continuation_id:"run:1",request_event_id:"request:1",message:"Model request failed: UPSTREAM_REJECTED"}));
+ expect(failed?.payload).toMatchObject({type:"assistant.failure",stage:"conversation",reason:"model_request_failed"});
+ const unknown=projectCreationConversationEvent(event(3,{type:"model.unknown",continuation_id:"run:1",request_event_id:"request:1",message:"Reply unavailable"}));
+ expect(unknown?.payload).toMatchObject({type:"creation.stage",status:"unknown"});
+});
+async function setup(project = false) {
+ const root = await mkdtemp(join(tmpdir(), "onepix-creation-conversation-")); roots.push(root);
+ const journal = new FileCreationJournalStore(root), sessions = new FileTaskSessionStore(root);
+ await sessions.save(taskSessionSchema.parse({ schema_version: 1, task_session_id: task, kind: "agent", display_title: "偏好", phase: "draft", revision: 0, created_at: timestamp, updated_at: timestamp, output_policy: project ? "project" : "global", ...(project ? { project_id: `project_${"a".repeat(26)}` } : {}), agent_session_ids: [], run_task_ids: [] }), null);
+ return { root, journal, sessions, reader: new CreationConversationReader(journal) };
+}
+it("resolves the exact page-visible original creator message before a media run and after restart", async () => {
+ const f = await setup(); const original = event(0, { type: "user.message", text: "请记住：以后使用短句。" });
+ await f.journal.append(original, null);
+ const visible = (await f.reader.page(task)).items[0]!;
+ expect(visible).toEqual(projectCreationConversationEvent(original));
+ expect(visible.event_id).toBe(`task_session_event_${createHash("sha256").update(JSON.stringify(original.event_id)).digest("hex").slice(0, 26)}`);
+ const evidence = new DesktopMemoryEvidence({ sessions: f.sessions, conversations: f.reader });
+ const source = await evidence.describe(access, task, visible.event_id);
+ expect((await evidence.resolve(access, source!))?.preference).toEqual({ content: "以后使用短句。" });
+ expect((await f.sessions.get(task))?.run_task_ids).toEqual([]);
+ const restarted = new DesktopMemoryEvidence({ sessions: new FileTaskSessionStore(f.root), conversations: new CreationConversationReader(new FileCreationJournalStore(f.root)) });
+ expect(await restarted.resolve(access, source!)).toEqual(await evidence.resolve(access, source!));
+});
+it("paginates visible messages across internal event gaps with truthful continuation", async () => {
+ const f = await setup();
+ const payloads = [
+  { type: "control.notice", text: "Internal stage transition" },
+  { type: "user.message", text: "第一轮" },
+  { type: "control.notice", text: "Internal authority record" },
+  { type: "control.notice", text: "Creation capability unavailable: text_model" },
+  { type: "user.message", text: "第二轮" },
+  { type: "control.notice", text: "Internal end record" },
+ ];
+ for (const [i, payload] of payloads.entries()) await f.journal.append(event(i, payload), i === 0 ? null : i);
+ const first = await f.reader.page(task, { limit: 2 });
+ expect(first.items.map(e => e.sequence)).toEqual([1, 3]); expect(first.next_cursor).toBe(3);
+ expect(first.items[1]?.payload).toEqual({ type: "system.notice", notice: "process_unavailable", code: "text_model" });
+ const last = await f.reader.page(task, { after_sequence: first.next_cursor!, limit: 2 });
+ expect(last.items.map(e => e.sequence)).toEqual([4]); expect(last.next_cursor).toBeUndefined();
+ expect(await f.reader.page(task, { after_sequence: 5 })).toEqual({ items: [] });
+ const evidence = new DesktopMemoryEvidence({ sessions: f.sessions, conversations: f.reader });
+ expect(await evidence.describe(access, task, first.items[1]!.event_id)).toBeUndefined();
+});
+it("projects assistant replies as assistant evidence and hides unrelated notices", async () => {
+ const projected = projectCreationConversationEvent(event(1, { type: "assistant.response", continuation_id: "run:1", decision_event_id: "decision:1", text: "记住以后采用短句。", verified_previews: [] }));
+ expect(projected?.payload).toMatchObject({ type: "assistant.reply", message: "记住以后采用短句。", rolling_summary_revision: 2 });
+ expect(projectCreationConversationEvent(event(2, { type: "control.notice", text: "记住以后采用短句。" }))).toBeUndefined();
+});
+it("rejects malformed paging and checks project scope before reading the original journal", async () => {
+ const f = await setup(true); let reads = 0;
+ const reader = new CreationConversationReader({ visit: async (...args) => { reads++; return f.journal.visit(...args); } });
+ await expect(reader.page(task, { limit: 0 })).rejects.toThrow();
+ await expect(reader.page(task, { after_sequence: -2 })).rejects.toThrow();
+ expect(reads).toBe(0);
+ const evidence = new DesktopMemoryEvidence({ sessions: f.sessions, conversations: reader });
+ await expect(evidence.describe(access, task, `task_session_event_${"b".repeat(26)}`)).rejects.toThrow(); expect(reads).toBe(0);
+});
+it("rejects wrong-session and nonmonotonic original rows", async () => {
+ const row = event(0, { type: "user.message", text: "hello" });
+ const wrong = new CreationConversationReader({ visit: async (_task, visitor) => { visitor({ ...row, task_session_id: `task_session_${"b".repeat(26)}` }); } });
+ await expect(wrong.page(task)).rejects.toThrow();
+ const repeated = new CreationConversationReader({ visit: async (_task, visitor) => { visitor(row); visitor(row); } });
+ await expect(repeated.page(task)).rejects.toThrow();
+});
+it("does not load a later oversized visible payload into the requested bounded page", async () => {
+ const f = await setup();
+ await f.journal.append(event(0, { type: "user.message", text: "当前消息" }), null);
+ await f.journal.append(event(1, { type: "user.message", text: "x".repeat(65537) }), 1);
+ const first = await f.reader.page(task, { limit: 1 });
+ expect(first.items[0]?.payload).toEqual({ type: "user.message", message: "当前消息" });
+ expect(first.next_cursor).toBe(0);
+ await expect(f.reader.page(task, { after_sequence: 0, limit: 1 })).rejects.toThrow();
+});
+
+it("projects stage events and assistant preview identity with their original producing revisions", () => {
+ const started=event(3,{type:"continuation.start",continuation_id:"run:1",model_call_limit:3,tool_call_limit:3});
+ const projected=projectCreationConversationEvent(started);
+ expect(projected?.creation).toMatchObject({event_id:started.event_id,document_revision:1,stage:"brief"});
+ expect(projected?.payload).toMatchObject({type:"creation.stage",label:"Creation continued",status:"running"});
+});
+
+it("pages actual restricted feedback process and response previews through the shared conversation",async()=>{
+ const {phaseFeedbackFixture}=await import("./phase-feedback-fixture.js"),f=phaseFeedbackFixture();
+ const request=f.events.find(row=>row.payload.type==="phase.feedback.request")!;
+ const preview={schema_version:1,id:`art_${"p".repeat(26)}`,task_id:`task_${"p".repeat(26)}`,kind:"video",digest:"a".repeat(64)};
+ const rows=[request,event(request.sequence+1,{type:"phase.feedback.unknown",continuation_id:"continuation",request_event_id:request.event_id,message:"Original result remains unknown"}),event(request.sequence+2,{type:"phase.feedback.failure",continuation_id:"continuation",request_event_id:request.event_id,message:"Known restricted rejection"}),event(request.sequence+3,{type:"phase.feedback.response",continuation_id:"continuation",request_event_id:request.event_id,decision_event_id:"feedback_decision",text:"The revised storyboard is ready",verified_previews:[preview]})];
+ const reader=new CreationConversationReader({visit:async(_id,visit)=>{for(const row of rows)visit(row);}});
+ const first=await reader.page(task,{limit:3});expect(first.items.map(row=>row.payload.type)).toEqual(["creation.stage","creation.stage","creation.stage"]);expect(first.items.map(row=>"status" in row.payload?row.payload.status:undefined)).toEqual(["running","unknown","failed"]);
+ const last=await reader.page(task,{after_sequence:first.next_cursor!,limit:3});expect(last.items).toHaveLength(1);expect(last.items[0]!.payload).toMatchObject({type:"assistant.reply",message:"The revised storyboard is ready",previews:[preview]});expect(last.items[0]!.creation).toMatchObject({event_id:rows[3]!.event_id,document_revision:1});
+});

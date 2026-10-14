@@ -29,7 +29,7 @@ describe("project Agent ingestion compensation", () => {
     const originalDelete = store.deleteIfOwned.bind(store);
     vi.spyOn(store, "deleteIfOwned").mockImplementation(async (receipt) => {
       const directory = join(root, "agent-documents");
-      const before = (await readdir(directory)).filter((name) => name.startsWith("r"));
+      const before = (await readdir(directory)).filter((name) => /^r[a-f0-9]{58}\.json$/u.test(name));
       const result = await originalDelete(receipt);
       const after = new Set(await readdir(directory));
       deleted.push(...before.filter((name) => !after.has(name)));
@@ -46,8 +46,10 @@ describe("project Agent ingestion compensation", () => {
 
     expect(deleted).toHaveLength(2);
     expect(deletionTrace.map((id) => id.slice(-4))).toEqual(["0002", "0001"]);
-    expect((await readdir(join(root, "agent-documents"))).filter((name) => name.startsWith("r")))
+    expect((await readdir(join(root, "agent-documents"))).filter((name) => /^r[a-f0-9]{58}\.json$/u.test(name)))
       .toEqual([]);
+    expect(await readdir(join(root, "agent-documents")))
+      .toContain("record-namespace.lock");
   });
 
   it("preserves a real replacement introduced during exact compensation", async () => {
@@ -61,7 +63,7 @@ describe("project Agent ingestion compensation", () => {
     let replacementPath = "";
     vi.spyOn(store, "deleteIfOwned").mockImplementation(async (receipt) => {
       const directory = join(root, "agent-documents");
-      const record = (await readdir(directory)).find((name) => name.startsWith("r"))!;
+      const record = (await readdir(directory)).find((name) => /^r[a-f0-9]{58}\.json$/u.test(name))!;
       replacementPath = join(directory, record);
       await rename(replacementPath, `${replacementPath}.owned`);
       await import("node:fs/promises").then(({ writeFile }) =>

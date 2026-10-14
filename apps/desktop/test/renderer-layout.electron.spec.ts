@@ -11,6 +11,10 @@ import { _electron, type ElectronApplication, type Page } from "@playwright/test
 import react from "@vitejs/plugin-react";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
+import { defaultRenderStyleIntent, defaultRenderStyleSpec, styleProfileBodySchema } from "@onepix/domain";
+import { describeResource, skillResourceBodySchema } from "@onepix/library-management";
+import { resourceDescriptor } from "./task-resource-fixtures.js";
+import { taskResourceResultSchema } from "@onepix/contracts";
 
 const projectRequire = createRequire(import.meta.url);
 const electronPackageManifest = projectRequire.resolve("electron/package.json");
@@ -59,6 +63,38 @@ const viewports = [
   { height: 800, layout: "medium", width: 900 },
   { height: 800, layout: "wide", width: 1280 },
 ] as const;
+
+// Exercise current resource contracts through the sandboxed preload, without
+// adding Node access to the renderer or reviving the old library editor.
+const styleDescriptor = resourceDescriptor("style.editorial", "style", "Editorial", 0);
+const layoutResources = [
+  {
+    descriptor: resourceDescriptor("memory.language", "memory", "Language preference", 0),
+    body: { schema_version: 1, preference_key: "language", content: "Use the task language", basis: "inferred", evidence: [{ kind: "inference", rationale: "Layout fixture" }], merged_sources: [] },
+  },
+  {
+    descriptor: resourceDescriptor("brand-tone", "skill", "brand-tone", 0),
+    body: skillResourceBodySchema.parse({
+      schema_version: 1,
+      manifest: { schema_version: 2, id: "brand-tone", version: "1.0.0", description: "Keep the narration consistent", capabilities: ["text"], dependencies: { commands: [], skills: [] }, permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] }, execution: { worker_role: "editor", max_turns: 1, max_retries: 0, completion_artifact_kinds: ["text"] } },
+      markdown: "---\nname: brand-tone\ndescription: Keep the narration consistent\n---\nReview each narration draft.",
+      files: [], resource_dependencies: [],
+      examples: [{ id: "case.one", input: "Review this narration", execution: { kind: "text" }, criteria: [{ id: "result", instruction: "The narration follows the requested tone" }] }],
+    }),
+  },
+  {
+    descriptor: describeResource({
+      metadata: { schema_version: 1, ref: styleDescriptor.ref, name: styleDescriptor.name, summary: styleDescriptor.summary, origin: "system", dependencies: [], applicability: styleDescriptor.applicability, created_at: "2026-09-12T00:00:00Z", updated_at: "2026-09-12T00:00:00Z" },
+      state: { ref: styleDescriptor.ref, state_revision: styleDescriptor.state_revision, status: styleDescriptor.status }, defaults: [],
+    }, { actor: "user", task_scope: { kind: "global" }, allow_global: true }, { system_protected: true }),
+    body: styleProfileBodySchema.parse({
+      schema_version: 1, description: "Readable independent scene layers",
+      guidance: { intent: defaultRenderStyleIntent, reference_images: [], motion: { amount: "subtle", transition: "unspecified", rationale: "Scene-specific movement" } },
+      rules: { ...defaultRenderStyleSpec, fonts: [{ kind: "packaged", id: "noto-sans-sc", digest: "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547" }], caption: { safe_area: { top: 0.05, right: 0.06, bottom: 0.08, left: 0.06 }, max_lines: 3, background: "#171717", text_color: "#FFFFFF" } },
+      locked_rules: ["colors"], layout_recipes: [],
+    }),
+  },
+];
 
 interface LayoutRuntime {
   readonly application: ElectronApplication;
@@ -295,10 +331,25 @@ async function launchRuntime(width: number, height: number): Promise<LayoutRunti
       chromiumSandbox: true,
       cwd: desktopRoot,
       executablePath: electronExecutable,
+      env: { ...process.env, ONEPIX_LAYOUT_RESOURCES: JSON.stringify(layoutResources) },
       timeout: electronLaunchTimeout,
     });
     const page = await application.firstWindow({ timeout: electronLaunchTimeout });
     await page.waitForLoadState("domcontentloaded");
+    // Validate the same responses the real preload decodes, on the trusted test
+    // side. The renderer fixture cannot silently accept obsolete shapes.
+    for (const record of layoutResources) {
+      for (const action of [
+        { kind: "list", resource_kind: record.descriptor.ref.kind, lifecycle: "live" },
+        { kind: "get", identity: { kind: record.descriptor.ref.kind, scope: record.descriptor.ref.scope, id: record.descriptor.ref.id } },
+        { kind: "read", page: { ref: record.descriptor.ref, offset: 0, limit: 65536 } },
+        { kind: "pending" },
+        { kind: "changes", after_revision: 0 },
+        ...(record.descriptor.ref.kind === "skill" || record.descriptor.ref.kind === "style" ? [{ kind: "effect_for_resource", identity: { kind: record.descriptor.ref.kind, scope: record.descriptor.ref.scope, id: record.descriptor.ref.id } }] : []),
+      ]) {
+        taskResourceResultSchema.parse(await page.evaluate(action => window.onePix.taskResources.settings({ target: { kind: "workspace" }, action } as Parameters<typeof window.onePix.taskResources.settings>[0]), action));
+      }
+    }
     return { application, page, userDataDirectory };
   } catch (error) {
     if (application !== undefined) {
@@ -325,9 +376,8 @@ async function navigateCentralSurface(
       .toBe("medium");
   }
   if (target === "History task") {
-    await page.locator(".project-task-label").filter({
-      hasText: "Legacy launch reel",
-    }).click();
+    await page.getByRole("button", { name: "More actions for Current launch reel" }).click();
+    await page.getByRole("menuitem", { exact: true, name: "View result" }).click();
   } else {
     await page.getByRole("button", { exact: true, name: target }).click();
   }
@@ -751,23 +801,20 @@ describe("onePix renderer Electron layout fixture", () => {
         await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
         await page.getByTestId("render-style-workbench").waitFor();
         visitedSurfaces.push("styles");
-        expect(await page.locator(".workspace-main .render-style-detail").count()).toBe(0);
+        expect(await page.locator(".workspace-main .typed-resource-editor").count()).toBe(0);
         if (layout === "wide") {
-          await page.locator(".workspace-context .template-context-preview").waitFor();
-          expect(await page.locator(".workspace-context .render-style-detail").count()).toBe(1);
+          await page.locator(".workspace-context .typed-resource-editor").waitFor();
+          expect(await page.locator(".workspace-context [data-testid=style-preview-media]").count()).toBe(1);
           expect(await page.locator(".workspace-context .system-band").count()).toBe(0);
-          expect(await page.locator(
-            ".workspace-context .render-style-detail-actions button",
-          ).count()).toBe(0);
+          expect(await page.locator(".workspace-context .typed-resource-editor button[type=submit]").count()).toBe(0);
         } else {
-          expect(await page.locator(".template-context-preview").count()).toBe(0);
+          expect(await page.locator(".typed-resource-editor").count()).toBe(0);
           const styleTrigger = page.getByRole("button", { name: "Open Styles" });
           await styleTrigger.click();
           const styleDrawer = page.getByRole("dialog", { name: "Styles" });
-          await styleDrawer.locator(".template-context-preview").waitFor();
-          expect(await styleDrawer.locator(".render-style-detail").count()).toBe(1);
-          expect(await styleDrawer.locator(".render-style-detail-actions button").count())
-            .toBe(0);
+          await styleDrawer.locator(".typed-resource-editor").waitFor();
+          expect(await styleDrawer.getByTestId("style-preview-media").count()).toBe(1);
+          expect(await styleDrawer.locator(".typed-resource-editor button[type=submit]").count()).toBe(0);
           await styleDrawer.getByRole("button", { name: "Collapse detail panel" }).click();
           await expect.poll(() => styleDrawer.count()).toBe(0);
           await expect.poll(() => styleTrigger.evaluate((element) =>
@@ -777,7 +824,7 @@ describe("onePix renderer Electron layout fixture", () => {
         await navigateCentralSurface(runtime, "History task", width, height);
         visitedSurfaces.push("history");
         const historyRow = page.getByRole("button", {
-          name: /Open Legacy launch reel/u,
+          name: /Open Current launch reel/u,
         });
         let historyListGeometry: {
           clipped: boolean;
@@ -978,13 +1025,14 @@ describe("onePix renderer Electron layout fixture", () => {
           "batch",
           "health",
           "history",
-          "library",
           "project",
           "providers",
           "renderStyles",
           "resource",
           "settings",
           "task",
+          "taskResources",
+          "taskSession",
           "templates",
           "updates",
         ]);
@@ -1084,7 +1132,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(taskGeometry.historyPresent).toBe(false);
         expect(taskGeometry.settingsPresent).toBe(false);
         expect(settingsGeometry.bodyText).toContain("Providers");
-        expect(geometry.bodyText).toContain("Legacy launch reel");
+        expect(geometry.bodyText).toContain("Current launch reel");
         expect(await localizedLayoutGeometry(page, width)).toEqual({
           clipped: [],
           documentOverflow: false,
@@ -1277,34 +1325,22 @@ describe("onePix renderer Electron layout fixture", () => {
       await page.getByRole("button", { name: "Open projects" }).click();
       await page.getByRole("button", { exact: true, name: "Skill library" }).click();
       await page.getByRole("heading", { exact: true, name: "Skill library" }).waitFor();
-      await page.getByRole("button", { name: "Select library-management" }).click();
+      await page.getByRole("button", { name: "Select brand-tone" }).click();
       await page.getByRole("button", { name: "Open Skill library" }).click();
       const skillDetails = page.getByRole("form", { name: "Skill details" });
       await skillDetails.waitFor();
-      const executionPolicy = skillDetails.getByRole("textbox", {
-        name: "Execution policy (JSON)",
-      });
-      expect(JSON.parse(await executionPolicy.inputValue())).toEqual({
-        allowed_commands: [
-          { id: "library.read", version: "1.0.0" },
-          { id: "library.draft-upsert", version: "1.0.0" },
-          { id: "library.change-request", version: "1.0.0" },
-        ],
-        completion_artifact_kinds: ["configuration-receipt"],
-        max_retries: 1,
-        max_turns: 8,
-        worker_role: "library-management-worker",
-      });
-
-      await executionPolicy.fill(JSON.stringify({
-        allowed_commands: [{ id: "shell.exec", version: "1.0.0" }],
-        completion_artifact_kinds: ["configuration-receipt"],
-        max_retries: 1,
-        max_turns: 8,
-        worker_role: "library-management-worker",
-      }));
-      await skillDetails.getByRole("button", { name: "Save Skill draft" }).click();
-      await skillDetails.getByText("Invalid manifest").waitFor();
+      await skillDetails.getByRole("button", { name: "Advanced protocol JSON" }).click();
+      const protocol = skillDetails.getByRole("textbox", { name: "Advanced protocol JSON" });
+      const body = skillResourceBodySchema.parse(JSON.parse(await protocol.inputValue()));
+      expect(body.manifest.execution).toEqual({ completion_artifact_kinds: ["text"], max_retries: 0, max_turns: 1, worker_role: "editor" });
+      // An obsolete unrestricted-command field must fail current V2 validation
+      // before any save reaches the resource owner.
+      await protocol.fill(JSON.stringify({ ...body, manifest: { ...body.manifest, execution: { ...body.manifest.execution, allowed_commands: [{ id: "shell.exec", version: "1.0.0" }] } } }));
+      await skillDetails.getByRole("button", { exact: true, name: "Save" }).click();
+      await skillDetails.getByRole("alert").filter({ hasText: "Invalid Skill Bundle" }).waitFor();
+      expect(await runtime.application.evaluate(() =>
+        (globalThis as Record<symbol, string[]>)[Symbol.for("onepix.test.resource-fixture.v1")]!.filter(kind => kind === "save_skill")
+      )).toEqual([]);
     } finally {
       await closeRuntime(runtime);
     }
@@ -1338,7 +1374,7 @@ describe("onePix renderer Electron layout fixture", () => {
           cardColumns: getComputedStyle(
             surface.querySelector<HTMLElement>(".render-style-catalog")!,
           ).gridTemplateColumns.split(" ").length,
-          centerDetails: surface.querySelectorAll(".render-style-detail").length,
+          centerDetails: surface.querySelectorAll(".typed-resource-editor").length,
         };
       });
       expect(workbenchGeometry).toEqual({
@@ -1348,28 +1384,30 @@ describe("onePix renderer Electron layout fixture", () => {
         centerDetails: 0,
       });
 
-      await workbench.getByRole("button", { name: "Copy Editorial" }).click();
-      const editor = page.getByRole("dialog", { name: "Create style" });
+      await workbench.getByRole("button", { name: "Select Editorial" }).click();
+      await expect.poll(() => workbench.getByRole("button", { name: "Create style" }).isEnabled()).toBe(true);
+      await workbench.getByRole("button", { name: "Create style" }).click();
+      await page.getByRole("button", { name: "Open Styles" }).click();
+      const editor = page.getByRole("dialog", { name: "Styles" });
       await editor.waitFor();
+      await editor.getByRole("textbox", { name: "New custom ID" }).waitFor();
       const editorGeometry = await editor.evaluate((dialog) => {
         const owner = dialog.getBoundingClientRect();
         const controls = [...dialog.querySelectorAll<HTMLElement>(
           "input, select, textarea, button",
         )].filter((control) => control.getBoundingClientRect().width > 0);
         return {
-          contained: owner.left >= 15.5 && owner.right <= 374.5 &&
-            owner.top >= 15.5 && owner.bottom <= 828.5,
+          contained: owner.left >= -0.5 && owner.right <= 390.5 &&
+            owner.top >= -0.5 && owner.bottom <= 844.5,
           controlsContained: controls.every((control) => {
             const rect = control.getBoundingClientRect();
             return rect.left >= owner.left - 0.5 && rect.right <= owner.right + 0.5;
           }),
           documentOverflow:
             document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          moodControlHeights: [...dialog.querySelectorAll<HTMLElement>(
-            ".render-style-moods label",
-          )].map((control) => control.getBoundingClientRect().height),
           ordinaryControlHeights: controls
             .filter((control) => control.tagName !== "TEXTAREA" &&
+              control.closest(".library-detail-form") !== null &&
               !(control instanceof HTMLInputElement && control.type === "checkbox"))
             .map((control) => control.getBoundingClientRect().height),
         };
@@ -1377,9 +1415,7 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(editorGeometry.contained).toBe(true);
       expect(editorGeometry.controlsContained).toBe(true);
       expect(editorGeometry.documentOverflow).toBe(false);
-      expect(editorGeometry.moodControlHeights.every((height) =>
-        height >= 30 && height <= 40
-      )).toBe(true);
+      expect(editorGeometry.ordinaryControlHeights.length).toBe(3);
       expect(
         editorGeometry.ordinaryControlHeights.every((height) =>
           height >= 30 && height <= 40
@@ -1387,6 +1423,25 @@ describe("onePix renderer Electron layout fixture", () => {
         JSON.stringify(editorGeometry.ordinaryControlHeights),
       ).toBe(true);
       await editor.getByRole("button", { name: "Cancel" }).click();
+      await editor.locator(".typed-resource-editor").waitFor();
+      const typedGeometry = await editor.locator(".typed-resource-editor").evaluate(form => {
+        const owner = form.getBoundingClientRect();
+        const controls = [...form.querySelectorAll<HTMLElement>("input, select, textarea, button")];
+        return {
+          count: controls.length,
+          contained: controls.every(control => { const box = control.getBoundingClientRect(); return box.width > 0 && box.height > 0 && box.left >= owner.left - 0.5 && box.right <= owner.right + 0.5; }),
+          stageControlHeights: [...form.querySelectorAll<HTMLElement>(".typed-resource-stages-options label")].map(control => control.getBoundingClientRect().height),
+          stageCheckboxHeights: [...form.querySelectorAll<HTMLElement>(".typed-resource-stages-options input")].map(control => control.getBoundingClientRect().height),
+          documentOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      });
+      expect(typedGeometry.count).toBeGreaterThan(10);
+      expect(typedGeometry.contained).toBe(true);
+      expect(typedGeometry.documentOverflow).toBe(false);
+      expect(typedGeometry.stageControlHeights.length).toBeGreaterThan(0);
+      expect(typedGeometry.stageControlHeights.every(height => height >= 14 && height <= 40)).toBe(true);
+      expect(typedGeometry.stageCheckboxHeights).toEqual(Array(typedGeometry.stageControlHeights.length).fill(14));
+      expect(await editor.locator(".typed-resource-editor button[type=submit]").count()).toBe(0);
       expect(await workbench.getByRole("button", { name: "Agent manage" }).count()).toBe(0);
     } finally {
       await closeRuntime(runtime);

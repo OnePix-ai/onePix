@@ -1,3 +1,6 @@
+import {NativeSourceClient} from "../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
+import {testRecordLeaseResolver} from "../../../tests/support/configure-record-lease.js";
+const nativeSource=new NativeSourceClient(testRecordLeaseResolver);
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -82,12 +85,15 @@ describe("ProjectService", () => {
   });
 
   afterEach(async () => {
-    await rm(root, { force: true, recursive: true });
+    // Preserve current unit fixture bytes.
   });
 
   function filePort(): ProjectServiceFilePort {
     return {
+      registerRoot:path=>nativeSource.root(path),
+      verifyRoot:async(path,expected)=>{await nativeSource.root(path,expected);},
       deleteAgentReferenceIfOwned: async () => undefined,
+      planningFileSource: async () => { throw Error("Planning source not configured in this project fixture"); },
       invalidateScope: (scope) => invalidated.push(scope),
       list: async () => ({
         cursor: null,

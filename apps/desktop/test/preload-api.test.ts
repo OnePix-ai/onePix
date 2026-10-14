@@ -7,16 +7,10 @@ import {
   historyPageSchema,
   historyVideoSaveResultSchema,
   ipcChannels,
-  rendererLibraryDetailSchema,
-  rendererLibraryPageSchema,
   taskResourceUsageSchema,
   type IpcChannel,
 } from "@onepix/contracts";
-import {
-  defaultRenderStyleIntent,
-  defaultRenderStyleSpec,
-  renderStyleCreateInputSchema,
-} from "@onepix/domain";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -115,25 +109,6 @@ const TEMPLATE_PREVIEW_REQUEST = {
   parameters: { accent: "#087d77" },
   resources: {},
 };
-const RENDER_STYLE_SPEC = defaultRenderStyleSpec;
-const RENDER_STYLE_INTENT = defaultRenderStyleIntent;
-const RENDER_STYLE_RECORD = {
-  base_bundle: TEMPLATE_PREVIEW_REQUEST.bundle,
-  bundle: {
-    digest: "c".repeat(64),
-    id: `onepix.1080x1920.user-${"r".repeat(26)}`,
-    version: "1.0.0",
-  },
-  created_at: "2026-08-20T00:00:00.000Z",
-  description: "暖色",
-  display_name: "暖阳",
-  intent: RENDER_STYLE_INTENT,
-  render_style_id: `render_style_${"r".repeat(26)}`,
-  revision: 0,
-  schema_version: 2 as const,
-  spec: RENDER_STYLE_SPEC,
-  updated_at: "2026-08-20T00:00:00.000Z",
-};
 const PREVIEW_REF = {
   digest: "b".repeat(64),
   expires_at: "2026-07-18T00:05:00.000Z",
@@ -142,54 +117,6 @@ const PREVIEW_REF = {
   task_id: "task_01j00000000000000000000000",
 };
 const HISTORY_TASK_ID = "task_history_preload";
-const LIBRARY_RECORD = {
-  content: "Keep responses concise.",
-  created_at: "2026-08-12T09:00:00.000Z",
-  id: "memory.preferences",
-  kind: "memory" as const,
-  name: "Preferences",
-  origin: "human-created" as const,
-  revision: 2,
-  schema_version: 1 as const,
-  scope: { kind: "global" as const },
-  status: "active" as const,
-  updated_at: "2026-08-12T09:00:00.000Z",
-};
-const LIBRARY_PAGE = rendererLibraryPageSchema.parse({
-  items: [{
-    display_name: "Preferences",
-    id: LIBRARY_RECORD.id,
-    kind: LIBRARY_RECORD.kind,
-    origin: LIBRARY_RECORD.origin,
-    revision: LIBRARY_RECORD.revision,
-    schema_version: 1,
-    scope: LIBRARY_RECORD.scope,
-    status: LIBRARY_RECORD.status,
-    updated_at: LIBRARY_RECORD.updated_at,
-  }],
-  schema_version: 1,
-  total: 1,
-});
-const LIBRARY_DETAIL = rendererLibraryDetailSchema.parse({
-  audit: [],
-  record: LIBRARY_RECORD,
-  schema_version: 1,
-});
-const LIBRARY_APPLIED = {
-  record: LIBRARY_RECORD,
-  schema_version: 1 as const,
-  status: "applied" as const,
-};
-const LIBRARY_PENDING = [{
-  actor: "agent" as const,
-  approval_id: "approval.preference",
-  created_at: "2026-08-12T09:00:00.000Z",
-  expected_revision: 2,
-  expires_at: "2026-08-12T10:00:00.000Z",
-  operation: "delete" as const,
-  record_id: LIBRARY_RECORD.id,
-  schema_version: 1 as const,
-}];
 const TASK_RESOURCE_USAGE = taskResourceUsageSchema.parse({
   active_execution_ms: 125,
   cache_eligible_lookups: 4,
@@ -487,19 +414,6 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_DELETE_RESULT };
     case ipcChannels.historySaveVideo:
       return { ok: true, value: HISTORY_VIDEO_SAVE_RESULT };
-    case ipcChannels.libraryList:
-      return { ok: true, value: LIBRARY_PAGE };
-    case ipcChannels.libraryPending:
-      return { ok: true, value: LIBRARY_PENDING };
-    case ipcChannels.libraryGet:
-      return { ok: true, value: LIBRARY_DETAIL };
-    case ipcChannels.libraryHistory:
-      return { ok: true, value: LIBRARY_DETAIL.audit };
-    case ipcChannels.libraryMutate:
-    case ipcChannels.libraryApprove:
-      return { ok: true, value: LIBRARY_APPLIED };
-    case ipcChannels.libraryDeny:
-      return { ok: true, value: { denied: true } };
     case ipcChannels.projectCreate:
     case ipcChannels.projectRename:
       return { ok: true, value: PROJECT_SUMMARY };
@@ -735,26 +649,6 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       };
     case ipcChannels.taskStart:
       return { ok: true, value: { task_id: "task_1" } };
-    case ipcChannels.renderStyleList:
-      return { ok: true, value: { builtins: [TEMPLATE_SUMMARY], managed: [RENDER_STYLE_RECORD] } };
-    case ipcChannels.renderStyleCreate:
-      return { ok: true, value: RENDER_STYLE_RECORD };
-    case ipcChannels.renderStyleUpdate:
-      return { ok: true, value: { ...RENDER_STYLE_RECORD, revision: 1 } };
-    case ipcChannels.renderStyleRemove:
-      return { ok: true, value: { removed: true } };
-    case ipcChannels.renderStyleAgentPropose:
-      return {
-        ok: true,
-        value: {
-          explanation: "匹配暖阳",
-          kind: "query",
-          matches: [{
-            kind: "custom",
-            render_style_id: RENDER_STYLE_RECORD.render_style_id,
-          }],
-        },
-      };
     case ipcChannels.templateList:
       return { ok: true, value: { templates: [TEMPLATE_SUMMARY] } };
     case ipcChannels.templatePreview:
@@ -806,95 +700,6 @@ describe("createOnePixApi", () => {
     }]);
   });
 
-  it("exposes the closed library API with strict request and response validation", async () => {
-    const port = new FakeIpcRendererPort();
-    const api = createOnePixApi(port);
-
-    await expect(api.library.list({ kind: "memory", limit: 20, offset: 0 }))
-      .resolves.toEqual(LIBRARY_PAGE);
-    await expect(api.library.get(LIBRARY_RECORD.id)).resolves.toEqual(LIBRARY_DETAIL);
-    await expect(api.library.history(LIBRARY_RECORD.id)).resolves.toEqual([]);
-    await expect(api.library.pending()).resolves.toEqual(LIBRARY_PENDING);
-    await expect(api.library.mutate({
-      expected_revision: 2,
-      operation: "disable",
-      record_id: LIBRARY_RECORD.id,
-      schema_version: 1,
-    })).resolves.toEqual(LIBRARY_APPLIED);
-    await expect(api.library.approve("library_approval_request"))
-      .resolves.toEqual(LIBRARY_APPLIED);
-    await expect(api.library.deny("library_approval_request"))
-      .resolves.toEqual({ denied: true });
-
-    expect(port.invocations.map(({ channel }) => channel)).toEqual([
-      ipcChannels.libraryList,
-      ipcChannels.libraryGet,
-      ipcChannels.libraryHistory,
-      ipcChannels.libraryPending,
-      ipcChannels.libraryMutate,
-      ipcChannels.libraryApprove,
-      ipcChannels.libraryDeny,
-    ]);
-    expect(JSON.stringify(port.invocations)).not.toMatch(
-      /actor|origin|approval_id.*mutate|root_path|namespace|\/Users/u,
-    );
-  });
-
-  it("rejects unsafe library authority before invoke and unsafe projections after invoke", async () => {
-    const port = new FakeIpcRendererPort();
-    const api = createOnePixApi(port);
-    await expect(api.library.mutate({
-      actor: "human",
-      expected_revision: 2,
-      operation: "delete",
-      record_id: LIBRARY_RECORD.id,
-      schema_version: 1,
-    } as never)).rejects.toMatchObject({
-      code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST",
-      message: "Invalid request",
-    });
-    expect(port.invocations).toEqual([]);
-
-    port.nextResponse = {
-      ok: true,
-      value: { ...LIBRARY_PAGE, root_path: "/Users/private/library" },
-    };
-    let error: unknown;
-    try {
-      await api.library.list({ kind: "memory", limit: 20, offset: 0 });
-    } catch (caught) {
-      error = caught;
-    }
-    expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE", "Request failed", [
-      "/Users/private/library",
-      "root_path",
-    ]);
-  });
-
-  it("maps library failures to fixed domain-safe messages without diagnostics", async () => {
-    const port = new FakeIpcRendererPort();
-    port.nextResponse = {
-      error: {
-        code: "STORAGE_FAILED",
-        message: "failed at /Users/private/library.json: provider-secret",
-      },
-      ok: false,
-    };
-    const api = createOnePixApi(port);
-
-    let error: unknown;
-    try {
-      await api.library.list({ kind: "memory", limit: 20, offset: 0 });
-    } catch (caught) {
-      error = caught;
-    }
-    expectFailure(error, "STORAGE_FAILED", "Library operation failed", [
-      "/Users/private/library.json",
-      "provider-secret",
-      "History",
-    ]);
-  });
-
   it("serializes the closed project API without paths or raw handles", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
@@ -916,7 +721,12 @@ describe("createOnePixApi", () => {
     await api.project.listFiles(scope, null, null);
     await api.project.previewFile(scope, PROJECT_NODE_ID);
     await api.project.referenceFile(scope, PROJECT_NODE_ID, "task_1");
-    await api.project.referenceFileForAgent(scope, PROJECT_NODE_ID);
+    await api.project.referenceFileForAgent(scope, PROJECT_NODE_ID, {
+      workspace: DEFAULT_WORKSPACE, operation_id: "original_project_reference",
+    });
+    expect(port.invocations).toContainEqual({ channel: ipcChannels.projectFileAgentReference,
+      request: { scope, node_id: PROJECT_NODE_ID, workspace: DEFAULT_WORKSPACE,
+        operation_id: "original_project_reference" } });
     await expect(api.project.openFolder(scope)).resolves.toBeUndefined();
     await api.project.renameTask("task_1", "新标题");
 
@@ -1035,14 +845,13 @@ describe("createOnePixApi", () => {
       "batch",
       "health",
       "history",
-      "library",
+      "taskResources",
       "project",
       "providers",
       "resource",
       "searchConnectors",
       "settings",
       "storage",
-      "renderStyles",
       "task",
       "templates",
       "updates",
@@ -1057,16 +866,10 @@ describe("createOnePixApi", () => {
       "resourceUsage",
       "saveVideo",
     ]);
-    expect(Object.keys(api.library).sort()).toEqual([
-      "approve",
-      "deny",
-      "get",
-      "history",
-      "list",
-      "mutate",
-      "pending",
-    ]);
     expect(Object.keys(api.project)).toEqual([
+      "getWorkspaceGrant",
+      "updateWorkspaceGrant",
+      "onFilesChanged",
       "pickFolder",
       "create",
       "list",
@@ -1453,68 +1256,6 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.settingsUpdate, request: { settings: { theme: "light" } } },
       { channel: ipcChannels.templateList, request: {} },
       { channel: ipcChannels.templatePreview, request: TEMPLATE_PREVIEW_REQUEST },
-    ]);
-  });
-
-  it("exposes only bounded render-style CRUD and Agent proposal methods", async () => {
-    const port = new FakeIpcRendererPort();
-    const api = createOnePixApi(port);
-    const createInput = renderStyleCreateInputSchema.parse({
-      base_bundle: TEMPLATE_PREVIEW_REQUEST.bundle,
-      description: "暖色",
-      display_name: "暖阳",
-      intent: RENDER_STYLE_INTENT,
-      spec: RENDER_STYLE_SPEC,
-    });
-    await expect(api.renderStyles.list()).resolves.toEqual({
-      builtins: [TEMPLATE_SUMMARY],
-      managed: [RENDER_STYLE_RECORD],
-    });
-    await expect(api.renderStyles.create(createInput)).resolves.toEqual(RENDER_STYLE_RECORD);
-    await expect(api.renderStyles.update({
-      description: "更新",
-      display_name: "暖阳二",
-      expected_revision: 0,
-      intent: RENDER_STYLE_INTENT,
-      render_style_id: RENDER_STYLE_RECORD.render_style_id,
-      spec: RENDER_STYLE_SPEC,
-    })).resolves.toMatchObject({ revision: 1 });
-    await expect(api.renderStyles.remove({
-      expected_revision: 1,
-      render_style_id: RENDER_STYLE_RECORD.render_style_id,
-    })).resolves.toEqual({ removed: true });
-    await expect(api.renderStyles.propose("查询暖色样式")).resolves.toMatchObject({
-      kind: "query",
-      matches: [{
-        kind: "custom",
-        render_style_id: RENDER_STYLE_RECORD.render_style_id,
-      }],
-    });
-    expect(port.invocations).toEqual([
-      { channel: ipcChannels.renderStyleList, request: {} },
-      { channel: ipcChannels.renderStyleCreate, request: createInput },
-      {
-        channel: ipcChannels.renderStyleUpdate,
-        request: {
-          description: "更新",
-          display_name: "暖阳二",
-          expected_revision: 0,
-          intent: RENDER_STYLE_INTENT,
-          render_style_id: RENDER_STYLE_RECORD.render_style_id,
-          spec: RENDER_STYLE_SPEC,
-        },
-      },
-      {
-        channel: ipcChannels.renderStyleRemove,
-        request: {
-          expected_revision: 1,
-          render_style_id: RENDER_STYLE_RECORD.render_style_id,
-        },
-      },
-      {
-        channel: ipcChannels.renderStyleAgentPropose,
-        request: { instruction: "查询暖色样式" },
-      },
     ]);
   });
 
@@ -2346,4 +2087,18 @@ describe("createOnePixApi", () => {
     expect(rejectedPort.listeners).toEqual(new Set());
     expect(rejectedCallback).not.toHaveBeenCalled();
   });
+});
+
+it("forwards explicit creation session ownership with the existing task start request", async () => {
+  const port = new FakeIpcRendererPort();
+  const api = createOnePixApi(port);
+  await api.task.start("task_1", PIPELINE_REQUEST, DEFAULT_WORKSPACE, `task_session_${"a".repeat(26)}`);
+  expect(port.invocations.at(-1)).toMatchObject({request:{task_session_id:`task_session_${"a".repeat(26)}`}});
+});
+
+it("forwards typed source-read grant CAS while preserving omitted values and whole-work revocation",async()=>{
+ const port=new FakeIpcRendererPort(),api=createOnePixApi(port),id=`task_session_${"a".repeat(26)}`;
+ const grant={schema_version:1,root_id:"root_global",task_id:"task_source",output_prefix:"onepix-output/task_source",writable_prefixes:["assets"],revoked:true,source_read_revoked:true,revision:3};
+ port.invokePlans.push({ok:true,value:grant});await Reflect.apply(api.project.updateWorkspaceGrant!,undefined,[id,2,["assets"],true,true]);expect(port.invocations.at(-1)).toMatchObject({request:{task_session_id:id,expected_revision:2,writable_prefixes:["assets"],revoked:true,source_read_revoked:true}});
+ port.invokePlans.push({ok:true,value:grant});await api.project.updateWorkspaceGrant!(id,3,["assets"],true);expect(port.invocations.at(-1)?.request).not.toHaveProperty("source_read_revoked");
 });

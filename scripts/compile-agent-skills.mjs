@@ -6,13 +6,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   compileSkillBundleV2,
-  projectSkillManifestV1,
+  createSkillPlanningMetadata,
   skillManifestSchema,
   SkillRegistry,
 } from "@onepix/skills";
 import {
-  createConfigurationToolDefinitions,
-  createLibraryToolDefinitions,
   createMediaToolDefinitions,
   ToolRegistry,
 } from "@onepix/tools";
@@ -42,7 +40,7 @@ const reviewedSkills = Object.freeze({
   "action-transfer": Object.freeze({
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "action-transfer-worker"),
     executionKind: "action-transfer",
-    file: "action-transfer.v1.json",
+    file: "action-transfer/skill.json",
     pipeline: "action-transfer",
     tools: Object.freeze(["media.process", "media.render"]),
   }),
@@ -53,98 +51,54 @@ const reviewedSkills = Object.freeze({
       "audio-transcription-worker",
     ),
     executionKind: "audio-transcription",
-    file: "audio-transcription.v1.json",
+    file: "audio-transcription/skill.json",
     pipeline: "audio-transcription",
     tools: Object.freeze([]),
   }),
   "asset-based": Object.freeze({
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "asset-based-worker"),
     executionKind: "asset-based",
-    file: "asset-based.v1.json",
+    file: "asset-based/skill.json",
     pipeline: "asset-based",
     tools: Object.freeze(["media.process", "media.render"]),
   }),
   batch: Object.freeze({
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "batch-worker"),
     executionKind: "batch",
-    file: "batch.v1.json",
+    file: "batch/skill.json",
     pipeline: "standard",
     tools: Object.freeze(["media.process", "media.render", "speech.synthesize"]),
   }),
-  "configuration-management": Object.freeze({
-    execution: reviewedExecution([
-      { id: "render-style.list", version: "1.0.0" },
-      { id: "render-style.create", version: "1.0.0" },
-      { id: "render-style.update", version: "1.0.0" },
-      { id: "render-style.remove", version: "1.0.0" },
-      { id: "library.read", version: "1.0.0" },
-      { id: "library.draft-upsert", version: "1.0.0" },
-      { id: "library.change-request", version: "1.0.0" },
-    ], ["configuration-receipt"], "configuration-management-worker"),
-    executionKind: "configuration-management",
-    file: "configuration-management.v1.json",
-    inputSchemaId: "onepix.configuration-management.request.v1",
-    pipeline: null,
-    retrievalScopes: Object.freeze([]),
-    tools: Object.freeze([
-      "render-style.list",
-      "render-style.create",
-      "render-style.update",
-      "render-style.remove",
-      "library.read",
-      "library.draft-upsert",
-      "library.change-request",
-    ]),
-  }),
+
   "digital-human": Object.freeze({
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "digital-human-worker"),
     executionKind: "digital-human",
-    file: "digital-human.v1.json",
+    file: "digital-human/skill.json",
     pipeline: "digital-human",
     tools: Object.freeze(["media.process", "media.render", "speech.synthesize"]),
   }),
   "image-to-video": Object.freeze({
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "image-to-video-worker"),
     executionKind: "image-to-video",
-    file: "image-to-video.v1.json",
+    file: "image-to-video/skill.json",
     pipeline: "image-to-video",
     tools: Object.freeze(["media.process", "media.render"]),
   }),
-  "library-management": Object.freeze({
-    execution: reviewedExecution([
-      { id: "library.read", version: "1.0.0" },
-      { id: "library.draft-upsert", version: "1.0.0" },
-      { id: "library.change-request", version: "1.0.0" },
-    ], ["configuration-receipt"], "library-management-worker"),
-    executionKind: "library-management",
-    file: "library-management.v1.json",
-    inputSchemaId: "onepix.library-management.request.v1",
-    pipeline: null,
-    retrievalScopes: Object.freeze([]),
-    tools: Object.freeze([
-      "library.read",
-      "library.draft-upsert",
-      "library.change-request",
-    ]),
-  }),
+
   "script-to-video": Object.freeze({
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "script-to-video-worker"),
     executionKind: "standard",
-    file: "script-to-video.v1.json",
+    file: "script-to-video/skill.json",
     pipeline: "standard",
     tools: Object.freeze(["media.process", "media.render", "speech.synthesize"]),
   }),
 });
 
-const expectedFiles = Object.freeze(
-  Object.values(reviewedSkills).map(({ file }) => file).sort(compareText),
-);
 const retrievalScopes = Object.freeze(["run", "project", "user", "episodic"]);
 const executableSyntax = /(?:=>|\b(?:eval|function|require)\s*\(|\b(?:import|export)\s+|(?:javascript|node):)/iu;
 const compiledIndexFile = "index.v2.json";
 const sourceKinds = Object.freeze({
-  manifestV1: "resources/skills",
-  bundleV2: "resources/skills-v2",
+  bundleV2: "resources/skills",
 });
 const compiledSkillsPath = "resources/compiled-skills";
 const maximumSourceBundleFileBytes = 1_024 * 1_024;
@@ -176,72 +130,19 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
     }
     throw new TypeError("Invalid Agent Skill compiler input");
   }
-  const skillsRoot = join(repositoryRoot, sourceKinds.manifestV1);
-  const rootMetadata = await lstat(skillsRoot);
-  if (rootMetadata.isSymbolicLink() || !rootMetadata.isDirectory()) {
-    throw new TypeError("Agent Skill root is invalid");
-  }
-  const entries = await readdir(skillsRoot, { withFileTypes: true });
-  const actualFiles = entries.map(({ name }) => name).sort(compareText);
-  if (
-    actualFiles.length !== expectedFiles.length ||
-    actualFiles.some((name, index) => name !== expectedFiles[index]) ||
-    entries.some((entry) => !entry.isFile() || entry.isSymbolicLink())
-  ) {
-    throw new TypeError("Agent Skill file set differs from the reviewed catalog");
-  }
-
-  const manifests = [];
-  const manifestOutputs = new Map();
-  for (const fileName of expectedFiles) {
-    const path = join(skillsRoot, fileName);
-    const source = await readPinnedFile(path);
-    let raw;
-    try {
-      raw = parseWithoutDuplicateKeys(source.toString("utf8"), false);
-    } catch {
-      throw new TypeError(`Agent Skill JSON is invalid: ${fileName}`);
-    }
-    let manifest;
-    try {
-      manifest = skillManifestSchema.parse(raw);
-    } catch {
-      throw new TypeError(`Agent Skill manifest is invalid: ${fileName}`);
-    }
-    validateReviewedManifest(fileName, manifest);
-    const bytes = Buffer.from(`${canonicalJson(manifest)}\n`, "utf8");
-    manifestOutputs.set(fileName, bytes);
-    if (mode === "check" && !source.equals(bytes)) {
-      throw new TypeError(`Agent Skill is not canonical: ${fileName}`);
-    }
-    manifests.push(manifest);
-  }
+  const v2Bundles = await compileV2SourceDirectories(repositoryRoot);
+  const manifests = v2Bundles.flatMap(({ bundle }) => {
+    const metadata = createSkillPlanningMetadata(bundle);
+    if (!metadata) return [];
+    validateReviewedManifest(`${metadata.id}/skill.json`, metadata);
+    return [metadata];
+  });
+  if (manifests.length !== Object.keys(reviewedSkills).length) throw new TypeError("Reviewed planning skill catalog differs");
   manifests.sort((left, right) => compareText(left.id, right.id));
   const findings = scanExecutableSyntax(manifests);
-  if (findings.length !== 0) {
-    throw new TypeError(`Agent Skill contains executable syntax: ${findings[0]}`);
-  }
-  const validationOnlyLibraryPort = Object.freeze({
-    async list() {
-      return Object.freeze([]);
-    },
-    async mutate(input) {
-      return Object.freeze({ record_id: input.record_id, status: "conflict" });
-    },
-  });
-  const validationOnlyConfigurationPort = Object.freeze({
-    async createRenderStyle() { throw new Error("validation-only"); },
-    async listRenderStyles() { return Object.freeze({ builtins: [], managed: [] }); },
-    async removeRenderStyle() { return Object.freeze({ removed: true }); },
-    async updateRenderStyle() { throw new Error("validation-only"); },
-  });
-  const validationTools = new ToolRegistry([
-    ...createMediaToolDefinitions(),
-    ...createConfigurationToolDefinitions(validationOnlyConfigurationPort),
-    ...createLibraryToolDefinitions(validationOnlyLibraryPort),
-  ]);
+  if (findings.length !== 0) throw new TypeError(`Agent Skill contains executable syntax: ${findings[0]}`);
+  const validationTools = new ToolRegistry(createMediaToolDefinitions());
   const validationCommands = [
-    ...reviewedSkills["configuration-management"].tools.map((id) => ({ id, version: "1.0.0" })),
     { id: "pipeline.execute", version: "1.0.0" },
     { id: "workspace.list", version: "1.0.0" },
     { id: "workspace.read-text", version: "1.0.0" },
@@ -258,26 +159,15 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
   ];
   new SkillRegistry(validationTools, manifests, validationCommands);
 
-  const v1Bundles = await Promise.all(manifests.map(async (manifest) => Object.freeze({
-    bundle: await compileSkillBundleV2(projectSkillManifestV1(manifest), sha256),
-    source: "manifest-v1",
-  })));
-  const v2Bundles = await compileV2SourceDirectories(repositoryRoot);
   new SkillRegistry(
     validationTools,
     manifests,
     validationCommands,
     v2Bundles.map(({ bundle }) => bundle),
   );
-  const compiled = await compileReviewedInventory([...v1Bundles, ...v2Bundles]);
+  const compiled = await compileReviewedInventory(v2Bundles);
 
   if (mode === "write") {
-    for (const [fileName, bytes] of manifestOutputs) {
-      const target = join(skillsRoot, fileName);
-      const temporary = join(skillsRoot, `.${fileName}.${process.pid}.tmp`);
-      await writeFile(temporary, bytes, { flag: "wx", mode: 0o644 });
-      await rename(temporary, target);
-    }
     await writeCompiledInventory(repositoryRoot, compiled.outputs);
   } else {
     await assertCompiledInventory(repositoryRoot, compiled.outputs);

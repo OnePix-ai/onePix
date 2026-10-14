@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import {
   historyPageSchema,
   historyTaskSummarySchema,
+  taskSessionDetailViewSchema,
   type HistoryTaskSummaryV1,
 } from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -83,6 +84,11 @@ function createHarness() {
     schema_version: 1,
   } as const;
   const api = {
+    taskSession: {
+      list: vi.fn<OnePixApi["taskSession"]["list"]>(async query => ({ schema_version:1, items: query.project_id || projectRemoved ? tasks.map(task => ({schema_version:1 as const,task_session_id:task.task_id.replace('task_sidebar_','task_session_').padEnd(39,'0'),created_at:task.created_at,updated_at:task.updated_at,display_title:task.title,revision:0,kind:'manual' as const,phase:task.status==='running'?'running' as const:'idle' as const,output_policy:'global' as const,run_count:1,...(projectRemoved?{}:{project_id:PROJECT})})) : [] })),
+      update: vi.fn<OnePixApi["taskSession"]["update"]>(async request => { tasks = tasks.map(item => item.task_id.replace('task_sidebar_','task_session_').padEnd(39,'0') === request.task_session_id ? { ...item, title: request.display_title ?? item.title } : item); return taskSessionDetailViewSchema.parse({schema_version:1,task_session_id:request.task_session_id,created_at:'2026-08-14T02:00:00Z',updated_at:'2026-08-14T02:02:00Z',display_title:request.display_title,revision:1,kind:'manual',phase:'idle',output_policy:'global',agent_attempt_ids:[],conversation:[],runs:[]}); }),
+      delete: vi.fn<OnePixApi["taskSession"]["delete"]>(async request => {tasks=tasks.filter(task=>task.task_id.replace('task_sidebar_','task_session_').padEnd(39,'0')!==request.task_session_id);return {removed:true,task_session_id:request.task_session_id};}),
+    } as unknown as OnePixApi["taskSession"],
     history: {
       deleteTask: vi.fn<OnePixApi["history"]["deleteTask"]>(async (taskId) => {
         tasks = tasks.filter(({ task_id }) => task_id !== taskId);
@@ -153,6 +159,35 @@ function renderSidebar(api: ReturnType<typeof createHarness>["api"]) {
 }
 
 afterEach(() => cleanup());
+
+async function pagedHarness(count: number) {
+  const { api } = createHarness();
+  const template = (await api.taskSession.list({ schema_version: 1, project_id: PROJECT } as Parameters<OnePixApi["taskSession"]["list"]>[0])).items[0]!;
+  let rows = Array.from({ length: count }, (_, index) => ({
+    ...template,
+    task_session_id: `task_session_${String(index).padStart(26, "0")}` as typeof template.task_session_id,
+    display_title: `分页任务 ${index}`,
+  }));
+  vi.mocked(api.taskSession.list).mockImplementation(async query => {
+    if (query.project_id !== PROJECT) return { schema_version: 1, items: [] };
+    const start = query.cursor ? rows.findIndex(item => item.task_session_id === query.cursor) + 1 : 0;
+    if (query.cursor && start === 0) throw new Error("invalid_page_cursor");
+    const items = rows.slice(start, start + 100);
+    return { schema_version: 1, items, ...(start + items.length < rows.length ? { next_cursor: items.at(-1)!.task_session_id } : {}) };
+  });
+  vi.mocked(api.taskSession.delete).mockImplementation(async request => {
+    rows = rows.filter(item => item.task_session_id !== request.task_session_id);
+    return { removed: true, task_session_id: request.task_session_id };
+  });
+  vi.mocked(api.taskSession.update).mockImplementation(async request => {
+    const selected = rows.find(item => item.task_session_id === request.task_session_id)!;
+    const updated = { ...selected, display_title: request.display_title ?? selected.display_title, revision: selected.revision + 1, updated_at: "2026-08-14T02:02:00.000Z" };
+    rows = [updated, ...rows.filter(item => item.task_session_id !== request.task_session_id)];
+    const { run_count: _count, ...detail } = updated;
+    return taskSessionDetailViewSchema.parse({ ...detail, agent_attempt_ids: [], conversation: [], runs: [] });
+  });
+  return api;
+}
 
 describe("project and task action menus", () => {
   it("starts a task from each real project plus without opening the more menu", async () => {
@@ -238,7 +273,7 @@ describe("project and task action menus", () => {
     expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 
-  it("renames a completed task inline through the bounded project API", async () => {
+  it("renames an idle task inline through the current task API", async () => {
     const { api } = createHarness();
     renderSidebar(api);
     const user = userEvent.setup();
@@ -250,10 +285,7 @@ describe("project and task action menus", () => {
     await user.type(input, "品牌短片终版");
     await user.click(screen.getByRole("button", { name: "保存任务名称" }));
 
-    expect(api.project.renameTask).toHaveBeenCalledWith(
-      "task_sidebar_completed",
-      "品牌短片终版",
-    );
+    expect(api.taskSession.update).toHaveBeenCalledWith(expect.objectContaining({ display_title:"品牌短片终版", expected_revision:0, task_session_id:"task_session_completed".padEnd(39,"0") }));
     expect(await screen.findByText("品牌短片终版")).toBeDefined();
   });
 
@@ -275,7 +307,7 @@ describe("project and task action menus", () => {
     expect(await screen.findByText("品牌短片 v2")).toBeDefined();
   });
 
-  it("disables running deletion and deletes a completed task through bounded History semantics", async () => {
+  it("disables running deletion and deletes a completed task through the current task API", async () => {
     const { api } = createHarness();
     renderSidebar(api);
     const user = userEvent.setup();
@@ -291,10 +323,43 @@ describe("project and task action menus", () => {
     await user.click(completedMore);
     await user.click(screen.getByRole("menuitem", { name: "删除任务" }));
     const dialog = screen.getByRole("dialog", { name: "删除品牌短片 v2" });
-    expect(dialog.textContent).toContain("任务及 onePix 管理的保留媒体将被删除");
+    expect(dialog.textContent).toContain("onePix 管理的任务记录将被删除");
     await user.click(within(dialog).getByRole("button", { name: "删除任务" }));
-    expect(api.history.deleteTask).toHaveBeenCalledWith("task_sidebar_completed");
+    expect(api.taskSession.delete).toHaveBeenCalledWith({schema_version:1,expected_revision:0,task_session_id:"task_session_completed".padEnd(39,"0")});
     await waitFor(() => expect(screen.queryByText("品牌短片 v2")).toBeNull());
+  });
+
+  it("rebuilds pagination after deleting the last item on the first page", async () => {
+    const api = await pagedHarness(101);
+    renderSidebar(api);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "展开春季新品" }));
+    await user.click(await screen.findByRole("button", { name: "分页任务 99更多操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "删除任务" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "删除任务" }));
+    expect(await screen.findByText("分页任务 100")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("rebuilds pagination after renaming the cursor item without appending duplicate tasks", async () => {
+    const api = await pagedHarness(102);
+    renderSidebar(api);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "展开春季新品" }));
+    await user.click(await screen.findByRole("button", { name: "分页任务 99更多操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "重命名任务" }));
+    const input = screen.getByRole("textbox", { name: "重命名分页任务 99" });
+    await user.clear(input);
+    await user.type(input, "改名页尾任务");
+    await user.click(screen.getByRole("button", { name: "保存任务名称" }));
+    await screen.findByText("改名页尾任务");
+    await user.click(screen.getByRole("button", { name: "加载更多" }));
+    await screen.findByText("分页任务 101");
+    const ids = [...document.querySelectorAll("[data-task-session-id]")].map(row => row.getAttribute("data-task-session-id"));
+    expect(ids).toHaveLength(102);
+    expect(new Set(ids).size).toBe(102);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("cancels a task delete confirmation and returns focus to its MoreHorizontal button", async () => {
@@ -308,6 +373,6 @@ describe("project and task action menus", () => {
     await user.click(screen.getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(more);
-    expect(api.history.deleteTask).not.toHaveBeenCalled();
+    expect(api.taskSession.delete).not.toHaveBeenCalled();
   });
 });

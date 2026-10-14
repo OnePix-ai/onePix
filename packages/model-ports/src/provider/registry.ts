@@ -40,11 +40,15 @@ export interface ProviderRegistrySnapshot {
   resolveTranscription(selection: CapabilitySelection): AudioTranscriptionPort;
   resolveVision(selection: CapabilitySelection): VisionAnalysisPort;
   resolveImage(selection: CapabilitySelection): ImageGenerationPort;
+  imageConfiguration?(selection:CapabilitySelection):import("../generation/image-configuration.js").ImageGenerationConstraints|undefined;
+  imageInputRoles?(selection:CapabilitySelection):readonly "reference_image"[];
   videoInputRoles(
     selection: CapabilitySelection,
   ): readonly VideoGenerationInput["kind"][];
   resolveVideo(selection: CapabilitySelection): VideoGenerationPort;
+  speechConfiguration?(selection:CapabilitySelection):import("../speech/configuration.js").SpeechConfiguration|undefined;
   resolveSpeech(selection: CapabilitySelection): SpeechSynthesisPort;
+  workflowReferenceInputs?(selection:CapabilitySelection):import("./workflow-descriptor.js").WorkflowReferenceInputs|undefined;
   resolveWorkflow(
     selection: CapabilitySelection,
     workflowId: string,

@@ -8,7 +8,7 @@ import type {
   WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
 import {
-  providerProfileDraftSchema,
+
   voiceCatalogSchema,
   type CredentialRef,
   type ProviderConfigSnapshot,
@@ -731,16 +731,8 @@ export class ProviderConfigurationCoordinator {
       ) {
         throw providerConfigurationFailure();
       }
-      const {
-        alias: _alias,
-        config: _config,
-        template_id: _templateId,
-        template_version: _templateVersion,
-        ...legacyProfile
-      } = profile;
-      settingsCandidate = await this.#settings.prepareUpsert(
-        providerProfileDraftSchema.parse(legacyProfile) as ProviderProfileDraft,
-      );
+      if (!this.#settings.prepareModelRefresh) throw providerConfigurationFailure();
+      settingsCandidate = await this.#settings.prepareModelRefresh(profile.profile_id, profile.models);
       if (
         settingsCandidate.snapshot.revision !== current.revision + 1 ||
         settingsCandidate.snapshot.snapshot_id === current.snapshot_id ||

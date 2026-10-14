@@ -68,3 +68,14 @@ fn pipe() -> (RawFd, RawFd) {
     assert_eq!(unsafe { libc::pipe(descriptors.as_mut_ptr()) }, 0);
     (descriptors[0], descriptors[1])
 }
+
+#[test]
+fn rename_success_is_not_a_durable_terminal() {
+    let state = LifecycleState::default();
+    state.mark_slot_owned();
+    assert!(state.begin_rename());
+    state.finish_rename_success();
+    assert!(!state.committed_or_released());
+    assert!(!state.is_terminal_claimed());
+    assert_eq!(state.claim_timeout(), TimeoutOutcome::Retained);
+}

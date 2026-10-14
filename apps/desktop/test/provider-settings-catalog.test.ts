@@ -38,26 +38,5 @@ describe("loadProviderSettingsCatalog", () => {
     expect(Object.isFrozen(loaded)).toBe(true);
   });
 
-  it("migrates version-4 settings without a legacy catalog", () => {
-    const profile = createProfileFromTemplate({
-      alias: "Production",
-      profile_id: PROFILE_A,
-      template_id: "openai-compatible",
-    });
-    const loaded = loadProviderSettingsCatalog({
-      defaults: {},
-      profiles: [profile],
-      revision: 7,
-      schema_version: 4,
-    });
 
-    expect(loaded).toMatchObject({
-      agent_defaults: {},
-      defaults: {},
-      profiles: [profile],
-      revision: 7,
-      schema_version: 6,
-    });
-    expect(Object.isFrozen(loaded)).toBe(true);
-  });
 });

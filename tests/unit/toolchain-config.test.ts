@@ -1,11 +1,19 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { relative, sep } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative, resolve, sep } from "node:path";
+import { spawn } from "node:child_process";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
 import electronViteConfig from "../../apps/desktop/electron.vite.config.js";
 import playwrightConfig from "../../playwright.config.js";
 import vitestConfig, { vitestWorkerCount } from "../../vitest.config.js";
+import * as toolchainConfig from "../../vitest.config.js";
+import type { TestModule } from "vitest/node";
+import type { Reporter } from "vitest/reporters";
 
 const desktopPackage = JSON.parse(
   readFileSync(new URL("../../apps/desktop/package.json", import.meta.url), "utf8"),
@@ -18,6 +26,97 @@ const desktopPackage = JSON.parse(
 };
 
 describe("desktop toolchain", () => {
+  it("preserves the original collection error and its unfiltered cause without warming imports", async () => {
+    const factory = Reflect.get(toolchainConfig, "createModuleLoadFailureReporter");
+    expect(typeof factory).toBe("function");
+    const cause = new Error("original nested cause");
+    const error = new SyntaxError("Unexpected token '...'", { cause });
+    error.stack = "SyntaxError: Unexpected token '...'\n    at original_dependency (/private/source/api.js:84:3)";
+    const originalStack = error.stack;
+    const lines: string[] = [], reads: string[] = [];
+    const bytes = Buffer.from("export const unchanged = true;\n");
+    const reporter = factory({
+      zodRoot: "/installed/zod",
+      read: (path: string) => { reads.push(path); return bytes; },
+      write: (line: string) => { lines.push(line); },
+    }) as Reporter;
+    const transformedCode = 'throw new SyntaxError("original transformed source");\n';
+    const module = { moduleId: "/test/collection.test.ts", project: { name: "original" }, errors: () => [error], viteEnvironment: { moduleGraph: { getModuleById: (path: string) => path === "/test/collection.test.ts" ? { transformResult: { code: transformedCode } } : undefined } } } as unknown as TestModule;
+    await reporter.onTestModuleCollected!({ ...module, errors: () => [] } as unknown as TestModule);
+    expect(reads).toEqual([]);
+    expect(lines).toEqual([]);
+    await reporter.onTestModuleCollected!(module);
+    await reporter.onTestRunEnd!([module], [], "passed");
+    expect(lines).toHaveLength(1);
+    const diagnostic = JSON.parse(lines[0]!.slice("ONEPIX_MODULE_LOAD_DIAGNOSTIC ".length));
+    expect(diagnostic).toMatchObject({ schema_version: 1, module_id: module.moduleId, project: "original", errors: [{ name: "SyntaxError", message: error.message, stack: originalStack, cause: { message: cause.message, stack: cause.stack } }] });
+    expect(diagnostic.dependencies).toHaveLength(3);
+    expect(diagnostic.dependencies[0]).toMatchObject({ observation: "bytes_at_failure", bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+    expect(diagnostic.transforms[0]).toEqual({ path: module.moduleId, observation: "retained_transform", bytes: Buffer.byteLength(transformedCode), sha256: createHash("sha256").update(transformedCode).digest("hex"), code: transformedCode, truncated: false });
+    expect(diagnostic.transforms[1]).toMatchObject({ observation: "not_retained_or_external" });
+    expect(reads).toHaveLength(3);
+    expect(module.errors()[0]).toBe(error);
+    expect(error.stack).toBe(originalStack);
+    expect(error.cause).toBe(cause);
+  });
+
+  it("does not replace collection failures when the diagnostic sink fails", async () => {
+    const factory = Reflect.get(toolchainConfig, "createModuleLoadFailureReporter");
+    expect(typeof factory).toBe("function");
+    const error = new SyntaxError("original collection failure");
+    const reporter = factory({ zodRoot: "/installed/zod", read: () => { throw Error("unavailable observation"); }, write: () => { throw Error("closed sink"); } }) as Reporter;
+    const module = { moduleId: "/test/collection.test.ts", project: { name: "original" }, errors: () => [error] } as unknown as TestModule;
+    await expect(Promise.resolve(reporter.onTestModuleCollected!(module))).resolves.toBeUndefined();
+    expect(module.errors()).toEqual([error]);
+  });
+
+  it.each(["dependency resolution", "retained transform"])("keeps the original exception diagnostic when %s observation fails", async failure => {
+    const factory = Reflect.get(toolchainConfig, "createModuleLoadFailureReporter");
+    const error = new SyntaxError("original collection failure");
+    const lines: string[] = [];
+    const reporter = factory({
+      get zodRoot() { if (failure === "dependency resolution") throw Error("dependency resolution unavailable"); return "/installed/zod"; },
+      read: () => Buffer.from("original dependency bytes"),
+      write: (line: string) => { lines.push(line); },
+    }) as Reporter;
+    const module = { moduleId: "/test/collection.test.ts", project: { name: "original" }, errors: () => [error], viteEnvironment: { moduleGraph: { getModuleById: () => { throw Error("transform unavailable"); } } } } as unknown as TestModule;
+    await reporter.onTestModuleCollected!(module);
+    expect(lines).toHaveLength(1);
+    const diagnostic = JSON.parse(lines[0]!.slice("ONEPIX_MODULE_LOAD_DIAGNOSTIC ".length));
+    expect(diagnostic.errors[0]).toMatchObject({ name: error.name, message: error.message, stack: error.stack });
+    expect(module.errors()[0]).toBe(error);
+    if (failure === "dependency resolution") expect(diagnostic.dependencies[0]).toMatchObject({ observation: "unavailable" });
+    else expect(diagnostic.transforms[0]).toMatchObject({ observation: "unavailable" });
+  });
+
+  it("keeps a real module collection failure nonzero while reporting its original stack and cause", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "onepix-module-load-diagnostic-"));
+    try {
+      const source = join(directory, "original-collection.test.ts"), config = join(directory, "vitest.config.mjs");
+      await writeFile(source, 'throw new SyntaxError("original collection failure", { cause: new Error("original collection cause") });\n');
+      await writeFile(config, `import base from ${JSON.stringify(pathToFileURL(resolve("vitest.config.ts")).href)}; export default { ...base, test: { ...base.test, setupFiles: [], include: [${JSON.stringify(source)}] } };\n`);
+      const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolveChild, reject) => {
+        const child = spawn(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), "run", "--config", config], { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 });
+        let stdout = "", stderr = "";
+        child.stdout.on("data", chunk => { stdout += String(chunk); });
+        child.stderr.on("data", chunk => { stderr += String(chunk); });
+        child.once("error", reject);
+        child.once("close", code => { resolveChild({ code, stdout, stderr }); });
+      });
+      expect(result.code).toBe(1);
+      const line = result.stderr.split("\n").find(value => value.startsWith("ONEPIX_MODULE_LOAD_DIAGNOSTIC "));
+      expect(line).toBeDefined();
+      const diagnostic = JSON.parse(line!.slice("ONEPIX_MODULE_LOAD_DIAGNOSTIC ".length));
+      expect(diagnostic.module_id).toBe(source);
+      expect(diagnostic.errors[0]).toMatchObject({ name: "SyntaxError", message: "original collection failure", cause: { message: "original collection cause" } });
+      expect(diagnostic.errors[0].stack).toContain(source);
+      expect(diagnostic.dependencies.every((entry: { observation: string; bytes: number; sha256: string }) => entry.observation === "bytes_at_failure" && entry.bytes > 0 && /^[a-f0-9]{64}$/.test(entry.sha256))).toBe(true);
+      expect(result.stdout).toContain("1 failed");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("serializes the Windows gate without slowing other platforms", () => {
     expect(vitestWorkerCount("win32")).toBe(1);
     expect(vitestWorkerCount("darwin")).toBe(2);
@@ -105,6 +204,7 @@ describe("desktop toolchain", () => {
       "@onepix/media",
       "@onepix/memory",
       "@onepix/model-ports",
+      "@onepix/node-engine",
       "@onepix/provider-adapters",
       "@onepix/persistence",
       "@onepix/pipelines",

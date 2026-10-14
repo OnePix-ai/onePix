@@ -22,6 +22,9 @@ import {
   getExistingTaskDirectory,
   getExistingTasksRoot,
   readAtomicJson,
+  readObservedAtomicJson,
+  replaceObservedAtomicJson,
+  type OriginalJsonObservation,
   StorageFailure,
   type TaskDirectoryReference,
   type TasksRootReference,
@@ -37,6 +40,7 @@ import {
 
 export class FsTaskStore implements TaskStore {
   readonly #tasksRoot: string;
+  readonly #observations = new WeakMap<TaskRunRecoveryObservation, {run: TaskRunV1; original: OriginalJsonObservation}>();
 
   constructor(tasksRoot: string) {
     this.#tasksRoot = validateTasksRoot(tasksRoot);
@@ -56,6 +60,28 @@ export class FsTaskStore implements TaskStore {
   async loadRun(taskId: TaskId): Promise<TaskRunV1 | undefined> {
     const parsedTaskId = validateTaskId(taskId);
     return this.#loadRun(parsedTaskId);
+  }
+
+  async observeRunForRecovery(taskId: TaskId): Promise<TaskRunRecoveryObservation | undefined> {
+    const id = validateTaskId(taskId);
+    const directory = await getExistingTaskDirectory(this.#tasksRoot, id);
+    if (!directory) return undefined;
+    const original = await readObservedAtomicJson(directory.path, "run.json", value => taskRunSchema.parse(value), directory.identity);
+    if (!original) return undefined;
+    if (original.value.task_id !== id) throw new StorageFailure();
+    const observation = Object.freeze({run: Object.freeze(structuredClone(original.value))}) as TaskRunRecoveryObservation;
+    this.#observations.set(observation, {run: structuredClone(original.value), original: original.observation});
+    return observation;
+  }
+
+  async interruptObservedRun(observation: TaskRunRecoveryObservation, updatedAt: string, admit: () => Promise<void>, assertActive: () => void): Promise<void> {
+    try {
+      const state = this.#observations.get(observation);
+      if (!state || (state.run.status !== "running" && state.run.status !== "pending")) throw new StorageFailure();
+      const run = validateRunForWrite({...state.run, status: "interrupted", updated_at: updatedAt});
+      await withProcessTaskLock(this.#tasksRoot, run.task_id, () => replaceObservedAtomicJson(state.original, run, admit, assertActive));
+      this.#observations.delete(observation);
+    } catch (error) { throw asStorageFailure(error); }
   }
 
   async loadStoryboard(taskId: TaskId): Promise<Storyboard | undefined> {
@@ -131,13 +157,11 @@ export class FsTaskStore implements TaskStore {
       if (storyboard.config.task_id !== null && storyboard.config.task_id !== parsedTaskId) {
         throw new StorageFailure();
       }
-      const { api_video_params: _omitted, ...legacyConfig } = storyboard.config;
-      const legacyStoryboard = { ...storyboard, config: legacyConfig };
       const directory = await ensureTaskDirectory(this.#tasksRoot, parsedTaskId);
       await writeAtomicJson(
         directory.path,
         "storyboard.json",
-        legacyStoryboard,
+        storyboard,
         directory.identity,
       );
     } catch (error) {
@@ -352,8 +376,16 @@ export class FsTaskStore implements TaskStore {
     directory: TaskDirectoryReference,
   ): Promise<void> {
     const run = validateRunForWrite(value);
+    const previous = await readAtomicJson(directory.path, "run.json", value => taskRunSchema.parse(value), directory.identity);
+    if (previous && JSON.stringify(previous.origin) !== JSON.stringify(run.origin)) throw new StorageFailure();
     await writeAtomicJson(directory.path, "run.json", run, directory.identity);
   }
+}
+
+declare const taskRunRecoveryBrand: unique symbol;
+export interface TaskRunRecoveryObservation {
+  readonly [taskRunRecoveryBrand]: true;
+  readonly run: TaskRunV1;
 }
 
 function validateRunForWrite(value: TaskRunV1): TaskRunV1 {

@@ -1,10 +1,9 @@
 import { z } from "zod";
+import { taskResourceUtilityCommandSchema,taskResourceUtilityEventSchema } from "./task-resources.js";
 import {
   onePixErrorRecordSchema,
   pipelineRequestSchema,
-  renderStyleAgentProposalSchema,
-  renderStyleAgentCatalogSnapshotSchema,
-  renderStyleAgentRequestSchema,
+  taskSessionIdSchema,
   taskEventRecordSchema,
 } from "@onepix/domain";
 import {
@@ -70,24 +69,27 @@ import {
   agentApprovalDecisionIpcSchema,
   agentAvailabilitySchema,
   agentCurrentSessionValueSchema,
+  agentCurrentHostRequestSchema,
   agentDesktopErrorSchema,
   agentDocumentRemoveRequestSchema,
-  agentPlanRequestIpcSchema,
+  agentPlanRequestHostSchema,
   agentRejectRequestSchema,
   agentSessionRequestSchema,
   agentStatusEventSchema,
 } from "./agent.js";
-import {
-  libraryUtilityCommandSchema,
-  libraryUtilityEventSchema,
-} from "./library.js";
-import {
-  configurationUtilityCommandSchema,
-  configurationUtilityEventSchema,
-} from "./configuration-utility.js";
 import type { ProviderVoiceCatalogResult } from "./provider-voice-catalog.js";
 import {
   taskSessionApproveRequestSchema,
+  taskSessionCreationBudgetExpandRequestSchema,
+  taskSessionCreationNewIntentRequestSchema,
+
+  taskSessionCreationPolicyRequestSchema,
+  taskSessionCreationContinueRequestSchema,
+  taskSessionCreationEditRequestSchema,
+  taskSessionCreationUndoRequestSchema,
+  taskSessionCreationRedoRequestSchema,
+  taskSessionCreationConfirmReviewRequestSchema,
+
   taskSessionCancelRequestSchema,
   taskSessionCreateAgentRequestSchema,
   taskSessionCreateManualRequestSchema,
@@ -95,7 +97,7 @@ import {
   taskSessionDeleteResultSchema,
   taskSessionDesktopErrorSchema,
   taskSessionDetailViewSchema,
-  taskSessionGenerateRequestSchema,
+  taskSessionGenerateHostRequestSchema,
   taskSessionGetRequestSchema,
   taskSessionListRequestSchema,
   taskSessionPageViewSchema,
@@ -128,6 +130,7 @@ const utilityEnvelope = {
 };
 
 const taskStartFields = {
+  task_session_id: taskSessionIdSchema.optional(),
   input: pipelineRequestSchema,
   task_id: taskIdSchema,
 };
@@ -160,13 +163,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     ...agentSessionRequestSchema.shape,
     type: z.literal("agent.cancel"),
   }).strict(),
-  z.object({ ...utilityEnvelope, type: z.literal("agent.current") }).strict(),
-  z.object({
-    ...utilityEnvelope,
-    request: renderStyleAgentRequestSchema,
-    snapshot: renderStyleAgentCatalogSnapshotSchema,
-    type: z.literal("agent.render-style-propose"),
-  }).strict(),
+  z.object({ ...utilityEnvelope, type: z.literal("agent.current"), request: agentCurrentHostRequestSchema.optional() }).strict(),
   z.object({
     ...utilityEnvelope,
     request: agentDocumentRemoveRequestSchema,
@@ -174,7 +171,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     ...utilityEnvelope,
-    request: agentPlanRequestIpcSchema,
+    request: agentPlanRequestHostSchema,
     type: z.literal("agent.plan"),
   }).strict(),
   z.object({
@@ -239,14 +236,14 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     .strict(),
   z.object({ ...utilityEnvelope, type: z.literal("credential.bridge") }).strict(),
   z.object({ ...utilityEnvelope, type: z.literal("browser.research.bridge") }).strict(),
+  z.object({ ...utilityEnvelope, type: z.literal("workspace.bridge") }).strict(),
   z.object({ ...utilityEnvelope, type: z.literal("external.search.bridge") }).strict(),
   historyListCommandSchema,
   historyGetCommandSchema,
   historyExportCommandSchema,
   historyVideoSaveCommandSchema,
   historyDeleteCommandSchema,
-  ...libraryUtilityCommandSchema.options,
-  ...configurationUtilityCommandSchema.options,
+  ...taskResourceUtilityCommandSchema.options,
   z
     .object({
       ...providerUtilityEnvelope,
@@ -362,6 +359,46 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
   z.object({ ...utilityEnvelope, type: z.literal("utility.shutdown") }).strict(),
   z.object({
     ...utilityEnvelope,
+    request: taskSessionCreationPolicyRequestSchema,
+    type: z.literal("task-session.creation-policy"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionCreationContinueRequestSchema,
+    type: z.literal("task-session.creation-continue"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionCreationEditRequestSchema,
+    type: z.literal("task-session.creation-edit"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionCreationUndoRequestSchema,
+    type: z.literal("task-session.creation-undo"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionCreationRedoRequestSchema,
+    type: z.literal("task-session.creation-redo"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionCreationConfirmReviewRequestSchema,
+    type: z.literal("task-session.creation-confirm-review"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionCreationBudgetExpandRequestSchema,
+    type: z.literal("task-session.creation-budget-expand"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: taskSessionCreationNewIntentRequestSchema,
+    type: z.literal("task-session.creation-new-intent"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
     request: taskSessionApproveRequestSchema,
     type: z.literal("task-session.approve"),
   }).strict(),
@@ -387,7 +424,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     ...utilityEnvelope,
-    request: taskSessionGenerateRequestSchema,
+    request: taskSessionGenerateHostRequestSchema,
     type: z.literal("task-session.generate"),
   }).strict(),
   z.object({
@@ -447,11 +484,6 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
     ...utilityEnvelope,
     document_id: agentDocumentRemoveRequestSchema.shape.document_id,
     type: z.literal("agent.document-removed"),
-  }).strict(),
-  z.object({
-    ...utilityEnvelope,
-    proposal: renderStyleAgentProposalSchema,
-    type: z.literal("agent.render-style-proposed"),
   }).strict(),
   z.object({
     ...utilityEnvelope,
@@ -556,8 +588,7 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   historyVideoSavedEventSchema,
   historyDeletedEventSchema,
   historyFailedEventSchema,
-  ...libraryUtilityEventSchema.options,
-  ...configurationUtilityEventSchema.options,
+  ...taskResourceUtilityEventSchema.options,
   z
     .object({
       ...utilityEnvelope,

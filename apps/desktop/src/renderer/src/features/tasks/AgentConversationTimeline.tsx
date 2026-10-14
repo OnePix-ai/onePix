@@ -228,6 +228,7 @@ export function agentErrorStatusLabel(
   errorCode: string,
   t: Translate,
 ): string {
+  if (errorCode === "operation_unknown") return t("agent.status.operationUnknown");
   return agentFailureStatusLabel(
     errorCode === "invalid_request"
       ? { code: "invalid_request", retryable: false }

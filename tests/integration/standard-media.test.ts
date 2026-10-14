@@ -7,11 +7,12 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { PNG } from "pngjs";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createStandardInput } from "@onepix/application";
 import {
   artifactRefSchema,
+  pipelineRequestSchema,
   templateBundleRefSchema,
   type TaskId,
 } from "@onepix/domain";
@@ -23,7 +24,9 @@ import {
   FfmpegRuntimeResolver,
   type VerifiedFfmpegRuntime,
 } from "@onepix/media/node";
-import { PipelineRunner } from "@onepix/pipelines";
+import { standardOutputSchema } from "@onepix/pipelines";
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import { createStandardRealMediaOwnerFixture, joinStandardMediaChild, joinStandardMediaInitialization, type StandardRealMediaOwnerFixture } from "../support/standard-real-media-owner-fixture.js";
 import type {
   ProviderRegistryLease,
   TextGenerationPort,
@@ -33,11 +36,8 @@ import type {
 import { workflowSubmitRequestSchema } from "@onepix/model-ports";
 import {
   FsArtifactStore,
-  FsCheckpointStore,
-  FsTaskStore,
 } from "@onepix/persistence";
 import {
-  ImmutableTemplateBundleLoader,
   ImmutableTemplateCatalog,
 } from "@onepix/resources/node";
 
@@ -65,14 +65,16 @@ const fixtureSelection = Object.freeze({
 
 describe("Standard real-media Utility integration", () => {
   let artifactStore: FsArtifactStore;
-  let checkpointStore: FsCheckpointStore;
-  let taskStore: FsTaskStore;
   let assembly: ReturnType<typeof createUtilityStandardServices>;
   let bgmBytes: Uint8Array;
   let fixtureVideoBytes: Uint8Array;
   let fixtureVideoProbe: NormalizedProbe;
   let runtime: VerifiedFfmpegRuntime;
-  let tasksRoot: string;
+  let owned: StandardRealMediaOwnerFixture;
+  let preserveFailureRoots = false;
+  let initializationComplete = false;
+  let initialization: Promise<void> | undefined;
+  const initializationController = new AbortController();
   let runningHubInFlight = 0;
   let runningHubPeakInFlight = 0;
   let releaseRunningHubOverlap!: () => void;
@@ -80,12 +82,17 @@ describe("Standard real-media Utility integration", () => {
     releaseRunningHubOverlap = resolve;
   });
   const externalIoAttempts: string[] = [];
-  const localRenderRequests: unknown[] = [];
   const networkSpies: Array<{ mockRestore(): void }> = [];
-  const resourceRequests: string[] = [];
+  const collections: Array<{ frame: number; external: string; signal: AbortSignal }> = [];
+  const completedCollections: number[] = [];
+  let frameOneComplete!: () => void;
+  const frameOneCompleted = new Promise<void>(resolve => { frameOneComplete = resolve; });
   const clock = { now: () => new Date("2026-07-26T00:00:00.000Z") };
 
-  beforeAll(async () => {
+  beforeAll(() => {
+    initialization = (async () => {
+    const signal = initializationController.signal;
+    signal.throwIfAborted();
     const denyExternalIo = (boundary: string) => () => {
       externalIoAttempts.push(boundary);
       throw new TypeError(`External I/O is denied: ${boundary}`);
@@ -123,118 +130,106 @@ describe("Standard real-media Utility integration", () => {
         { cause },
       );
     });
+    signal.throwIfAborted();
     const root = await mkdtemp(join(tmpdir(), "onepix-standard-integration-"));
     roots.push(root);
-    tasksRoot = join(root, "tasks");
-    artifactStore = new FsArtifactStore(tasksRoot, clock);
-    checkpointStore = new FsCheckpointStore(tasksRoot);
-    taskStore = new FsTaskStore(tasksRoot);
-    const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
+    signal.throwIfAborted();
     const fixtureVideoPath = join(fixtureRoot, "square-input.mp4");
-    fixtureVideoBytes = new Uint8Array(await readFile(fixtureVideoPath));
-    fixtureVideoProbe = await probeFixture(fixtureVideoPath, runtime);
-    bgmBytes = new Uint8Array(await readFile(join(fixtureRoot, "bgm.wav")));
-    let sequence = 0;
-    assembly = createUtilityStandardServices({
-      artifactStore,
-      bundleLoader,
-      clock,
-      fixtureCapabilities: true,
-      fixtureVideoBytes,
-      ids: {
-        nextArtifactId: () =>
-          `art_${(sequence++).toString(36).padStart(26, "0")}`,
-        nextCorrelationId: () =>
-          `correlation_${(sequence++).toString(36).padStart(26, "0")}`,
-        nextExternalTaskRef: () =>
-          `fixture.${(sequence++).toString(36).padStart(26, "0")}`,
-        nextRenderRequestId: () =>
-          `render_${(sequence++).toString(36).padStart(26, "0")}`,
-      },
-      renderBridge: {
-        async render(payload) {
-          const { request } = payload;
-          const tracksConcurrency = request.task_id === runningHubTaskId;
-          if (tracksConcurrency) {
-            runningHubInFlight += 1;
-            runningHubPeakInFlight = Math.max(
-              runningHubPeakInFlight,
-              runningHubInFlight,
-            );
-            if (runningHubInFlight === 2) releaseRunningHubOverlap();
-          }
-          try {
-            if (tracksConcurrency) {
-              await new Promise<void>((resolve, reject) => {
-                const timeout = setTimeout(
-                  () => reject(new Error("RunningHub concurrency did not overlap")),
-                  5_000,
-                );
-                void runningHubOverlap.then(() => {
-                  clearTimeout(timeout);
-                  resolve();
-                }, reject);
-              });
-            }
-            const png = new PNG({
-              height: request.expected_canvas.height,
-              width: request.expected_canvas.width,
-            });
-            png.data.fill(0xff);
-            const bytes = PNG.sync.write(png);
-            const pngBytes = Uint8Array.from(bytes);
-            localRenderRequests.push({
-              purpose: request.purpose,
-              task_id: request.task_id,
-            });
-            return {
-              correlation_id: request.correlation_id,
-              diagnostics: [],
-              has_alpha: false,
-              height: request.expected_canvas.height,
-              png: pngBytes.buffer,
-              png_sha256: await crypto.subtle.digest(
-                "SHA-256",
-                pngBytes,
-              ).then((value) => Buffer.from(value).toString("hex")),
-              render_duration_ms: 1,
-              schema_version: 1,
-              task_id: request.task_id,
-              width: request.expected_canvas.width,
-            };
-          } finally {
-            if (tracksConcurrency) runningHubInFlight -= 1;
-          }
-        },
-      },
-      resourceBytes: {
-        async resolve(reference) {
-          resourceRequests.push(reference.task_id);
-          if (
-            reference.digest !==
-              createHash("sha256").update(bgmBytes).digest("hex")
-          ) {
-            return undefined;
-          }
-          return {
-            bytes: new Uint8Array(bgmBytes),
-            reference,
+    fixtureVideoBytes = new Uint8Array(await readFile(fixtureVideoPath, { signal }));
+    signal.throwIfAborted();
+    fixtureVideoProbe = await probeFixture(fixtureVideoPath, runtime, signal);
+    signal.throwIfAborted();
+    bgmBytes = new Uint8Array(await readFile(join(fixtureRoot, "bgm.wav"), { signal }));
+    signal.throwIfAborted();
+    // Full composition selects 150 frames per shot; keep the original short source for lease/probe cases.
+    const compositionFixturePath = join(root, "square-composition-5s.mp4");
+    const compositionFixtureSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+    const encoding = execFileAsync(runtime.ffmpegPath, [
+      "-hide_banner", "-loglevel", "error", "-nostdin",
+      "-f", "lavfi", "-i", "color=c=0x335577:s=360x360:r=30:d=5",
+      "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=5",
+      "-shortest", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30",
+      "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
+      "-metadata", "creation_time=1970-01-01T00:00:00Z", "-movflags", "+faststart",
+      "-n", compositionFixturePath,
+    ], { encoding: "utf8", maxBuffer: 1024 * 1024, shell: false,
+      timeout: 15_000, signal: compositionFixtureSignal });
+    await joinStandardMediaChild(encoding, encoding.child);
+    signal.throwIfAborted();
+    const compositionFixtureProbe = await probeFixture(compositionFixturePath, runtime, compositionFixtureSignal);
+    signal.throwIfAborted();
+    const compositionVideo = compositionFixtureProbe.streams.find(stream => stream.codec_type === "video");
+    const compositionAudio = compositionFixtureProbe.streams.find(stream => stream.codec_type === "audio");
+    if (compositionFixtureProbe.format.duration < 5 || compositionVideo?.codec_type !== "video"
+      || compositionVideo.width !== 360 || compositionVideo.height !== 360
+      || compositionVideo.r_frame_rate !== "30/1" || compositionVideo.codec_name !== "h264"
+      || compositionVideo.pixel_format !== "yuv420p" || compositionAudio?.codec_type !== "audio"
+      || compositionAudio.codec_name !== "aac" || compositionAudio.sample_rate !== 48000) {
+      throw new Error("Composition fixture requires a real five-second square H264/AAC source");
+    }
+    const compositionFixtureBytes = new Uint8Array(await readFile(compositionFixturePath, { signal: compositionFixtureSignal }));
+    signal.throwIfAborted();
+    owned = await createStandardRealMediaOwnerFixture({ home: root, repositoryRoot, resourcesRoot,
+      initializationSignal: signal,
+      clock, runtime, fixtureVideoBytes: compositionFixtureBytes,
+      localSnapshot: createProviderConfigSnapshot({ schema_version: 6, revision: 1,
+        agent_defaults: {}, defaults: {}, profiles: [] }),
+      async collect(request, signal, original) {
+        if (request.request.task_id !== runningHubTaskId) return original();
+        const frame = Number(request.request.parameters.frame_index);
+        expect(request.request.selection.provider_id).toBe("runninghub");
+        expect(request.request.selection.workflow_id).toBe("workflow.image.runninghub");
+        collections.push({ frame, external: request.external_task_ref, signal });
+        runningHubInFlight += 1;
+        runningHubPeakInFlight = Math.max(runningHubPeakInFlight, runningHubInFlight);
+        if (runningHubInFlight === 2) releaseRunningHubOverlap();
+        const observerDeadline = performance.now() + 5_000;
+        const wait = (barrier: Promise<void>) => new Promise<void>((resolve, reject) => {
+          const abort = () => finish(signal.reason);
+          const timeout = setTimeout(() => finish(Error("RunningHub concurrency did not overlap")), Math.max(0, observerDeadline - performance.now()));
+          const finish = (error?: unknown) => {
+            clearTimeout(timeout); signal.removeEventListener("abort", abort);
+            error ? reject(error) : resolve();
           };
-        },
+          signal.addEventListener("abort", abort, { once: true });
+          if (signal.aborted) abort();
+          void barrier.then(() => finish(), finish);
+        });
+        try {
+          await wait(runningHubOverlap);
+          if (frame === 0) await wait(frameOneCompleted);
+          const result = await original(); completedCollections.push(frame);
+          if (frame === 1) frameOneComplete();
+          return result;
+        } finally { if (frame === 1) frameOneComplete(); runningHubInFlight -= 1; }
       },
-      runtimeResolver: async () => runtime,
-      taskStore,
-      templateCatalog: new ImmutableTemplateCatalog(resourcesRoot),
-      utilityRoot: join(root, "media"),
     });
+    artifactStore = owned.artifactStore; assembly = owned.assembly;
+    initializationComplete = !signal.aborted;
+    })();
+    return initialization;
+  });
+
+  // Vitest 4 marks the callback failure before invoking afterEach (see sealed references).
+  afterEach(({ task }) => {
+    if (task.result?.state === "fail") {
+      preserveFailureRoots = true;
+      owned?.noteCaseFailure();
+    }
   });
 
   afterAll(async () => {
-    vi.unstubAllGlobals();
-    for (const spy of networkSpies.splice(0)) spy.mockRestore();
-    await Promise.all(roots.splice(0).map((root) =>
-      rm(root, { force: true, recursive: true })
-    ));
+    initializationController.abort(Error("Standard media initialization stopped"));
+    releaseRunningHubOverlap(); frameOneComplete();
+    await joinStandardMediaInitialization(initialization, async () => { await owned?.close(); }, () => {
+      vi.unstubAllGlobals();
+      for (const spy of networkSpies.splice(0)) spy.mockRestore();
+    });
+    if (initializationComplete && !preserveFailureRoots && !owned?.retainFailureRoot) {
+      await Promise.all(roots.splice(0).map((root) =>
+        rm(root, { force: true, recursive: true })
+      ));
+    }
   });
 
   it("requires verified FFmpeg and a genuinely square video source", () => {
@@ -297,17 +292,23 @@ describe("Standard real-media Utility integration", () => {
     const entries = await new ImmutableTemplateCatalog(resourcesRoot).list();
     const entry = entries.find(({ id }) => id === scenario.templateId);
     if (entry === undefined) throw new Error("Scenario template is unavailable");
+    const bgmPolicy = "bgm" in scenario ? scenario.bgm : undefined;
+    const music = bgmPolicy ? await owned.importMedia(taskId, join(fixtureRoot, "bgm.wav"), "audio/wav") : undefined;
+    if (bgmPolicy && !music) throw Error("Original BGM resource is unavailable");
+    const frameCount = scenario.text.includes("\n\n") ? 2 : 1;
+    const dimensions = scenario.index === 1 ? { width: 1080, height: 1920 }
+      : scenario.index === 2 ? { width: 1920, height: 1080 } : { width: 1080, height: 1080 };
     const draft = {
-      ...("bgm" in scenario && scenario.bgm !== undefined
+      authoring: { schema_version: 1 as const, narration: true,
+        visual_kind: scenario.index === 1 ? "graphic" as const : scenario.index === 3 ? "video" as const : "image" as const,
+        output: { schema_version: 1 as const, ...dimensions, fps: { numerator: 30, denominator: 1 },
+          duration_frames: frameCount * 150, duration_tolerance_frames: 0 },
+      },
+      ...(bgmPolicy
         ? {
             bgm: {
-              mode: scenario.bgm.mode,
-              music: {
-                digest: createHash("sha256").update(bgmBytes).digest("hex"),
-                id: "res_000000000000000000000000bg",
-                schema_version: 1 as const,
-                task_id: taskId,
-              },
+              mode: bgmPolicy.mode,
+              music: music!,
               volume: 0.2,
             },
           }
@@ -343,53 +344,59 @@ describe("Standard real-media Utility integration", () => {
         version: entry.version,
       }),
     });
-    const runner = new PipelineRunner({
-      checkpointStore,
-      clock,
-      pipelineEventSink: { async emit() {} },
-      requestHasher: { async hash() { return "a".repeat(64); } },
-      sleeper: { async sleep() {} },
-      traceSink: { async emit() {} },
-    });
-    const result = await runner.run({
-      definition: assembly.registry.get("standard", "1.0.0")!,
-      input,
-      services: assembly.services,
-      signal: new AbortController().signal,
-      taskId,
-    });
+    const result = await owned.execution.start(taskId, pipelineRequestSchema.parse({
+      schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input,
+    }));
 
+    if (result.status !== "completed") throw Error("Expected completed pipeline");
     expect(result.output).toMatchObject({
       frame_count: scenario.text.includes("\n\n") ? 2 : 1,
       pipeline: { id: "standard", version: "1.0.0" },
       task_id: taskId,
     });
-    const output = result.output as unknown as {
-      final_video: { task_id: string };
-      inventory: readonly {
-        artifact: { task_id: string };
-        frame_index: number | null;
-        operation: string;
-      }[];
-      media_summary: {
-        streams: readonly {
-          codec_name: string;
-          codec_type: string;
-          r_frame_rate?: string;
-        }[];
-      };
-    };
+    const output = standardOutputSchema.parse(result.output);
+    const publication = await owned.assertPublication(taskId, output);
+    expect(publication.owner.document.brief.output).toEqual(draft.authoring.output);
     expect(output.final_video.task_id).toBe(taskId);
     expect(output.inventory.every((item) =>
       item.artifact.task_id === taskId
     )).toBe(true);
-    expect(output.inventory.filter(({ operation }) => operation === "segment")
+    expect(output.inventory.filter(({ operation }) => operation === "visual" || operation === "composed")
       .map(({ frame_index }) => frame_index)).toEqual(
         scenario.text.includes("\n\n") ? [0, 1] : [0],
       );
     if ("concurrency" in scenario) {
+      expect(runningHubPeakInFlight).toBe(2); expect(runningHubInFlight).toBe(0);
+      expect(collections.map(({ frame }) => frame).sort()).toEqual([0, 1]);
+      expect(new Set(collections.map(({ external }) => external)).size).toBe(2);
+      expect(collections.every(({ signal }) => !signal.aborted)).toBe(true);
+      expect(completedCollections).toEqual([1, 0]);
       expect(output.inventory.filter(({ operation }) => operation === "visual")
         .map(({ frame_index }) => frame_index)).toEqual([0, 1]);
+    }
+    expect(output.inventory.filter(item => item.operation === "final")).toHaveLength(1);
+    expect(publication.owner.document.timeline.clips.map(clip => clip.shot_id))
+      .toEqual(publication.owner.document.shots.map(shot => shot.id));
+    if (bgmPolicy) {
+      if (!music) throw Error("Original BGM resource is unavailable");
+      const source = await owned.resources.resolve(music);
+      expect(source.reference.digest).toBe(createHash("sha256").update(bgmBytes).digest("hex"));
+      expect(output.inventory.find(item => item.operation === "music")?.source_receipt).toBeDefined();
+      const track = publication.owner.document.audio_tracks.find(track => track.role === "music");
+      const item = output.inventory.find(row => row.operation === "music");
+      expect(track?.locked).toBe(true);
+      expect(track?.clips.every(clip => clip.gain === 0.2 && clip.source_in_frame === 0)).toBe(true);
+      if (!track || !item?.probe) throw Error("Original music track/probe is unavailable");
+      const sourceFrames = Math.floor(item.probe.format.duration * 30);
+      const coveredFrames = track.clips.reduce((sum, clip) => sum + clip.duration_frames, 0);
+      expect(track.clips[0]?.start_frame).toBe(0);
+      expect(track.clips.every((clip, index) => index === 0 || clip.start_frame === track.clips[index - 1]!.start_frame + track.clips[index - 1]!.duration_frames)).toBe(true);
+      expect(coveredFrames).toBe(bgmPolicy.mode === "loop" ? frameCount * 150 : Math.min(sourceFrames, frameCount * 150));
+      if (bgmPolicy.mode === "truncate") expect(track.clips).toHaveLength(1);
+      expect(publication.context.input.bgm.mode).toBe(bgmPolicy.mode);
+    } else {
+      expect(output.inventory.filter(item => item.operation === "music")).toEqual([]);
+      expect(publication.owner.document.audio_tracks.filter(track => track.role === "music")).toEqual([]);
     }
     expect(output.media_summary.streams).toEqual(
       expect.arrayContaining([
@@ -404,19 +411,134 @@ describe("Standard real-media Utility integration", () => {
         }),
       ]),
     );
+
+    // Opt-in expected failure: only reached after every original publication assertion above.
+    if (process.env.ONEPIX_STANDARD_POST_PUBLICATION_RETENTION === "portrait-v1" && scenario.index === 1) {
+      const { constants } = await import("node:fs");
+      const { lstat, open, writeFile } = await import("node:fs/promises");
+      const { canonicalCreationValue } = await import("@onepix/application");
+      const digest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+      const rootIdentity = await lstat(owned.layout.root);
+      if (!rootIdentity.isDirectory() || rootIdentity.isSymbolicLink()) throw Error("retention_root_invalid");
+      const partsOf = (path: string) => {
+        const parts = path.split("/");
+        if (path.length > 1024 || path.includes("\\") || /[\u0000-\u001f\u007f]/u.test(path)
+          || parts.length > 16 || parts.some(part => part === "" || part === "." || part === "..")) {
+          throw Error("retention_relative_path_invalid");
+        }
+        return parts;
+      };
+      let attestedBytes = 0;
+      const readRetained = async (path: string, maximum: number, capture = false) => {
+        const parts = partsOf(path);
+        const directories = [{ path: owned.layout.root, identity: rootIdentity }];
+        let directory = owned.layout.root;
+        for (const part of parts.slice(0, -1)) {
+          directory = join(directory, part);
+          const identity = await lstat(directory);
+          if (!identity.isDirectory() || identity.isSymbolicLink()) throw Error("retention_parent_invalid");
+          directories.push({ path: directory, identity });
+        }
+        const fullPath = join(owned.layout.root, ...parts), before = await lstat(fullPath);
+        if (!before.isFile() || before.isSymbolicLink() || !Number.isSafeInteger(before.size)
+          || before.size < 0 || before.size > maximum || attestedBytes + before.size > 128 * 1024 * 1024) {
+          throw Error("retention_file_bound_invalid");
+        }
+        const handle = await open(fullPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const held = await handle.stat();
+          if (!held.isFile() || held.dev !== before.dev || held.ino !== before.ino || held.size !== before.size) {
+            throw Error("retention_file_changed");
+          }
+          const hash = createHash("sha256"), chunk = Buffer.alloc(64 * 1024), chunks: Buffer[] = [];
+          let total = 0;
+          for (;;) {
+            const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, before.size - total + 1), null);
+            if (bytesRead === 0) break;
+            total += bytesRead;
+            if (total > before.size) throw Error("retention_file_grew");
+            hash.update(chunk.subarray(0, bytesRead));
+            if (capture) chunks.push(Buffer.from(chunk.subarray(0, bytesRead)));
+          }
+          const after = await handle.stat(), named = await lstat(fullPath);
+          if (total !== before.size || !named.isFile() || named.isSymbolicLink()
+            || named.dev !== held.dev || named.ino !== held.ino || named.size !== held.size
+            || after.size !== held.size || after.mtimeMs !== held.mtimeMs || after.ctimeMs !== held.ctimeMs) {
+            throw Error("retention_file_changed");
+          }
+          for (const original of directories) {
+            const current = await lstat(original.path);
+            if (!current.isDirectory() || current.isSymbolicLink()
+              || current.dev !== original.identity.dev || current.ino !== original.identity.ino) {
+              throw Error("retention_parent_changed");
+            }
+          }
+          attestedBytes += total;
+          return { file: { path, size_bytes: total, sha256: hash.digest("hex") },
+            bytes: capture ? Buffer.concat(chunks) : undefined };
+        } finally { await handle.close(); }
+      };
+      const originalRequest = pipelineRequestSchema.parse({
+        schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input,
+      });
+      expect(digest(originalRequest) === publication.owner.request_digest, "retention_original_request").toBe(true);
+      const ownerKey = publication.owner.id;
+      const recordPath = (key: string) => `data/agent/pipeline-run-compositions-v1/r${createHash("sha256").update(key).digest("hex").slice(0, 58)}.json`;
+      const ownerFile = await readRetained(recordPath(ownerKey), 1024 * 1024, true);
+      const expectedOwnerBytes = Buffer.from(`${canonicalCreationValue({ schema_version: 1,
+        record: publication.owner, digest: digest(publication.owner) })}\n`);
+      expect(ownerFile.bytes?.equals(expectedOwnerBytes) === true, "retention_persisted_original_owner").toBe(true);
+      const publicationFile = await readRetained(recordPath(`publication:${ownerKey}`), 1024 * 1024);
+      const metadata = await owned.taskStore.loadMetadata(taskId);
+      if (!metadata || metadata.status !== "completed" || metadata.task_id !== taskId) throw Error("retention_metadata_missing");
+      const resultMetadata = metadata.result;
+      if (!resultMetadata || typeof resultMetadata !== "object" || Array.isArray(resultMetadata)) throw Error("retention_metadata_result_invalid");
+      expect(digest(metadata.input) === digest(input), "retention_metadata_input").toBe(true);
+      expect(digest(resultMetadata.media_summary) === digest(publication.probe), "retention_persisted_probe").toBe(true);
+      expect(digest(resultMetadata.final_video) === digest(output.final_video), "retention_metadata_final_video").toBe(true);
+      const metadataFile = await readRetained(`data/tasks/${taskId}/metadata.json`, 1024 * 1024, true);
+      expect(metadataFile.bytes?.equals(Buffer.from(`${JSON.stringify(metadata, undefined, 2)}\n`)) === true,
+        "retention_metadata_exact_bytes").toBe(true);
+      if (output.inventory.length === 0 || output.inventory.length > 64) throw Error("retention_inventory_bound_invalid");
+      const inventory: Array<{ operation: string; path: string; artifact_id: string; size_bytes: number; sha256: string }> = [];
+      for (const item of output.inventory) {
+        partsOf(item.path);
+        if (item.artifact.task_id !== taskId || !Number.isSafeInteger(item.size_bytes) || item.size_bytes < 0) {
+          throw Error("retention_inventory_identity_invalid");
+        }
+        const captured = await readRetained(`data/tasks/${taskId}/${item.path}`, item.size_bytes);
+        expect(captured.file.size_bytes === item.size_bytes && captured.file.sha256 === item.artifact.digest,
+          "retention_inventory_exact_bytes").toBe(true);
+        inventory.push({ operation: item.operation, path: item.path, artifact_id: item.artifact.id,
+          size_bytes: captured.file.size_bytes, sha256: captured.file.sha256 });
+      }
+      const final = inventory.find(item => item.operation === "final");
+      if (!final || final.size_bytes === 0 || !final.path.endsWith(".mp4")
+        || !inventory.some(item => item.operation === "speech")
+        || !inventory.some(item => item.operation === "composed")) throw Error("retention_publication_inventory_incomplete");
+      const expectationName = "standard-post-publication-retention-v1.json";
+      const expectation = Buffer.from(`${JSON.stringify({ schema_version: 1, task_id: taskId,
+        kind: "standard-portrait-post-publication-assertion", owner_id: ownerKey,
+        execution_id: publication.owner.execution_id, request_sha256: publication.owner.request_digest,
+        owner_sha256: digest(publication.owner), checkpoint_sha256: publication.owner.checkpoint_digest,
+        normalized_probe_sha256: digest(publication.probe), final_artifact_id: output.final_video.id,
+        final_mp4: final, inventory, records: { owner: ownerFile.file,
+          publication: publicationFile.file, metadata: metadataFile.file } })}\n`);
+      if (expectation.byteLength > 16 * 1024) throw Error("retention_expectation_bound_invalid");
+      await writeFile(join(owned.layout.root, expectationName), expectation, { flag: "wx", mode: 0o600 });
+      const marker = JSON.stringify({ schema_version: 1, event: "standard-post-publication-retention-ready",
+        task_id: taskId, expectation: expectationName, bytes: expectation.byteLength,
+        sha256: createHash("sha256").update(expectation).digest("hex") });
+      if (Buffer.byteLength(`standard-post-publication-retention ${marker}\n`) > 2 * 1024) throw Error("retention_marker_bound_invalid");
+      console.info("standard-post-publication-retention", marker);
+      expect("publication-completed", "STANDARD_POST_PUBLICATION_RETENTION_SENTINEL").toBe("intentional-assertion-failure");
+    }
   }, 120_000);
 
-  it("uses concurrency two and denies every external network boundary", () => {
-    expect(runningHubPeakInFlight).toBe(2);
-    expect(localRenderRequests.length).toBeGreaterThan(0);
-    expect(localRenderRequests.every((request) =>
-      (request as { purpose?: unknown }).purpose === "frame"
-    )).toBe(true);
+  it("denies every external network boundary and retains actual scoped Node renders", () => {
+    expect(owned.renderRequests.length).toBeGreaterThan(0);
+    expect(owned.renderRequests.every(request => request.purpose === "frame" && request.measured && /^[a-f0-9]{64}$/u.test(request.png_sha256))).toBe(true);
     expect(externalIoAttempts).toEqual([]);
-    expect(resourceRequests.sort()).toEqual([
-      "task_00000000000000000000000002",
-      "task_00000000000000000000000003",
-    ]);
   });
 
   it("publishes a lease-resolved workflow artifact without provider-specific Standard branching", async () => {
@@ -653,8 +775,9 @@ describe("Standard real-media Utility integration", () => {
 async function probeFixture(
   path: string,
   runtime: VerifiedFfmpegRuntime,
+  signal?: AbortSignal,
 ): Promise<NormalizedProbe> {
-  const { stdout } = await execFileAsync(runtime.ffprobePath, [
+  const original = execFileAsync(runtime.ffprobePath, [
     "-v",
     "error",
     "-show_entries",
@@ -667,6 +790,8 @@ async function probeFixture(
     maxBuffer: 1024 * 1024,
     shell: false,
     timeout: 15_000,
+    ...(signal ? { signal } : {}),
   });
+  const { stdout } = await joinStandardMediaChild(original, original.child);
   return normalizeProbe(JSON.parse(stdout));
 }

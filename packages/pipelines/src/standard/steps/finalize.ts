@@ -1,3 +1,4 @@
+import { cancellationError, isCancellation, throwIfCancelled } from "../../cancellation.js";
 import {
   taskMetadataSchema,
   type TaskMetadata,
@@ -85,6 +86,18 @@ export async function finalize(
     finalizationFailure,
   );
   const finalItem = context.inventory.at(-1)!;
+  try {
+    throwIfCancelled(signal);
+    if (!services.composition?.verifyPublication) throw Error("pipeline_publication_verifier_required");
+    await services.composition.verifyPublication({
+      task_id: context.task_id, pipeline_id: "standard", document: context.composition!.document,
+      publication: { artifact: context.final_video!, path: finalItem.path, size: finalItem.size_bytes, probe: context.final_probe!,
+        owner_id: context.composition!.owner_id, receipt_ref: context.composition!.receipt_ref, work_ref: context.composition!.work_ref },
+    }, signal);
+  } catch (error) {
+    if (isCancellation(error, signal)) throw cancellationError();
+    throw finalizationFailure;
+  }
   const finalPath = finalItem.path;
   const finalSize = finalItem.size_bytes;
   let completedAt: string;

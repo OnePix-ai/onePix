@@ -29,6 +29,8 @@ export interface TaskConversationUser extends Omit<UserPayload, "type"> {
 }
 
 export interface TaskConversationTurn {
+  readonly continued: boolean;
+  readonly items: readonly TaskConversationEventV1[];
   readonly activities: readonly TaskConversationActivity[];
   readonly failure?: TaskConversationFailure;
   readonly key: string;
@@ -39,6 +41,8 @@ export interface TaskConversationTurn {
 }
 
 interface MutableTurn {
+  continued: boolean;
+  items: TaskConversationEventV1[];
   activities: TaskConversationActivity[];
   failure?: TaskConversationFailure;
   key: string;
@@ -53,10 +57,15 @@ export function projectTaskConversation(
 ): readonly TaskConversationTurn[] {
   const turns: MutableTurn[] = [];
   let current: MutableTurn | undefined;
+  const seen = new Set<string>();
   for (const event of [...source].sort((left, right) => left.sequence - right.sequence)) {
+    if (seen.has(event.event_id)) continue;
+    seen.add(event.event_id);
     const { payload } = event;
     if (payload.type === "user.message") {
       current = {
+        continued: false,
+        items: [],
         activities: [],
         key: event.event_id,
         notices: [],
@@ -66,7 +75,11 @@ export function projectTaskConversation(
       turns.push(current);
       continue;
     }
-    if (current === undefined) continue;
+    if (current === undefined) {
+      current = {continued:true,items:[],activities:[],key:event.event_id,notices:[],planLinks:[],user:{message:"",sequence:event.sequence-1}};
+      turns.push(current);
+    }
+    current.items.push(event);
     if (payload.type === "process.activity") {
       const next = {
         itemCount: payload.item_count,

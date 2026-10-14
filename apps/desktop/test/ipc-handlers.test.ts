@@ -1,3 +1,5 @@
+import { productEntryNativeFixture } from "../../../tests/support/product-entry-native-fixture.js";
+import { unavailablePlanningInputFixture } from "../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
@@ -21,8 +23,6 @@ import {
   historyVideoSaveResultSchema,
   ipcChannels,
   ipcContract,
-  rendererLibraryDetailSchema,
-  rendererLibraryPageSchema,
   utilityCommandSchema,
   type UtilityCommand,
   type UtilityEvent,
@@ -31,10 +31,7 @@ import {
   type SearchConnectorSettingsViewV1,
 } from "@onepix/contracts";
 import {
-  defaultRenderStyleIntent,
-  defaultRenderStyleSpec,
   playbackRefSchema,
-  renderStyleRecordSchema,
   resourceRefSchema,
   type ResourceRef,
 } from "@onepix/domain";
@@ -42,7 +39,7 @@ import type {
   CredentialLease,
   CredentialResolverPort,
   ProviderConfigSnapshot,
-  ProviderProfileDraft,
+
   ProviderSnapshotId,
   ProviderTemplate,
   SafeProviderProfileV4,
@@ -60,6 +57,8 @@ import {
   FsTaskWorkspaceStore,
 } from "@onepix/persistence";
 import { describe, expect, it, vi } from "vitest";
+import { ingestAgentDocument } from "@onepix/retrieval";
+import type { ImportedPlanningDocument } from "../src/main/agent-document-import-service.js";
 
 import {
   registerIpcHandlers,
@@ -639,29 +638,6 @@ const TEMPLATE_SUMMARY = {
   },
   version: "1.0.0",
 };
-const RENDER_STYLE_SPEC = defaultRenderStyleSpec;
-const RENDER_STYLE_INTENT = defaultRenderStyleIntent;
-const RENDER_STYLE_RECORD = renderStyleRecordSchema.parse({
-  base_bundle: {
-    digest: TEMPLATE_SUMMARY.digest,
-    id: TEMPLATE_SUMMARY.id,
-    version: TEMPLATE_SUMMARY.version,
-  },
-  bundle: {
-    digest: "c".repeat(64),
-    id: `onepix.1080x1920.user-${"r".repeat(26)}`,
-    version: "1.0.0",
-  },
-  created_at: "2026-08-20T00:00:00.000Z",
-  description: "暖色",
-  display_name: "暖阳",
-  intent: RENDER_STYLE_INTENT,
-  render_style_id: `render_style_${"r".repeat(26)}`,
-  revision: 0,
-  schema_version: 2,
-  spec: RENDER_STYLE_SPEC,
-  updated_at: "2026-08-20T00:00:00.000Z",
-});
 const TEMPLATE_PREVIEW_REQUEST = {
   bundle: {
     digest: TEMPLATE_SUMMARY.digest,
@@ -1119,45 +1095,6 @@ const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
   schema_version: 1,
   status: "saved",
 });
-const LIBRARY_RECORD = {
-  content: "Keep responses concise.",
-  created_at: "2026-08-12T09:00:00.000Z",
-  id: "memory.preferences",
-  kind: "memory" as const,
-  name: "Preferences",
-  origin: "human-created" as const,
-  revision: 2,
-  schema_version: 1 as const,
-  scope: { kind: "global" as const },
-  status: "active" as const,
-  updated_at: "2026-08-12T09:00:00.000Z",
-};
-const LIBRARY_PAGE = rendererLibraryPageSchema.parse({
-  items: [{
-    display_name: "Preferences",
-    id: LIBRARY_RECORD.id,
-    kind: LIBRARY_RECORD.kind,
-    origin: LIBRARY_RECORD.origin,
-    revision: LIBRARY_RECORD.revision,
-    schema_version: 1,
-    scope: LIBRARY_RECORD.scope,
-    status: LIBRARY_RECORD.status,
-    updated_at: LIBRARY_RECORD.updated_at,
-  }],
-  schema_version: 1,
-  total: 1,
-});
-const LIBRARY_DETAIL = rendererLibraryDetailSchema.parse({
-  audit: [],
-  record: LIBRARY_RECORD,
-  schema_version: 1,
-});
-const LIBRARY_APPLIED = {
-  record: LIBRARY_RECORD,
-  schema_version: 1 as const,
-  status: "applied" as const,
-};
-
 function historyReference(
   descriptor: HistoryMediaDescriptorV1,
 ) {
@@ -1266,11 +1203,6 @@ function createHarness(options: {
     historyDeleteConfirmations: [] as unknown[],
     historyExportSelections: 0,
     historyLists: [] as Array<{ query: unknown; signal: AbortSignal }>,
-    libraryCalls: [] as Array<{
-      method: string;
-      signal: AbortSignal;
-      value: unknown;
-    }>,
     resourceUsageReads: [] as Array<{ signal: AbortSignal; taskId: string }>,
     historyVideoSaves: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyVideoSaveSelections: 0,
@@ -1302,11 +1234,6 @@ function createHarness(options: {
     }>,
     resourceSelectAssets: [] as Array<{ signal: AbortSignal; taskId: string }>,
     resourceSelectImages: [] as Array<{ signal: AbortSignal; taskId: string }>,
-    renderStyleCalls: [] as Array<{
-      method: string;
-      signal: AbortSignal;
-      value: unknown;
-    }>,
     settingsGet: 0,
     settingsUpdate: 0,
     templateList: 0,
@@ -1337,9 +1264,7 @@ function createHarness(options: {
         async removeDocument() {},
         subscribe() { return () => undefined; },
       },
-      documentImport: {
-        async importSelectedDocument() { return undefined; },
-      },
+      documentImport: unavailablePlanningInputFixture,
     },
     appOrigin: "onepix://app",
     clock: { now: () => new Date(now) },
@@ -1385,45 +1310,6 @@ function createHarness(options: {
       async saveVideo(grant: unknown, signal?: AbortSignal) {
         effects.historyVideoSaves.push({ grant, signal: signal! });
         return HISTORY_VIDEO_SAVE_RESULT;
-      },
-    },
-    libraryUtility: {
-      async approve(value: string, signal?: AbortSignal) {
-        effects.libraryCalls.push({ method: "approve", signal: signal!, value });
-        return LIBRARY_APPLIED;
-      },
-      async deny(value: string, signal?: AbortSignal) {
-        effects.libraryCalls.push({ method: "deny", signal: signal!, value });
-        return { denied: true as const };
-      },
-      async get(value: string, signal?: AbortSignal) {
-        effects.libraryCalls.push({ method: "get", signal: signal!, value });
-        return LIBRARY_DETAIL;
-      },
-      async history(value: string, signal?: AbortSignal) {
-        effects.libraryCalls.push({ method: "history", signal: signal!, value });
-        return LIBRARY_DETAIL.audit;
-      },
-      async list(value: unknown, signal?: AbortSignal) {
-        effects.libraryCalls.push({ method: "list", signal: signal!, value });
-        return LIBRARY_PAGE;
-      },
-      async mutate(value: unknown, signal?: AbortSignal) {
-        effects.libraryCalls.push({ method: "mutate", signal: signal!, value });
-        return LIBRARY_APPLIED;
-      },
-      async pending(signal?: AbortSignal) {
-        effects.libraryCalls.push({ method: "pending", signal: signal!, value: undefined });
-        return [{
-          actor: "agent" as const,
-          approval_id: "approval.preference",
-          created_at: "2026-08-12T09:00:00.000Z",
-          expected_revision: 2,
-          expires_at: "2026-08-12T10:00:00.000Z",
-          operation: "delete" as const,
-          record_id: LIBRARY_RECORD.id,
-          schema_version: 1 as const,
-        }];
       },
     },
     resourceUsage: {
@@ -1476,6 +1362,7 @@ function createHarness(options: {
       revoke: () => undefined,
     },
     project: {
+      async planningFileSource() { throw Error("Planning source not configured in this unrelated fixture"); },
       async deleteAgentReferenceIfOwned(ownership) {
         effects.projectCalls.push({ method: "deleteAgentReferenceIfOwned", values: [ownership] });
       },
@@ -1555,35 +1442,6 @@ function createHarness(options: {
           task_id: taskId,
           updated_at: "2026-07-12T00:00:00.000Z",
         };
-      },
-    },
-    renderStyles: {
-      async create(value, signal) {
-        effects.renderStyleCalls.push({ method: "create", signal: signal!, value });
-        return RENDER_STYLE_RECORD;
-      },
-      async list(signal) {
-        effects.renderStyleCalls.push({ method: "list", signal: signal!, value: {} });
-        return { builtins: [TEMPLATE_SUMMARY], managed: [RENDER_STYLE_RECORD] };
-      },
-      async propose(value, snapshot, signal) {
-        effects.renderStyleCalls.push({ method: "propose", signal: signal!, value: { snapshot, value } });
-        return {
-          explanation: "匹配暖阳",
-          kind: "query" as const,
-          matches: [{
-            kind: "custom" as const,
-            render_style_id: RENDER_STYLE_RECORD.render_style_id,
-          }],
-        };
-      },
-      async remove(value, signal) {
-        effects.renderStyleCalls.push({ method: "remove", signal: signal!, value });
-        return { removed: true as const };
-      },
-      async update(value, signal) {
-        effects.renderStyleCalls.push({ method: "update", signal: signal!, value });
-        return { ...RENDER_STYLE_RECORD, revision: 1, ...value };
       },
     },
     providerCatalog: {
@@ -2064,112 +1922,112 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.repositoryOpens).toBe(1);
   });
 
-  it("routes strict library requests only for a trusted current sender", async () => {
-    const harness = createHarness({ ready: true });
-    registerIpcHandlers(harness.dependencies);
-    const query = { kind: "memory" as const, limit: 20, offset: 0 };
-
-    await expect(handlerFor(harness, ipcChannels.libraryList)(
-      harness.event,
-      query,
-    )).resolves.toEqual({ ok: true, value: LIBRARY_PAGE });
-    await expect(handlerFor(harness, ipcChannels.libraryPending)(
-      harness.event,
-      {},
-    )).resolves.toEqual({
-      ok: true,
-      value: [expect.objectContaining({
-        actor: "agent",
-        approval_id: "approval.preference",
-        operation: "delete",
-        record_id: LIBRARY_RECORD.id,
-      })],
-    });
-    await expect(handlerFor(harness, ipcChannels.libraryMutate)(
-      harness.event,
-      {
-        expected_revision: 2,
-        operation: "disable",
-        record_id: LIBRARY_RECORD.id,
-        schema_version: 1,
-      },
-    )).resolves.toEqual({ ok: true, value: LIBRARY_APPLIED });
-    expect(harness.effects.libraryCalls.map(({ method }) => method))
-      .toEqual(["list", "pending", "mutate"]);
-
-    await expect(handlerFor(harness, ipcChannels.libraryMutate)(
-      harness.event,
-      {
-        actor: "human",
-        expected_revision: 2,
-        operation: "delete",
-        record_id: LIBRARY_RECORD.id,
-        schema_version: 1,
-      },
-    )).resolves.toEqual({
-      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", message: "Invalid request" },
-      ok: false,
-    });
-    await expect(handlerFor(harness, ipcChannels.libraryList)(
-      { sender: harness.sender, senderFrame: new FakeFrame() },
-      query,
-    )).resolves.toEqual({
-      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER", message: "Untrusted sender" },
-      ok: false,
-    });
-    expect(harness.effects.libraryCalls).toHaveLength(3);
+  it("routes typed task selection/import only for a trusted current sender and rejects authority fields",async()=>{
+    const harness=createHarness({ready:true});
+    const invoke=vi.fn(async()=>({kind:"import" as const,descriptor:null}));
+    registerIpcHandlers({...harness.dependencies,taskResources:{invoke}});
+    const request={target:{kind:"workspace" as const}};
+    expect(await handlerFor(harness,ipcChannels.taskResourcesImport)(harness.event,request)).toEqual({ok:true,value:{kind:"import",descriptor:null}});
+    expect(invoke).toHaveBeenCalledWith({kind:"import",target:{kind:"workspace"}},expect.any(AbortSignal));
+    for(const extra of [{actor:"user"},{operation_id:"resource_operation_fake"},{path:"/private/source"},{grant_id:"fake"}]){
+      expect(await handlerFor(harness,ipcChannels.taskResourcesImport)(harness.event,{...request,...extra})).toMatchObject({ok:false});
+    }
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["navigation", "destroy"] as const)(
-    "aborts and suppresses deferred library results after sender %s",
-    async (lifecycle) => {
-      const harness = createHarness({ ready: true });
-      const read = deferred<typeof LIBRARY_PAGE>();
-      let signal: AbortSignal | undefined;
-      harness.dependencies.libraryUtility.list = (_query, requestSignal) => {
-        signal = requestSignal;
-        return read.promise;
-      };
-      registerIpcHandlers(harness.dependencies);
+  it("routes human settings through authenticated current-sender IPC and suppresses late navigation results",async()=>{
+    const harness=createHarness({ready:true});
+    const result=deferred<import("@onepix/contracts").TaskResourceResult>();
+    const invoke=vi.fn((_input:unknown,signal:AbortSignal)=>{expect(signal).toBeInstanceOf(AbortSignal);return result.promise;});
+    registerIpcHandlers({...harness.dependencies,taskResources:{invoke}});
+    const request={target:{kind:"workspace" as const},action:{kind:"pending" as const}};
+    for(const extra of [{actor:"user"},{operation_id:"resource_operation_fake"},{path:"/private/source"},{grant_id:"fake"}])expect(await handlerFor(harness,ipcChannels.taskResourcesSettings)(harness.event,{...request,...extra})).toMatchObject({ok:false});
+    expect(invoke).not.toHaveBeenCalled();
+    const pending=handlerFor(harness,ipcChannels.taskResourcesSettings)(harness.event,request);
+    await vi.waitFor(()=>expect(invoke).toHaveBeenCalledTimes(1));
+    expect(invoke).toHaveBeenCalledWith({...request,kind:"settings"},expect.any(AbortSignal));
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    result.resolve({kind:"settings",value:{kind:"pending",action:null,running:false}});
+    expect(await pending).toMatchObject({ok:false});
+  });
 
-      const pending = handlerFor(harness, ipcChannels.libraryList)(
-        harness.event,
-        { kind: "memory", limit: 20, offset: 0 },
-      );
-      await Promise.resolve();
-      if (lifecycle === "navigation") {
-        harness.senderLifecycle.emitNavigation(harness.sender);
-      } else {
-        harness.senderLifecycle.emitDestroyed(harness.sender);
-      }
-      expect(signal?.aborted).toBe(true);
-      read.resolve(LIBRARY_PAGE);
-      const result = await pending;
-      expect(result).toEqual({
-        error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
-        ok: false,
-      });
-      expect(JSON.stringify(result)).not.toContain("Preferences");
-    },
-  );
+  it("grants exact Style preview media through the existing scoped media access and revokes on navigation", async()=>{
+    const harness=createHarness({ready:true});
+    const invoke=vi.fn(async()=>({kind:"settings" as const,value:{kind:"style_preview_media_descriptor" as const,video:HISTORY_FINAL_DESCRIPTOR,thumbnail:HISTORY_FRAME_DESCRIPTOR}}));
+    registerIpcHandlers({...harness.dependencies,taskResources:{invoke}});
+    const request={target:{kind:"workspace" as const},action:{kind:"style_preview_media" as const,ref:{kind:"style" as const,id:"style.documentary",scope:{kind:"global" as const},revision:2,digest:"a".repeat(64)}}};
+    const response=await handlerFor(harness,ipcChannels.taskResourcesSettings)(harness.event,request);
+    expect(response).toMatchObject({ok:true,value:{kind:"settings",value:{kind:"style_preview_media",video:{url:expect.stringMatching(/^onepix-media:/)},thumbnail:{url:expect.stringMatching(/^onepix-media:/)}}}});
+    expect(harness.effects.historyAuthorizations).toEqual([HISTORY_FINAL_DESCRIPTOR,HISTORY_FRAME_DESCRIPTOR]);
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    expect(harness.effects.historyRevocations).toHaveLength(2);
+  });
 
-  it("rejects unsafe library projections before returning to Renderer", async () => {
+  it("keeps a newer Style preview grant when an older request completes last",async()=>{
+    const harness=createHarness({ready:true});
+    const first=deferred<import("@onepix/contracts").TaskResourceResult>();
+    const second=deferred<import("@onepix/contracts").TaskResourceResult>();
+    const invoke=vi.fn().mockImplementationOnce(()=>first.promise).mockImplementationOnce(()=>second.promise);
+    registerIpcHandlers({...harness.dependencies,taskResources:{invoke}});
+    const request={target:{kind:"workspace" as const},action:{kind:"style_preview_media" as const,ref:{kind:"style" as const,id:"style.documentary",scope:{kind:"global" as const},revision:2,digest:"a".repeat(64)}}};
+    const older=handlerFor(harness,ipcChannels.taskResourcesSettings)(harness.event,request);
+    await vi.waitFor(()=>expect(invoke).toHaveBeenCalledTimes(1));
+    const newer=handlerFor(harness,ipcChannels.taskResourcesSettings)(harness.event,request);
+    await vi.waitFor(()=>expect(invoke).toHaveBeenCalledTimes(2));
+    second.resolve({kind:"settings",value:{kind:"style_preview_media_descriptor",video:HISTORY_FINAL_DESCRIPTOR,thumbnail:HISTORY_FRAME_DESCRIPTOR}});
+    expect(await newer).toMatchObject({ok:true,value:{kind:"settings",value:{kind:"style_preview_media"}}});
+    first.resolve({kind:"settings",value:{kind:"style_preview_media_descriptor",video:HISTORY_FINAL_DESCRIPTOR,thumbnail:HISTORY_FRAME_DESCRIPTOR}});
+    expect(await older).toMatchObject({ok:false});
+    expect(harness.effects.historyAuthorizations).toHaveLength(2);
+    expect(harness.effects.historyRevocations).toHaveLength(0);
+  });
+
+
+  it.each(["navigation", "destroy"] as const)("aborts the current shared resource original request after sender %s", async lifecycle => {
     const harness = createHarness({ ready: true });
-    harness.dependencies.libraryUtility.list = async () => ({
-      ...LIBRARY_PAGE,
-      root_path: "/Users/private/managed-library-records",
-    } as never);
-    registerIpcHandlers(harness.dependencies);
-
-    const result = await handlerFor(harness, ipcChannels.libraryList)(
-      harness.event,
-      { kind: "memory", limit: 20, offset: 0 },
-    );
-    expect(result).toEqual({
-      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE", message: "Request failed" },
-      ok: false,
+    const result = deferred<import("@onepix/contracts").TaskResourceResult>();
+    let originalSignal: AbortSignal | undefined;
+    let invokes = 0;
+    registerIpcHandlers({ ...harness.dependencies, taskResources: {
+      invoke: async (_input, signal) => { invokes += 1; originalSignal = signal; return result.promise; },
+    } });
+    const pending = handlerFor(harness, ipcChannels.taskResourcesSettings)(harness.event, {
+      target: { kind: "workspace" }, action: { kind: "pending" },
     });
-    expect(JSON.stringify(result)).not.toMatch(/\/Users|managed-library-records/u);
+    await vi.waitFor(() => expect(invokes).toBe(1));
+    if (lifecycle === "navigation") harness.senderLifecycle.emitNavigation(harness.sender);
+    else harness.senderLifecycle.emitDestroyed(harness.sender);
+    expect(originalSignal?.aborted).toBe(true);
+    result.resolve({ kind: "error", code: "recovery_required" });
+    expect(await pending).toMatchObject({ ok: false, error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" } });
+    expect(invokes).toBe(1);
+  });
+
+  it("projects current shared resource unknown honestly and refuses unsafe replies and private failures", async () => {
+    const harness = createHarness({ ready: true });
+    let invokes = 0;
+    let mode: "unknown" | "unsafe" | "failure" = "unknown";
+    registerIpcHandlers({ ...harness.dependencies, taskResources: {
+      invoke: async () => {
+        invokes += 1;
+        if (mode === "failure") throw Error("private /Users/source/token secret");
+        return mode === "unsafe"
+          ? { kind: "error", code: "recovery_required", path: "/Users/private" } as never
+          : { kind: "error", code: "recovery_required" };
+      },
+    } });
+    const request = { target: { kind: "workspace" }, action: { kind: "pending" } };
+    const handler = handlerFor(harness, ipcChannels.taskResourcesSettings);
+    expect(await handler(harness.event, request)).toEqual({ ok: true, value: { kind: "error", code: "recovery_required" } });
+    mode = "unsafe";
+    const unsafe = await handler(harness.event, request);
+    expect(unsafe).toMatchObject({ ok: false, error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE" } });
+    expect(JSON.stringify(unsafe)).not.toContain("/Users");
+    mode = "failure";
+    const failure = await handler(harness.event, request);
+    expect(failure).toEqual({ ok: false, error: { code: "STORAGE_FAILED", message: "Resource operation failed" } });
+    expect(JSON.stringify(failure)).not.toMatch(/secret|\/Users/);
+    expect(invokes).toBe(3);
   });
 
   it("reads one strict task resource aggregate through the closed task channel", async () => {
@@ -2249,6 +2107,123 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(detail)).not.toMatch(
       /final\/video|frames\/000|\/Users\/|credential|signed_url/iu,
     );
+  });
+
+  function runningHistoryDetail(updatedAt = "2026-07-12T00:00:01.000Z") {
+    return historyUtilityDetailSchema.parse({
+      delete_eligible: false,
+      export_eligible: false,
+      facts: [],
+      frames: [],
+      schema_version: 1,
+      summary: {
+        ...HISTORY_SUMMARY,
+        completed_at: null,
+        diagnostic_code: null,
+        duration_seconds: null,
+        export_available: false,
+        frame_count: 0,
+        has_final_video: false,
+        status: "running",
+        updated_at: updatedAt,
+      },
+      terminal_diagnostic: null,
+      warnings: [],
+    });
+  }
+
+  const originalWorkerInterruption = {
+    request_id: "request_original_worker",
+    schema_version: 1,
+    task_id: HISTORY_TASK_ID,
+    timestamp: "2026-07-12T00:00:10.000Z",
+    type: "task.interrupted",
+  } as const;
+
+  it("projects the actual interrupted worker in a running version without dispatching recovery", async () => {
+    const harness = createHarness({ ready: true });
+    const stored = runningHistoryDetail();
+    harness.dependencies.historyUtility.get = async () => stored;
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, { task_id: HISTORY_TASK_ID });
+    harness.utility.emit(originalWorkerInterruption);
+
+    expect(await handlerFor(harness, ipcChannels.historyGet)(harness.event, { task_id: HISTORY_TASK_ID }))
+      .toMatchObject({ ok: true, value: {
+        summary: { status: "interrupted", resumable: true, diagnostic_code: "TASK_INTERRUPTED" },
+        terminal_diagnostic: { code: "TASK_INTERRUPTED", retryable: true },
+      } });
+    expect(stored.summary.status).toBe("running");
+    expect(harness.utility.commands).toEqual([]);
+  });
+
+  it.each(["unowned", "newer", "terminal"] as const)(
+    "does not apply a worker interruption to %s history state", async (kind) => {
+      const harness = createHarness({ ready: true });
+      const stored = kind === "terminal" ? HISTORY_UTILITY_DETAIL
+        : runningHistoryDetail(kind === "newer" ? "2026-07-12T00:00:20.000Z" : undefined);
+      harness.dependencies.historyUtility.get = async () => stored;
+      registerIpcHandlers(harness.dependencies);
+      if (kind !== "unowned") {
+        await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, { task_id: HISTORY_TASK_ID });
+      }
+      harness.utility.emit(originalWorkerInterruption);
+
+      expect(await handlerFor(harness, ipcChannels.historyGet)(harness.event, { task_id: HISTORY_TASK_ID }))
+        .toMatchObject({ ok: true, value: { summary: stored.summary } });
+      expect(harness.utility.commands).toEqual([]);
+    },
+  );
+
+  it.each([false, true])("retains interruption until the original worker actually resumes (send refused: %s)", async (refused) => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.historyUtility.get = async () => runningHistoryDetail();
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, { task_id: HISTORY_TASK_ID });
+    harness.utility.emit(originalWorkerInterruption);
+    if (refused) harness.utility.requestFailure = Error("original request rejected");
+
+    await handlerFor(harness, ipcChannels.taskResume)(harness.event, { task_id: HISTORY_TASK_ID });
+
+    expect(await handlerFor(harness, ipcChannels.historyGet)(harness.event, { task_id: HISTORY_TASK_ID }))
+      .toMatchObject({ ok: true, value: { summary: { status: "interrupted" } } });
+    expect(harness.utility.commands).toHaveLength(refused ? 0 : 1);
+    if (!refused) expect(harness.utility.commands[0]).toMatchObject({ type: "task.resume", task_id: HISTORY_TASK_ID });
+  });
+
+  it("retains the original interruption after asynchronous resume admission refusal", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.historyUtility.get = async () => runningHistoryDetail();
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, { task_id: HISTORY_TASK_ID });
+    harness.utility.emit(originalWorkerInterruption);
+    await handlerFor(harness, ipcChannels.taskResume)(harness.event, { task_id: HISTORY_TASK_ID });
+    harness.utility.emit({ ...originalWorkerInterruption,
+      request_id: harness.utility.commands[0]!.request_id,
+      timestamp: "2026-07-12T00:00:11.000Z",
+      type: "task.failed", error: { code: "TASK_INPUT_INVALID", retryable: false },
+    });
+
+    expect(await handlerFor(harness, ipcChannels.historyGet)(harness.event, { task_id: HISTORY_TASK_ID }))
+      .toMatchObject({ ok: true, value: { summary: { status: "interrupted" } } });
+    expect(harness.utility.commands).toHaveLength(1);
+  });
+
+  it("clears the original interruption only after the authenticated kernel resumes", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.historyUtility.get = async () => runningHistoryDetail();
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, { task_id: HISTORY_TASK_ID });
+    harness.utility.emit(originalWorkerInterruption);
+    await handlerFor(harness, ipcChannels.taskResume)(harness.event, { task_id: HISTORY_TASK_ID });
+    harness.utility.emit(utilityTaskEvent(HISTORY_TASK_ID, HISTORY_TASK_ID, {
+      pipeline_id: "standard", pipeline_version: "1.0.0", schema_version: 1,
+      sequence: 4, timestamp: "2026-07-12T00:00:11.000Z", type: "pipeline.resumed",
+    }));
+
+    expect(await handlerFor(harness, ipcChannels.historyGet)(harness.event, { task_id: HISTORY_TASK_ID }))
+      .toMatchObject({ ok: true, value: { summary: { status: "running" } } });
+    expect(harness.utility.commands).toHaveLength(1);
   });
 
   it("cancels pending history reads and revokes grants with sender lifecycle", async () => {
@@ -3528,9 +3503,12 @@ describe("registerIpcHandlers", () => {
         async discardPrepared() {
           events.push("settings.discard");
         },
-        async prepareUpsert(draft: ProviderProfileDraft) {
+        async prepareUpsert() { throw Error("Workflow refresh requires the current model-refresh contract"); },
+        async prepareModelRefresh(profileId: string, models: unknown) {
           events.push("settings.prepare");
-          expect(draft).toMatchObject({ enabled: false });
+          expect(profileId).toBe(RUNNINGHUB_PROFILE_ID);
+          expect(models).toEqual(disabledProfile.models);
+          expect(disabledProfile.enabled).toBe(false);
           return {
             prepared_settings_id: "settings-refresh",
             profile: disabledProfile,
@@ -4198,66 +4176,6 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(leaking)).not.toContain("/private/templates");
   });
 
-  it("routes render style CRUD and Agent proposals through one bounded service", async () => {
-    const harness = createHarness({ ready: true });
-    registerIpcHandlers(harness.dependencies);
-
-    await expect(handlerFor(harness, ipcChannels.renderStyleList)(harness.event, {}))
-      .resolves.toEqual({
-        ok: true,
-        value: { builtins: [TEMPLATE_SUMMARY], managed: [RENDER_STYLE_RECORD] },
-      });
-    const createInput = {
-      base_bundle: RENDER_STYLE_RECORD.base_bundle,
-      description: "暖色",
-      display_name: "暖阳",
-      intent: RENDER_STYLE_INTENT,
-      spec: RENDER_STYLE_SPEC,
-    };
-    await handlerFor(harness, ipcChannels.renderStyleCreate)(harness.event, createInput);
-    await handlerFor(harness, ipcChannels.renderStyleUpdate)(harness.event, {
-      description: "更新",
-      display_name: "暖阳二",
-      expected_revision: 0,
-      intent: RENDER_STYLE_INTENT,
-      render_style_id: RENDER_STYLE_RECORD.render_style_id,
-      spec: RENDER_STYLE_SPEC,
-    });
-    await handlerFor(harness, ipcChannels.renderStyleRemove)(harness.event, {
-      expected_revision: 0,
-      render_style_id: RENDER_STYLE_RECORD.render_style_id,
-    });
-    await expect(handlerFor(harness, ipcChannels.renderStyleAgentPropose)(
-      harness.event,
-      { instruction: "查询暖色样式" },
-    )).resolves.toMatchObject({
-      ok: true,
-      value: {
-        kind: "query",
-        matches: [{
-          kind: "custom",
-          render_style_id: RENDER_STYLE_RECORD.render_style_id,
-        }],
-      },
-    });
-
-    expect(harness.effects.renderStyleCalls.map(({ method }) => method)).toEqual([
-      "list", "create", "update", "remove", "list", "propose",
-    ]);
-    const proposed = harness.effects.renderStyleCalls.at(-1)?.value as {
-      snapshot: { builtins: readonly unknown[]; managed: readonly unknown[] };
-    };
-    expect(proposed.snapshot).toMatchObject({
-      builtins: [{
-        canvas: TEMPLATE_SUMMARY.canvas,
-        compatible_inputs: TEMPLATE_SUMMARY.agentMetadata.compatibleInputs,
-        display_name: TEMPLATE_SUMMARY.displayName,
-      }],
-      managed: [{ record: RENDER_STYLE_RECORD }],
-    });
-    expect(JSON.stringify(proposed)).not.toMatch(/\/private|file_path|root/u);
-  });
-
   it("routes a validated preview intent through Utility and authorizes only its opaque ref", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
@@ -4515,47 +4433,49 @@ describe("registerIpcHandlers", () => {
     },
   );
 
-  it("keeps stale Agent rejection primary when exact-owned compensation fails", async () => {
+  it("keeps stale Agent rejection primary when the original import fails late", async () => {
     const harness = createHarness();
-    const referenced = deferred<{
-      readonly display_label: string;
-      readonly document_id: string;
-      readonly scope: { readonly id: string; readonly kind: "user" };
-      readonly source_sha256: string;
-    }>();
-    const ownership = Object.freeze({ receipt: "exact-created-document" });
-    harness.dependencies.project.referenceFileForAgentOwned = async () => ({
-      ownership,
-      view: await referenced.promise,
-    });
-    harness.dependencies.project.deleteAgentReferenceIfOwned = async () => {
-      throw new Error("compensation failed at /private/agent-store");
+    const referenced = deferred<void>();
+    const started = deferred<AbortSignal>();
+    const owner = Object.freeze({ owner_id: "controlled_import_owner", owner_token: "c".repeat(64) });
+    const draftRequests: unknown[] = [], importRequests: unknown[] = [], sourceRequests: unknown[] = [];
+    harness.dependencies.project.planningFileSource = async (scope, nodeId) => {
+      sourceRequests.push({ scope, nodeId });
+      return { node_id: nodeId, scope: { kind: "global" as const }, proof: "a".repeat(64), read: async () => ({ bytes: new TextEncoder().encode("Original controlled source"), display_name: "secret.txt", scope: "user:global" as const }) };
     };
+    Object.assign(harness.dependencies.agent, { documentImport: {
+      ...unavailablePlanningInputFixture,
+      async beginDraft(request) { draftRequests.push(request); return owner; },
+      async importProjectDocument(request, source, signal = new AbortController().signal) {
+        importRequests.push(request);
+        if (!("bind" in source)) throw Error("Main must provide the original lazy source");
+        await source.bind();
+        started.resolve(signal);
+        await referenced.promise;
+        throw new Error("late import failure at /private/agent-store secret.txt doc_secret");
+      },
+    } } satisfies Pick<IpcHandlerDependencies["agent"], "documentImport">);
     registerIpcHandlers(harness.dependencies);
-    const pending = handlerFor(
-      harness,
-      ipcChannels.projectFileAgentReference,
-    )(harness.event, {
-      node_id: PROJECT_NODE_ID,
-      scope: { kind: "global" },
+    const pending = handlerFor(harness, ipcChannels.projectFileAgentReference)(harness.event, {
+      node_id: PROJECT_NODE_ID, scope: { kind: "global" },
+      workspace: DEFAULT_WORKSPACE, operation_id: "controlled_original_import",
     });
-    await settleIpc();
+    const signal = await started.promise;
+    expect(draftRequests).toEqual([{ workspace: DEFAULT_WORKSPACE }]);
+    expect(importRequests).toEqual([{ owner, operation_id: "controlled_original_import" }]);
+    expect(sourceRequests).toEqual([{ scope: { kind: "global" }, nodeId: PROJECT_NODE_ID }]);
+    expect(signal.aborted).toBe(false);
     harness.senderLifecycle.emitDestroyed(harness.sender);
-    referenced.resolve({
-      display_label: "secret.txt",
-      document_id: "doc_secret",
-      scope: { id: "global", kind: "user" },
-      source_sha256: "e".repeat(64),
-    });
-
+    expect(signal.aborted).toBe(true);
+    referenced.resolve();
     const response = await pending;
-
     expect(response).toMatchObject({
       error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
       ok: false,
     });
     expect(JSON.stringify(response)).not.toMatch(/secret|private|agent-store/u);
     expect(harness.sender.sent).toEqual([]);
+    expect(harness.effects.projectCalls.filter(call => call.method === "deleteAgentReferenceIfOwned")).toEqual([]);
   });
 
   it("settles only the exact preview terminal and sanitizes Utility failures", async () => {
@@ -4935,7 +4855,10 @@ describe("registerIpcHandlers", () => {
       const service = new ProjectService({
         clock: { now: () => new Date("2026-08-13T00:00:00.000Z") },
         files: {
+          registerRoot: async () => { throw Error("Unrelated registration forbidden"); },
+          verifyRoot: async () => { throw Error("Unrelated root verification forbidden"); },
           deleteAgentReferenceIfOwned: async () => undefined,
+          planningFileSource: async () => { throw Error("Planning source not configured in this unrelated fixture"); },
           invalidateScope: () => undefined,
           list: vi.fn(),
           openFolder: vi.fn(),
@@ -5198,50 +5121,66 @@ describe("registerIpcHandlers", () => {
   );
 
   it.each(["navigation", "destroy"] as const)(
-    "compensates stale %s sender Agent ingestion without exposing the document",
+    "rejects stale %s sender original import without exposing or deleting the document",
     async (lifecycle) => {
       const harness = createHarness();
-      const referenced = deferred<{
-        readonly display_label: string;
-        readonly document_id: string;
-        readonly scope: { readonly id: string; readonly kind: "user" };
-        readonly source_sha256: string;
-      }>();
-      const ownership = Object.freeze({ receipt: `owned-${lifecycle}` });
-      harness.dependencies.project.referenceFileForAgentOwned = async () => ({
-        ownership,
-        view: await referenced.promise,
-      });
+      const referenced = deferred<ImportedPlanningDocument>();
+      const started = deferred<AbortSignal>();
+      const owner = Object.freeze({ owner_id: `controlled_import_${lifecycle}`, owner_token: "c".repeat(64) });
+      const draftRequests: unknown[] = [], importRequests: unknown[] = [], sourceRequests: unknown[] = [];
+      const operationId = `controlled_original_${lifecycle}`;
+      harness.dependencies.project.planningFileSource = async (scope, nodeId) => {
+        sourceRequests.push({ scope, nodeId });
+        return { node_id: nodeId, scope: { kind: "global" as const }, proof: "a".repeat(64), read: async () => ({ bytes: new TextEncoder().encode("Preserved controlled source"), display_name: "hidden.txt", scope: "user:global" as const }) };
+      };
+      Object.assign(harness.dependencies.agent, { documentImport: {
+        ...unavailablePlanningInputFixture,
+        async beginDraft(request) { draftRequests.push(request); return owner; },
+        async importProjectDocument(request, source, signal = new AbortController().signal) {
+          importRequests.push(request);
+          if (!("bind" in source)) throw Error("Main must provide the original lazy source");
+          await source.bind();
+          started.resolve(signal);
+          return referenced.promise;
+        },
+      } } satisfies Pick<IpcHandlerDependencies["agent"], "documentImport">);
       registerIpcHandlers(harness.dependencies);
-      const pending = handlerFor(
-        harness,
-        ipcChannels.projectFileAgentReference,
-      )(harness.event, {
-        node_id: PROJECT_NODE_ID,
-        scope: { kind: "global" },
+      const pending = handlerFor(harness, ipcChannels.projectFileAgentReference)(harness.event, {
+        node_id: PROJECT_NODE_ID, scope: { kind: "global" },
+        workspace: DEFAULT_WORKSPACE, operation_id: operationId,
       });
-      await settleIpc();
+      const signal = await started.promise;
+      expect(draftRequests).toEqual([{ workspace: DEFAULT_WORKSPACE }]);
+      expect(importRequests).toEqual([{ owner, operation_id: operationId }]);
+      expect(sourceRequests).toEqual([{ scope: { kind: "global" }, nodeId: PROJECT_NODE_ID }]);
+      expect(signal.aborted).toBe(false);
       if (lifecycle === "navigation") {
         harness.frame.frameToken = "stale-frame-token";
         harness.senderLifecycle.emitNavigation(harness.sender);
       } else {
         harness.senderLifecycle.emitDestroyed(harness.sender);
       }
-      referenced.resolve({
-        display_label: "/private/hidden.txt",
-        document_id: "doc_private",
-        scope: { id: "global", kind: "user" },
-        source_sha256: "a".repeat(64),
-      });
-
+      expect(signal.aborted).toBe(true);
+      // Pure import result/receipt DTO: this controlled port is not persisted host admission.
+      const ingested = ingestAgentDocument({ bytes: new TextEncoder().encode("Preserved controlled source"), display_name: "hidden.txt", document_id: "doc_private", scope: "user:global" });
+      const imported: ImportedPlanningDocument = { ...ingested, receipt: {
+        schema_version: 1, owner_id: owner.owner_id, operation_id: operationId,
+        document_id: ingested.document_id, display_label: ingested.display_label,
+        scope: ingested.scope, source_sha256: ingested.source_sha256,
+        import_input: { kind: "project_file", request_digest: "d".repeat(64), source_node: PROJECT_NODE_ID, source_scope: { kind: "global" }, source_proof: "a".repeat(64) },
+        chunks: ingested.chunks.map(chunk => ({ chunk_id: chunk.chunk_id, content_digest: chunk.content_sha256, display_label: chunk.label, byte_length: new TextEncoder().encode(chunk.content).byteLength })),
+        receipt_digest: "f".repeat(64),
+      } };
+      const originalResult = structuredClone(imported);
+      referenced.resolve(imported);
       const response = await pending;
       expect(response).toMatchObject({ ok: false });
       expect(JSON.stringify(response)).not.toContain("doc_private");
-      expect(harness.effects.projectCalls).toContainEqual({
-        method: "deleteAgentReferenceIfOwned",
-        values: [ownership],
-      });
+      expect(harness.effects.projectCalls.filter(call => call.method === "deleteAgentReferenceIfOwned")).toEqual([]);
       expect(harness.sender.sent).toEqual([]);
+      expect(response).toMatchObject({ error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" } });
+      expect(JSON.stringify(response)).not.toMatch(/hidden|private|controlled_import/u);
+      expect(imported).toEqual(originalResult);
     },
   );
 
@@ -6412,4 +6351,135 @@ describe("registerIpcHandlers", () => {
     expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
     expect(harness.utility.listeners.size).toBe(0);
   });
+});
+it("rejects an existing-session task start when Main cannot verify its workspace ownership", async () => {
+  const harness=createHarness({ready:true});
+  registerIpcHandlers(harness.dependencies);
+  await handlerFor(harness,ipcChannels.taskPrepare)(harness.event,{});
+  const result=await handlerFor(harness,ipcChannels.taskStart)(harness.event,{input:STANDARD_PIPELINE_REQUEST,task_id:"task_1",workspace:DEFAULT_WORKSPACE,task_session_id:`task_session_${"a".repeat(26)}`});
+  expect(result).toMatchObject({ok:false});
+  expect(harness.utility.commands.filter(command=>command.type==="task.start")).toEqual([]);
+});
+
+it.each(["standalone", "project-task"] as const)("actual Main planning project reference %s binds a pinned node to the original owner receipt without rollback", async mode => {
+  const { mkdir, writeFile, readFile } = await import("node:fs/promises");
+  const { FileDocumentStore, FilePlanningAttachmentStore, FsProjectRepository, FileTaskSessionStore } = await import("@onepix/persistence");
+  const { AgentDocumentGrantReader, AgentDocumentImportService } = await import("../src/main/agent-document-import-service.js");
+  const { ProjectFileService } = await import("../src/main/project-file-service.js");
+  const { ProjectPreviewProtocol } = await import("../src/main/project-preview-protocol.js");
+  const { resolvePlanningWorkspace } = await import("../src/main/planning-workspace-resolution.js");
+  const { installCleanupNativeEvidence } = await import("../../../tests/support/configuration-cleanup-native-evidence.js");
+  const evidence = await installCleanupNativeEvidence("actual-main-project-reference");
+  let registration: ReturnType<typeof registerIpcHandlers> | undefined;
+  try {
+    const root = join(evidence.path, "workspace");
+    await mkdir(root);
+    const sourcePath = join(root, "brief.md");
+    await writeFile(sourcePath, "Actual pinned project source.");
+    const documents = new FileDocumentStore(join(evidence.path, "store"));
+    const attachments = new FilePlanningAttachmentStore(join(evidence.path, "store"));
+    const storeRoot = join(evidence.path, "store");
+    const projectIndexRoot = join(evidence.path, "project-index");
+    const { taskSessionSchema } = await import("@onepix/domain");
+    const projectId = `project_${"a".repeat(26)}`;
+    const taskId = `task_session_${"a".repeat(26)}`;
+    const projects = new FsProjectRepository(projectIndexRoot);
+    const tasks = new FileTaskSessionStore(storeRoot);
+    const timestamp = "2026-09-30T00:00:00Z";
+    if (mode === "project-task") {
+      await projects.create({ schema_version: 1, project_id: projectId, root_path: root, root_identity: await (await productEntryNativeFixture(root)).nativeSource.root(root), display_name: "Actual project", created_at: timestamp, updated_at: timestamp });
+      await tasks.save(taskSessionSchema.parse({ schema_version: 1, task_session_id: taskId, project_id: projectId, display_title: "Actual project task", kind: "agent", phase: "draft", output_policy: "project", revision: 0, agent_session_ids: [], run_task_ids: [], created_at: timestamp, updated_at: timestamp }), null);
+    }
+    const scope = mode === "project-task" ? { kind: "project" as const, project_id: projectId } : { kind: "global" as const };
+    const workspace = mode === "project-task" ? { project_id: projectId, display_title: "Plan", output_policy: "project" as const } : { display_title: "Plan", output_policy: "global" as const };
+    const taskBinding = mode === "project-task" ? { task_session_id: taskId } : {};
+    let nodeSequence = 0;
+    const nativeBinding = await productEntryNativeFixture(root);
+    const createFiles = () => new ProjectFileService({ ...nativeBinding,
+      globalWorkspaceRoot: root,
+      projects,
+      previewProtocol: new ProjectPreviewProtocol({ ...nativeBinding, globalWorkspaceRoot: root, projects }),
+      nextNodeId: () => `project_node_${String(nodeSequence++).padStart(26, "0")}`,
+      agentDocuments: {
+        ingest: async () => { throw Error("obsolete ingestion must not run"); },
+        deleteIfOwned: async () => { throw Error("committed source must not be deleted"); },
+      },
+      resources: { import: async () => { throw Error("not a media resource operation"); } },
+      shell: { openPath: async () => "" },
+    } as ConstructorParameters<typeof ProjectFileService>[0]);
+    let files = createFiles();
+    const page = await files.list({ scope, parent_node_id: null, cursor: null });
+    const node = page.items.find(item => item.relative_path === "brief.md")!;
+    expect(node).toBeDefined();
+    const imports = new AgentDocumentImportService({
+      attachments, documents,
+      nextOwner: () => ({ owner_id: "project_reference_owner", owner_token: "e".repeat(64) }),
+      nextDocumentId: () => "actual-project-reference",
+      now: () => "2026-09-30T00:00:00Z",
+      resolveWorkspace: (request, signal) => resolvePlanningWorkspace({
+        globalWorkspaceRoot: root, projects,
+        tasks: new FileTaskSessionStore(storeRoot),
+      }, request, signal),
+      reader: new AgentDocumentGrantReader({
+        dialog: { showOpenDialog: async () => { throw Error("project reference must not open a picker"); } },
+        nextGrantId: () => `agent_grant_${"e".repeat(32)}`,
+        now: () => Date.now(),
+      }),
+    });
+    const harness = createHarness({ ready: true });
+    Object.assign(harness.dependencies.agent, { documentImport: imports });
+    let binds = 0;
+    let reads = 0;
+    Object.assign(harness.dependencies.project, {
+      planningFileSource: async (requestedScope: typeof scope, nodeId: string) => {
+        binds += 1;
+        const source = await files.planningFileSource({ scope: requestedScope, node_id: nodeId });
+        return { ...source, scope: requestedScope, read: async () => {
+          reads += 1;
+          return source.read();
+        } };
+      },
+    });
+    registration = registerIpcHandlers(harness.dependencies);
+    const request = {
+      scope, node_id: node.node_id, workspace, ...taskBinding,
+      operation_id: "original_project_reference",
+    };
+    const invoke = handlerFor(harness, ipcChannels.projectFileAgentReference);
+    const result = await invoke(harness.event, request) as { ok: boolean; value: any };
+    expect(result.ok).toBe(true);
+    expect(result.value.attachment).toMatchObject({ operation_id: request.operation_id });
+    const owner = result.value.attachment.owner;
+    const receipt = await attachments.verifyImport(owner, request.operation_id, documents);
+    expect(receipt.receipt_digest).toBe(result.value.attachment.receipt_digest);
+    expect(receipt.document_id).toBe(result.value.document_id);
+    expect([binds, reads]).toEqual([1, 1]);
+    expect(await invoke(harness.event, request)).toEqual(result);
+    expect([binds, reads]).toEqual([1, 1]);
+    expect(await invoke(harness.event, { ...request, node_id: `project_node_${"z".repeat(26)}` })).toMatchObject({ ok: false });
+    expect([binds, reads]).toEqual([1, 1]);
+    registration.dispose();
+    files = createFiles();
+    const restarted = new AgentDocumentImportService({
+      attachments: new FilePlanningAttachmentStore(storeRoot), documents: new FileDocumentStore(storeRoot),
+      nextOwner: () => { throw Error("Recovery must not mint another owner"); },
+      nextDocumentId: () => { throw Error("Recovery must not import again"); }, now: () => timestamp,
+      resolveWorkspace: (input, signal) => resolvePlanningWorkspace({ globalWorkspaceRoot: root,
+        projects: new FsProjectRepository(projectIndexRoot), tasks: new FileTaskSessionStore(storeRoot),
+      }, input, signal),
+      reader: new AgentDocumentGrantReader({ dialog: { showOpenDialog: async () => { throw Error("No recovery picker"); } }, nextGrantId: () => { throw Error("No new grant"); }, now: () => Date.now() }),
+    });
+    Object.assign(harness.dependencies.agent, { documentImport: restarted });
+    const recovered = await restarted.recoverPlanningControls({ workspace, ...taskBinding });
+    expect(recovered.owner).toEqual(owner);
+    expect(recovered.imports).toContainEqual(expect.objectContaining({ operation_id: request.operation_id, status: "committed" }));
+    registration = registerIpcHandlers(harness.dependencies);
+    expect(await handlerFor(harness, ipcChannels.projectFileAgentReference)(harness.event, request)).toEqual(result);
+    expect([binds, reads]).toEqual([1, 1]);
+    expect(harness.effects.projectCalls.filter(call => call.method.includes("Agent"))).toEqual([]);
+    expect(await readFile(sourcePath, "utf8")).toBe("Actual pinned project source.");
+  } finally {
+    registration?.dispose();
+    await evidence.drain();
+  }
 });

@@ -58,12 +58,15 @@ export class ElectronIpcMainAdapter implements IpcMainAdapter {
     }
     const router: ElectronInvokeHandler = async (event, request) => {
       const handler = this.#logical.get(channel);
-      return handler === undefined
-        ? ipcContract[channel].response.parse({
-            error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
-            ok: false,
-          })
-        : handler(event, request);
+      if (handler !== undefined) return handler(event, request);
+      const typed = ipcContract[channel].response.safeParse({
+        error: { code: "unavailable", retryable: true }, ok: false,
+      });
+      if (typed.success) return typed.data;
+      return ipcContract[channel].response.parse({
+        error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
+        ok: false,
+      });
     };
     this.#ipcMain.handle(channel, router);
     this.#routers.set(channel, router);

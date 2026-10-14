@@ -48,6 +48,7 @@ export interface ExternalSearchTransport {
   request(
     request: ExternalSearchTransportRequest,
     signal: AbortSignal,
+    acceptResponseBytes?: (bytes: number) => Promise<void>,
   ): Promise<ExternalSearchTransportResponse>;
 }
 

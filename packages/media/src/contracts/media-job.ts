@@ -3,6 +3,8 @@ import { z } from "zod";
 import { artifactRefSchema, resourceRefSchema, taskIdSchema } from "@onepix/domain";
 
 import { normalizedProbeSchema, type NormalizedProbe } from "./probe.js";
+import { matchesFrameRate } from "./frame-rate.js";
+import { compositionJobFields } from "./composition.js";
 
 const mediaRefSchema = z.union([artifactRefSchema, resourceRefSchema]);
 const audioArtifactRefSchema = artifactRefSchema.refine((ref) => ref.kind === "audio", {
@@ -122,7 +124,7 @@ export const canonicalVideoSchema = z
     audioRate: z.literal(canonicalVideo.audioRate),
     container: z.literal(canonicalVideo.container),
     crf: z.literal(canonicalVideo.crf),
-    frameRate: z.literal(canonicalVideo.frameRate),
+    frameRate: z.number().min(1).max(120),
     pixelFormat: z.literal(canonicalVideo.pixelFormat),
     preset: z.literal(canonicalVideo.preset),
     videoCodec: z.literal(canonicalVideo.videoCodec),
@@ -135,6 +137,7 @@ export function isCanonicalVideoProbe(
     readonly audio_channels?: 1 | 2;
     readonly duration_ms?: number;
     readonly height?: number;
+    readonly frame_rate?: number;
     readonly width?: number;
   } = {},
 ): boolean {
@@ -159,7 +162,7 @@ export function isCanonicalVideoProbe(
     probe.format.format_name.split(",").includes(canonicalVideo.container) &&
     video?.codec_name === "h264" &&
     video.pixel_format === canonicalVideo.pixelFormat &&
-    video.r_frame_rate === "30/1" &&
+    matchesFrameRate(video.r_frame_rate, expectation.frame_rate ?? canonicalVideo.frameRate) &&
     audio?.codec_name === canonicalVideo.audioCodec &&
     audio.sample_rate === canonicalVideo.audioRate &&
     video !== undefined &&
@@ -175,6 +178,7 @@ export function isCanonicalVideoProbe(
 
 export function deriveConcatPolicy(
   segments: readonly { readonly probe: NormalizedProbe }[],
+  frameRate: number = canonicalVideo.frameRate,
 ): {
   readonly audio_channels: 1 | 2;
   readonly duration_ms: number;
@@ -192,7 +196,7 @@ export function deriveConcatPolicy(
     ? 2
     : 1;
   const operation =
-    segments.length === 1 && isCanonicalVideoProbe(segments[0]!.probe)
+    segments.length === 1 && isCanonicalVideoProbe(segments[0]!.probe, { frame_rate: frameRate })
       ? "copy_canonical_segment"
       : "normalize_and_concat";
   const firstVideo = segments[0]?.probe.streams.find(
@@ -210,6 +214,7 @@ export function deriveConcatPolicy(
 const probeJobSchema = z
   .object({
     kind: z.literal("probe"),
+    inspection: z.literal("composition").optional(),
     media: mediaRefSchema,
     operation: z.literal("collect_stable_probe"),
   })
@@ -313,7 +318,7 @@ const concatJobSchema = z
   })
   .strict()
   .superRefine((job, context) => {
-    const expected = deriveConcatPolicy(job.segments);
+    const expected = deriveConcatPolicy(job.segments, job.video.frameRate);
     for (const field of ["audio_channels", "duration_ms", "height", "operation", "width"] as const) {
       if (job[field] !== expected[field]) {
         context.addIssue({
@@ -425,8 +430,23 @@ const downloadJobSchema = z
     }
   });
 
+const compositionThumbnailJobSchema = z.object({
+  kind: z.literal("compositionThumbnail"), operation: z.literal("extract_verified_frame"),
+  video: videoArtifactRefSchema, parent_frames: z.number().int().positive().max(3600),
+  frame: z.number().int().nonnegative().max(3599), width: mediaDimensionSchema, height: mediaDimensionSchema,
+  fit: z.enum(["contain", "cover"]), output: imageIntendedArtifactSchema,
+}).strict().superRefine((job, context) => {
+  if (job.frame >= job.parent_frames || job.video.task_id !== job.output.task_id || job.width * job.height > 1920 * 1920)
+    context.addIssue({ code: "custom", message: "Thumbnail frame, task or pixel budget is invalid" });
+});
+
 export const mediaJobSchema = z.discriminatedUnion("kind", [
+  z.object({ ...compositionJobFields, output: videoIntendedArtifactSchema }).strict(),
   probeJobSchema,
+  z.object({kind:z.literal("imagePreview"),operation:z.literal("decode_bounded_image"),image:mediaRefSchema,output:imageIntendedArtifactSchema}).strict().refine(value=>value.image.task_id===value.output.task_id,"Image preview task mismatch"),
+  z.object({kind:z.literal("sampleFrames"),operation:z.literal("sample_native_frames"),video:mediaRefSchema,timestamps_ms:z.array(z.number().int().nonnegative().max(120000)).min(1).max(12),outputs:z.array(imageIntendedArtifactSchema).min(1).max(12)}).strict().superRefine((value,ctx)=>{if(value.timestamps_ms.length!==value.outputs.length||new Set(value.outputs.map(output=>output.id)).size!==value.outputs.length||value.outputs.some(output=>output.task_id!==value.video.task_id)||value.timestamps_ms.some((value,index,all)=>index>0&&value<=all[index-1]!))ctx.addIssue({code:"custom",message:"Invalid frame sampling request"});}),
+  z.object({kind:z.literal("detectSceneCuts"),operation:z.literal("detect_native_cut_candidates"),video:mediaRefSchema,threshold:z.number().finite().min(0).max(1),max_candidates:z.number().int().positive().max(12)}).strict(),
+  compositionThumbnailJobSchema,
   extractFrameJobSchema,
   segmentJobSchema,
   concatAudioJobSchema,

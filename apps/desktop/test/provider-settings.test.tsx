@@ -1,3 +1,4 @@
+import {taskResourceApi} from "./task-resource-fixtures.js";
 // @vitest-environment happy-dom
 
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -507,15 +508,8 @@ function harness(
           throw new Error("not used");
         },
       },
-      library: {
-        approve: async () => { throw new Error("not used"); },
-        deny: async () => { throw new Error("not used"); },
-        get: async () => { throw new Error("not used"); },
-        history: async () => { throw new Error("not used"); },
-        list: async () => { throw new Error("not used"); },
-        mutate: async () => { throw new Error("not used"); },
-        pending: async () => [],
-      },
+      taskResources:taskResourceApi(),
+
       project: {} as OnePixApi["project"],
       providers: {
         actionTransferCatalog: async () => [],
@@ -576,13 +570,7 @@ function harness(
         start: async (taskId) => ({ task_id: taskId }),
         subscribe: () => () => undefined,
       },
-      renderStyles: {
-        async create() { throw new Error("not needed"); },
-        async list() { return { builtins: [], managed: [] }; },
-        async propose() { throw new Error("not needed"); },
-        async remove() { return { removed: true as const }; },
-        async update() { throw new Error("not needed"); },
-      },
+
       templates: {
         list: async () => [],
         preview: async () => {

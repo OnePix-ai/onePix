@@ -5,8 +5,6 @@ import { tmpdir } from "node:os";
 import { SkillRegistry } from "@onepix/skills";
 import {
   ToolRegistry,
-  createLibraryToolDefinitions,
-  createConfigurationToolDefinitions,
   createMediaToolDefinitions,
 } from "@onepix/tools";
 import { describe, expect, test } from "vitest";
@@ -21,10 +19,8 @@ const expectedCatalog = [
   "asset-based",
   "audio-transcription",
   "batch",
-  "configuration-management",
   "digital-human",
   "image-to-video",
-  "library-management",
   "script-to-video",
 ];
 
@@ -53,34 +49,10 @@ const expectedExecution = {
     worker_role: "audio-transcription-worker",
   },
   batch: { ...mediaExecution, worker_role: "batch-worker" },
-  "configuration-management": {
-    allowed_commands: [
-      { id: "render-style.list", version: "1.0.0" },
-      { id: "render-style.create", version: "1.0.0" },
-      { id: "render-style.update", version: "1.0.0" },
-      { id: "render-style.remove", version: "1.0.0" },
-      { id: "library.read", version: "1.0.0" },
-      { id: "library.draft-upsert", version: "1.0.0" },
-      { id: "library.change-request", version: "1.0.0" },
-    ],
-    completion_artifact_kinds: ["configuration-receipt"],
-    max_retries: 1,
-    max_turns: 8,
-    worker_role: "configuration-management-worker",
-  },
+
   "digital-human": { ...mediaExecution, worker_role: "digital-human-worker" },
   "image-to-video": { ...mediaExecution, worker_role: "image-to-video-worker" },
-  "library-management": {
-    allowed_commands: [
-      { id: "library.read", version: "1.0.0" },
-      { id: "library.draft-upsert", version: "1.0.0" },
-      { id: "library.change-request", version: "1.0.0" },
-    ],
-    completion_artifact_kinds: ["configuration-receipt"],
-    max_retries: 1,
-    max_turns: 8,
-    worker_role: "library-management-worker",
-  },
+
   "script-to-video": { ...mediaExecution, worker_role: "script-to-video-worker" },
 } as const;
 
@@ -90,7 +62,7 @@ async function copySkillCompilerResources(
 ): Promise<void> {
   const resourcesRoot = join(temporaryRoot, "resources");
   await mkdir(resourcesRoot, { recursive: true });
-  await Promise.all(["skills", "skills-v2", "compiled-skills"].map(async (directory) => {
+  await Promise.all(["skills", "compiled-skills"].map(async (directory) => {
     await cp(
       join(repositoryRoot, "resources", directory),
       join(resourcesRoot, directory),
@@ -104,7 +76,7 @@ describe("reviewed built-in Agent Skills", () => {
     const repositoryRoot = resolve(import.meta.dirname, "../..");
     const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-agent-skills-v2-"));
     await copySkillCompilerResources(repositoryRoot, temporaryRoot);
-    const bundleRoot = join(temporaryRoot, "resources", "skills-v2", "web-research");
+    const bundleRoot = join(temporaryRoot, "resources", "skills", "web-research");
     await mkdir(bundleRoot, { recursive: true });
     await writeFile(join(bundleRoot, "SKILL.md"), [
       "---",
@@ -144,19 +116,17 @@ describe("reviewed built-in Agent Skills", () => {
       });
 
       expect(result.index.entries.map(({ id, source }) => [id, source])).toEqual([
-        ["action-transfer", "manifest-v1"],
-        ["asset-based", "manifest-v1"],
-        ["audio-transcription", "manifest-v1"],
-        ["batch", "manifest-v1"],
+        ["action-transfer", "bundle-v2"],
+        ["asset-based", "bundle-v2"],
+        ["audio-transcription", "bundle-v2"],
+        ["batch", "bundle-v2"],
         ["browser-research", "bundle-v2"],
-        ["configuration-management", "manifest-v1"],
-        ["digital-human", "manifest-v1"],
+        ["digital-human", "bundle-v2"],
         ["exa-search-connector", "bundle-v2"],
-        ["image-to-video", "manifest-v1"],
-        ["library-management", "manifest-v1"],
+        ["image-to-video", "bundle-v2"],
         ["research-synthesis", "bundle-v2"],
         ["screenplay-writing", "bundle-v2"],
-        ["script-to-video", "manifest-v1"],
+        ["script-to-video", "bundle-v2"],
         ["tavily-search-connector", "bundle-v2"],
         ["video-production-planning", "bundle-v2"],
         ["web-research", "bundle-v2"],
@@ -203,10 +173,8 @@ describe("reviewed built-in Agent Skills", () => {
         ["asset-based", "asset-based"],
         ["audio-transcription", "audio-transcription"],
         ["batch", "standard"],
-        ["configuration-management", undefined],
         ["digital-human", "digital-human"],
         ["image-to-video", "image-to-video"],
-        ["library-management", undefined],
         ["script-to-video", "standard"],
       ]);
     expect(scanExecutableSyntax(result.manifests)).toEqual([]);
@@ -217,23 +185,7 @@ describe("reviewed built-in Agent Skills", () => {
       mode: "check",
       repositoryRoot: resolve(import.meta.dirname, "../.."),
     });
-    const tools = new ToolRegistry([
-      ...createMediaToolDefinitions(),
-      ...createConfigurationToolDefinitions({
-        async createRenderStyle() { throw new Error("not called"); },
-        async listRenderStyles() { return { builtins: [], managed: [] }; },
-        async removeRenderStyle() { return { removed: true as const }; },
-        async updateRenderStyle() { throw new Error("not called"); },
-      }),
-      ...createLibraryToolDefinitions({
-        async list() {
-          return [];
-        },
-        async mutate(input) {
-          return { record_id: input.record_id, status: "conflict" };
-        },
-      }),
-    ]);
+    const tools = new ToolRegistry(createMediaToolDefinitions());
     const registry = new SkillRegistry(tools, result.manifests);
 
     expect(registry.list().map(({ id }) => id)).toEqual(expectedCatalog);
@@ -249,21 +201,9 @@ describe("reviewed built-in Agent Skills", () => {
     });
 
     for (const manifest of result.manifests) {
-      expect(manifest.input_schema_id).toBe(
-        manifest.id === "library-management"
-          ? "onepix.library-management.request.v1"
-          : manifest.id === "configuration-management"
-          ? "onepix.configuration-management.request.v1"
-          : `onepix.execution.${manifest.id}.v1`,
-      );
+      expect(manifest.input_schema_id).toBe(`onepix.execution.${manifest.id}.v1`);
       expect(manifest.output_schema_id).toBe("onepix.agent.plan-candidate.v2");
-      expect(manifest.retrieval_scopes).toEqual(
-        manifest.id === "library-management"
-          ? undefined
-          : manifest.id === "configuration-management"
-          ? []
-          : ["run", "project", "user", "episodic"],
-      );
+      expect(manifest.retrieval_scopes).toEqual(["run", "project", "user", "episodic"]);
       expect(manifest.schema_version).toBe(1);
       expect(manifest.plan_template).toContain("approval");
     }
@@ -283,10 +223,10 @@ describe("reviewed built-in Agent Skills", () => {
     await copySkillCompilerResources(repositoryRoot, temporaryRoot);
 
     try {
-      const target = join(temporaryRoot, "resources/skills/library-management.v1.json");
+      const target = join(temporaryRoot, "resources/skills/script-to-video/skill.json");
       const manifest = JSON.parse(await readFile(target, "utf8")) as Record<string, unknown>;
       manifest.execution = {
-        ...expectedExecution["library-management"],
+        ...(manifest.execution as Record<string,unknown>),
         max_turns: 7,
       };
       await writeFile(target, `${JSON.stringify(manifest)}\n`, "utf8");

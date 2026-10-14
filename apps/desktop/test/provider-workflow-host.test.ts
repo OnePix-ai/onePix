@@ -69,38 +69,19 @@ import { withProviderHttpTransportRequestExecutor } from
 const repositoryRoot = new URL("../../..", import.meta.url).pathname;
 const resourcesRoot = join(repositoryRoot, "resources");
 const roots: string[] = [];
+async function workflowUserDataRoot(prefix: string): Promise<string> {
+  const home = await mkdtemp(join(tmpdir(), prefix));
+  roots.push(home);
+  const root = join(home, ".onepix");
+  await mkdir(root);
+  return root;
+}
 const providerServers: Array<{ close(): Promise<void> }> = [];
 const profileId = "provider_profile_01j00000000000000000000000" as ProviderProfileId;
 const taskId = "task_01j00000000000000000000000" as const;
 const otherTaskId = "task_01j00000000000000000000001" as const;
 
-function profileDraft(profile: SafeProviderProfileV4): ProviderProfileDraft {
-  const {
-    alias: _alias,
-    config: _config,
-    template_id: _templateId,
-    template_version: _templateVersion,
-    ...legacy
-  } = profile;
-  const parsed = providerProfileDraftSchema.parse(legacy);
-  return {
-    adapter: parsed.adapter,
-    credential_kind: parsed.credential_kind,
-    display_name: parsed.display_name,
-    enabled: parsed.enabled,
-    endpoint: parsed.endpoint,
-    limits: parsed.limits,
-    models: parsed.models,
-    provider_id: parsed.provider_id,
-    result_origins: parsed.result_origins,
-    ...(parsed.credential_ref === undefined
-      ? {}
-      : { credential_ref: parsed.credential_ref }),
-    ...(parsed.profile_id === undefined
-      ? {}
-      : { profile_id: parsed.profile_id }),
-  };
-}
+function profileDraft(profile: SafeProviderProfileV4): ProviderProfileDraft { return providerProfileDraftSchema.parse(profile) as ProviderProfileDraft; }
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -412,8 +393,7 @@ async function completeRunningHubFixtures(profile: SafeProviderProfileV4): Promi
   readonly catalog: UtilityWorkflowCatalog;
   readonly mappings: readonly RunningHubWorkflowBundle[];
 }> {
-  const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-refresh-"));
-  roots.push(userDataRoot);
+  const userDataRoot = await workflowUserDataRoot("onepix-workflow-refresh-");
   const { loadUtilityWorkflowCatalog } = await import(
     "../src/utility/provider/workflow-catalog.js"
   );
@@ -505,8 +485,7 @@ function createRunningHubRefreshHost(input: {
 
 describe("Utility workflow provider composition", () => {
   it("loads only strict packaged workflow resources from the supplied package root", async () => {
-    const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-user-"));
-    roots.push(userDataRoot);
+    const userDataRoot = await workflowUserDataRoot("onepix-workflow-user-");
     const { loadUtilityWorkflowCatalog } = await import(
       "../src/utility/provider/workflow-catalog.js"
     );
@@ -527,8 +506,7 @@ describe("Utility workflow provider composition", () => {
   });
 
   it("activates only a current source/provider/workflow/mapping-bound RunningHub overlay", async () => {
-    const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-overlay-"));
-    roots.push(userDataRoot);
+    const userDataRoot = await workflowUserDataRoot("onepix-workflow-overlay-");
     const { loadUtilityWorkflowCatalog, workflowMappingPath } = await import(
       "../src/utility/provider/workflow-catalog.js"
     );
@@ -584,7 +562,7 @@ describe("Utility workflow provider composition", () => {
       new AbortController().signal,
     );
     const mappingPath = workflowMappingPath(userDataRoot);
-    await mkdir(join(userDataRoot, "data"), { recursive: true });
+    await mkdir(join(userDataRoot, "runtime-v1", "data"), { recursive: true });
     await writeFile(mappingPath, JSON.stringify({ bundles: [mapping], schema_version: 1 }));
 
     const current = await loadUtilityWorkflowCatalog({
@@ -633,15 +611,14 @@ describe("Utility workflow provider composition", () => {
   });
 
   it("rejects the complete overlay when one present mapping is stale", async () => {
-    const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-mixed-overlay-"));
-    roots.push(userDataRoot);
+    const userDataRoot = await workflowUserDataRoot("onepix-workflow-mixed-overlay-");
     const { loadUtilityWorkflowCatalog, workflowMappingPath } = await import(
       "../src/utility/provider/workflow-catalog.js"
     );
     const first = await runningHubFixture("image-flux");
     const second = await runningHubFixture("image-sdxl");
     const mappingPath = workflowMappingPath(userDataRoot);
-    await mkdir(join(userDataRoot, "data"), { recursive: true });
+    await mkdir(join(userDataRoot, "runtime-v1", "data"), { recursive: true });
     await writeFile(mappingPath, JSON.stringify({
       bundles: [
         first.mapping,
@@ -659,14 +636,13 @@ describe("Utility workflow provider composition", () => {
   });
 
   it("allows a valid partial overlay to omit unmapped workflows", async () => {
-    const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-partial-overlay-"));
-    roots.push(userDataRoot);
+    const userDataRoot = await workflowUserDataRoot("onepix-workflow-partial-overlay-");
     const { loadUtilityWorkflowCatalog, workflowMappingPath } = await import(
       "../src/utility/provider/workflow-catalog.js"
     );
     const fixture = await runningHubFixture("image-flux");
     const mappingPath = workflowMappingPath(userDataRoot);
-    await mkdir(join(userDataRoot, "data"), { recursive: true });
+    await mkdir(join(userDataRoot, "runtime-v1", "data"), { recursive: true });
     await writeFile(mappingPath, JSON.stringify({
       bundles: [fixture.mapping],
       schema_version: 1,
@@ -1209,6 +1185,10 @@ describe("Utility workflow provider composition", () => {
         if (settingsCandidate?.prepared_settings_id === preparedSettingsId) {
           settingsCandidate = undefined;
         }
+      },
+      async prepareModelRefresh(profileId: string, models: SafeProviderProfileV4["models"]) {
+        if (profileId !== configuredProfile.profile_id) throw new Error("Unexpected profile");
+        return this.prepareUpsert({ ...current.profiles[0]!, models });
       },
       async prepareUpsert(draft: ProviderProfileDraft) {
         const nextProfile: SafeProviderProfileV4 = {

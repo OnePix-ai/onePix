@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { scanDigitalHumanPipelineProductionSources } from "./run-digital-human-pipeline-production-scan.mjs";
+import { assertCanonicalLocalTaskFixtureRouting, assertCanonicalProviderTaskFixtureRouting, scanDigitalHumanPipelineProductionSources } from "./run-digital-human-pipeline-production-scan.mjs";
 
 export async function scanImageToVideoPipelineProductionSources(repositoryRoot, options = {}) {
   const root = resolve(repositoryRoot);
@@ -10,7 +10,7 @@ export async function scanImageToVideoPipelineProductionSources(repositoryRoot, 
   await scanBaseline(root);
 
   const utilitySource = await readFile(
-    join(root, "apps", "desktop", "src", "utility", "index.ts"),
+    join(root, "packages", "node-engine", "src", "internal", "utility", "assembly.ts"),
     "utf8",
   );
   assertImageToVideoFixtureGuard(utilitySource);
@@ -49,9 +49,7 @@ function assertImageToVideoFixtureGuard(source) {
     throw new Error("Image-to-Video pipeline Image-to-Video fixture media guard is missing");
   }
   if (
-    !/createUtilityFixtureImageToVideoServices\(/u.test(source) ||
-    !/if\s*\(\s*id\s*===\s*["']image-to-video["']\s*\)\s*return\s+fixtureImageToVideoTask/u
-      .test(source)
+    !/createUtilityFixtureImageToVideoServices\(/u.test(source)
   ) {
     throw new Error("Image-to-Video pipeline deterministic Image-to-Video registration guard is missing");
   }
@@ -62,15 +60,17 @@ function assertImageToVideoFixtureGuard(source) {
     throw new Error("Image-to-Video pipeline provider-task fixture guard is missing");
   }
   if (
-    !/providerTasks\s*:\s*fixtureCapabilities\s*&&\s*!providerTaskFixtures\s*\?\s*undefined\s*:\s*\{[\s\S]*?imageToVideoTaskServices/u
+    !/const\s+localTaskFixtures\s*=\s*readUtilityProviderTaskFixtureSetting\(\s*executionMode\s*,\s*process\.env\.ONEPIX_E2E_TEST_MODE\s*,\s*fixtureCapabilities\s*,\s*process\.env\.ONEPIX_LOCAL_TASK_FIXTURES\s*,?\s*\)/u
       .test(source)
   ) {
-    throw new Error("Image-to-Video pipeline Image-to-Video provider registration guard is missing");
+    throw new Error("Image-to-Video pipeline local-task fixture isolation guard is missing");
   }
+  assertCanonicalLocalTaskFixtureRouting(source, "Image-to-Video pipeline");
+  assertCanonicalProviderTaskFixtureRouting(source, "Image-to-Video pipeline");
 }
 
 function assertProviderTaskFixtureSetting(readSetting) {
-  for (const value of [undefined, "", "1"]) {
+  for (const value of [undefined, "", "1", "invalid"]) {
     if (
       readSetting("packaged", "1", true, value) !== false ||
       readSetting("development", undefined, true, value) !== false ||
@@ -100,9 +100,10 @@ function assertProviderTaskFixtureSetting(readSetting) {
 async function loadFixtureSettings(repositoryRoot) {
   const moduleUrl = pathToFileURL(join(
     repositoryRoot,
-    "apps",
-    "desktop",
+    "packages",
+    "node-engine",
     "src",
+    "internal",
     "utility-execution-mode.ts",
   ));
   moduleUrl.searchParams.set("image-to-video-pipeline-scan", `${String(process.pid)}-${String(Date.now())}`);

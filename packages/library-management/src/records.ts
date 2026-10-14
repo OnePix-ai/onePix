@@ -10,7 +10,7 @@ import {
 } from "@onepix/domain";
 import {
   compiledSkillBundleV2Schema,
-  skillManifestSchema,
+
 } from "@onepix/skills";
 import { z } from "zod";
 
@@ -72,10 +72,7 @@ export const managedKnowledgeDocumentSchema = z.object({
   status: z.enum(["active", "disabled"]),
 }).strict();
 
-export const skillDefinitionSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("manifest-v1"), manifest: skillManifestSchema }).strict(),
-  z.object({ bundle: compiledSkillBundleV2Schema, kind: z.literal("bundle-v2") }).strict(),
-]);
+export const skillDefinitionSchema = z.object({ bundle: compiledSkillBundleV2Schema, kind: z.literal("bundle-v2") }).strict();
 
 export const managedSkillRecordSchema = z.object({
   ...managedFields,

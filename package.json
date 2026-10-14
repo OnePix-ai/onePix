@@ -2,7 +2,7 @@
   "name": "onepix",
   "version": "0.1.0-rc.1",
   "private": true,
-  "description": "onePix / 一素 - Agent-ready desktop video creation",
+  "description": "onePix / \u4e00\u7d20 - Agent-ready desktop video creation",
   "license": "Apache-2.0",
   "type": "module",
   "packageManager": "pnpm@11.7.0",
@@ -44,7 +44,6 @@
     "action-transfer-pipeline:characterize": "node scripts/run-action-transfer-pipeline-characterization.mjs",
     "action-transfer-pipeline:gate": "node scripts/run-action-transfer-pipeline-gate.mjs",
     "history-storage:gate": "node scripts/run-history-storage-gate.mjs",
-    "history-storage:legacy": "node scripts/run-history-storage-legacy-compatibility.mjs",
     "history-storage:scan": "node scripts/run-history-storage-production-scan.mjs",
     "history-workbench:check": "node scripts/run-history-workbench-check.mjs",
     "history-workbench:scan": "node scripts/run-history-workbench-production-scan.mjs",
@@ -93,7 +92,7 @@
     "test:deterministic-core:coverage": "vitest run --config vitest.deterministic-core.coverage.config.ts",
     "test:media-resources": "pnpm test:media-resources:unit && pnpm test:media-resources:coverage && pnpm media:fixtures:check && pnpm templates:check",
     "test:media-resources:coverage": "vitest run --config vitest.media-resources.coverage.config.ts",
-    "test:media-resources:unit": "vitest run packages/resources/test packages/media/test packages/model-ports/test packages/tools/test tests/contract/media-resources-legacy-template.contract.test.ts tests/contract/media-resources-golden.contract.test.ts tests/contract/production-templates.test.ts tests/contract/ffmpeg-supply-chain.test.ts",
+    "test:media-resources:unit": "vitest run packages/resources/test packages/media/test packages/model-ports/test packages/tools/test tests/contract/media-resources-golden.contract.test.ts tests/contract/production-templates.test.ts tests/contract/ffmpeg-supply-chain.test.ts",
     "test:media-resources:visual": "playwright test tests/visual/templates.electron.spec.ts",
     "test:compatibility": "vitest run tests/contract/compatibility-baseline-coverage.test.ts tests/contract/deterministic-core-golden.contract.test.ts tests/contract/persistence-v1.contract.test.ts tests/contract/workflow-assets.contract.test.ts tests/unit/semantic-comparator.test.ts",
     "test:standard-pipeline": "node scripts/run-standard-pipeline-tests.mjs",
@@ -183,5 +182,8 @@
     "vitest": "4.1.10",
     "ws": "8.21.0",
     "yaml": "2.9.0"
+  },
+  "dependencies": {
+    "@onepix/node-engine": "workspace:*"
   }
 }

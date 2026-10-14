@@ -77,6 +77,51 @@ createOwnedRoot(userData, "electron-user-data");
 app.setPath("home", home);
 app.setPath("userData", userData);
 
+if (process.env.ONEPIX_TASK_ADMISSION_OBSERVATION === "1" && process.env.ONEPIX_E2E_TEST_MODE === "1") {
+  const { ipcMain } = require("electron");
+  const { createHash } = require("node:crypto");
+  const originalHandle = ipcMain.handle;
+  const digest = value => createHash("sha256").update(JSON.stringify(value ?? null)).digest("hex");
+  let observed = 0;
+  ipcMain.handle = function observedHandle(channel, listener) {
+    if (!["task-session:get", "task-session:update", "task:start"].includes(channel)) {
+      return Reflect.apply(originalHandle, this, [channel, listener]);
+    }
+    return Reflect.apply(originalHandle, this, [channel, async (...args) => {
+      const response = await Reflect.apply(listener, this, args);
+      if (++observed <= 2048) {
+        const request = args[1], detail = response?.ok === true ? response.value : undefined;
+        try {
+          fs.appendFileSync(path.join(storageRoot, "task-admission-observation.jsonl"), JSON.stringify({
+            channel, at: new Date().toISOString(), ok: response?.ok,
+            code: response?.ok === false ? response.error?.code : undefined,
+            expected_revision: request?.expected_revision, task_session_id: request?.task_session_id,
+            revision: detail?.revision, phase: detail?.phase,
+            draft_digest: detail?.manual_draft === undefined ? undefined : digest(detail.manual_draft),
+            composition_digest: detail?.manual_draft === undefined ? undefined : digest(detail.agent_composition),
+            mode: detail?.creation?.requested_mode ?? detail?.creation?.current_mode,
+          }) + "\n");
+        } catch {
+          try { process.stderr.write("task_admission_observation_write_failed\n"); } catch {}
+        }
+      }
+      return response;
+    }]);
+  };
+}
+
+if (process.env.ONEPIX_CLEANUP_EVIDENCE_ROOT) {
+  const journalRoot = exactAbsoluteRoot(process.env.ONEPIX_CLEANUP_EVIDENCE_ROOT, "cleanup evidence");
+  if (path.dirname(journalRoot) !== storageRoot) throw TypeError("Cleanup journal must belong to this exact fixture");
+  const { utilityProcess } = require("electron");
+  require("./configuration-cleanup-process-observer.cjs").install({
+    journalRoot,
+    role: "main",
+    deadlineMs: 150_000,
+    utilityProcess,
+  });
+}
+
 const desktopMain = path.join(
   __dirname,
   "..",

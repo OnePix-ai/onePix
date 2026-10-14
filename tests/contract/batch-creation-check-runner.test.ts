@@ -172,24 +172,28 @@ describe("Batch Creation production scan", () => {
     {
       file: "apps/desktop/src/renderer/src/features/tasks/BatchCreateForm.tsx",
       label: "Renderer orchestration",
+      message: "Renderer Batch orchestration",
       mutate: (source: string) => `${source}\nfor (;;) { await api.task.start(taskId, request); }\n`,
     },
     {
       file: "apps/desktop/src/main/ipc-handlers.ts",
       label: "non-Utility ownership",
+      message: "non-Utility production Batch ownership",
       mutate: (source: string) => `${source}\ncreateBatchUseCase({});\n`,
     },
     {
       file: "apps/desktop/src/preload/api.ts",
       label: "Preload methods",
+      message: "exactly three Batch methods",
       mutate: (source: string) => source.replace(
         "    start(\n      input:",
         "    resume(): Promise<void>;\n    start(\n      input:",
       ),
     },
     {
-      file: "apps/desktop/src/utility/index.ts",
+      file: "packages/node-engine/src/internal/utility/assembly.ts",
       label: "fixture guard",
+      message: "packaged Batch fixture guard",
       mutate: (source: string) => source.replace(
         "const batchFixtureSetting = readUtilityBatchFixtureSetting(\n  executionMode,\n  process.env.ONEPIX_E2E_TEST_MODE,",
         "const batchFixtureSetting = readUtilityBatchFixtureSetting(\n  executionMode,\n  undefined,",
@@ -198,6 +202,7 @@ describe("Batch Creation production scan", () => {
     {
       file: "packages/contracts/src/batch.ts",
       label: "activity projection",
+      message: "Batch activity exposes",
       mutate: (source: string) => source.replace(
         "  batch_id: taskIdSchema,",
         "  batch_id: taskIdSchema,\n  output: z.unknown(),",
@@ -206,22 +211,42 @@ describe("Batch Creation production scan", () => {
     {
       file: "apps/desktop/src/utility/batch/service.ts",
       label: "Python runtime",
+      message: "Python runtime reached",
       mutate: (source: string) => `${source}\nspawn("python3", ["worker.py"]);\n`,
+    },
+    {
+      file: "packages/node-engine/src/internal/utility/assembly.ts",
+      label: "non-owner Node engine orchestration",
+      message: "non-Utility production Batch ownership",
+      mutate: (source: string) => source + "\ncreateBatchUseCase({});\n",
+    },
+    {
+      file: "packages/node-engine/src/internal/utility/batch/service.ts",
+      label: "canonical Python runtime",
+      message: "Python runtime reached",
+      mutate: (source: string) => source + '\nspawn("python3", ["worker.py"]);\n',
     },
     {
       file: "pnpm-workspace.yaml",
       label: "allowBuilds",
-      mutate: (source: string) => `${source}  sharp: true\n`,
+      message: "workspace allowBuilds changed",
+      mutate: (source: string) => source.replace(
+        /^allowBuilds:\n/mu,
+        "allowBuilds:\n  sharp: true\n",
+      ),
     },
-  ])("rejects $label", async ({ file, mutate }) => {
+  ])("rejects $label", async ({ file, mutate, message }) => {
     const target = join(repositoryRoot, file);
     await expect(scanBatchCreationProductionSources(repositoryRoot, {
       readText: async (path: string) => {
         const source = await readFile(path, "utf8");
-        return path === target ? mutate(source) : source;
+        if (path !== target) return source;
+        const changed = mutate(source);
+        expect(changed).not.toBe(source);
+        return changed;
       },
       scanBaseline: async () => "pass",
-    })).rejects.toThrow(/Batch Creation/u);
+    })).rejects.toThrow(message);
   });
 
   it("keeps the scan and local check commands local-only", async () => {

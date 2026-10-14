@@ -92,6 +92,7 @@ export const historyTaskSummarySchema = z.object({
 });
 
 export const historyStatusCountsSchema = z.object({
+  awaiting_review: z.number().int().safe().nonnegative().optional(),
   cancelled: z.number().int().safe().nonnegative(),
   completed: z.number().int().safe().nonnegative(),
   failed: z.number().int().safe().nonnegative(),
@@ -102,7 +103,7 @@ export const historyStatusCountsSchema = z.object({
   total: z.number().int().safe().nonnegative(),
 }).strict().superRefine((counts, context) => {
   const sum = counts.cancelled + counts.completed + counts.failed +
-    counts.interrupted + counts.pending + counts.running;
+    counts.interrupted + counts.pending + counts.running + (counts.awaiting_review ?? 0);
   if (sum !== counts.total) {
     context.addIssue({
       code: "custom",

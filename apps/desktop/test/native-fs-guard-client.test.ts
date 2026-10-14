@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -32,14 +32,19 @@ interface TestSpawnCall {
   readonly options: SpawnOptions;
 }
 
-const testSpawn = vi.hoisted(() => ({
+const testSpawn = vi.hoisted(() => {
+  // The shared record-lease setup imports the resolver before this mock.
+  vi.resetModules();
+  return ({
   calls: [] as TestSpawnCall[],
   children: [] as ChildProcessWithoutNullStreams[],
+  inheritedStreamListeners: new WeakMap<ChildProcessWithoutNullStreams, readonly (readonly unknown[])[]>(),
   factory: undefined as ((call: TestSpawnCall) => ChildProcessWithoutNullStreams) | undefined,
   fixture: "",
   modeArgv: [] as string[],
   onSpawn: undefined as ((call: TestSpawnCall) => void) | undefined,
-}));
+  });
+});
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -57,6 +62,10 @@ vi.mock("node:child_process", async (importOriginal) => {
             options,
           ) as ChildProcessWithoutNullStreams;
       testSpawn.children.push(child);
+      testSpawn.inheritedStreamListeners.set(child, [
+        child.stdout.listeners("data"), child.stdout.listeners("error"),
+        child.stderr.listeners("data"), child.stderr.listeners("error"),
+      ]);
       return child;
     },
   };
@@ -92,6 +101,7 @@ function publishRequest(projectId = "project-a") {
 
 async function client(options: {
   readonly modeArgv?: readonly string[];
+  readonly rootIdentity?: string;
   readonly invocation?: (value: TestSpawnCall) => void;
 } = {}) {
   const resourcesRoot = await mkdtemp(join(tmpdir(), "onepix-native-client-"));
@@ -113,13 +123,17 @@ async function client(options: {
       binary_version: "0.1.0",
       byte_size: packagedHelper.byteLength,
       path: helperRelativePath,
-      protocol_version: "1.1",
+      protocol_version: "2.0",
       sha256: createHash("sha256").update(packagedHelper).digest("hex"),
       target,
     }],
   }));
   await chmod(fixture, 0o500);
   testSpawn.fixture = fixture;
+  if (options.rootIdentity !== undefined) {
+    testSpawn.fixture = join(resourcesRoot, "native-root-identity-fixture.mjs");
+    await writeFile(testSpawn.fixture, (await readFile(fixture, "utf8")).replace("nfi1:windows:0000000000000001:00000000000000000000000000000002", options.rootIdentity));
+  }
   testSpawn.modeArgv = [...(options.modeArgv ?? [])];
   testSpawn.onSpawn = options.invocation;
   return new NativeFsGuardClient({
@@ -160,6 +174,7 @@ class ErrorBeforeExitChild extends EventEmitter {
     this.stdout.end();
     this.stderr.end();
     this.emit("exit", 1, "SIGKILL");
+    this.emit("close", 1, "SIGKILL");
   }
 }
 
@@ -172,14 +187,20 @@ class ObservableLeaseChild extends EventEmitter {
   #outputSequence = 0;
   readonly #acknowledgmentClosesOutput: boolean;
   readonly #wrongAcknowledgment: boolean;
+  readonly #deferClose: boolean;
+  readonly #missingAcknowledgment: boolean;
 
   constructor(options: {
     readonly acknowledgmentClosesOutput?: boolean;
     readonly wrongAcknowledgment?: boolean;
+    readonly deferClose?: boolean;
+    readonly missingAcknowledgment?: boolean;
   } = {}) {
     super();
     this.#acknowledgmentClosesOutput = options.acknowledgmentClosesOutput ?? false;
     this.#wrongAcknowledgment = options.wrongAcknowledgment ?? false;
+    this.#deferClose = options.deferClose ?? false;
+    this.#missingAcknowledgment = options.missingAcknowledgment ?? false;
     this.stdin.setEncoding("utf8");
     this.stdin.on("data", (raw: string) => this.#receive(raw));
     queueMicrotask(() => this.emit("spawn"));
@@ -195,6 +216,7 @@ class ObservableLeaseChild extends EventEmitter {
     if (!this.stdout.destroyed) this.stdout.end();
     if (!this.stderr.destroyed) this.stderr.end();
     this.emit("exit", code, signal);
+    if (!this.#deferClose) this.emit("close", code, signal);
   }
 
   kill(signal: NodeJS.Signals): boolean {
@@ -215,14 +237,15 @@ class ObservableLeaseChild extends EventEmitter {
 
   #frame(frame: { readonly type: string }): void {
     if (frame.type === "hello") {
-      this.#write({ protocol_version: "1.1", type: "ready" });
+      this.#write({ protocol_version: "2.0", type: "ready" });
       return;
     }
     if (frame.type === "lease") {
-      this.#write({ root_identity: "observable-lease", type: "lease-acquired" });
+      this.#write({ root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000002", type: "lease-acquired" });
       return;
     }
     if (frame.type === "keepalive") {
+      if (this.#missingAcknowledgment) return;
       const wire = this.#wire({ type: this.#wrongAcknowledgment ? "released" : "lease-alive" });
       if (this.#acknowledgmentClosesOutput) this.stdout.end(wire);
       else this.stdout.write(wire);
@@ -278,7 +301,7 @@ afterEach(async () => {
   testSpawn.modeArgv = [];
   testSpawn.onSpawn = undefined;
   vi.useRealTimers();
-  await Promise.all(roots.splice(0).map(async (root) => rm(root, { force: true, recursive: true })));
+  roots.splice(0); // Preserve original fixtures.
 });
 
 describe("native filesystem guard protocol", () => {
@@ -328,6 +351,19 @@ describe("native filesystem guard protocol", () => {
       relative_path: "视频/final.mp4",
       sha256: "a".repeat(64),
     }])).toBe("dc5a52a2d64f4bad2ccec88a8cb2e58a08edf49c8581e28b1d2e46f3c96ecf33");
+  });
+
+  it("binds publication to the owner's decimal root identity before any artifact read", async () => {
+    const target = await client({ rootIdentity: "nfi1:windows:0000000000000001:00000000000000000000000000000002" });
+    const read = vi.fn(async () => bytes);
+    const acknowledge = vi.fn(async () => undefined);
+    await expect(target.publish({ ...publishRequest(), expectedRootIdentity: "nfi1:windows:0000000000000001:00000000000000000000000000000003", outputOwnerTaskId: "stable-owner" }, artifacts(read), acknowledge))
+      .rejects.toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
+    expect(read).not.toHaveBeenCalled();
+    expect(acknowledge).not.toHaveBeenCalled();
+    await expect(target.publish({ ...publishRequest(), expectedRootIdentity: "nfi1:windows:0000000000000001:00000000000000000000000000000002", outputOwnerTaskId: "stable-owner" }, artifacts(read), acknowledge))
+      .resolves.toMatchObject({ status: "committed" });
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it("streams the exact publish frame sequence and acknowledges only after exit", async () => {
@@ -445,7 +481,7 @@ describe("native filesystem guard protocol", () => {
     )).resolves.toEqual({
       attemptId: "attempt-a",
       manifestSha256: publishRequest().manifestSha256,
-      status: "already-committed-exact",
+      status: "exact-publication-proof",
     });
     expect(read).not.toHaveBeenCalled();
   });
@@ -844,6 +880,29 @@ describe("project mutation lease authority", () => {
     expect(lease.signal.aborted).toBe(false);
   });
 
+  it("joins actual helper close after exit and stdout end before lease release settles", async () => {
+    let child!: ObservableLeaseChild;
+    testSpawn.factory = () => {
+      child = new ObservableLeaseChild({ deferClose: true });
+      return child as unknown as ChildProcessWithoutNullStreams;
+    };
+    const target = await client();
+    const lease = await target.acquireLease({ projectId: "project-a" });
+    const exited = Promise.withResolvers<void>();
+    child.once("exit", () => exited.resolve());
+    let settled = false;
+    const release = lease.release().then(() => { settled = true; });
+    try {
+      await exited.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(settled).toBe(false);
+    } finally {
+      child.emit("close", 0, null);
+      await release;
+    }
+    expect(settled).toBe(true);
+  });
+
   it("does not let the exit observer settle a successful release before actual exit", async () => {
     const target = await client();
     const lease = await target.acquireLease({ projectId: "lease-delayed-exit" });
@@ -853,6 +912,33 @@ describe("project mutation lease authority", () => {
 
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(100);
     expect(lease.signal.aborted).toBe(false);
+  });
+
+  it("reports early lease loss but joins original close before loss cleanup settles", async () => {
+    let child!: ObservableLeaseChild;
+    testSpawn.factory = () => {
+      child = new ObservableLeaseChild({ deferClose: true });
+      return child as unknown as ChildProcessWithoutNullStreams;
+    };
+    const target = await client();
+    const lease = await target.acquireLease({ projectId: "project-a" });
+    const lost = Promise.withResolvers<void>();
+    lease.signal.addEventListener("abort", () => lost.resolve(), { once: true });
+    child.forceExit();
+    await lost.promise;
+    let settled = false;
+    const release = lease.release().then(
+      () => { throw Error("lost original lease cannot release successfully"); },
+      error => { settled = true; return error as NativeFsGuardClientError; },
+    );
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(lease.signal.aborted).toBe(true);
+      expect(settled).toBe(false);
+    } finally {
+      child.emit("close", 1, "SIGKILL");
+    }
+    expect(await release).toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
   });
 
   it("publishes loss cleanup before abort listeners can release authority", async () => {
@@ -928,10 +1014,11 @@ describe("project mutation lease authority", () => {
       await expect(lease.verifyActive()).rejects.toMatchObject({
         code: "NATIVE_FS_GUARD_AUTHORITY_INVALID",
       });
-      expect(child.stdout.listenerCount("data")).toBe(0);
-      expect(child.stdout.listenerCount("error")).toBe(0);
-      expect(child.stderr.listenerCount("data")).toBe(0);
-      expect(child.stderr.listenerCount("error")).toBe(0);
+      // The client must detach its handlers while preserving preexisting observers.
+      expect([
+        child.stdout.listeners("data"), child.stdout.listeners("error"),
+        child.stderr.listeners("data"), child.stderr.listeners("error"),
+      ]).toEqual(testSpawn.inheritedStreamListeners.get(child));
 
       const replacementClients = await Promise.all([client(), client(), client(), client()]);
       const replacements = await Promise.all(replacementClients.map((replacement, index) =>
@@ -984,6 +1071,94 @@ describe("project mutation lease authority", () => {
       expect(lease.signal.aborted).toBe(true);
     } finally {
       now.mockRestore();
+    }
+  });
+
+  it("retains the original live execution lease past the ordinary operation total deadline", async () => {
+    const realNow = Date.now.bind(Date);
+    let offsetMs = 0;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offsetMs);
+    let lease: Awaited<ReturnType<NativeFsGuardClient["acquireExecutionLease"]>> | undefined;
+    try {
+      const target = await client();
+      lease = await target.acquireExecutionLease(`task_session_${"a".repeat(26)}`);
+      await expect(lease.verifyActive()).resolves.toBeUndefined();
+      offsetMs = 10 * 60 * 1_000 + 1;
+      await expect(lease.verifyActive()).resolves.toBeUndefined();
+      expect(lease.signal.aborted).toBe(false);
+      await expect(lease.release()).resolves.toBeUndefined();
+      lease = undefined;
+    } finally {
+      now.mockRestore();
+      await lease?.release().catch(() => undefined);
+    }
+  });
+
+  it.each([
+    ["wrong acknowledgment", { wrongAcknowledgment: true }],
+    ["acknowledgment followed by EOF", { acknowledgmentClosesOutput: true }],
+    ["missing acknowledgment", { missingAcknowledgment: true }],
+  ] as const)("loses the original execution lease on %s beyond the operation total", async (_name, options) => {
+    const children: ObservableLeaseChild[] = [];
+    testSpawn.factory = () => {
+      const child = new ObservableLeaseChild(options);
+      children.push(child);
+      return child as unknown as ChildProcessWithoutNullStreams;
+    };
+    const realNow = Date.now.bind(Date);
+    let offsetMs = 0;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offsetMs);
+    try {
+      const target = await client();
+      const lease = await target.acquireExecutionLease(`task_${"b".repeat(26)}`);
+      offsetMs = 600_001;
+      await expect(lease.verifyActive()).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
+      expect(lease.signal.aborted).toBe(true);
+    } finally {
+      now.mockRestore();
+      for (const child of children) child.forceExit();
+    }
+  });
+
+  it("keeps a blocked execution write bounded after the ordinary process cutoff", async () => {
+    const children: ObservableLeaseChild[] = [];
+    testSpawn.factory = () => {
+      const child = new ObservableLeaseChild();
+      children.push(child);
+      return child as unknown as ChildProcessWithoutNullStreams;
+    };
+    const target = await client();
+    const lease = await target.acquireExecutionLease(`task_${"c".repeat(26)}`);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600_001);
+    const write = vi.spyOn(children[0]!.stdin, "write").mockImplementation(() => true);
+    try {
+      await expect(lease.verifyActive()).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
+      expect(lease.signal.aborted).toBe(true);
+    } finally {
+      now.mockRestore();
+      write.mockRestore();
+      for (const child of children) child.forceExit();
+    }
+  });
+
+  it("keeps a blocked execution release write bounded after the ordinary process cutoff", async () => {
+    const children: ObservableLeaseChild[] = [];
+    testSpawn.factory = () => {
+      const child = new ObservableLeaseChild();
+      children.push(child);
+      return child as unknown as ChildProcessWithoutNullStreams;
+    };
+    const target = await client();
+    const lease = await target.acquireExecutionLease(`task_${"d".repeat(26)}`);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600_001);
+    const write = vi.spyOn(children[0]!.stdin, "write").mockImplementation(() => true);
+    try {
+      await expect(lease.release()).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
+      expect(lease.signal.aborted).toBe(true);
+    } finally {
+      now.mockRestore();
+      write.mockRestore();
+      for (const child of children) child.forceExit();
     }
   });
 

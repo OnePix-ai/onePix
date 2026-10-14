@@ -8,6 +8,7 @@ import type {
   TaskStore,
 } from "@onepix/application";
 import { DefaultTaskCoordinator } from "@onepix/application";
+import { historyJsonValueSchema } from "@onepix/domain";
 import type {
   PipelineRequestV1,
   ProviderInvocationScope,
@@ -135,6 +136,8 @@ class FakeTaskStore implements TaskStore {
 }
 
 class FakeExecution implements PipelineExecutionPort {
+  interruptImplementation: (taskId: TaskId) => Promise<void> = async () => {};
+  async interrupt(taskId: TaskId): Promise<void> { await this.interruptImplementation(taskId); }
   readonly cancelled: TaskId[] = [];
   readonly starts: Array<{
     observer: PipelineExecutionObserver;
@@ -191,6 +194,7 @@ function createHarness(options: {
   readonly beforeAppend?: (payload: TaskEventPayloadV1) => Promise<void>;
   readonly beforeSaveRun?: (run: TaskRunV1) => Promise<void>;
   readonly completion?: TaskCompletionPort;
+  readonly initialization?: import("@onepix/application").TaskInitializationPort;
   readonly effects?: string[];
 } = {}) {
   const effects = options.effects ?? [];
@@ -217,6 +221,7 @@ function createHarness(options: {
   const coordinator = new DefaultTaskCoordinator({
     clock: { now: () => new Date(NOW) },
     ...(options.completion === undefined ? {} : { completion: options.completion }),
+    ...(options.initialization ? { initialization: options.initialization } : {}),
     eventJournal,
     execution,
     publisher,
@@ -234,6 +239,52 @@ function createHarness(options: {
 }
 
 describe("DefaultTaskCoordinator", () => {
+  test("targeted interruption before initialization dispatch preserves the original and unrelated runs", async () => {
+    const entered = deferred<void>(), release = deferred<void>();
+    const h = createHarness({ initialization: { prepare: async () => { entered.resolve(); await release.promise; return REQUEST; } } });
+    const foreign = { schema_version: 1, task_id: "task_foreign", pipeline_id: REQUEST.pipeline_id, pipeline_version: REQUEST.pipeline_version, provider_invocation_scope: "direct", origin: { kind: "standalone" }, status: "running", created_at: NOW, updated_at: NOW } as TaskRunV1;
+    h.taskStore.runs.set(foreign.task_id, foreign);
+    const original = h.coordinator.start(TASK_ID, REQUEST); void original.catch(() => {});
+    await entered.promise;
+    await h.coordinator.interrupt(TASK_ID);
+    const before = structuredClone(h.taskStore.runs.get(TASK_ID));
+    release.resolve();
+    await expect(original).rejects.toMatchObject({ code: "TASK_INTERRUPTED" });
+    expect(h.execution.starts).toEqual([]);
+    expect(h.execution.cancelled).toEqual([]);
+    expect(h.taskStore.runs.get(TASK_ID)).toEqual(before);
+    expect(h.taskStore.runs.get(foreign.task_id)).toEqual(foreign);
+    expect(h.effects).not.toContain("interrupt-persisted");
+    expect(h.published).toEqual([]);
+  });
+
+  test("targeted interruption joins the original runner and suppresses its abort-derived terminal without completing work", async () => {
+    const entered = deferred<void>(), aborted = deferred<void>(), release = deferred<void>();
+    const completed: string[] = [];
+    const h = createHarness({ completion: { complete: async id => { completed.push(id); } } });
+    h.execution.startImplementation = async (_id, _request, _scope, observer) => {
+      entered.resolve(); await aborted.promise; await release.promise;
+      await observer.onEvent(pipelinePayload("pipeline.cancelled"));
+      return { status: "interrupted", error: { code: "TASK_INTERRUPTED", message: "Task interrupted", retryable: true } };
+    };
+    h.execution.interruptImplementation = async () => { aborted.resolve(); await release.promise; };
+    const original = h.coordinator.start(TASK_ID, REQUEST); await entered.promise;
+    const before = structuredClone(h.taskStore.runs.get(TASK_ID));
+    let drained = false; const stop = h.coordinator.interrupt(TASK_ID).then(() => { drained = true; });
+    await aborted.promise; expect(drained).toBe(false);
+    release.resolve(); await stop; await expect(original).rejects.toMatchObject({ code: "TASK_INTERRUPTED" });
+    expect(h.taskStore.runs.get(TASK_ID)).toEqual(before);
+    expect(h.published).toEqual([]); expect(completed).toEqual([]); expect(h.execution.cancelled).toEqual([]);
+  });
+  test("persists exact creation origin separately from explicit standalone runs", async () => {
+    const creator = createHarness();
+    await creator.coordinator.start(TASK_ID, REQUEST, { provider_invocation_scope: "direct", origin: { kind: "creation", operation_id: "direct_original", task_session_id: "task_session_original" } });
+    expect(creator.taskStore.saved.every(run => JSON.stringify(run.origin) === JSON.stringify({ kind: "creation", operation_id: "direct_original", task_session_id: "task_session_original" }))).toBe(true);
+    const standalone = createHarness();
+    await standalone.coordinator.start(TASK_ID, REQUEST);
+    expect(standalone.taskStore.saved[0]?.origin).toEqual({ kind: "standalone" });
+  });
+
   test("separates durable Task admission from background Pipeline completion", async () => {
     const harness = createHarness();
     const outcome = deferred<PipelineExecutionOutcome>();
@@ -1094,21 +1145,184 @@ describe("DefaultTaskCoordinator", () => {
     ]);
   });
 
-  test("cancels active work before marking unfinished persisted tasks interrupted", async () => {
+  test("interrupts only its active originals without rewriting orphan or foreign persisted tasks", async () => {
     const harness = createHarness();
     const outcome = deferred<PipelineExecutionOutcome>();
-    harness.execution.startImplementation = () => outcome.promise;
+    const started = deferred<void>();
+    harness.execution.startImplementation = () => { started.resolve(); return outcome.promise; };
     harness.taskStore.interrupted = [TASK_ID, "task_orphan"];
 
     const active = harness.coordinator.start(TASK_ID, REQUEST);
-    await Promise.resolve();
-    await expect(harness.coordinator.interruptAll()).resolves.toEqual([TASK_ID, "task_orphan"]);
-    expect(harness.effects.slice(-2)).toEqual([`cancel:${TASK_ID}`, "interrupt-persisted"]);
+    await started.promise;
+    await expect(harness.coordinator.interruptAll()).resolves.toEqual([TASK_ID]);
+    expect(harness.effects).not.toContain("interrupt-persisted");
+    expect(harness.execution.cancelled).toEqual([]);
 
     outcome.resolve({
       error: { code: "TASK_CANCELLED", message: "Task cancelled", retryable: false },
       status: "cancelled",
     });
-    await active;
+    await expect(active).rejects.toMatchObject({code:"TASK_INTERRUPTED"});
   });
+});
+
+test("awaits original-owner metadata before acceptance and dispatch, and never dispatches a cancelled initializer", async () => {
+ const effects:string[]=[];const gate=deferred<void>();const harness=createHarness({effects,initialization:{prepare:async ({run,request})=>{effects.push("initialize");expect(run.created_at).toBe(NOW);await gate.promise;return request;}}});
+ const operation=harness.coordinator.startWithAcceptance(TASK_ID,REQUEST);let accepted=false;void operation.accepted.then(()=>{accepted=true;},()=>undefined);
+ await new Promise(resolve=>setTimeout(resolve,0));expect(effects).toEqual(["save:running","initialize"]);expect(accepted).toBe(false);
+ await harness.coordinator.cancel(TASK_ID);gate.resolve();await expect(operation.completion).rejects.toMatchObject({code:"TASK_CANCELLED"});await expect(operation.accepted).rejects.toMatchObject({code:"TASK_CANCELLED"});expect(harness.execution.starts).toHaveLength(0);
+});
+test("initialization failure rejects acceptance and leaves the original saved run without dispatch",async()=>{
+ const failure=Error("original owner unavailable"),harness=createHarness({initialization:{prepare:async()=>{throw failure;}}});
+ const operation=harness.coordinator.startWithAcceptance(TASK_ID,REQUEST);await expect(operation.accepted).rejects.toBe(failure);await expect(operation.completion).rejects.toBe(failure);expect(harness.execution.starts).toHaveLength(0);expect(harness.taskStore.saved).toHaveLength(2);expect(harness.taskStore.runs.get(TASK_ID)?.status).toBe("interrupted");
+});
+test("interruption during owner initialization cannot dispatch after the shutdown snapshot",async()=>{
+ const gate=deferred<void>(),entered=deferred<void>();const harness=createHarness({initialization:{prepare:async({request})=>{entered.resolve();await gate.promise;return request;}}});
+ const operation=harness.coordinator.startWithAcceptance(TASK_ID,REQUEST);void operation.accepted.catch(()=>{});await entered.promise;await harness.coordinator.interruptAll();gate.resolve();await expect(operation.completion).rejects.toMatchObject({code:"TASK_INTERRUPTED"});expect(harness.execution.starts).toHaveLength(0);
+});
+
+test.each(["start", "failed", "interrupted"] as const)("initialization rejection from %s preserves a resumable original task", async (initial) => {
+  let unavailable = true;
+  const originalError = { code: "WORKFLOW_FAILED" as const, message: "Original publication unavailable", retryable: true };
+  const failure = Error("Temporary original owner read failure");
+  const harness = createHarness({ initialization: { prepare: async () => { if (unavailable) throw failure; return REQUEST; } } });
+  const original = { schema_version: 1 as const, task_id: TASK_ID, pipeline_id: REQUEST.pipeline_id, pipeline_version: REQUEST.pipeline_version, provider_invocation_scope: "direct" as const, status: initial === "start" ? "failed" as const : initial, created_at: NOW, updated_at: NOW, error: originalError };
+  if (initial !== "start") harness.taskStore.runs.set(TASK_ID, original);
+  const attempt = initial === "start" ? harness.coordinator.start(TASK_ID, REQUEST) : harness.coordinator.resume(TASK_ID);
+  await expect(attempt).rejects.toBe(failure);
+  const saved = await harness.taskStore.loadRun(TASK_ID);
+  expect(saved).toMatchObject({ task_id: TASK_ID, created_at: NOW, status: "interrupted" });
+  if (initial !== "start") expect(saved?.error).toEqual(originalError);
+  expect(harness.execution.starts).toHaveLength(0); expect(harness.execution.resumes).toHaveLength(0);
+  unavailable = false;
+  harness.execution.resumeImplementation = async (_, observer) => { await observer.onEvent(pipelinePayload("pipeline.completed")); return { status: "completed", output: { artifact: "done" } }; };
+  await harness.coordinator.resume(TASK_ID);
+  expect(harness.execution.resumes).toHaveLength(1);
+  expect(await harness.taskStore.loadRun(TASK_ID)).toMatchObject({ task_id: TASK_ID, created_at: NOW, status: "completed" });
+});
+
+test.each(["cancel", "shutdown"] as const)("%s wins a concurrent pre-dispatch recovery write", async (control) => {
+  const writing = deferred<void>(), release = deferred<void>();
+  const harness = createHarness({
+    initialization: { prepare: async () => { throw Error("owner unavailable"); } },
+    beforeSaveRun: async run => { if (run.status === "interrupted") { writing.resolve(); await release.promise; } },
+  });
+  const attempt = harness.coordinator.start(TASK_ID, REQUEST); void attempt.catch(() => {});
+  await writing.promise;
+  const stopped = control === "cancel" ? harness.coordinator.cancel(TASK_ID) : harness.coordinator.interruptAll();
+  release.resolve(); await stopped; await expect(attempt).rejects.toThrow("owner unavailable");
+  expect(harness.taskStore.runs.get(TASK_ID)?.status).toBe(control === "cancel" ? "cancelled" : "interrupted");
+  expect(harness.execution.starts).toHaveLength(0);
+});
+
+test.each(["cancelled", "completed"] as const)("initialization rejection never overwrites an existing %s record", async (status) => {
+  const entered = deferred<void>(), release = deferred<void>();
+  const harness = createHarness({ initialization: { prepare: async () => { entered.resolve(); await release.promise; throw Error("owner read rejected"); } } });
+  const attempt = harness.coordinator.start(TASK_ID, REQUEST); void attempt.catch(() => {}); await entered.promise;
+  const terminal = { ...harness.taskStore.runs.get(TASK_ID)!, status };
+  harness.taskStore.runs.set(TASK_ID, terminal); release.resolve();
+  await expect(attempt).rejects.toThrow("owner read rejected");
+  expect(harness.taskStore.runs.get(TASK_ID)).toEqual(terminal);
+  expect(harness.execution.starts).toHaveLength(0);
+});
+
+test.each(["start", "resume"] as const)("%s request validation failure remains explicitly resumable", async (mode) => {
+  let invalid = true;
+  const harness = createHarness({ initialization: { prepare: async () => invalid ? { ...REQUEST, pipeline_id: "different-owner" } : REQUEST } });
+  if (mode === "resume") harness.taskStore.runs.set(TASK_ID, { schema_version: 1, task_id: TASK_ID, pipeline_id: REQUEST.pipeline_id, pipeline_version: REQUEST.pipeline_version, provider_invocation_scope: "direct", status: "interrupted", created_at: NOW, updated_at: NOW });
+  await expect(mode === "start" ? harness.coordinator.start(TASK_ID, REQUEST) : harness.coordinator.resume(TASK_ID)).rejects.toMatchObject({ code: "INPUT_INVALID" });
+  expect(harness.taskStore.runs.get(TASK_ID)?.status).toBe("interrupted");
+  expect(harness.execution.starts).toHaveLength(0); expect(harness.execution.resumes).toHaveLength(0);
+  invalid = false;
+  harness.execution.resumeImplementation = async (_, observer) => { await observer.onEvent(pipelinePayload("pipeline.completed")); return { status: "completed", output: { artifact: "done" } }; };
+  await harness.coordinator.resume(TASK_ID);
+  expect(harness.taskStore.runs.get(TASK_ID)?.status).toBe("completed");
+  expect(harness.execution.resumes).toHaveLength(1);
+});
+
+const PHASE_REVIEW = { schema_version: 1 as const, phase_id: "phase_original", stage: "rough_cut" as const, work: { id: "work_original", revision: 1 }, request_digest: "a".repeat(64), checkpoint_digest: "b".repeat(64), artifacts: [] };
+
+test("persists a nonterminal review with original identity, releases execution, and resumes that same run", async () => {
+  let completions = 0;
+  const harness = createHarness({ completion: { complete: async () => { completions++; } } });
+  harness.execution.startImplementation = async (_, __, ___, observer) => {
+    await observer.onEvent({ kind: "pipeline", event: { schema_version: 1, sequence: 0, timestamp: NOW, type: "pipeline.awaiting_review", review: PHASE_REVIEW } });
+    expect(harness.published).toHaveLength(0);
+    return { status: "awaiting_review", review: PHASE_REVIEW };
+  };
+  await harness.coordinator.start(TASK_ID, REQUEST, { provider_invocation_scope: "agent-interactive", origin: { kind: "creation", operation_id: "op_original", task_session_id: "session_original" } });
+  const waiting = await harness.taskStore.loadRun(TASK_ID);
+  expect(waiting).toMatchObject({ status: "awaiting_review", review: PHASE_REVIEW, provider_invocation_scope: "agent-interactive" });
+  const reviewIndex=harness.published.findIndex(row=>row.kind==="pipeline"&&row.event.type==="pipeline.awaiting_review");
+  expect(reviewIndex).toBeGreaterThanOrEqual(0);
+  expect(harness.publishedRunStatuses[reviewIndex]).toBe("awaiting_review");
+  expect(harness.published).toHaveLength(1);
+  expect(harness.published[0]).toMatchObject({task_id:TASK_ID,journal_sequence:0,kind:"pipeline",event:{sequence:0,type:"pipeline.awaiting_review",review:PHASE_REVIEW}});
+  expect(completions).toBe(0);
+  expect(harness.published.some(row => row.kind === "pipeline" && row.event.type === "pipeline.completed")).toBe(false);
+  harness.execution.resumeImplementation = async (_, observer) => {
+    await observer.onEvent(pipelinePayload("pipeline.completed"));
+    return { status: "completed", output: null };
+  };
+  await harness.coordinator.resume(TASK_ID);
+  expect(await harness.taskStore.loadRun(TASK_ID)).toMatchObject({ status: "completed", origin: waiting?.origin, created_at: waiting?.created_at });
+  expect((await harness.taskStore.loadRun(TASK_ID))?.review).toBeUndefined();
+  expect(completions).toBe(1);
+});
+
+test("cancels an inactive review without dispatching another execution", async () => {
+  const harness = createHarness();
+  harness.taskStore.runs.set(TASK_ID, { schema_version: 1, task_id: TASK_ID, pipeline_id: REQUEST.pipeline_id, pipeline_version: REQUEST.pipeline_version, provider_invocation_scope: "direct", status: "awaiting_review", review: PHASE_REVIEW, created_at: NOW, updated_at: NOW });
+  await harness.coordinator.cancel(TASK_ID);
+  expect(await harness.taskStore.loadRun(TASK_ID)).toMatchObject({ status: "cancelled" });
+  expect((await harness.taskStore.loadRun(TASK_ID))?.review).toBeUndefined();
+  expect(harness.execution.resumes).toHaveLength(0);
+});
+
+test("rejects a review outcome without its exact durable review event", async () => {
+  const harness = createHarness();
+  harness.execution.startImplementation = async () => ({ status: "awaiting_review", review: PHASE_REVIEW });
+  await harness.coordinator.start(TASK_ID, REQUEST);
+  expect(await harness.taskStore.loadRun(TASK_ID)).toMatchObject({ status: "failed" });
+});
+
+
+test("terminal failure and review cancellation remain actual JSON storage values", async () => {
+ const writes: TaskRunV1[]=[];
+ const harness=createHarness({beforeSaveRun:async run=>{historyJsonValueSchema.parse(run);writes.push(structuredClone(run));}});
+ harness.execution.startImplementation=async(_id,_request,_scope,observer)=>{await observer.onEvent(pipelinePayload("pipeline.failed"));return {status:"failed",error:{code:"WORKFLOW_FAILED",message:"Task execution failed",retryable:false}};};
+ await harness.coordinator.start(TASK_ID,REQUEST);
+ expect(writes.some(run=>run.status==="failed")).toBe(true);
+ expect(harness.published.filter(row=>row.kind==="pipeline"&&row.event.type==="pipeline.failed")).toHaveLength(1);
+ harness.taskStore.runs.set(TASK_ID,{schema_version:1,task_id:TASK_ID,pipeline_id:REQUEST.pipeline_id,pipeline_version:REQUEST.pipeline_version,provider_invocation_scope:"direct",status:"awaiting_review",review:PHASE_REVIEW,created_at:NOW,updated_at:NOW});
+ await harness.coordinator.cancel(TASK_ID);
+ expect(await harness.taskStore.loadRun(TASK_ID)).toMatchObject({status:"cancelled"});
+ expect(Object.hasOwn((await harness.taskStore.loadRun(TASK_ID))!,"review")).toBe(false);
+});
+test("cancellation during the first resume read cannot dispatch the stale interrupted run",async()=>{
+ const harness=createHarness(),loaded=deferred<void>(),release=deferred<void>();
+ await harness.taskStore.saveRun({schema_version:1,task_id:TASK_ID,pipeline_id:REQUEST.pipeline_id,pipeline_version:REQUEST.pipeline_version,provider_invocation_scope:"direct",status:"interrupted",created_at:NOW,updated_at:NOW});
+ const originalLoad=harness.taskStore.loadRun.bind(harness.taskStore);let first=true;
+ harness.taskStore.loadRun=async id=>{const original=await originalLoad(id);if(first){first=false;loaded.resolve();await release.promise;}return original;};
+ const pending=harness.coordinator.resume(TASK_ID);void pending.catch(()=>{});await loaded.promise;await harness.coordinator.cancel(TASK_ID);release.resolve();await pending.catch(()=>{});
+ expect((await originalLoad(TASK_ID))?.status).toBe("cancelled");expect(harness.execution.resumes).toHaveLength(0);
+});
+
+
+test.each(["different-review","save-failed","terminal","interrupt","cancel"] as const)("does not advertise a usable review after %s",async mode=>{
+  const entered=deferred<void>(),release=deferred<void>();
+  const h=createHarness({beforeSaveRun:async run=>{if(mode==="save-failed"&&run.status==="awaiting_review")throw Error("original_review_save_failed");}});
+  h.execution.startImplementation=async(_id,_request,_scope,observer)=>{
+    await observer.onEvent({kind:"pipeline",event:{schema_version:1,sequence:0,timestamp:NOW,type:"pipeline.awaiting_review",review:PHASE_REVIEW}});
+    if(mode==="terminal")await observer.onEvent(pipelinePayload("pipeline.failed"));
+    if(mode==="interrupt"||mode==="cancel"){entered.resolve();await release.promise;}
+    return {status:"awaiting_review",review:mode==="different-review"?{...PHASE_REVIEW,phase_id:"foreign_review"}:PHASE_REVIEW};
+  };
+  const original=h.coordinator.start(TASK_ID,REQUEST);void original.catch(()=>{});
+  if(mode==="interrupt"){await entered.promise;await h.coordinator.interrupt(TASK_ID);release.resolve();await expect(original).rejects.toMatchObject({code:"TASK_INTERRUPTED"});}
+  else if(mode==="cancel"){await entered.promise;await h.coordinator.cancel(TASK_ID);release.resolve();await original;}
+  else if(mode==="save-failed")await expect(original).rejects.toThrow("original_review_save_failed");
+  else await original;
+  expect(h.published.filter(row=>row.kind==="pipeline"&&row.event.type==="pipeline.awaiting_review")).toHaveLength(0);
+  expect(h.taskStore.runs.get(TASK_ID)?.status).not.toBe("awaiting_review");
 });

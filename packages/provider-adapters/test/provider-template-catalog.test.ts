@@ -2,14 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import type {
   ProviderProfileId,
-  ProviderProfileV3,
+
   ProviderTemplate,
   SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   cloneRendererSafeMetadataValue,
-  migrateProviderSnapshotBody,
-  providerProfileDraftSchema,
+
+
   safeProviderProfileV4Schema,
 } from "@onepix/model-ports";
 
@@ -23,7 +23,7 @@ import {
   createProfileFromTemplate,
   createVolcengineArkBindings,
   listProviderTemplates,
-  providerSnapshotMigrationCatalog,
+
   providerTemplateById,
 } from "../src/index.js";
 
@@ -32,90 +32,11 @@ const PROFILE_A =
 const PROFILE_B =
   "provider_profile_01j00000000000000000000001" as ProviderProfileId;
 
-function legacyProfile(profile: SafeProviderProfileV4): ProviderProfileV3 {
-  const {
-    alias: _alias,
-    config: _config,
-    template_id: _templateId,
-    template_version: _templateVersion,
-    ...legacy
-  } = profile;
-  return providerProfileDraftSchema.required({ profile_id: true })
-    .parse(legacy) as ProviderProfileV3;
-}
 
 function adapterProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
   return safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
 }
 
-function migrateLegacyProfile(
-  profile: ProviderProfileV3,
-): SafeProviderProfileV4 {
-  const migrated = migrateProviderSnapshotBody({
-    defaults: {},
-    profiles: [profile],
-    revision: 7,
-    schema_version: 3,
-  }, providerSnapshotMigrationCatalog);
-  return migrated.profiles[0]!;
-}
-
-function resolveV3Profile(profile: ProviderProfileV3) {
-  return providerSnapshotMigrationCatalog.resolve(
-    profile,
-    { source_version: 3 },
-  );
-}
-
-function legacySourceBody(
-  profile: SafeProviderProfileV4,
-  schemaVersion: 1 | 2 | 3,
-): unknown {
-  const legacy = legacyProfile(profile);
-  if (schemaVersion === 3) {
-    return {
-      defaults: {},
-      profiles: [legacy],
-      revision: 7,
-      schema_version: 3,
-    };
-  }
-  const {
-    credential_kind: _credentialKind,
-    result_origins: _resultOrigins,
-    ...withoutV3Authority
-  } = legacy;
-  const endpoint = legacy.endpoint.kind === "edge-speech"
-    ? {
-        kind: "https" as const,
-        origin: legacy.endpoint.origin,
-        proxy: null,
-      }
-    : legacy.endpoint;
-  const v2Profile = { ...withoutV3Authority, endpoint };
-  if (schemaVersion === 2) {
-    return {
-      defaults: {},
-      profiles: [v2Profile],
-      revision: 7,
-      schema_version: 2,
-    };
-  }
-  if (endpoint.kind !== "https") {
-    throw new TypeError("Provider identity is not representable in V1");
-  }
-  const { endpoint: _endpoint, ...withoutEndpoint } = v2Profile;
-  return {
-    defaults: {},
-    profiles: [{
-      ...withoutEndpoint,
-      origin: endpoint.origin,
-      proxy: endpoint.proxy,
-    }],
-    revision: 7,
-    schema_version: 1,
-  };
-}
 
 describe("provider template catalog", () => {
   it("lists the existing provider types without creating disabled profiles", () => {
@@ -470,201 +391,5 @@ describe("provider template catalog", () => {
     });
   });
 
-  it("rejects V3 authority tampering before assigning a repository template", () => {
-    const canonical = legacyProfile(createProfileFromTemplate({
-      alias: "Production",
-      profile_id: PROFILE_A,
-      template_id: "dashscope-media",
-    }));
-    const firstModel = canonical.models[0]!;
-    const tampering: ReadonlyArray<readonly [
-      string,
-      (profile: ProviderProfileV3) => ProviderProfileV3,
-    ]> = [
-      ["endpoint", (profile) => ({
-        ...profile,
-        endpoint: {
-          kind: "https",
-          origin: "https://tampered.example",
-          proxy: null,
-        },
-      })],
-      ["limits", (profile) => ({
-        ...profile,
-        limits: { ...profile.limits, concurrency: profile.limits.concurrency + 1 },
-      })],
-      ["result_origins", (profile) => ({
-        ...profile,
-        result_origins: ["https://tampered.example"],
-      })],
-      ["models", (profile) => ({
-        ...profile,
-        models: [{ ...firstModel, model_id: "tampered-model" }, ...profile.models.slice(1)],
-      })],
-      ["parameter_schema", (profile) => ({
-        ...profile,
-        models: [{
-          ...firstModel,
-          parameter_schema: { injected: { type: "string" } },
-        }, ...profile.models.slice(1)],
-      })],
-    ];
 
-    for (const [field, tamper] of tampering) {
-      const candidate = tamper(canonical);
-      expect(
-        providerProfileDraftSchema.required({ profile_id: true })
-          .safeParse(candidate).success,
-        `${field} must remain schema-valid before template authority resolution`,
-      ).toBe(true);
-      expect(
-        () => migrateLegacyProfile(candidate),
-        field,
-      ).toThrowError(new TypeError("Unknown legacy provider identity"));
-    }
-  });
-
-  const legacyMigrationCases = [
-    [1, "dashscope-media"],
-    [1, "edge-speech"],
-    [1, "kling-video"],
-    [1, "openai-compatible"],
-    [1, "openai-image"],
-    [1, "runninghub"],
-    [1, "volcengine-ark-media"],
-    [2, "comfyui-local"],
-    [2, "dashscope-media"],
-    [2, "edge-speech"],
-    [2, "kling-video"],
-    [2, "openai-compatible"],
-    [2, "openai-image"],
-    [2, "runninghub"],
-    [2, "volcengine-ark-media"],
-    [3, "comfyui-local"],
-    [3, "dashscope-media"],
-    [3, "edge-speech"],
-    [3, "kling-video"],
-    [3, "openai-compatible"],
-    [3, "openai-image"],
-    [3, "runninghub"],
-    [3, "volcengine-ark-media"],
-  ] as const;
-
-  it.each(legacyMigrationCases)(
-    "migrates representable V%i %s authority through the concrete catalog",
-    (schemaVersion, templateId) => {
-      const created = createProfileFromTemplate({
-        alias: "Migrated",
-        profile_id: PROFILE_A,
-        template_id: templateId,
-      });
-      const migrated = migrateProviderSnapshotBody(
-        legacySourceBody(created, schemaVersion),
-        providerSnapshotMigrationCatalog,
-      );
-
-      expect(migrated).toMatchObject({
-        agent_defaults: {},
-        profiles: [{
-          alias: created.display_name,
-          credential_kind: created.credential_kind,
-          profile_id: PROFILE_A,
-          provider_id: created.provider_id,
-          template_id: templateId,
-          template_version: 1,
-        }],
-        revision: 7,
-        schema_version: 6,
-      });
-    },
-  );
-
-  it("restores Kling credentials and DashScope result authority from V2", () => {
-    const kling = createProfileFromTemplate({
-      alias: "Kling",
-      profile_id: PROFILE_A,
-      template_id: "kling-video",
-    });
-    const dashScope = createProfileFromTemplate({
-      alias: "DashScope",
-      profile_id: PROFILE_A,
-      template_id: "dashscope-media",
-    });
-
-    const migratedKling = migrateProviderSnapshotBody(
-      legacySourceBody(kling, 2),
-      providerSnapshotMigrationCatalog,
-    ).profiles[0]!;
-    const migratedDashScope = migrateProviderSnapshotBody(
-      legacySourceBody(dashScope, 2),
-      providerSnapshotMigrationCatalog,
-    ).profiles[0]!;
-
-    expect(migratedKling.credential_kind).toBe("kling-access-secret");
-    expect(migratedDashScope.result_origins).toEqual([
-      "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
-    ]);
-  });
-
-  it("maps every shipped legacy identity and rejects unknown or ambiguous identities", () => {
-    const legacyTemplateIds = new Set<string>(legacyMigrationCases.map(([, templateId]) =>
-      templateId
-    ));
-    for (const [index, template] of listProviderTemplates().filter(({ template_id }) =>
-      legacyTemplateIds.has(template_id)
-    ).entries()) {
-      const profile = legacyProfile(createProfileFromTemplate({
-        alias: `${template.display_name} ${index + 1}`,
-        profile_id: `provider_profile_01j0000000000000000000000${index}` as ProviderProfileId,
-        template_id: template.template_id,
-      }));
-      expect(resolveV3Profile(profile)).toMatchObject({
-        display_name: template.display_name,
-        profile,
-        template_id: template.template_id,
-        template_version: template.template_version,
-      });
-    }
-
-    const openAi = legacyProfile(createProfileFromTemplate({
-      alias: "Production",
-      profile_id: PROFILE_A,
-      template_id: "openai-compatible",
-    }));
-    expect(() => resolveV3Profile({
-      ...openAi,
-      adapter: { id: "unknown-adapter", version: "1.0.0" },
-      models: openAi.models.map((model) => ({
-        ...model,
-        adapter: { id: "unknown-adapter", version: "1.0.0" },
-      })),
-    })).toThrowError(new TypeError("Unknown legacy provider identity"));
-    expect(() => resolveV3Profile({
-      ...openAi,
-      adapter: { id: "openai-image", version: "1.0.0" },
-      models: openAi.models.map((model) => ({
-        ...model,
-        adapter: { id: "openai-image", version: "1.0.0" },
-      })),
-    })).toThrowError(new TypeError("Ambiguous legacy provider identity"));
-
-    const runningHub = legacyProfile(createProfileFromTemplate({
-      alias: "RunningHub",
-      profile_id: PROFILE_A,
-      template_id: "runninghub",
-    }));
-    const comfy = legacyProfile(createProfileFromTemplate({
-      alias: "ComfyUI",
-      profile_id: PROFILE_A,
-      template_id: "comfyui-local",
-    }));
-    expect(resolveV3Profile(runningHub)).toMatchObject({
-      profile: { provider_id: "runninghub" },
-      template_id: "runninghub",
-    });
-    expect(resolveV3Profile(comfy)).toMatchObject({
-      profile: { provider_id: "comfyui.local" },
-      template_id: "comfyui-local",
-    });
-  });
 });

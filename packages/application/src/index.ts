@@ -38,7 +38,6 @@ export {
   type CapabilitySelection,
   type ExactCapabilitySelection,
 } from "./capability.js";
-export { resolveLegacyCapabilitySelection } from "./capability-compatibility.js";
 export {
   audioTranscriptionInputSchema,
   type AudioTranscriptionInputV1,
@@ -54,7 +53,7 @@ export {
   createStandardInput,
   selectStandardDefaultTemplate,
   STANDARD_DEFAULT_TEMPLATE_ID,
-  recoverStandardInputV1,
+
   isStandardSafeJsonValue,
   standardDraftInputSchema,
   standardGenerateConfigurationSchema,
@@ -62,8 +61,8 @@ export {
   standardSafeJsonRecordSchema,
   standardSafeJsonValueSchema,
   type CreateStandardInputOptions,
-  type StandardV1RetainedSnapshot,
-  type StandardV1VisualRecoveryContext,
+
+
   type StandardDraftInputV2,
   type StandardGenerateInputV2,
   type StandardInputV2,
@@ -75,8 +74,8 @@ export {
   assetBasedDraftInputSchema,
   assetBasedInputSchema,
   createAssetBasedInput,
-  recoverAssetBasedInputV1,
-  type AssetBasedV1RetainedSnapshot,
+
+
   type AssetBasedAssetInputV2,
   type AssetBasedDraftInputV2,
   type AssetBasedInputV2,
@@ -86,8 +85,8 @@ export {
   createDigitalHumanInput,
   digitalHumanDraftInputSchema,
   digitalHumanInputSchema,
-  recoverDigitalHumanInputV1,
-  type DigitalHumanV1RetainedSnapshot,
+
+
   type DigitalHumanCustomInputV2,
   type DigitalHumanDraftInputV2,
   type DigitalHumanInputV2,
@@ -97,8 +96,8 @@ export {
   createImageToVideoInput,
   imageToVideoDraftInputSchema,
   imageToVideoInputSchema,
-  recoverImageToVideoInputV1,
-  type ImageToVideoV1RetainedSnapshot,
+
+
   type ImageToVideoDraftInputV2,
   type ImageToVideoInputV2,
 } from "./image-to-video/index.js";
@@ -106,8 +105,8 @@ export {
   actionTransferDraftInputSchema,
   actionTransferInputSchema,
   createActionTransferInput,
-  recoverActionTransferInputV1,
-  type ActionTransferV1RetainedSnapshot,
+
+
   type ActionTransferDraftInputV2,
   type ActionTransferInputV2,
 } from "./action-transfer/index.js";
@@ -147,7 +146,6 @@ export {
   type TaskSessionServiceErrorCode,
   type TaskSessionStore,
 } from "./task-session.js";
-export * from "./configuration/index.js";
 export {
   batchAdmissionAgentSourceSchema,
   batchAdmissionSchema,
@@ -180,3 +178,158 @@ export {
   type BatchUseCase,
   type CreateBatchUseCaseDependencies,
 } from "./batch/index.js";
+
+export {
+  CreationSessionError,
+  creationStateSchema,
+  creationSessionSchema,
+  creationReviewSchema,
+  creationConfirmationSchema,
+  creationOperationSchema,
+  creationMutationReceiptSchema,
+  createCreationSessionInputSchema,
+  creationEditInputSchema,
+  reviseCreationDocumentInputSchema,
+  submitCreationReviewInputSchema,
+  confirmCreationReviewInputSchema,
+  setCreationPolicyInputSchema,
+  creationHistoryInputSchema,
+  type CreationStateV1,
+  type CreationSessionV1,
+  type CreationOperationV1,
+  type CreationMutationReceiptV1,
+  type CreationSessionStore,
+  type CreationCommitAdmission,
+  checkCreationCommitAdmission,
+  type CreationSessionErrorCode,
+  type CreateCreationSessionInput,
+  type CreationEditInput,
+  type ReviseCreationDocumentInput,
+  type SubmitCreationReviewInput,
+  type ConfirmCreationReviewInput,
+  type SetCreationPolicyInput,
+  type CreationHistoryInput,
+  CreationSessionService, assertCreationProposal,
+} from "./creation/index.js";
+
+export {
+  creationOperationCostSchema,
+  creationOperationOutcomeSchema,
+  creationOperationAuthorizationSchema,
+  creationOperationCommandSchema,
+  prepareCreationOperationInputSchema,
+  recordCreationOperationOutcomeInputSchema,
+  type CreationOperationCommand,
+  type PrepareCreationOperationInput,
+  type RecordCreationOperationOutcomeInput,
+  type CreationOperationOutcome,
+  type CreationOperationAuthorization,
+} from "./creation/index.js";
+export {
+  CreationOperationService,
+  type CreationOperationPort,
+  type CreationOperationAuthorizationPort,
+  type CreationOperationLookup,
+} from "./creation/index.js";
+
+export {
+  createResourceOwnerSchemas,
+  resourceCatalogQuerySchema,
+  resourceDefaultChangeSchema,
+  resourceHistoryCursorSchema,
+  resourceHistoryPageSchema,
+  resourceLifecycleIntentSchema,
+  type ResourceAccessContext,
+  type ResourceCatalogPort,
+  type ResourceCatalogQuery,
+  type ResourceCommitContext,
+  type ResourceDefaultChange,
+  type ResourceFailure,
+  type ResourceHistoryCursor,
+  type ResourceHistoryPage,
+  type ResourceLifecycleIntent,
+  type ResourceOwnedCurrent,
+  type ResourceOwnedVersion,
+  type ResourceOwnedRevision,
+  type ResourceOwnedState,
+  type ResourceOwnerCommit,
+  type ResourceOwnerRepository,
+  type ResourcePrimaryCommit,
+  type ResourceReceiptLookup,
+  type ResourceResult,
+} from "./resources/index.js";
+export {
+  type ResourceAttachmentSource,
+  type ResourceAttachmentRange,
+  type ResourceAttachmentStore,
+} from "./resources/attachments.js";
+export { createResourceIntentAdmissionSchema, type ResourceMutationContext, type ResourceIntentAdmission, type ResourceIntentAdmissionInput, type ResourceIntentAdmissionStore } from "./resources/admissions.js";
+export { TypedResourceOwner, ResourceOwnerError, requireOwnerScope, unwrapResource, type ResourceDigestPort, type ResourceMutationOutcome, type ResourceValidationOutcome, type ResourceProjectionOutcome, type TypedResourceOwnerPolicy, type TypedResourceOwnerDependencies } from "./resources/owner-service.js";
+export { snapshotResourceOwnerInput, snapshotResourceAccessContext, resourceOwnerResult } from "./resources/owner-service.js";
+
+export { compositionRequestSchema, compositionAdmissionSchema, compositionSourcePinSchema, compositionPublicationSchema, compositionProbeReceiptSchema, compositionStylePinSchema, compositionVariantSchema, selectedCompositionArtifacts, CreationCompositionService, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionSourcePin, type CompositionPublication, type CompositionProbeReceipt, type CompositionProbeValue, type CreationCompositionStore, type CreationCompositionAuthority, type CreationCompositionSourcePort } from "./creation/index.js";
+export { canonicalCreationValue } from "./creation/index.js";
+export {qualityRenderInputs,qualityWorkCorresponds,qualityRepairInput,CreationQualityService,creationQualityPublicationSchema,publishCreationQualitySchema,type CreationQualityReportStore,type CreationQualityAuthority} from "./creation/index.js";
+export { compositionExecutionIntentSchema, compositionExecutionBudgetSchema, compositionExecutionVariantSchema, compositionThumbnailPolicySchema, compositionExecutionBindingSchema, compositionExecutionAttemptSchema, compositionExecutionJournalSchema, type CompositionExecutionIntent, type CompositionExecutionBudget, type CompositionExecutionVariant, type CompositionThumbnailPolicy, type CompositionExecutionBinding, type CompositionExecutionAttempt, type CompositionExecutionJournal, type CompositionExecutionStage, type CompositionExecutionStore } from "./creation/composition-execution-contracts.js";
+
+export { type TaskInitializationPort } from "./task-coordinator.js";
+
+export { producerCheckpointCaptureSchema, type ProducerCheckpointCapture, type ProducerCheckpointCaptureStore } from "./creation/producer-checkpoint-contracts.js";
+
+export { compositionPreparationRequestSchema, compositionOriginSchema, compositionPreparationSchema, compositionPreparedScenesSchema, type CompositionPreparationRequest, type CompositionOrigin, type CompositionPreparation, type CompositionPreparedScenes, type CompositionPreparationStore } from "./creation/composition-preparation.js";
+
+export { resourceValidationOutcomeSchema, resourceProjectionOutcomeSchema, resourceVersionValidationSchema, type ResourceVersionValidation, type ResourceVersionEffectGuard } from "./resources/owner-service.js";
+export { systemResourceBindingSchema, systemResourceContextSchema, systemResourceAvailabilitySchema, systemSkillTrialProofSchema, type SystemResourceBinding, type SystemResourceAvailability, type SystemResourceAvailabilityStore, type SystemResourceVersionEffects, type SystemSkillTrialProof } from "./resources/system-availability.js";
+
+export { resourceRevisionPublicationSchema, type ResourceRevisionPublication, type ResourceRevisionPublicationPort } from "./resources/publication.js";
+export { pipelineRunCompositionPublicationSchema, type PipelineRunCompositionPublication, pipelineRunCompositionRecordSchema, pipelineRunCompositionIdentitySchema, pipelineRunCompositionSourceSchema, type PipelineRunCompositionRecord, type PipelineRunCompositionIdentity, type PipelineRunCompositionStore } from "./creation/pipeline-run-composition.js";
+
+export { pipelineRecipeAvailable, pipelineAuthoringSchema, pipelineAuthoredShotSchema, pipelineShotRecipeSchema, type PipelineAuthoring, type PipelineAuthoredShot } from "./creation/pipeline-authoring.js";
+
+export { pipelineTerminalCaptureSchema, pipelineOriginalRunIdentitySchema, pipelineTerminalRecordSchema, type PipelineTerminalCapture, type PipelineTerminalCapturePort, type PipelineTerminalRecord } from "./pipeline-terminal.js";
+
+export { pipelineProducedSourceSelectionSchema, pipelineSourceSelectionSchema, pipelineSourceMaterializationSchema, pipelineSourcePublicationSchema, type PipelineSourceMaterialization, type PipelineSourcePublication } from "./pipeline-source-materialization.js";
+export { systemStylePreparationSchema, systemStylePreparationTaskSchema, systemStylePreparationFenceSchema, type SystemStylePreparation, type SystemStylePreparationTask, type SystemStylePreparationFence } from "./system-style-preparation.js";
+
+export { pipelineStyleChoiceSchema, type PipelineStyleChoice } from "./system-style-preparation.js";
+
+export { resolveAssetShotStrategy, resolveAssetShotAnimation } from "./creation/asset-shot-strategy.js";
+
+export { creationSourceAdoptInputSchema, creationSourceAdmissionSchema, creationSourceAdoptionOriginSchema, creationSourceAdoptionSchema, type CreationSourceAdmission, type CreationSourceAdoption, type CreationSourceAdoptionPort } from "./creation/source-adoption.js";
+
+export {creationDocumentSourceSchema,creationAssetAnalysisCommandSchema,creationMaterializationSourceSchema,creationMaterializationProofSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisEvidenceSchema,creationAssetAnalysisOutputSchema,type CreationMaterializationProof,type CreationAssetAnalysisInput,type CreationAssetAnalysisEvidence,type CreationAssetAnalysisOutput,type CreationAssetAnalysisPort} from "./creation/asset-analysis.js";
+
+export {documentExtractionRequestSchema,documentExtractionResultSchema,type DocumentExtractionRequest,type DocumentExtractionResult,type DocumentExtractionPort} from "./documents.js";
+
+export {classifyCreationSourceBytes,creationSourceIdentitySchema,creationSourceRefreshInputSchema,creationSourceRefreshSchema,creationSourceAffectedShots,type CreationSourceRefresh} from "./creation/source-link.js";
+
+export { allocateAutomaticAssetClock, automaticAssetClockEvidenceSchema, type AutomaticAssetClockEvidence, productionPhaseDraftSchema, productionPhaseResultSchema, DefaultProductionPhaseService, productionPhaseTargets, type ProductionPhaseDraft, type ProductionPhaseResult, type ProductionPhasePort } from "./creation/production-phase.js";
+
+export { productionPhasePolicySchema, defaultProductionPhasePolicy, productionPhaseTargetSealSchema, type ProductionPhasePolicy, type ProductionPhaseTargetSeal } from "./creation/production-phase-policy.js";
+
+export { CreationProductionPhaseReviewService, creationProductionPhaseProofSchema, creationProductionPhasePublicationSchema, type CreationProductionPhaseProof, type CreationProductionPhaseAuthority, type CreationProductionPhaseDerivation } from "./creation/production-phase-review.js";
+
+export { deriveProductionDocument } from "./creation/production-document.js";
+
+export { validateProductionProjection, buildProductionPlan, productionPlanSchema, type ProductionPlan } from "./creation/production-plan.js";
+
+export {pipelineRunProductionRecordSchema,type PipelineRunProductionRecord,standaloneProductionAllowanceIdentity} from "./creation/pipeline-run-composition.js";
+
+export {creationWorkSourceSelectorSchema,type CreationWorkSourceSelector,creationArtifactSourceSelectionSchema,assertOriginalCreationSourceTarget,type CreationArtifactSourceSelection} from "./creation/creation-artifact-source.js";
+
+export {phaseFeedbackStoryboardProofSchema,type PhaseFeedbackStoryboardProof,type PhaseFeedbackAuthorityMode} from "./creation/phase-feedback-storyboard.js";
+
+export {continuityGenerationOutcomeSchema,type ContinuityGenerationOutcome,continuityGenerationSourceSchema,continuitySourceSelectors,validateContinuityPreparation,type ContinuityGenerationSource} from "./creation/continuity-generation.js";
+
+export {pipelineNativeSourceSchema,pipelineNativeSourceTerminalSchema,pipelineProducedInputEvidenceSchema,type PipelineNativeSource,type PipelineNativeSourceTerminal,type PipelineProducedInputEvidence} from "./pipeline-native-source.js";
+
+export {pipelineObservedProviderSchema,pipelineObservedProviderTerminalSchema,type PipelineObservedProvider,type PipelineObservedProviderTerminal} from "./pipeline-native-source.js";
+
+export {pipelineCreationProviderPublicationSchema,type PipelineCreationProviderPublication} from "./pipeline-creation-provider-publication.js";
+
+export {pipelineWorkflowCollectionSchema,pipelineWorkflowCollectionTerminalSchema,type PipelineWorkflowCollection,type PipelineWorkflowCollectionTerminal} from "./pipeline-workflow-collection.js";
+
+export {creationRepairChangeSchema,deriveCreationRepairDocument,type CreationRepairChange} from "./creation/repair-document.js";
+export {CreationRepairService,type CreationRepairAuthority} from "./creation/repair-service.js";
+export {creationRepairRequestSchema,type CreationRepairRequest,type CreationRepairAttempt} from "./creation/repair-contracts.js";
+export {creationCompositionAnalysisSourceSchema,type CreationCompositionAnalysisSource} from "./creation/asset-analysis.js";

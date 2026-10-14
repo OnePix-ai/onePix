@@ -1,0 +1,469 @@
+import { z } from "zod";
+import type { TaskSessionId } from "@onepix/domain";
+import {
+  canonicalCreationValue,
+  checkCreationCommitAdmission,
+  type CreationCommitAdmission,
+  creationProviderCallInputSchema, creationProviderCallSettlementSchema, type CreationProviderCallV1,
+  CreationSessionError,
+  creationStateSchema,
+  creationOperationCommandSchema,
+  prepareCreationOperationInputSchema,
+  recordCreationOperationOutcomeInputSchema,
+  creationOperationOutcomeSchema,
+  creationOperationAuthorizationSchema,
+  type CreationStateV1,
+  type CreationOperationV1,
+  type CreationSessionStore,
+  type CreationOperationCommand,
+  type PrepareCreationOperationInput,
+  type RecordCreationOperationOutcomeInput,
+  type CreationOperationOutcome,
+  type CreationOperationAuthorization,
+} from "./contracts.js";
+export type { CreationOperationAuthorization, CreationOperationOutcome } from "./contracts.js";
+/** Implemented by trusted application input/approval stores, never by a model tool argument. */
+export interface CreationOperationAuthorizationPort {
+  resolve(taskSessionId: TaskSessionId): Promise<CreationOperationAuthorization | undefined>;
+}
+/** Idempotency lookup is scoped exactly as submit: task session plus operation ID. */
+export type CreationOperationLookup = {
+  provider_receipt: string;
+} | {
+  task_session_id: TaskSessionId;
+  operation_id: string;
+};
+/** This adapter must use the deterministic application media kernel for media work. */
+export interface CreationOperationPort {
+  readonly id: string;
+  readonly supports_idempotency_lookup: boolean;
+  submit(input: {
+    task_session_id: TaskSessionId;
+    operation: CreationOperationV1;
+  }): Promise<unknown>;
+  lookup(key: CreationOperationLookup): Promise<unknown>;
+  cancel?(key: CreationOperationLookup): Promise<unknown>;
+}
+function parse<T>(schema: z.ZodType<T>, value: unknown): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new CreationSessionError("INVALID_STATE");
+  return parsed.data;
+}
+function terminal(status: CreationOperationV1["status"]): boolean {
+  return status === "succeeded" || status === "failed" || status === "cancelled";
+}
+function finalCandidate(outcome: CreationOperationOutcome | undefined): boolean {
+  return outcome?.status === "succeeded" || outcome?.status === "failed";
+}
+function observation(value: unknown): CreationOperationOutcome {
+  const parsed = creationOperationOutcomeSchema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  // Validate accounting evidence independently: malformed artifacts/status must not
+  // erase an incurred charge, and an invalid cost must not discard a valid receipt.
+  const receipt = z.object({
+    provider_receipt: z.string().min(1).max(65536)
+  }).safeParse(value);
+  const cost = z.object({
+    actual_cost_microunits: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+  }).safeParse(value);
+  const unknown: CreationOperationOutcome = { status: "unknown" };
+  if (receipt.success) unknown.provider_receipt = receipt.data.provider_receipt;
+  if (cost.success) unknown.actual_cost_microunits = cost.data.actual_cost_microunits;
+  return unknown;
+}
+function preparation(operation: CreationOperationV1): Omit<PrepareCreationOperationInput, keyof CreationOperationCommand> {
+  const {
+    stage,
+    document_revision,
+    input_revision,
+    input_digest,
+    command_input_digest,
+    admission_digest,
+    capability,
+    resource_versions,
+    estimated_cost
+  } = operation;
+  return {
+    stage,
+    document_revision,
+    input_revision,
+    input_digest,
+    ...(command_input_digest ? { command_input_digest } : {}),
+    ...(admission_digest ? { admission_digest } : {}),
+    capability,
+    resource_versions,
+    estimated_cost
+  };
+}
+async function assertBudget(state: CreationStateV1, grant: CreationOperationAuthorization, extra?: PrepareCreationOperationInput): Promise<void> {
+  const allowance=state.parent_allowance;
+  if(allowance&&grant.parent_allowance&&canonicalCreationValue(allowance)!==canonicalCreationValue(grant.parent_allowance)){
+    const changes=state.allowance_changes??[],ancestor=changes.findIndex(change=>canonicalCreationValue(change.before)===canonicalCreationValue(grant.parent_allowance));
+    if(ancestor<0)throw new CreationSessionError("AUTHORIZATION_DENIED");
+    for(const change of changes.slice(ancestor)){
+      const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(change.request))))).map(byte=>byte.toString(16).padStart(2,"0")).join("");
+      if(digest!==change.request_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
+    }
+  }
+  if(allowance&&grant.allowance_owner_digest&&allowance.owner_id!==grant.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
+  // BigInt accumulates valid safe-integer amounts without overflowing before comparison.
+  let calls = 0n;
+  let cost = 0n;
+  for (const op of state.operations) {
+    if (op.status === "cancelled" && !op.dispatched_at) continue;
+    calls+=BigInt(op.provider_calls?.length??(["creation.compose","asset.analysis"].includes(op.capability)?0:1));
+    const latest = op.late_outcome ?? op.outcome;
+    const estimate = op.estimated_cost.kind === "known" ? op.estimated_cost.microunits : 0;
+    const actual = latest?.actual_cost_microunits;
+    const nested=(op.provider_calls??[]).reduce((sum,call)=>sum+BigInt(call.actual_cost_microunits??(call.estimated_cost.kind==="known"?call.estimated_cost.microunits:0)),0n);
+    const reserved = Math.max(estimate, op.observed_cost_microunits ?? 0);
+    const outer=BigInt(latest && terminal(latest.status) && actual !== undefined ? Math.max(actual, op.observed_cost_microunits ?? 0) : reserved);
+    cost+=nested>outer?nested:outer;
+  }
+  if (extra) {
+    if(!["creation.compose","asset.analysis"].includes(extra.capability))calls++;
+    if (extra.estimated_cost.kind === "known") cost += BigInt(extra.estimated_cost.microunits);
+  }
+  const costPolicy = grant.cost_policy;
+  if (costPolicy?.kind === "bounded" && (extra?.estimated_cost.kind === "unknown" || state.operations.some(op => op.estimated_cost.kind === "unknown" && op.status !== "cancelled"))) throw new CreationSessionError("BUDGET_EXCEEDED");
+  if(allowance){
+    if(calls>BigInt(allowance.max_calls)||allowance.cost_policy?.kind!=="unknown_allowed"&&cost>BigInt(allowance.cost_policy?.kind==="bounded"?allowance.cost_policy.max_cost_microunits:allowance.max_cost_microunits))throw new CreationSessionError("BUDGET_EXCEEDED");
+    if(allowance.cost_policy?.kind==="bounded"&&(extra?.estimated_cost.kind==="unknown"||state.operations.some(op=>op.estimated_cost.kind==="unknown"&&op.status!=="cancelled")))throw new CreationSessionError("BUDGET_EXCEEDED");
+  }
+  if (calls > BigInt(grant.max_calls) || costPolicy?.kind !== "unknown_allowed" && cost > BigInt(costPolicy?.kind === "bounded" ? costPolicy.max_cost_microunits : grant.max_cost_microunits)) throw new CreationSessionError("BUDGET_EXCEEDED");
+}
+export class CreationOperationService {
+  private readonly admission: CreationCommitAdmission | undefined;
+  private readonly store: CreationSessionStore;
+  private readonly clock: {
+    now(): Date;
+  };
+  private readonly port: CreationOperationPort;
+  private readonly authorization: CreationOperationAuthorizationPort;
+  private readonly verifyProviderPhase: ((state:CreationStateV1,operation:CreationOperationV1)=>Promise<import("./production-plan.js").ProductionPlan>)|undefined;
+  constructor(dependencies: {
+    admission?: CreationCommitAdmission | undefined;
+    store: CreationSessionStore;
+    clock: {
+      now(): Date;
+    };
+    port: CreationOperationPort;
+    authorization: CreationOperationAuthorizationPort;
+    verifyProviderPhase?: (state:CreationStateV1,operation:CreationOperationV1)=>Promise<import("./production-plan.js").ProductionPlan>;
+  }) {
+    this.store = dependencies.store;
+    this.admission = dependencies.admission;
+    this.clock = dependencies.clock;
+    this.port = dependencies.port;
+    this.authorization = dependencies.authorization;
+    this.verifyProviderPhase=dependencies.verifyProviderPhase;
+  }
+  private async state(id: TaskSessionId): Promise<CreationStateV1> {
+    const state = await this.store.get(id);
+    if (!state) throw new CreationSessionError("NOT_FOUND");
+    return state;
+  }
+  private operation(state: CreationStateV1, id: string): CreationOperationV1 {
+    const operation = state.operations.find(op => op.id === id);
+    if (!operation) throw new CreationSessionError("NOT_FOUND");
+    if (operation.provider_id !== this.port.id) throw new CreationSessionError("INVALID_STATE");
+    return operation;
+  }
+  private revision(state: CreationStateV1, expected: number): void {
+    if (state.revision !== expected) throw new CreationSessionError("REVISION_CONFLICT");
+  }
+  private async commit(state: CreationStateV1, op: CreationOperationV1): Promise<CreationOperationV1> {
+    const expected = state.revision;
+    state.revision++;
+    op.updated_at = this.clock.now().toISOString();
+    state.session.updated_at = op.updated_at;
+    const parsed = parse(creationStateSchema, state);
+    await checkCreationCommitAdmission(this.admission);
+    if (!(await this.store.save(parsed, expected, this.admission))) throw new CreationSessionError("REVISION_CONFLICT");
+    return parsed.operations.find(value => value.id === op.id)!;
+  }
+  private async admit(state: CreationStateV1, input: Omit<PrepareCreationOperationInput, keyof CreationOperationCommand>): Promise<CreationOperationAuthorization> {
+    const result = creationOperationAuthorizationSchema.safeParse(await this.authorization.resolve(state.session.task_session_id));
+    if (!result.success) throw new CreationSessionError("AUTHORIZATION_DENIED");
+    const grant = result.data;
+    const session = state.session;
+    if (session.phase !== "working" || session.pending_review || input.stage !== session.current_stage || input.document_revision !== state.document.revision) throw new CreationSessionError("INVALID_STATE");
+    if (grant.scope !== session.scope || grant.project_id !== session.project_id || !grant.capabilities.includes(input.capability) || grant.input_revision !== input.input_revision) throw new CreationSessionError("AUTHORIZATION_DENIED");
+    const policy = session.execution_policy;
+    if (policy.mode === "direct" && policy.submitted_input_revision !== grant.input_revision) throw new CreationSessionError("AUTHORIZATION_DENIED");
+    if (policy.mode === "plan_review" && !(policy.approved_plan_revision === null && grant.approved_plan_revision === null && input.capability === "asset.analysis" && grant.preplan_analysis === true) && (policy.approved_plan_revision === null || policy.approved_plan_revision !== grant.approved_plan_revision)) throw new CreationSessionError("AUTHORIZATION_DENIED");
+    if (canonicalCreationValue(input.resource_versions) !== canonicalCreationValue(state.document.resource_bindings)) throw new CreationSessionError("INVALID_STATE");
+    return grant;
+  }
+  /** Durable actual-call reservation. A saved unknown dispatch is never permission to replay. */
+  async reserveProviderCall(raw:z.infer<typeof creationProviderCallInputSchema>):Promise<{dispatch:boolean;call:CreationProviderCallV1}>{
+    const input=parse(creationProviderCallInputSchema,raw),state=await this.state(input.task_session_id),op=this.operation(state,input.operation_id);
+    const prior=op.provider_calls?.find(call=>call.id===input.call_id);
+    const {task_session_id:_session,operation_id:_operation,call_id,...identity}=input;
+    if(prior){
+      const {id:_id,status:_status,created_at:_created,updated_at:_updated,result_ref:_result,actual_cost_microunits:_cost,...saved}=prior;
+      if(canonicalCreationValue(saved)!==canonicalCreationValue(identity))throw new CreationSessionError("OPERATION_ID_REUSED");
+      if(prior.status==="succeeded"&&prior.result_ref)return {dispatch:false,call:prior};
+      throw Error("creation_provider_outcome_unknown");
+    }
+    if(!op.dispatched_at||op.cancel_requested_at||!["dispatched","running"].includes(op.status))throw new CreationSessionError("AUTHORIZATION_DENIED");
+    let projected=preparation(op);
+    if(op.document_revision!==state.document.revision||op.stage!==state.session.current_stage||canonicalCreationValue(op.resource_versions)!==canonicalCreationValue(state.document.resource_bindings)){
+      const phase=state.production_phase;
+      if(!phase?.production||!this.verifyProviderPhase||phase.proof.pipeline_operation_id!==op.id||phase.proof.original_document_revision!==op.document_revision)throw new CreationSessionError("INVALID_STATE");
+      const plan=await this.verifyProviderPhase(state,op);
+      const currentDigest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(state.document))))).map(value=>value.toString(16).padStart(2,"0")).join("");
+      if(canonicalCreationValue(plan)!==canonicalCreationValue(phase.production)||canonicalCreationValue(plan.document)!==canonicalCreationValue(state.document)||plan.work.revision!==state.document.revision||plan.work.id!==state.document.id||plan.work.digest!==currentDigest)throw new CreationSessionError("AUTHORIZATION_DENIED");
+      projected={...projected,stage:state.session.current_stage,document_revision:state.document.revision,resource_versions:plan.document.resource_bindings};
+    }
+    const grant=await this.admit(state,projected);
+    if(grant.grant_digest!==op.authorization.grant_digest||grant.allowance_owner_digest!==op.authorization.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
+    if(input.estimated_cost.kind==="unknown"&&(grant.cost_policy?.kind==="bounded"||state.parent_allowance?.cost_policy?.kind==="bounded"))throw new CreationSessionError("BUDGET_EXCEEDED");
+    const now=this.clock.now().toISOString(),call:CreationProviderCallV1={id:call_id,...identity,status:"dispatched",created_at:now,updated_at:now};
+    op.provider_calls=[...(op.provider_calls??[]),call];await assertBudget(state,grant);
+    await this.commit(state,op);return {dispatch:true,call};
+  }
+  /** Late original responses may settle after cancellation; they never authorize another call. */
+  async settleProviderCall(raw:z.infer<typeof creationProviderCallSettlementSchema>):Promise<CreationProviderCallV1>{
+    const input=parse(creationProviderCallSettlementSchema,raw);
+    for(let attempt=0;attempt<8;attempt++){
+      const state=await this.state(input.task_session_id),op=this.operation(state,input.operation_id),call=op.provider_calls?.find(value=>value.id===input.call_id);
+      if(!call||call.request_digest!==input.request_digest||input.result_ref&&input.result_ref.task_id!==call.provider_task_id)throw new CreationSessionError("OPERATION_ID_REUSED");
+      if(call.status==="succeeded"){
+        if(input.status!=="succeeded"||canonicalCreationValue(call.result_ref)!==canonicalCreationValue(input.result_ref))throw new CreationSessionError("OPERATION_ID_REUSED");
+        if(input.actual_cost_microunits===undefined||input.actual_cost_microunits<=(call.actual_cost_microunits??0))return call;
+      }
+      call.status=input.status;call.updated_at=this.clock.now().toISOString();
+      if(input.result_ref)call.result_ref=input.result_ref;
+      if(input.actual_cost_microunits!==undefined)call.actual_cost_microunits=Math.max(call.actual_cost_microunits??0,input.actual_cost_microunits);
+      try{await this.commit(state,op);return call;}catch(error){if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}
+    }
+    throw new CreationSessionError("REVISION_CONFLICT");
+  }
+  async prepare(raw: PrepareCreationOperationInput, beforeCommit?: () => Promise<void>): Promise<CreationOperationV1> {
+    const input = parse(prepareCreationOperationInputSchema, raw);
+    const state = await this.state(input.task_session_id);
+    const existing = state.operations.find(op => op.id === input.operation_id);
+    const {
+      task_session_id: _id,
+      expected_revision: _revision,
+      operation_id: _operation,
+      ...pinned
+    } = input;
+    if (existing) {
+      if (existing.provider_id !== this.port.id || canonicalCreationValue(preparation(existing)) !== canonicalCreationValue(pinned)) throw new CreationSessionError("OPERATION_ID_REUSED");
+      return existing;
+    }
+    this.revision(state, input.expected_revision);
+    const grant = await this.admit(state, input);
+    if(!state.parent_allowance){
+      const first=state.operations[0]?.authorization??grant;
+      state.parent_allowance=grant.parent_allowance??{schema_version:1,owner_id:first.allowance_owner_digest??grant.allowance_owner_digest??state.session.task_session_id,version:0,max_calls:first.max_calls,max_cost_microunits:first.max_cost_microunits,...(first.cost_policy?{cost_policy:first.cost_policy}:{})};
+    }
+    await assertBudget(state, grant, input);
+    const now = this.clock.now().toISOString();
+    const op: CreationOperationV1 = {
+      id: input.operation_id,
+      ...pinned,
+      provider_id: this.port.id,
+      authorization: {
+        ...(grant.preplan_analysis?{preplan_analysis:true as const}:{}),
+        ...(grant.parent_allowance?{parent_allowance:grant.parent_allowance}:{}),
+        ...(grant.allowance_owner_digest?{allowance_owner_digest:grant.allowance_owner_digest}:{}),
+        ...(grant.grant_digest ? {grant_digest:grant.grant_digest} : {}),
+        input_revision: grant.input_revision,
+        approved_plan_revision: grant.approved_plan_revision,
+        max_calls: grant.max_calls,
+        max_cost_microunits: grant.max_cost_microunits,
+        ...(grant.cost_policy ? { cost_policy: grant.cost_policy } : {})
+      },
+      status: "prepared",
+      created_at: now,
+      updated_at: now
+    };
+    state.operations.push(op);
+    if (beforeCommit) await beforeCommit();
+    try {
+      return await this.commit(state, op);
+    } catch (error) {
+      if (!(error instanceof CreationSessionError) || error.code !== "REVISION_CONFLICT") throw error;
+      const current = await this.state(input.task_session_id);
+      const winner = current.operations.find(value => value.id === input.operation_id);
+      if (!winner) throw error;
+      if (winner.provider_id !== this.port.id || canonicalCreationValue(preparation(winner)) !== canonicalCreationValue(pinned)) throw new CreationSessionError("OPERATION_ID_REUSED");
+      return winner;
+    }
+  }
+  /** Commits intent only. The caller cannot use this method to trigger submission. */
+  async markDispatched(raw: CreationOperationCommand): Promise<CreationOperationV1> {
+    const input = parse(creationOperationCommandSchema, raw);
+    const state = await this.state(input.task_session_id);
+    const op = this.operation(state, input.operation_id);
+    if (op.status !== "prepared") return op;
+    this.revision(state, input.expected_revision);
+    const grant = await this.admit(state, preparation(op));
+    if (grant.grant_digest !== op.authorization.grant_digest) throw new CreationSessionError("AUTHORIZATION_DENIED");
+    await assertBudget(state, grant);
+    op.status = "dispatched";
+    op.dispatched_at = this.clock.now().toISOString();
+    return this.commit(state, op);
+  }
+  /** Admission runs after internal authorization and immediately before the owning dispatch commit.
+   * A denied, still-unsubmitted reservation is cancelled; dispatched work only reconciles. */
+  async execute(raw: CreationOperationCommand, beforeDispatch?: () => Promise<void>): Promise<CreationOperationV1> {
+    const input = parse(creationOperationCommandSchema, raw);
+    const state = await this.state(input.task_session_id);
+    const op = this.operation(state, input.operation_id);
+    if (terminal(op.status)) return op;
+    if (op.status !== "prepared") return this.reconcile(input);
+    // Only the CAS winner reaches submit. A concurrent dispatch makes this CAS fail.
+    this.revision(state, input.expected_revision);
+    const grant = await this.admit(state, preparation(op));
+    if (grant.grant_digest !== op.authorization.grant_digest) throw new CreationSessionError("AUTHORIZATION_DENIED");
+    await assertBudget(state, grant);
+    try { if (beforeDispatch) await beforeDispatch(); }
+    catch (error) { await checkCreationCommitAdmission(this.admission); await this.releasePrepared(input); throw error; }
+    op.status = "dispatched";
+    op.dispatched_at = this.clock.now().toISOString();
+    const dispatched = await this.commit(state, op);
+    await checkCreationCommitAdmission(this.admission);
+    let result: unknown;
+    try {
+      result = await this.port.submit({
+        task_session_id: input.task_session_id,
+        operation: dispatched
+      });
+    } catch (error) {
+      result = observation(error);
+    }
+    await checkCreationCommitAdmission(this.admission);
+    return this.persistObservation(input, result);
+  }
+  private async releasePrepared(input: CreationOperationCommand): Promise<void> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const current = await this.state(input.task_session_id);
+      const operation = this.operation(current, input.operation_id);
+      // Another CAS winner may already own dispatch; never cancel its in-flight request here.
+      if (operation.status !== "prepared") return;
+      operation.status = "cancelled";
+      operation.cancel_requested_at = this.clock.now().toISOString();
+      try { await this.commit(current, operation); return; }
+      catch (error) {
+        if (!(error instanceof CreationSessionError) || error.code !== "REVISION_CONFLICT") throw error;
+      }
+    }
+    throw new CreationSessionError("REVISION_CONFLICT");
+  }
+  async recordOutcome(raw: RecordCreationOperationOutcomeInput): Promise<CreationOperationV1> {
+    const input = parse(recordCreationOperationOutcomeInputSchema, raw);
+    const state = await this.state(input.task_session_id);
+    const op = this.operation(state, input.operation_id);
+    if (op.status === "succeeded" || op.status === "failed" || op.status === "cancelled" && finalCandidate(op.late_outcome)) return op;
+    this.revision(state, input.expected_revision);
+    if (!op.dispatched_at) throw new CreationSessionError("INVALID_STATE");
+    const previous = canonicalCreationValue(op);
+    const outcome = observation(input.outcome);
+    if (op.provider_receipt) {
+      outcome.provider_receipt = op.provider_receipt;
+    } else if (outcome.provider_receipt) {
+      op.provider_receipt = outcome.provider_receipt;
+    }
+    if (outcome.actual_cost_microunits !== undefined) op.observed_cost_microunits = Math.max(op.observed_cost_microunits ?? 0, outcome.actual_cost_microunits);
+    if (op.status === "cancelled") {
+      op.late_outcome = outcome;
+    } else {
+      op.status = outcome.status;
+      op.outcome = outcome;
+    }
+    // Compare after receipt pinning and monotonic cost accounting. An equivalent
+    // observation must not advance aggregate revisions or rewrite timestamps.
+    if (canonicalCreationValue(op) === previous) return op;
+    return this.commit(state, op);
+  }
+  /** Refresh CAS after external observation; retries writes, never external submission. */
+  private async persistObservation(input: CreationOperationCommand, outcome: unknown): Promise<CreationOperationV1> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const state = await this.state(input.task_session_id);
+      try {
+        return await this.recordOutcome({
+          ...input,
+          expected_revision: state.revision,
+          outcome
+        });
+      } catch (error) {
+        if (!(error instanceof CreationSessionError) || error.code !== "REVISION_CONFLICT") throw error;
+      }
+    }
+    throw new CreationSessionError("REVISION_CONFLICT");
+  }
+  private key(op: CreationOperationV1, taskSessionId: TaskSessionId): CreationOperationLookup | undefined {
+    if (op.provider_receipt) return {
+      provider_receipt: op.provider_receipt
+    };
+    if (this.port.supports_idempotency_lookup) return {
+      task_session_id: taskSessionId,
+      operation_id: op.id
+    };
+    return undefined;
+  }
+  async reconcile(raw: CreationOperationCommand): Promise<CreationOperationV1> {
+    await checkCreationCommitAdmission(this.admission);
+    const input = parse(creationOperationCommandSchema, raw);
+    const state = await this.state(input.task_session_id);
+    const op = this.operation(state, input.operation_id);
+    if (op.status === "prepared" || op.status === "succeeded" || op.status === "failed" || !op.dispatched_at || finalCandidate(op.late_outcome)) return op;
+    this.revision(state, input.expected_revision);
+    const key = this.key(op, input.task_session_id);
+    let result: unknown;
+    try {
+      result = key ? await this.port.lookup(key) : undefined;
+    } catch (error) {
+      result = observation(error);
+    }
+    await checkCreationCommitAdmission(this.admission);
+    return this.persistObservation(input, result);
+  }
+  async cancel(raw: CreationOperationCommand): Promise<CreationOperationV1> {
+    const input = parse(creationOperationCommandSchema, raw);
+    const state = await this.state(input.task_session_id);
+    const op = this.operation(state, input.operation_id);
+    if (terminal(op.status)) return op;
+    this.revision(state, input.expected_revision);
+    op.status = "cancelled";
+    op.cancel_requested_at = this.clock.now().toISOString();
+    const cancelled = await this.commit(state, op);
+    const key = this.key(cancelled, input.task_session_id);
+    if (!cancelled.dispatched_at || !key || !this.port.cancel) return cancelled;
+    let result: unknown;
+    try {
+      result = await this.port.cancel(key);
+    } catch (error) {
+      result = observation(error);
+    }
+    // Cancellation acknowledgement is the initial cancellation outcome, not a late result.
+    const observed = observation(result);
+    if (observed.status === "cancelled") {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const current = await this.state(input.task_session_id);
+        const entry = this.operation(current, input.operation_id);
+        if (entry.provider_receipt) {
+          observed.provider_receipt = entry.provider_receipt;
+        } else if (observed.provider_receipt) {
+          entry.provider_receipt = observed.provider_receipt;
+        }
+        if (entry.outcome?.status !== "cancelled") entry.outcome = observed;
+        if (observed.actual_cost_microunits !== undefined) entry.observed_cost_microunits = Math.max(entry.observed_cost_microunits ?? 0, observed.actual_cost_microunits);
+        try {
+          return await this.commit(current, entry);
+        } catch (error) {
+          if (!(error instanceof CreationSessionError) || error.code !== "REVISION_CONFLICT") throw error;
+        }
+      }
+      throw new CreationSessionError("REVISION_CONFLICT");
+    }
+    return this.persistObservation(input, observed);
+  }
+  async recover(input: CreationOperationCommand): Promise<CreationOperationV1> {
+    return this.reconcile(input);
+  }
+}

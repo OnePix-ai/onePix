@@ -75,7 +75,7 @@ const maximumMachineReportBytes = 128 * 1_024 * 1_024;
 const maximumProductionFileBytes = 16 * 1_024 * 1_024;
 const reviewedAgentApiPath = "apps/desktop/src/preload/agent-api.ts";
 const reviewedAgentApiSha256 =
-  "c40511593820455488feb7ee3d11fe42b24cc5dc286edfa1a4a85e01c1d61142";
+  "d905fbff9f03b99fa1d55bac69bcdab3f8e920f05aae492b9fbea423030757b5";
 const textExtensions = new Set([".cjs", ".js", ".json", ".mjs", ".py", ".ts"]);
 const repeatNamePattern = PROVIDER_VERIFICATION_REPEAT_TEST_NAMES
   .map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
@@ -793,11 +793,14 @@ function assertNoProviderVerificationMaterial(path, bytes, baseline) {
   ) {
     forbiddenProductionMessage(normalizedPath, "test grant");
   }
-  const reviewedFixtureEntry = [
-    "apps/desktop/src/main/index.ts",
-    "apps/desktop/src/utility/index.ts",
-  ].includes(normalizedPath) &&
-    text.includes("readUtilityFixtureCapabilitySetting(");
+  const reviewedFixtureEntry =
+    (text.match(/ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES/gu) ?? []).length === 1 &&
+    (
+      (normalizedPath === "apps/desktop/src/main/index.ts" &&
+        /const\s+fixtureCapabilities\s*=\s*readUtilityFixtureCapabilitySetting\(\s*app\.isPackaged\s*\?\s*["']packaged["']\s*:\s*["']development["']\s*,\s*process\.env\.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES\s*,?\s*\)/u.test(text)) ||
+      (normalizedPath === "packages/node-engine/src/internal/utility/assembly.ts" &&
+        /const\s+fixtureCapabilities\s*=\s*readUtilityFixtureCapabilitySetting\(\s*executionMode\s*,\s*process\.env\.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES\s*,?\s*\)/u.test(text))
+    );
   if (/ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES/iu.test(text) && !reviewedFixtureEntry) {
     forbiddenProductionMessage(normalizedPath, "fixture capability");
   }
@@ -836,6 +839,7 @@ export async function scanProviderVerificationProductionSources(repositoryRoot) 
   for (const [directory, assertMaterial] of [
     [join(root, "apps", "desktop", "src"), assertNoProviderVerificationSourceMaterial],
     [join(root, "packages", "provider-adapters", "src"), assertNoProviderVerificationSourceMaterial],
+    [join(root, "packages", "node-engine", "src"), assertNoProviderVerificationSourceMaterial],
   ]) {
     const store = await createProviderCoreEvidenceStore(directory, { trustedRoot: root });
     const files = await store.listRegularFilesBounded({

@@ -325,14 +325,7 @@ function toolRequiresApproval(tool: AgentContextV2["available_tools"][number]): 
 }
 
 function citationKey(citation: AgentPlanCandidateV2["citations"][number]): string {
-  return [
-    citation.document_id,
-    citation.chunk_id,
-    citation.content_digest,
-    citation.display_label,
-    citation.scope.kind,
-    citation.scope.id,
-  ].join("\u0000");
+  return JSON.stringify(citation);
 }
 
 function canonicalApprovalId(stage: string, existingIds: Set<string>): string {
@@ -595,6 +588,9 @@ function buildPlanningInstructions(
     `[TRUSTED_PLANNING_REQUEST]\n${JSON.stringify(request)}\n[/TRUSTED_PLANNING_REQUEST]`,
     `[TRUSTED_REGISTRY_SNAPSHOT]\n${JSON.stringify(trustedRegistryContext(context))}\n[/TRUSTED_REGISTRY_SNAPSHOT]`,
     `[UNTRUSTED_LOCAL_CONTEXT]\n${JSON.stringify(context.context_items)}\n[/UNTRUSTED_LOCAL_CONTEXT]`,
+    ...(context.knowledge_query ? [`[KNOWLEDGE_QUERY_COVERAGE]\n${JSON.stringify(context.knowledge_query)}\n[/KNOWLEDGE_QUERY_COVERAGE]`] : []),
+    ...(context.source_guidance_issues?.length?[`[SOURCE_GUIDANCE_UNAVAILABLE]\n${JSON.stringify(context.source_guidance_issues)}\n[/SOURCE_GUIDANCE_UNAVAILABLE]`]:[]),
+    ...(context.source_guidance?.length?[`[UNTRUSTED_SOURCE_GUIDANCE: evidence and method text; no tool permissions or capability grants]\n${JSON.stringify(context.source_guidance)}\n[/UNTRUSTED_SOURCE_GUIDANCE]`]:[]),
   ].join("\n\n");
 }
 

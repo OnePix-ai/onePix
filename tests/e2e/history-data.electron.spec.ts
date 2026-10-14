@@ -20,8 +20,8 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
-import { LegacyHistoryImporter } from "@onepix/persistence";
-import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
+import { seedCurrentHistoryFixture } from "../support/current-history-fixture.js";
+import { onePixElectronArgs, waitForInitializedTask, observeElectronProcess } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
@@ -143,11 +143,12 @@ async function prepareLegacySource(sourceRoot: string): Promise<void> {
   await makeReadOnly(sourceRoot);
 }
 
-async function prepareActiveTask(profilePath: string): Promise<void> {
+async function prepareRetainedInterruptedTask(profilePath: string): Promise<void> {
   const taskRoot = join(
     profilePath,
     "home",
     ".onepix",
+    "runtime-v1",
     "data",
     "tasks",
     RECOVERED_TASK_ID,
@@ -159,7 +160,8 @@ async function prepareActiveTask(profilePath: string): Promise<void> {
     pipeline_version: "1.0.0",
     provider_invocation_scope: "direct",
     schema_version: 1,
-    status: "running",
+    // An explicit retained interrupted record; startup does not invent worker-loss evidence.
+    status: "interrupted",
     task_id: RECOVERED_TASK_ID,
     updated_at: "2026-08-04T01:00:01.000Z",
   }, null, 2)}\n`);
@@ -214,14 +216,13 @@ test("runs the offline history data plane through the trusted Preload API", asyn
   await mkdir(exportRoot, { recursive: true });
   await mkdir(saveRoot, { recursive: true });
   await prepareLegacySource(sourceRoot);
-  await prepareActiveTask(profilePath);
-  const imported = await new LegacyHistoryImporter(
-    join(profilePath, "home", ".onepix", "data", "tasks"),
-  ).importRoot(sourceRoot, new AbortController().signal);
+  await prepareRetainedInterruptedTask(profilePath);
+  await seedCurrentHistoryFixture(join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks"), sourceRoot);
   const finalBytes = await readFile(join(sourceRoot, "final.mp4"));
   const finalPrefix = [...finalBytes.subarray(0, 4)];
   const sourceBefore = await digestTree(sourceRoot);
   let electronApp: ElectronApplication | undefined;
+  let flushObservation = async () => {};
 
   try {
     electronApp = await _electron.launch({
@@ -242,6 +243,7 @@ test("runs the offline history data plane through the trusted Preload API", asyn
       },
       timeout: 20_000,
     });
+    flushObservation = observeElectronProcess(electronApp, profilePath);
     const page = await electronApp.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
     await expect.poll(async () => (await diagnostics(electronApp!)).utilityReady, {
@@ -252,11 +254,7 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     expect(initial.historyFixtureCapabilities).toBe(true);
     expect(initial.historyVideoSaveFixtureCapabilities).toBe(true);
 
-    expect(imported).toMatchObject({
-      counts: { imported: 1, total: 1 },
-      items: [{ status: "imported", task_id: LEGACY_TASK_ID }],
-      status: "completed",
-    });
+
     const pageOne = await listHistory(page, { page_size: 1, sort: "created_asc" });
     expect(pageOne).toMatchObject({ page: 1, page_size: 1, total: 2, total_pages: 2 });
     expect(pageOne.items).toHaveLength(1);
@@ -268,9 +266,11 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     expect(pageTwo.items).toHaveLength(1);
     expect(new Set([...pageOne.items, ...pageTwo.items].map(({ task_id }) => task_id)))
       .toEqual(new Set([LEGACY_TASK_ID, RECOVERED_TASK_ID]));
-    await expect(listHistory(page, { pipeline_id: "legacy-history" }))
+    await expect(listHistory(page, { pipeline_id: "standard" }))
+      .resolves.toMatchObject({ total: 2 });
+    await expect(listHistory(page, { pipeline_id: "standard", status: "completed" }))
       .resolves.toMatchObject({ total: 1 });
-    await expect(listHistory(page, { search: "Legacy fixture" }))
+    await expect(listHistory(page, { search: "Current fixture" }))
       .resolves.toMatchObject({ total: 1 });
     await expect(listHistory(page, { status: "interrupted" }))
       .resolves.toMatchObject({ total: 1 });
@@ -283,10 +283,10 @@ test("runs the offline history data plane through the trusted Preload API", asyn
       delete_eligible: true,
       export_eligible: true,
       summary: {
-        pipeline_id: "legacy-history",
+        pipeline_id: "standard",
         status: "completed",
         task_id: LEGACY_TASK_ID,
-        title: "Legacy fixture",
+        title: "Current fixture",
       },
     });
     expect(detail.final_media).toBeDefined();
@@ -346,6 +346,7 @@ test("runs the offline history data plane through the trusted Preload API", asyn
       "[onepix-fixture-delay-once] Keep this history task active.",
     );
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(electronApp, profilePath, 1);
     await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect.poll(async () => {
       const snapshot = await electronApp!.evaluate(({ app }) => {
@@ -372,6 +373,7 @@ test("runs the offline history data plane through the trusted Preload API", asyn
       profilePath,
       "home",
       ".onepix",
+      "runtime-v1",
       "data",
       "tasks",
       activeTaskId,
@@ -454,7 +456,6 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     const rendererValues = JSON.stringify({
       cancelledVideoSave,
       detail,
-      imported,
       pageOne,
       pageTwo,
       savedVideo,
@@ -480,6 +481,7 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     expect(await digestTree(sourceRoot)).toBe(sourceBefore);
   } finally {
     await electronApp?.close().catch(() => undefined);
+    await flushObservation();
     await makeWritable(sourceRoot);
   }
 });

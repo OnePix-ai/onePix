@@ -21,7 +21,7 @@ import desktopWorkflowsCoverageConfig, {
 // @ts-expect-error Executable gate runner intentionally has no declaration file.
 import { DESKTOP_WORKFLOWS_GATE_PHASES, runDesktopWorkflowsGate } from "../../scripts/quality/desktop-workflows/check.mjs";
 // @ts-expect-error Executable production scan intentionally has no declaration file.
-import { scanDesktopWorkflowsProductionSources } from "../../scripts/run-desktop-workflows-production-scan.mjs";
+import { assertCatalogs, scanDesktopWorkflowsProductionSources } from "../../scripts/run-desktop-workflows-production-scan.mjs";
 // @ts-expect-error Executable inherited production policy intentionally has no declaration file.
 import { assertNoProviderVerificationSourceMaterial } from "../../scripts/run-provider-verification-tests.runtime.mjs";
 
@@ -92,7 +92,7 @@ describe("Desktop Workflows local candidate gate", () => {
     expect(desktopWorkflowsCoverageConfig.test?.testTimeout).toBe(20_000);
   });
 
-  it("runs the exact ten local phases and writes candidate-bound evidence", async () => {
+  it("runs the exact nine local phases and writes candidate-bound evidence", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-desktop-workflows-gate-"));
     roots.push(root);
     const evidencePath = join(root, "gate.json");
@@ -116,7 +116,6 @@ describe("Desktop Workflows local candidate gate", () => {
       "typecheck",
       "full-vitest",
       "renderer-coverage",
-      "legacy-compatibility",
       "build",
       "electron-e2e",
       "responsive-layout",
@@ -129,7 +128,7 @@ describe("Desktop Workflows local candidate gate", () => {
         ...args,
       ],
     ));
-    expect(calls[6]).toEqual([
+    expect(calls[5]).toEqual([
       "pnpm",
       "playwright",
       "test",
@@ -138,8 +137,8 @@ describe("Desktop Workflows local candidate gate", () => {
       "tests/e2e/history-workbench.electron.spec.ts",
       "--workers=1",
     ]);
-    expect(calls[8]).toEqual(["pnpm", "package:current"]);
-    expect(calls[9]).toEqual(["pnpm", "desktop-workflows:scan"]);
+    expect(calls[7]).toEqual(["pnpm", "package:current"]);
+    expect(calls[8]).toEqual(["pnpm", "desktop-workflows:scan"]);
     expect(calls.map((call) => call.join(" ")).join("\n")).not.toMatch(
       /\bgh\b|git\s+push|workflow[_ -]?dispatch|curl|wget|https?:\/\//iu,
     );
@@ -151,7 +150,7 @@ describe("Desktop Workflows local candidate gate", () => {
       local_status: "LOCAL_PASS",
       schema_version: 1,
     });
-    expect(evidence.phases).toHaveLength(10);
+    expect(evidence.phases).toHaveLength(9);
     expect(evidence.phases.every(({ status }: { status: string }) => status === "PASS"))
       .toBe(true);
     expect((await readdir(dirname(evidencePath))).filter((entry) =>
@@ -218,7 +217,7 @@ describe("Desktop Workflows local candidate gate", () => {
         status: "FAIL",
       }]),
     });
-    expect(result.phases).toHaveLength(9);
+    expect(result.phases).toHaveLength(8);
   });
 
   it("rejects dirty and malformed candidates before running a phase", async () => {
@@ -296,6 +295,7 @@ describe("Desktop Workflows consolidated production scan", () => {
     {
       file: "apps/desktop/src/renderer/src/localization/catalogs.ts",
       label: "missing Chinese catalog key",
+      expectedError: "Desktop Workflows English and Chinese catalog parity is invalid",
       mutate: (source: string) => mutateAfter(
         source,
         "export const zhCN",
@@ -306,11 +306,13 @@ describe("Desktop Workflows consolidated production scan", () => {
     {
       file: "apps/desktop/src/renderer/src/App.tsx",
       label: "hard-coded Renderer copy",
+      expectedError: /Desktop Workflows hard-coded (?:accessible|visible) Renderer copy:/u,
       mutate: (source: string) => `${source}\nexport const Injected = () => <p aria-label="Injected label">Injected copy</p>;\n`,
     },
     {
       file: "apps/desktop/src/renderer/src/localization/core.ts",
       label: "fourth locale preference",
+      expectedError: "Desktop Workflows locale preferences must remain exactly system, en-US, zh-CN",
       mutate: (source: string) => source.replace(
         '  "zh-CN",\n]);',
         '  "zh-CN",\n  "fr-FR",\n]);',
@@ -319,37 +321,44 @@ describe("Desktop Workflows consolidated production scan", () => {
     {
       file: "apps/desktop/src/renderer/src/App.tsx",
       label: "duplicate Render Styles band",
+      expectedError: "Desktop Workflows route surfaces changed outside the reviewed workspace",
       mutate: duplicateRenderStyleWorkbench,
     },
     {
       file: "apps/desktop/src/renderer/src/App.tsx",
       label: "generic Renderer path authority",
+      expectedError: "Desktop Workflows generic IPC or path authority reached Renderer",
       mutate: (source: string) => `${source}\nvoid window.showOpenFilePicker();\n`,
     },
     {
       file: "apps/desktop/src/renderer/src/features/templates/TemplatePreview.tsx",
       label: "aggregate contracts in Renderer runtime",
+      expectedError: "Desktop Workflows aggregate contracts reached Renderer runtime",
       mutate: (source: string) =>
         `${source}\nimport { historyListQuerySchema } from "@onepix/contracts";\nvoid historyListQuerySchema;\n`,
     },
     {
       file: "apps/desktop/src/main/index.ts",
       label: "second production Renderer window",
+      expectedError: "Desktop Workflows production BrowserWindow construction changed",
       mutate: (source: string) => `${source}\nnew BrowserWindow({});\n`,
     },
     {
       file: "apps/desktop/src/utility/runtime.ts",
       label: "Python production runtime",
+      expectedError: "Desktop Workflows Python production runtime detected",
       mutate: (source: string) => `${source}\nspawn("python3", ["worker.py"]);\n`,
     },
     {
       file: "pnpm-workspace.yaml",
       label: "allowBuilds expansion",
-      mutate: (source: string) => `${source}  sharp: true\n`,
+      expectedError: "Desktop Workflows workspace allowBuilds changed",
+      mutate: (source: string) => source.replace("allowBuilds:\n", "allowBuilds:\n  sharp: true\n"),
     },
     {
       file: "apps/desktop/src/preload/api.ts",
       label: "History Preload method expansion",
+      expectedError: "Desktop Workflows History Preload method count changed",
       mutate: (source: string) => source.replace(
         "  history: {\n    deleteTask(",
         "  history: {\n    openPath(): Promise<void>;\n    deleteTask(",
@@ -358,6 +367,7 @@ describe("Desktop Workflows consolidated production scan", () => {
     {
       file: "apps/desktop/src/preload/api.ts",
       label: "Batch Preload method expansion",
+      expectedError: "Desktop Workflows Batch Preload method count changed",
       mutate: (source: string) => source.replace(
         "  batch: {\n    start(",
         "  batch: {\n    resume(): Promise<void>;\n    start(",
@@ -365,21 +375,25 @@ describe("Desktop Workflows consolidated production scan", () => {
     },
     {
       file: "apps/desktop/src/preload/api.ts",
-      label: "Render Style Preload method expansion",
+      label: "Task Resources Preload method expansion",
+      expectedError: "Desktop Workflows Task Resources Preload method count changed",
       mutate: (source: string) => source.replace(
-        "  renderStyles: {\n    create(",
-        "  renderStyles: {\n    openPath(): Promise<void>;\n    create(",
+        "  taskResources: {\n    settings(",
+        "  taskResources: {\n    openPath(): Promise<void>;\n    settings(",
       ),
     },
-  ])("rejects $label", async ({ file, mutate }) => {
+  ])("rejects $label", async ({ file, mutate, expectedError }) => {
     const target = join(repositoryRoot, file);
+    const original = await readFile(target, "utf8");
+    const mutation = mutate(original);
+    expect(mutation).not.toBe(original);
     await expect(scanDesktopWorkflowsProductionSources(repositoryRoot, {
       readText: async (path: string) => {
         const source = await readFile(path, "utf8");
-        return path === target ? mutate(source) : source;
+        return path === target ? mutation : source;
       },
       scanBaseline: async () => "pass",
-    })).rejects.toThrow(/Desktop Workflows/u);
+    })).rejects.toThrow(expectedError);
   });
 
   it("registers local-only gate and scan commands", async () => {
@@ -410,5 +424,54 @@ function mutateAfter(
 
 function duplicateRenderStyleWorkbench(source: string): string {
   const block = source.match(/\n      <RenderStyleWorkbench[\s\S]*?\n      \/>/u)?.[0];
-  return block === undefined ? source : source.replace(block, `${block}${block}`);
+  return block === undefined ? source : source.replace(block, `<>${block}${block}</>`);
+}
+
+describe("Desktop Workflows catalog parity", () => {
+  it("accepts identical catalog key sets in a different declaration order", () => {
+    expect(() => assertCatalogs(
+      catalogParityFixture(["alpha", "beta"], ["beta", "alpha"]),
+      "catalog-parity-control.ts",
+    )).not.toThrow();
+  });
+
+  it("accepts the exact current immutable catalog key sets", async () => {
+    const path = join(repositoryRoot, "apps/desktop/src/renderer/src/localization/catalogs.ts");
+    const source = await readFile(path, "utf8");
+    expect(() => assertCatalogs(source, path)).not.toThrow();
+  });
+
+  it.each([
+    { label: "duplicate English key", english: ["alpha", "alpha", "beta"], chinese: ["alpha", "beta"], locales: ["en-US", "zh-CN"] },
+    { label: "duplicate Chinese key", english: ["alpha", "beta"], chinese: ["alpha", "beta", "beta"], locales: ["en-US", "zh-CN"] },
+    { label: "missing English key", english: ["alpha"], chinese: ["alpha", "beta"], locales: ["en-US", "zh-CN"] },
+    { label: "missing Chinese key", english: ["alpha", "beta"], chinese: ["alpha"], locales: ["en-US", "zh-CN"] },
+    { label: "extra English key", english: ["alpha", "beta", "gamma"], chinese: ["alpha", "beta"], locales: ["en-US", "zh-CN"] },
+    { label: "extra Chinese key", english: ["alpha", "beta"], chinese: ["alpha", "beta", "gamma"], locales: ["en-US", "zh-CN"] },
+    { label: "extra locale key", english: ["alpha", "beta"], chinese: ["alpha", "beta"], locales: ["en-US", "zh-CN", "fr-FR"] },
+    { label: "missing locale key", english: ["alpha", "beta"], chinese: ["alpha", "beta"], locales: ["en-US"] },
+    { label: "duplicate locale key", english: ["alpha", "beta"], chinese: ["alpha", "beta"], locales: ["en-US", "zh-CN", "zh-CN"] },
+    { label: "unsupported locale key", english: ["alpha", "beta"], chinese: ["alpha", "beta"], locales: ["en-US", "fr-FR"] },
+    { label: "changed locale key order", english: ["alpha", "beta"], chinese: ["alpha", "beta"], locales: ["zh-CN", "en-US"] },
+  ])("rejects $label", ({ english, chinese, locales }) => {
+    expect(() => assertCatalogs(
+      catalogParityFixture(english, chinese, locales),
+      "catalog-parity-control.ts",
+    )).toThrow("Desktop Workflows English and Chinese catalog parity is invalid");
+  });
+});
+
+function catalogParityFixture(
+  english: readonly string[],
+  chinese: readonly string[],
+  locales: readonly string[] = ["en-US", "zh-CN"],
+): string {
+  const properties = (keys: readonly string[]) => keys
+    .map((key) => `${JSON.stringify(key)}: "fixture"`).join(",");
+  return `export const enUS = Object.freeze({${properties(english)}});
+` +
+    `export const zhCN = Object.freeze({${properties(chinese)}});
+` +
+    `export const messageCatalogs = Object.freeze({${properties(locales)}});
+`;
 }

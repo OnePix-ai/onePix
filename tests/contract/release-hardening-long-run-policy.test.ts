@@ -1,6 +1,13 @@
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FsEventStore, FsTaskStore } from "@onepix/persistence";
+import { taskRunSchema, taskEventPayloadSchema } from "@onepix/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  readTaskEventTail,
+  validateDesktopStores,
   createLongRunReport,
   createLongRunSchedule,
   RELEASE_HARDENING_LONG_RUN_PIPELINES,
@@ -44,6 +51,33 @@ function reportInput() {
 }
 
 describe("ReleaseHardening long-run policy", () => {
+  it("validates current task stores and diagnostics without reading damaged old tasks", async () => {
+    const home = await mkdtemp(join(tmpdir(), "onepix-long-run-layout-"));
+    try {
+      const root = join(home, ".onepix");
+      const currentTasks = join(root, "runtime-v1", "data", "tasks");
+      const oldTask = join(root, "data", "tasks", "task_current_store");
+      await mkdir(oldTask, { recursive: true });
+      await writeFile(join(oldTask, "run.json"), "broken old run");
+      await writeFile(join(oldTask, "events.ndjson"), "broken old events");
+      const taskId = "task_current_store";
+      const taskStore = new FsTaskStore(currentTasks);
+      await taskStore.saveRun(taskRunSchema.parse({ schema_version: 1, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", provider_invocation_scope: "direct", status: "cancelled", created_at: "2026-10-13T00:00:00Z", updated_at: "2026-10-13T00:00:00Z" }));
+      const eventStore = new FsEventStore(currentTasks);
+      for (let sequence = 0; sequence < 2; sequence += 1) {
+        await eventStore.append(taskId, taskEventPayloadSchema.parse({ kind: "pipeline", event: { pipeline_id: "standard", pipeline_version: "1.0.0", schema_version: 1, sequence, timestamp: "2026-10-13T00:00:00Z", type: "pipeline.started" } }));
+      }
+      let calls = 0;
+      const page = { evaluate: async () => calls++ === 0
+        ? { items: [], page_size: 100, stats: { total: 0 }, total: 0, total_pages: 0 }
+        : { summary: { task_id: taskId, status: "cancelled" } } };
+      await expect(validateDesktopStores(root, [taskId], page)).resolves.toEqual({ artifacts: true, checkpoints: true, events: true, history: true });
+      await expect(readTaskEventTail(root, taskId)).resolves.toBe("pipeline.started>pipeline.started");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("defines five warmups, thirty serial tasks, ten cancellation/resume exercises, and three restarts", () => {
     expect(RELEASE_HARDENING_LONG_RUN_PROTOCOL).toEqual({
       cancel_cycles: 10,

@@ -1,3 +1,4 @@
+import { storageContractCommitPort } from "./fixtures/binding-commit-port.js";
 import {
   mkdtemp,
   readFile,
@@ -135,10 +136,21 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
     await rm(tasksRoot, { force: true, recursive: true });
   });
 
+  it("refuses binding document writes without the installed commit lease port", async () => {
+    const original = '{"bindings":[],"schema_version":2}\n';
+    const path = join(tasksRoot, "direct-media-bindings.json");
+    await writeFile(path, original);
+    const persistence = new FsDirectMediaTaskBindingPersistence(tasksRoot);
+
+    await expect(persistence.update(() => ({ bindings: ["foreign"], schema_version: 2 })))
+      .rejects.toMatchObject({ code: "STORAGE_FAILED" });
+    expect(await readFile(path, "utf8")).toBe(original);
+  });
+
   it("persists in the dedicated document without disturbing workflow bindings", async () => {
     const workflowPath = join(tasksRoot, "workflow-task-bindings.json");
     await writeFile(workflowPath, "workflow-owned\n", "utf8");
-    const persistence = new FsDirectMediaTaskBindingPersistence(tasksRoot);
+    const persistence = new FsDirectMediaTaskBindingPersistence(tasksRoot, storageContractCommitPort());
 
     await persistence.update(() => ({ bindings: [], schema_version: 1 }));
 
@@ -149,6 +161,23 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
     await expect(readFile(workflowPath, "utf8")).resolves.toBe("workflow-owned\n");
   });
 
+  it("refuses lost commit admission and final synchronous authority without replacing the original", async () => {
+    const path = join(tasksRoot, "direct-media-bindings.json");
+    const original = '{"bindings":[],"schema_version":2}\n';
+    await writeFile(path, original);
+    for (const failure of ["admission", "final"] as const) {
+      let verifications = 0;
+      let assertions = 0;
+      const port = storageContractCommitPort({
+        verify: async () => { if (++verifications === 3 && failure === "admission") throw Error("lost_original_owner"); },
+        assertActive: () => { if (++assertions === 3 && failure === "final") throw Error("lost_document_lease"); },
+      });
+      await expect(new FsDirectMediaTaskBindingPersistence(tasksRoot, port).update(() => ({ bindings: ["replacement"], schema_version: 2 })))
+        .rejects.toMatchObject({ code: "STORAGE_FAILED" });
+      expect(await readFile(path, "utf8")).toBe(original);
+    }
+  });
+
   it("rejects duplicate JSON keys before a binding store can observe overwritten data", async () => {
     await writeFile(
       join(tasksRoot, BINDINGS_FILE),
@@ -156,7 +185,7 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
       "utf8",
     );
 
-    const failure = new FsDirectMediaTaskBindingPersistence(tasksRoot).load();
+    const failure = new FsDirectMediaTaskBindingPersistence(tasksRoot, storageContractCommitPort()).load();
 
     await expect(failure).rejects.toMatchObject({ code: "STORAGE_FAILED" });
   });
@@ -165,7 +194,7 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
     const rounds = Array.from({ length: 20 }, (_, index) => index);
 
     await Promise.all(rounds.map((index) =>
-      new FsDirectMediaTaskBindingPersistence(tasksRoot).update((current) => {
+      new FsDirectMediaTaskBindingPersistence(tasksRoot, storageContractCommitPort()).update((current) => {
         const document = current as { bindings?: number[] } | undefined;
         return {
           bindings: [...(document?.bindings ?? []), index],
@@ -174,14 +203,14 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
       })
     ));
 
-    await expect(new FsDirectMediaTaskBindingPersistence(tasksRoot).load())
+    await expect(new FsDirectMediaTaskBindingPersistence(tasksRoot, storageContractCommitPort()).load())
       .resolves.toEqual({ bindings: rounds, schema_version: 1 });
   });
 
   it("preserves 20 concurrent binding, transition, and observed completion rounds", async () => {
     const inputs = Array.from({ length: 20 }, (_, index) => bindInput(index));
     const createStore = () => new DefaultDirectMediaTaskBindingStore(
-      new FsDirectMediaTaskBindingPersistence(tasksRoot),
+      new FsDirectMediaTaskBindingPersistence(tasksRoot, storageContractCommitPort()),
       { isDurable: async () => true },
     );
 
@@ -201,12 +230,12 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
       },
     })));
 
-    await expect(new FsDirectMediaTaskBindingPersistence(tasksRoot).load())
+    await expect(new FsDirectMediaTaskBindingPersistence(tasksRoot, storageContractCommitPort()).load())
       .resolves.toEqual({ bindings: [], schema_version: 2 });
   }, 15_000);
 
   it("rejects symlink replacement without exposing outside content", async () => {
-    const persistence = new FsDirectMediaTaskBindingPersistence(tasksRoot);
+    const persistence = new FsDirectMediaTaskBindingPersistence(tasksRoot, storageContractCommitPort());
     await persistence.update(() => ({ bindings: [], schema_version: 1 }));
     const path = join(tasksRoot, BINDINGS_FILE);
     const outside = join(tasksRoot, "outside.json");

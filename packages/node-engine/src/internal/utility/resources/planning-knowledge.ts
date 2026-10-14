@@ -1,0 +1,239 @@
+import { createHash } from "node:crypto";
+import { agentCitationSchema, agentKnowledgeQueryReportSchema, type AgentCitationV1, type AgentGoalRequestV1 } from "@onepix/agent-contracts";
+import { canonicalCreationValue, unwrapResource, type ResourceAccessContext } from "@onepix/application";
+import { sameResourceRevision, type ResourceCatalogCursor, type ResourceRevisionRef } from "@onepix/domain";
+import { CreationResourceSourceReader, knowledgeResourceBodySchema } from "@onepix/library-management";
+import type { createDesktopCreationResourceSources } from "./sources.js";
+type SharedPlanningCitation = Extract<AgentCitationV1, {
+  kind: "shared_resource";
+}>;
+const CATALOG_PAGE_SIZE = 16;
+const MAX_CATALOG_PAGES = 16;
+const MAX_DOCUMENTS = 128;
+const MAX_CITATIONS = 16;
+const MAX_CITATION_BYTES = 128 * 1024;
+const QUERY_BYTES = 2048;
+
+/** Queries the same exact Knowledge owners used by current pages; this publishes no index or resource. */
+export async function loadPlanningKnowledge(input: {
+  readonly host: Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
+  readonly access: ResourceAccessContext;
+  readonly goal: string;
+  readonly constraints: AgentGoalRequestV1["constraints"];
+  readonly signal: AbortSignal;
+  readonly check: () => Promise<void>;
+}) {
+  const {
+    host,
+    access,
+    signal,
+    check
+  } = input;
+  const encoder = new TextEncoder();
+  const clip = (text: string, maximum: number) => {
+    let retained = "";
+    let retainedBytes = 0;
+    for (const character of text) {
+      const bytes = encoder.encode(character).byteLength;
+      if (retainedBytes + bytes > maximum) break;
+      retained += character;
+      retainedBytes += bytes;
+    }
+    return retained;
+  };
+  const constraintText = canonicalCreationValue(input.constraints);
+  const constraintQuery = clip(constraintText, 768);
+  const goalQuery = clip(input.goal, QUERY_BYTES - encoder.encode(constraintQuery).byteLength - 1);
+  const query = `${goalQuery}\n${constraintQuery}`;
+  const queryTruncated = goalQuery !== input.goal || constraintQuery !== constraintText;
+  const reader = new CreationResourceSourceReader({
+    toolkit: host.toolkit,
+    bytesDigest: host.bytesDigest
+  });
+  const ranked: {
+    citation: SharedPlanningCitation;
+    score: number;
+    key: string;
+  }[] = [];
+  const selected: ResourceRevisionRef[] = [];
+  let cursor: ResourceCatalogCursor | undefined;
+  let pages = 0;
+  let scanned = 0;
+  let documents = 0;
+  let unavailable = 0;
+  let partialIndexes = 0;
+  let total = 0;
+  let remainingHits = 0;
+  do {
+    signal.throwIfAborted();
+    await check();
+    const page = unwrapResource(await reader.discover(access, {
+      scope: access.task_scope,
+      kinds: ["knowledge"],
+      query: "",
+      lifecycle: "live",
+      defaults_only: false,
+      limit: CATALOG_PAGE_SIZE,
+      ...(cursor ? {
+        cursor
+      } : {})
+    }));
+    await check();
+    pages += 1;
+    total = page.total_count;
+    for (const descriptor of page.items) {
+      signal.throwIfAborted();
+      scanned += 1;
+      const ref = descriptor.status.effective_ref;
+      if (!ref) {
+        unavailable += 1;
+        continue;
+      }
+      const choice = unwrapResource(await reader.select(access, {
+        kind: "exact",
+        ref
+      }));
+      if (!choice || !sameResourceRevision(choice.ref, ref)) throw Error("planning_knowledge_source_changed");
+      const revision = unwrapResource(await host.knowledge.readRevision(access, ref));
+      if (!revision || !sameResourceRevision(revision.metadata.ref, ref)) throw Error("planning_knowledge_source_changed");
+      const body = knowledgeResourceBodySchema.parse(revision.body);
+      if (body.subtype !== "document") {
+        unavailable += 1;
+        continue;
+      }
+      const stages = revision.metadata.applicability.stages;
+      if (stages.length && !stages.includes("brief")) {
+        unavailable += 1;
+        continue;
+      }
+      documents += 1;
+      const result = unwrapResource(await host.knowledge.search(access, ref, {
+        query,
+        limit: 8
+      }));
+      await check();
+      if (!sameResourceRevision(result.ref, ref)) throw Error("planning_knowledge_source_changed");
+      selected.push(ref);
+      if (!result.indexed) {
+        partialIndexes += 1;
+        continue;
+      }
+      if (result.next_cursor) remainingHits += result.total_count - result.offset - result.items.length;
+      for (const hit of result.items) {
+        if (!sameResourceRevision(hit.citation.resource_ref, ref) || hit.citation.source_digest !== body.source.snapshot.digest || !body.sections.some(section => section.id === hit.citation.section_id) || createHash("sha256").update(hit.text).digest("hex") !== hit.citation.chunk_digest) {
+          throw Error("planning_knowledge_source_changed");
+        }
+        const citation = agentCitationSchema.parse({
+          kind: "shared_resource",
+          schema_version: 1,
+          display_label: revision.metadata.name,
+          scope: ref.scope.kind === "global" ? {
+            kind: "user",
+            id: "global"
+          } : {
+            kind: "project",
+            id: ref.scope.project_id
+          },
+          supplied_text: hit.text,
+          metadata: {
+            source_digest: body.source.snapshot.digest,
+            origin: body.source.origin,
+            usage: body.source.usage,
+            interpretation: body.interpretation,
+            evidence: body.evidence,
+            captured_at: body.source.captured_at,
+            attribution: body.source.attribution
+          },
+          proof: {
+            kind: "indexed_excerpt",
+            resource_ref: ref,
+            section_id: hit.citation.section_id,
+            chunk_id: hit.citation.chunk_id,
+            chunk_digest: hit.citation.chunk_digest,
+            source_digest: hit.citation.source_digest
+          }
+        });
+        if (!("kind" in citation)) throw Error("planning_knowledge_source_changed");
+        ranked.push({
+          citation,
+          score: hit.score,
+          key: canonicalCreationValue(citation)
+        });
+      }
+      ranked.sort((left, right) => right.score - left.score || left.key.localeCompare(right.key, "en"));
+      if (ranked.length > MAX_CITATIONS) {
+        remainingHits += ranked.length - MAX_CITATIONS;
+        ranked.length = MAX_CITATIONS;
+      }
+      if (documents >= MAX_DOCUMENTS) break;
+    }
+    const processed = scanned - page.offset;
+    cursor = processed < page.items.length ? {
+      schema_version: 1,
+      scope: page.scope,
+      query_digest: page.query_digest,
+      system_inventory_digest: page.system_inventory_digest,
+      catalog_revision: page.catalog_revision,
+      offset: scanned
+    } : page.next_cursor;
+    if (documents >= MAX_DOCUMENTS) break;
+  } while (cursor && pages < MAX_CATALOG_PAGES);
+  for (const ref of selected) {
+    const current = unwrapResource(await reader.select(access, {
+      kind: "exact",
+      ref
+    }));
+    if (!current || !sameResourceRevision(current.ref, ref)) throw Error("planning_knowledge_source_changed");
+  }
+  await check();
+  const citations: SharedPlanningCitation[] = [];
+  let retainedBytes = 0;
+  for (const item of ranked) {
+    const bytes = encoder.encode(item.key).byteLength;
+    if (retainedBytes + bytes > MAX_CITATION_BYTES) {
+      remainingHits += 1;
+      continue;
+    }
+    retainedBytes += bytes;
+    citations.push(item.citation);
+  }
+  const report = agentKnowledgeQueryReportSchema.parse({
+    schema_version: 1,
+    query_digest: createHash("sha256").update(query).digest("hex"),
+    query_truncated: queryTruncated,
+    catalog: {
+      pages,
+      scanned,
+      total,
+      complete: !cursor && scanned === total,
+      ...(cursor ? {
+        next_cursor: cursor
+      } : {})
+    },
+    documents: {
+      eligible: documents,
+      queried: documents,
+      indexed: documents - partialIndexes,
+      searched: documents - partialIndexes,
+      ineligible: unavailable,
+      unindexed: partialIndexes
+    },
+    supplied_count: citations.length,
+    remaining_hits: remainingHits,
+    remaining_hits_lower_bound: Boolean(cursor) || partialIndexes > 0
+  });
+  return {
+    citations,
+    report,
+    recheck: async () => {
+      for (const ref of selected) {
+        const current = unwrapResource(await reader.select(access, {
+          kind: "exact",
+          ref
+        }));
+        if (!current || !sameResourceRevision(current.ref, ref)) throw Error("planning_knowledge_source_changed");
+      }
+      await check();
+    }
+  };
+}

@@ -29,6 +29,7 @@ export async function generateContent(
   }
   const generated = standardNarrationArraySchema.safeParse(
     await services.content.narrations({
+      task_id: context.task_id,
       max_words: input.narration_max_words,
       min_words: input.narration_min_words,
       n_scenes: input.n_scenes,

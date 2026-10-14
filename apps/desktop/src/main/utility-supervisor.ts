@@ -1,3 +1,4 @@
+import { workspaceBridgeCommandSchema, type WorkspaceBridgeCommand } from "../shared/workspace-bridge.js";
 import {
   providerRemovalReservationIdSchema,
   utilityCommandSchema,
@@ -14,6 +15,7 @@ import { externalSearchBridgeCommandSchema } from "../shared/external-search-bri
 
 export interface UtilityChild {
   postMessage(message: UtilityCommand): void;
+  transferWorkspacePort?(command: WorkspaceBridgeCommand, port: UtilityTransferPort): void;
   transferBrowserResearchPort(
     command: BrowserResearchBridgeCommand,
     port: UtilityTransferPort,
@@ -65,7 +67,7 @@ export interface SupervisorTimer {
   setTimeout(callback: () => void, delayMs: number): unknown;
 }
 
-export type UtilitySupervisorState = "crashed" | "failed" | "running" | "stopped";
+export type UtilitySupervisorState = "crashed" | "draining" | "failed" | "running" | "stopped";
 
 export interface UtilitySupervisorDependencies {
   clock: SupervisorClock;
@@ -80,13 +82,11 @@ const CRASH_LIMIT = 5;
 const CRASH_WINDOW_MS = 60_000;
 const MAX_RESTART_DELAY_MS = 30_000;
 const FIRST_DELAYED_RESTART_MS = 1_000;
-const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 1_500;
-const KILL_EXIT_TIMEOUT_MS = 500;
 
 interface ShutdownWaiter {
   readonly child: UtilityChild;
-  readonly promise: Promise<void>;
-  resolve(): void;
+  readonly promise: Promise<number | null>;
+  resolve(code: number | null): void;
   settled: boolean;
 }
 
@@ -143,7 +143,7 @@ export class UtilitySupervisor {
   }
 
   start(): void {
-    if (this.#state === "running" || this.#gracefulShutdown !== undefined) {
+    if (this.#state === "running" || this.#state === "draining" || this.#gracefulShutdown !== undefined) {
       return;
     }
 
@@ -173,6 +173,7 @@ export class UtilitySupervisor {
       parsed.type === "render.bridge" ||
       parsed.type === "credential.bridge" ||
       parsed.type === "browser.research.bridge" ||
+      parsed.type === "workspace.bridge" ||
       parsed.type === "external.search.bridge"
     ) {
       throw new Error(`Use a transfer method for ${parsed.type}`);
@@ -235,10 +236,17 @@ export class UtilitySupervisor {
       throw new Error("Expected render.bridge command");
     }
     const child = this.#child;
-    if (this.#state !== "running" || child === undefined) {
+    if ((this.#state !== "running" && this.#state !== "draining") || child === undefined) {
       throw new Error("Utility process is not running");
     }
     child.transferRenderPort(parsed, port);
+  }
+
+  transferWorkspacePort(command: UtilityCommand, port: UtilityTransferPort): void {
+    const parsed = workspaceBridgeCommandSchema.parse(command), child = this.#child;
+    if (this.#state !== "running" || !this.#ready || !child?.transferWorkspacePort) throw new Error("Utility process is not ready");
+    child.transferWorkspacePort(parsed, port);
+    if (this.#state !== "running" || !this.#ready || this.#child !== child) throw new Error("Utility generation changed during workspace transfer");
   }
 
   transferBrowserResearchPort(
@@ -384,11 +392,10 @@ export class UtilitySupervisor {
 
     const operation = this.#runGracefulShutdown(parsed);
     this.#gracefulShutdown = operation;
-    void operation.finally(() => {
-      if (this.#gracefulShutdown === operation) {
-        this.#gracefulShutdown = undefined;
-      }
-    });
+    const finished = () => {
+      if (this.#gracefulShutdown === operation) this.#gracefulShutdown = undefined;
+    };
+    void operation.then(finished, finished);
     return operation;
   }
 
@@ -412,7 +419,7 @@ export class UtilitySupervisor {
     this.#ready = false;
     this.#state = "running";
     try {
-      const disposer = child.onExit(() => this.#handleChildExit(child));
+      const disposer = child.onExit(code => this.#handleChildExit(child, code));
       if (this.#state === "running" && this.#child === child) {
         this.#currentExitDisposer = disposer;
       } else {
@@ -450,9 +457,11 @@ export class UtilitySupervisor {
     child.postMessage(command);
   }
 
-  #handleChildExit(child: UtilityChild): void {
+  #handleChildExit(child: UtilityChild, code: number | null): void {
     if (this.#shutdownWaiter?.child === child) {
-      this.#finalizeStoppedChild(child);
+      this.#state = code === 0 ? "stopped" : "failed";
+      if (code !== 0) this.#interruptActiveRequests();
+      this.#finalizeStoppedChild(child, code);
       return;
     }
     if (this.#state !== "running" || child !== this.#child) {
@@ -523,7 +532,7 @@ export class UtilitySupervisor {
   }
 
   #handleChildMessage(child: UtilityChild, value: unknown): void {
-    if (this.#state !== "running" || child !== this.#child) {
+    if ((this.#state !== "running" && this.#state !== "draining") || child !== this.#child) {
       return;
     }
 
@@ -559,15 +568,15 @@ export class UtilitySupervisor {
         this.#reportInvalidMessage();
         return;
       }
-      this.#ready = true;
+      if (this.#state === "running") this.#ready = true;
     } else if (parsed.data.type === "health.pong") {
       if (parsed.data.request_id !== this.#healthProbeId) {
         this.#reportInvalidMessage();
         return;
       }
-      this.#ready = true;
+      if (this.#state === "running") this.#ready = true;
     }
-    if (this.#ready && !this.#notifyGenerationReady()) {
+    if (this.#state === "running" && this.#ready && !this.#notifyGenerationReady()) {
       return;
     }
     this.#publish(parsed.data);
@@ -697,7 +706,7 @@ export class UtilitySupervisor {
       return true;
     }
     try {
-      const disposer = child.onExit(() => this.#handleChildExit(child));
+      const disposer = child.onExit(code => this.#handleChildExit(child, code));
       if (this.#child === child) {
         this.#currentExitDisposer = disposer;
         return true;
@@ -792,83 +801,31 @@ export class UtilitySupervisor {
     this.#cancelRestart();
     this.#ready = false;
     this.#healthProbeId = undefined;
-    this.#state = "stopped";
-    this.#activeRequests.clear();
-    this.#notifyGenerationDisposed();
-
+    // New commands stop here; accepted generation events and service ports remain live.
+    this.#state = "draining";
     const child = this.#child;
     if (child === undefined) {
+      this.#state = "stopped";
       this.#cleanupResources();
       return;
     }
-
     const waiter = this.#createShutdownWaiter(child);
-    try {
-      child.postMessage(command);
-    } catch {
-      // A failed graceful request falls through to the bounded kill path.
-    }
-
-    if (await this.#waitForExit(waiter, GRACEFUL_SHUTDOWN_TIMEOUT_MS)) {
-      return;
-    }
-
-    if (this.#child === child) {
-      try {
-        child.kill();
-      } catch {
-        // The bounded exit wait still releases local listener ownership.
-      }
-    }
-    if (await this.#waitForExit(waiter, KILL_EXIT_TIMEOUT_MS)) {
-      return;
-    }
-    // Keep the exit listener and child reference: a later exit or explicit
-    // process-exit abandonment owns final cleanup.
+    let requested = true;
+    try { child.postMessage(command); }
+    catch { requested = false; }
+    const code = await waiter.promise;
+    if (!requested || code !== 0) throw new Error("Utility original drain was not confirmed");
   }
 
   #createShutdownWaiter(child: UtilityChild): ShutdownWaiter {
-    let resolvePromise = (): void => undefined;
-    const promise = new Promise<void>((resolve) => {
-      resolvePromise = resolve;
-    });
-    const waiter: ShutdownWaiter = {
-      child,
-      promise,
-      resolve: resolvePromise,
-      settled: false,
-    };
+    let resolvePromise!: (code: number | null) => void;
+    const promise = new Promise<number | null>(resolve => { resolvePromise = resolve; });
+    const waiter: ShutdownWaiter = { child, promise, resolve: resolvePromise, settled: false };
     this.#shutdownWaiter = waiter;
     return waiter;
   }
 
-  async #waitForExit(waiter: ShutdownWaiter, timeoutMs: number): Promise<boolean> {
-    if (waiter.settled) {
-      return true;
-    }
-
-    let timeoutHandle: unknown;
-    let timeoutScheduled = false;
-    try {
-      const timeout = new Promise<false>((resolve) => {
-        timeoutHandle = this.#dependencies.timer.setTimeout(() => resolve(false), timeoutMs);
-        timeoutScheduled = true;
-      });
-      return await Promise.race([waiter.promise.then(() => true), timeout]);
-    } catch {
-      return false;
-    } finally {
-      if (timeoutScheduled) {
-        try {
-          this.#dependencies.timer.clearTimeout(timeoutHandle);
-        } catch {
-          // A settled timeout cannot regain shutdown ownership.
-        }
-      }
-    }
-  }
-
-  #finalizeStoppedChild(child: UtilityChild): void {
+  #finalizeStoppedChild(child: UtilityChild, code: number | null = null): void {
     this.#ready = false;
     this.#healthProbeId = undefined;
     this.#notifyGenerationDisposed();
@@ -879,10 +836,11 @@ export class UtilitySupervisor {
     this.#detachCurrentExitListener();
     this.#retryDeferredMessageDisposers();
     this.#retryDeferredExitDisposers();
-    this.#settleShutdownWaiter(child);
+    this.#activeRequests.clear();
+    this.#settleShutdownWaiter(child, code);
   }
 
-  #settleShutdownWaiter(child?: UtilityChild): void {
+  #settleShutdownWaiter(child?: UtilityChild, code: number | null = null): void {
     const waiter = this.#shutdownWaiter;
     if (waiter === undefined || (child !== undefined && waiter.child !== child)) {
       return;
@@ -890,7 +848,7 @@ export class UtilitySupervisor {
     this.#shutdownWaiter = undefined;
     if (!waiter.settled) {
       waiter.settled = true;
-      waiter.resolve();
+      waiter.resolve(code);
     }
   }
 
@@ -913,7 +871,6 @@ function isProviderReferenceAdmission(command: UtilityCommand): boolean {
     command.type === "task.resume" ||
     command.type === "batch.start" ||
     command.type === "agent.plan" ||
-    command.type === "agent.render-style-propose" ||
     command.type === "agent.approve-and-start" ||
     command.type === "provider.test" ||
     command.type === "provider.model-refresh" ||

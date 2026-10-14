@@ -1,5 +1,7 @@
 import {
   sanitizeJsonValue,
+  pipelineTerminalCaptureSchema,
+  type PipelineTerminalCapturePort,
   type Clock,
   type JsonObject,
   type JsonValue,
@@ -12,11 +14,15 @@ import {
   type TraceSink,
 } from "@onepix/application";
 import {
+  creationCompositionPipelineStages,
+  assetAnalysisPipelineStages,
   audioTranscriptionPipelineStages,
   digitalHumanPipelineStages,
   imageToVideoPipelineStages,
   onePixErrorRecordSchema,
   pipelineEventSchema,
+  pipelineReviewSchema,
+  type PipelineReviewV1,
   pipelineRequestSchema,
   pipelineStageSchema,
   pipelineStages,
@@ -45,6 +51,7 @@ import { decideRetry } from "./retry.js";
 import { isSinkDeliveryError, SinkDeliveryError, TraceWriter } from "./trace.js";
 
 export interface PipelineRunnerDependencies {
+  readonly terminalCapture?: PipelineTerminalCapturePort;
   readonly checkpointStore: CheckpointStore;
   readonly clock: Clock;
   readonly pipelineEventSink: PipelineEventSink;
@@ -79,7 +86,7 @@ export interface PipelineResumeRequest<
   readonly taskId: TaskId;
 }
 
-export interface PipelineRunResult<Output extends JsonValue> {
+export interface PipelineCompletedResult<Output extends JsonValue> {
   readonly completed_stages: readonly PipelineStage[];
   readonly output: Output;
   readonly schema_version: 1;
@@ -87,12 +94,23 @@ export interface PipelineRunResult<Output extends JsonValue> {
   readonly task_id: TaskId;
 }
 
-export const pipelineRunResultSchema = z
+export interface PipelineReviewResult {
+  readonly completed_stages: readonly PipelineStage[];
+  readonly review: PipelineReviewV1;
+  readonly schema_version: 1;
+  readonly status: "awaiting_review";
+  readonly task_id: TaskId;
+}
+export type PipelineRunResult<Output extends JsonValue> = PipelineCompletedResult<Output> | PipelineReviewResult;
+
+const pipelineCompletedResultSchema = z
   .object({
     completed_stages: z.array(pipelineStageSchema).min(1)
       .superRefine((stages, context) => {
         const recognized = [
           pipelineStages,
+          creationCompositionPipelineStages,
+          assetAnalysisPipelineStages,
           digitalHumanPipelineStages,
           imageToVideoPipelineStages,
           audioTranscriptionPipelineStages,
@@ -116,6 +134,12 @@ export const pipelineRunResultSchema = z
   })
   .strict();
 
+export const pipelineRunResultSchema = z.discriminatedUnion("status", [
+  pipelineCompletedResultSchema,
+  z.object({ schema_version: z.literal(1), status: z.literal("awaiting_review"), task_id: taskIdSchema,
+    completed_stages: z.array(pipelineStageSchema).min(1), review: pipelineReviewSchema }).strict(),
+]);
+
 type UnsequencedPipelineEvent = PipelineEventV1 extends infer Event
   ? Event extends unknown
     ? Omit<Event, "schema_version" | "sequence" | "timestamp">
@@ -133,8 +157,10 @@ interface ExecutionState<
 > {
   readonly context: Context;
   readonly checkpointSource: JsonObject | undefined;
+  readonly resumeCheckpoint?: PipelineCheckpointV1;
   readonly externalTaskRefs: Record<string, string>;
   readonly requestSha256: string;
+  readonly originalRequest: PipelineRequestV1 | undefined;
   readonly runtime: PipelineStepRuntime;
   readonly runtimeState: RuntimeState;
   readonly services: Services;
@@ -169,6 +195,7 @@ const storageLoadError: OnePixErrorRecord = Object.freeze({
 
 export class PipelineRunner {
   readonly #checkpointStore: CheckpointStore;
+  readonly #terminalCapture: PipelineTerminalCapturePort | undefined;
   readonly #clock: Clock;
   readonly #pipelineEventSink: PipelineEventSink;
   readonly #requestHasher: RequestHasher;
@@ -176,6 +203,7 @@ export class PipelineRunner {
   readonly #traceSink: TraceSink;
 
   constructor({
+    terminalCapture,
     checkpointStore,
     clock,
     pipelineEventSink,
@@ -184,6 +212,7 @@ export class PipelineRunner {
     traceSink,
   }: PipelineRunnerDependencies) {
     this.#checkpointStore = checkpointStore;
+    this.#terminalCapture = terminalCapture;
     this.#clock = clock;
     this.#pipelineEventSink = pipelineEventSink;
     this.#requestHasher = requestHasher;
@@ -225,6 +254,7 @@ export class PipelineRunner {
         context,
         externalTaskRefs: {},
         requestSha256,
+        originalRequest: request,
         runtime,
         runtimeState,
         services,
@@ -275,6 +305,12 @@ export class PipelineRunner {
       }
     }
 
+    let originalRequest: PipelineRequestV1 | undefined = saved.original_request;
+    if (this.#terminalCapture) {
+      originalRequest = saved.original_request ?? parseRequest(validatedDefinition, input ?? saved.context.input);
+      validatedDefinition.inputSchema.parse(originalRequest.input);
+      if (await this.#hashRequest(originalRequest) !== saved.request_sha256) throw Error("Terminal capture cannot recover the original request");
+    }
     const context = validatedDefinition.contextSchema.parse(saved.context);
     const { runtime, runtimeState } = createRuntime(parsedTaskId);
     throwIfCancelled(signal);
@@ -285,9 +321,11 @@ export class PipelineRunner {
       "pipeline.resumed",
       {
         checkpointSource: saved.context,
+        resumeCheckpoint: saved,
         context,
         externalTaskRefs: { ...saved.external_task_refs },
         requestSha256: saved.request_sha256,
+        originalRequest,
         runtime,
         runtimeState,
         services,
@@ -358,6 +396,7 @@ export class PipelineRunner {
         pipeline_id: definition.id,
         pipeline_version: definition.version,
         request_sha256: state.requestSha256,
+        ...(state.originalRequest ? { original_request: state.originalRequest } : {}),
         schema_version: 1,
         task_id: taskId,
         updated_at: this.#clock.now().toISOString(),
@@ -377,6 +416,19 @@ export class PipelineRunner {
         checkpointFailures.add(error);
       });
       return publication;
+    };
+
+    const reviewCheckpoint = async (checkpoint: PipelineCheckpointV1): Promise<PipelineReviewResult | undefined> => {
+      if (!definition.afterCheckpoint || checkpoint.next_stage === null) return undefined;
+      if (!checkpoint.original_request) throw workflowFailure("Review checkpoint requires the original request");
+      const response = await definition.afterCheckpoint(checkpoint, state.services, signal);
+      throwIfCancelled(signal);
+      if (response === undefined) return undefined;
+      const review = pipelineReviewSchema.parse(response);
+      if (review.request_digest !== state.requestSha256) throw workflowFailure("Review request identity does not match checkpoint");
+      await trace.append("pipeline.awaiting_review", { phase_id: review.phase_id, task_id: taskId });
+      await emit({ type: "pipeline.awaiting_review", review });
+      return { schema_version: 1, status: "awaiting_review", task_id: taskId, completed_stages: [...completedStages], review };
     };
 
     const drainCheckpointQueue = async (): Promise<void> => {
@@ -482,6 +534,7 @@ export class PipelineRunner {
     };
 
     try {
+      if (this.#terminalCapture && startEvent === "pipeline.started") await publishCheckpoint(createCheckpoint(null, definition.steps[0]!.id));
       await emit({
         pipeline_id: definition.id,
         pipeline_version: definition.version,
@@ -494,6 +547,10 @@ export class PipelineRunner {
       });
       throwIfCancelled(signal);
 
+      if (state.resumeCheckpoint) {
+        const review = await reviewCheckpoint(state.resumeCheckpoint);
+        if (review) return review;
+      }
       for (let index = state.startIndex; index < definition.steps.length; index += 1) {
         const step = definition.steps[index];
         if (step === undefined) {
@@ -559,11 +616,14 @@ export class PipelineRunner {
 
         await drainCheckpointQueue();
         const nextStage = definition.steps[index + 1]?.id ?? null;
-        await publishCheckpoint(createCheckpoint(step.id, nextStage));
+        const checkpoint = createCheckpoint(step.id, nextStage);
+        await publishCheckpoint(checkpoint);
         throwIfCancelled(signal);
         completedStages.push(step.id);
         await emit({ stage: step.id, type: "stage.completed" });
         await trace.append("stage.completed", { stage: step.id, task_id: taskId });
+        const review = await reviewCheckpoint(checkpoint);
+        if (review) return review;
       }
 
       throwIfCancelled(signal);
@@ -578,6 +638,12 @@ export class PipelineRunner {
       };
       pipelineRunResultSchema.parse(result);
       throwIfCancelled(signal);
+      if (this.#terminalCapture) {
+        const checkpoint = await this.#checkpointStore.load(taskId);
+        if (!checkpoint || !state.originalRequest) throw Error("Original terminal checkpoint is unavailable");
+        await this.#terminalCapture.capture(pipelineTerminalCaptureSchema.parse({ schema_version: 1, request: state.originalRequest, request_digest: state.requestSha256, checkpoint, output: result.output }), signal);
+        throwIfCancelled(signal);
+      }
       await trace.append("pipeline.completed", { task_id: taskId });
       await emit({ output: result.output, type: "pipeline.completed" });
       await drainCheckpointQueue();

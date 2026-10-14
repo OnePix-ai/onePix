@@ -73,7 +73,7 @@ fn lease_child_times_out_and_releases_the_kernel_lock() {
         .stdin
         .as_mut()
         .unwrap()
-        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
+        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
         .unwrap();
     let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut transcript = String::new();

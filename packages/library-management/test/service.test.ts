@@ -39,24 +39,6 @@ function memory(overrides: Record<string, unknown> = {}): ManagedLibraryRecordV1
   } as ManagedLibraryRecordV1;
 }
 
-function manifest() {
-  return {
-    allowed_tools: [],
-    execution: {
-      allowed_commands: [{ id: "library.read", version: "1.0.0" }],
-      completion_artifact_kinds: ["configuration-receipt"],
-      max_retries: 1,
-      max_turns: 8,
-      worker_role: "library-notes-worker",
-    },
-    id: "library.notes",
-    input_schema: { type: "object" as const },
-    instructions: "Summarize the supplied library entry.",
-    output_schema: { type: "object" as const },
-    schema_version: 1 as const,
-    version: "1.0.0",
-  };
-}
 
 function compiledWebResearchBundle(content = "---\nname: web-research\ndescription: Research public sources.\n---\n# Research\n") {
   return {
@@ -99,7 +81,7 @@ function skill(overrides: Record<string, unknown> = {}): ManagedSkillRecordV2 {
     created_at: AT,
     id: "skill.library-notes",
     kind: "skill",
-    definition: { kind: "manifest-v1", manifest: manifest() },
+    definition: { kind: "bundle-v2", bundle: compiledWebResearchBundle() },
     origin: "agent-created",
     revision: 0,
     schema_version: 1,
@@ -494,8 +476,8 @@ describe("LibraryManagementService Agent approval policy", () => {
       expected_revision: 0,
       record: skill({
         definition: {
-          kind: "manifest-v1",
-          manifest: { ...manifest(), instructions: "Revised." },
+          kind: "bundle-v2",
+          bundle: compiledWebResearchBundle("---\nname: web-research\ndescription: Research public sources.\n---\nRevised.\n"),
         },
       }),
       record_id: "skill.library-notes",
@@ -754,9 +736,7 @@ describe("LibraryManagementService records and effects", () => {
       origin: "human-created",
       packaged_ref: {
         id: packaged.id,
-        version: packaged.definition.kind === "manifest-v1"
-          ? packaged.definition.manifest.version
-          : packaged.definition.bundle.manifest.version,
+        version: packaged.definition.bundle.manifest.version,
       },
       status: "disabled",
     });

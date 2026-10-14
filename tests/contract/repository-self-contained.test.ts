@@ -375,6 +375,147 @@ describe("repository self-contained policy", () => {
     expect(scanTrackedFiles(files)).toEqual([{ code: "python-source", path: "untracked.py" }]);
   });
 
+  it("loads live tracked and untracked files while omitting tracked deletions", async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-current-worktree-deleted-"));
+    const liveSource = "export const current = true;\n";
+    const hostileSource = "print('hostile')\n";
+    try {
+      await execFileAsync("git", ["init", "--quiet"], { cwd: temporaryRoot });
+      await writeFile(join(temporaryRoot, "live.mjs"), liveSource);
+      await writeFile(join(temporaryRoot, "obsolete.py"), "pass\n");
+      await execFileAsync("git", ["add", "--", "live.mjs", "obsolete.py"], {
+        cwd: temporaryRoot,
+      });
+      await rm(join(temporaryRoot, "obsolete.py"));
+      await writeFile(join(temporaryRoot, "hostile.py"), hostileSource);
+
+      const opened: string[] = [];
+      const files = await loadCurrentWorktreeFiles(temporaryRoot, {
+        openFile: async (path: string, flags: number) => {
+          opened.push(path);
+          return open(path, flags);
+        },
+      });
+      expect(files).toEqual([
+        { path: "hostile.py", bytes: Buffer.from(hostileSource) },
+        { path: "live.mjs", bytes: Buffer.from(liveSource) },
+      ]);
+      expect(opened).toEqual([
+        join(temporaryRoot, "hostile.py"),
+        join(temporaryRoot, "live.mjs"),
+      ]);
+      expect(scanTrackedFiles(files)).toEqual([
+        { code: "python-source", path: "hostile.py" },
+      ]);
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("preserves the original ENOENT for an injected current path that is missing", async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-current-worktree-missing-"));
+    const missingPath = join(temporaryRoot, "missing.mjs");
+    try {
+      let openError: unknown;
+      const opened: string[] = [];
+      const result = loadCurrentWorktreeFiles(temporaryRoot, {
+        listCurrentPaths: async () => Buffer.from("missing.mjs\0"),
+        openFile: async (path: string, flags: number) => {
+          opened.push(path);
+          try {
+            return await open(path, flags);
+          } catch (error) {
+            openError = error;
+            throw error;
+          }
+        },
+      });
+      await expect(result).rejects.toMatchObject({ code: "ENOENT", path: missingPath });
+      expect(opened).toEqual([missingPath]);
+      expect(openError).toBeDefined();
+      await expect(result).rejects.toBe(openError);
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("preserves the original ENOENT when a default-listed live file disappears before open", async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-current-worktree-open-race-"));
+    const livePath = join(temporaryRoot, "live.mjs");
+    try {
+      await execFileAsync("git", ["init", "--quiet"], { cwd: temporaryRoot });
+      await writeFile(livePath, "export {};\n");
+      await execFileAsync("git", ["add", "--", "live.mjs"], { cwd: temporaryRoot });
+      let openError: unknown;
+      const opened: string[] = [];
+      const result = loadCurrentWorktreeFiles(temporaryRoot, {
+        openFile: async (path: string, flags: number) => {
+          opened.push(path);
+          expect(path).toBe(livePath);
+          await rm(path);
+          try {
+            return await open(path, flags);
+          } catch (error) {
+            openError = error;
+            throw error;
+          }
+        },
+      });
+      await expect(result).rejects.toMatchObject({ code: "ENOENT", path: livePath });
+      expect(opened).toEqual([livePath]);
+      expect(openError).toBeDefined();
+      await expect(result).rejects.toBe(openError);
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects a default-listed symbolic link already present before open", async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-current-worktree-symlink-"));
+    const root = join(temporaryRoot, "repository");
+    const target = join(temporaryRoot, "target.mjs");
+    try {
+      await mkdir(root);
+      await execFileAsync("git", ["init", "--quiet"], { cwd: root });
+      await writeFile(target, "export {};\n");
+      await symlink(target, join(root, "linked.mjs"));
+      await execFileAsync("git", ["add", "--", "linked.mjs"], { cwd: root });
+      await expect(loadCurrentWorktreeFiles(root)).rejects.toThrow(
+        "Tracked symbolic link is not allowed: linked.mjs",
+      );
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
+  it.each(["tracked", "untracked"])(
+    "rejects a non-UTF-8 %s name at the filesystem or current-worktree boundary",
+    async (kind) => {
+      const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-current-worktree-utf8-"));
+      try {
+        await execFileAsync("git", ["init", "--quiet"], { cwd: temporaryRoot });
+        const path = Buffer.concat([
+          Buffer.from(join(temporaryRoot, "invalid-")),
+          Buffer.from([0x80]),
+          Buffer.from(".mjs"),
+        ]);
+        try {
+          await writeFile(path, "export {};\n");
+        } catch (error) {
+          // APFS rejects this byte sequence before Git can enumerate it.
+          expect(error).toMatchObject({ code: "EILSEQ" });
+          return;
+        }
+        if (kind === "tracked") {
+          await execFileAsync("git", ["add", "--all"], { cwd: temporaryRoot });
+        }
+        await expect(loadCurrentWorktreeFiles(temporaryRoot)).rejects.toThrow(/UTF-8/u);
+      } finally {
+        await rm(temporaryRoot, { force: true, recursive: true });
+      }
+    },
+  );
+
   it("rejects executable Python and committed process artifacts", () => {
     expect(scanTrackedFiles([
       { path: "scripts/check.py", bytes: Buffer.from("print('x')\n") },

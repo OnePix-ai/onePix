@@ -1,3 +1,4 @@
+import type { CreatorPageAction } from "./creator-browser-scripts.js";
 import { createHash } from "node:crypto";
 
 import {
@@ -64,6 +65,12 @@ export interface ResearchBrowserRawSnapshot {
 }
 
 export interface ResearchBrowserPage {
+  observe?():Promise<ResearchBrowserRawSnapshot & {readonly elements?:unknown;readonly viewport?:unknown}>;
+  act?(action:CreatorPageAction):Promise<unknown>;
+  show?():void;
+  capture?():Promise<Uint8Array>;
+  settle?(signal:AbortSignal):Promise<void>;
+  download?(url:string,signal:AbortSignal,acceptBytes:(bytes:number)=>Promise<void>):Promise<{bytes:Uint8Array;content_type:string;url:string}>;
   awaitUserAction(signal: AbortSignal): Promise<void>;
   close(): void;
   extract(script: string): Promise<ResearchBrowserRawSnapshot>;
@@ -71,7 +78,8 @@ export interface ResearchBrowserPage {
 }
 
 export interface ResearchBrowserPageOptions {
-  readonly authorizeUrl: (url: string) => Promise<boolean>;
+  readonly authorizeUrl: (url: string, method?:string, human?:boolean, phase?:"validate"|"request") => Promise<boolean>;
+  readonly acceptResponseBytes?: (bytes:number) => Promise<void>;
   readonly denyDownloads: true;
   readonly denyPermissions: true;
   readonly denyPopups: true;
@@ -249,6 +257,17 @@ export class BrowserResearchHost implements BrowserResearchPort {
       }
     }
     signal.throwIfAborted();
+    return normalizeResearchSnapshot(raw,pageId,this.#dependencies);
+  }
+
+  #requirePage(pageId: string): PageState {
+    const state = this.#pages.get(pageId);
+    if (state === undefined) throw new Error("Browser research page was not found");
+    return state;
+  }
+}
+
+export async function normalizeResearchSnapshot(raw:ResearchBrowserRawSnapshot,pageId:string,dependencies:Pick<BrowserResearchHostDependencies,"clock"|"resolver">):Promise<BrowserPageSnapshotV1>{
     if (
       typeof raw.canonical_url !== "string" ||
       typeof raw.title !== "string" ||
@@ -258,7 +277,7 @@ export class BrowserResearchHost implements BrowserResearchPort {
     ) throw new Error("Browser research extraction failed");
     const canonicalUrl = (await validatePublicResearchUrl(
       raw.canonical_url,
-      this.#dependencies.resolver,
+      dependencies.resolver,
     )).toString();
     const links = [];
     const seen = new Set<string>();
@@ -272,7 +291,7 @@ export class BrowserResearchHost implements BrowserResearchPort {
       const hrefValue = (candidate as { href: string }).href;
       let href: string;
       try {
-        href = (await validatePublicResearchUrl(hrefValue, this.#dependencies.resolver)).toString();
+        href = (await validatePublicResearchUrl(hrefValue, dependencies.resolver)).toString();
         canonicalResearchUrlSchema.parse(href);
       } catch {
         continue;
@@ -296,17 +315,10 @@ export class BrowserResearchHost implements BrowserResearchPort {
       ...content,
       content_digest: createHash("sha256").update(canonicalJson(content), "utf8").digest("hex"),
       page_id: pageId,
-      retrieved_at: this.#dependencies.clock.now().toISOString(),
+      retrieved_at: dependencies.clock.now().toISOString(),
       schema_version: 1,
     });
     return Object.freeze(snapshot);
-  }
-
-  #requirePage(pageId: string): PageState {
-    const state = this.#pages.get(pageId);
-    if (state === undefined) throw new Error("Browser research page was not found");
-    return state;
-  }
 }
 
 function truncateUtf8(value: string, maximumBytes: number): string {

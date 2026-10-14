@@ -1,7 +1,18 @@
 import {
   ipcContract,
+  taskSessionGenerateHostRequestSchema,
   taskSessionIpcChannels,
   type TaskSessionApproveRequestV1,
+  type TaskSessionCreationBudgetExpandRequestV1,
+  type TaskSessionCreationNewIntentRequestV1,
+
+  type TaskSessionCreationPolicyRequestV1,
+  type TaskSessionCreationContinueRequestV1,
+  type TaskSessionCreationEditRequestV1,
+  type TaskSessionCreationUndoRequestV1,
+  type TaskSessionCreationRedoRequestV1,
+  type TaskSessionCreationConfirmReviewRequestV1,
+
   type TaskSessionCancelRequestV1,
   type TaskSessionCreateAgentRequestV1,
   type TaskSessionCreateManualRequestV1,
@@ -10,6 +21,7 @@ import {
   type TaskSessionDesktopErrorV1,
   type TaskSessionDetailViewV1,
   type TaskSessionGenerateRequestV1,
+  type TaskSessionGenerateHostRequestV1,
   type TaskSessionGetRequestV1,
   type TaskSessionIpcChannel,
   type TaskSessionListRequestV1,
@@ -21,6 +33,7 @@ import {
   type TaskSessionUpdateRequestV1,
 } from "@onepix/contracts";
 import type { TaskSessionId } from "@onepix/domain";
+import type { AgentDocumentImportService } from "./agent-document-import-service.js";
 
 import type {
   IpcHandler,
@@ -35,6 +48,16 @@ import {
 } from "./sender-policy.js";
 
 export interface TaskSessionIpcClient {
+  creationBudgetExpand(request: TaskSessionCreationBudgetExpandRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
+  creationNewIntent(request: TaskSessionCreationNewIntentRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
+
+  creationPolicy(request: TaskSessionCreationPolicyRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
+  creationContinue(request: TaskSessionCreationContinueRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
+  creationEdit(request: TaskSessionCreationEditRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
+  creationUndo(request: TaskSessionCreationUndoRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
+  creationRedo(request: TaskSessionCreationRedoRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
+  creationConfirmReview(request: TaskSessionCreationConfirmReviewRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
+
   approve(
     request: TaskSessionApproveRequestV1,
     signal?: AbortSignal,
@@ -56,7 +79,7 @@ export interface TaskSessionIpcClient {
     signal?: AbortSignal,
   ): Promise<TaskSessionDeleteResultV1>;
   generate(
-    request: TaskSessionGenerateRequestV1,
+    request: TaskSessionGenerateHostRequestV1,
     signal?: AbortSignal,
   ): Promise<TaskSessionDetailViewV1>;
   get(
@@ -86,6 +109,8 @@ export interface TaskSessionIpcClient {
 }
 
 export interface TaskSessionIpcHandlerDependencies {
+  readonly documentImport?: Pick<AgentDocumentImportService, "admitTaskGenerateRequest">;
+  readonly previewAccess?: {authorize(ref: import("@onepix/domain").PreviewRef):Promise<void>};
   readonly appOrigin: string;
   readonly client: TaskSessionIpcClient;
   readonly frameResolver: CurrentFrameResolver;
@@ -189,6 +214,24 @@ export class TaskSessionIpcHandlers {
     signal: AbortSignal,
   ): Promise<unknown> {
     switch (channel) {
+      case taskSessionIpcChannels.creationBudgetExpand:
+        return this.#dependencies.client.creationBudgetExpand(request as TaskSessionCreationBudgetExpandRequestV1, signal);
+      case taskSessionIpcChannels.creationNewIntent:
+        return this.#dependencies.client.creationNewIntent(request as TaskSessionCreationNewIntentRequestV1, signal);
+
+      case taskSessionIpcChannels.creationPolicy:
+        return this.#dependencies.client.creationPolicy(request as TaskSessionCreationPolicyRequestV1, signal);
+      case taskSessionIpcChannels.creationContinue:
+        return this.#dependencies.client.creationContinue(request as TaskSessionCreationContinueRequestV1, signal);
+      case taskSessionIpcChannels.creationEdit:
+        return this.#dependencies.client.creationEdit(request as TaskSessionCreationEditRequestV1, signal);
+      case taskSessionIpcChannels.creationUndo:
+        return this.#dependencies.client.creationUndo(request as TaskSessionCreationUndoRequestV1, signal);
+      case taskSessionIpcChannels.creationRedo:
+        return this.#dependencies.client.creationRedo(request as TaskSessionCreationRedoRequestV1, signal);
+      case taskSessionIpcChannels.creationConfirmReview:
+        return this.#dependencies.client.creationConfirmReview(request as TaskSessionCreationConfirmReviewRequestV1, signal);
+
       case taskSessionIpcChannels.approve:
         return this.#dependencies.client.approve(request as TaskSessionApproveRequestV1, signal);
       case taskSessionIpcChannels.cancel:
@@ -205,10 +248,40 @@ export class TaskSessionIpcHandlers {
         );
       case taskSessionIpcChannels.delete:
         return this.#dependencies.client.delete(request as TaskSessionDeleteRequestV1, signal);
-      case taskSessionIpcChannels.generate:
-        return this.#dependencies.client.generate(request as TaskSessionGenerateRequestV1, signal);
-      case taskSessionIpcChannels.get:
-        return this.#dependencies.client.get(request as TaskSessionGetRequestV1, signal);
+      case taskSessionIpcChannels.generate: {
+        const generate = request as TaskSessionGenerateRequestV1;
+        const admission = this.#dependencies.documentImport;
+        if (!admission) throw new TaskSessionIpcFailure("unavailable", false);
+        const task = await this.#dependencies.client.get({
+          schema_version: 1, task_session_id: generate.task_session_id,
+        }, signal);
+        if (task.task_session_id !== generate.task_session_id) {
+          throw new TaskSessionIpcFailure("invalid_request", false);
+        }
+        const selection = await admission.admitTaskGenerateRequest({
+          generate,
+          workspace: {
+            display_title: task.display_title,
+            output_policy: task.output_policy,
+            ...(task.project_id ? { project_id: task.project_id } : {}),
+          },
+        }, signal);
+        signal.throwIfAborted();
+        if (!this.#active || !this.#isCurrentFrame(frame)) {
+          throw new TaskSessionIpcFailure("unavailable", false);
+        }
+        return this.#dependencies.client.generate(taskSessionGenerateHostRequestSchema.parse({
+          ...generate, host_selection: selection,
+        }), signal);
+      }
+      case taskSessionIpcChannels.get: {
+        const detail=await this.#dependencies.client.get(request as TaskSessionGetRequestV1, signal);
+        if(detail.creation_preview){
+          if(!this.#dependencies.previewAccess)throw new TaskSessionIpcFailure("unavailable",false);
+          await this.#dependencies.previewAccess.authorize(detail.creation_preview);
+        }
+        return detail;
+      }
       case taskSessionIpcChannels.list:
         return this.#dependencies.client.list(request as TaskSessionListRequestV1, signal);
       case taskSessionIpcChannels.reject:

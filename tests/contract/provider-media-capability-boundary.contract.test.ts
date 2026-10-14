@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,7 +34,7 @@ const capabilityFile = realpathSync(join(
   "packages/provider-adapters/src/node/utility-media-http-boundary.ts",
 ));
 const plannedProductionConsumers = Object.freeze([
-  "apps/desktop/src/utility/provider/direct-media-resources.ts",
+  "packages/node-engine/src/internal/utility/provider/direct-media-resources.ts",
 ]);
 const allowedTestSeams = Object.freeze([
   "packages/provider-adapters/src/internal/provider-media-http-transport-test-seam.ts",
@@ -46,6 +46,7 @@ const allowedConsumers = Object.freeze([
 const productionRoots = Object.freeze([
   "apps/desktop/src",
   "packages/provider-adapters/src",
+  "packages/node-engine/src",
 ]);
 const executableModuleExtensions = Object.freeze([
   ".ts",
@@ -120,13 +121,23 @@ afterAll(async () => {
 });
 
 describe("provider media capability import boundary", () => {
-  it("fixes the only planned production consumer to the Task 6 Utility composition path", () => {
+  it("fixes the only planned production consumer to the shared Utility composition path", () => {
     expect(plannedProductionConsumers).toEqual([
-      "apps/desktop/src/utility/provider/direct-media-resources.ts",
+      "packages/node-engine/src/internal/utility/provider/direct-media-resources.ts",
     ]);
     expect(allowedTestSeams).toEqual([
       "packages/provider-adapters/src/internal/provider-media-http-transport-test-seam.ts",
     ]);
+  });
+
+  it("discovers the actual node-engine defining consumer in the protected production source inventory", () => {
+    const definingConsumer =
+      "packages/node-engine/src/internal/utility/provider/direct-media-resources.ts";
+    const sources = productionSourceFiles(repositoryCompiler);
+    expect(sources.map((sourceFile) =>
+      normalizePath(relative(repositoryRoot, realpathSync(sourceFile.fileName)))
+    )).toContain(definingConsumer);
+    expect(capabilityConsumers(repositoryCompiler.project, sources)).toContain(definingConsumer);
   });
 
   it("rejects every current production import or re-export outside that exact path", async () => {
@@ -137,23 +148,28 @@ describe("provider media capability import boundary", () => {
 
     expect(unauthorizedConsumers(consumers)).toEqual([]);
 
-    const plannedPath = join(repositoryRoot, plannedProductionConsumers[0]!);
-    const task6Exists = await stat(plannedPath).then(
-      () => true,
-      () => false,
-    );
-    if (!task6Exists) expect(consumers).toEqual([]);
+    expect(consumers).toContain(plannedProductionConsumers[0]!);
+    expect(consumers.filter((consumer) => !allowedTestSeams.includes(consumer)))
+      .toEqual(plannedProductionConsumers);
   });
 
   it("keeps the production and test-seam allowlists exact", () => {
     expect(unauthorizedConsumers([
       plannedProductionConsumers[0]!,
       allowedTestSeams[0]!,
+      "apps/desktop/src/utility/provider/direct-media-resources.ts",
+      "packages/node-engine/src/internal/utility/provider/direct-media-resources.mts",
+      "packages/node-engine/src/internal/utility/provider/nested/direct-media-resources.ts",
+      "packages/node-engine/src/direct-media-resources.ts",
       "apps/desktop/src/utility/provider/direct-media-resources.mts",
       "packages/provider-adapters/src/internal/provider-media-http-transport-test-seam.cts",
       "packages/provider-adapters/src/runninghub/adapter.ts",
       "packages/provider-adapters/src/internal/nested/provider-media-http-transport-test-seam.ts",
     ])).toEqual([
+      "apps/desktop/src/utility/provider/direct-media-resources.ts",
+      "packages/node-engine/src/internal/utility/provider/direct-media-resources.mts",
+      "packages/node-engine/src/internal/utility/provider/nested/direct-media-resources.ts",
+      "packages/node-engine/src/direct-media-resources.ts",
       "apps/desktop/src/utility/provider/direct-media-resources.mts",
       "packages/provider-adapters/src/internal/provider-media-http-transport-test-seam.cts",
       "packages/provider-adapters/src/runninghub/adapter.ts",

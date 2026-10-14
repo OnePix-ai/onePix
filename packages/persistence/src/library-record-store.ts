@@ -7,7 +7,6 @@ import {
   snapshotLocalLibraryRecordInput,
   type LibraryApprovalStore,
   type LibraryMutationCommandV1,
-  type LibraryRecordRepository,
   type ManagedLibraryRecordV1,
   type PendingLibraryApprovalV1,
   type PendingLibraryApprovalSummaryV1,
@@ -18,6 +17,8 @@ import {
   deleteAgentRecordWithLease,
   listAgentRecords,
   readAgentRecord,
+  readSourceAgentRecord,
+  listSourceAgentRecords,
   withAgentRecordLease,
   writeAgentRecord,
 } from "./agent-record-file.js";
@@ -85,26 +86,8 @@ function candidateKey(approvalId: string): string {
   return `candidate.${createHash("sha256").update(approvalId, "utf8").digest("hex")}`;
 }
 
-function projectStoredLegacySkillRecord(value: unknown): unknown {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    (value as Record<string, unknown>).kind !== "skill" ||
-    !Object.hasOwn(value, "manifest") ||
-    Object.hasOwn(value, "definition")
-  ) {
-    return value;
-  }
-  const { manifest, ...record } = value as Record<string, unknown>;
-  return {
-    ...record,
-    definition: { kind: "manifest-v1", manifest },
-  };
-}
-
 function snapshotStoredLocalLibraryRecordInput(value: unknown): ManagedLibraryRecordV1 {
-  return snapshotLocalLibraryRecordInput(projectStoredLegacySkillRecord(value));
+  return snapshotLocalLibraryRecordInput(value);
 }
 
 function exactObject(value: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -245,49 +228,16 @@ function storedApprovalEntryId(value: StoredApprovalEntry): string {
   return "candidate_key" in value ? value.candidate_key : value.approval_id;
 }
 
-export class FileLibraryRecordRepository implements LibraryRecordRepository {
+export class FileLibraryRecordRepository {
   readonly root: string;
 
   constructor(root: string) {
     this.root = root;
   }
 
-  async commit(rawRecord: ManagedLibraryRecordV1, expectedRevision: number | null): Promise<boolean> {
-    const record = invalidBoundary(
-      () => snapshotLocalLibraryRecordInput(rawRecord),
-      "invalid_library_record",
-    );
-    const expected = parseRevision(expectedRevision);
-    return withAgentRecordLease(this.root, RECORD_NAMESPACE, record.id, async () => {
-      const current = await this.get(record.id);
-      if (expected === null) {
-        if (current !== undefined || record.revision !== 0) return false;
-      } else if (
-        current === undefined ||
-        current.revision !== expected ||
-        record.revision !== current.revision + 1
-      ) {
-        return false;
-      }
-      await writeAgentRecord(this.root, RECORD_NAMESPACE, record.id, record);
-      return true;
-    });
-  }
-
-  async delete(rawRecordId: string, expectedRevision: number): Promise<boolean> {
-    const recordId = parseIdentifier(rawRecordId);
-    const expected = parseRevision(expectedRevision);
-    if (expected === null) throw new AgentStoreError("invalid_revision");
-    return withAgentRecordLease(this.root, RECORD_NAMESPACE, recordId, async () => {
-      const current = await this.get(recordId);
-      if (current === undefined || current.revision !== expected) return false;
-      return deleteAgentRecordWithLease(this.root, RECORD_NAMESPACE, recordId);
-    });
-  }
-
   async get(rawRecordId: string): Promise<ManagedLibraryRecordV1 | undefined> {
     const recordId = parseIdentifier(rawRecordId);
-    return readAgentRecord(
+    return readSourceAgentRecord(
       this.root,
       RECORD_NAMESPACE,
       recordId,
@@ -297,7 +247,7 @@ export class FileLibraryRecordRepository implements LibraryRecordRepository {
   }
 
   async list(): Promise<readonly ManagedLibraryRecordV1[]> {
-    const records = await listAgentRecords(
+    const records = await listSourceAgentRecords(
       this.root,
       RECORD_NAMESPACE,
       (value) => snapshotStoredLocalLibraryRecordInput(value),

@@ -89,3 +89,5 @@ export function createSpeechAdapterSelection(options: {
     },
   });
 }
+
+export {speechConfigurationSchema,type SpeechConfiguration} from "./configuration.js";

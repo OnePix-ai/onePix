@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 import {
   historyPageSchema,
   historyTaskSummarySchema,
+  taskSessionSummaryViewSchema,
   type HistoryProjectGroupV1,
   type HistoryTaskSummaryV1,
   type RendererProjectSummaryV1,
@@ -144,6 +145,9 @@ function harness(options: {
   const groupKey = (group: HistoryProjectGroupV1 | undefined): string =>
     group?.kind === "project" ? `project:${group.project_id}` : "other";
   const api = {
+    taskSession: {
+      list: vi.fn<OnePixApi["taskSession"]["list"]>(async query => ({schema_version:1 as const,items:(taskByGroup.get(query.project_id ? 'project:'+query.project_id : 'other') ?? []).map((task,index)=>({schema_version:1 as const,task_session_id:'task_session_'+String(index).padStart(26,'0'),created_at:task.created_at,updated_at:task.updated_at,display_title:task.title,revision:0,kind:'manual' as const,phase:task.status==='running'?'running' as const:'idle' as const,output_policy:'global' as const,run_count:1,...(task.project_id?{project_id:task.project_id}:{})}))})),
+    } as unknown as OnePixApi["taskSession"],
     history: {
       deleteTask: vi.fn<OnePixApi["history"]["deleteTask"]>(async (taskId) => ({
         schema_version: 1,
@@ -231,6 +235,32 @@ function renderSidebar(
 afterEach(() => cleanup());
 
 describe("ProjectSidebar", () => {
+  it.each([false, true])("opens the current retained run from a task menu (project=%s)", async projectScoped => {
+    const { api } = harness();
+    const current = taskSessionSummaryViewSchema.parse({
+      schema_version: 1, task_session_id: `task_session_${"r".repeat(26)}`,
+      display_title: "当前任务成片", kind: "manual", phase: "idle", revision: 1,
+      output_policy: "global", run_count: 1,
+      created_at: "2026-10-13T00:00:00Z", updated_at: "2026-10-13T00:01:00Z",
+      ...(projectScoped ? { project_id: PROJECT_A } : {}),
+      latest_run: { task_id: "task_current_result", ordinal: 1, selected: true,
+        status: "completed", artifact_available: true, updated_at: "2026-10-13T00:01:00Z" },
+    });
+    vi.mocked(api.taskSession.list).mockImplementation(async query => ({
+      schema_version: 1, items: query.project_id === (projectScoped ? PROJECT_A : null) ? [current] : [],
+    }));
+    const rendered = renderSidebar(api);
+    await screen.findByText("春季新品");
+    if (projectScoped) await userEvent.click(screen.getByRole("button", { name: "展开春季新品" }));
+    await screen.findByText(current.display_title);
+    await userEvent.click(screen.getByRole("button", { name: `${current.display_title}更多操作` }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "查看产物" }));
+    expect(rendered.onNavigate).toHaveBeenCalledWith({
+      kind: "task", task_id: "task_current_result",
+      group: projectScoped ? { kind: "project", project_id: PROJECT_A } : { kind: "other" },
+    });
+  });
+
   it("searches the durable task index and keeps group labels non-navigable", async () => {
     const { api } = harness();
     const firstId = `task_session_${"e".repeat(26)}` as const;
@@ -270,6 +300,10 @@ describe("ProjectSidebar", () => {
     expect(screen.queryByRole("button", { name: "春季新品" })).toBeNull();
     await userEvent.type(screen.getByRole("searchbox", { name: "搜索任务" }), "兔子");
     const results = await screen.findByRole("region", { name: "任务搜索结果" });
+    await within(results).findByText("兔子短片");
+    expect(within(results).queryByText("兔子短片续集")).toBeNull();
+    await userEvent.click(within(results).getByRole("button", { name: "加载更多" }));
+    expect(await within(results).findByText("兔子短片续集")).toBeDefined();
     expect(await within(results).findByText("春季新品")).toBeDefined();
     expect(within(results).queryByRole("button", { name: "春季新品" })).toBeNull();
     expect(within(results).getByText("其他")).toBeDefined();
@@ -366,58 +400,30 @@ describe("ProjectSidebar", () => {
     expect(rendered).toBeDefined();
   });
 
-  it("loads only expanded groups through the real grouped History query before pagination", async () => {
+  it("loads only expanded groups through the current task query before pagination", async () => {
     const { api } = harness();
     renderSidebar(api);
 
     await screen.findByText("春季新品");
-    await waitFor(() => expect(api.history.list).toHaveBeenCalledWith({
-      group: { kind: "other" },
-      page: 1,
-      page_size: 20,
+    await waitFor(() => expect(api.taskSession.list).toHaveBeenCalledWith({
+      project_id: null,
+      page_size: 100,
       schema_version: 1,
-      sort: "created_desc",
     }));
     expect(await screen.findByText("临时口播测试")).toBeDefined();
-    expect(api.history.list).not.toHaveBeenCalledWith(expect.objectContaining({
-      group: { kind: "project", project_id: PROJECT_A },
+    expect(api.taskSession.list).not.toHaveBeenCalledWith(expect.objectContaining({
+      project_id: PROJECT_A,
     }));
 
     await userEvent.setup().click(screen.getByRole("button", { name: "展开春季新品" }));
     expect(await screen.findByText("品牌短片 v2")).toBeDefined();
-    expect(api.history.list).toHaveBeenCalledWith({
-      group: { kind: "project", project_id: PROJECT_A },
-      page: 1,
-      page_size: 20,
+    expect(api.taskSession.list).toHaveBeenCalledWith({
+      project_id: PROJECT_A,
+      page_size: 100,
       schema_version: 1,
-      sort: "created_desc",
     });
   });
 
-  it("places reusable-task creation before the overflow menu and loads the exact preset", async () => {
-    const { api } = harness();
-    const onCreateSimilar = vi.fn(() => true);
-    renderSidebar(api, { onCreateSimilar });
-
-    await userEvent.click(await screen.findByRole("button", { name: "展开春季新品" }));
-    const create = await screen.findByRole("button", {
-      name: "基于 品牌短片 v2 新建同类任务",
-    });
-    const menu = screen.getByRole("button", { name: "品牌短片 v2更多操作" });
-    const menuShell = menu.closest(".row-action-menu");
-    const row = create.closest(".project-task-row");
-    expect(row).not.toBeNull();
-    expect(menuShell).not.toBeNull();
-    expect([...row!.children].indexOf(create)).toBeLessThan(
-      [...row!.children].indexOf(menuShell!),
-    );
-
-    await userEvent.click(create);
-    await waitFor(() => expect(api.history.get).toHaveBeenCalledWith(
-      "task_sidebar_completed",
-    ));
-    expect(onCreateSimilar).toHaveBeenCalledWith(SIMILAR_PRESET);
-  });
 
   it("creates a folder project only after confirmation and opens a new task for it", async () => {
     const { api } = harness();
@@ -477,7 +483,7 @@ describe("ProjectSidebar", () => {
     rendered.rerenderSidebar({ historyRefreshRevision: 1 });
 
     expect(await screen.findByText("刚完成的全局任务")).toBeDefined();
-    expect(api.history.list).toHaveBeenCalledTimes(2);
+    expect(api.taskSession.list).toHaveBeenCalledTimes(2);
   });
 
   it("picker cancellation creates nothing and expired selection returns one inline error", async () => {

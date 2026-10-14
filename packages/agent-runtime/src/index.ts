@@ -53,3 +53,7 @@ export {
   type OpenAiAgentsConfigurationPlanningAdapterConfig,
 } from "./configuration-planning-adapter.js";
 export { portableJsonSchemaFromZod } from "./portable-json-schema.js";
+export {
+  OpenAiAgentsCreationAdapter,
+  type OpenAiAgentsCreationAdapterConfig,
+} from "./creation-adapter.js";

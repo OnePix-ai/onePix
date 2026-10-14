@@ -1,0 +1,239 @@
+import { skillInvocationSources } from "../resources/skill-invocation-sources.js";
+import { creationAppliedResourceProof, parseCreationAppliedResources, creationResourceSelectionIntentSchema, type CreationResourceSelectionIntent, type CreationAppliedResourceV1, type CreationResourceContextIssue } from "@onepix/agent-contracts";
+import { ResourceOwnerError, canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionV1, type ResourceOwnedRevision, type TaskSessionStore, type ResourceAccessContext } from "@onepix/application";
+import { currentTaskComposition, type TaskSourceSelections, type ResourceScope, type ResourceRevisionRef, sameResourceRevision, taskSessionSchema, type TaskSessionV1, type CreationStage, type CreationResourceSource } from "@onepix/domain";
+import { TaskBoundSkillRuntime, SkillResourceOwner, ResourceSelectionResolver, type SkillRuntimeGrants, CreationResourceSourceReader, CREATION_RESOURCE_DEFAULT_PURPOSE, knowledgeResourceBodySchema } from "@onepix/library-management";
+import type { createDesktopCreationResourceSources } from "../resources/sources.js";
+import { z } from "zod";
+import { resourceRevisionRefSchema, sha256Schema, sameResourceScope } from "@onepix/domain";
+const trialSourceSchema=z.object({trial_id:z.string().min(1).max(128).regex(/^trial_[a-zA-Z0-9_-]+$/u),candidate_ref:resourceRevisionRefSchema.refine(ref=>ref.kind==="skill"),state_revision:z.number().int().nonnegative(),page_digest:sha256Schema}).strict();
+export interface CreationResourceBoundary {
+  /** Trusted pre-runtime pinning never adopts executable method pages. */
+  readonly purpose?:"selection"|"adoption"|"context";
+ /** Planner resolves Skill selection and TaskBound proof with its own original owner. */
+ readonly planner_skill_guidance?: boolean;
+  /** Authenticated original runner registry/grants; structural reads never invent a fallback. */
+  readonly skillGrants?: (access:ResourceAccessContext)=>Promise<SkillRuntimeGrants|undefined>;
+  readonly signal?: AbortSignal;
+  readonly stage?: CreationStage;
+  readonly original?: CreationSessionV1;
+  /** Only the initial task producer may resolve before publishing its metadata. */
+  readonly initializing?: boolean;
+  /** Trusted new-intent handler snapshot; candidate selections may differ, ownership may not. */
+  readonly original_metadata?: TaskSessionV1;
+  /** An original admitted candidate, selected by the trusted runner from its journal. */
+  readonly trial?: z.infer<typeof trialSourceSchema>;
+  readonly admissionOperationId?:string;
+  readonly readiness?:CreationResourceSelectionIntent;
+  readonly readinessCommitted?:boolean;
+  readonly boundStyleRefs?:readonly ResourceRevisionRef[];
+  readonly prepareResource?:(ref:ResourceRevisionRef)=>Promise<void>;
+
+}
+export interface CreationResolvedResources {
+  readonly pages: readonly CreationAppliedResourceV1[];
+  readonly diagnostics: readonly CreationResourceContextIssue[];
+  readonly stylePins?: readonly ResourceRevisionRef[];
+}
+/** Pins only exact Style revisions already resolved by the trusted creation source reader. */
+export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[], exactPins:readonly ResourceRevisionRef[]=[]){
+  const seen=new Set<string>();
+  return [...exactPins,...pages.filter(page=>page.ref.kind==="style").map(page=>page.ref)].flatMap(ref=>{
+    const key=JSON.stringify(ref);
+    if(seen.has(key))return [];
+    seen.add(key);
+    return [{ref}];
+  });
+}
+/** Old document/Skill V1 names cannot prove a typed owner identity. Preserve them for reselection. */
+export function requireResolvedCreationSelections(task: TaskSessionV1): void {
+  if (!currentTaskComposition(task.agent_composition)) throw Error("creation_resource_selection_unresolved");
+}
+/** Only exact creation-purpose defaults are automatic. Discovery remains available for all others. */
+export async function loadCreationResources(input: CreationResourceBoundary & {
+  readonly taskSession: TaskSessionV1;
+  readonly sources: () => ReturnType<typeof createDesktopCreationResourceSources>;
+  readonly metadata: Pick<TaskSessionStore, "get">;
+}): Promise<CreationResolvedResources> {
+  // Detach all trusted owner inputs before source initialization or any other await.
+  const task = snapshotResourceOwnerInput(input.taskSession, taskSessionSchema);
+  requireResolvedCreationSelections(task);
+  const originalMetadata = input.original_metadata && snapshotResourceOwnerInput(input.original_metadata, taskSessionSchema);
+  if (originalMetadata) {
+    const { agent_composition: _selected, ...candidateOwner } = task;
+    const { agent_composition: _previous, ...originalOwner } = originalMetadata;
+    if (canonicalCreationValue(candidateOwner) !== canonicalCreationValue(originalOwner)) throw Error("creation_resource_owner_mismatch");
+  }
+  const original = input.original && snapshotResourceOwnerInput(input.original, creationSessionSchema);
+  const stage = input.stage ?? original?.current_stage;
+  const signal = input.signal ?? new AbortController().signal;
+  const initializing = input.initializing === true;
+  const metadata = input.metadata;
+  const check = async () => {
+    signal.throwIfAborted();
+    if (original && (original.task_session_id !== task.task_session_id || original.project_id !== task.project_id)) throw Error("creation_resource_owner_mismatch");
+    const current = await metadata.get(task.task_session_id);
+    signal.throwIfAborted();
+    if (!current && initializing && !originalMetadata) return;
+    if (originalMetadata) {
+      if (canonicalCreationValue(current) !== canonicalCreationValue(originalMetadata)) throw Error("creation_resource_owner_mismatch");
+      return;
+    }
+    if (!current || current.task_session_id !== task.task_session_id || current.project_id !== task.project_id || canonicalCreationValue(current.agent_composition ?? null) !== canonicalCreationValue(task.agent_composition ?? null)) throw Error("creation_resource_owner_mismatch");
+  };
+  const scope:ResourceScope=task.project_id ? {kind:"project",project_id:task.project_id} : {kind:"global"};
+  const ordinary=await loadCreationResourceGuidance({sources:input.sources, check, signal, ...(stage ? {stage}:{}), scope, purpose:input.purpose??(input.initializing?"selection":"adoption"),...(input.readiness?{readiness:input.readiness,readinessCommitted:input.readinessCommitted}:{}),...(input.prepareResource?{prepareResource:input.prepareResource}:{}), ...(input.boundStyleRefs?{boundStyleRefs:input.boundStyleRefs}:{}), ...(input.skillGrants?{skillGrants:input.skillGrants}:{}), selections:currentTaskComposition(task.agent_composition)!.source_selections});
+  if(!input.trial)return ordinary;
+  const trial=snapshotResourceOwnerInput(input.trial,trialSourceSchema);
+  if(trial.candidate_ref.scope.kind!=="global"&&!sameResourceScope(scope,trial.candidate_ref.scope))throw Error("skill_trial_scope_mismatch");
+  const host=await input.sources();await check();
+  const access={actor:"agent" as const,task_scope:scope,allow_global:true};
+  const current=unwrapResource(await host.repositories.skill.get(access,{kind:"skill",id:trial.candidate_ref.id,scope:trial.candidate_ref.scope}));
+  if(current?.state.status.lifecycle!=="live"||!sameResourceRevision(current.state.ref,trial.candidate_ref)||current.state.state_revision!==trial.state_revision)return ordinary;
+  const reader=new CreationResourceSourceReader({toolkit:host.toolkit,bytesDigest:host.bytesDigest});
+  const page=unwrapResource(await reader.read(access,{ref:trial.candidate_ref,source:{kind:"skill_file",path:"SKILL.md"},offset:0,limit:32768}));
+  if(page.page_digest!==trial.page_digest)throw Error("skill_trial_source_changed");
+  await check();
+  const latest=unwrapResource(await host.repositories.skill.get(access,{kind:"skill",id:trial.candidate_ref.id,scope:trial.candidate_ref.scope}));
+  if(latest?.state.status.lifecycle!=="live"||!sameResourceRevision(latest.state.ref,trial.candidate_ref)||latest.state.state_revision!==trial.state_revision)return ordinary;
+  const pinned={...page,trial_id:trial.trial_id};
+  const sameRangeStart=(existing:CreationAppliedResourceV1)=>sameResourceRevision(existing.ref,pinned.ref)&&canonicalCreationValue(existing.source)===canonicalCreationValue(pinned.source)&&existing.offset===pinned.offset;
+  // Use the actual authenticated trial bytes/range even if ordinary context truncation differed.
+  const pages=ordinary.pages.some(sameRangeStart)?ordinary.pages.map(existing=>sameRangeStart(existing)?pinned:existing):[...ordinary.pages,pinned];
+  return {...ordinary,pages:parseCreationAppliedResources(pages)};
+}
+/** Shared trusted host loader for creator and planner. Callers bind and recheck the actual workspace. */
+export async function loadCreationResourceGuidance(input: {
+ readonly sources: () => ReturnType<typeof createDesktopCreationResourceSources>;
+ readonly check: () => Promise<void>;
+ readonly signal: AbortSignal;
+ readonly scope: ResourceScope;
+ readonly selections: TaskSourceSelections;
+ readonly stage?: CreationStage;
+ readonly skillGrants?: CreationResourceBoundary["skillGrants"];
+ readonly purpose?:"selection"|"adoption"|"context";
+ /** Planner resolves Skill selection and TaskBound proof with its own original owner. */
+ readonly planner_skill_guidance?: boolean;
+ readonly readiness?:CreationResourceSelectionIntent;
+  readonly readinessCommitted?:boolean;
+ readonly prepareResource?:(ref:ResourceRevisionRef)=>Promise<void>;
+ readonly boundStyleRefs?:readonly ResourceRevisionRef[];
+}): Promise<CreationResolvedResources> {
+  const {signal,stage,check}=input;
+  const explicit=structuredClone(input.selections), scope=structuredClone(input.scope);
+  signal.throwIfAborted();
+  const host = await input.sources();
+  await check();
+  const access = { actor: "agent" as const, task_scope: scope, allow_global: true };
+  const reader = new CreationResourceSourceReader({ toolkit: host.toolkit, bytesDigest: host.bytesDigest });
+  const pages: CreationAppliedResourceV1[] = [], diagnostics: CreationResourceContextIssue[] = [];
+  const stylePins: ResourceRevisionRef[] = [];
+  const selections: { request: import("@onepix/library-management").ResourceSelectionRequest; ref: CreationAppliedResourceV1["ref"] }[] = [];
+  const readiness=input.readiness?creationResourceSelectionIntentSchema.parse(input.readiness):undefined;
+  const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
+  const recheckIntent=async()=>{if(readiness&&!input.readinessCommitted)for(const chosen of readiness.choices)unwrapResource(await resolver.recheck(access,chosen.observation));};
+  await recheckIntent();
+  const omittedStyles=new Set<string>();
+  const omitUnpreparedStyle=async(ref:ResourceRevisionRef)=>{
+    if(input.purpose!=="context"||!readiness||input.readinessCommitted||input.boundStyleRefs?.some(bound=>sameResourceRevision(bound,ref)))return false;
+    const current=unwrapResource(await host.repositories.style.get(access,{kind:"style",id:ref.id,scope:ref.scope}));
+    if(!current||!sameResourceRevision(current.state.ref,ref)||current.state.status.lifecycle!=="live")throw Error("creation_resource_selection_unavailable");
+    const neverPreparedSystem=host.inventory.isSystemId(ref.kind,ref.id)&&current.state.state_revision===0&&current.state.status.validation.state==="unverified"&&current.state.status.effective_ref===null;
+    if(!current.state.status.requested_enabled&&!neverPreparedSystem)throw Error("creation_resource_selection_unavailable");
+    if(current.state.status.effective_ref&&sameResourceRevision(current.state.status.effective_ref,ref)&&current.state.status.validation.state==="passed"&&current.state.status.projection.state==="ready")return false;
+    diagnostics.push("style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue");
+    omittedStyles.add(canonicalCreationValue(ref));return true;
+  };
+  if(readiness?.rendering_fallback&&!await omitUnpreparedStyle(readiness.rendering_fallback)){
+    if(!input.prepareResource)throw Error("creation_rendering_fallback_requires_admission");
+    await input.prepareResource(readiness.rendering_fallback);stylePins.push(readiness.rendering_fallback);
+  }
+  const requests = readiness ? readiness.choices.flatMap<import("@onepix/library-management").ResourceSelectionRequest>(choice=>choice.observation.selection?[{kind:"exact",ref:choice.observation.selection.ref}]:[]) : (["memory", "style", "skill", "knowledge"] as const).flatMap<import("@onepix/library-management").ResourceSelectionRequest>(kind => {
+    const refs = kind === "knowledge" ? explicit.knowledge : kind === "skill" ? explicit.skills : kind === "style" ? explicit.styles ?? [] : [];
+    return refs.length ? refs.map(ref => ({kind:"exact" as const,ref})) : [{kind:"default" as const,resource_kind:kind,purpose:CREATION_RESOURCE_DEFAULT_PURPOSE}];
+  });
+  for (const request of requests) {
+    signal.throwIfAborted();
+    const kind=request.kind === "exact" ? request.ref.kind : request.resource_kind;
+    if (kind === "skill" && input.planner_skill_guidance) continue;
+    if(kind==="style"&&request.kind==="exact"&&await omitUnpreparedStyle(request.ref))continue;
+    if(input.prepareResource && request.kind==="exact" && ["style","knowledge"].includes(request.ref.kind))await input.prepareResource(request.ref);
+    const choice = await reader.select(access, request);
+    signal.throwIfAborted();
+    if (choice.status === "error") {
+      if(request.kind === "exact") throw Error("creation_resource_selection_unavailable");
+      if (choice.error.code !== "revision_conflict" && choice.error.code !== "not_found") throw Error("creation_resource_context_unavailable");
+      diagnostics.push(`${kind}:default_inactive:use resources.get-default with purpose creation and reselect an effective resource`);
+      continue;
+    }
+    if (!choice.value) continue;
+    const ref = choice.value.ref;
+    if(kind==="skill"){
+      const structural=new SkillResourceOwner({...host.ownerDependencies.skill,files:host.files,bytesDigest:host.bytesDigest,runtime:{snapshot:async()=>{throw Error("Structural Skill read cannot resolve invocation authority");}}});
+      if(input.purpose==="selection"){
+        if(!unwrapResource(await structural.readEffectiveSource(access,ref)))throw Error("creation_resource_selection_unavailable");
+        selections.push({request,ref});diagnostics.push("skill:method_deferred:method adoption requires authenticated creator runtime");continue;
+      }
+      const runtime=new TaskBoundSkillRuntime({bytesDigest:host.bytesDigest,sources:skillInvocationSources(structural),resolveGrants:input.skillGrants??(async()=>undefined)});
+      try{await runtime.snapshot(access,[ref]);}
+      catch(error){
+        if(!(error instanceof ResourceOwnerError)||error.failure.code!=="validation_failed")throw error;
+        if(request.kind==="exact")throw Error(`creation_resource_skill_unavailable: ${error.message}`);
+        diagnostics.push(error.message==="Effect Skill examples require current controlled inputs"?"skill:default_protocol_unavailable:effect examples require exact controlled inputs":"skill:default_capability_unavailable:actual task grants or exact dependencies are unavailable");
+        continue;
+      }
+      signal.throwIfAborted();await check();
+    }
+    // Applicability belongs to the exact selected version (including last-good), never a newer candidate.
+    const version = unwrapResource<ResourceOwnedRevision<unknown> | undefined>(await host.repositories[kind].readRevision(access, ref));
+    signal.throwIfAborted();
+    if (!version || !sameResourceRevision(version.metadata.ref, ref)) throw Error("creation_resource_context_changed");
+    // A selected Style is a work binding even when its guidance applies at a later stage.
+    // It must still pass the same final trusted-selection recheck as a read page.
+    if (kind === "style" && request.kind === "exact") {
+      stylePins.push(ref);
+      selections.push({ request, ref });
+    }
+    const stages = version.metadata.applicability.stages;
+    if (stages.length && (!stage || !stages.includes(stage))) {
+      diagnostics.push(`${kind}:stage_not_applicable:${request.kind} omitted at this stage; use resources.get-default with purpose creation to inspect`);
+      continue;
+    }
+    const add = async (source: CreationResourceSource, offset: number, limit = 32768) => {
+      signal.throwIfAborted();
+      const page = unwrapResource(await reader.read(access, { ref, source, offset, limit }));
+      signal.throwIfAborted();
+      // Check the exact serialized envelope including mandatory proof metadata, never drop overflow.
+      try { parseCreationAppliedResources([...pages, page]); } catch { throw Error("context_limit"); }
+      if (!pages.some(previous => sameResourceRevision(previous.ref,page.ref) && canonicalCreationValue(previous.source)===canonicalCreationValue(page.source) && previous.offset===page.offset)) pages.push(page);
+      return page;
+    };
+    const primary = kind === "skill" ? { kind: "skill_file" as const, path: "SKILL.md" } : { kind: "body" as const };
+    let page = await add(primary, 0);
+    if (kind === "knowledge") {
+      // Complete bounded metadata is required to enumerate real sections. Other bodies/methods remain honest excerpts.
+      let bodyText = page.text;
+      while (page.next_offset !== undefined) { page = await add(primary, page.next_offset); bodyText += page.text; }
+      const body = knowledgeResourceBodySchema.parse(JSON.parse(bodyText));
+      if (body.subtype === "document") {
+        // At most four initial 8 KiB section pages. The body retains every remaining section ref for read tools.
+        for (const section of body.sections.slice(0, 4)) await add({ kind: "knowledge_section", section_id: section.id }, 0, 8192);
+      }
+    }
+    if (!(kind === "style" && request.kind === "exact")) selections.push({ request, ref });
+  }
+  // Historical reads are not selection eligibility: re-resolve the default and exact head after all reads.
+  for (const selected of selections) {
+    const current = await reader.select(access, selected.request);
+    if (current.status !== "ok" || !current.value || !sameResourceRevision(current.value.ref, selected.ref)) throw Error("creation_resource_context_changed");
+    unwrapResource(await reader.select(access, { kind: "exact", ref: selected.ref }));
+  }
+  await recheckIntent();
+  // Omission is only this context's observation; a changed or now-ready source
+  // must be reconsidered on a fresh boundary, never silently adopted here.
+  for(const value of omittedStyles){const ref=resourceRevisionRefSchema.parse(JSON.parse(value));if(!await omitUnpreparedStyle(ref))throw Error("creation_resource_context_changed");}
+  await check();
+  // Also exercise the shared text-free contract here; journal/admission use precisely this conversion.
+  pages.forEach(creationAppliedResourceProof);
+  return { pages: parseCreationAppliedResources(pages), diagnostics:[...new Set(diagnostics)], stylePins };
+}

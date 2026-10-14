@@ -302,3 +302,14 @@ describe("AssetBased setup stages", () => {
     }
   });
 });
+
+it("prepares original style before production effects", async () => {
+  const value = fixture();
+  const calls: string[] = [];
+  const services = { ...value.services, composition: {
+    prepare: async () => { calls.push("prepare"); throw Error("selected_style_unavailable"); },
+    compose: async () => { throw Error("unexpected composition"); },
+  }, templates: { describe: async () => { calls.push("template"); throw Error("unexpected template"); } } };
+  await expect(setupAssetBasedEnvironment(value.input, services, signal, value.runtime)).rejects.toThrow("selected_style_unavailable");
+  expect(calls).toEqual(["prepare"]);
+});

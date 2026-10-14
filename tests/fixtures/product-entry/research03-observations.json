@@ -1,0 +1,550 @@
+{
+  "provenance": {
+    "path": "test-results/playwright/product-entry-waiting-research-03/e2e-product-entry-resource-7593c-esearch-across-cold-restart/original-6b963497-b981-4d52-9271-048f3cd5a4a7/research-source-and-imports.json",
+    "sha256": "1d93ead2cb55b6ec99c03c55f032d7fbbc106fcb38e3d5229c02b57e9ab8a5a6",
+    "scope": "Closed original observations as pure fixture-control inputs, not new effects or imported state"
+  },
+  "observed": [
+    {
+      "step": 0,
+      "tool": "web.search",
+      "status": "succeeded",
+      "negative_digest": false,
+      "output": {
+        "fetched_at": "2026-10-05T03:42:14.500Z",
+        "page_digest": "035f2ba3b81ea5cc5693e6769872869281eed94bc062536d767e4cc97c7d78b5",
+        "provider_id": "tavily",
+        "query": "onePix original library opening record",
+        "results": [
+          {
+            "canonical_url": "https://entry-source.onepix.test/entry",
+            "published_at": null,
+            "result_id": "source_68bb41dcc81274de",
+            "snippet": "Expand the original dated library record and inspect the source image.",
+            "title": "Original library record"
+          }
+        ],
+        "schema_version": 1
+      }
+    },
+    {
+      "step": 1,
+      "tool": "browser.open",
+      "status": "succeeded",
+      "negative_digest": false,
+      "output": {
+        "elements": [
+          {
+            "element_id": "element_1",
+            "name": "Expand original record",
+            "research_action": "expand",
+            "role": "button"
+          }
+        ],
+        "observed": {
+          "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+          "snapshot_epoch": 1,
+          "viewport_epoch": 1
+        },
+        "page": {
+          "canonical_url": "https://entry-source.onepix.test/entry",
+          "content_digest": "a613c8be54de9ab0538b275a81c2877b85ca83a7f169e27015d7508c7cc8b4d3",
+          "links": [],
+          "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+          "retrieved_at": "2026-10-05T03:42:39.137Z",
+          "schema_version": 1,
+          "text": "Library source archive Expand original record",
+          "title": "Original library record"
+        },
+        "schema_version": 1,
+        "viewport": {
+          "device_scale_factor": 2,
+          "height": 728,
+          "width": 1160
+        }
+      }
+    },
+    {
+      "step": 2,
+      "tool": "browser.click",
+      "status": "succeeded",
+      "negative_digest": false,
+      "output": {
+        "elements": [
+          {
+            "element_id": "element_1",
+            "name": "Expand original record",
+            "research_action": "expand",
+            "role": "button"
+          },
+          {
+            "element_id": "element_2",
+            "href": "https://entry-source.onepix.test/brand.png",
+            "name": "Download original brand image",
+            "research_action": "navigate",
+            "role": "link"
+          }
+        ],
+        "observed": {
+          "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+          "snapshot_epoch": 2,
+          "viewport_epoch": 2
+        },
+        "page": {
+          "canonical_url": "https://entry-source.onepix.test/entry",
+          "content_digest": "203b69336a8569182052203681cbbc8075cd56ae128a411686421b265cde2e3e",
+          "links": [
+            {
+              "href": "https://entry-source.onepix.test/brand.png",
+              "link_id": "link_1",
+              "text": "Download original brand image"
+            }
+          ],
+          "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+          "retrieved_at": "2026-10-05T03:43:00.546Z",
+          "schema_version": 1,
+          "text": "Library source archive Expand original record The library opened in 1998. The original record is available for verification. Download original brand image",
+          "title": "Original library record"
+        },
+        "schema_version": 1,
+        "viewport": {
+          "device_scale_factor": 2,
+          "height": 728,
+          "width": 1160
+        }
+      }
+    },
+    {
+      "step": 3,
+      "tool": "browser.download",
+      "status": "failed",
+      "negative_digest": true,
+      "output": {
+        "reason": "research_operation_failed"
+      }
+    },
+    {
+      "step": 3,
+      "tool": "browser.read",
+      "status": "succeeded",
+      "negative_digest": false,
+      "output": {
+        "elements": [
+          {
+            "element_id": "element_1",
+            "name": "Expand original record",
+            "research_action": "expand",
+            "role": "button"
+          },
+          {
+            "element_id": "element_2",
+            "href": "https://entry-source.onepix.test/brand.png",
+            "name": "Download original brand image",
+            "research_action": "navigate",
+            "role": "link"
+          }
+        ],
+        "observed": {
+          "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+          "snapshot_epoch": 3,
+          "viewport_epoch": 3
+        },
+        "page": {
+          "canonical_url": "https://entry-source.onepix.test/entry",
+          "content_digest": "203b69336a8569182052203681cbbc8075cd56ae128a411686421b265cde2e3e",
+          "links": [
+            {
+              "href": "https://entry-source.onepix.test/brand.png",
+              "link_id": "link_1",
+              "text": "Download original brand image"
+            }
+          ],
+          "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+          "retrieved_at": "2026-10-05T03:43:50.442Z",
+          "schema_version": 1,
+          "text": "Library source archive Expand original record The library opened in 1998. The original record is available for verification. Download original brand image",
+          "title": "Original library record"
+        },
+        "schema_version": 1,
+        "viewport": {
+          "device_scale_factor": 2,
+          "height": 728,
+          "width": 1160
+        }
+      }
+    },
+    {
+      "step": 3,
+      "tool": "browser.screenshot",
+      "status": "succeeded",
+      "negative_digest": false,
+      "output": {
+        "imported": {
+          "byte_count": 50440,
+          "committed_at": "2026-10-05T03:44:37.345Z",
+          "grant_id": "research_grant_decbb579ea755f14d354048437d98c31e41e017ae47bdfd33aa40373347d6609",
+          "id": "import_d321e703117578e709b75e9aaa",
+          "input_digest": "5eec47eb7ab4e0d1e8d40a40d694d52c340695dcbd64451fdb85f218359f002f",
+          "media": {
+            "artifact": {
+              "digest": "32a6e5169862609f500838aa318294c3ea11a446efdc31b43da384c4d03c204a",
+              "id": "art_d321e703117578e709b75e9aaa",
+              "kind": "image",
+              "schema_version": 1,
+              "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+            },
+            "record": {
+              "created_at": "2026-10-05T03:44:37.156Z",
+              "kind": "image",
+              "path": "research/art_d321e703117578e709b75e9aaa.png",
+              "schema_version": 1,
+              "sha256": "32a6e5169862609f500838aa318294c3ea11a446efdc31b43da384c4d03c204a",
+              "size": 50440,
+              "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+            }
+          },
+          "operation_id": "d321e703117578e709b75e9aaac163db880d1d4ce392d346fdaced8eb264ee35",
+          "resource": {
+            "digest": "32a6e5169862609f500838aa318294c3ea11a446efdc31b43da384c4d03c204a",
+            "id": "res_7f6133f86ce0753a76a5571d61",
+            "schema_version": 1,
+            "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+          },
+          "schema_version": 1,
+          "scope": "global",
+          "source": {
+            "content_digest": "32a6e5169862609f500838aa318294c3ea11a446efdc31b43da384c4d03c204a",
+            "content_type": "image/png",
+            "kind": "screenshot",
+            "observed": {
+              "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+              "snapshot_epoch": 3,
+              "viewport_epoch": 3
+            },
+            "retrieved_at": "2026-10-05T03:44:18.941Z",
+            "rights": "unknown",
+            "source_url": "https://entry-source.onepix.test/entry"
+          },
+          "task_id": "task_0c26bba5a20d49a3071bad6e1f",
+          "task_session_id": "task_session_9d30f9ded3e54a5889dfca76ce",
+          "work_id": "work_4cd7a5ac22d235a5001e645030",
+          "workspace": {
+            "binding_sha256": "a17ed7e0e29e1a38d408a9a6fd8b5a71e33a27bc247819a1d9e4c16378047460",
+            "native_operation_id": "7d8edeefd81796d1e3dd9b0b20deec671153de5cb22dc1776587b81295a87b15",
+            "path": "onepix-output/task_0c26bba5a20d49a3071bad6e1f/research/d321e703117578e709b75e9aaac163db880d1d4ce392d346fdaced8eb264ee35.png",
+            "root_id": "root_global",
+            "root_identity": "nfi1:darwin:0000000001000007:010000070000001a:00000000000000000000000008c557f6",
+            "root_revision": 0
+          }
+        },
+        "observation": {
+          "elements": [
+            {
+              "element_id": "element_1",
+              "name": "Expand original record",
+              "research_action": "expand",
+              "role": "button"
+            },
+            {
+              "element_id": "element_2",
+              "href": "https://entry-source.onepix.test/brand.png",
+              "name": "Download original brand image",
+              "research_action": "navigate",
+              "role": "link"
+            }
+          ],
+          "observed": {
+            "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+            "snapshot_epoch": 4,
+            "viewport_epoch": 4
+          },
+          "page": {
+            "canonical_url": "https://entry-source.onepix.test/entry",
+            "content_digest": "203b69336a8569182052203681cbbc8075cd56ae128a411686421b265cde2e3e",
+            "links": [
+              {
+                "href": "https://entry-source.onepix.test/brand.png",
+                "link_id": "link_1",
+                "text": "Download original brand image"
+              }
+            ],
+            "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+            "retrieved_at": "2026-10-05T03:44:38.689Z",
+            "schema_version": 1,
+            "text": "Library source archive Expand original record The library opened in 1998. The original record is available for verification. Download original brand image",
+            "title": "Original library record"
+          },
+          "schema_version": 1,
+          "viewport": {
+            "device_scale_factor": 2,
+            "height": 728,
+            "width": 1160
+          }
+        },
+        "source": {
+          "content_digest": "32a6e5169862609f500838aa318294c3ea11a446efdc31b43da384c4d03c204a",
+          "content_type": "image/png",
+          "kind": "screenshot",
+          "observed": {
+            "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+            "snapshot_epoch": 3,
+            "viewport_epoch": 3
+          },
+          "retrieved_at": "2026-10-05T03:44:18.941Z",
+          "rights": "unknown",
+          "source_url": "https://entry-source.onepix.test/entry"
+        }
+      }
+    },
+    {
+      "step": 4,
+      "tool": "browser.download",
+      "status": "succeeded",
+      "negative_digest": false,
+      "output": {
+        "imported": {
+          "byte_count": 9663,
+          "committed_at": "2026-10-05T03:45:22.123Z",
+          "grant_id": "research_grant_decbb579ea755f14d354048437d98c31e41e017ae47bdfd33aa40373347d6609",
+          "id": "import_17f765d1ee41afb8dfad0c61b2",
+          "input_digest": "d7f2e6a301bfadbba98e37ff59a6c09b347222bc3b390ebacf0b665c3ac8fcdf",
+          "media": {
+            "artifact": {
+              "digest": "34a1df81d662bb0b49bf6084d26e23664f038ed9cfb2e5d2de30c8b5e5c5e62a",
+              "id": "art_17f765d1ee41afb8dfad0c61b2",
+              "kind": "image",
+              "schema_version": 1,
+              "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+            },
+            "record": {
+              "created_at": "2026-10-05T03:45:21.944Z",
+              "kind": "image",
+              "path": "research/art_17f765d1ee41afb8dfad0c61b2.png",
+              "schema_version": 1,
+              "sha256": "34a1df81d662bb0b49bf6084d26e23664f038ed9cfb2e5d2de30c8b5e5c5e62a",
+              "size": 9663,
+              "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+            }
+          },
+          "operation_id": "17f765d1ee41afb8dfad0c61b2e1839b04900424699cc8680b89faea6df51985",
+          "resource": {
+            "digest": "34a1df81d662bb0b49bf6084d26e23664f038ed9cfb2e5d2de30c8b5e5c5e62a",
+            "id": "res_355ea029ef2d47b09b1426b4d0",
+            "schema_version": 1,
+            "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+          },
+          "schema_version": 1,
+          "scope": "global",
+          "source": {
+            "content_digest": "34a1df81d662bb0b49bf6084d26e23664f038ed9cfb2e5d2de30c8b5e5c5e62a",
+            "content_type": "image/png",
+            "kind": "download",
+            "observed": {
+              "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+              "snapshot_epoch": 4,
+              "viewport_epoch": 4
+            },
+            "retrieved_at": "2026-10-05T03:45:09.166Z",
+            "rights": "unknown",
+            "source_url": "https://entry-source.onepix.test/brand.png"
+          },
+          "task_id": "task_0c26bba5a20d49a3071bad6e1f",
+          "task_session_id": "task_session_9d30f9ded3e54a5889dfca76ce",
+          "work_id": "work_4cd7a5ac22d235a5001e645030",
+          "workspace": {
+            "binding_sha256": "f84beaf55423206f30e2df43f90f6ea4b9fdf4dcd4c498be9332e0b16e0db32a",
+            "native_operation_id": "d789a85acec5e2d2e1acc4447b8edec5f6b92deaedabf0b84bd5f7077f4607e3",
+            "path": "onepix-output/task_0c26bba5a20d49a3071bad6e1f/research/17f765d1ee41afb8dfad0c61b2e1839b04900424699cc8680b89faea6df51985.png",
+            "root_id": "root_global",
+            "root_identity": "nfi1:darwin:0000000001000007:010000070000001a:00000000000000000000000008c557f6",
+            "root_revision": 0
+          }
+        },
+        "observation": {
+          "elements": [
+            {
+              "element_id": "element_1",
+              "name": "Expand original record",
+              "research_action": "expand",
+              "role": "button"
+            },
+            {
+              "element_id": "element_2",
+              "href": "https://entry-source.onepix.test/brand.png",
+              "name": "Download original brand image",
+              "research_action": "navigate",
+              "role": "link"
+            }
+          ],
+          "observed": {
+            "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+            "snapshot_epoch": 5,
+            "viewport_epoch": 5
+          },
+          "page": {
+            "canonical_url": "https://entry-source.onepix.test/entry",
+            "content_digest": "203b69336a8569182052203681cbbc8075cd56ae128a411686421b265cde2e3e",
+            "links": [
+              {
+                "href": "https://entry-source.onepix.test/brand.png",
+                "link_id": "link_1",
+                "text": "Download original brand image"
+              }
+            ],
+            "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+            "retrieved_at": "2026-10-05T03:45:23.269Z",
+            "schema_version": 1,
+            "text": "Library source archive Expand original record The library opened in 1998. The original record is available for verification. Download original brand image",
+            "title": "Original library record"
+          },
+          "schema_version": 1,
+          "viewport": {
+            "device_scale_factor": 2,
+            "height": 728,
+            "width": 1160
+          }
+        },
+        "source": {
+          "content_digest": "34a1df81d662bb0b49bf6084d26e23664f038ed9cfb2e5d2de30c8b5e5c5e62a",
+          "content_type": "image/png",
+          "kind": "download",
+          "observed": {
+            "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+            "snapshot_epoch": 4,
+            "viewport_epoch": 4
+          },
+          "retrieved_at": "2026-10-05T03:45:09.166Z",
+          "rights": "unknown",
+          "source_url": "https://entry-source.onepix.test/brand.png"
+        }
+      }
+    },
+    {
+      "step": 5,
+      "tool": "browser.close",
+      "status": "succeeded",
+      "negative_digest": false,
+      "output": {
+        "closed": true
+      }
+    }
+  ],
+  "imports": [
+    {
+      "schema_version": 1,
+      "id": "import_d321e703117578e709b75e9aaa",
+      "grant_id": "research_grant_decbb579ea755f14d354048437d98c31e41e017ae47bdfd33aa40373347d6609",
+      "operation_id": "d321e703117578e709b75e9aaac163db880d1d4ce392d346fdaced8eb264ee35",
+      "input_digest": "5eec47eb7ab4e0d1e8d40a40d694d52c340695dcbd64451fdb85f218359f002f",
+      "task_session_id": "task_session_9d30f9ded3e54a5889dfca76ce",
+      "task_id": "task_0c26bba5a20d49a3071bad6e1f",
+      "work_id": "work_4cd7a5ac22d235a5001e645030",
+      "scope": "global",
+      "source": {
+        "kind": "screenshot",
+        "source_url": "https://entry-source.onepix.test/entry",
+        "observed": {
+          "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+          "snapshot_epoch": 3,
+          "viewport_epoch": 3
+        },
+        "retrieved_at": "2026-10-05T03:44:18.941Z",
+        "content_digest": "32a6e5169862609f500838aa318294c3ea11a446efdc31b43da384c4d03c204a",
+        "content_type": "image/png",
+        "rights": "unknown"
+      },
+      "workspace": {
+        "root_id": "root_global",
+        "root_identity": "nfi1:darwin:0000000001000007:010000070000001a:00000000000000000000000008c557f6",
+        "root_revision": 0,
+        "path": "onepix-output/task_0c26bba5a20d49a3071bad6e1f/research/d321e703117578e709b75e9aaac163db880d1d4ce392d346fdaced8eb264ee35.png",
+        "native_operation_id": "7d8edeefd81796d1e3dd9b0b20deec671153de5cb22dc1776587b81295a87b15",
+        "binding_sha256": "a17ed7e0e29e1a38d408a9a6fd8b5a71e33a27bc247819a1d9e4c16378047460"
+      },
+      "resource": {
+        "digest": "32a6e5169862609f500838aa318294c3ea11a446efdc31b43da384c4d03c204a",
+        "id": "res_7f6133f86ce0753a76a5571d61",
+        "schema_version": 1,
+        "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+      },
+      "media": {
+        "artifact": {
+          "digest": "32a6e5169862609f500838aa318294c3ea11a446efdc31b43da384c4d03c204a",
+          "id": "art_d321e703117578e709b75e9aaa",
+          "kind": "image",
+          "schema_version": 1,
+          "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+        },
+        "record": {
+          "created_at": "2026-10-05T03:44:37.156Z",
+          "kind": "image",
+          "path": "research/art_d321e703117578e709b75e9aaa.png",
+          "schema_version": 1,
+          "sha256": "32a6e5169862609f500838aa318294c3ea11a446efdc31b43da384c4d03c204a",
+          "size": 50440,
+          "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+        }
+      },
+      "byte_count": 50440,
+      "committed_at": "2026-10-05T03:44:37.345Z"
+    },
+    {
+      "schema_version": 1,
+      "id": "import_17f765d1ee41afb8dfad0c61b2",
+      "grant_id": "research_grant_decbb579ea755f14d354048437d98c31e41e017ae47bdfd33aa40373347d6609",
+      "operation_id": "17f765d1ee41afb8dfad0c61b2e1839b04900424699cc8680b89faea6df51985",
+      "input_digest": "d7f2e6a301bfadbba98e37ff59a6c09b347222bc3b390ebacf0b665c3ac8fcdf",
+      "task_session_id": "task_session_9d30f9ded3e54a5889dfca76ce",
+      "task_id": "task_0c26bba5a20d49a3071bad6e1f",
+      "work_id": "work_4cd7a5ac22d235a5001e645030",
+      "scope": "global",
+      "source": {
+        "kind": "download",
+        "source_url": "https://entry-source.onepix.test/brand.png",
+        "observed": {
+          "page_id": "page_0dfb4830e89e4ce1991970e6cb8d220c",
+          "snapshot_epoch": 4,
+          "viewport_epoch": 4
+        },
+        "retrieved_at": "2026-10-05T03:45:09.166Z",
+        "content_digest": "34a1df81d662bb0b49bf6084d26e23664f038ed9cfb2e5d2de30c8b5e5c5e62a",
+        "content_type": "image/png",
+        "rights": "unknown"
+      },
+      "workspace": {
+        "root_id": "root_global",
+        "root_identity": "nfi1:darwin:0000000001000007:010000070000001a:00000000000000000000000008c557f6",
+        "root_revision": 0,
+        "path": "onepix-output/task_0c26bba5a20d49a3071bad6e1f/research/17f765d1ee41afb8dfad0c61b2e1839b04900424699cc8680b89faea6df51985.png",
+        "native_operation_id": "d789a85acec5e2d2e1acc4447b8edec5f6b92deaedabf0b84bd5f7077f4607e3",
+        "binding_sha256": "f84beaf55423206f30e2df43f90f6ea4b9fdf4dcd4c498be9332e0b16e0db32a"
+      },
+      "resource": {
+        "digest": "34a1df81d662bb0b49bf6084d26e23664f038ed9cfb2e5d2de30c8b5e5c5e62a",
+        "id": "res_355ea029ef2d47b09b1426b4d0",
+        "schema_version": 1,
+        "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+      },
+      "media": {
+        "artifact": {
+          "digest": "34a1df81d662bb0b49bf6084d26e23664f038ed9cfb2e5d2de30c8b5e5c5e62a",
+          "id": "art_17f765d1ee41afb8dfad0c61b2",
+          "kind": "image",
+          "schema_version": 1,
+          "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+        },
+        "record": {
+          "created_at": "2026-10-05T03:45:21.944Z",
+          "kind": "image",
+          "path": "research/art_17f765d1ee41afb8dfad0c61b2.png",
+          "schema_version": 1,
+          "sha256": "34a1df81d662bb0b49bf6084d26e23664f038ed9cfb2e5d2de30c8b5e5c5e62a",
+          "size": 9663,
+          "task_id": "task_0c26bba5a20d49a3071bad6e1f"
+        }
+      },
+      "byte_count": 9663,
+      "committed_at": "2026-10-05T03:45:22.123Z"
+    }
+  ]
+}

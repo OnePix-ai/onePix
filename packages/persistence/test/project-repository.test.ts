@@ -1,9 +1,7 @@
 import {
-  chmod,
   mkdtemp,
   readFile,
   realpath,
-  rm,
   stat,
   writeFile,
 } from "node:fs/promises";
@@ -110,14 +108,6 @@ describe("FsProjectRepository", () => {
   });
 
   afterEach(async () => {
-    await chmod(data, 0o700).catch(() => undefined);
-    await chmod(rootA, 0o700).catch(() => undefined);
-    await chmod(rootB, 0o700).catch(() => undefined);
-    await chmod(rootC, 0o700).catch(() => undefined);
-    await rm(data, { force: true, recursive: true });
-    await rm(rootA, { force: true, recursive: true });
-    await rm(rootB, { force: true, recursive: true });
-    await rm(rootC, { force: true, recursive: true });
   });
 
   it("round-trips sorted records and advances revisions for rename and relocate", async () => {
@@ -126,7 +116,7 @@ describe("FsProjectRepository", () => {
     const second = await repository.create(project(PROJECT_B, rootB, "第二个"));
     const first = await repository.create(project(PROJECT_A, rootA));
     const renamed = await repository.rename(PROJECT_A, "春季新品 2026", 0, UPDATED_AT);
-    const relocated = await repository.relocate(PROJECT_B, rootC, 0, UPDATED_AT);
+    const relocated = await repository.relocate(PROJECT_B, rootC, 0, UPDATED_AT, "nfi1:windows:0000000000000001:00000000000000000000000000000002");
 
     expect(first).toMatchObject({ project_id: PROJECT_A, revision: 0 });
     expect(second).toMatchObject({ project_id: PROJECT_B, revision: 0 });
@@ -140,6 +130,7 @@ describe("FsProjectRepository", () => {
       ...second,
       revision: 1,
       root_path: rootC,
+      root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000002",
       updated_at: UPDATED_AT,
     });
     expect((await repository.list()).map(({ project_id }) => project_id)).toEqual([

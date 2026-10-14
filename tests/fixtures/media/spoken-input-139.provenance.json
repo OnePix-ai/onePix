@@ -1,0 +1,16 @@
+{
+  "source": "Original installed speech producer139; authentic retained bytes, not regenerated. Sandbox138 was empty and is not used.",
+  "originals": [
+    {
+      "path": ".superpowers/sdd/2026-09-07-creation-resource-integration/asset-understanding/fixtures/spoken-input-139.wav",
+      "sha256": "11b92233e7a7b3815c7540ba5d6b09b7dc9a7a28cab0659eb746c4ce7e1d80f2",
+      "bytes": 245640
+    },
+    {
+      "path": ".superpowers/sdd/2026-09-07-creation-resource-integration/asset-understanding/fix1/fixtures/spoken-input-139.wav",
+      "sha256": "11b92233e7a7b3815c7540ba5d6b09b7dc9a7a28cab0659eb746c4ce7e1d80f2",
+      "bytes": 245640
+    }
+  ],
+  "copy_sha256": "11b92233e7a7b3815c7540ba5d6b09b7dc9a7a28cab0659eb746c4ce7e1d80f2"
+}

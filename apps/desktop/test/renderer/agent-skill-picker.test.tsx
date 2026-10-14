@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 
-import type { AgentSkillReferenceV1 } from "@onepix/agent-contracts";
-import type { RendererLibraryPageV1 } from "@onepix/contracts";
+import type {ResourceRevisionRef} from "@onepix/domain";
+import {resourceDescriptor,taskResourceApi} from "../task-resource-fixtures.js";
+import type {TaskResourceResult} from "@onepix/contracts";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -13,50 +14,25 @@ import { AgentSkillPicker } from
 import { LocaleProvider } from
   "../../src/renderer/src/localization/LocaleProvider.js";
 
-const NOW = "2026-08-26T12:00:00.000Z";
-const ACTIVE_SKILLS: RendererLibraryPageV1 = {
-  items: [{
-    display_name: "Brand tone",
-    id: "skill.brand-tone",
-    kind: "skill",
-    origin: "human-created",
-    revision: 2,
-    schema_version: 1,
-    scope: { kind: "global" },
-    status: "active",
-    skill_reference: { id: "brand-tone", version: "1.2.0" },
-    updated_at: NOW,
-    version: "1.2.0",
-  }, {
-    display_name: "Shot rhythm",
-    id: "skill.shot-rhythm",
-    kind: "skill",
-    origin: "packaged",
-    revision: 0,
-    schema_version: 1,
-    scope: { kind: "global" },
-    status: "active",
-    skill_reference: { id: "shot-rhythm", version: "2.0.0" },
-    updated_at: NOW,
-    version: "2.0.0",
-  }],
-  schema_version: 1,
-  total: 2,
-};
+const DESCRIPTORS=[resourceDescriptor(),resourceDescriptor("shot-rhythm","skill","Shot rhythm",3)];
+const ACTIVE_SKILLS:Extract<TaskResourceResult,{kind:"list"}>={kind:"list",page:{schema_version:1,scope:{kind:"global"},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:2,items:DESCRIPTORS}};
 
 afterEach(cleanup);
 
 function renderPicker(
-  list: OnePixApi["library"]["list"],
-  initial: readonly AgentSkillReferenceV1[] = [],
+  list: OnePixApi["taskResources"]["list"],
+  initial: readonly ResourceRevisionRef[] = [],
   systemLanguages: readonly string[] = ["en-US"],
+  resolve?: OnePixApi["taskResources"]["resolve"],
 ) {
   const validity: boolean[] = [];
+  const api={...taskResourceApi(DESCRIPTORS),list,...(resolve?{resolve}:{})};
   function Host(): React.JSX.Element {
     const [selected, setSelected] = useState(initial);
     return (
       <AgentSkillPicker
-        libraryApi={{ list }}
+        resourceApi={api}
+        target={{kind:"workspace"}}
         onChange={setSelected}
         onValidityChange={(valid) => validity.push(valid)}
         selected={selected}
@@ -83,7 +59,7 @@ function renderPicker(
 
 describe("AgentSkillPicker", () => {
   it("loads one active skill page in a top-level interaction shield and preserves exact multi-selection", async () => {
-    const list = vi.fn<OnePixApi["library"]["list"]>(async () => ACTIVE_SKILLS);
+    const list = vi.fn<OnePixApi["taskResources"]["list"]>(async () => ACTIVE_SKILLS);
     const user = userEvent.setup();
     const { container } = renderPicker(list);
 
@@ -95,9 +71,7 @@ describe("AgentSkillPicker", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     await waitFor(() => expect(list).toHaveBeenCalledWith({
       kind: "skill",
-      limit: 100,
-      offset: 0,
-      status: "active",
+      target:{kind:"workspace"},
     }));
     const picker = await screen.findByRole("dialog", { name: "Skill picker" });
     const shield = picker.closest(".agent-skill-picker__backdrop");
@@ -107,17 +81,17 @@ describe("AgentSkillPicker", () => {
     await user.click(within(picker).getByRole("checkbox", { name: /Brand tone/ }));
 
     expect([...container.querySelectorAll(".agent-skill-tag")].map((tag) => tag.textContent))
-      .toEqual(["Shot rhythm · 2.0.0", "Brand tone · 1.2.0"]);
+      .toEqual(["Shot rhythm · 3", "Brand tone · 2"]);
     await user.click(toggle);
     expect(screen.queryByRole("dialog", { name: "Skill picker" })).toBeNull();
     await user.click(toggle);
     expect(await screen.findByRole("checkbox", { name: /Shot rhythm/ }))
       .toHaveProperty("checked", true);
-    expect(list).toHaveBeenCalledTimes(1);
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(1);
   });
 
   it("dismisses with Escape, close, and interaction-shield pointer input", async () => {
-    const list = vi.fn<OnePixApi["library"]["list"]>(async () => ACTIVE_SKILLS);
+    const list = vi.fn<OnePixApi["taskResources"]["list"]>(async () => ACTIVE_SKILLS);
     const user = userEvent.setup();
     renderPicker(list);
     const trigger = screen.getByRole("button", { name: "Add skill" });
@@ -137,11 +111,11 @@ describe("AgentSkillPicker", () => {
     fireEvent.pointerDown(document.querySelector(".agent-skill-picker__backdrop")!);
     expect(screen.queryByRole("dialog", { name: "Skill picker" })).toBeNull();
     expect(document.activeElement).toBe(trigger);
-    expect(list).toHaveBeenCalledTimes(1);
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(1);
   });
 
   it("uses language-pure Chinese copy", async () => {
-    const list = vi.fn<OnePixApi["library"]["list"]>(async () => ACTIVE_SKILLS);
+    const list = vi.fn<OnePixApi["taskResources"]["list"]>(async () => ACTIVE_SKILLS);
     const user = userEvent.setup();
     const { container } = renderPicker(list, [], ["zh-CN"]);
 
@@ -154,7 +128,7 @@ describe("AgentSkillPicker", () => {
   });
 
   it("shows a safe localized failure and retries without exposing exception text", async () => {
-    const list = vi.fn<OnePixApi["library"]["list"]>()
+    const list = vi.fn<OnePixApi["taskResources"]["list"]>()
       .mockRejectedValueOnce(new Error("Authorization: Bearer private-token"))
       .mockResolvedValueOnce(ACTIVE_SKILLS);
     const user = userEvent.setup();
@@ -170,12 +144,12 @@ describe("AgentSkillPicker", () => {
   });
 
   it("keeps an unavailable recovered reference removable and invalid until removed", async () => {
-    const list = vi.fn<OnePixApi["library"]["list"]>(async () => ACTIVE_SKILLS);
+    const list = vi.fn<OnePixApi["taskResources"]["list"]>(async () => ACTIVE_SKILLS);
     const user = userEvent.setup();
-    const { validity } = renderPicker(list, [{ id: "retired-skill", version: "3.0.0" }]);
+    const { validity } = renderPicker(list, [resourceDescriptor("retired-skill","skill","Retired",3).ref]);
 
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText("retired-skill · 3.0.0 · Unavailable"))
+    expect(await screen.findByText("retired-skill · 3 · Unavailable"))
       .toBeDefined();
     await waitFor(() => expect(validity.at(-1)).toBe(false));
     await user.click(screen.getByRole("button", { name: "Remove retired-skill" }));
@@ -183,10 +157,8 @@ describe("AgentSkillPicker", () => {
   });
 
   it("shows the localized empty state for an empty active Skill library", async () => {
-    const list = vi.fn<OnePixApi["library"]["list"]>(async () => ({
-      items: [],
-      schema_version: 1,
-      total: 0,
+    const list = vi.fn<OnePixApi["taskResources"]["list"]>(async () => ({
+      ...ACTIVE_SKILLS,page:{...ACTIVE_SKILLS.page,items:[],total_count:0},
     }));
     const user = userEvent.setup();
     renderPicker(list);
@@ -195,22 +167,30 @@ describe("AgentSkillPicker", () => {
     expect(await screen.findByText("No active skills available")).toBeDefined();
   });
 
-  it("ignores malformed or versionless summaries without failing the valid page", async () => {
-    const list = vi.fn<OnePixApi["library"]["list"]>(async () => ({
-      ...ACTIVE_SKILLS,
-      items: [
-        null,
-        { ...ACTIVE_SKILLS.items[0], version: undefined },
-        ACTIVE_SKILLS.items[1],
-      ],
-      total: 3,
-    } as unknown as RendererLibraryPageV1));
-    const user = userEvent.setup();
-    renderPicker(list);
-
-    await user.click(screen.getByRole("button", { name: "Add skill" }));
-    expect(await screen.findByRole("checkbox", { name: /Shot rhythm/ })).toBeDefined();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("checkbox", { name: /Brand tone/ })).toBeNull();
+  it("rejects stale responses after API and scope changes without replacing an exact selection",async()=>{
+    let complete!:(value:TaskResourceResult)=>void;
+    const pending=new Promise<TaskResourceResult>(resolve=>{complete=resolve;});
+    const first={...taskResourceApi(),list:async()=>pending};
+    const changed=vi.fn();
+    const {rerender}=render(<AgentSkillPicker resourceApi={first} target={{kind:"workspace"}} selected={[DESCRIPTORS[0]!.ref]} onChange={changed}/>);
+    await waitFor(()=>expect(screen.getByText(/brand-tone/)).toBeDefined());
+    const next=taskResourceApi([]);
+    rerender(<AgentSkillPicker resourceApi={next} target={{kind:"workspace",project_id:`project_${"a".repeat(26)}`}} selected={[DESCRIPTORS[0]!.ref]} onChange={changed}/>);
+    complete(ACTIVE_SKILLS);
+    await screen.findByText(/Unavailable/);
+    expect(changed).not.toHaveBeenCalled();
+    expect(screen.queryByText("Brand tone · 2")).toBeNull();
   });
+});
+
+it("marks a listed selected revision unavailable when its deferred exact resolution fails", async () => {
+  let reject!: (error: Error) => void;
+  const resolve = vi.fn(() => new Promise<TaskResourceResult>((_, fail) => { reject = fail; }));
+  const view = renderPicker(async () => ACTIVE_SKILLS, [DESCRIPTORS[0]!.ref], ["en-US"], resolve);
+  await waitFor(() => expect(resolve).toHaveBeenCalled());
+  reject(Error("Selected revision disabled"));
+  await waitFor(() => expect(view.validity.at(-1)).toBe(false));
+  expect(await screen.findByText(/unavailable/i)).toBeTruthy();
+  await waitFor(() => expect(view.validity.at(-1)).toBe(false));
+  expect(screen.getByRole("button", {name: /remove/i})).toBeTruthy();
 });

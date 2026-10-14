@@ -54,6 +54,46 @@ const canonicalProbe: NormalizedProbe = {
 };
 
 describe("media-resources planning", () => {
+  test.each([
+    [1, 1.5, 2000],
+    [24, 1.01, 1042],
+    [30, 1.01, 1033],
+    [30000 / 1001, 1, 1001],
+  ])("aligns %s fps speech duration %s to complete video frames", (frameRate, duration, expected) => {
+    expect(planSegment({ duration, frameRate, output: output() }).duration_ms).toBe(expected);
+  });
+
+  test.each([24, 25, 60, 120])("plans and verifies the requested %s fps", (frameRate) => {
+    const segment = planSegment({ duration: 1, frameRate, output: output() });
+    expect(segment.video.frameRate).toBe(frameRate);
+    const probe = {
+      ...canonicalProbe,
+      streams: canonicalProbe.streams.map((stream) => stream.codec_type === "video"
+        ? { ...stream, r_frame_rate: `${frameRate}/1` } : stream),
+    };
+    const concat = planConcat({ frameRate, output: output(),
+      segments: [{ artifact: artifact(), probe }] });
+    expect(concat.video.frameRate).toBe(frameRate);
+    expect(concat.operation).toBe("copy_canonical_segment");
+    expect(isCanonicalVideoProbe(probe, { frame_rate: frameRate })).toBe(true);
+    expect(isCanonicalVideoProbe(canonicalProbe, { frame_rate: frameRate })).toBe(false);
+  });
+
+  test.each([0, -1, 121, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects unsupported requested frame rate %s", (frameRate) => {
+      expect(() => planSegment({ duration: 1, frameRate, output: output() })).toThrow();
+      expect(() => planConcat({ frameRate, output: output(),
+        segments: [{ artifact: artifact(), probe: canonicalProbe }] })).toThrow();
+    },
+  );
+
+  test("compares equivalent rational frame-rate evidence without accepting a different rate", () => {
+    const probe = { ...canonicalProbe, streams: canonicalProbe.streams.map((stream) =>
+      stream.codec_type === "video" ? { ...stream, r_frame_rate: "60000/2002" } : stream) };
+    expect(isCanonicalVideoProbe(probe, { frame_rate: 30000 / 1001 })).toBe(true);
+    expect(isCanonicalVideoProbe(probe, { frame_rate: 30 })).toBe(false);
+  });
+
   test("plans a task-owned final-frame extraction with an image output", () => {
     expect(planExtractFrame({
       output: output(undefined, "image"),

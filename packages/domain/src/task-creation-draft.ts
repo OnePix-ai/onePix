@@ -23,6 +23,8 @@ const scriptDraftSchema = z.object({
   concurrency: z.number().int().safe().min(1).max(8),
   fps: z.number().int().safe().min(1).max(120),
   kind: z.literal("script"),
+  narration_enabled: z.boolean().optional(),
+  visual_kind: z.enum(["image", "video", "graphic"]).optional(),
   ...promptWordRange,
   mode: z.enum(["fixed", "generate"]),
   n_scenes: z.number().int().safe().min(1).max(100),
@@ -44,6 +46,7 @@ const assetsDraftSchema = z.object({
   concurrency: z.number().int().safe().min(1).max(8),
   intent: boundedTextSchema,
   kind: z.literal("assets"),
+  narration_enabled: z.boolean().optional(),
   target_duration_seconds: z.number().int().safe().min(15).max(120),
   title: shortTextSchema,
 }).strict();

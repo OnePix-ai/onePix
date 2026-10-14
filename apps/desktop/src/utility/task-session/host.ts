@@ -1,19 +1,20 @@
 import {
   utilityEventSchema,
+  type BatchActivityV1,
   type TaskSessionDesktopErrorV1,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
 import type { TaskId } from "@onepix/domain";
 
-import type { UtilityTaskSessionService } from "./service.js";
+import type { CreationTaskSessionService as UtilityTaskSessionService } from "./creation-service.js";
 
 type TaskSessionCommand = Extract<UtilityCommand, { type: `task-session.${string}` }>;
 
 export interface UtilityTaskSessionHostDependencies {
   readonly clock: { now(): Date };
   readonly post: (event: UtilityEvent) => void;
-  readonly service: UtilityTaskSessionService;
+  readonly service: Pick<UtilityTaskSessionService,"creationPolicy"|"creationContinue"|"creationEdit"|"creationUndo"|"creationRedo"|"creationConfirmReview"|"creationBudgetExpand"|"creationNewIntent"|"initialize"|"subscribe"|"observeBatchActivity"|"observeRunOutcome"|"approve"|"cancel"|"createAgent"|"createManual"|"delete"|"generate"|"get"|"list"|"reject"|"send"|"update">;
 }
 
 export class UtilityTaskSessionHost {
@@ -47,6 +48,10 @@ export class UtilityTaskSessionHost {
     await this.#dependencies.service.observeRunOutcome(taskId, outcome);
   }
 
+  async observeBatchActivity(activity: BatchActivityV1): Promise<void> {
+    await this.#dependencies.service.observeBatchActivity(activity);
+  }
+
   async handle(rawCommand: UtilityCommand): Promise<void> {
     if (!rawCommand.type.startsWith("task-session.")) {
       throw new Error("task_session_command_invalid");
@@ -58,6 +63,32 @@ export class UtilityTaskSessionHost {
     }
     try {
       switch (command.type) {
+        case "task-session.creation-budget-expand":
+          this.#postDetail(command, await this.#dependencies.service.creationBudgetExpand(command.request));
+          return;
+        case "task-session.creation-new-intent":
+          this.#postDetail(command, await this.#dependencies.service.creationNewIntent(command.request));
+          return;
+
+        case "task-session.creation-policy":
+          this.#postDetail(command, await this.#dependencies.service.creationPolicy(command.request));
+          return;
+        case "task-session.creation-continue":
+          this.#postDetail(command, await this.#dependencies.service.creationContinue(command.request));
+          return;
+        case "task-session.creation-edit":
+          this.#postDetail(command, await this.#dependencies.service.creationEdit(command.request));
+          return;
+        case "task-session.creation-undo":
+          this.#postDetail(command, await this.#dependencies.service.creationUndo(command.request));
+          return;
+        case "task-session.creation-redo":
+          this.#postDetail(command, await this.#dependencies.service.creationRedo(command.request));
+          return;
+        case "task-session.creation-confirm-review":
+          this.#postDetail(command, await this.#dependencies.service.creationConfirmReview(command.request));
+          return;
+
         case "task-session.approve":
           this.#postDetail(command, await this.#dependencies.service.approve(command.request));
           return;

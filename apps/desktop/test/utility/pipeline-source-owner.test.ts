@@ -1,0 +1,74 @@
+import { open, writeFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { createStandardInput } from "@onepix/application";
+import { templateBundleRefSchema, pipelineCheckpointSchema } from "@onepix/domain";
+import { FsArtifactStore, FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, TaskResourceStore } from "@onepix/persistence";
+import { harness, imageBytes, imagePlan, taskId } from "../../../../packages/media/test/composition-fixture.js";
+import { compositionDigest } from "../../src/utility/media/creation-composition-authority.js";
+import * as host from "../../src/utility/composition/full-pipeline-port.js";
+it.each(["normal", "lost-put-response"])("materializes an exact admitted task resource once (%s)", async mode => {
+  const h = await harness();
+  try {
+    const clock = { now: () => new Date("2026-09-12T00:00:00Z") }, tasksRoot = join(h.root, "tasks"), root = join(h.root, "owners");
+    const tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), checkpoints = new FsCheckpointStore(tasksRoot), artifacts = new FsArtifactStore(tasksRoot, clock), resources = new TaskResourceStore(tasksRoot);
+    await workspaces.create({ schema_version: 1, task_id: taskId, display_title: "本地原始来源", output_policy: "global", created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
+    const run = { schema_version: 1 as const, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", origin: { kind: "standalone" as const }, provider_invocation_scope: "direct" as const, status: "running" as const, created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() }; await tasks.saveRun(run); await tasks.saveMetadata(taskId, { task_id: taskId, status: "running", created_at: run.created_at, input: { text: "original" } });
+    const png = imageBytes([90, 60, 30]), path = join(h.root, "user-selected.png"); await writeFile(path, png); const file = await open(path, "r");
+    const resource = await resources.import(taskId, { handle: file, assertIdentity: async () => undefined, displayName: "user-selected.png", mediaType: "image/png" }); await file.close();
+    const input = createStandardInput({ schema_version: 2, mode: "fixed", text: "本地素材", visual: { mode: "none" }, text_selection: { model_id: "fixture-text", profile_id: "provider_profile_01j00000000000000000000000", provider_id: "fixture" }, authoring: { schema_version: 1, narration: false, visual_kind: "image", shots: [{ id: "local", visual_kind: "image", source: resource }] } }, { defaultTemplate: templateBundleRefSchema.parse({ id: "onepix.1080x1920.fixture", version: "1.0.0", digest: "a".repeat(64) }) });
+    const original = { schema_version: 1 as const, pipeline_id: "standard", pipeline_version: "1.0.0", input };
+    const context = { task_id: taskId, input, inventory: [], provider_snapshot: { provider_snapshot_id: `provider_snapshot_${"a".repeat(64)}`, provider_snapshot_sha256: "a".repeat(64) } };
+    await checkpoints.save(pipelineCheckpointSchema.parse({ schema_version: 1, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", original_request: original, request_sha256: compositionDigest(original), completed_stage: "prepare_production", next_stage: "produce_assets", context, updated_at: run.created_at, external_task_refs: {} }));
+    let writes = 0;
+    const options = { root, tasksRoot, tasks, workspaces, checkpoints, resources, runtime: h.runtime, utilityRoot: h.root, artifacts: { get: artifacts.get.bind(artifacts), list: artifacts.list.bind(artifacts), put: async (value: Parameters<typeof artifacts.put>[0]) => { writes++; const result = await artifacts.put(value); if (mode === "lost-put-response") throw Error("fixture_put_response_lost"); return result; } } };
+    const port = new host.DesktopPipelineRunCompositionPort(options);
+    expect(port).toHaveProperty("materialize");
+    const request = { task_id: taskId, pipeline_id: "standard" as const, context, kind: "image" as const, source: { kind: "task-resource" as const, ref: resource } };
+    if (mode === "lost-put-response") {
+      await expect(port.materialize(request, new AbortController().signal)).rejects.toThrow("fixture_put_response_lost");
+      expect(writes).toBe(1); expect(await artifacts.list(taskId)).toHaveLength(1);
+      await expect(new host.DesktopPipelineRunCompositionPort(options).materialize(request, new AbortController().signal)).rejects.toThrow("pipeline_source_materialization_unknown");
+      expect(writes).toBe(1); expect((await resources.resolve(resource)).bytes).toEqual(new Uint8Array(png)); return;
+    }
+    const published = await port.materialize(request, new AbortController().signal);
+    expect(published.artifact.digest).toBe(resource.digest); expect(published.source_receipt.task_id).toBe(taskId); expect(writes).toBe(1);
+    expect((await resources.resolve(resource)).bytes).toEqual(new Uint8Array(png));
+    expect(await new host.DesktopPipelineRunCompositionPort(options).materialize(request, new AbortController().signal)).toEqual(published); expect(writes).toBe(1);
+    await expect(port.materialize({ ...request, source: { kind: "task-resource", ref: { ...resource, digest: "b".repeat(64) } } }, new AbortController().signal)).rejects.toThrow(); expect(writes).toBe(1);
+    const plan = imagePlan([png]); plan.document.resource_bindings = [];
+    plan.document.artifacts[0]!.content = published.artifact;
+    const produced = { ...context, inventory: [{ artifact: published.artifact, frame_index: 0, operation: "visual", path: published.path, size_bytes: published.size, source_receipt: published.source_receipt }] };
+    await checkpoints.save(pipelineCheckpointSchema.parse({ schema_version: 1, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", original_request: original, request_sha256: compositionDigest(original), completed_stage: "produce_assets", next_stage: "post_production", context: produced, updated_at: run.created_at, external_task_refs: {} }));
+    const originalCheckpoint = await checkpoints.load(taskId);
+    const missingReceipt = { ...produced, inventory: produced.inventory.map(({ source_receipt: _receipt, ...item }) => item) };
+    await checkpoints.save(pipelineCheckpointSchema.parse({ ...originalCheckpoint, context: missingReceipt }));
+    await expect(port.compose({ task_id: taskId, pipeline_id: "standard", context: missingReceipt, document: plan.document }, new AbortController().signal)).rejects.toThrow("pipeline_composition_materialized_receipt_missing");
+    await checkpoints.save(originalCheckpoint!);
+    const composed = await port.compose({ task_id: taskId, pipeline_id: "standard", context: produced, document: plan.document }, new AbortController().signal);
+    expect(composed.probe.streams).toEqual([expect.objectContaining({ codec_type: "video", width: 160, height: 90 })]);
+    await checkpoints.remove(taskId); await tasks.saveRun({ ...run, status: "completed" });
+    const count = writes;
+    expect(await new host.DesktopPipelineRunCompositionPort(options).compose({ task_id: taskId, pipeline_id: "standard", context: produced, document: plan.document }, new AbortController().signal)).toEqual(composed);
+    expect(writes).toBe(count);
+
+  } finally { await rm(h.root, { recursive: true, force: true }); }
+}, 30000);
+
+it.each(["image", "audio", "effect"] as const)("rejects an unavailable original %s before style preparation effects", async kind => {
+  const h = await harness();
+  try {
+    const clock = { now: () => new Date("2026-09-19T00:00:00Z") }, tasksRoot = join(h.root, "tasks");
+    const tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), checkpoints = new FsCheckpointStore(tasksRoot), artifacts = new FsArtifactStore(tasksRoot, clock), resources = new TaskResourceStore(tasksRoot);
+    await workspaces.create({ schema_version: 1, task_id: taskId, display_title: "Preflight", output_policy: "global", created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
+    await tasks.saveRun({ schema_version: 1, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", origin: { kind: "standalone" }, provider_invocation_scope: "direct", status: "running", created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
+    const missing = { schema_version: 1, task_id: taskId, id: `res_${"a".repeat(26)}`, digest: "a".repeat(64) };
+    const input = createStandardInput({ schema_version: 2, mode: "fixed", text: "Original", visual: { mode: "none" }, text_selection: { model_id: "fixture", profile_id: `provider_profile_${"a".repeat(26)}`, provider_id: "fixture" }, authoring: { schema_version: 1, narration: false, visual_kind: "image", ...(kind === "effect" ? { effect_tracks: [{ id: "effect", locked: true, clips: [{ id: "hit", source: missing, start_frame: 0, duration_frames: 10, source_in_frame: 0, gain: 0.4 }] }] } : {}), ...(kind === "image" ? { shots: [{ id: "local", visual_kind: "image", source: missing }] } : {}) }, ...(kind === "audio" ? { bgm: { mode: "loop", music: missing, volume: 0.5 } } : {}) }, { defaultTemplate: templateBundleRefSchema.parse({ id: "onepix.1080x1920.fixture", version: "1.0.0", digest: "a".repeat(64) }) });
+    const original = { schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input };
+    await checkpoints.save(pipelineCheckpointSchema.parse({ schema_version: 1, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", original_request: original, request_sha256: compositionDigest(original), completed_stage: null, next_stage: "setup_environment", context: { input }, updated_at: clock.now().toISOString(), external_task_refs: {} }));
+    let effects = 0;
+    const port = new host.DesktopPipelineRunCompositionPort({ root: join(h.root, "owners"), tasksRoot, tasks, workspaces, checkpoints, resources, artifacts, runtime: h.runtime, utilityRoot: h.root, stylePreparation: { prepare: async () => { effects++; throw Error("style_effect_reached"); } } });
+    await expect(port.prepare(taskId, new AbortController().signal)).rejects.not.toThrow("style_effect_reached");
+    expect(effects).toBe(0); expect(await artifacts.list(taskId)).toEqual([]);
+  } finally { await rm(h.root, { recursive: true, force: true }); }
+});

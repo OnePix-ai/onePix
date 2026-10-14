@@ -42,6 +42,7 @@ export function parseDevelopmentVerificationArgs(argv) {
   }
 
   let base;
+  let reportPath;
   let explain = false;
   for (let index = 0; index < options.length; index += 1) {
     const option = options[index];
@@ -60,10 +61,18 @@ export function parseDevelopmentVerificationArgs(argv) {
       explain = true;
       continue;
     }
+    if (option === "--report-path") {
+      if (reportPath !== undefined) fail("Duplicate development verification option --report-path");
+      const value = options[index + 1];
+      if (!value || value.startsWith("--") || value.includes("\0")) fail("Development verification report path is required");
+      reportPath = value;
+      index += 1;
+      continue;
+    }
     if (option.startsWith("--")) fail(`Unknown development verification option ${option}`);
     fail(`Unexpected development verification argument ${option}`);
   }
-  return Object.freeze({ ...(base === undefined ? {} : { base }), explain, mode });
+  return Object.freeze({ ...(base === undefined ? {} : { base }), ...(reportPath === undefined ? {} : { reportPath }), explain, mode });
 }
 
 export function renderDevelopmentVerificationPlan(plan) {
@@ -113,10 +122,10 @@ export async function runDevelopmentVerificationCli(argv, options = {}) {
   outputWriter(renderDevelopmentVerificationPlan(plan));
   if (parsed.explain) return 0;
 
-  const reportPath = resolve(options.reportPath ?? resolve(
+  const reportPath = resolve(options.reportPath ?? (parsed.reportPath === undefined ? resolve(
     repositoryRoot,
     "test-results/development-verification/latest.json",
-  ));
+  ) : resolve(repositoryRoot, parsed.reportPath)));
   const report = await runner(plan, { reportPath, repositoryRoot });
   return LOCAL_SUCCESS_STATUSES.has(report?.local_status) ? 0 : 1;
 }

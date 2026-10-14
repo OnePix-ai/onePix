@@ -10,7 +10,6 @@ export const DESKTOP_WORKFLOWS_GATE_PHASES = Object.freeze([
   phase("typecheck", "pnpm", ["typecheck"]),
   phase("full-vitest", "pnpm", ["test"]),
   phase("renderer-coverage", "pnpm", ["test:desktop-workflows:coverage"]),
-  phase("legacy-compatibility", "pnpm", ["history-storage:legacy"]),
   phase("build", "pnpm", ["build"]),
   phase("electron-e2e", "pnpm", [
     "playwright",

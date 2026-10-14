@@ -11,8 +11,9 @@ import {
 
 import {
   FsRenderStyleRepository,
-  RenderStyleRepositoryError,
 } from "../src/index.js";
+
+import { seedOriginalStyleIndex } from "../../../tests/support/configuration-cleanup-source-fixtures.js";
 
 const roots: string[] = [];
 const bundle = {
@@ -25,10 +26,10 @@ const spec = {
   colors: { ...defaultRenderStyleSpec.colors, accent: "#FF5A36" },
 };
 
-async function repository(): Promise<FsRenderStyleRepository> {
+async function repository() {
   const root = await mkdtemp(join(tmpdir(), "onepix-render-styles-"));
   roots.push(root);
-  return new FsRenderStyleRepository(root);
+  return { root, store: new FsRenderStyleRepository(root) };
 }
 
 function record(suffix = "b".repeat(26), name = "暖阳") {
@@ -51,63 +52,34 @@ function record(suffix = "b".repeat(26), name = "暖阳") {
   });
 }
 
-afterEach(async () => {
+afterEach(async (context) => {
+  if (context.task.result?.state === "fail") { console.log(`Retained failure fixtures: ${roots.join(", ")}`); roots.length = 0; return; }
   await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
 });
 
 describe("FsRenderStyleRepository", () => {
-  it("creates, lists, gets, updates, and removes revision-aware records", async () => {
-    const store = await repository();
-    expect(await store.list()).toEqual([]);
-    const created = await store.create(record());
-    expect(await store.get(created.render_style_id)).toEqual(created);
-    expect(await store.list()).toEqual([created]);
-    const updated = await store.update(created.render_style_id, 0, {
-      bundle: { ...created.bundle, digest: "d".repeat(64), version: "1.0.1" },
-      description: "更新",
-      display_name: "暖阳二",
-      intent: { content_focus: "visual", moods: ["warm"], use_cases: ["launch"] },
-      schema_version: 2,
-      spec: {
-        ...spec,
-        typography: { ...spec.typography, title_size_px: 80 },
-      },
-      updated_at: "2026-08-20T00:00:01.000Z",
-    });
-    expect(updated.revision).toBe(1);
-    expect(updated.base_bundle).toEqual(bundle);
-    expect(await store.remove(updated.render_style_id, 1)).toBe(true);
-    expect(await store.list()).toEqual([]);
+  it("reads exact V2 source revisions without exposing writers", async () => {
+    const { root, store } = await repository();
+    const value = record();
+    const path = await seedOriginalStyleIndex(root, [value]);
+    const original = await readFile(path);
+    expect(await store.get(value.render_style_id)).toEqual(value);
+    expect(await store.list()).toEqual([value]);
+    expect(await readFile(path)).toEqual(original);
+    for (const method of ["create", "update", "remove"]) expect(method in store).toBe(false);
   });
 
-  it("rejects duplicate names and stale revisions", async () => {
-    const store = await repository();
-    const created = await store.create(record());
-    await expect(store.create(record("e".repeat(26)))).rejects.toMatchObject({
-      code: "RENDER_STYLE_NAME_CONFLICT",
-    });
-    await expect(store.update(created.render_style_id, 1, {
-      bundle: created.bundle,
-      description: created.description,
-      display_name: created.display_name,
-      intent: created.intent,
-      schema_version: 2,
-      spec: created.spec,
-      updated_at: created.updated_at,
-    })).rejects.toBeInstanceOf(RenderStyleRepositoryError);
+  it("rejects duplicate source identities and names without modifying original bytes", async () => {
+    const { root, store } = await repository();
+    for (const duplicate of [record(), record("e".repeat(26))]) {
+      const path = await seedOriginalStyleIndex(root, [record(), duplicate]);
+      const original = await readFile(path);
+      await expect(store.list()).rejects.toMatchObject({ code: "RENDER_STYLE_STORAGE_UNAVAILABLE" });
+      expect(await readFile(path)).toEqual(original);
+    }
   });
 
-  it("serializes concurrent creates and keeps one unique name", async () => {
-    const store = await repository();
-    const outcomes = await Promise.allSettled([
-      store.create(record("b".repeat(26), "同名")),
-      store.create(record("e".repeat(26), "同名")),
-    ]);
-    expect(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
-    expect(await store.list()).toHaveLength(1);
-  });
-
-  it("projects V1 active heads to V2 without rewriting until a successful update", async () => {
+  it("rejects obsolete V1 active heads without rewriting the original source", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-render-styles-v1-"));
     roots.push(root);
     const legacy = {
@@ -133,39 +105,9 @@ describe("FsRenderStyleRepository", () => {
     await writeFile(path, original, { mode: 0o600 });
     const store = new FsRenderStyleRepository(root);
 
-    const [migrated] = await store.list();
-    expect(migrated).toMatchObject({
-      intent: defaultRenderStyleIntent,
-      revision: 3,
-      schema_version: 2,
-      spec: {
-        ...defaultRenderStyleSpec,
-        colors: {
-          accent: legacy.tokens.accent,
-          ink: legacy.tokens.ink,
-          muted: legacy.tokens.muted,
-          surface: legacy.tokens.surface,
-        },
-        typography: {
-          ...defaultRenderStyleSpec.typography,
-          title_size_px: 88,
-        },
-      },
-    });
+    await expect(store.list()).rejects.toMatchObject({ code: "RENDER_STYLE_STORAGE_UNAVAILABLE" });
     expect(await readFile(path, "utf8")).toBe(original);
 
-    await store.update(migrated!.render_style_id, 3, {
-      bundle: migrated!.bundle,
-      description: migrated!.description,
-      display_name: migrated!.display_name,
-      intent: migrated!.intent,
-      schema_version: 2,
-      spec: migrated!.spec,
-      updated_at: "2026-08-20T00:00:04.000Z",
-    });
-    expect(JSON.parse(await readFile(path, "utf8")).styles[0]).toMatchObject({
-      schema_version: 2,
-      spec: migrated!.spec,
-    });
+
   });
 });

@@ -1,0 +1,77 @@
+import {freshOutputRoot} from "../../../../tests/support/invocation-output.js";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, cp, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { AgentCommandRegistry, type AgentCommandRunContext } from "@onepix/agent-execution";
+import { CreationSessionService, canonicalCreationValue, unwrapResource } from "@onepix/application";
+import { taskSessionSchema } from "@onepix/domain";
+import { FileCreationSessionStore, FileTaskSessionStore } from "@onepix/persistence";
+import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
+import { createDesktopCreationResourceAccess } from "../../src/utility/resources/creation-access.js";
+const roots: string[] = [];
+afterEach(async ({task}) => { for(const root of roots.splice(0)){if(task.result?.state==="fail")await cp(root,join(freshOutputRoot("creation-resource-access-failed"),root.split("/").pop()!),{recursive:true});await rm(root,{recursive:true,force:true});} });
+const now = () => "2026-09-10T00:00:00.000Z";
+const id = `task_session_${"a".repeat(26)}`;
+const project = `project_${"b".repeat(26)}`;
+const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+async function setup(resourcesRoot = resolve("resources")) {
+  const root = await mkdtemp(join(tmpdir(), "onepix-creation-access-")); roots.push(root);
+  const metadata = new FileTaskSessionStore(root);
+  const sessions = new CreationSessionService({store:new FileCreationSessionStore(root),clock:{now:()=>new Date(now())}});
+  const state = await sessions.create({task_session_id:id,scope:"project",project_id:project,document:creationFixture(),execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0});
+  await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:now(),updated_at:now(),display_title:"Film",output_policy:"global",project_id:project,agent_session_ids:[],run_task_ids:[]}),null);
+  const options = {root,resourcesRoot,metadata,sessions,now};
+  return {root,state,options,access:createDesktopCreationResourceAccess(options)};
+}
+it("shares real sources across concurrent command registration and reads live resources through the registry", async () => {
+  const app = await setup();
+  const pending = app.access.commands(app.state.session);
+  app.state.session.project_id = `project_${"c".repeat(26)}`;
+  app.options.root = join(app.root,"retargeted");
+  app.options.resourcesRoot = "/missing";
+  const [commands,first,second] = await Promise.all([pending,app.access.sources(),app.access.sources()]);
+  expect(first).toBe(second);
+  const registry = new AgentCommandRegistry(commands);
+  const refs = commands.map(command=>({id:command.id,version:command.version}));
+  const context: AgentCommandRunContext = {
+    signal:new AbortController().signal,
+    task:{id:`agtask_${hash(id).slice(0,32)}`,goal:"读取创作资料",allowed_commands:refs,allocated_write_paths:[],depends_on:[],max_retries:0,max_turns:2,required_artifact_kinds:[],skill:{id:"creator",version:"1.0.0"},worker_role:"creator"},
+    autonomy:{allow_safe_local_reads:true,allow_safe_local_writes:false,max_parallel_workers:1},
+    approval:{approval_id:"existing",approved_commands:[],bundle_digest:"a".repeat(64),budget:{max_tool_calls:0,max_time_ms:0,max_cost_microunits:0,max_approval_points:0}},
+  };
+  const identity = {kind:"knowledge",id:"knowledge.current",scope:{kind:"project",project_id:project}} as const;
+  const created = unwrapResource(await first.knowledge.mutate({actor:"user",task_scope:identity.scope,allow_global:true,operation_id:"resource_operation_live_source",timestamp:now()}, {schema_version:1,action:"create",identity,fields:{name:"项目资料",summary:"实时读取",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,subtype:"collection",description:"刚保存的素材"},reason:"测试当前资料"}));
+  const ref = created.receipt.resource_ref!;
+  const result = await registry.executeCreation({schema_version:1,task_id:context.task.id,command_id:`cmd_${"b".repeat(32)}`,command:{id:"resources.read",version:"1.0.0"},input:{ref,offset:0,limit:65536}},context,false);
+  expect(result).toMatchObject({status:"succeeded",output:{status:"ok",value:{ref,text:expect.stringContaining("刚保存的素材")}}});
+  expect(commands.every(command=>command.sideEffect==="local-read")).toBe(true);
+  expect(await app.access.sources()).toBe(first);
+});
+it("retries a failed real initialization on the next request", async () => {
+  const root = await mkdtemp(join(tmpdir(),"onepix-retry-packages-")); roots.push(root);
+  const destination = join(await realpath(root),"resources");
+  const app = await setup(destination);
+  const first = app.access.sources();
+  expect(app.access.sources()).toBe(first);
+  await expect(first).rejects.toThrow();
+  await cp(resolve("resources"),destination,{recursive:true});
+  const recovered = await app.access.sources();
+  expect(await app.access.sources()).toBe(recovered);
+});
+it("observes exact packaged intent before owner publication with a separately pinned neutral rendering fallback for deliberate null",async()=>{
+ const app=await setup(),host=await app.access.sources();
+ const task=(await app.options.metadata.get(id))!;
+ const exact=(await host.inventory.headers()).find(item=>item.metadata.ref.kind==="style"&&item.metadata.ref.id!=="onepix-neutral")!.metadata.ref;
+ const observation=await app.access.observe({...task,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[],styles:[{...exact,kind:"style"}]}}});
+ expect(observation.choices.find(choice=>choice.request.kind==="exact")?.observation.selection?.ref).toEqual(exact);
+ expect(observation.rendering_fallback).toBeNull();expect((await host.inventory.read(exact))?.state.state_revision).toBe(0);
+ const {StyleResourceOwner}=await import("@onepix/library-management");
+ const owner=new StyleResourceOwner({...host.ownerDependencies.style,files:host.files,bytesDigest:host.bytesDigest,validation:{validate:async()=>{throw Error("Observation must not validate");}}});
+ unwrapResource(await owner.mutate({actor:"user",task_scope:{kind:"project",project_id:project},allow_global:true,operation_id:"resource_operation_style_null",timestamp:now()},{schema_version:1,action:"set_default",change:{slot:{kind:"style",scope:{kind:"project",project_id:project},purpose:"creation"},expected_revision:null,target:null},reason:"Suppress automatic Style guidance"}));
+ const fallback=await app.access.observe(task);
+ expect(fallback.rendering_fallback?.id).toBe("onepix-neutral");
+ const style=fallback.choices.find(choice=>choice.request.kind==="default"&&choice.request.resource_kind==="style")!;
+ expect(style.observation.automatic_context_suppressed).toBe(true);expect(style.observation.observations).toHaveLength(1);
+});

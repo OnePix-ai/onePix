@@ -213,6 +213,8 @@ interface RawEvidence {
     readonly codec_name: string;
     readonly codec_type: "audio" | "video";
     readonly duration?: string;
+    readonly height?: number;
+    readonly width?: number;
     readonly pix_fmt?: string;
     readonly r_frame_rate?: string;
     readonly sample_rate?: string;
@@ -225,7 +227,7 @@ async function rawProbe(bytes: Uint8Array, extension = "mp4"): Promise<RawEviden
   const { stdout } = await execFileAsync(realRuntime.ffprobePath, [
     "-v", "error",
     "-show_entries",
-    "format=duration,format_name:stream=codec_type,codec_name,pix_fmt,r_frame_rate,sample_rate,channels,duration",
+    "format=duration,format_name:stream=codec_type,codec_name,pix_fmt,r_frame_rate,sample_rate,channels,duration,width,height",
     "-of", "json",
     path,
   ], { maxBuffer: 1024 * 1024, timeout: 10_000 });
@@ -1177,6 +1179,42 @@ describe("FfmpegMediaExecutor", () => {
     });
     expect(ports.artifacts.put).not.toHaveBeenCalled();
   });
+
+  it.runIf(realRuntime !== undefined).each([
+    [24, 0.5, "24/1", 1],
+    [1, 1.5, "1/1", 4],
+  ] as const)(
+    "preserves configured frame rate %s and portrait canvas through segment, concat and BGM",
+    async (frameRate, duration, expectedRate, expectedDuration) => {
+      const ports = memoryPorts([]);
+      const executor = new FfmpegMediaExecutor({
+        artifactStore: ports.artifacts, inputBytes: ports.inputs,
+        runtime: requiredRuntime(), utilityRoot: await utilityRoot(),
+      });
+      const context = { correlationId, signal: new AbortController().signal, taskId };
+      const segment = await executor.execute(planSegment({ duration, frameRate,
+        height: 640, width: 360, output: output("art_01k00000000000000000000080") }), context);
+      if (segment.kind !== "artifact" || segment.probe === null) throw new Error("Expected measured segment");
+      ports.add(segment.artifact, ports.published.get(segment.artifact.digest)!);
+      const concat = await executor.execute(planConcat({ frameRate,
+        output: output("art_01k00000000000000000000081"),
+        segments: [{ artifact: segment.artifact, probe: segment.probe },
+          { artifact: segment.artifact, probe: segment.probe }],
+      }), context);
+      if (concat.kind !== "artifact" || concat.probe === null) throw new Error("Expected measured concat");
+      ports.add(concat.artifact, ports.published.get(concat.artifact.digest)!);
+      const final = await executor.execute(planBgm({ mode: "none", musicVolume: 0,
+        output: output("art_01k00000000000000000000082"),
+        video: concat.artifact, videoProbe: concat.probe,
+      }), context);
+      if (final.kind !== "artifact") throw new Error("Expected final video");
+      const probe = await rawProbe(ports.published.get(final.artifact.digest)!);
+      expect(probe.streams.find((stream) => stream.codec_type === "video")).toMatchObject({
+        height: 640, width: 360, r_frame_rate: expectedRate,
+      });
+      expect(Number(probe.format.duration)).toBeCloseTo(expectedDuration, 1);
+    }, 120_000,
+  );
 
   it.runIf(realRuntime !== undefined)(
     "generates canonical PNG plus audio and speech-only mono segments",

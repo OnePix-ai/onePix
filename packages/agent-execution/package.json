@@ -8,12 +8,14 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@onepix/application": "workspace:*",
     "@onepix/agent-contracts": "workspace:*",
     "@onepix/agent-planning": "workspace:*",
     "@onepix/domain": "workspace:*",
     "@onepix/research": "workspace:*",
     "@onepix/tools": "workspace:*",
     "json-dup-key-validator": "1.0.3",
-    "zod": "4.4.3"
+    "zod": "4.4.3",
+    "@onepix/contracts": "workspace:*"
   }
 }

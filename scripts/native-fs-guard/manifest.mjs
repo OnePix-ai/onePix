@@ -77,7 +77,7 @@ function parsePolicy(value) {
     value.schema_version !== 1 ||
     value.target_manifest_schema_version !== 1 ||
     value.binary_version !== "0.1.0" ||
-    value.protocol_version !== "1.1" ||
+    value.protocol_version !== "2.0" ||
     value.rust_toolchain !== "1.85.1" ||
     value.posix_executable_mode !== 320 ||
     !Number.isSafeInteger(value.maximum_binary_bytes) ||
@@ -259,7 +259,7 @@ export function canonicalNativeFsGuardManifest(manifest) {
     ]) ||
     record.binary_version !== "0.1.0" ||
     !Number.isSafeInteger(record.byte_size) || record.byte_size <= 0 ||
-    record.protocol_version !== "1.1" ||
+    record.protocol_version !== "2.0" ||
     !digestPattern.test(record.sha256) ||
     !targetPattern.test(record.target) ||
     record.path !== `${NATIVE_FS_GUARD_RESOURCE_ROOT}/${

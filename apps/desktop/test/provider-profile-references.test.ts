@@ -329,7 +329,7 @@ describe("ProviderRetainedReferenceIndex", () => {
             async read() { return []; },
           },
           execution: {
-            async cancel() {},
+            async cancel() {}, async interrupt() { throw Error("Unexpected targeted interruption"); },
             async resume() {
               throw new Error("The fixture does not resume");
             },

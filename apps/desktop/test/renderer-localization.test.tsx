@@ -1,3 +1,4 @@
+import {resourceDescriptor, taskResourceApi} from "./task-resource-fixtures.js";
 // @vitest-environment happy-dom
 
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -80,7 +81,7 @@ function localizedApi(settings: OnePixApi["settings"] = {
       removeDocument: async () => undefined,
       subscribe: () => () => undefined,
     },
-    taskSession: {} as OnePixApi["taskSession"],
+    taskSession: { list: async () => ({ schema_version: 1, items: [] }) } as unknown as OnePixApi["taskSession"],
     app,
     batch: {
       cancel: async (batchId) => ({ batch_id: batchId }),
@@ -116,15 +117,26 @@ function localizedApi(settings: OnePixApi["settings"] = {
       }),
       saveVideo: async () => ({ schema_version: 1, status: "cancelled" }),
     },
-    library: {
-      approve: async () => { throw new Error("Library unavailable"); },
-      deny: async () => { throw new Error("Library unavailable"); },
-      get: async () => { throw new Error("Library unavailable"); },
-      history: async () => { throw new Error("Library unavailable"); },
-      list: async () => { throw new Error("Library unavailable"); },
-      mutate: async () => { throw new Error("Library unavailable"); },
-      pending: async () => [],
+    taskResources: {
+      ...taskResourceApi(),
+      async settings({ action }) {
+        const descriptor = resourceDescriptor("style.editorial", "style", "Editorial", 0);
+        if (action.kind === "list") return { kind: "settings", value: { kind: "list", page: {
+          schema_version: 1, scope: descriptor.ref.scope, query_digest: "a".repeat(64),
+          system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: 0,
+          total_count: 1, items: [descriptor],
+        } } };
+        if (action.kind === "get") return { kind: "settings", value: { kind: "get", descriptor, body_summary: { subtype: "style" } } };
+        if (action.kind === "pending") return { kind: "settings", value: { kind: "pending", action: null, running: false } };
+        if (action.kind === "effect_for_resource") return { kind: "settings", value: { kind: "effect_absent" } };
+        if (action.kind === "changes") return { kind: "settings", value: { kind: "changes", page: {
+          schema_version: 1, scope: descriptor.ref.scope, system_inventory_digest: "b".repeat(64),
+          after_revision: 0, through_revision: 0, catalog_revision: 0, items: [],
+        } } };
+        throw Error(`Settings action ${action.kind} not configured in this localization fixture`);
+      },
     },
+
     providers: {
       actionTransferCatalog: async () => [],
       capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
@@ -180,13 +192,7 @@ function localizedApi(settings: OnePixApi["settings"] = {
       start: async (taskId) => ({ task_id: taskId }),
       subscribe: () => () => undefined,
     },
-    renderStyles: {
-      async create() { throw new Error("not needed"); },
-      async list() { return { builtins: [TEMPLATE], managed: [] }; },
-      async propose() { throw new Error("not needed"); },
-      async remove() { return { removed: true as const }; },
-      async update() { throw new Error("not needed"); },
-    },
+
     templates: {
       list: async () => [TEMPLATE, ASSET_TEMPLATE],
       preview: async () => previewRefSchema.parse({
@@ -234,12 +240,12 @@ describe("Renderer task localization", () => {
     expect(await screen.findByRole("heading", { name: "执行服务" })).toBeDefined();
     expect(await screen.findByText("执行服务已就绪")).toBeDefined();
 
-    await userEvent.click(screen.getByRole("button", { name: "渲染样式" }));
+    await userEvent.click(within(screen.getByRole("navigation", { name: "配置" })).getByRole("button", { name: "样式" }));
     expect(await screen.findByRole("heading", { name: "渲染样式" })).toBeDefined();
     expect(await screen.findByRole("list", { name: "样式目录" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "使用Editorial" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "用于任务" })).toBeDefined();
 
-    await userEvent.click(screen.getByRole("button", { name: "使用Editorial" }));
+    await userEvent.click(screen.getByRole("button", { name: "用于任务" }));
     const otherGroupLabel = screen.getByText("其他");
     expect(otherGroupLabel.closest(".project-row-label")?.tagName).toBe("SPAN");
     expect(screen.queryByRole("button", { name: "其他" })).toBeNull();

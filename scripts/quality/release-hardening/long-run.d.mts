@@ -105,3 +105,8 @@ export function runLongRunProtocol(options: {
 }): Promise<ReleaseHardeningLongRunReport>;
 
 export function runReleaseHardeningLongRunCli(): Promise<ReleaseHardeningLongRunReport>;
+
+export function readTaskEventTail(onePixRoot: string, taskId: string): Promise<string>;
+export function validateDesktopStores(onePixRoot: string, taskIds: readonly string[], page: {
+  evaluate: (...args: unknown[]) => Promise<unknown>;
+}): Promise<ReleaseHardeningLongRunStoreValidation>;

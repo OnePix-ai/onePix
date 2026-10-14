@@ -1,4 +1,5 @@
 import {
+  creationAppliedResourceProof,
   agentContextV2Schema,
   agentPlanBundleSchema,
   agentPlanCandidateV2Schema,
@@ -354,6 +355,14 @@ export class PlanValidator {
       throw new Error("Candidate approval estimate does not match the plan");
     }
 
+    for (const item of validation.context.context_items) {
+      const citation = item.citation;
+      if (!citation || !("kind" in citation)) continue;
+      if (item.content !== canonicalJson(citation) || await sha256Utf8(item.content) !== item.content_digest) throw Error("Shared resource citation differs from retained context bytes");
+      const proof = citation.proof;
+      if (await sha256Utf8(citation.supplied_text) !== (proof.kind === "indexed_excerpt" ? proof.chunk_digest : proof.page.page_digest)) throw Error("Shared resource citation text does not match its owner proof");
+      if (proof.kind === "section_page" && !(validation.context.source_guidance ?? []).some(page => canonicalJson(creationAppliedResourceProof(page)) === canonicalJson(proof.page) && page.text === citation.supplied_text)) throw Error("Shared section citation is absent from retained source guidance");
+    }
     const availableCitations = new Set(
       validation.context.context_items.flatMap((item) =>
         item.citation === undefined ? [] : [canonicalJson(item.citation)]
@@ -376,6 +385,10 @@ export class PlanValidator {
       plan: candidate.plan,
       plan_id: planId,
       prompt_digest: validation.context.prompt_digest,
+      ...(validation.context.planning_methods ? { planning_methods: validation.context.planning_methods } : {}),
+      ...(validation.context.planning_skill_selection ? { planning_skill_selection: validation.context.planning_skill_selection } : {}),
+      ...(validation.context.analysis_scope?{analysis_scope:validation.context.analysis_scope}:{}),
+      ...(validation.context.planning_research_owner ? { planning_research_owner: validation.context.planning_research_owner } : {}),
       ...(() => {
         const researchContextItems = validation.context.context_items.filter((item) =>
           item.scope.kind === "episodic" && item.scope.id === "external-research" &&

@@ -76,14 +76,7 @@ const PROFILE: SafeProviderProfileV4 = {
   }],
 };
 
-const {
-  alias: _alias,
-  config: _config,
-  template_id: _templateId,
-  template_version: _templateVersion,
-  ...LEGACY_PROFILE
-} = PROFILE;
-const DRAFT = providerProfileDraftSchema.parse(LEGACY_PROFILE) as ProviderProfileDraft;
+const DRAFT = providerProfileDraftSchema.parse(PROFILE) as ProviderProfileDraft;
 
 const RUNNINGHUB_PROFILE: SafeProviderProfileV4 = {
   ...createProfileFromTemplate({
@@ -453,10 +446,13 @@ function createRefreshHarness() {
     async discardPrepared() {
       events.push("settings.discard");
     },
-    async prepareUpsert() {
+    async prepareModelRefresh(profileId: ProviderProfileId, models: unknown) {
       events.push("settings.prepare");
+      expect(profileId).toBe(PROFILE_ID);
+      expect(models).toEqual(RUNNINGHUB_PROFILE.models);
       return this.candidate;
     },
+    async prepareUpsert() { throw Error("Workflow refresh requires the current model-refresh contract"); },
   };
   const utility = {
     activateFailure: undefined as Error | undefined,
@@ -871,16 +867,9 @@ describe("ProviderConfigurationCoordinator", () => {
       template_id: "dashscope-media",
     });
     await settings.commitPrepared(created.prepared_settings_id);
-    const {
-      alias: _createdAlias,
-      config: _createdConfig,
-      template_id: _createdTemplateId,
-      template_version: _createdTemplateVersion,
-      ...createdLegacy
-    } = created.profile;
     const credentialed = await settings.prepareUpsert(
       providerProfileDraftSchema.parse({
-        ...createdLegacy,
+        ...created.profile,
         credential_ref: CREDENTIAL_REF,
         enabled: true,
       }) as ProviderProfileDraft,

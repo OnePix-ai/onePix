@@ -1,4 +1,5 @@
 import type { NormalizedSupplyChainComponent } from "./supply-chain-policy.mjs";
+import type { CanvasOptionalMetadataInput } from "./canvas-optional-metadata.mjs";
 
 export interface SupplyChainArtifacts {
   readonly components: readonly NormalizedSupplyChainComponent[];
@@ -18,8 +19,21 @@ export function generateSupplyChainArtifacts(
   repositoryRoot: string,
 ): Promise<SupplyChainArtifacts>;
 
+export function readInstalledCanvasOptionalMetadata(
+  repositoryRoot: string,
+  lockfile: CanvasOptionalMetadataInput["lockfile"],
+): Promise<Map<string, {
+  manifest: Record<string, unknown>;
+  packageRoot: string;
+}>>;
+
 export function runSupplyChain(input: {
   readonly acceptReviewedOutput?: boolean;
   readonly mode: "check" | "update";
   readonly repositoryRoot: string;
 }): Promise<SupplyChainArtifacts>;
+
+export function reviewedLicenseOverrides(
+  repositoryRoot: string,
+  metadata: ReadonlyMap<string, { manifest: Record<string, unknown>; packageRoot: string }>,
+): Promise<Map<string, string>>;

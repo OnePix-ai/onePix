@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { contractVersionSchema, taskIdSchema } from "./ids.js";
-import { pipelineStageSchema } from "./pipeline.js";
+import { pipelineRequestSchema, pipelineStageSchema } from "./pipeline.js";
 
 export const requestSha256Schema = z.string().regex(/^[a-f0-9]{64}$/u, {
   error: "RequestHasher must return a lowercase SHA-256 hex digest",
@@ -16,6 +16,7 @@ export const pipelineCheckpointSchema = z
     pipeline_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
     pipeline_version: contractVersionSchema,
     request_sha256: requestSha256Schema,
+    original_request: pipelineRequestSchema.optional(),
     schema_version: z.literal(1),
     task_id: taskIdSchema,
     updated_at: z.iso.datetime(),

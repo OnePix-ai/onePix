@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt};
 
-pub const PROTOCOL_VERSION: &str = "1.1";
+pub const PROTOCOL_VERSION: &str = "2.0";
 pub const MAX_ARTIFACTS: usize = 16_384;
 pub const MAX_CHUNK_BYTES: usize = 256 * 1024;
 pub const MAX_PUBLICATION_BYTES: u64 = 512 * 1024 * 1024;
@@ -164,6 +164,7 @@ pub enum InputFrame {
         frame_sequence: u64,
         project_id: String,
         task_id: String,
+        output_owner_task_id: String,
         attempt_id: String,
         expected_revision: u64,
         slot: u8,
@@ -184,6 +185,8 @@ pub enum InputFrame {
         frame_sequence: u64,
         artifacts: Vec<ArtifactSpec>,
     },
+    #[serde(rename = "reconcile")]
+    Reconcile { frame_sequence:u64, artifacts:Vec<ArtifactSpec> },
     #[serde(rename = "chunk")]
     Chunk {
         frame_sequence: u64,
@@ -208,6 +211,7 @@ impl InputFrame {
             | Self::Lease { frame_sequence, .. }
             | Self::Manifest { frame_sequence, .. }
             | Self::Probe { frame_sequence, .. }
+            | Self::Reconcile { frame_sequence, .. }
             | Self::Chunk { frame_sequence, .. }
             | Self::Commit { frame_sequence }
             | Self::Release { frame_sequence }
@@ -247,6 +251,7 @@ impl ArtifactSpec {
 pub struct LeaseRequest {
     pub project_id: String,
     pub task_id: String,
+    pub output_owner_task_id: String,
     pub attempt_id: String,
     pub expected_revision: u64,
     pub slot: u8,
@@ -260,6 +265,7 @@ pub struct CommitRequest {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeRequest {
+    pub reconcile:bool,
     pub publication: LeaseRequest,
     pub artifacts: Vec<ArtifactSpec>,
 }
@@ -319,7 +325,8 @@ pub enum ActionResult {
     ChunkWritten { token: u64 },
     ArtifactVerified { token: u64 },
     Committed { token: u64 },
-    AlreadyCommittedExact { token: u64 },
+    ExactPublicationProof { token: u64 },
+    OriginalReconciled { token:u64 },
     CommittedConflict { token: u64 },
     MutationLeaseAcquired { token: u64, lease_identity: String },
     LeaseReleased { token: u64 },
@@ -334,7 +341,8 @@ impl ActionResult {
             | Self::ChunkWritten { token }
             | Self::ArtifactVerified { token }
             | Self::Committed { token }
-            | Self::AlreadyCommittedExact { token }
+            | Self::ExactPublicationProof { token }
+            | Self::OriginalReconciled { token }
             | Self::CommittedConflict { token }
             | Self::MutationLeaseAcquired { token, .. }
             | Self::LeaseReleased { token }
@@ -349,7 +357,7 @@ impl ActionResult {
             Self::ChunkWritten { .. } => Kind::Write,
             Self::ArtifactVerified { .. } => Kind::Finish,
             Self::Committed { .. } => Kind::Commit,
-            Self::AlreadyCommittedExact { .. } | Self::CommittedConflict { .. } => Kind::Probe,
+            Self::ExactPublicationProof { .. } | Self::OriginalReconciled { .. } | Self::CommittedConflict { .. } => Kind::Probe,
             Self::MutationLeaseAcquired { .. } => Kind::MutationLease,
             Self::LeaseReleased { .. } => Kind::Release,
             Self::LeaseAlive { .. } => Kind::KeepAlive,
@@ -394,7 +402,7 @@ pub enum OutputFrame {
         attempt_id: String,
         manifest_sha256: String,
     },
-    AlreadyCommittedExact {
+    ExactPublicationProof {
         frame_sequence: u64,
         attempt_id: String,
         manifest_sha256: String,
@@ -560,6 +568,7 @@ impl ProtocolMachine {
                 InputFrame::Publish {
                     project_id,
                     task_id,
+                    output_owner_task_id,
                     attempt_id,
                     expected_revision,
                     slot,
@@ -569,6 +578,7 @@ impl ProtocolMachine {
             ) => {
                 if !ident(&project_id)
                     || !ident(&task_id)
+                    || !ident(&output_owner_task_id)
                     || !ident(&attempt_id)
                     || slot >= 32
                     || !is_sha(&manifest_sha256)
@@ -578,6 +588,7 @@ impl ProtocolMachine {
                     let r = LeaseRequest {
                         project_id,
                         task_id,
+                        output_owner_task_id,
                         attempt_id,
                         expected_revision,
                         slot,
@@ -623,6 +634,24 @@ impl ProtocolMachine {
                     Err(GuardError::ManifestDigestMismatch)
                 } else {
                     let request = ProbeRequest {
+                        reconcile:false,
+                        publication: lease.clone(),
+                        artifacts,
+                    };
+                    self.state = State::Probing(request.clone());
+                    let token = self.token(Kind::Probe)?;
+                    Ok(Action::ProbeCommitted { token, request })
+                }
+            }
+            (State::Manifest(lease), InputFrame::Reconcile { artifacts, .. }) => {
+                if let Err(error) = validate_manifest(&artifacts) {
+                    return self.close(error);
+                }
+                if canonical_manifest_sha256(&artifacts) != lease.manifest_sha256 {
+                    Err(GuardError::ManifestDigestMismatch)
+                } else {
+                    let request = ProbeRequest {
+                        reconcile:true,
                         publication: lease.clone(),
                         artifacts,
                     };
@@ -795,13 +824,17 @@ impl ProtocolMachine {
                     manifest_sha256: c.lease.manifest_sha256,
                 })
             }
-            (State::Probing(request), ActionResult::AlreadyCommittedExact { .. }) => {
+            (State::Probing(request), ActionResult::ExactPublicationProof { .. }) => {
                 self.state = State::Done;
-                self.emit(OutputFrame::AlreadyCommittedExact {
+                self.emit(OutputFrame::ExactPublicationProof {
                     frame_sequence: 0,
                     attempt_id: request.publication.attempt_id,
                     manifest_sha256: request.publication.manifest_sha256,
                 })
+            }
+            (State::Probing(request), ActionResult::OriginalReconciled { .. }) if request.reconcile => {
+                self.state=State::Done;
+                self.emit(OutputFrame::Committed {frame_sequence:0,attempt_id:request.publication.attempt_id,manifest_sha256:request.publication.manifest_sha256})
             }
             (State::Probing(_), ActionResult::CommittedConflict { .. }) => {
                 self.state = State::Done;
@@ -897,7 +930,7 @@ impl ProtocolMachine {
             | OutputFrame::ArtifactReady { frame_sequence, .. }
             | OutputFrame::ArtifactVerified { frame_sequence, .. }
             | OutputFrame::Committed { frame_sequence, .. }
-            | OutputFrame::AlreadyCommittedExact { frame_sequence, .. }
+            | OutputFrame::ExactPublicationProof { frame_sequence, .. }
             | OutputFrame::Released { frame_sequence }
             | OutputFrame::LeaseAlive { frame_sequence }
             | OutputFrame::Retained { frame_sequence, .. }
@@ -1139,6 +1172,7 @@ mod counter_tests {
                 frame_sequence: 0,
                 project_id: "p".into(),
                 task_id: "t".into(),
+                output_owner_task_id: "t".into(),
                 attempt_id: "a".into(),
                 expected_revision: 0,
                 slot: 0,

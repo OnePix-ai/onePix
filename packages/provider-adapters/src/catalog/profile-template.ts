@@ -5,15 +5,15 @@ import {
   providerTemplateSchema,
   safeProviderProfileV4Schema,
   type ProviderEndpoint,
-  type ProviderProfileV3,
-  type ProviderSnapshotMigrationCatalog,
+
+
   type ProviderTemplate,
   type ProviderTemplateId,
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 
 import {
-  listProviderTemplates,
+
   providerTemplateById,
 } from "./provider-templates.js";
 
@@ -85,22 +85,6 @@ export function assertProfileMatchesProviderTemplate(
   }
 }
 
-export const providerSnapshotMigrationCatalog: ProviderSnapshotMigrationCatalog =
-  Object.freeze({
-    resolve(
-      profile: ProviderProfileV3,
-      context: Readonly<{ source_version: 1 | 2 | 3 }>,
-    ) {
-      const template = resolveLegacyTemplate(profile);
-      const normalized = context.source_version === 3
-        ? profile
-        : normalizePreV3Authority(profile, template);
-      if (!matchesLegacyTemplateAuthority(normalized, template)) {
-        throw unknownLegacyIdentity();
-      }
-      return migrationIdentity(template, normalized);
-    },
-  });
 
 function matchesTemplateAuthority(
   profile: SafeProviderProfileV4,
@@ -224,119 +208,6 @@ function sameAdapter(
   return left.id === right.id && left.version === right.version;
 }
 
-function migrationIdentity(
-  template: ProviderTemplate,
-  profile: ProviderProfileV3,
-): Readonly<{
-  display_name: string;
-  profile: ProviderProfileV3;
-  template_id: ProviderTemplateId;
-  template_version: number;
-}> {
-  return cloneAndFreeze({
-    display_name: template.display_name,
-    profile,
-    template_id: template.template_id,
-    template_version: template.template_version,
-  });
-}
-
-function resolveLegacyTemplate(profile: ProviderProfileV3): ProviderTemplate {
-  const providerMatches = listProviderTemplates().filter(
-    (template) => template.provider_id === profile.provider_id,
-  );
-  const adapterMatches = listProviderTemplates().filter((template) =>
-    sameAdapter(template.profile_defaults.adapter, profile.adapter)
-  );
-  const matches = providerMatches.filter((template) =>
-    adapterMatches.includes(template)
-  );
-  if (matches.length === 1) return matches[0]!;
-  if (providerMatches.length > 0 && adapterMatches.length > 0) {
-    throw new TypeError("Ambiguous legacy provider identity");
-  }
-  throw unknownLegacyIdentity();
-}
-
-function normalizePreV3Authority(
-  profile: ProviderProfileV3,
-  template: ProviderTemplate,
-): ProviderProfileV3 {
-  if (
-    template.profile_defaults.credential_kind === "none" &&
-    profile.credential_ref !== undefined
-  ) {
-    throw unknownLegacyIdentity();
-  }
-  const endpoint = normalizePreV3Endpoint(profile.endpoint, template);
-  return {
-    ...profile,
-    credential_kind: template.profile_defaults.credential_kind === "api-key"
-      ? "bearer"
-      : template.profile_defaults.credential_kind,
-    endpoint,
-    result_origins: [...expectedResultOrigins(endpoint, template)],
-  };
-}
-
-function normalizePreV3Endpoint(
-  endpoint: ProviderProfileV3["endpoint"],
-  template: ProviderTemplate,
-): ProviderProfileV3["endpoint"] {
-  const canonical = template.profile_defaults.endpoint;
-  const suffixPolicy = singleLabelHttpsSuffixPolicy(template);
-  if (suffixPolicy !== undefined) {
-    if (
-      endpoint.kind !== "https" ||
-      !isExactSingleLabelHttpsOrigin(
-        endpoint.origin,
-        suffixPolicy.hostname_suffixes,
-      ) ||
-      endpoint.proxy !== null
-    ) {
-      throw unknownLegacyIdentity();
-    }
-    return { ...endpoint };
-  }
-  if (canonical.kind === "https") {
-    if (endpoint.kind !== "https") throw unknownLegacyIdentity();
-    return {
-      ...canonical,
-      origin: hasEditableField(template, "origin", "origin")
-        ? endpoint.origin
-        : canonical.origin,
-    };
-  }
-  if (canonical.kind === "comfyui-local") {
-    return endpoint.kind === "comfyui-local"
-      ? {
-          ...canonical,
-          origin: hasEditableField(template, "origin", "origin")
-            ? endpoint.origin
-            : canonical.origin,
-          progress: hasEditableField(template, "enum", "progress")
-            ? endpoint.progress
-            : canonical.progress,
-        }
-      : canonical;
-  }
-  if (canonical.kind === "edge-speech") return canonical;
-  throw unknownLegacyIdentity();
-}
-
-function matchesLegacyTemplateAuthority(
-  profile: ProviderProfileV3,
-  template: ProviderTemplate,
-): boolean {
-  return matchesTemplateAuthority({
-    ...profile,
-    alias: template.display_name,
-    config: templateConfigDefaults(template),
-    display_name: template.display_name,
-    template_id: template.template_id,
-    template_version: template.template_version,
-  }, template);
-}
 
 function materializeMissingTemplateConfigDefaults(
   profile: SafeProviderProfileV4,
@@ -599,8 +470,4 @@ function cloneAndFreeze<Value>(value: Value): Value {
 
 function profileMismatch(): TypeError {
   return new TypeError("Provider profile does not match its template");
-}
-
-function unknownLegacyIdentity(): TypeError {
-  return new TypeError("Unknown legacy provider identity");
 }

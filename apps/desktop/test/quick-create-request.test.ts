@@ -57,6 +57,14 @@ const draft: StandardDraftInputV2 = {
 };
 
 describe("Quick Create request", () => {
+  it("creates automatic silent work without a speech provider or voice configuration", () => {
+    const { speech: _speech, template: _template, ...silent } = draft;
+    const request = createQuickCreatePipelineRequest({ ...silent, authoring: { schema_version: 1, narration: false, visual_kind: "image" } }, {
+      catalog: catalog.filter(entry => entry.capability !== "speech"), defaultTemplate: TEMPLATE,
+    });
+    expect(request.input).toMatchObject({ speech: null, authoring: { narration: false } });
+    expect((request.input as { authoring: object }).authoring).not.toHaveProperty("recipe");
+  });
   it("preserves every exact profile in a strict Standard V2 request", () => {
     const request = createQuickCreatePipelineRequest(draft, {
       catalog,
@@ -74,7 +82,7 @@ describe("Quick Create request", () => {
   it("rejects a voice outside the exact profile-scoped catalog", () => {
     expect(() => createQuickCreatePipelineRequest({
       ...draft,
-      speech: { ...draft.speech, voice_id: "voice-forged" },
+      speech: { ...draft.speech!, voice_id: "voice-forged" },
     }, {
       catalog,
       defaultTemplate: TEMPLATE,
@@ -85,7 +93,7 @@ describe("Quick Create request", () => {
   it("replaces a reused speech speed that the selected provider cannot honor", () => {
     const request = createQuickCreatePipelineRequest({
       ...draft,
-      speech: { ...draft.speech, speed: 1.2 },
+      speech: { ...draft.speech!, speed: 1.2 },
     }, {
       catalog,
       defaultTemplate: TEMPLATE,

@@ -1,6 +1,9 @@
+import { canonicalCreationValue } from "./creation/contracts.js";
 import {
   onePixErrorRecordSchema,
   pipelineRequestSchema,
+  pipelineReviewSchema,
+  type PipelineReviewV1,
   providerInvocationScopeSchema,
   taskIdSchema,
   taskRunSchema,
@@ -11,6 +14,7 @@ import {
   type TaskEventRecordV1,
   type TaskId,
   type TaskRunV1,
+  type TaskRunOriginV1,
 } from "@onepix/domain";
 
 import type {
@@ -22,7 +26,9 @@ import type {
 import type { TaskCompletionPort } from "./task-completion.js";
 
 export type PipelineExecutionOutcome =
+  | { readonly status: "awaiting_review"; readonly review: PipelineReviewV1 }
   | { readonly status: "completed"; readonly output: JsonValue }
+  | { readonly status: "interrupted"; readonly error: OnePixErrorRecord }
   | { readonly status: "cancelled"; readonly error: OnePixErrorRecord }
   | { readonly status: "failed"; readonly error: OnePixErrorRecord };
 
@@ -42,16 +48,19 @@ export interface PipelineExecutionPort {
     observer: PipelineExecutionObserver,
   ): Promise<PipelineExecutionOutcome>;
   cancel(taskId: TaskId): Promise<void>;
-  resume(taskId: TaskId, observer: PipelineExecutionObserver): Promise<PipelineExecutionOutcome>;
+  /** Stop this original execution and join its worker without claiming a terminal. */
+  interrupt(taskId: TaskId): Promise<void>;
+  resume(taskId: TaskId, observer: PipelineExecutionObserver, originalRequest?: PipelineRequestV1): Promise<PipelineExecutionOutcome>;
 }
 
 export interface TaskCoordinator {
   start(
     taskId: TaskId,
     request: PipelineRequestV1,
-    options?: { readonly provider_invocation_scope: ProviderInvocationScope },
+    options?: { readonly provider_invocation_scope: ProviderInvocationScope; readonly origin?: TaskRunOriginV1 },
   ): Promise<void>;
   cancel(taskId: TaskId): Promise<void>;
+  interrupt(taskId: TaskId): Promise<void>;
   resume(taskId: TaskId): Promise<void>;
   interruptAll(): Promise<readonly TaskId[]>;
 }
@@ -61,7 +70,12 @@ export interface TaskStartOperation {
   readonly completion: Promise<void>;
 }
 
+export interface TaskInitializationPort {
+  /** Resolve and initialize from the durable original owner. Resume must recover the original request. */
+  prepare(input: { readonly run: TaskRunV1; readonly request?: PipelineRequestV1 }): Promise<PipelineRequestV1 | undefined>;
+}
 export interface TaskCoordinatorDependencies {
+  readonly initialization?: TaskInitializationPort;
   readonly clock: Clock;
   readonly completion?: TaskCompletionPort;
   readonly eventJournal: EventJournalPort;
@@ -87,8 +101,13 @@ const cancellationError = Object.freeze(onePixErrorRecordSchema.parse({
   message: "Task cancelled",
   retryable: false,
 }));
+const interruptionError = Object.freeze(onePixErrorRecordSchema.parse({
+  code: "TASK_INTERRUPTED", message: "Task execution interrupted", retryable: true,
+}));
 
 interface ObserverState {
+  durableReview?: PipelineReviewV1;
+  pendingReviewRecord?: TaskEventRecordV1;
   claimedTerminal: "cancelled" | "completed" | "failed" | undefined;
   durableTerminal: "pipeline.cancelled" | "pipeline.completed" | "pipeline.failed" | undefined;
   durableTerminalError: OnePixErrorRecord | undefined;
@@ -106,6 +125,9 @@ interface ActiveExecution {
 }
 
 export class DefaultTaskCoordinator implements TaskCoordinator {
+  #runWrites: Promise<unknown> = Promise.resolve();
+  readonly #halted = new Map<TaskId, OnePixErrorRecord>();
+  readonly #initialization: TaskInitializationPort | undefined;
   readonly #active = new Set<TaskId>();
   readonly #activeExecutions = new Map<TaskId, ActiveExecution>();
   readonly #clock: Clock;
@@ -116,6 +138,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
   readonly #taskStore: TaskStore;
 
   constructor(dependencies: TaskCoordinatorDependencies) {
+    this.#initialization = dependencies.initialization;
     this.#clock = dependencies.clock;
     this.#completion = dependencies.completion;
     this.#eventJournal = dependencies.eventJournal;
@@ -127,7 +150,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
   async start(
     taskId: TaskId,
     request: PipelineRequestV1,
-    options?: { readonly provider_invocation_scope: ProviderInvocationScope },
+    options?: { readonly provider_invocation_scope: ProviderInvocationScope; readonly origin?: TaskRunOriginV1 },
   ): Promise<void> {
     await this.#start(taskId, request, options);
   }
@@ -135,7 +158,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
   startWithAcceptance(
     taskId: TaskId,
     request: PipelineRequestV1,
-    options?: { readonly provider_invocation_scope: ProviderInvocationScope },
+    options?: { readonly provider_invocation_scope: ProviderInvocationScope; readonly origin?: TaskRunOriginV1 },
   ): TaskStartOperation {
     const accepted = Promise.withResolvers<void>();
     const completion = this.#start(taskId, request, options, accepted.resolve);
@@ -146,7 +169,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
   async #start(
     taskId: TaskId,
     request: PipelineRequestV1,
-    options?: { readonly provider_invocation_scope: ProviderInvocationScope },
+    options?: { readonly provider_invocation_scope: ProviderInvocationScope; readonly origin?: TaskRunOriginV1 },
     onAccepted?: () => void,
   ): Promise<void> {
     const parsedTaskId = parseTaskId(taskId);
@@ -164,15 +187,25 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       pipeline_id: parsedRequest.pipeline_id,
       pipeline_version: parsedRequest.pipeline_version,
       provider_invocation_scope: providerInvocationScope,
+      origin: options?.origin ?? { kind: "standalone" },
       schema_version: 1,
       status: "running",
       task_id: parsedTaskId,
       updated_at: timestamp,
     });
 
+    let dispatched = false;
     try {
-      await this.#taskStore.saveRun(running);
+      await this.#saveRun(running);
+      const initialized = await this.#initialization?.prepare({ run: running, request: parsedRequest });
+      if (initialized && canonicalCreationValue(parsePipelineRequest(initialized)) !== canonicalCreationValue(parsedRequest)) throw inputError;
+      const halted = this.#halted.get(parsedTaskId);
+      if (halted) throw halted;
+      if ((await this.#taskStore.loadRun(parsedTaskId))?.status !== "running") throw cancellationError;
+      const stopped = this.#halted.get(parsedTaskId);
+      if (stopped) throw stopped;
       onAccepted?.();
+      dispatched = true;
       await this.#executeAndPersist(
         running,
         (observer) => this.#execution.start(
@@ -182,14 +215,19 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
           observer,
         ),
       );
+    } catch (error) {
+      if (!dispatched) await this.#preserveUndispatched(running);
+      throw error;
     } finally {
       this.#active.delete(parsedTaskId);
+      this.#halted.delete(parsedTaskId);
     }
   }
 
   async cancel(taskId: TaskId): Promise<void> {
     const parsedTaskId = parseTaskId(taskId);
-    void this.#execution.cancel(parsedTaskId).catch(() => undefined);
+    if (this.#active.has(parsedTaskId)) this.#halted.set(parsedTaskId, cancellationError);
+    await this.#execution.cancel(parsedTaskId).catch(() => undefined);
     const active = this.#activeExecutions.get(parsedTaskId);
     if (active !== undefined) {
       await this.#forceCancelled(active.running, active.observer, active.state);
@@ -198,7 +236,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
     const persisted = await this.#taskStore.loadRun(parsedTaskId);
     if (
       persisted === undefined ||
-      (persisted.status !== "running" && persisted.status !== "interrupted")
+      (persisted.status !== "running" && persisted.status !== "interrupted" && persisted.status !== "awaiting_review")
     ) {
       return;
     }
@@ -215,42 +253,97 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
     if (this.#active.has(parsedTaskId)) {
       throw inputError;
     }
+    this.#active.add(parsedTaskId);
+    try {
     const previous = await this.#taskStore.loadRun(parsedTaskId);
-    if (previous === undefined || (previous.status !== "failed" && previous.status !== "interrupted")) {
+    const stoppedBeforeRead = this.#halted.get(parsedTaskId);
+    if (stoppedBeforeRead) throw stoppedBeforeRead;
+    if (previous === undefined || (previous.status !== "failed" && previous.status !== "interrupted" && previous.status !== "awaiting_review")) {
       throw inputError;
     }
-    this.#active.add(parsedTaskId);
     const resumable = { ...previous };
     delete resumable.error;
+    delete resumable.review;
     const running = parseRun({
       ...resumable,
       status: "running",
       updated_at: this.#clock.now().toISOString(),
     });
 
+    let dispatched = false;
     try {
-      await this.#taskStore.saveRun(running);
+      await this.#writeRuns(async()=>{
+        const stopped=this.#halted.get(parsedTaskId);if(stopped)throw stopped;
+        await this.#taskStore.saveRun(running);
+      });
+      const recovered = await this.#initialization?.prepare({ run: running });
+      const original = recovered === undefined ? undefined : parsePipelineRequest(recovered);
+      if (original && (original.pipeline_id !== running.pipeline_id || original.pipeline_version !== running.pipeline_version)) throw inputError;
+      const halted = this.#halted.get(parsedTaskId);
+      if (halted) throw halted;
+      if ((await this.#taskStore.loadRun(parsedTaskId))?.status !== "running") throw cancellationError;
+      const stopped = this.#halted.get(parsedTaskId);
+      if (stopped) throw stopped;
+      dispatched = true;
       await this.#executeAndPersist(
         running,
-        (observer) => this.#execution.resume(parsedTaskId, observer),
+        (observer) => this.#execution.resume(parsedTaskId, observer, original),
       );
+    } catch (error) {
+      if (!dispatched) await this.#preserveUndispatched(running, previous.error ?? undefined);
+      throw error;
+    }
     } finally {
       this.#active.delete(parsedTaskId);
+      this.#halted.delete(parsedTaskId);
     }
+  }
+
+  async interrupt(taskId: TaskId): Promise<void> {
+    const parsedTaskId = parseTaskId(taskId);
+    if (!this.#active.has(parsedTaskId)) return;
+    this.#halted.set(parsedTaskId, interruptionError);
+    // The adapter must synchronously stop dispatch and join its actual worker.
+    // Initialization checks the same marker before it can enter that adapter.
+    if (typeof this.#execution.interrupt !== "function") throw interruptionError;
+    await this.#execution.interrupt(parsedTaskId);
   }
 
   async interruptAll(): Promise<readonly TaskId[]> {
     const active = [...this.#active].sort();
-    for (const taskId of active) {
-      try {
-        await this.#execution.cancel(taskId);
-      } catch {
-        // Persisted interruption recovery still runs when an adapter is already gone.
-      }
-    }
-    return Object.freeze([
-      ...(await this.#taskStore.markUnfinishedInterrupted(this.#clock.now().toISOString())),
-    ]);
+    await Promise.all(active.map(taskId => this.interrupt(taskId)));
+    return Object.freeze(active);
+  }
+
+  // Keep recovery writes ordered with cancellation, terminal saves and shutdown snapshots.
+  // The initializer itself runs outside this queue, so cancellation never waits for it.
+  #writeRuns<T>(write: () => Promise<T>): Promise<T> {
+    const pending = this.#runWrites.then(write);
+    this.#runWrites = pending.catch(() => undefined);
+    return pending;
+  }
+
+  #saveRun(run: TaskRunV1): Promise<void> {
+    return this.#writeRuns(() => this.#taskStore.saveRun(run));
+  }
+
+  async #preserveUndispatched(running: TaskRunV1, originalError?: OnePixErrorRecord): Promise<void> {
+    await this.#writeRuns(async () => {
+      if (this.#halted.has(running.task_id)) return;
+      const current = await this.#taskStore.loadRun(running.task_id);
+      if (this.#halted.has(running.task_id) || current === undefined ||
+          canonicalCreationValue(current) !== canonicalCreationValue(running)) return;
+      await this.#taskStore.saveRun(parseRun({
+        ...running,
+        status: "interrupted",
+        error: originalError ?? {
+          code: "TASK_INTERRUPTED",
+          message: "Task initialization failed before dispatch",
+          retryable: true,
+        },
+        updated_at: this.#clock.now().toISOString(),
+      }));
+    });
   }
 
   async #executeAndPersist(
@@ -279,6 +372,12 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
         state.pendingCompleted = undefined;
       }
 
+      if (this.#halted.get(running.task_id)?.code === "TASK_INTERRUPTED" || outcome.status === "interrupted") {
+        // A genuine terminal already committed before the stop is retained.
+        // Ownership loss cannot authorize any new terminal or recovery cleanup.
+        state.pendingCompleted = undefined;
+        throw interruptionError;
+      }
       if (await this.#settleClaimedTerminal(running, state)) return;
 
       if (state.pendingCompleted !== undefined && outcome.status !== "completed") {
@@ -291,6 +390,32 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       )) {
         outcome = { error: executionError, status: "failed" };
         state.pendingCompleted = undefined;
+      }
+
+      if (outcome.status === "awaiting_review") {
+        if (!state.durableReview || canonicalCreationValue(state.durableReview) !== canonicalCreationValue(outcome.review)) {
+          outcome = { status: "failed", error: executionError };
+        } else {
+          const review = outcome.review;
+          let savedReview = false;
+          await this.#writeRuns(async () => {
+            const current = await this.#taskStore.loadRun(running.task_id);
+            if (state.claimedTerminal || state.durableTerminal || this.#halted.has(running.task_id) || current?.status !== "running") return;
+            await this.#taskStore.saveRun(parseRun({ ...running, status: "awaiting_review", review, updated_at: this.#clock.now().toISOString() }));
+            savedReview = true;
+          });
+          if (await this.#settleClaimedTerminal(running, state)) return;
+          const current = savedReview ? await this.#taskStore.loadRun(running.task_id) : undefined;
+          if (savedReview && !state.claimedTerminal && !state.durableTerminal && !this.#halted.has(running.task_id) &&
+            current?.status === "awaiting_review" && canonicalCreationValue(current.review) === canonicalCreationValue(review) && state.pendingReviewRecord) {
+            // Publish the original journal record only after consumers can read
+            // its exact durable review; never manufacture another review event.
+            const record = state.pendingReviewRecord;
+            delete state.pendingReviewRecord;
+            await this.#publisher.publish(record);
+          }
+          return;
+        }
       }
 
       if (outcome.status === "completed") {
@@ -311,7 +436,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
               status: "completed",
               updated_at: this.#clock.now().toISOString(),
             });
-            await this.#taskStore.saveRun(completed);
+            await this.#saveRun(completed);
             state.persistedTerminal = "completed";
             if (state.pendingCompleted !== undefined) {
               await this.#appendAndPublish(running.task_id, state.pendingCompleted, state);
@@ -346,7 +471,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       state.claimedTerminal = terminalStatus;
       state.terminalClaimSettled = terminalClaimSettled.promise;
       try {
-        await this.#taskStore.saveRun(terminal);
+        await this.#saveRun(terminal);
         state.persistedTerminal = terminalStatus;
         await this.#appendAndPublish(running.task_id, {
           event: {
@@ -399,7 +524,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
         ? "failed"
         : "completed";
     if (state.persistedTerminal === undefined) {
-      await this.#taskStore.saveRun(parseRun({
+      await this.#saveRun(parseRun({
         ...running,
         ...(durableStatus === "completed" ? {} : {
           error: state.durableTerminalError ?? (
@@ -417,6 +542,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
   #createObserver(taskId: TaskId, state: ObserverState): PipelineExecutionObserver {
     return {
       onEvent: async (payload) => {
+        if (this.#halted.get(taskId)?.code === "TASK_INTERRUPTED") return;
         if (state.durableTerminal !== undefined) return;
         if (payload.kind === "pipeline") {
           state.nextPipelineSequence = Math.max(
@@ -505,8 +631,9 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       state.durableTerminal === "pipeline.cancelled" &&
       state.persistedTerminal !== "cancelled"
     ) {
-      await this.#taskStore.saveRun(parseRun({
-        ...running,
+      const {review: _review, ...withoutReview} = running;
+      await this.#saveRun(parseRun({
+        ...withoutReview,
         error: cancellationError,
         status: "cancelled",
         updated_at: this.#clock.now().toISOString(),
@@ -570,6 +697,11 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
           break;
       }
     }
+    if (payload.kind === "pipeline" && payload.event.type === "pipeline.awaiting_review") {
+      state.durableReview = pipelineReviewSchema.parse(payload.event.review);
+      state.pendingReviewRecord = record;
+      return;
+    }
     await this.#publisher.publish(record);
   }
 
@@ -594,8 +726,9 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       current.error.message !== event.error.message ||
       current.error.retryable !== event.error.retryable
     ) {
-      await this.#taskStore.saveRun(parseRun({
-        ...current,
+      const {review: _review, ...withoutReview} = current;
+      await this.#saveRun(parseRun({
+        ...withoutReview,
         error: event.error,
         status,
         updated_at: this.#clock.now().toISOString(),
@@ -606,11 +739,12 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
 }
 
 function normalizeOutcome(value: PipelineExecutionOutcome): PipelineExecutionOutcome {
+  if (value.status === "awaiting_review") return { status: "awaiting_review", review: pipelineReviewSchema.parse(value.review) };
   if (value.status === "completed") {
     return value;
   }
   const parsedError = onePixErrorRecordSchema.safeParse(value.error);
-  if (!parsedError.success || (value.status !== "cancelled" && value.status !== "failed")) {
+  if (!parsedError.success || (value.status !== "cancelled" && value.status !== "failed" && value.status !== "interrupted")) {
     throw executionError;
   }
   return Object.freeze({ error: Object.freeze(parsedError.data), status: value.status });

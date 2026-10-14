@@ -7,6 +7,16 @@ export const taskDisplayTitleSchema = z.string().trim().min(1).max(256)
   .refine((value) => !/[\u0000-\u001f\u007f]/u.test(value));
 export const taskOutputPolicySchema = z.enum(["global", "project"]);
 
+export const planningWorkspaceSelectionSchema = z.object({
+  display_title: taskDisplayTitleSchema,
+  output_policy: taskOutputPolicySchema,
+  project_id: projectIdSchema.optional(),
+}).strict().superRefine((value, context) => {
+  if (value.output_policy === "project" && value.project_id === undefined) {
+    context.addIssue({code:"custom",message:"Project output requires a project",path:["project_id"]});
+  }
+});
+
 export const taskWorkspaceRecordSchema = z.object({
   created_at: isoDateTimeSchema,
   display_title: taskDisplayTitleSchema,

@@ -1,14 +1,15 @@
 import type {
   HistoryListQueryV1,
-  HistoryTaskSummaryV1,
+
   RendererProjectSummaryV1,
   TaskCreationPresetV1,
   TaskSessionSummaryViewV1,
 } from "@onepix/contracts";
-import type { ProjectId, TaskId, TaskSessionId } from "@onepix/domain";
+import type { ProjectId,  TaskSessionId } from "@onepix/domain";
 import {
   ChevronDown,
   ChevronRight,
+  FileVideo,
   Pencil,
   Plus,
   RotateCcw,
@@ -20,20 +21,12 @@ import { useEffect, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
-import { listAllTaskSessions } from "../tasks/task-session-pages.js";
 import type { WorkspaceDestination } from "../workspace/workspace-state.js";
 import { RowActionMenu } from "./RowActionMenu.js";
 
-const FIRST_GROUP_PAGE = Object.freeze({
-  page: 1,
-  page_size: 20,
-  schema_version: 1,
-  sort: "created_desc",
-} as const);
 
 interface ProjectTreeProps {
-  readonly api: Pick<OnePixApi, "history" | "project"> &
-    Partial<Pick<OnePixApi, "taskSession">>;
+  readonly api: Pick<OnePixApi, "history" | "project" | "taskSession">;
   readonly destination: WorkspaceDestination;
   readonly historyRefreshKey: string;
   readonly newTaskDisabled: boolean;
@@ -335,8 +328,6 @@ function GroupTasks({
   group,
   historyRefreshKey,
   onNavigate,
-  onCreateSimilar,
-  similarDisabled,
 }: Pick<
   ProjectTreeProps,
   "api" | "destination" | "historyRefreshKey" | "onCreateSimilar" |
@@ -345,118 +336,9 @@ function GroupTasks({
   readonly group: NonNullable<HistoryListQueryV1["group"]>;
   readonly similarDisabled: boolean;
 }): React.JSX.Element {
-  return typeof api.taskSession?.list !== "function" ? (
-    <LegacyGroupTasks
-      api={api}
-      destination={destination}
-      group={group}
-      historyRefreshKey={historyRefreshKey}
-      onNavigate={onNavigate}
-      {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
-      similarDisabled={similarDisabled}
-    />
-  ) : (
-    <TaskSessionGroupTasks
-      api={api.taskSession}
-      destination={destination}
-      group={group}
-      historyRefreshKey={historyRefreshKey}
-      onNavigate={onNavigate}
-    />
-  );
+  return <TaskSessionGroupTasks api={api.taskSession} destination={destination} group={group} historyRefreshKey={historyRefreshKey} onNavigate={onNavigate} />;
 }
 
-function LegacyGroupTasks({
-  api,
-  destination,
-  group,
-  historyRefreshKey,
-  onNavigate,
-  onCreateSimilar,
-  similarDisabled,
-}: Pick<
-  ProjectTreeProps,
-  "api" | "destination" | "historyRefreshKey" | "onCreateSimilar" |
-    "onNavigate"
-> & {
-  readonly group: NonNullable<HistoryListQueryV1["group"]>;
-  readonly similarDisabled: boolean;
-}): React.JSX.Element {
-  const { t } = useI18n();
-  const [tasks, setTasks] = useState<readonly HistoryTaskSummaryV1[]>();
-  const [failed, setFailed] = useState(false);
-  const generation = useRef(0);
-
-  const load = (): void => {
-    const request = ++generation.current;
-    setFailed(false);
-    void api.history.list({ ...FIRST_GROUP_PAGE, group }).then(
-      (result) => {
-        if (generation.current === request) setTasks(result.items);
-      },
-      () => {
-        if (generation.current === request) setFailed(true);
-      },
-    );
-  };
-
-  useEffect(() => {
-    load();
-    return () => {
-      generation.current += 1;
-    };
-  }, [
-    api.history,
-    group.kind,
-    group.kind === "project" ? group.project_id : "other",
-    historyRefreshKey,
-  ]);
-
-  if (failed) {
-    return (
-      <div className="project-task-state" role="alert">
-        <span>{t("workspace.project.tasksFailed")}</span>
-        <button
-          aria-label={t("common.retry")}
-          className="icon-button"
-          onClick={load}
-          title={t("common.retry")}
-          type="button"
-        >
-          <RotateCcw aria-hidden="true" size={14} />
-        </button>
-      </div>
-    );
-  }
-  if (tasks === undefined) {
-    return <div className="project-task-state" role="status">{t("workspace.project.tasksLoading")}</div>;
-  }
-  if (tasks.length === 0) {
-    return <div className="project-task-state">{t("workspace.project.tasksEmpty")}</div>;
-  }
-  return (
-    <ul className="project-task-list">
-      {tasks.map((task) => (
-        <TaskRow
-          api={api}
-          group={group}
-          key={task.task_id}
-          onDeleted={(taskId) => setTasks((current) =>
-            current?.filter(({ task_id }) => task_id !== taskId)
-          )}
-          onNavigate={onNavigate}
-          {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
-          onRenamed={(taskId, title) => setTasks((current) => current?.map((item) =>
-            item.task_id === taskId ? { ...item, title } : item
-          ))}
-          selected={destination.kind === "task" && destination.task_id === task.task_id}
-          similarDisabled={similarDisabled}
-          task={task}
-        />
-      ))}
-    </ul>
-  );
-}
 
 function TaskSessionGroupTasks({
   api,
@@ -474,20 +356,30 @@ function TaskSessionGroupTasks({
   const { t } = useI18n();
   const [tasks, setTasks] = useState<readonly TaskSessionSummaryViewV1[]>();
   const [failed, setFailed] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string>();
+  const [loadingPage, setLoadingPage] = useState(false);
   const generation = useRef(0);
-  const load = (): void => {
+  const load = (cursor?: string): void => {
+    if (cursor && loadingPage) return;
+    if (!cursor) setNextCursor(undefined);
+    setLoadingPage(true);
     const request = ++generation.current;
     setFailed(false);
-    void listAllTaskSessions(api, {
+    void api.list({
+      ...(cursor ? { cursor } : {}),
       page_size: 100,
       project_id: group.kind === "project" ? group.project_id : null,
       schema_version: 1,
     }).then(
-      (items) => {
-        if (generation.current === request) setTasks(items);
+      (page) => {
+        if (generation.current === request) {
+          if (cursor && page.next_cursor === cursor) { setFailed(true); setLoadingPage(false); return; }
+          setTasks(current => cursor ? [...current ?? [], ...page.items] : page.items);
+          setNextCursor(page.next_cursor); setLoadingPage(false);
+        }
       },
       () => {
-        if (generation.current === request) setFailed(true);
+        if (generation.current === request) { setFailed(true); setLoadingPage(false); }
       },
     );
   };
@@ -500,7 +392,7 @@ function TaskSessionGroupTasks({
     return (
       <div className="project-task-state" role="alert">
         <span>{t("workspace.project.tasksFailed")}</span>
-        <button className="icon-button" onClick={load} title={t("common.retry")} type="button">
+        <button className="icon-button" onClick={() => load()} title={t("common.retry")} type="button">
           <RotateCcw aria-hidden="true" size={14} />
         </button>
       </div>
@@ -513,6 +405,7 @@ function TaskSessionGroupTasks({
     return <div className="project-task-state">{t("workspace.project.tasksEmpty")}</div>;
   }
   return (
+    <>
     <ul className="project-task-list">
       {tasks.map((task) => (
         <TaskSessionRow
@@ -520,22 +413,21 @@ function TaskSessionGroupTasks({
           key={task.task_session_id}
           onDeleted={(id) => {
             setTasks((current) => current?.filter((item) => item.task_session_id !== id));
+            load();
             if (destination.kind === "task-session" && destination.task_session_id === id) {
               onNavigate({ kind: "new-task" });
             }
           }}
           onNavigate={onNavigate}
-          onRenamed={(id, title, revision) => setTasks((current) => current?.map((item) =>
-            item.task_session_id === id
-              ? { ...item, display_title: title, revision }
-              : item
-          ))}
+          onRenamed={() => load()}
           selected={destination.kind === "task-session" &&
             destination.task_session_id === task.task_session_id}
           task={task}
         />
       ))}
     </ul>
+    {nextCursor ? <button type="button" className="secondary-button library-control" disabled={loadingPage} onClick={() => load(nextCursor)}>{t("workspace.task.loadMore")}</button> : null}
+    </>
   );
 }
 
@@ -608,6 +500,18 @@ function TaskSessionRow({
         {renaming ? null : (
           <RowActionMenu
             actions={[
+              ...(task.latest_run?.artifact_available ? [{
+                danger: false,
+                icon: <FileVideo aria-hidden="true" size={15} />,
+                label: t("workspace.task.viewResult"),
+                run: () => onNavigate({
+                  kind: "task",
+                  task_id: task.latest_run!.task_id,
+                  group: task.project_id === undefined
+                    ? { kind: "other" }
+                    : { kind: "project", project_id: task.project_id },
+                }),
+              }] : []),
               {
                 danger: false,
                 icon: <Pencil aria-hidden="true" size={14} />,
@@ -634,7 +538,7 @@ function TaskSessionRow({
           busy={busy}
           confirmLabel={t("workspace.task.delete")}
           copy={t("workspace.task.deleteCopy")}
-          onCancel={() => setDeleting(false)}
+          onCancel={() => { setDeleting(false); menuTrigger.current?.focus(); }}
           onConfirm={() => {
             setBusy(true);
             void api.delete({
@@ -656,168 +560,6 @@ function taskSessionOperationId(): `task_session_operation_${string}` {
   return `task_session_operation_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`;
 }
 
-function TaskRow({
-  api,
-  group,
-  onDeleted,
-  onNavigate,
-  onCreateSimilar,
-  onRenamed,
-  selected,
-  similarDisabled,
-  task,
-}: {
-  readonly api: Pick<OnePixApi, "history" | "project">;
-  readonly group: NonNullable<HistoryListQueryV1["group"]>;
-  readonly onDeleted: (taskId: TaskId) => void;
-  readonly onNavigate: (destination: WorkspaceDestination) => void;
-  readonly onCreateSimilar?: (preset: TaskCreationPresetV1) => boolean;
-  readonly onRenamed: (taskId: TaskId, title: string) => void;
-  readonly selected: boolean;
-  readonly similarDisabled: boolean;
-  readonly task: HistoryTaskSummaryV1;
-}): React.JSX.Element {
-  const { t } = useI18n();
-  const [renaming, setRenaming] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const menuTrigger = useRef<HTMLButtonElement>(null);
-  const deleteDisabled = task.status === "running" || task.status === "pending";
-
-  const createSimilar = async (): Promise<void> => {
-    if (busy || similarDisabled || onCreateSimilar === undefined) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const detail = await api.history.get(task.task_id);
-      if (
-        detail.creation_preset === undefined ||
-        !onCreateSimilar(detail.creation_preset)
-      ) {
-        setError(t("history.operation.similarFailed"));
-      }
-    } catch {
-      setError(t("history.operation.similarFailed"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async (): Promise<void> => {
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const result = await api.history.deleteTask(task.task_id);
-      if (result.status === "deleted") {
-        onDeleted(task.task_id);
-        if (selected) {
-          onNavigate(group.kind === "other"
-            ? { kind: "other" }
-            : { kind: "project", project_id: group.project_id });
-        }
-      }
-      setDeleting(false);
-    } catch {
-      setError(t("workspace.task.operationFailed"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <li className="project-task-item" data-task-id={task.task_id}>
-      <div aria-current={selected ? "page" : undefined} className="project-task-row">
-        {renaming ? (
-          <InlineRename
-            cancelLabel={t("workspace.task.cancelRename")}
-            initialValue={task.title}
-            inputLabel={t("workspace.task.renameInput", { name: task.title })}
-            onCancel={() => {
-              setRenaming(false);
-              setError(undefined);
-              menuTrigger.current?.focus();
-            }}
-            onSave={async (title) => {
-              try {
-                await api.project.renameTask(task.task_id, title);
-                onRenamed(task.task_id, title);
-                setRenaming(false);
-                setError(undefined);
-                return true;
-              } catch {
-                setError(t("workspace.task.operationFailed"));
-                return false;
-              }
-            }}
-            saveLabel={t("workspace.task.saveName")}
-          />
-        ) : (
-          <button
-            className="project-task-label"
-            onClick={() => onNavigate({ group, kind: "task", task_id: task.task_id })}
-            type="button"
-          >
-            {task.title}
-          </button>
-        )}
-        {renaming ? null : (
-          <>
-            {task.similar_task_available === true && onCreateSimilar !== undefined ? (
-              <button
-                aria-label={t("history.createSimilar", { title: task.title })}
-                className="icon-button project-task-similar-button"
-                disabled={busy || similarDisabled}
-                onClick={() => void createSimilar()}
-                title={t("history.createSimilar", { title: task.title })}
-                type="button"
-              >
-                <Plus aria-hidden="true" size={14} />
-              </button>
-            ) : null}
-            <RowActionMenu
-              actions={[
-                {
-                  danger: false,
-                  icon: <Pencil aria-hidden="true" size={14} />,
-                  label: t("workspace.task.rename"),
-                  run: () => setRenaming(true),
-                },
-                {
-                  danger: true,
-                  disabled: deleteDisabled,
-                  icon: <Trash2 aria-hidden="true" size={14} />,
-                  label: t("workspace.task.delete"),
-                  run: () => setDeleting(true),
-                },
-              ]}
-              menuLabel={t("workspace.project.menu", { name: task.title })}
-              triggerLabel={t("workspace.project.more", { name: task.title })}
-              triggerRef={menuTrigger}
-            />
-          </>
-        )}
-      </div>
-      {error === undefined ? null : <p className="inline-error" role="alert">{error}</p>}
-      {deleting ? (
-        <ConfirmationDialog
-          busy={busy}
-          confirmLabel={t("workspace.task.delete")}
-          copy={t(task.has_final_video
-            ? "workspace.task.deleteMediaCopy"
-            : "workspace.task.deleteCopy")}
-          onCancel={() => {
-            setDeleting(false);
-            menuTrigger.current?.focus();
-          }}
-          onConfirm={() => void remove()}
-          title={t("workspace.task.deleteTitle", { name: task.title })}
-        />
-      ) : null}
-    </li>
-  );
-}
 
 function InlineRename({
   cancelLabel,

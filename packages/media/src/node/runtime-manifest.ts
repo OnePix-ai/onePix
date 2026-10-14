@@ -1,3 +1,4 @@
+import { runtimeDecoders, runtimeEncoders, runtimeFilters, runtimeInputFormats } from "./runtime-capabilities.js";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
@@ -80,12 +81,7 @@ export interface FfmpegRuntimeManifestRecord {
 type ReadTextFile = (path: string) => Promise<string>;
 
 const sha256Pattern = /^[a-f0-9]{64}$/u;
-const requiredCapabilities = Object.freeze({
-  decoders: Object.freeze(["aac", "h264"]),
-  encoders: Object.freeze(["aac", "libx264"]),
-  filters: Object.freeze(["aloop", "amix", "apad", "atrim", "overlay", "pad", "scale"]),
-  inputs: Object.freeze(["image2"]),
-});
+const requiredCapabilities = Object.freeze({ decoders: runtimeDecoders, encoders: runtimeEncoders, filters: runtimeFilters, inputs: runtimeInputFormats });
 const reviewedPins: Readonly<
   Record<
     RuntimeTarget,

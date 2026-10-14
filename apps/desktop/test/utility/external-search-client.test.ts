@@ -42,9 +42,11 @@ describe("ExternalSearchBridgeClient", () => {
       schema_version: 1,
     }, new AbortController().signal);
     expect(port.posted).toEqual([expect.objectContaining({
+      sequence: 1,
       request_id: `search_${"c".repeat(32)}`,
     })]);
     port.emit("message", {
+      sequence: 1,
       request_id: `search_${"c".repeat(32)}`,
       result: {
         fetched_at: "2026-09-01T00:00:00.000Z",
@@ -75,12 +77,14 @@ describe("ExternalSearchBridgeClient", () => {
     }, port);
     const pending = client.available();
     expect(port.posted).toEqual([{
+      sequence: 1,
       request_id: `search_${"f".repeat(32)}`,
       schema_version: 1,
       type: "availability",
     }]);
     port.emit("message", {
       connectors: ["exa"],
+      sequence: 1,
       request_id: `search_${"f".repeat(32)}`,
       schema_version: 1,
       status: "available",
@@ -111,6 +115,7 @@ describe("ExternalSearchBridgeClient", () => {
 
     expect(port.posted).toEqual([expect.objectContaining({ connectors: ["tavily"] })]);
     port.emit("message", {
+      sequence: 1,
       request_id: `search_${"a".repeat(32)}`,
       result: {
         fetched_at: "2026-09-01T00:00:00.000Z",

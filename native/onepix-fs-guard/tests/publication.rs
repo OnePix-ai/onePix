@@ -36,7 +36,7 @@ impl TestDir {
 
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // Preserve the original fixture in this trial-owned temp directory.
     }
 }
 
@@ -52,9 +52,10 @@ fn artifact(index: u32, path: &str, bytes: &[u8]) -> ArtifactSpec {
 
 fn request(slot: u8, task_id: &str, artifacts: &[ArtifactSpec]) -> PublicationRequest {
     PublicationRequest {
-        protocol_version: "1.1".to_owned(),
+        protocol_version: "2.0".to_owned(),
         project_id: "project-a".to_owned(),
         task_id: task_id.to_owned(),
+        output_owner_task_id: task_id.to_owned(),
         attempt_id: format!("attempt-{slot}"),
         slot,
         manifest_sha256: canonical_manifest_sha256(artifacts),
@@ -102,12 +103,12 @@ fn complete_tree_is_invisible_until_one_no_replace_commit() {
         session.finish_artifact(spec.index).unwrap();
     }
 
-    assert!(!project.path().join("生成结果/task-a").exists());
+    assert!(!project.path().join("onepix-output/task-a/media/task-a").exists());
     let receipt = session.commit_no_replace().unwrap();
     assert_eq!(receipt.attempt_id, "attempt-0");
     assert_eq!(receipt.manifest_sha256, canonical_manifest_sha256(&specs));
     assert_eq!(
-        std::fs::read(project.path().join("生成结果/task-a/分镜/一.txt")).unwrap(),
+        std::fs::read(project.path().join("onepix-output/task-a/media/task-a/分镜/一.txt")).unwrap(),
         b"first"
     );
 }
@@ -143,8 +144,8 @@ fn thirty_two_fixed_slots_are_exclusive_and_never_adopted() {
 #[test]
 fn existing_final_entry_is_never_replaced_or_modified() {
     let project = TestDir::new("publication-conflict");
-    std::fs::create_dir(project.path().join("生成结果")).unwrap();
-    let existing = project.path().join("生成结果/task-a");
+    std::fs::create_dir_all(project.path().join("onepix-output/task-a/media")).unwrap();
+    let existing = project.path().join("onepix-output/task-a/media/task-a");
     let before = race_driver::insert_existing_target(&existing, b"user-owned");
 
     let error = publish(project.path(), 0, "task-a", &[("new.txt", b"new")]).unwrap_err();
@@ -171,7 +172,7 @@ fn digest_or_identity_mismatch_retains_the_slot_without_cleanup() {
 
     let staged = project
         .path()
-        .join("生成结果")
+        .join("onepix-output")
         .join(STAGING_PARENT_NAME)
         .join("slot-00/x.txt");
     std::fs::write(&staged, b"tampered").unwrap();
@@ -181,7 +182,7 @@ fn digest_or_identity_mismatch_retains_the_slot_without_cleanup() {
     assert_eq!(std::fs::read(staged).unwrap(), b"tampered");
     assert!(project
         .path()
-        .join("生成结果")
+        .join("onepix-output")
         .join(STAGING_PARENT_NAME)
         .join("slot-00")
         .join(INTERNAL_MARKER_NAME)
@@ -196,7 +197,7 @@ fn marker_content_tamper_and_directory_creation_collision_retain_everything() {
     let mut session = PublicationSession::reserve(root, request(0, "task-a", &spec)).unwrap();
     let slot = project
         .path()
-        .join("生成结果")
+        .join("onepix-output")
         .join(STAGING_PARENT_NAME)
         .join("slot-00");
     std::fs::write(slot.join(INTERNAL_MARKER_NAME), b"tampered").unwrap();
@@ -246,8 +247,8 @@ fn exact_publish_process_streams_multiple_artifacts_and_commits() {
     let digest = canonical_manifest_sha256(&specs);
     let manifest = serde_json::to_string(&specs).unwrap();
     let frames = format!(
-        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
-         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}}\n\
+         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"output_owner_task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
          {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n\
          {{\"frame_sequence\":3,\"type\":\"chunk\",\"index\":0,\"chunk_sequence\":0,\"base64\":\"{}\"}}\n\
          {{\"frame_sequence\":4,\"type\":\"chunk\",\"index\":1,\"chunk_sequence\":0,\"base64\":\"{}\"}}\n\
@@ -280,7 +281,7 @@ fn exact_publish_process_streams_multiple_artifacts_and_commits() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(stdout.matches("\"type\":\"committed\"").count(), 1);
     assert_eq!(
-        std::fs::read(project.path().join("生成结果/task-a/dir/b.txt")).unwrap(),
+        std::fs::read(project.path().join("onepix-output/task-a/media/task-a/dir/b.txt")).unwrap(),
         b"beta"
     );
 }
@@ -294,8 +295,8 @@ fn eof_after_reservation_emits_one_retained_terminal_and_preserves_slot() {
     let spec = [artifact(0, "x.txt", b"")];
     let digest = canonical_manifest_sha256(&spec);
     let frames = format!(
-        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
-         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}}\n\
+         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"output_owner_task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
          {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":[{{\"index\":0,\"relative_path\":\"x.txt\",\"byte_count\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}}]}}\n"
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_onepix-fs-guard"))
@@ -320,7 +321,7 @@ fn eof_after_reservation_emits_one_retained_terminal_and_preserves_slot() {
     assert_eq!(stdout.matches("\"type\":\"retained\"").count(), 1);
     assert!(project
         .path()
-        .join("生成结果")
+        .join("onepix-output")
         .join(STAGING_PARENT_NAME)
         .join("slot-00")
         .exists());
@@ -349,8 +350,8 @@ fn thirty_two_processes_reserve_all_slots_and_process_thirty_three_fails_pre_chu
             .spawn()
             .unwrap();
         let frames = format!(
-            "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
-             {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-{slot}\",\"task_id\":\"task-{slot}\",\"attempt_id\":\"attempt-{slot}\",\"expected_revision\":1,\"slot\":{slot},\"manifest_sha256\":\"{digest}\"}}\n\
+            "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}}\n\
+             {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-{slot}\",\"task_id\":\"task-{slot}\",\"output_owner_task_id\":\"task-{slot}\",\"attempt_id\":\"attempt-{slot}\",\"expected_revision\":1,\"slot\":{slot},\"manifest_sha256\":\"{digest}\"}}\n\
              {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n"
         );
         let stdin = child.stdin.as_mut().unwrap();
@@ -376,8 +377,8 @@ fn thirty_two_processes_reserve_all_slots_and_process_thirty_three_fails_pre_chu
         .spawn()
         .unwrap();
     let frames = format!(
-        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
-         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-33\",\"task_id\":\"task-33\",\"attempt_id\":\"attempt-33\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}}\n\
+         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-33\",\"task_id\":\"task-33\",\"output_owner_task_id\":\"task-33\",\"attempt_id\":\"attempt-33\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
          {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n"
     );
     denied
@@ -409,7 +410,7 @@ fn replacing_any_anchored_directory_or_artifact_type_retains_without_cleanup() {
         session.start_artifact(&spec[0]).unwrap();
         session.write_artifact(0, b"x").unwrap();
         session.finish_artifact(0).unwrap();
-        let output = project.path().join("生成结果");
+        let output = project.path().join("onepix-output");
         let staging = output.join(STAGING_PARENT_NAME);
         let slot = staging.join("slot-00");
         let target = match component {
@@ -437,7 +438,7 @@ fn replacing_any_anchored_directory_or_artifact_type_retains_without_cleanup() {
         session.finish_artifact(0).unwrap();
         let slot = project
             .path()
-            .join("生成结果")
+            .join("onepix-output")
             .join(STAGING_PARENT_NAME)
             .join("slot-00");
         let artifact_path = slot.join("x.txt");
@@ -472,8 +473,8 @@ fn abort_after_reservation_is_single_terminal_retained_and_keeps_slot() {
     let digest = canonical_manifest_sha256(&spec);
     let manifest = serde_json::to_string(&spec).unwrap();
     let frames = format!(
-        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
-         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}}\n\
+         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"output_owner_task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
          {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n\
          {{\"frame_sequence\":3,\"type\":\"abort\"}}\n"
     );
@@ -499,7 +500,7 @@ fn abort_after_reservation_is_single_terminal_retained_and_keeps_slot() {
     assert_eq!(stdout.matches("\"type\":\"retained\"").count(), 1);
     assert!(project
         .path()
-        .join("生成结果")
+        .join("onepix-output")
         .join(STAGING_PARENT_NAME)
         .join("slot-00")
         .exists());
@@ -516,7 +517,7 @@ fn adding_a_hardlink_to_original_artifact_is_rejected_and_retained() {
     session.finish_artifact(0).unwrap();
     let slot = project
         .path()
-        .join("生成结果")
+        .join("onepix-output")
         .join(STAGING_PARENT_NAME)
         .join("slot-00");
     std::fs::hard_link(slot.join("x.txt"), slot.join("alias.txt")).unwrap();
@@ -537,8 +538,8 @@ fn malformed_input_before_and_after_reservation_has_one_sanitized_terminal() {
         let manifest = serde_json::to_string(&spec).unwrap();
         let frames = if after_reservation {
             format!(
-                "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
-                 {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
+                "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}}\n\
+                 {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"output_owner_task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
                  {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n{{bad}}\n"
             )
         } else {
@@ -587,8 +588,8 @@ fn process_terminal_codes_are_closed_and_phase_appropriate() {
     let manifest = serde_json::to_string(&spec).unwrap();
     let frames = |slot: u8, tail: &str| {
         format!(
-            "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
-             {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-{slot}\",\"task_id\":\"task-{slot}\",\"attempt_id\":\"attempt-{slot}\",\"expected_revision\":1,\"slot\":{slot},\"manifest_sha256\":\"{digest}\"}}\n\
+            "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}}\n\
+             {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-{slot}\",\"task_id\":\"task-{slot}\",\"output_owner_task_id\":\"task-{slot}\",\"attempt_id\":\"attempt-{slot}\",\"expected_revision\":1,\"slot\":{slot},\"manifest_sha256\":\"{digest}\"}}\n\
              {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n{tail}"
         )
     };
@@ -634,18 +635,18 @@ fn process_exact_probe_returns_receipt_without_modifying_the_final_tree() {
     let digest = canonical_manifest_sha256(&spec);
     let manifest = serde_json::to_string(&spec).unwrap();
     let probe = format!(
-        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
-         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-0\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"2.0\"}}\n\
+         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"output_owner_task_id\":\"task-a\",\"attempt_id\":\"attempt-0\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
          {{\"frame_sequence\":2,\"type\":\"probe\",\"artifacts\":{manifest}}}\n"
     );
-    let final_root = project.path().join("生成结果/task-a");
+    let final_root = project.path().join("onepix-output/task-a/media/task-a");
     let before = std::fs::metadata(final_root.join("result.txt"))
         .unwrap()
         .ino();
     let exact = run_publish_frames(leases.path(), project.path(), &probe);
     assert_eq!(
         exact
-            .matches("\"type\":\"already-committed-exact\"")
+            .matches("\"type\":\"exact-publication-proof\"")
             .count(),
         1,
         "{exact}"

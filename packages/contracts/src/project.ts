@@ -1,9 +1,8 @@
 import { z } from "zod";
 import {
   projectIdSchema,
+  planningWorkspaceSelectionSchema,
   resourceRefSchema,
-  taskDisplayTitleSchema,
-  taskOutputPolicySchema,
 } from "@onepix/domain";
 
 const displayNameSchema = z.string().trim().min(1).max(128)
@@ -35,19 +34,7 @@ export const projectFolderSelectionSchema = z.object({
   selection_id: z.string().regex(/^project_selection_[a-z0-9]{26}$/u),
 }).strict();
 
-export const taskWorkspaceSelectionSchema = z.object({
-  display_title: taskDisplayTitleSchema,
-  output_policy: taskOutputPolicySchema,
-  project_id: projectIdSchema.optional(),
-}).strict().superRefine((value, context) => {
-  if (value.output_policy === "project" && value.project_id === undefined) {
-    context.addIssue({
-      code: "custom",
-      message: "Project output requires a project",
-      path: ["project_id"],
-    });
-  }
-});
+export const taskWorkspaceSelectionSchema = planningWorkspaceSelectionSchema;
 
 export const workspaceFileScopeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("global") }).strict(),

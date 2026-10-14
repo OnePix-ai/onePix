@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { creationStageSchema } from "./creation-policy.js";
+import { artifactRefSchema } from "./media-ref.js";
+import { resourceRevisionRefSchema, sameResourceRevision } from "./resources.js";
 
 import {
   isoDateTimeSchema,
@@ -78,7 +81,7 @@ const taskAgentModelOverridesSchema = z.discriminatedUnion("schema_version", [
   }).strict(),
 ]);
 
-export const taskAgentCompositionSchema = z.object({
+const preservedTaskAgentCompositionSchema = z.object({
   context_documents: z.array(taskAgentDocumentSchema).max(32),
   model_overrides: taskAgentModelOverridesSchema.optional(),
   selected_skills: z.array(skillReferenceSchema).max(64),
@@ -107,6 +110,33 @@ export const taskAgentCompositionSchema = z.object({
     skillIds.add(identity);
   }
 });
+
+export const taskSourceSelectionsSchema = z.object({
+  knowledge: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("knowledge") }).strict()).max(32),
+  skills: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("skill") }).strict()).max(64),
+  styles: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("style") }).strict()).max(1).optional(),
+}).strict().superRefine((value, context) => {
+  for (const key of ["knowledge", "skills", "styles"] as const) {
+    const refs = value[key] ?? [];
+    refs.forEach((ref, index) => {
+      if (refs.slice(0, index).some(previous => sameResourceRevision(previous, ref))) context.addIssue({code:"custom", path:[key,index], message:"Duplicate exact source selection"});
+    });
+  }
+});
+export const currentTaskAgentCompositionSchema = z.object({
+  schema_version: z.literal(2),
+  source_selections: taskSourceSelectionsSchema,
+  model_overrides: taskAgentModelOverridesSchema.optional(),
+}).strict();
+/** Old selections are decoded only for preservation and explicit reselection. */
+export const taskAgentCompositionSchema = z.union([currentTaskAgentCompositionSchema, preservedTaskAgentCompositionSchema]);
+export type TaskSourceSelections = z.infer<typeof taskSourceSelectionsSchema>;
+export type CurrentTaskAgentComposition = z.infer<typeof currentTaskAgentCompositionSchema>;
+export function currentTaskComposition(value?: TaskAgentCompositionV1): CurrentTaskAgentComposition | undefined {
+  if (value && "schema_version" in value) return value;
+  if (value && (value.context_documents.length || value.selected_skills.length)) return undefined;
+  return {schema_version:2, source_selections:{knowledge:[],skills:[]}, ...(value?.model_overrides ? {model_overrides:value.model_overrides} : {})};
+}
 
 export const taskSessionIdSchema = z.string()
   .regex(/^task_session_[a-z0-9]{26}$/u);
@@ -147,9 +177,15 @@ const conversationTextSchema = z.string().min(1).max(MAX_CONVERSATION_TEXT_BYTES
 
 const taskSessionBaseSchema = z.object({
   agent_composition: taskAgentCompositionSchema.optional(),
+  // Internal evidence committed atomically with the metadata CAS, never request input.
+  creation_intent_activation: z.object({
+    operation_id: z.string().regex(/^task_session_operation_[a-z0-9]{26}$/u),
+    grant_digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  }).strict().optional(),
   agent_session_ids: z.array(taskSessionAgentSessionIdSchema).max(MAX_AGENT_SESSIONS),
   created_at: isoDateTimeSchema,
   current_agent_session_id: taskSessionAgentSessionIdSchema.optional(),
+  current_planning_operation_id: z.string().regex(/^task_session_operation_[a-z0-9]{26}$/u).optional(),
   display_title: taskDisplayTitleSchema,
   kind: z.enum(["agent", "manual"]),
   last_outcome: taskSessionOutcomeSchema.optional(),
@@ -166,32 +202,14 @@ const taskSessionBaseSchema = z.object({
 }).strict();
 
 export const taskSessionSchema = taskSessionBaseSchema.superRefine((task, context) => {
+  if(task.agent_composition && "schema_version" in task.agent_composition){
+    for(const ref of [...task.agent_composition.source_selections.knowledge,...task.agent_composition.source_selections.skills,...(task.agent_composition.source_selections.styles??[])])if(ref.scope.kind==="project"&&ref.scope.project_id!==task.project_id)context.addIssue({code:"custom",path:["agent_composition","source_selections"],message:"Selected source belongs to another task scope"});
+  }
   if (task.kind === "agent" && task.manual_draft !== undefined) {
     context.addIssue({
       code: "custom",
       message: "Agent task cannot contain a manual draft",
       path: ["manual_draft"],
-    });
-  }
-  if (task.kind === "manual" && task.agent_composition !== undefined) {
-    context.addIssue({
-      code: "custom",
-      message: "Manual task cannot contain Agent composition",
-      path: ["agent_composition"],
-    });
-  }
-  if (
-    task.kind === "manual" &&
-    (
-      task.agent_session_ids.length > 0 ||
-      task.current_agent_session_id !== undefined ||
-      ["conversing", "planning", "awaiting_approval"].includes(task.phase)
-    )
-  ) {
-    context.addIssue({
-      code: "custom",
-      message: "Manual task cannot contain Agent state",
-      path: ["kind"],
     });
   }
   if (
@@ -250,6 +268,11 @@ export const taskSessionSchema = taskSessionBaseSchema.superRefine((task, contex
 
 const taskConversationPayloadSchema = z.discriminatedUnion("type", [
   z.object({
+    type:z.literal("creation.stage"), label:z.string().min(1).max(128),
+    status:z.enum(["running","completed","failed","unknown","yielded","cancelled"]),
+    review:z.boolean(),
+  }).strict(),
+  z.object({
     code: onePixErrorCodeSchema,
     reason: z.string().regex(/^[a-z0-9_]{1,64}$/u).optional(),
     retryable: z.boolean(),
@@ -266,6 +289,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
     rolling_summary: conversationTextSchema,
     rolling_summary_revision: z.number().int().safe().positive(),
     type: z.literal("assistant.reply"),
+    previews:z.array(artifactRefSchema).max(32).optional(),
   }).strict(),
   z.object({
     agent_session_id: taskSessionAgentSessionIdSchema,
@@ -297,6 +321,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
 ]);
 
 export const taskConversationEventSchema = z.object({
+  creation:z.object({event_id:z.string().min(1).max(128),document_revision:z.number().int().safe().nonnegative(),stage:creationStageSchema}).strict().optional(),
   event_id: taskSessionEventIdSchema,
   payload: taskConversationPayloadSchema,
   schema_version: z.literal(1),

@@ -1,6 +1,9 @@
+import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from "../../packages/node-engine/src/internal/shared/onepix-user-data-layout.js";
+import { NativeExecutionOwnership } from "../../packages/node-engine/src/execution-ownership.js";
+import { NativeProviderBindingCommitLease } from "../../packages/node-engine/src/internal/utility/provider/binding-commit-lease.js";
 import { createHash } from "node:crypto";
 import { lookup as resolveHostname } from "node:dns/promises";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -172,7 +175,7 @@ async function executeDashScopeVideo(
     },
     async executeDashScope(context) {
       await mkdir(input.outputRoot, { mode: 0o700, recursive: true });
-      runRoot = await mkdtemp(join(input.outputRoot, "onepix-provider-verification-media-"));
+      runRoot = await realpath(await mkdtemp(join(input.outputRoot, "onepix-provider-verification-media-")));
       const output = await executeProductionComposition(
         context,
         input.signal,
@@ -191,6 +194,29 @@ async function executeProductionComposition(
   authority: RuntimeAuthority,
 ): Promise<ProviderVerificationMediaRcOutput> {
   const tasksRoot = join(runRoot, "tasks");
+  const onePixRoot = join(runRoot, ".onepix");
+  await mkdir(createOnePixUserDataLayoutFromRoot(onePixRoot, onePixPathFlavorForPlatform(process.platform)).dataRoot, { mode: 0o700, recursive: true });
+  await mkdir(tasksRoot, { mode: 0o700, recursive: true });
+  const nativeOptions = {
+    onePixRoot,
+    nativeFsGuardResourcesRoot: join(repositoryRoot, ".cache", "native-fs-guard", `${process.platform}-${process.arch}`),
+    executionMode: "development" as const,
+  };
+  const ownership = new NativeExecutionOwnership(nativeOptions);
+  const commitLease = new NativeProviderBindingCommitLease({ tasksRoot, ownership, ...nativeOptions });
+  return ownership.withTask(TASK_ID, signal, () =>
+    executeProductionCompositionOwned(context, signal, runRoot, authority, commitLease),
+  );
+}
+
+async function executeProductionCompositionOwned(
+  context: ProviderVerificationMediaRcExecutionContext,
+  signal: AbortSignal,
+  runRoot: string,
+  authority: RuntimeAuthority,
+  commitLease: NativeProviderBindingCommitLease,
+): Promise<ProviderVerificationMediaRcOutput> {
+  const tasksRoot = join(runRoot, "tasks");
   const mediaRoot = join(runRoot, "media");
   await mkdir(mediaRoot, { mode: 0o700, recursive: true });
 
@@ -203,7 +229,7 @@ async function executeProductionComposition(
     eventJournal,
   });
   const bindings = new DefaultDirectMediaTaskBindingStore(
-    new FsDirectMediaTaskBindingPersistence(tasksRoot),
+    new FsDirectMediaTaskBindingPersistence(tasksRoot, commitLease),
     observations,
   );
   const recovery = new UtilityDirectMediaRecoveryService({ bindings });

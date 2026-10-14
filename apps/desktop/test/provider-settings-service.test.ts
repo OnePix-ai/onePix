@@ -135,25 +135,19 @@ describe("PersistentProviderSettingsService", () => {
       profile_id: PROFILE_ID,
       provider_id: "openai-compatible",
       result_origins: ["https://api.example"],
-      ...overrides,
+      alias: "Test",
+    config: { base_path: "/v1" },
+    template_id: "openai-compatible",
+    template_version: 1,
+    ...overrides,
     };
   }
 
-  function legacyDraft(
+  function currentDraft(
     profile: SafeProviderProfileV4,
     overrides: Partial<ProviderProfileDraft> = {},
   ): ProviderProfileDraft {
-    const {
-      alias: _alias,
-      config: _config,
-      template_id: _templateId,
-      template_version: _templateVersion,
-      ...legacy
-    } = profile;
-    return providerProfileDraftSchema.parse({
-      ...legacy,
-      ...overrides,
-    }) as ProviderProfileDraft;
+    return providerProfileDraftSchema.parse({ ...profile, ...overrides }) as ProviderProfileDraft;
   }
 
   async function createService(
@@ -216,7 +210,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(await readFile(join(root, "providers.json"))).toEqual(persistedBytes);
   });
 
-  it("migrates version-4 bytes once during startup", async () => {
+  it("rejects obsolete version-4 bytes without rewriting them", async () => {
     const file = new GateFile();
     file.value = new TextEncoder().encode(JSON.stringify({
       defaults: {},
@@ -225,18 +219,13 @@ describe("PersistentProviderSettingsService", () => {
       schema_version: 4,
     }));
 
-    const service = await createService(new CredentialIndex(), file);
-
-    expect(service.current().revision).toBe(9);
-    expect(service.current()).toMatchObject({ agent_defaults: {}, schema_version: 6 });
-    expect(file.writes).toHaveLength(1);
-    expect(JSON.parse(new TextDecoder().decode(file.writes[0]))).toMatchObject({
-      agent_defaults: {},
-      schema_version: 6,
-    });
+    const original = file.value;
+    await expect(createService(new CredentialIndex(), file)).rejects.toMatchObject({code:"CONFIG_INVALID"});
+    expect(file.writes).toEqual([]);
+    expect(file.value).toEqual(original);
   });
 
-  it("migrates version-5 bytes once during startup", async () => {
+  it("rejects obsolete version-5 bytes without rewriting them", async () => {
     const file = new GateFile();
     file.value = new TextEncoder().encode(JSON.stringify({
       agent_defaults: {},
@@ -246,19 +235,14 @@ describe("PersistentProviderSettingsService", () => {
       schema_version: 5,
     }));
 
-    const service = await createService(new CredentialIndex(), file);
-
-    expect(service.current().revision).toBe(10);
-    expect(service.current()).toMatchObject({ agent_defaults: {}, schema_version: 6 });
-    expect(file.writes).toHaveLength(1);
-    expect(JSON.parse(new TextDecoder().decode(file.writes[0]))).toMatchObject({
-      agent_defaults: {},
-      schema_version: 6,
-    });
+    const original = file.value;
+    await expect(createService(new CredentialIndex(), file)).rejects.toMatchObject({code:"CONFIG_INVALID"});
+    expect(file.writes).toEqual([]);
+    expect(file.value).toEqual(original);
   });
 
   it.each([4, 5] as const)(
-    "rereads and migrates an exclusively initialized v%s winner",
+    "rejects an exclusively initialized obsolete v%s winner",
     async (schemaVersion) => {
     const winner = new TextEncoder().encode(JSON.stringify({
       ...(schemaVersion === 5 ? { agent_defaults: {} } : {}),
@@ -282,12 +266,9 @@ describe("PersistentProviderSettingsService", () => {
       },
     };
 
-    const service = await createService(new CredentialIndex(), file);
-
-    expect(service.current().revision).toBe(11);
-    expect(service.current().schema_version).toBe(6);
+    await expect(createService(new CredentialIndex(), file)).rejects.toMatchObject({code:"CONFIG_INVALID"});
     expect(reads).toBe(2);
-    expect(ordinaryWrites).toBe(1);
+    expect(ordinaryWrites).toBe(0);
   });
 
   it("prepares a dormant named Ollama profile for atomic Utility composition", async () => {
@@ -358,14 +339,14 @@ describe("PersistentProviderSettingsService", () => {
       template_id: "dashscope-media",
     });
 
-    const enabled = await service.prepareUpsert(legacyDraft(dashScope, {
+    const enabled = await service.prepareUpsert(currentDraft(dashScope, {
       credential_ref: CREDENTIAL_REF,
       enabled: true,
     }));
     expect(enabled.snapshot.defaults).toEqual({});
     await service.commitPrepared(enabled.prepared_settings_id);
 
-    const disabled = await service.prepareUpsert(legacyDraft(enabled.profile, {
+    const disabled = await service.prepareUpsert(currentDraft(enabled.profile, {
       enabled: false,
     }));
     expect(disabled.snapshot.defaults).toEqual({});
@@ -387,7 +368,7 @@ describe("PersistentProviderSettingsService", () => {
     );
     await service.commitPrepared(credentialed.prepared_settings_id);
 
-    const enabled = await service.prepareUpsert(legacyDraft(
+    const enabled = await service.prepareUpsert(currentDraft(
       service.current().profiles[0]!,
       { enabled: true },
     ));
@@ -433,7 +414,7 @@ describe("PersistentProviderSettingsService", () => {
     });
     await service.commitPrepared(refreshedAgain.prepared_settings_id);
 
-    const disabled = await service.prepareUpsert(legacyDraft(
+    const disabled = await service.prepareUpsert(currentDraft(
       enabled.profile,
       { enabled: false },
     ));
@@ -441,7 +422,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(disabled.snapshot.defaults).not.toHaveProperty("transcription");
     await service.commitPrepared(disabled.prepared_settings_id);
 
-    const reenabled = await service.prepareUpsert(legacyDraft(
+    const reenabled = await service.prepareUpsert(currentDraft(
       disabled.profile,
       { enabled: true },
     ));
@@ -722,7 +703,7 @@ describe("PersistentProviderSettingsService", () => {
   it("discards, supersedes, and consumes the one bounded opaque candidate exactly once", async () => {
     const service = await createService();
     const discarded = await service.prepareUpsert(
-      draft({ display_name: "Discarded" }),
+      draft({ alias: "Discarded" }),
     );
     const discarding = service.discardPrepared(discarded.prepared_settings_id);
     expect(discarding).toBeInstanceOf(Promise);
@@ -735,10 +716,10 @@ describe("PersistentProviderSettingsService", () => {
     expect(service.current().profiles).toEqual([]);
 
     const superseded = await service.prepareUpsert(
-      draft({ display_name: "Superseded" }),
+      draft({ alias: "Superseded" }),
     );
     const current = await service.prepareUpsert(
-      draft({ display_name: "Current candidate" }),
+      draft({ alias: "Current candidate" }),
     );
     await expect(
       service.commitPrepared(superseded.prepared_settings_id),
@@ -838,8 +819,8 @@ describe("PersistentProviderSettingsService", () => {
     });
     const service = await createService(credentials);
 
-    const first = service.prepareUpsert(draft({ display_name: "First" }));
-    const second = service.prepareUpsert(draft({ display_name: "Second" }));
+    const first = service.prepareUpsert(draft({ alias: "First" }));
+    const second = service.prepareUpsert(draft({ alias: "Second" }));
     await Promise.resolve();
     expect(credentials.checks).toEqual([CREDENTIAL_REF]);
 
@@ -1366,7 +1347,7 @@ describe("PersistentProviderSettingsService", () => {
       template_id: "dashscope-media",
     });
     await service.commitPrepared(created.prepared_settings_id);
-    const credentialed = await service.prepareUpsert(legacyDraft(created.profile, {
+    const credentialed = await service.prepareUpsert(currentDraft(created.profile, {
       credential_ref: CREDENTIAL_REF,
       enabled: true,
     }));
@@ -1507,7 +1488,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(automatic.snapshot).toMatchObject({ agent_defaults: {}, defaults: {} });
     await service.commitPrepared(automatic.prepared_settings_id);
 
-    const savedProvider = await service.prepareUpsert(legacyDraft(enabled.profile));
+    const savedProvider = await service.prepareUpsert(currentDraft(enabled.profile));
     expect(savedProvider.snapshot).toMatchObject({ agent_defaults: {}, defaults: {} });
   });
 
@@ -1675,7 +1656,7 @@ describe("PersistentProviderSettingsService", () => {
       template_id: "dashscope-media",
     });
     await service.commitPrepared(created.prepared_settings_id);
-    const credentialed = await service.prepareUpsert(legacyDraft(created.profile, {
+    const credentialed = await service.prepareUpsert(currentDraft(created.profile, {
       credential_ref: CREDENTIAL_REF,
       enabled: true,
     }));

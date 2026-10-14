@@ -8,13 +8,15 @@ import {
 const maximumResponseBytes = 2 * 1_024 * 1_024;
 
 export class ExternalSearchFetchTransport implements ExternalSearchTransport {
+  constructor(private readonly fetchResponse:typeof fetch=fetch) {}
   async request(
     request: ExternalSearchTransportRequest,
     signal: AbortSignal,
+    acceptResponseBytes?: (bytes: number) => Promise<void>,
   ): Promise<ExternalSearchTransportResponse> {
     let response: Response;
     try {
-      response = await fetch(request.url, {
+      response = await this.fetchResponse(request.url, {
         body: JSON.stringify(request.body),
         headers: request.headers,
         method: request.method,
@@ -32,7 +34,7 @@ export class ExternalSearchFetchTransport implements ExternalSearchTransport {
     if (Number.isFinite(declaredLength) && declaredLength > maximumResponseBytes) {
       throw new ExternalSearchError("invalid_response");
     }
-    const bytes = await readBoundedResponse(response);
+    const bytes = await readBoundedResponse(response,acceptResponseBytes);
     let body: unknown;
     try {
       body = bytes.byteLength === 0
@@ -45,7 +47,7 @@ export class ExternalSearchFetchTransport implements ExternalSearchTransport {
   }
 }
 
-async function readBoundedResponse(response: Response): Promise<Uint8Array> {
+async function readBoundedResponse(response: Response, acceptResponseBytes?: (bytes:number)=>Promise<void>): Promise<Uint8Array> {
   if (response.body === null) return new Uint8Array();
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -54,6 +56,7 @@ async function readBoundedResponse(response: Response): Promise<Uint8Array> {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      if(acceptResponseBytes)await acceptResponseBytes(value.byteLength);
       total += value.byteLength;
       if (total > maximumResponseBytes) {
         await reader.cancel().catch(() => undefined);
@@ -61,6 +64,8 @@ async function readBoundedResponse(response: Response): Promise<Uint8Array> {
       }
       chunks.push(value);
     }
+  } catch(error) {
+    await reader.cancel().catch(()=>undefined);throw error;
   } finally {
     reader.releaseLock();
   }

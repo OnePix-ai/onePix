@@ -124,7 +124,7 @@ describe("Release Hardening production scan", () => {
     {
       error: /allowBuilds/iu,
       file: "pnpm-workspace.yaml",
-      mutate: (source: string) => `${source}  sharp: true\n`,
+      mutate: (source: string) => source.replace("allowBuilds:\n", "allowBuilds:\n  sharp: true\n"),
       name: "allowBuilds expansion",
     },
     {

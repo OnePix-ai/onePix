@@ -1,15 +1,20 @@
 import {
   isSecretBearingKey,
   isSecretBearingString,
+  portableJsonSchemaSchema,
+  workspaceOperationSchema,
 } from "@onepix/agent-contracts";
 import {
   contractVersionSchema,
+  pipelineReferenceSchema,
+  creationResearchActionSchema,
   toolReferenceSchema,
   type ContractVersion,
 } from "@onepix/domain";
 import { z } from "zod";
 
 import type {
+  SkillManifestV1,
   SkillToolReference,
 } from "./manifest.js";
 
@@ -28,12 +33,20 @@ export interface SkillBundleFileV2 {
 }
 
 export interface SkillBundleManifestV2 {
+  readonly planning?: Omit<SkillManifestV1, "id" | "version" | "schema_version" | "instructions" | "execution">;
   readonly capabilities: readonly string[];
   readonly dependencies: {
     readonly commands: readonly SkillToolReference[];
     readonly skills: readonly SkillToolReference[];
   };
   readonly description: string;
+  /** Reusable needs only. Task roots, grants and trial paths belong to the host snapshot. */
+  readonly effect_requirements?: {
+    readonly schema_version: 1;
+    readonly workspace?: { readonly read_operations: readonly import("@onepix/agent-contracts").WorkspaceOperation[]; readonly write_operations: readonly import("@onepix/agent-contracts").WorkspaceOperation[]; readonly write_scope?: "trial-output" };
+    readonly research?: { readonly network: { readonly kind: "public_only" }; readonly actions: readonly z.infer<typeof creationResearchActionSchema>[] };
+    readonly media?: { readonly commands: readonly SkillToolReference[] };
+  };
   readonly execution: SkillExecutionPolicyV2;
   readonly id: string;
   readonly permissions: {
@@ -225,12 +238,29 @@ const uniqueStrings = <T extends string>(message: string) => (values: readonly T
 };
 
 const manifestSchema = z.object({
+  planning: z.object({
+    approval_policy: z.literal("explicit-before-start").optional(),
+    allowed_tools: z.array(toolReferenceSchema).max(64),
+    input_schema: portableJsonSchemaSchema,
+    input_schema_id: z.string().min(1).max(256).optional(),
+    output_schema: portableJsonSchemaSchema,
+    output_schema_id: z.string().min(1).max(256).optional(),
+    pipeline: pipelineReferenceSchema.optional(),
+    plan_template: z.string().min(1).max(65536).optional(),
+    retrieval_scopes: z.array(z.string().min(1).max(128)).max(32).optional(),
+  }).strict().optional(),
   capabilities: z.array(nameSchema).min(1).max(64).superRefine(uniqueStrings("Duplicate capabilities")),
   dependencies: z.object({
     commands: z.array(toolReferenceSchema).max(64),
     skills: z.array(toolReferenceSchema).max(64),
   }).strict(),
   description: descriptionSchema,
+  effect_requirements: z.object({
+    schema_version: z.literal(1),
+    workspace: z.object({ read_operations: z.array(workspaceOperationSchema).max(13), write_operations: z.array(workspaceOperationSchema).max(9), write_scope: z.literal("trial-output").optional() }).strict().optional(),
+    research: z.object({ network: z.object({ kind: z.literal("public_only") }).strict(), actions: z.array(creationResearchActionSchema).min(1).max(14) }).strict().optional(),
+    media: z.object({ commands: z.array(toolReferenceSchema).min(1).max(2) }).strict().optional(),
+  }).strict().optional(),
   execution: executionSchema,
   id: skillIdSchema,
   permissions: z.object({
@@ -315,3 +345,5 @@ function frozenSchema<T>(schema: z.ZodType<T>): z.ZodType<T> {
 
 export const skillBundleSourceV2Schema: z.ZodType<SkillBundleSourceV2> = frozenSchema(sourceSchema) as unknown as z.ZodType<SkillBundleSourceV2>;
 export const compiledSkillBundleV2Schema: z.ZodType<CompiledSkillBundleV2> = frozenSchema(compiledSchema) as unknown as z.ZodType<CompiledSkillBundleV2>;
+export const skillBundleManifestV2Schema: z.ZodType<SkillBundleManifestV2> = frozenSchema(manifestSchema) as unknown as z.ZodType<SkillBundleManifestV2>;
+export const skillBundlePathV2Schema = pathSchema;

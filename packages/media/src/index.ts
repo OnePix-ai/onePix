@@ -1,4 +1,14 @@
+export {assessCompositionQuality} from "./planning/composition-quality.js";
+export {imagePreviewSchema,type ImagePreview,sampledFramesSchema,sceneCutCandidatesSchema,type SampledFrames,type SceneCutCandidates} from "./contracts/timed-extraction.js";
 export const mediaPackageVersion = 1 as const;
+export { decodedVisualEvidenceSchema,type DecodedVisualEvidence,compositionEvidenceSchema, type CompositionEvidence, compositionLimits, compositionRectSchema, compositionTextMeasurementSchema, compositionRasterPlaneSchema, compositionSceneSchema, compositionSourceEvidenceSchema, compositionSourceBindingSchema, compositionSampleBoundary, CompositionError, type CompositionTextMeasurement, type CompositionRasterPlane, type CompositionScene, type CompositionSourceEvidence, type CompositionSourceBinding, type CompositionFailureCode } from "./contracts/composition.js";
+export {inspectDecodedLuminance} from "./planning/visual-quality.js";
+export { videoCoverage, planComposition, type CompositionPlanInput, type CompositionJob } from "./planning/composition.js";
+export {
+  exactMediaTimingSchema,
+  exactSourceRangeFits,
+  type ExactMediaTiming,
+} from "./contracts/exact-timing.js";
 export {
   mediaDiagnosticCodeSchema,
   mediaDiagnosticSchema,
@@ -44,6 +54,13 @@ export {
   type RenderRequest,
   type RenderResult,
 } from "./contracts/render.js";
+export {
+  parseRenderTextMeasurements,
+  renderTextFieldsSchema,
+  renderTextMeasurementSchema,
+  renderTextMeasurementsSchema,
+  type RenderTextMeasurement,
+} from "./contracts/render-text.js";
 export {
   normalizeProbe,
   planAudioConcat,

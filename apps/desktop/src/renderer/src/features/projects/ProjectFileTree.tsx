@@ -18,7 +18,8 @@ interface BranchState {
 }
 
 export interface ProjectFileTreeProps {
-  readonly api: Pick<OnePixApi["project"], "listFiles">;
+  readonly api: Pick<OnePixApi["project"], "listFiles" | "onFilesChanged">;
+  readonly onInvalidate?: () => void;
   readonly onSelect: (node: ProjectFileNodeV1) => void;
   readonly refreshKey?: string | number | undefined;
   readonly scope: WorkspaceFileScopeV1;
@@ -29,6 +30,7 @@ export interface ProjectFileTreeProps {
 export function ProjectFileTree({
   api,
   onSelect,
+  onInvalidate,
   refreshKey,
   scope,
   scopeRevision,
@@ -55,7 +57,7 @@ export function ProjectFileTree({
       items: branch?.items ?? [],
       loading: true,
     })));
-    void api.listFiles(scope, parentNodeId, cursor).then(
+    void api.listFiles(scope, cursor === null ? parentNodeId : null, cursor).then(
       (page) => {
         if (
           !mounted.current ||
@@ -116,7 +118,29 @@ export function ProjectFileTree({
     };
   }, [load, refreshKey, scopeIdentity, scopeRevision]);
 
+  const invalidateSelection = useRef(onInvalidate);
+  invalidateSelection.current = onInvalidate;
+  const currentBranches = useRef(branches);
+  currentBranches.current = branches;
+  useEffect(() => api.onFilesChanged?.(scope, paths => {
+    invalidateSelection.current?.();
+    if (!paths) {
+      scopeGeneration.current += 1; requestGeneration.current.clear(); revision.current = undefined;
+      setBranches(new Map()); setExpanded(new Set()); load(null, null); return;
+    }
+    const parents = new Set(paths.map(path => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ""));
+    if (parents.has("")) load(null, null);
+    const candidates = new Map<string, ProjectFileNodeV1>();
+    for (const branch of currentBranches.current.values()) for (const node of branch.items) {
+      if (node.kind === "directory" && parents.has(node.relative_path) && currentBranches.current.has(node.node_id)) candidates.set(node.node_id, node);
+    }
+    for (const node of candidates.values()) load(node.node_id, null);
+    // New paths can have an as-yet undiscovered parent; one bounded root page converges discovery.
+    if (!parents.has("") && candidates.size === 0) load(null, null);
+  }), [api, load, scopeIdentity]);
+
   const toggle = (node: ProjectFileNodeV1): void => {
+    onSelect(node);
     const opening = !expanded.has(node.node_id);
     setExpanded((current) => {
       const next = new Set(current);
@@ -171,6 +195,7 @@ function FileBranch({
   readonly branches: ReadonlyMap<string, BranchState>;
   readonly expanded: ReadonlySet<string>;
   readonly load: (parent: string | null, cursor: string | null) => void;
+  readonly onInvalidate?: () => void;
   readonly onSelect: (node: ProjectFileNodeV1) => void;
   readonly parentNodeId: string | null;
   readonly selectedNodeId?: string | undefined;

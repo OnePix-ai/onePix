@@ -1,95 +1,81 @@
+import {artifactRefSchema,taskSessionIdSchema} from "@onepix/domain";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
-
-import { parseAgentRunRequest } from "./contracts.js";
-
-const MAX_AGENT_RUN_ARTIFACT_BYTES = 4 * 1_024 * 1_024;
-
+import { z } from "zod";
+import {
+  ipcContract,ipcChannels,taskSessionGetRequestSchema, taskSessionCreateAgentRequestSchema,
+  taskSessionCreateManualRequestSchema, taskSessionGenerateRequestSchema,
+  taskSessionApproveRequestSchema, taskSessionSendRequestSchema,
+  taskSessionCreationContinueRequestSchema, taskSessionCreationEditRequestSchema,
+  taskSessionCreationUndoRequestSchema, taskSessionCreationRedoRequestSchema,
+  taskSessionCreationConfirmReviewRequestSchema, taskSessionCreationPolicyRequestSchema,
+  taskSessionCancelRequestSchema,taskResourceListSchema,taskResourceReadSchema,taskResourceResolveSchema,
+} from "@onepix/contracts";
+const MAX_BYTES=4*1024*1024;
+const page=z.object({schema_version:z.literal(1),cursor:z.string().min(1).max(512).optional(),limit:z.number().int().min(1).max(100).default(50)}).strict();
+export const creationCliSchemas={
+  capabilities:page,
+  start:ipcContract[ipcChannels.taskStart].request,
+  inspect:taskSessionGetRequestSchema,
+  create:z.discriminatedUnion("kind",[
+    z.object({kind:z.literal("agent"),request:taskSessionCreateAgentRequestSchema}).strict(),
+    z.object({kind:z.literal("manual"),request:taskSessionCreateManualRequestSchema}).strict(),
+  ]),
+  generate:taskSessionGenerateRequestSchema,
+  approve:z.object({request:taskSessionApproveRequestSchema,expected_plan_id:z.string().min(1).max(128),expected_bundle_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
+  "register-root":z.object({schema_version:z.literal(1),path:z.string().min(1).max(4096),display_name:z.string().min(1).max(128)}).strict(),
+  resources:taskResourceListSchema,
+  "resource-read":taskResourceReadSchema,
+  "resource-resolve":taskResourceResolveSchema,
+  export:z.object({schema_version:z.literal(1),task_session_id:taskSessionIdSchema,document_revision:z.number().int().nonnegative(),artifact:artifactRefSchema}).strict(),
+  feedback:taskSessionSendRequestSchema,
+  continue:taskSessionCreationContinueRequestSchema,
+  edit:taskSessionCreationEditRequestSchema,
+  undo:taskSessionCreationUndoRequestSchema,
+  redo:taskSessionCreationRedoRequestSchema,
+  "confirm-review":taskSessionCreationConfirmReviewRequestSchema,
+  "select-policy":taskSessionCreationPolicyRequestSchema,
+  cancel:taskSessionCancelRequestSchema,
+} as const;
+export type CreationCliCommand=keyof typeof creationCliSchemas;
+export type CreationCliRequest={ [K in CreationCliCommand]:{command:K;input:z.infer<(typeof creationCliSchemas)[K]>} }[CreationCliCommand];
 export interface AgentCliIo {
-  readonly readText: (path: string, maxBytes: number) => Promise<string>;
-  readonly stderr: (value: string) => void;
-  readonly stdout: (value: string) => void;
+  readonly readText:(path:string,maxBytes:number)=>Promise<string>;
+  readonly stdout:(value:string)=>void;
+  readonly stderr:(value:string)=>void;
 }
-
-const capabilityCatalog = Object.freeze({
-  commands: Object.freeze([
-    "browser.close@1.0.0",
-    "browser.find@1.0.0",
-    "browser.follow@1.0.0",
-    "browser.open@1.0.0",
-    "browser.read@1.0.0",
-    "library.change-request@1.0.0",
-    "library.draft-upsert@1.0.0",
-    "library.read@1.0.0",
-    "pipeline.execute@1.0.0",
-    "render-style.create@1.0.0",
-    "render-style.list@1.0.0",
-    "render-style.remove@1.0.0",
-    "render-style.update@1.0.0",
-    "web.search@1.0.0",
-    "workspace.create-directory@1.0.0",
-    "workspace.list@1.0.0",
-    "workspace.move@1.0.0",
-    "workspace.read-text@1.0.0",
-    "workspace.remove@1.0.0",
-    "workspace.write-text@1.0.0",
-  ]),
-  schema_version: 1 as const,
-  skills: Object.freeze([
-    "action-transfer@1.0.0",
-    "audio-transcription@1.0.0",
-    "asset-based@1.0.0",
-    "batch@1.0.0",
-    "browser-research@1.0.0",
-    "configuration-management@1.0.0",
-    "digital-human@1.0.0",
-    "image-to-video@1.0.0",
-    "library-management@1.0.0",
-    "research-synthesis@1.0.0",
-    "screenplay-writing@1.0.0",
-    "script-to-video@1.0.0",
-    "video-production-planning@1.0.0",
-    "web-research@1.0.0",
-    "workspace-authoring@1.0.0",
-  ]),
-});
-
-export async function runAgentCli(
-  args: readonly string[],
-  io: AgentCliIo,
-): Promise<number> {
-  if (!validIo(io) || !Array.isArray(args) || args.some((arg) => typeof arg !== "string")) {
-    throw new Error("Agent CLI input is invalid");
-  }
-  if (args.length === 1 && args[0] === "capabilities") {
-    io.stdout(`${JSON.stringify(capabilityCatalog)}\n`);
-    return 0;
-  }
-  if (args.length === 2 && args[0] === "validate" && args[1]!.length > 0) {
-    try {
-      const source = await io.readText(args[1]!, MAX_AGENT_RUN_ARTIFACT_BYTES);
-      if (new TextEncoder().encode(source).byteLength > MAX_AGENT_RUN_ARTIFACT_BYTES) {
-        throw new Error("Agent run artifact exceeds the CLI byte limit");
-      }
-      const parsed = parseAgentRunRequest(parseWithoutDuplicateKeys(source, false) as unknown);
-      io.stdout(`${JSON.stringify({
-        ok: true,
-        run_id: parsed.run_id,
-        schema_version: 1,
-        tasks: parsed.tasks.length,
-      })}\n`);
-      return 0;
-    } catch {
-      io.stderr("Agent run artifact is invalid.\n");
-      return 1;
-    }
-  }
-  io.stderr("Usage: onepix-agent capabilities | validate <run.json>\n");
-  return 2;
+export type CreationCliStatus="ready"|"completed"|"awaiting_plan_approval"|"awaiting_review"|"pending"|"unknown"|"failed";
+export interface CreationCliHost {
+  execute(request:CreationCliRequest,signal?:AbortSignal):Promise<{status:CreationCliStatus;value:unknown}>;
 }
-
-function validIo(value: unknown): value is AgentCliIo {
-  return value !== null && typeof value === "object" && !Array.isArray(value) &&
-    typeof (value as AgentCliIo).readText === "function" &&
-    typeof (value as AgentCliIo).stderr === "function" &&
-    typeof (value as AgentCliIo).stdout === "function";
+const codes:Record<CreationCliStatus,number>={ready:0,completed:0,awaiting_plan_approval:10,awaiting_review:11,pending:12,unknown:13,failed:5};
+/** Current CLI requests carry intent and expected revisions; host ports supply authority. */
+export async function runAgentCli(args:readonly string[],io:AgentCliIo,host?:CreationCliHost,signal?:AbortSignal):Promise<number>{
+  const output=(status:string,extra:Record<string,unknown>={})=>io.stdout(`${JSON.stringify({schema_version:1,status,...extra})}\n`);
+  let request:CreationCliRequest;
+  try{
+    if(!Array.isArray(args)||args.length>3||args.some(v=>typeof v!=="string"||v.length===0||v.length>4096||v.includes("\0")))throw Error();
+    const validate=args[0]==="validate",command=args[validate?1:0];
+    if(!command||!Object.hasOwn(creationCliSchemas,command))throw Error();
+    const path=args[validate?2:1];
+    if(args.length!==(validate?3:path?2:1)||(!path&&command!=="capabilities"))throw Error();
+    const text=path?await io.readText(path,MAX_BYTES):'{"schema_version":1}';
+    if(new TextEncoder().encode(text).byteLength>MAX_BYTES)throw Error();
+    const input=creationCliSchemas[command as CreationCliCommand].parse(parseWithoutDuplicateKeys(text,false));
+    request={command,input} as CreationCliRequest;
+    if(validate){output("valid",{command});return 0;}
+  }catch{output("invalid",{error:"INVALID_REQUEST"});return 2;}
+  if(!host){output("unavailable",{command:request.command,error:"HOST_UNAVAILABLE"});return 4;}
+  try{
+    signal?.throwIfAborted();
+    const result=await host.execute(request,signal);
+    if(signal?.aborted){output("unknown",{command:request.command,error:"OBSERVATION_INTERRUPTED"});return 13;}
+    output(result.status,{command:request.command,value:result.value});return codes[result.status];
+  }catch(error){
+    // Host exceptions can contain transport/request secrets: never print their message.
+    const code=error!==null&&typeof error==="object"&&"code"in error?String(error.code):"";
+    const conflict=code==="EXECUTION_BUSY"||code==="REVISION_CONFLICT"||code==="IDENTITY_CONFLICT"||code==="OPERATION_ID_REUSED"||code==="REVIEW_CONFLICT";
+    const unavailable=code==="HOST_UNAVAILABLE"||code.startsWith("CREDENTIAL_");
+    output(signal?.aborted?"unknown":conflict?"conflict":unavailable?"unavailable":"failed",{command:request.command,error:signal?.aborted?"OBSERVATION_INTERRUPTED":code==="EXECUTION_BUSY"?"EXECUTION_BUSY":conflict?"REVISION_CONFLICT":unavailable?"HOST_UNAVAILABLE":"EXECUTION_FAILED"});
+    return signal?.aborted?13:conflict?3:unavailable?4:5;
+  }
 }

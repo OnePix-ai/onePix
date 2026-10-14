@@ -26,6 +26,8 @@
 .render-style-detail-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 7px; justify-content: flex-end; }
 .render-style-detail-actions button { white-space: nowrap; }
 .render-style-preview { display: grid; gap: 8px; min-width: 0; }
+.render-style-preview-media { display: grid; gap: 8px; min-width: 0; }
+.render-style-preview-media video { background: #111; border-radius: 8px; max-height: 360px; max-width: 100%; object-fit: contain; width: 100%; }
 .render-style-preview .template-context-preview { min-width: 0; }
 .render-style-preview-retry { justify-self: end; }
 .render-style-preview-unavailable, .render-style-empty { color: var(--color-text-muted); font-size: .84rem; margin: 0; }

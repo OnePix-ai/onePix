@@ -1,3 +1,5 @@
+import { defaultProductionPhasePolicy } from "../creation/production-phase-policy.js";
+import { pipelineRecipeAvailable } from "../creation/pipeline-authoring.js";
 import {
   templateBundleRefSchema,
   type TemplateBundleRef,
@@ -45,6 +47,8 @@ export function createAssetBasedInput(
     : { mode: "none" as const };
   const title = draft.title ?? "";
   return deepFreeze(assetBasedInputSchema.parse({
+    production_phase: draft.production_phase ?? defaultProductionPhasePolicy(),
+    authoring: { ...(draft.authoring ?? { schema_version: 1 as const, narration: true, visual_kind: "image" as const }), ...(draft.authoring?.recipe || !draft.template || !pipelineRecipeAvailable(draft.template) ? {} : { recipe: { bundle: draft.template, parameters: draft.template_params ?? {} } }) },
     analysis_selection: draft.analysis_selection,
     animation,
     assets: draft.assets,
@@ -54,7 +58,7 @@ export function createAssetBasedInput(
     },
     intent: draft.intent ?? title,
     schema_version: 2,
-    speech: normalizeSpeechInput(draft.speech),
+    speech: draft.authoring?.narration === false ? null : normalizeSpeechInput(draft.speech!),
     target_duration_seconds: draft.target_duration_seconds ?? 30,
     template: draft.template ?? defaultTemplate,
     template_params: draft.template_params ?? null,

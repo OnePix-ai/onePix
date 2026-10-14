@@ -1,22 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
+import { standardAuthoredWork } from "../src/standard/authored-work.js";
 
 import {
   createStandardInput,
   type PipelineStepRuntime,
 } from "@onepix/application";
 import {
-  artifactRefSchema,
+  artifactRefSchema, resourceRefSchema,
   templateBundleRefSchema,
   type ArtifactRef,
 } from "@onepix/domain";
 import {
-  canonicalVideo,
   type MediaJob,
   type NormalizedProbe,
 } from "@onepix/media";
 
 import {
   initializeStoryboard,
+  planVisuals,
   produceAssets,
   standardContextSchema,
   type StandardCapabilityDescriptor,
@@ -26,15 +27,76 @@ import {
 } from "../src/index.js";
 
 const taskId = "task_standard";
+
+it("produces mixed original visuals on an authored clock without speech or legacy segments", async () => {
+  const harness = createHarness();
+  const context = contextFixture();
+  const authored = standardContextSchema.parse({ ...context, input: { ...context.input, speech: null, authoring: {
+    schema_version: 1, narration: false, visual_kind: "image",
+    output: { schema_version: 1, width: 640, height: 360, fps: { numerator: 24000, denominator: 1001 }, duration_frames: 90, duration_tolerance_frames: 0 },
+    shots: [
+      { id: "opening", visual_kind: "image", duration_frames: 30, selection: directVisualDescriptor("image").selection },
+      { id: "movement", visual_kind: "video", duration_frames: 60, source_in_frame: 3, source_audio: { gain: 0, locked: true }, selection: directVisualDescriptor("video").selection },
+    ],
+  } } });
+  const promptKinds: string[] = [];
+  const planned = await planVisuals(authored, { ...harness.services, content: { ...harness.services.content, visualPrompts: async request => {
+    promptKinds.push(request.category);
+    return request.narrations.map(text => `${"visual ".repeat(30)}${text.split(" ").at(-1)}`);
+  } } }, new AbortController().signal);
+  expect(promptKinds).toEqual(["image", "video"]);
+  const initialized = await initializeStoryboard(planned, { clock: { now: () => new Date("2026-07-26T09:10:11.000Z") }, taskId });
+  expect(initialized.storyboard?.frames.map(frame => frame.media_type)).toEqual(["image", "video"]);
+  const forbidden = async () => { throw Error("Old speech/template/segment path invoked"); };
+  const produced = await produceAssets(initialized, {
+    ...harness.services,
+    assets: { ...harness.services.assets, synthesizeSpeech: forbidden, render: forbidden },
+    media: { ...harness.services.media, segment: forbidden },
+  }, new AbortController().signal, harness.runtime);
+  expect(produced.inventory.map(item => [item.operation, item.artifact.kind])).toEqual([["visual", "image"], ["visual", "video"]]);
+  expect(produced.storyboard?.frames.map(frame => [frame.duration, frame.audio_path, frame.video_segment_path])).toEqual([[1.25125, null, null], [2.5025, null, null]]);
+  const work = standardAuthoredWork(produced);
+  expect(work.brief.output).toEqual(authored.input.authoring?.output);
+  expect(work.shots.map(shot => [shot.id, shot.duration_frames])).toEqual([["opening", 30], ["movement", 60]]);
+  expect(work.timeline.clips[1]).toMatchObject({ start_frame: 30, duration_frames: 60, source_in_frame: 3 });
+  expect(work.audio_tracks).toEqual([{ id: "source_movement", role: "source", locked: true, clips: [{ id: "source_clip_movement", artifact: { id: "visual_1", revision: 0 }, start_frame: 30, duration_frames: 60, source_in_frame: 3, gain: 0 }] }]);
+});
+it.each([1, 2])("routes original local shots through admitted materialization without provider resolution (%i shots)", async count => {
+  const harness = createHarness(), source = resourceRefSchema.parse({ schema_version: 1, id: `res_${"a".repeat(26)}`, task_id: taskId, digest: "a".repeat(64) });
+  const context = standardContextSchema.parse({ ...contextFixture({ frameCount: count }), input: { ...contextFixture({ frameCount: count }).input, speech: null, visual: { mode: "none", min_prompt_words: 30, max_prompt_words: 60 }, authoring: { schema_version: 1, narration: false, visual_kind: "image", shots: Array.from({ length: count }, (_, i) => ({ id: `local_${i}`, visual_kind: "image", source })) } } });
+  const initialized = await initializeStoryboard(context, { clock: harness.services.clock, taskId });
+  const materialize = vi.fn(async () => ({ artifact: artifactRefSchema.parse({ schema_version: 1, id: `art_${"b".repeat(26)}`, task_id: taskId, kind: "image", digest: source.digest }), path: "assets/local.png" as const, size: 99, probe: null, source_receipt: source }));
+  const produced = await produceAssets(initialized, { ...harness.services, capabilities: { resolve: async () => { throw Error("unused_provider"); } }, composition: { compose: async () => { throw Error("not_this_stage"); }, materialize } }, new AbortController().signal, harness.runtime);
+  expect(materialize).toHaveBeenCalledTimes(count); expect(materialize.mock.calls[0]).toBeDefined();
+  expect(produced.inventory[0]).toMatchObject({ operation: "visual", source_receipt: source });
+  const work = standardAuthoredWork(produced); expect(work.artifacts).toHaveLength(1); expect(work.shots).toHaveLength(count);
+});
+it("passes the exact logical work source into the real standard producer materialize port without resolving a generation provider",async()=>{
+ const harness=createHarness(),base=contextFixture({frameCount:1}),original={id:"original_adopted",revision:3};
+ const input={...base.input,speech:null,visual:{mode:"none",min_prompt_words:30,max_prompt_words:60},authoring:{schema_version:1,narration:false,visual_kind:"image",shots:[{id:"kept_shot",visual_kind:"image",source_work:original}]}};
+ const context=standardContextSchema.parse({...base,input}),before=structuredClone(context.input);
+ const planned=await planVisuals(context,{...harness.services,content:{...harness.services.content,visualPrompts:async()=>{throw Error("source_must_not_request_visual_prompt");}}},new AbortController().signal);
+ const initialized=await initializeStoryboard(planned,{clock:harness.services.clock,taskId});
+ const ref=resourceRefSchema.parse({schema_version:1,id:`res_${"a".repeat(26)}`,task_id:taskId,digest:"a".repeat(64)}),calls:unknown[]=[];
+ const produced=await produceAssets(initialized,{...harness.services,capabilities:{resolve:async()=>{throw Error("source_must_not_generate");}},composition:{compose:async()=>{throw Error("unused");},materialize:async request=>{calls.push(request);return {artifact:artifactRefSchema.parse({schema_version:1,id:`art_${"b".repeat(26)}`,task_id:taskId,kind:"image",digest:ref.digest}),path:"assets/copied.png",size:100,probe:null,source_receipt:ref};}}},new AbortController().signal,harness.runtime);
+ expect(calls).toEqual([expect.objectContaining({kind:"image",source:{kind:"creation-work",original,target:{role:"visual",shot_id:"kept_shot"}}})]);expect(produced.input).toEqual(before);expect(standardAuthoredWork(produced).shots[0]!.id).toBe("kept_shot");
+});
 const otherTaskId = "task_other";
+
+it("retains measured narration as an independent shorter track on five second shots", async () => {
+  const harness = createHarness();
+  const context = await initializeStoryboard(contextFixture(), { clock: harness.services.clock, taskId });
+  const produced = await produceAssets(context, harness.services, new AbortController().signal, harness.runtime);
+  const work = standardAuthoredWork(produced);
+  expect(work.shots.map(shot => shot.duration_frames)).toEqual([150, 150]);
+  expect(work.audio_tracks[0]?.clips.map(clip => [clip.start_frame, clip.duration_frames])).toEqual([[0, 30], [150, 60]]);
+  expect(produced.inventory.filter(item => item.operation === "speech").map(item => item.probe?.format.duration)).toEqual([1, 2]);
+  expect(harness.segmentJobs).toEqual([]);
+  expect(harness.renders).toEqual([]);
+});
 const planningStateFailure = {
   code: "WORKFLOW_FAILED",
   message: "Standard planning state is invalid",
-  retryable: false,
-} as const;
-const frameProductionFailure = {
-  code: "WORKFLOW_FAILED",
-  message: "Standard frame production failed",
   retryable: false,
 } as const;
 const template = templateBundleRefSchema.parse({
@@ -96,21 +158,6 @@ function artifact(
     schema_version: 1,
     task_id: owner,
   });
-}
-
-function segmentPublication(
-  job: Extract<MediaJob, { readonly kind: "segment" }>,
-  probe: NormalizedProbe,
-) {
-  return {
-    artifact: artifactRefSchema.parse({
-      ...job.output,
-      digest: "f".repeat(64),
-    }),
-    path: "frames/0/segment.mp4",
-    probe,
-    size: 400,
-  };
 }
 
 const directSpeechDescriptor: StandardCapabilityDescriptor = {
@@ -209,6 +256,7 @@ function contextFixture(options: ContextOptions = {}): StandardContextV1 {
         : {}),
     };
   const input = createStandardInput({
+    authoring: { schema_version: 1, narration: true, visual_kind: category === "static" ? "graphic" : category },
     execution: { runninghub_concurrency: options.concurrency ?? 3 },
     mode: "fixed",
     schema_version: 2,
@@ -382,6 +430,10 @@ function createHarness(options: HarnessOptions = {}) {
 
   const services: StandardServices = {
     assets: {
+      async publishGraphic(request) {
+        const index = request.frame_index; operations.push(`graphic:${index}`);
+        return { artifact: artifact(30 + index, "image", owner), path: `frames/${index}/composed.png`, size: 300 + index };
+      },
       async cancelWorkflow(request, signal) {
         cancellations.push(request);
         operations.push(`cancel:${frameIndex(request.request.parameters)}`);
@@ -479,7 +531,7 @@ function createHarness(options: HarnessOptions = {}) {
         };
       },
       async synthesizeSpeech(request) {
-        const index = Number(request.text.split(" ").at(-1));
+        const index = Number.parseInt(request.correlation_id.slice("correlation_".length,-2),36);
         operations.push(`speech:${index}`);
         await options.speechStarted?.(index);
         return {
@@ -641,6 +693,13 @@ function deferred() {
 }
 
 describe("Standard produce_assets", () => {
+  it.each(["static", "image", "video"] as const)("retains work title for %s visuals without baking text or segments", async category => {
+    const base=contextFixture({category,frameCount:1}),harness=createHarness();
+    const context=await initializeStoryboard(standardContextSchema.parse({...base,storyboard:null,title:"赤壁赋"}),{clock:{now:()=>new Date("2026-07-26T09:10:11.000Z")},taskId});
+    const result=await produceAssets(context,harness.services,new AbortController().signal,harness.runtime);
+    expect(standardAuthoredWork(result).brief.title).toBe("赤壁赋");expect(harness.renders).toEqual([]);expect(harness.staticRenders).toEqual([]);expect(harness.segmentJobs).toEqual([]);
+  });
+
   it("accepts the genuine initializeStoryboard handoff", async () => {
     const planned = contextFixture({ category: "static", frameCount: 1 });
     const initialized = await initializeStoryboard(
@@ -665,10 +724,10 @@ describe("Standard produce_assets", () => {
     expect(result.storyboard?.frames[0]).toMatchObject({
       audio_path: "frames/0/speech.wav",
       composed_image_path: "frames/0/composed.png",
-      duration: 1.1,
-      video_segment_path: "frames/0/segment.mp4",
+      duration: 5,
+      video_segment_path: null,
     });
-    expect(result.progress).toEqual({ completed_work: 4, total_work: 4 });
+    expect(result.progress).toEqual({ completed_work: 2, total_work: 2 });
   });
 
   it.each([
@@ -777,10 +836,7 @@ describe("Standard produce_assets", () => {
       withConfigState(base, {}, { title: "Other title" }),
       standardContextSchema.parse({
         ...base,
-        template: {
-          ...base.template,
-          canvas: { height: 1920, width: 720 },
-        },
+        input: { ...base.input, authoring: { ...base.input.authoring, output: { schema_version: 1, width: 720, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: 150, duration_tolerance_frames: 0 } } },
       }),
       standardContextSchema.parse({
         ...base,
@@ -831,110 +887,21 @@ describe("Standard produce_assets", () => {
     });
   });
 
-  it("produces ordered image frames, canonical segments, progress, and immutable context", async () => {
-    const harness = createHarness();
-    const result = await produceAssets(
-      contextFixture(),
-      harness.services,
-      new AbortController().signal,
-      harness.runtime,
-    );
-
-    expect(harness.resolveRequests).toEqual([
-      {
-        media_kind: "audio",
-        registry_identity: null,
-        selection: speechSelection,
-      },
-      {
-        media_kind: "image",
-        registry_identity: null,
-        selection: {
-          model_id: "image-reviewed",
-          profile_id: profileId,
-          provider_id: "replicate",
-        },
-      },
-    ]);
-    expect(harness.operations).toEqual([
-      "speech:0",
-      "visual:0",
-      "render:0",
-      "segment:0",
-      "speech:1",
-      "visual:1",
-      "render:1",
-      "segment:1",
-    ]);
-    expect(result.storyboard?.frames).toMatchObject([
-      {
-        audio_path: "frames/0/speech.wav",
-        composed_image_path: "frames/0/composed.png",
-        duration: 1.1,
-        image_path: "frames/0/visual.png",
-        video_path: null,
-        video_segment_path: "frames/0/segment.mp4",
-      },
-      {
-        audio_path: "frames/1/speech.wav",
-        composed_image_path: "frames/1/composed.png",
-        duration: 2.1,
-        image_path: "frames/1/visual.png",
-        video_path: null,
-        video_segment_path: "frames/1/segment.mp4",
-      },
-    ]);
-    expect(result.storyboard?.total_duration).toBe(3.2);
-    expect(result.inventory.map(({ frame_index, operation }) => [
-      frame_index,
-      operation,
-    ])).toEqual([
-      [0, "speech"],
-      [0, "visual"],
-      [0, "composed"],
-      [0, "segment"],
-      [1, "speech"],
-      [1, "visual"],
-      [1, "composed"],
-      [1, "segment"],
-    ]);
-    expect(harness.progress).toEqual(
-      Array.from({ length: 10 }, (_, index) => (index + 1) / 10),
-    );
-    expect(result.progress).toEqual({ completed_work: 10, total_work: 10 });
-    expect(harness.segmentJobs).toHaveLength(2);
-    expect(harness.segmentJobs[0]).toMatchObject({
-      audio_channels: 1,
-      duration_ms: 1_000,
-      kind: "segment",
-      operation: "encode_segment",
-      video: canonicalVideo,
-    });
-    expect(harness.renders[0]).toMatchObject({
-      bundle: template,
-      expected_canvas: { height: 1920, width: 1080 },
-      parameters: {
-        caption_color: "white",
-        frame_index: 0,
-        narration: "Narration 0",
-      },
-      purpose: "frame",
-      resource_grants: { visual: artifact(20, "image") },
-      task_id: taskId,
-    });
-    expect(Object.isFrozen(result)).toBe(true);
-    expect(Object.isFrozen(result.storyboard)).toBe(true);
-    expect(Object.isFrozen(result.storyboard?.frames)).toBe(true);
-    expect(Object.isFrozen(result.inventory)).toBe(true);
+  it("produces ordered original image and speech sources on the immutable authored clock",async()=>{
+    const harness=createHarness(),result=await produceAssets(contextFixture(),harness.services,new AbortController().signal,harness.runtime);
+    expect(harness.operations).toEqual(["speech:0","visual:0","speech:1","visual:1"]);
+    expect(result.storyboard?.frames.map(frame=>[frame.duration,frame.audio_path,frame.image_path,frame.video_segment_path])).toEqual([[5,"frames/0/speech.wav","frames/0/visual.png",null],[5,"frames/1/speech.wav","frames/1/visual.png",null]]);
+    expect(result.inventory.map(item=>[item.frame_index,item.operation])).toEqual([[0,"speech"],[0,"visual"],[1,"speech"],[1,"visual"]]);
+    expect(harness.progress).toEqual([0.25,0.5,0.75,1]);expect(result.progress).toEqual({completed_work:4,total_work:4});expect(harness.segmentJobs).toEqual([]);expect(Object.isFrozen(result)).toBe(true);expect(Object.isFrozen(result.inventory)).toBe(true);
   });
 
   it.each([
-    ["static", [], "publishStatic", 8],
-    ["image", ["image"], "render", 10],
-    ["video", ["video"], "render", 10],
+    ["static", [], 4],
+    ["image", ["image"], 4],
+    ["video", ["video"], 4],
   ] as const)(
-    "routes %s templates through only their exact visual capability",
-    async (category, visualKinds, renderMethod, totalWork) => {
+    "routes authored %s shots through only their exact visual capability",
+    async (category, visualKinds, totalWork) => {
       const harness = createHarness();
       const result = await produceAssets(
         contextFixture({ category }),
@@ -944,9 +911,9 @@ describe("Standard produce_assets", () => {
       );
 
       expect(harness.resolveRequests.filter(({ media_kind }) =>
-        media_kind !== "audio").map(({ media_kind }) => media_kind)).toEqual(visualKinds);
-      expect(harness.staticRenders).toHaveLength(renderMethod === "publishStatic" ? 2 : 0);
-      expect(harness.renders).toHaveLength(renderMethod === "render" ? 2 : 0);
+        media_kind !== "audio").map(({ media_kind }) => media_kind)).toEqual(visualKinds.flatMap(kind => [kind, kind]));
+      expect(harness.staticRenders).toEqual([]);
+      expect(harness.renders).toEqual([]);
       expect(result.progress).toEqual({ completed_work: totalWork, total_work: totalWork });
       expect(result.storyboard?.frames.map((frame) => ({
         image: frame.image_path,
@@ -980,10 +947,7 @@ describe("Standard produce_assets", () => {
       );
 
       expect(harness.directVisualParameters).toEqual([{}]);
-      expect(harness.renders[0]?.parameters).toMatchObject({
-        caption_color: "white",
-        frame_index: 0,
-      });
+      expect(harness.renders).toEqual([]); expect(harness.staticRenders).toEqual([]);
     },
   );
 
@@ -1178,9 +1142,9 @@ describe("Standard produce_assets", () => {
       const result = await execution;
       expect(gate.maxActive).toBe(expectedMax);
       expect(result.inventory.map(({ frame_index }) => frame_index)).toEqual([
-        0, 0, 0, 0,
-        1, 1, 1, 1,
-        2, 2, 2, 2,
+        0, 0,
+        1, 1,
+        2, 2,
       ]);
     },
   );
@@ -1197,112 +1161,104 @@ describe("Standard produce_assets", () => {
     expect(harness.operations).toEqual(["speech:0"]);
   });
 
-  it("rejects a segment artifact whose identity differs from the retained plan output", async () => {
-    const harness = createHarness({
-      segmentResult: (job) => ({
-        ...segmentPublication(job, segmentProbe(job.duration_ms / 1_000)),
-        artifact: artifact(99, "video"),
-      }),
-    });
+  // Canonical codec/canvas/audio validation now belongs to common final publication;
+  // the corresponding malformed-output matrix is in standard-post-production.test.ts.
 
-    await expect(produceAssets(
-      contextFixture({ category: "static", frameCount: 1 }),
-      harness.services,
-      new AbortController().signal,
-      harness.runtime,
-    )).rejects.toEqual(frameProductionFailure);
-    expect(harness.segmentJobs).toHaveLength(1);
-  });
+});
 
-  it.each([
-    ["zero duration", () => segmentProbe(0)],
-    ["audio only", (job) => ({
-      ...segmentProbe(job.duration_ms / 1_000),
-      streams: segmentProbe(job.duration_ms / 1_000).streams.filter(
-        (stream) => stream.codec_type === "audio",
-      ),
-    })],
-    ["empty streams", (job) => ({
-      ...segmentProbe(job.duration_ms / 1_000),
-      streams: [],
-    })],
-    ["container without mp4", (job) => ({
-      ...segmentProbe(job.duration_ms / 1_000),
-      format: {
-        duration: job.duration_ms / 1_000,
-        format_name: "matroska,webm",
-      },
-    })],
-    ["audio codec other than AAC", (job) => ({
-      ...segmentProbe(job.duration_ms / 1_000),
-      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
-        stream.codec_type === "audio"
-          ? { ...stream, codec_name: "opus" }
-          : stream,
-      ),
-    })],
-    ["stereo audio for a retained mono plan", (job) => ({
-      ...segmentProbe(job.duration_ms / 1_000),
-      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
-        stream.codec_type === "audio"
-          ? { ...stream, channels: 2 }
-          : stream,
-      ),
-    })],
-    ["audio sample rate other than 48000", (job) => ({
-      ...segmentProbe(job.duration_ms / 1_000),
-      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
-        stream.codec_type === "audio"
-          ? { ...stream, sample_rate: 44_100 }
-          : stream,
-      ),
-    })],
-    ["video codec other than H.264", (job) => ({
-      ...segmentProbe(job.duration_ms / 1_000),
-      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
-        stream.codec_type === "video"
-          ? { ...stream, codec_name: "hevc" }
-          : stream,
-      ),
-    })],
-    ["pixel format other than yuv420p", (job) => ({
-      ...segmentProbe(job.duration_ms / 1_000),
-      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
-        stream.codec_type === "video"
-          ? { ...stream, pixel_format: "yuv444p" }
-          : stream,
-      ),
-    })],
-    ["frame rate other than 30/1", (job) => ({
-      ...segmentProbe(job.duration_ms / 1_000),
-      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
-        stream.codec_type === "video"
-          ? { ...stream, r_frame_rate: "24/1" }
-          : stream,
-      ),
-    })],
-    ["duration outside tolerance", (job) =>
-      segmentProbe(job.duration_ms / 1_000 + 0.201)],
-  ] satisfies readonly (readonly [
-    string,
-    (
-      job: Extract<MediaJob, { readonly kind: "segment" }>,
-    ) => NormalizedProbe,
-  ])[])(
-    "rejects %s segment probe evidence against the retained plan",
-    async (_label, probeForJob) => {
-      const harness = createHarness({
-        segmentResult: (job) => segmentPublication(job, probeForJob(job)),
-      });
+it.each(["loop", "truncate"] as const)("keeps independent protected music with no narration (%s)", async mode => {
+  const harness = createHarness(), original = contextFixture({ frameCount: 1 });
+  const music = resourceRefSchema.parse({ schema_version: 1, id: `res_${"m".repeat(26)}`, task_id: taskId, digest: "a".repeat(64) });
+  const context = standardContextSchema.parse({ ...original, input: { ...original.input, speech: null, bgm: { mode, music, volume: 0.25 }, authoring: { schema_version: 1, narration: false, visual_kind: "image" } } });
+  const initialized = await initializeStoryboard(context, { clock: harness.services.clock, taskId });
+  const produced = await produceAssets(initialized, { ...harness.services, composition: { compose: async () => { throw Error("not_this_stage"); }, materialize: async request => {
+    expect(request.source).toEqual({ kind: "task-resource", ref: music }); expect(request.kind).toBe("audio");
+    return { artifact: artifactRefSchema.parse({ schema_version: 1, id: `art_${"m".repeat(26)}`, task_id: taskId, kind: "audio", digest: music.digest }), path: "assets/music.wav", size: 99, probe: audioProbe(2), source_receipt: music };
+  } } }, new AbortController().signal, harness.runtime);
+  const work = standardAuthoredWork(produced);
+  expect(work.audio_tracks).toHaveLength(1);
+  expect(work.audio_tracks[0]).toMatchObject({ role: "music", locked: true });
+  expect(work.audio_tracks[0]?.clips.map(clip => [clip.start_frame, clip.duration_frames, clip.source_in_frame, clip.gain])).toEqual(mode === "loop" ? [[0, 60, 0, 0.25], [60, 60, 0, 0.25], [120, 30, 0, 0.25]] : [[0, 60, 0, 0.25]]);
+});
 
-      await expect(produceAssets(
-        contextFixture({ category: "static", frameCount: 1 }),
-        harness.services,
-        new AbortController().signal,
-        harness.runtime,
-      )).rejects.toEqual(frameProductionFailure);
-      expect(harness.segmentJobs).toHaveLength(1);
-      expect(harness.progress).toEqual([0.25, 0.5]);
-    },
-  );
+it("produces a graphic source without the old whole-template renderer", async () => {
+  const harness = createHarness(), original = contextFixture({ frameCount: 1 });
+  const context = standardContextSchema.parse({ ...original, input: { ...original.input, speech: null, authoring: { schema_version: 1, narration: false, visual_kind: "graphic" } } });
+  const initialized = await initializeStoryboard(context, { clock: harness.services.clock, taskId });
+  const produced = await produceAssets(initialized, { ...harness.services, assets: { ...harness.services.assets,
+    publishStatic: async () => { throw Error("old_template_renderer"); },
+    publishGraphic: async () => ({ artifact: artifactRefSchema.parse({ schema_version: 1, id: `art_${"g".repeat(26)}`, task_id: taskId, kind: "image", digest: "f".repeat(64) }), path: "assets/graphic.png", size: 99 }),
+  } }, new AbortController().signal, harness.runtime);
+  const work = standardAuthoredWork(produced);
+  expect(work.shots[0]?.caption).toBe(context.narrations[0]);
+  expect(work.artifacts[0]?.kind).toBe("image"); expect(harness.renders).toEqual([]);
+});
+
+it.each(["supported","locked-unsupported","optional-unsupported"])("projects actual image generation continuity requests: %s",async mode=>{
+ const {creationFixture}=await import("../../application/test/creation-fixture.js"),{buildProductionPlan,canonicalCreationValue,defaultProductionPhasePolicy,productionPhaseTargets}=await import("@onepix/application"),{createHash}=await import("node:crypto");
+ const hash=(v:unknown)=>createHash("sha256").update(canonicalCreationValue(v)).digest("hex"),document=creationFixture();document.shots=document.shots.slice(0,1);document.shots[0]!.duration_frames=150;document.shots[0]!.intent="Narration 0";document.timeline.clips=document.timeline.clips.slice(0,1);document.timeline.clips[0]!.duration_frames=150;document.brief.output.duration_frames=150;
+ document.continuity={schema_version:1,visual_pins:[{id:"hero",kind:"character",artifact:{id:"image_a",revision:0},locked:mode!=="optional-unsupported"}],voice_pins:[]};document.shots[0]!.continuity={visuals:[{pin_id:"hero",role:"reference_image"}]};
+ const policy=defaultProductionPhasePolicy(),request_digest=hash("request"),ref=resourceRefSchema.parse({schema_version:1,id:`res_${"a".repeat(26)}`,task_id:taskId,digest:"a".repeat(64)}),artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"z".repeat(26)}`,task_id:taskId,kind:"image",digest:ref.digest});
+ const canonical={schema_version:1 as const,task_id:taskId,pipeline_id:"standard" as const,context:{},title:document.brief.title,objective:document.brief.objective,output:document.brief.output,narration_requested:false,shots:[{id:"shot_1",text:"Narration 0",visual_prompt:"Visual 0",duration_frames:150}]};
+ const plan=buildProductionPlan({phase_id:"phase",request_digest,checkpoint_digest:hash("checkpoint"),canonical,prepared:document,current:document,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest,policy_digest:hash(policy),draft_digest:hash(document),targets:productionPhaseTargets(document)},parent_allowance_digest:hash("allowance"),feedback_event_ids:[]},hash);
+ const base=contextFixture({frameCount:1}),context=standardContextSchema.parse({...base,input:{...base.input,speech:null,authoring:{schema_version:1,narration:false,visual_kind:"image",output:document.brief.output,shots:[{id:"shot_1",visual_kind:"image",duration_frames:150}]}},production_plan:plan,production_preparation:{schema_version:1,phase_id:"phase",request_digest,status:"unavailable",reason:"fixture",draft:document,draft_ref:ref,assessment_ref:ref,continuity_sources:[{selection:{kind:"creation-work",original:{id:"image_a",revision:0},target:{role:"continuity",shot_id:"shot_1",pin_id:"hero",input_role:"reference_image"}},artifact,resource:ref,source_receipt:ref}]}});
+ const initialized=await initializeStoryboard(context,{clock:{now:()=>new Date("2026-10-02T00:00:00Z")},taskId});
+ const h=createHarness(),generate=vi.fn(h.services.assets.generateImage),services={...h.services,capabilities:{resolve:async()=>({...directVisualDescriptor("image"),input_roles:mode==="supported"?["reference_image"]:[]})},assets:{...h.services.assets,generateImage:generate}};
+ if(mode==="locked-unsupported"){await expect(produceAssets(initialized,services as StandardServices,new AbortController().signal,h.runtime)).rejects.toThrow("continuity_required_role_unsupported");expect(generate).not.toHaveBeenCalled();}
+ else{const output=await produceAssets(initialized,services as StandardServices,new AbortController().signal,h.runtime);expect(generate.mock.calls[0]![0].inputs).toEqual(mode==="supported"?[{kind:"reference_image",resource:ref}]:[]);expect((output as unknown as {continuity_results:unknown[]}).continuity_results).toEqual([expect.objectContaining({pin_id:"hero",status:mode==="supported"?"applied":"unsupported"})]);}
+});
+
+it.each(["supported","locked-unsupported","explicit-narration","locked-audio","explicit-silence"])("projects actual TTS requests from retained voice pins: %s",async mode=>{
+ const {creationFixture}=await import("../../application/test/creation-fixture.js"),{buildProductionPlan,canonicalCreationValue,defaultProductionPhasePolicy,productionPhaseTargets}=await import("@onepix/application"),{createHash}=await import("node:crypto");
+ const hash=(v:unknown)=>createHash("sha256").update(canonicalCreationValue(v)).digest("hex"),document=creationFixture();document.shots=document.shots.slice(0,1);document.shots[0]!.duration_frames=150;document.shots[0]!.intent="Narration 0";document.timeline.clips=document.timeline.clips.slice(0,1);document.timeline.clips[0]!.duration_frames=150;document.brief.output.duration_frames=150;
+ document.continuity={schema_version:1,visual_pins:[{id:"hero",kind:"character",artifact:{id:"image_a",revision:0},locked:true}],voice_pins:[{id:"narrator",selection:speechSelection,voice_id:"pinned_voice",speed:0.85,locked:true}]};document.shots[0]!.continuity={visuals:[{pin_id:"hero",role:"reference_image"}],voice_pin_id:"narrator"};
+ if(mode==="locked-audio"){document.artifacts.push({id:"locked_audio",revision:0,kind:"audio",digest:"d".repeat(64),dependencies:[],content:artifactRefSchema.parse({schema_version:1,id:`art_${"d".repeat(26)}`,task_id:taskId,kind:"audio",digest:"d".repeat(64)})});document.audio_tracks.push({id:"locked_narration",role:"narration",locked:true,clips:[{id:"original_audio",artifact:{id:"locked_audio",revision:0},start_frame:0,duration_frames:150,source_in_frame:0,gain:1}]});}
+ const prepared=structuredClone(document);if(mode==="explicit-narration"||mode==="explicit-silence"){document.revision++;document.shots[0]!.narration={schema_version:1,parts:mode==="explicit-silence"?[]:["Explicit spoken text."]};}
+ const policy=defaultProductionPhasePolicy(),request_digest=hash("request"),ref=resourceRefSchema.parse({schema_version:1,id:`res_${"a".repeat(26)}`,task_id:taskId,digest:"a".repeat(64)}),artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"z".repeat(26)}`,task_id:taskId,kind:"image",digest:ref.digest});
+ const canonical={schema_version:1 as const,task_id:taskId,pipeline_id:"standard" as const,context:{},title:document.brief.title,objective:document.brief.objective,output:document.brief.output,narration_requested:true,shots:[{id:"shot_1",text:"Narration 0",visual_prompt:"Visual 0",duration_frames:150}]};
+ const plan=buildProductionPlan({phase_id:"phase",request_digest,checkpoint_digest:hash("checkpoint"),canonical,prepared,current:document,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest,policy_digest:hash(policy),draft_digest:hash(prepared),targets:productionPhaseTargets(prepared)},parent_allowance_digest:hash("allowance"),feedback_event_ids:mode==="explicit-narration"||mode==="explicit-silence"?["actual_user_narration"]:[]},hash);
+ const base=contextFixture({frameCount:1}),context=standardContextSchema.parse({...base,input:{...base.input,speech:base.input.speech,authoring:{schema_version:1,narration:true,visual_kind:"image",output:document.brief.output,shots:[{id:"shot_1",visual_kind:"image",duration_frames:150}]}},production_plan:plan,production_preparation:{schema_version:1,phase_id:"phase",request_digest,status:"unavailable",reason:"fixture",draft:prepared,draft_ref:ref,assessment_ref:ref,continuity_sources:[{selection:{kind:"creation-work",original:{id:"image_a",revision:0},target:{role:"continuity",shot_id:"shot_1",pin_id:"hero",input_role:"reference_image"}},artifact,resource:ref,source_receipt:ref}]}});
+ const initialized=(await import("../src/production-plan.js")).applyProductionPlan("standard",await initializeStoryboard(context,{clock:{now:()=>new Date("2026-10-02T00:00:00Z")},taskId}),plan);
+ const h=createHarness(),synthesize=vi.fn(h.services.assets.synthesizeSpeech),generate=vi.fn(h.services.assets.generateImage),services={...h.services,capabilities:{resolve:async(request:StandardCapabilityResolveRequest)=>request.media_kind==="audio"?{...directSpeechDescriptor,speech_configuration:{voice_ids:mode!=="locked-unsupported"?["pinned_voice"]:["different_voice"],custom_voice_id_allowed:false,speed:{min:0.5,max:2},reference_audio:false}}:{...directVisualDescriptor("image"),input_roles:["reference_image"]}},assets:{...h.services.assets,synthesizeSpeech:synthesize,generateImage:generate}};
+ if(mode==="locked-unsupported"){await expect(produceAssets(initialized,services as StandardServices,new AbortController().signal,h.runtime)).rejects.toThrow("continuity_required_voice_unsupported");expect(synthesize).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();}
+ else{const output=await produceAssets(initialized,services as StandardServices,new AbortController().signal,h.runtime);if(mode==="locked-audio"||mode==="explicit-silence"){expect(synthesize).not.toHaveBeenCalled();return;}expect(synthesize.mock.calls[0]![0]).toMatchObject({text:mode==="explicit-narration"?"Explicit spoken text.":"Narration 0"});expect(synthesize.mock.calls[0]![0]).toMatchObject({selection:speechSelection,voice:"pinned_voice",speed:0.85,task_id:taskId});expect(output.continuity_results).toContainEqual({shot_id:"shot_1",pin_id:"narrator",role:"voice",status:"applied"});}
+});
+
+it.each(["supported","locked-unsupported","optional-unsupported"])("projects actual video generation continuity requests: %s",async mode=>{
+ const {creationFixture}=await import("../../application/test/creation-fixture.js"),{buildProductionPlan,canonicalCreationValue,defaultProductionPhasePolicy,productionPhaseTargets}=await import("@onepix/application"),{createHash}=await import("node:crypto");
+ const hash=(v:unknown)=>createHash("sha256").update(canonicalCreationValue(v)).digest("hex"),document=creationFixture();document.shots=document.shots.slice(0,1);document.shots[0]!.duration_frames=150;document.shots[0]!.intent="Narration 0";document.timeline.clips=document.timeline.clips.slice(0,1);document.timeline.clips[0]!.duration_frames=150;document.brief.output.duration_frames=150;
+ document.continuity={schema_version:1,visual_pins:[{id:"hero",kind:"character",artifact:{id:"image_a",revision:0},locked:mode!=="optional-unsupported"}],voice_pins:[]};document.shots[0]!.continuity={visuals:[{pin_id:"hero",role:"first_frame"}]};
+ const policy=defaultProductionPhasePolicy(),request_digest=hash("request"),ref=resourceRefSchema.parse({schema_version:1,id:`res_${"a".repeat(26)}`,task_id:taskId,digest:"a".repeat(64)}),artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"z".repeat(26)}`,task_id:taskId,kind:"image",digest:ref.digest});
+ const canonical={schema_version:1 as const,task_id:taskId,pipeline_id:"standard" as const,context:{},title:document.brief.title,objective:document.brief.objective,output:document.brief.output,narration_requested:false,shots:[{id:"shot_1",text:"Narration 0",visual_prompt:"Visual 0",duration_frames:150}]};
+ const plan=buildProductionPlan({phase_id:"phase",request_digest,checkpoint_digest:hash("checkpoint"),canonical,prepared:document,current:document,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest,policy_digest:hash(policy),draft_digest:hash(document),targets:productionPhaseTargets(document)},parent_allowance_digest:hash("allowance"),feedback_event_ids:[]},hash);
+ const base=contextFixture({frameCount:1,category:"video"}),context=standardContextSchema.parse({...base,input:{...base.input,speech:null,authoring:{schema_version:1,narration:false,visual_kind:"video",output:document.brief.output,shots:[{id:"shot_1",visual_kind:"video",duration_frames:150}]}},production_plan:plan,production_preparation:{schema_version:1,phase_id:"phase",request_digest,status:"unavailable",reason:"fixture",draft:document,draft_ref:ref,assessment_ref:ref,continuity_sources:[{selection:{kind:"creation-work",original:{id:"image_a",revision:0},target:{role:"continuity",shot_id:"shot_1",pin_id:"hero",input_role:"first_frame"}},artifact,resource:ref,source_receipt:ref}]}});
+ const initialized=await initializeStoryboard(context,{clock:{now:()=>new Date("2026-10-02T00:00:00Z")},taskId});
+ const h=createHarness(),generate=vi.fn(h.services.assets.generateVideo),services={...h.services,capabilities:{resolve:async()=>({...directVisualDescriptor("video"),input_roles:mode==="supported"?["first_frame"]:[]})},assets:{...h.services.assets,generateVideo:generate}};
+ if(mode==="locked-unsupported"){await expect(produceAssets(initialized,services as StandardServices,new AbortController().signal,h.runtime)).rejects.toThrow("continuity_required_role_unsupported");expect(generate).not.toHaveBeenCalled();}
+ else{const output=await produceAssets(initialized,services as StandardServices,new AbortController().signal,h.runtime);expect(generate.mock.calls[0]![0].inputs).toEqual(mode==="supported"?[{kind:"first_frame",resource:ref}]:[]);expect((output as unknown as {continuity_results:unknown[]}).continuity_results).toEqual([expect.objectContaining({pin_id:"hero",status:mode==="supported"?"applied":"unsupported"})]);}
+});
+
+it.each(["resource","artifact"])("projects actual workflow continuity into its exact %s slot",async mode=>{
+ const {creationFixture}=await import("../../application/test/creation-fixture.js"),{buildProductionPlan,canonicalCreationValue,defaultProductionPhasePolicy,productionPhaseTargets}=await import("@onepix/application"),{createHash}=await import("node:crypto");
+ const hash=(v:unknown)=>createHash("sha256").update(canonicalCreationValue(v)).digest("hex"),document=creationFixture();document.shots=document.shots.slice(0,1);document.shots[0]!.duration_frames=150;document.shots[0]!.intent="Narration 0";document.timeline.clips=document.timeline.clips.slice(0,1);document.timeline.clips[0]!.duration_frames=150;document.brief.output.duration_frames=150;
+ document.continuity={schema_version:1,visual_pins:[{id:"hero",kind:"character",artifact:{id:"image_a",revision:0},locked:true}],voice_pins:[]};document.shots[0]!.continuity={visuals:[{pin_id:"hero",role:"reference_image"}]};
+ const policy=defaultProductionPhasePolicy(),request_digest=hash("request"),ref=resourceRefSchema.parse({schema_version:1,id:`res_${"a".repeat(26)}`,task_id:taskId,digest:"a".repeat(64)}),artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"z".repeat(26)}`,task_id:taskId,kind:"image",digest:ref.digest});
+ const canonical={schema_version:1 as const,task_id:taskId,pipeline_id:"standard" as const,context:{},title:document.brief.title,objective:document.brief.objective,output:document.brief.output,narration_requested:false,shots:[{id:"shot_1",text:"Narration 0",visual_prompt:"Visual 0",duration_frames:150}]};
+ const plan=buildProductionPlan({phase_id:"phase",request_digest,checkpoint_digest:hash("checkpoint"),canonical,prepared:document,current:document,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest,policy_digest:hash(policy),draft_digest:hash(document),targets:productionPhaseTargets(document)},parent_allowance_digest:hash("allowance"),feedback_event_ids:[]},hash);
+ const base=contextFixture({frameCount:1,visualWorkflow:true}),context=standardContextSchema.parse({...base,input:{...base.input,speech:null,authoring:{schema_version:1,narration:false,visual_kind:"image",output:document.brief.output,shots:[{id:"shot_1",visual_kind:"image",duration_frames:150}]}},production_plan:plan,production_preparation:{schema_version:1,phase_id:"phase",request_digest,status:"unavailable",reason:"fixture",draft:document,draft_ref:ref,assessment_ref:ref,continuity_sources:[{selection:{kind:"creation-work",original:{id:"image_a",revision:0},target:{role:"continuity",shot_id:"shot_1",pin_id:"hero",input_role:"reference_image"}},artifact,resource:ref,source_receipt:ref}]}});
+ const initialized=await initializeStoryboard(context,{clock:{now:()=>new Date("2026-10-02T00:00:00Z")},taskId});
+ const h=createHarness(),submit=vi.fn(h.services.assets.submitWorkflow),services={...h.services,capabilities:{resolve:async()=>({...workflowDescriptor("image"),reference_inputs:{workflow_digest:"d".repeat(64),inputs:[{parameter:"reference_image",source:mode as "resource"|"artifact",required:true}]}})},assets:{...h.services.assets,submitWorkflow:submit}};
+ const output=await produceAssets(initialized,services as StandardServices,new AbortController().signal,h.runtime);expect(submit.mock.calls[0]![0].resources).toEqual(mode==="resource"?[ref]:[]);expect(submit.mock.calls[0]![0].artifacts).toEqual(mode==="artifact"?[artifact]:[]);expect(output.continuity_results).toContainEqual({shot_id:"shot_1",pin_id:"hero",role:"reference_image",status:"applied",resource:ref});
+});
+
+it.each([false,true])("keeps portrait output while binding legal declared material size; explicit invalid=%s",async explicit=>{
+ const h=createHarness(),base=contextFixture({frameCount:1});
+ const context=standardContextSchema.parse({...base,input:{...base.input,speech:null,authoring:{schema_version:1,narration:false,visual_kind:"image",shots:[{id:"portrait",visual_kind:"image",...(explicit?{image_size:{width:1080,height:1920}}:{})}]}}});
+ const dimensions={schema_version:1 as const,id:"openai-image.gpt-image-2",version:"1",dimensions:{kind:"range" as const,multiple:16,min_edge:16,max_edge:3840,min_pixels:655360,max_pixels:8294400,max_aspect_ratio:3}};
+ const generate=vi.fn(h.services.assets.generateImage),services={...h.services,capabilities:{resolve:async()=>({...directVisualDescriptor("image"),image_configuration:dimensions})},assets:{...h.services.assets,generateImage:generate}};
+ const initialized=await initializeStoryboard(context,{clock:h.services.clock,taskId});
+ if(explicit){await expect(produceAssets(initialized,services,new AbortController().signal,h.runtime)).rejects.toBeDefined();expect(generate).not.toHaveBeenCalled();return;}
+ const result=await produceAssets(initialized,services,new AbortController().signal,h.runtime);
+ expect(generate).toHaveBeenCalledWith(expect.objectContaining({width:1088,height:1920,dimension_constraints:dimensions}),expect.anything());
+ expect(standardAuthoredWork(result).brief.output).toMatchObject({width:1080,height:1920});
 });

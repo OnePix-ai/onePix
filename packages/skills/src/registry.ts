@@ -6,7 +6,7 @@ import {
   type CompiledSkillBundleV2,
   type SkillBundleManifestV2,
 } from "./bundle.js";
-import { projectSkillManifestV1 } from "./compatibility.js";
+import { createSkillPlanningMetadata } from "./planning.js";
 import {
   requireVerifiedCompiledSkillBundleV2,
   type VerifiedCompiledSkillBundleV2,
@@ -49,29 +49,19 @@ export interface ResolvedSkillV2 {
   readonly bundle_digest: string;
   readonly files: CompiledSkillBundleV2["files"];
   readonly manifest: SkillBundleManifestV2;
-  readonly source: "v1-projected" | "v2-bundle";
+  readonly source: "v2-bundle";
 }
 
 function jsonEqual(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function isCompiledProjectionOfV1(
+function matchesPackagePlanningMetadata(
   bundle: CompiledSkillBundleV2,
   manifest: SkillManifestV1,
 ): boolean {
-  const projection = projectSkillManifestV1(manifest);
-  if (!jsonEqual(bundle.manifest, projection.manifest) || bundle.files.length !== projection.files.length) {
-    return false;
-  }
-  return bundle.files.every((file, index) => {
-    const projected = projection.files[index];
-    return projected !== undefined &&
-      file.content === projected.content &&
-      file.encoding === projected.encoding &&
-      file.media_type === projected.media_type &&
-      file.path === projected.path;
-  });
+  const metadata = createSkillPlanningMetadata(bundle);
+  return metadata !== undefined && jsonEqual(metadata, manifest);
 }
 
 function resolvedRuntime(bundle: CompiledSkillBundleV2, source: ResolvedSkillV2["source"]): ResolvedSkillV2 {
@@ -123,10 +113,10 @@ export class SkillRegistry {
           throw new DuplicateSkillError();
         }
         const v1Manifest = registered.get(key);
-        if (v1Manifest !== undefined && !isCompiledProjectionOfV1(bundle, v1Manifest)) {
+        if (v1Manifest !== undefined && !matchesPackagePlanningMetadata(bundle, v1Manifest)) {
           throw new DuplicateSkillError();
         }
-        runtime.set(key, resolvedRuntime(bundle, v1Manifest === undefined ? "v2-bundle" : "v1-projected"));
+        runtime.set(key, resolvedRuntime(bundle, "v2-bundle"));
         verifiedBundles.set(key, bundle);
       }
       this.#runtime = runtime;
@@ -182,10 +172,10 @@ export class SkillRegistry {
       const runtime = new Map(this.#runtime);
       const existingBundle = this.#runtimeBundles.get(key);
       if (existingBundle !== undefined) {
-        if (!isCompiledProjectionOfV1(existingBundle, manifest)) {
+        if (!matchesPackagePlanningMetadata(existingBundle, manifest)) {
           throw new DuplicateSkillError();
         }
-        runtime.set(key, resolvedRuntime(existingBundle, "v1-projected"));
+        runtime.set(key, resolvedRuntime(existingBundle, "v2-bundle"));
       }
       registry.#runtime = runtime;
       registry.#runtimeBundles = new Map(this.#runtimeBundles);

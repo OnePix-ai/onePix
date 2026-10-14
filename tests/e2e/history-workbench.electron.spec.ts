@@ -11,7 +11,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
-import { LegacyHistoryImporter } from "@onepix/persistence";
+import { seedCurrentHistoryFixture } from "../support/current-history-fixture.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
@@ -114,13 +114,11 @@ test.skip("runs the legacy History Workbench offline without leaking native path
   await mkdir(profilePath, { recursive: true });
   await mkdir(exportRoot, { recursive: true });
   await mkdir(saveRoot, { recursive: true });
-  await mkdir(join(profilePath, "home", ".onepix", "data", "tasks"), {
+  await mkdir(join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks"), {
     recursive: true,
   });
   await prepareLegacySource(sourceRoot);
-  await new LegacyHistoryImporter(
-    join(profilePath, "home", ".onepix", "data", "tasks"),
-  ).importRoot(sourceRoot, new AbortController().signal);
+  await seedCurrentHistoryFixture(join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks"), sourceRoot);
   const finalBytes = await readFile(join(sourceRoot, "final.mp4"));
   let electronApp: ElectronApplication | undefined;
 
@@ -158,7 +156,7 @@ test.skip("runs the legacy History Workbench offline without leaking native path
     await expect(page.getByText("No matching history")).toBeVisible();
     await expect(page.getByText("0 tasks")).toBeVisible();
     await page.getByLabel("Search history").fill("Legacy");
-    await page.getByRole("button", { name: "Open Legacy fixture" }).click();
+    await page.getByRole("button", { name: "Open Current fixture" }).click();
     const finalVideo = page.locator('video[aria-label="Final video"]');
     await expect(finalVideo).toBeVisible();
     await expect.poll(async () => finalVideo.evaluate(
@@ -183,7 +181,7 @@ test.skip("runs the legacy History Workbench offline without leaking native path
 
     await page.getByRole("button", { name: "Delete task" }).click();
     await expect(page.getByText("No matching history")).toBeVisible();
-    await expect(page.getByText("Deleted Legacy fixture")).toBeVisible();
+    await expect(page.getByText("Deleted Current fixture")).toBeVisible();
 
     const bodyText = await page.locator("body").innerText();
     expect(bodyText).not.toContain(profilePath);

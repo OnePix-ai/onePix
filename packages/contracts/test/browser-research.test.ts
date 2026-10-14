@@ -25,11 +25,13 @@ describe("browser research bridge protocol", () => {
         request: { schema_version: 1, url: "https://example.com/" },
         type: "open",
       },
+      sequence: 1,
       request_id: requestId,
       schema_version: 1,
     })).toMatchObject({ operation: { type: "open" } });
     expect(browserResearchBridgeResponseSchema.parse({
       operation: "open",
+      sequence: 1,
       request_id: requestId,
       result: snapshot,
       schema_version: 1,
@@ -42,6 +44,7 @@ describe("browser research bridge protocol", () => {
       cookies: [{ name: "forbidden" }],
       operation: "read",
       raw_html: "<html></html>",
+      sequence: 1,
       request_id: requestId,
       result: snapshot,
       schema_version: 1,
@@ -49,6 +52,7 @@ describe("browser research bridge protocol", () => {
     })).toThrow();
     expect(() => browserResearchBridgeRequestSchema.parse({
       operation: { request: { schema_version: 1, url: "https://example.com/" }, type: "open" },
+      sequence: 1,
       request_id: "browser_short",
       schema_version: 1,
     })).toThrow();

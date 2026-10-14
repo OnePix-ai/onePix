@@ -28,7 +28,7 @@ export interface ReleaseHardeningNativeFsGuardEvidence {
   helper_file: string;
   manifest_file: string;
   manifest_sha256: string;
-  protocol_version: "1.1";
+  protocol_version: "2.0";
   sha256: string;
   state: "verified";
   target: ReleaseRuntimeTarget;

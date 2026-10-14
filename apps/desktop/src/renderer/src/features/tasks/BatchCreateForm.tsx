@@ -285,6 +285,7 @@ export function BatchCreateForm({
         </div>
       </details>
 
+      <p className="quiet-text">{t("creation.directCost")}</p>
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || textSelection === undefined || speechSelection === undefined || voice.blocking || visualSelection === undefined || controlsDisabled} type="submit">

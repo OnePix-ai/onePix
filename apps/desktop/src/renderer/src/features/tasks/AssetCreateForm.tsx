@@ -92,6 +92,7 @@ export function AssetCreateForm({
   const [starting, setStarting] = useState(false);
   const [speechSelection, setSpeechSelection] =
     useState<CapabilitySelection>();
+  const [narrationEnabled, setNarrationEnabled] = useState(draft.narration_enabled ?? initialConfiguration?.speech !== null);
   const [targetDurationSeconds, setTargetDurationSeconds] = useState(
     draft.target_duration_seconds,
   );
@@ -108,8 +109,8 @@ export function AssetCreateForm({
     api.providers,
     speechSelection,
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
-    initialConfiguration?.speech.voice_id,
-    initialConfiguration?.speech.selection,
+    initialConfiguration?.speech?.voice_id,
+    initialConfiguration?.speech?.selection,
   );
 
   const planningDefaults = useMemo<TaskCreationDefaultsV1 | undefined>(() => {
@@ -144,6 +145,7 @@ export function AssetCreateForm({
         concurrency,
         intent,
         kind: "assets",
+        narration_enabled: narrationEnabled,
         target_duration_seconds: targetDurationSeconds,
         title,
       },
@@ -165,6 +167,7 @@ export function AssetCreateForm({
     concurrency,
     initialConfiguration,
     intent,
+    narrationEnabled,
     speechSelection,
     targetDurationSeconds,
     template,
@@ -296,8 +299,7 @@ export function AssetCreateForm({
     }
     if (
       analysisSelection === undefined ||
-      speechSelection === undefined ||
-      voice.blocking ||
+      (narrationEnabled && (speechSelection === undefined || voice.blocking)) ||
       textSelection === undefined
     ) {
       setError("tasks.error.workflowUnavailable");
@@ -311,17 +313,18 @@ export function AssetCreateForm({
         catalog: capabilityCatalog.entries,
         concurrency,
         intent,
-        speech: speechSelection.workflow_id === undefined
+        narrationEnabled,
+        speech: !narrationEnabled ? null : speechSelection!.workflow_id === undefined
           ? {
               mode: "direct",
-              selection: speechSelection,
-              speed: initialConfiguration?.speech.speed,
+              selection: speechSelection!,
+              speed: initialConfiguration?.speech?.speed,
               ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
             }
           : {
               mode: "workflow",
-              selection: speechSelection,
-              speed: initialConfiguration?.speech.speed,
+              selection: speechSelection!,
+              speed: initialConfiguration?.speech?.speed,
               ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
             },
         targetDurationSeconds,
@@ -473,22 +476,23 @@ export function AssetCreateForm({
           onChange={setTextSelection}
           value={textSelection}
         />
+        <label className="field-label"><span>{t("tasks.narrationEnabled")}</span><input type="checkbox" checked={narrationEnabled} disabled={controlsDisabled} onChange={event => setNarrationEnabled(event.currentTarget.checked)} /></label>
         <CapabilityProfileSelect
           capability="speech"
           defaultSelection={resolveTaskCreationSelection({
-            configured: initialConfiguration?.speech.selection,
+            configured: initialConfiguration?.speech?.selection,
             fallback: capabilityCatalog.defaults.speech,
             omittedSelections,
             slot: "assets.speech",
           })}
-          disabled={controlsDisabled || capabilityCatalogLoading}
+          disabled={!narrationEnabled || controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}
           onChange={setSpeechSelection}
           value={speechSelection}
         />
         <VoiceSelect
-          disabled={controlsDisabled}
+          disabled={!narrationEnabled || controlsDisabled}
           errorLabel={t("providers.voiceCatalogUnavailable")}
           label={t("tasks.avatar.voice")}
           loadingLabel={t("common.loading")}
@@ -496,6 +500,7 @@ export function AssetCreateForm({
           state={voice}
         />
       </div>
+      <p className="quiet-text">{t("creation.directCost")}</p>
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button
@@ -507,8 +512,7 @@ export function AssetCreateForm({
             preparedTaskId === undefined ||
             template === undefined ||
             analysisSelection === undefined ||
-            speechSelection === undefined ||
-            voice.blocking ||
+            (narrationEnabled && (speechSelection === undefined || voice.blocking)) ||
             textSelection === undefined ||
             controlsDisabled
           }

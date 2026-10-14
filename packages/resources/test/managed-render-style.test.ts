@@ -1,142 +1,60 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import {freshOutputRoot} from "../../../tests/support/invocation-output.js";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { expect, it } from "vitest";
+import { computeTemplateBundleDigest } from "../src/template-bundle/digest.js";
+import { CompositeTemplateBundleLoader, ImmutableTemplateCatalog } from "../src/node/index.js";
 
-import { afterEach, describe, expect, it } from "vitest";
-
-import {
-  defaultRenderStyleIntent,
-  defaultRenderStyleSpec,
-  renderStyleRecordSchema,
-  templateBundleRefSchema,
-  type RenderStyleRecordV2,
-} from "@onepix/domain";
-import {
-  CompositeTemplateBundleLoader,
-  CompositeTemplateCatalog,
-  ImmutableTemplateCatalog,
-  ManagedRenderStyleBundleCompiler,
-} from "../src/node/index.js";
-
-const roots: string[] = [];
 const packagedRoot = resolve("resources");
-const styleId = `render_style_${"b".repeat(26)}` as const;
-const spec = {
-  colors: { ...defaultRenderStyleSpec.colors, accent: "#FF5A36" },
-  composition: { density: "compact" as const, text_align: "center" as const },
-  media: { corner_radius_px: 18, fit: "contain" as const, position: "top" as const },
-  typography: {
-    ...defaultRenderStyleSpec.typography,
-    body_line_height: 1.4,
-    body_size_px: 30,
-    letter_spacing_em: 0.02,
-    title_line_height: 1.12,
-    title_size_px: 80,
-    title_weight: 750,
-  },
-};
+const evidenceBase = freshOutputRoot("managed-render-style");
 
-async function managedRoot(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "onepix-style-resources-"));
-  const canonical = await realpath(root);
-  roots.push(canonical);
-  return canonical;
+async function retainedFixture() {
+  const root = join(evidenceBase, `immutable-style-history-${randomUUID()}`);
+  await mkdir(root, { recursive: true });
+  return root;
 }
 
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+it("reads exact historical managed revisions without adding them to the active packaged catalog", async () => {
+  const root = await retainedFixture();
+  const packaged = await new ImmutableTemplateCatalog(packagedRoot).list();
+  const first = packaged.find(item => !item.hidden)!;
+  const original = await new CompositeTemplateBundleLoader(packagedRoot, root).load(first.id, first.version, first.digest);
+  const id = `onepix.${first.canvas.width}x${first.canvas.height}.user-${"b".repeat(26)}`;
+  const snapshots: Array<{ path: string; bytes: Buffer }> = [];
+  for (const file of original.files) {
+    const bytes = Buffer.from(file.readBytes());
+    const path = join(root, "templates", "blobs", "sha256", file.sha256.slice(0, 2), file.sha256);
+    await mkdir(join(path, ".."), { recursive: true });
+    await writeFile(path, bytes);
+    snapshots.push({ path, bytes });
+  }
+  const references = [];
+  for (const revision of [0, 1]) {
+    const candidate = { ...original.manifest, id, version: `1.0.${revision}`, displayName: `Preserved revision ${revision}` };
+    const digest = await computeTemplateBundleDigest(candidate);
+    const manifest = { ...candidate, digest };
+    const path = join(root, "templates", "builtin", id, manifest.version, digest, "manifest.json");
+    await mkdir(join(path, ".."), { recursive: true });
+    const bytes = Buffer.from(JSON.stringify(manifest) + "\n");
+    await writeFile(path, bytes);
+    snapshots.push({ path, bytes });
+    references.push({ id, version: manifest.version, digest });
+  }
+  for (const ref of references) {
+    const loaded = await new CompositeTemplateBundleLoader(packagedRoot, root).load(ref.id, ref.version, ref.digest);
+    expect(loaded.manifest).toMatchObject(ref);
+    expect(loaded.files.map(file => createHash("sha256").update(file.readBytes()).digest("hex"))).toEqual(original.files.map(file => file.sha256));
+  }
+  expect((await new ImmutableTemplateCatalog(packagedRoot).list()).map(item => item.id)).not.toContain(id);
+  await expect(new CompositeTemplateBundleLoader(packagedRoot, root).load(id, "1.0.0", "0".repeat(64))).rejects.toThrow();
+  for (const snapshot of snapshots) expect(await readFile(snapshot.path)).toEqual(snapshot.bytes);
 });
 
-describe("managed render style bundles", () => {
-  it("deterministically compiles safe tokens into a verified immutable bundle", async () => {
-    const root = await managedRoot();
-    const base = (await new ImmutableTemplateCatalog(packagedRoot).list())
-      .find(({ hidden }) => !hidden)!;
-    const compiler = new ManagedRenderStyleBundleCompiler(packagedRoot, root);
-    const baseRef = templateBundleRefSchema.parse({
-      digest: base.digest,
-      id: base.id,
-      version: base.version,
-    });
-    const first = await compiler.compile({
-      base_bundle: baseRef,
-      display_name: "暖阳",
-      render_style_id: styleId,
-      revision: 0,
-      spec,
-    });
-    const second = await compiler.compile({
-      base_bundle: baseRef,
-      display_name: "暖阳",
-      render_style_id: styleId,
-      revision: 0,
-      spec,
-    });
-    expect(second).toEqual(first);
-    expect(first.id).toMatch(/^onepix\.[1-9][0-9]*x[1-9][0-9]*\.user-[a-z0-9]{26}$/u);
-    const bundle = await new CompositeTemplateBundleLoader(packagedRoot, root)
-      .load(first.id, first.version, first.digest);
-    const css = bundle.files.find(({ path }) => path === "styles/variant.css")!;
-    expect(new TextDecoder().decode(css.readBytes())).toContain("--accent: #FF5A36");
-    expect(new TextDecoder().decode(css.readBytes())).toContain("--title-size: 80px");
-    expect(new TextDecoder().decode(css.readBytes())).toContain("font-weight: 750");
-    expect(new TextDecoder().decode(css.readBytes())).toContain("line-height: 1.12");
-    expect(new TextDecoder().decode(css.readBytes())).toContain("object-fit: contain");
-    expect(new TextDecoder().decode(css.readBytes())).toContain("object-position: top");
-    expect(new TextDecoder().decode(css.readBytes())).toContain("border-radius: 18px");
-    expect(new TextDecoder().decode(css.readBytes())).not.toContain("url(");
-  }, 15_000);
-
-  it("keeps earlier revisions loadable while cataloging only active records", async () => {
-    const root = await managedRoot();
-    const base = (await new ImmutableTemplateCatalog(packagedRoot).list())
-      .find(({ hidden }) => !hidden)!;
-    const compiler = new ManagedRenderStyleBundleCompiler(packagedRoot, root);
-    const baseRef = templateBundleRefSchema.parse({
-      digest: base.digest,
-      id: base.id,
-      version: base.version,
-    });
-    const first = await compiler.compile({
-      base_bundle: baseRef,
-      display_name: "暖阳",
-      render_style_id: styleId,
-      revision: 0,
-      spec,
-    });
-    const second = await compiler.compile({
-      base_bundle: baseRef,
-      display_name: "暖阳二",
-      render_style_id: styleId,
-      revision: 1,
-      spec: {
-        ...spec,
-        typography: { ...spec.typography, title_size_px: 90 },
-      },
-    });
-    const record = renderStyleRecordSchema.parse({
-      base_bundle: baseRef,
-      bundle: second,
-      created_at: "2026-08-20T00:00:00.000Z",
-      description: "",
-      display_name: "暖阳二",
-      intent: defaultRenderStyleIntent,
-      render_style_id: styleId,
-      revision: 1,
-      schema_version: 2,
-      spec: {
-        ...spec,
-        typography: { ...spec.typography, title_size_px: 90 },
-      },
-      updated_at: "2026-08-20T00:00:01.000Z",
-    }) as RenderStyleRecordV2;
-    const loader = new CompositeTemplateBundleLoader(packagedRoot, root);
-    await expect(loader.load(first.id, first.version, first.digest)).resolves.toBeDefined();
-    const catalog = new CompositeTemplateCatalog(packagedRoot, root, {
-      list: async () => [record],
-    });
-    const listed = await catalog.list();
-    expect(listed.filter(({ id }) => id === second.id)).toHaveLength(1);
-    expect(listed.some(({ digest }) => digest === first.digest)).toBe(false);
-  }, 15_000);
+it("refuses an absent managed root without creating it", async () => {
+  const root = await retainedFixture();
+  const absent = join(root, "absent-managed");
+  expect(() => new CompositeTemplateBundleLoader(packagedRoot, absent)).toThrow();
+  const { lstat } = await import("node:fs/promises");
+  expect(await lstat(absent).catch(() => null)).toBeNull();
 });

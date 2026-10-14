@@ -2,6 +2,7 @@ import { z } from "zod";
 import { describe, expect, it } from "vitest";
 
 import type {
+  PipelineCheckpointV1,
   PipelineDefinition,
   PipelineServices,
   PipelineStep,
@@ -96,6 +97,37 @@ function createServices(): FixtureServices {
   return { calls: [], signals: [] };
 }
 
+it("retains the final checkpoint and withholds completed when original terminal capture fails", async () => {
+  const events: PipelineEventV1[] = [];
+  let saved: PipelineCheckpointV1 | undefined;
+  let removed = false;
+  let refuseCapture = true;
+  const dependencies: ConstructorParameters<typeof PipelineRunner>[0] = {
+    checkpointStore: { load: async () => saved, save: async checkpoint => { saved = checkpoint; }, remove: async () => { removed = true; } },
+    clock: { now: () => new Date("2026-07-15T12:00:00.000Z") },
+    pipelineEventSink: { emit: async event => { events.push(event); } },
+    requestHasher: { hash: async () => "a".repeat(64) }, sleeper: { sleep: async () => undefined }, traceSink: { emit: async () => undefined },
+    terminalCapture: { capture: async capture => {
+      expect(capture.request.input).toEqual({ seed: 7 });
+      expect(capture.request_digest).toBe("a".repeat(64));
+      expect(capture.checkpoint.next_stage).toBeNull();
+      expect(capture.output).toEqual({ value: 15 });
+      if (refuseCapture) throw Error("durable capture unavailable");
+    } },
+  };
+  const runner = new PipelineRunner(dependencies);
+  await expect(runner.run({ definition: createDefinition(), input: { seed: 7 }, services: createServices(), signal: new AbortController().signal, taskId: "task_capture" })).rejects.toBeDefined();
+  expect(removed).toBe(false);
+  expect(saved?.next_stage).toBeNull();
+  expect(saved?.original_request?.input).toEqual({ seed: 7 });
+  expect(events.some(event => event.type === "pipeline.completed")).toBe(false);
+  refuseCapture = false;
+  const resumedServices = createServices();
+  expect(await new PipelineRunner(dependencies).resume({ definition: createDefinition(), services: resumedServices, signal: new AbortController().signal, taskId: "task_capture" })).toMatchObject({ status: "completed", output: { value: 15 } });
+  expect(resumedServices.calls).toEqual([]);
+  expect(removed).toBe(true);
+});
+
 function runDefinition(
   definition: FixtureDefinition,
   options: { input?: unknown; services?: FixtureServices; signal?: AbortSignal } = {},
@@ -131,7 +163,7 @@ describe("PipelineRunner", () => {
     }
     expect(result).toEqual({
       completed_stages: [...pipelineStages],
-      output: { value: 8 },
+      output: { value: 9 },
       schema_version: 1,
       status: "completed",
       task_id: "task_fixture",
@@ -142,7 +174,7 @@ describe("PipelineRunner", () => {
       "pipeline.completed",
     ]);
     expect(events.map(({ sequence }) => sequence)).toEqual(
-      Array.from({ length: 18 }, (_value, index) => index),
+      Array.from({ length: 20 }, (_value, index) => index),
     );
   });
 
@@ -150,7 +182,7 @@ describe("PipelineRunner", () => {
     const definition = createDefinition();
     const partial = { ...definition, steps: definition.steps.slice(0, -1) };
 
-    await expect(runDefinition(partial)).rejects.toThrow("exactly 8 steps");
+    await expect(runDefinition(partial)).rejects.toThrow("exactly 9 steps");
   });
 
   it("runs a definition-owned alternate lifecycle order", async () => {
@@ -283,7 +315,8 @@ describe("PipelineRunner", () => {
     );
 
     expect(transformCalls).toBe(1);
-    expect(result.output).toEqual({ value: 9 });
+    if (result.status !== "completed") throw Error("Expected completed pipeline");
+    expect(result.output).toEqual({ value: 10 });
     expect(completedEvent?.output).toEqual(result.output);
   });
 
@@ -367,7 +400,7 @@ describe("PipelineRegistry", () => {
     const incompleteDefinition = { ...definition, steps: definition.steps.slice(0, -1) };
 
     expect(() => new PipelineRegistry([definition, definition])).toThrow("Duplicate pipeline");
-    expect(() => new PipelineRegistry([incompleteDefinition])).toThrow("exactly 8 steps");
+    expect(() => new PipelineRegistry([incompleteDefinition])).toThrow("exactly 9 steps");
   });
 
   it("stores copied frozen definitions and resolves them by id and version", () => {

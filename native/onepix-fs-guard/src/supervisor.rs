@@ -13,7 +13,7 @@ pub enum TimeoutOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenameOutcome {
-    Committed,
+    Published,
     TimedOut,
 }
 
@@ -243,10 +243,10 @@ impl LifecycleState {
     pub fn claim_output(&self, frame: &OutputFrame) -> bool {
         let terminal = self.terminal.load(Ordering::Acquire);
         let allowed = match frame {
-            OutputFrame::Committed { .. } | OutputFrame::AlreadyCommittedExact { .. } => {
+            OutputFrame::Committed { .. } => {
                 terminal == TerminalState::Committed as u8
             }
-            OutputFrame::Released { .. } => terminal == TerminalState::Released as u8,
+            OutputFrame::Released { .. } | OutputFrame::ExactPublicationProof { .. } => terminal == TerminalState::Released as u8,
             OutputFrame::Retained { code, .. } | OutputFrame::Failed { code, .. } => {
                 if terminal == TerminalState::TimedOut as u8 {
                     *code == NativeCode::Timeout
@@ -285,8 +285,8 @@ impl LifecycleState {
     }
 
     pub fn finish_rename_success(&self) -> RenameOutcome {
-        if self.mark_committed() {
-            RenameOutcome::Committed
+        if self.begin_rename() {
+            RenameOutcome::Published
         } else {
             RenameOutcome::TimedOut
         }
@@ -315,7 +315,7 @@ pub const TERMINAL_WRITE_GRACE: Duration = Duration::from_millis(100);
 
 pub struct DeadlineOutput {
     output_handle: isize,
-    deadline: TotalDeadline,
+    deadline: Option<TotalDeadline>,
     lifecycle: SharedLifecycle,
 }
 
@@ -326,9 +326,13 @@ impl DeadlineOutput {
     pub fn new(output_handle: isize, deadline: TotalDeadline, lifecycle: SharedLifecycle) -> Self {
         Self {
             output_handle,
-            deadline,
+            deadline: Some(deadline),
             lifecycle,
         }
+    }
+
+    pub fn execution(output_handle: isize, lifecycle: SharedLifecycle) -> Self {
+        Self { output_handle, deadline: None, lifecycle }
     }
 
     pub fn frame(&mut self, frame: OutputFrame) -> Result<(), OutputClosed> {
@@ -337,12 +341,12 @@ impl DeadlineOutput {
             return Err(OutputClosed);
         }
         bytes.push(b'\n');
-        let remaining = self
-            .deadline
-            .remaining()
-            .map(|remaining| remaining.min(TERMINAL_WRITE_GRACE))
-            .or_else(|| is_timeout_terminal(&frame).then_some(TERMINAL_WRITE_GRACE))
-            .ok_or(OutputClosed)?;
+        let remaining = match self.deadline {
+            Some(deadline) => deadline.remaining()
+                .map(|remaining| remaining.min(TERMINAL_WRITE_GRACE))
+                .or_else(|| is_timeout_terminal(&frame).then_some(TERMINAL_WRITE_GRACE)),
+            None => Some(TERMINAL_WRITE_GRACE),
+        }.ok_or(OutputClosed)?;
         let sequence = frame_sequence(&frame);
         if !is_terminal_frame(&frame) {
             if !self.lifecycle.begin_nonterminal_output(sequence) {
@@ -382,6 +386,24 @@ pub fn spawn_watchdog(deadline: TotalDeadline, lifecycle: SharedLifecycle, outpu
         if let Some(remaining) = deadline.remaining() {
             std::thread::sleep(remaining);
         }
+        terminate_expired(lifecycle, output_handle);
+    });
+}
+
+pub fn spawn_execution_watchdog(
+    deadline: Arc<crate::deadline::ExecutionLeaseDeadline>,
+    lifecycle: SharedLifecycle,
+    output_handle: isize,
+) {
+    std::thread::spawn(move || {
+        while let Some(remaining) = deadline.remaining() {
+            std::thread::sleep(remaining);
+        }
+        terminate_expired(lifecycle, output_handle);
+    });
+}
+
+fn terminate_expired(lifecycle: SharedLifecycle, output_handle: isize) {
         let frame = match lifecycle.claim_timeout() {
             TimeoutOutcome::Failed => {
                 lifecycle
@@ -410,14 +432,13 @@ pub fn spawn_watchdog(deadline: TotalDeadline, lifecycle: SharedLifecycle, outpu
             }
         }
         terminate_process();
-    });
 }
 
 fn is_terminal_frame(frame: &OutputFrame) -> bool {
     matches!(
         frame,
         OutputFrame::Committed { .. }
-            | OutputFrame::AlreadyCommittedExact { .. }
+            | OutputFrame::ExactPublicationProof { .. }
             | OutputFrame::Released { .. }
             | OutputFrame::Retained { .. }
             | OutputFrame::Failed { .. }
@@ -444,7 +465,7 @@ fn frame_sequence(frame: &OutputFrame) -> u64 {
         | OutputFrame::ArtifactReady { frame_sequence, .. }
         | OutputFrame::ArtifactVerified { frame_sequence, .. }
         | OutputFrame::Committed { frame_sequence, .. }
-        | OutputFrame::AlreadyCommittedExact { frame_sequence, .. }
+        | OutputFrame::ExactPublicationProof { frame_sequence, .. }
         | OutputFrame::Released { frame_sequence }
         | OutputFrame::LeaseAlive { frame_sequence }
         | OutputFrame::Retained { frame_sequence, .. }
@@ -552,6 +573,42 @@ mod binary_deadline_tests {
     }
 
     #[test]
+    fn execution_watchdog_owns_terminal_when_its_bounded_output_is_stuck() {
+        let mut pipe = [-1; 2];
+        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+        let child = unsafe { libc::fork() };
+        assert_ne!(child, -1);
+        if child == 0 {
+            unsafe { libc::close(pipe[0]) };
+            platform::prepare_output(pipe[1] as isize).unwrap();
+            platform::block_next_output_write();
+            let lifecycle = Arc::new(LifecycleState::default());
+            spawn_execution_watchdog(
+                Arc::new(crate::deadline::ExecutionLeaseDeadline::new()),
+                lifecycle.clone(),
+                pipe[1] as isize,
+            );
+            let mut output = DeadlineOutput::execution(pipe[1] as isize, lifecycle);
+            let _ = output.frame(OutputFrame::Ready {
+                frame_sequence: 0,
+                protocol_version: crate::protocol::PROTOCOL_VERSION.into(),
+            });
+            unsafe { libc::_exit(9) };
+        }
+        unsafe { libc::close(pipe[1]) };
+        let started = Instant::now();
+        let mut read = unsafe { std::fs::File::from_raw_fd(pipe[0]) };
+        let mut transcript = String::new();
+        read.read_to_string(&mut transcript).unwrap();
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert_eq!(transcript.matches("\"type\":\"failed\"").count(), 1);
+        assert!(transcript.contains("\"code\":\"TIMEOUT\""));
+        assert_eq!(libc::WEXITSTATUS(status), 1);
+    }
+
+    #[test]
     fn watchdog_owns_terminal_when_actual_deadline_output_is_stuck() {
         let mut pipe = [-1; 2];
         assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
@@ -568,7 +625,7 @@ mod binary_deadline_tests {
             let mut output = DeadlineOutput::new(pipe[1] as isize, deadline, lifecycle);
             let _ = output.frame(OutputFrame::Ready {
                 frame_sequence: 0,
-                protocol_version: "1.1".into(),
+                protocol_version: "2.0".into(),
             });
             unsafe { libc::_exit(9) };
         }
@@ -608,7 +665,7 @@ mod binary_deadline_tests {
             let mut output = DeadlineOutput::new(pipe[1] as isize, deadline, lifecycle);
             let _ = output.frame(OutputFrame::Ready {
                 frame_sequence: 0,
-                protocol_version: "1.1".into(),
+                protocol_version: "2.0".into(),
             });
             unsafe { libc::_exit(9) };
         }
@@ -641,7 +698,7 @@ mod binary_deadline_tests {
             let mut output = DeadlineOutput::new(pipe[1] as isize, deadline, lifecycle);
             let _ = output.frame(OutputFrame::Ready {
                 frame_sequence: 0,
-                protocol_version: "1.1".into(),
+                protocol_version: "2.0".into(),
             });
             std::thread::sleep(Duration::from_secs(30));
             unsafe { libc::_exit(9) };

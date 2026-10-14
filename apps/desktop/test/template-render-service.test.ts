@@ -163,6 +163,83 @@ function harness(overrides: Partial<TemplateRenderServiceDependencies> = {}) {
 }
 
 describe("TemplateRenderService", () => {
+  it("admits the exact request before dispatch and records detached verified output before returning", async () => {
+    const events: string[] = [];
+    const state = harness({ bridge: { async render(payload) {
+      events.push("render");
+      expect(payload.request.parameters.title).toBe("Frame");
+      expect(payload.request.request_id).toBe(requestId);
+      return result();
+    } } });
+    const rendered = await state.service.execute(input(), new AbortController().signal, false, {
+      async beforeDispatch(request) {
+        events.push("admit");
+        expect(request).toMatchObject({ request_id: requestId, correlation_id: correlationId, task_id: taskId, bundle: { digest: bundleDigest } });
+        request.parameters.title = "cannot substitute the admitted input";
+      },
+      async afterVerified(request, verified) {
+        events.push("record");
+        expect(request.parameters.title).toBe("Frame");
+        expect(createHash("sha256").update(verified.bytes).digest("hex")).toBe(verified.digest);
+        verified.bytes[0] = 0;
+      },
+    });
+    expect(events).toEqual(["admit", "render", "record"]);
+    expect(rendered.bytes[0]).toBe(0x89);
+    expect(createHash("sha256").update(rendered.bytes).digest("hex")).toBe(rendered.digest);
+  });
+
+  it("does not dispatch without durable admission or return success without terminal recording", async () => {
+    const admissionFailure = harness();
+    await expect(admissionFailure.service.execute(input(), new AbortController().signal, false, {
+      async beforeDispatch() { throw new Error("admission unavailable"); },
+      async afterVerified() { throw new Error("unreachable"); },
+    })).rejects.toThrow("admission unavailable");
+    expect(admissionFailure.bridge).not.toHaveBeenCalled();
+    const terminalFailure = harness();
+    await expect(terminalFailure.service.execute(input(), new AbortController().signal, false, {
+      async beforeDispatch() {},
+      async afterVerified() { throw new Error("terminal persistence unavailable"); },
+    })).rejects.toThrow("terminal persistence unavailable");
+    expect(terminalFailure.bridge).toHaveBeenCalledTimes(1);
+    let recorded = false;
+    const corrupted = harness({ bridge: { async render() { return result(png(), { png_sha256: "f".repeat(64) }); } } });
+    await expect(corrupted.service.execute(input(), new AbortController().signal, false, {
+      async beforeDispatch() {},
+      async afterVerified() { recorded = true; },
+    })).rejects.toThrow(/PNG/);
+    expect(recorded).toBe(false);
+  });
+
+  it("returns measured text bound to the original PNG and request, rejecting missing or changed evidence", async () => {
+    const measurement = {
+      field: "title", content: "山河 · 2026",
+      bounds: [{ x: 20.25, y: 30.5, width: 190.5, height: 25.25 }],
+      box: { x: 20, y: 25, width: 280, height: 40 },
+      font: { family: "onePixSansSC", size_px: 24, weight: "400", ready: true },
+      visible: true, overflow: false,
+    };
+    for (const purpose of ["frame", "preview"] as const) {
+      const state = harness({ bridge: { async render(payload) {
+        expect(payload.request.measure_text).toEqual(["title"]);
+        return result(png(), { text_measurements: [measurement] });
+      } } });
+      const verified = await state.service.execute(input({
+        purpose, measure_text: ["title"], parameters: { title: "山河 · 2026" },
+      }), new AbortController().signal);
+      expect(verified.text_measurements).toEqual([measurement]);
+      expect(verified.render_receipt).toMatchObject({
+        request_id: requestId, correlation_id: correlationId, task_id: taskId,
+        png_sha256: verified.digest, renderer_id: "onepix.render-window",
+      });
+    }
+    for (const text_measurements of [undefined, [{ ...measurement, content: "Other" }]]) {
+      const state = harness({ bridge: { async render() { return result(png(), { text_measurements }); } } });
+      await expect(state.service.execute(input({
+        measure_text: ["title"], parameters: { title: "山河 · 2026" },
+      }), new AbortController().signal)).rejects.toThrow();
+    }
+  });
   it("returns copied verified PNG evidence and no publication policy", async () => {
     const state = harness();
 

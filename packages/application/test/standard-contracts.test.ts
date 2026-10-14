@@ -90,186 +90,6 @@ describe("Standard Application contracts", () => {
     });
   });
 
-  it("recovers a frozen in-memory V2 view from only one retained V1 snapshot match", async () => {
-    const { recoverStandardInputV1 } = await import(
-      "../src/standard/compatibility.js"
-    );
-    const legacy = {
-      bgm: { mode: "none" as const, music: null, volume: 0 },
-      execution: { runninghub_concurrency: 1 },
-      mode: "generate" as const,
-      n_scenes: 2,
-      narration_max_words: 20,
-      narration_min_words: 5,
-      schema_version: 1 as const,
-      speech: {
-        mode: "local" as const,
-        reference_audio: null,
-        speed: 1,
-        voice_id: "voice-a",
-      },
-      template: reviewedImageDefaultRef,
-      template_params: null,
-      text: "Frozen V1 artifact.",
-      video_fps: 30,
-      visual: {
-        max_prompt_words: 60,
-        min_prompt_words: 30,
-        model_id: "visual-shared",
-        provider_id: "shared-provider",
-      },
-    };
-    const before = structuredClone(legacy);
-    const profile = (
-      profile_id: string,
-      model_id: string,
-      capability: "image" | "speech" | "text" | "video",
-    ) => ({
-      enabled: true,
-      models: [{ capabilities: [capability], model_id, verified: true }],
-      profile_id,
-      provider_id: "shared-provider",
-    });
-    const snapshot = {
-      defaults: {
-        image: visualSelection,
-        speech: speechSelection,
-        text: textSelection,
-      },
-      profiles: [
-        profile(textSelection.profile_id, textSelection.model_id, "text"),
-        profile(speechSelection.profile_id, speechSelection.model_id, "speech"),
-        profile(visualSelection.profile_id, visualSelection.model_id, "image"),
-      ],
-    };
-
-    const recovered = recoverStandardInputV1(legacy, snapshot);
-
-    expect(recovered).toMatchObject({
-      schema_version: 2,
-      speech: { mode: "direct", selection: speechSelection },
-      text_selection: textSelection,
-      visual: visualSelection,
-    });
-    expect(legacy).toEqual(before);
-    expect(Object.isFrozen(legacy)).toBe(false);
-    expect(Object.isFrozen(recovered)).toBe(true);
-    expect(Object.isFrozen(recovered.speech.selection)).toBe(true);
-
-    const ambiguous = {
-      ...snapshot,
-      profiles: [
-        ...snapshot.profiles,
-        profile(
-          "provider_profile_01k00000000000000000000009",
-          textSelection.model_id,
-          "text",
-        ),
-      ],
-    };
-    expect(() => recoverStandardInputV1(legacy, ambiguous)).toThrow(
-      "AMBIGUOUS_LEGACY_SELECTION",
-    );
-    expect(() => recoverStandardInputV1(legacy, {
-      ...snapshot,
-      profiles: snapshot.profiles.filter(
-        ({ profile_id }) => profile_id !== visualSelection.profile_id,
-      ),
-    })).toThrow("UNRESOLVED_LEGACY_SELECTION");
-
-    const videoSelection = {
-      model_id: "video-shared",
-      profile_id: "provider_profile_01k00000000000000000000008",
-      provider_id: "shared-provider",
-    };
-    const videoSnapshot = {
-      defaults: {
-        ...snapshot.defaults,
-        video: videoSelection,
-      },
-      profiles: [
-        ...snapshot.profiles,
-        profile(videoSelection.profile_id, videoSelection.model_id, "video"),
-      ],
-    };
-    expect(recoverStandardInputV1({
-      ...legacy,
-      visual: {
-        max_prompt_words: 60,
-        min_prompt_words: 30,
-        model_id: videoSelection.model_id,
-        provider_id: videoSelection.provider_id,
-      },
-    }, videoSnapshot).visual).toMatchObject(videoSelection);
-    const workflowSelection = {
-      model_id: "workflow-visual",
-      profile_id: "provider_profile_01k00000000000000000000007",
-      provider_id: "workflow-provider",
-      workflow_id: "workflow.image.default",
-    };
-    const workflowSnapshot = {
-      ...snapshot,
-      profiles: [
-        ...snapshot.profiles,
-        {
-          enabled: true,
-          models: [{
-            capabilities: ["workflow"],
-            model_id: workflowSelection.model_id,
-            verified: true,
-          }],
-          profile_id: workflowSelection.profile_id,
-          provider_id: workflowSelection.provider_id,
-        },
-      ],
-    };
-    const promptOnly = {
-      ...legacy,
-      visual: { max_prompt_words: 60, min_prompt_words: 30 },
-    };
-    const workflowContext = {
-      category: "image" as const,
-      media_workflow: workflowSelection.workflow_id,
-      workflow_catalog: [{
-        profile_id: workflowSelection.profile_id,
-        workflow: {
-          capabilities: ["image"],
-          model_id: workflowSelection.model_id,
-          provider_id: workflowSelection.provider_id,
-          workflow_id: workflowSelection.workflow_id,
-        },
-      }],
-    };
-    expect(recoverStandardInputV1(
-      promptOnly,
-      workflowSnapshot,
-      workflowContext,
-    ).visual).toMatchObject(workflowSelection);
-    expect(() => recoverStandardInputV1(
-      promptOnly,
-      workflowSnapshot,
-      { ...workflowContext, workflow_catalog: [] },
-    )).toThrow("UNRESOLVED_LEGACY_SELECTION");
-    expect(recoverStandardInputV1(
-      promptOnly,
-      {
-        ...workflowSnapshot,
-        defaults: {
-          speech: snapshot.defaults.speech,
-          text: snapshot.defaults.text,
-        },
-      },
-      {
-        category: "static" as const,
-        media_workflow: null,
-        workflow_catalog: [],
-      },
-    ).visual).toEqual({
-      max_prompt_words: 60,
-      min_prompt_words: 30,
-      mode: "none",
-    });
-  });
 
   it("creates only strict V2 inputs with exact Text, direct Speech, and visual selections", () => {
     const input = createStandardInput({
@@ -293,7 +113,7 @@ describe("Standard Application contracts", () => {
       visual: visualSelection,
     });
     expect(Object.isFrozen(input.text_selection)).toBe(true);
-    expect(Object.isFrozen(input.speech.selection)).toBe(true);
+    expect(Object.isFrozen(input.speech!.selection)).toBe(true);
     expect(Object.isFrozen(input.visual)).toBe(true);
   });
 
@@ -561,4 +381,9 @@ describe("Standard Application contracts", () => {
       template_params: templateParams,
     })).toThrow();
   });
+});
+
+it("pins original production phase and bounded canonical local remedies before approval", () => {
+ const input=createStandardInput(v2Draft({mode:"fixed",text:"First.\nSecond."}),{defaultTemplate:reviewedImageDefaultRef});
+ expect(input).toHaveProperty("production_phase",{schema_version:1,policy_version:"production-phase-v1",storyboard_proxy:true,assessment:{mode:"local"},final_generation:true,automatic_repair:{max_attempts_per_input:1,remedies:["text","source-selection","trim","timing","mix"],target_selector:{kind:"original-canonical-shot-set"}},regeneration:[]});
 });

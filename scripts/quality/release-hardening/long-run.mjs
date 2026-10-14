@@ -28,6 +28,8 @@ import {
   FsTaskStore,
 } from "@onepix/persistence";
 
+import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from "../../../packages/node-engine/src/internal/shared/onepix-user-data-layout.ts";
+
 import { writeCanonicalJsonAtomic } from "../../release/canonical-json.mjs";
 import {
   discoverOwnedUtilityPid,
@@ -668,10 +670,14 @@ async function prepareRequest(page, catalogs, entry) {
   };
 }
 
-async function readTaskEventTail(onePixRoot, taskId) {
+function currentTasksRoot(onePixRoot) {
+  return createOnePixUserDataLayoutFromRoot(onePixRoot, onePixPathFlavorForPlatform(process.platform)).tasksRoot;
+}
+
+export async function readTaskEventTail(onePixRoot, taskId) {
   try {
     const source = await readFile(
-      join(onePixRoot, "data", "tasks", taskId, "events.ndjson"),
+      join(currentTasksRoot(onePixRoot), taskId, "events.ndjson"),
       "utf8",
     );
     return source.trim().split("\n").slice(-8).map((line) => {
@@ -882,8 +888,8 @@ async function inspectFixtureSafety(onePixRoot) {
   };
 }
 
-async function validateDesktopStores(onePixRoot, taskIds, page) {
-  const tasksRoot = join(onePixRoot, "data", "tasks");
+export async function validateDesktopStores(onePixRoot, taskIds, page) {
+  const tasksRoot = currentTasksRoot(onePixRoot);
   const taskStore = new FsTaskStore(tasksRoot);
   const checkpointStore = new FsCheckpointStore(tasksRoot);
   const eventStore = new FsEventStore(tasksRoot);

@@ -1,3 +1,7 @@
+import {open} from "node:fs/promises";
+import {NativeSourceClient} from "../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
+import {testRecordLeaseResolver} from "../../../tests/support/configure-record-lease.js";
+const nativeSource=new NativeSourceClient(testRecordLeaseResolver);
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,6 +26,7 @@ describe("ProjectPreviewProtocol", () => {
   let projectRoot = "";
   let target = "";
   let revision = 0;
+  let rootIdentity="",globalRootIdentity="";
   let now = Date.parse("2026-08-13T00:00:00.000Z");
 
   beforeEach(async () => {
@@ -30,12 +35,14 @@ describe("ProjectPreviewProtocol", () => {
     await mkdir(projectRoot);
     target = join(projectRoot, "frame.png");
     await writeFile(target, PNG);
+    await mkdir(join(temporaryRoot,"global"));
+    rootIdentity=await nativeSource.root(projectRoot);globalRootIdentity=await nativeSource.root(join(temporaryRoot,"global"));
     revision = 0;
     now = Date.parse("2026-08-13T00:00:00.000Z");
   });
 
   afterEach(async () => {
-    await rm(temporaryRoot, { force: true, recursive: true });
+    // Preserve this unit's original fixtures.
   });
 
   function project(): StoredProjectV1 {
@@ -44,7 +51,7 @@ describe("ProjectPreviewProtocol", () => {
       display_name: "Launch",
       project_id: PROJECT_ID,
       revision,
-      root_path: projectRoot,
+      root_path: projectRoot,root_identity:rootIdentity,
       schema_version: 1,
       updated_at: "2026-08-13T00:00:00.000Z",
     });
@@ -61,18 +68,20 @@ describe("ProjectPreviewProtocol", () => {
     };
     return new ProjectPreviewProtocol({
       clock: { now: () => new Date(now) },
-      globalWorkspaceRoot: join(temporaryRoot, "global"),
+      globalWorkspaceRoot: join(temporaryRoot, "global"),nativeSource,globalRootIdentity,
       nextPreviewId: () => PREVIEW_ID,
       projects,
       ...overrides,
     });
   }
 
+  async function nativeIdentity(){const original=await open(target,"r");try{return await nativeSource.inspect({root:projectRoot,rootIdentity,relativePath:"frame.png",kind:"file",original});}finally{await original.close();}}
   async function grant(current = protocol()) {
     const metadata = await import("node:fs/promises").then(({ lstat }) => lstat(target));
     const reference = await current.grant({
       digest: DIGEST,
       identity: { dev: metadata.dev, ino: metadata.ino, nlink: metadata.nlink, size: metadata.size },
+      native_identity:await nativeIdentity(),
       media_type: "image/png",
       node_id: "project_node_01k00000000000000000000000",
       relative_path: "frame.png",
@@ -147,6 +156,7 @@ describe("ProjectPreviewProtocol", () => {
     await expect(first.current.grant({
       digest: DIGEST,
       identity: { dev: metadata.dev, ino: metadata.ino, nlink: metadata.nlink, size: metadata.size },
+      native_identity:await nativeIdentity(),
       media_type: "image/png",
       node_id: "project_node_01k00000000000000000000000",
       relative_path: "frame.png",
@@ -202,13 +212,18 @@ describe("ProjectPreviewProtocol", () => {
 
   it("keeps issuing across substantially more than 1,024 expired ID epochs", async () => {
     let sequence = 0;
+    // This stress case targets ID quarantine capacity. Native admission/replacement
+    // is exercised by the other tests; avoid 2,600 redundant native processes.
+    const capturedIdentity=await nativeIdentity();
     const current = protocol({
+      nativeSource:{root:async()=>rootIdentity,openFile:async()=>({identity:capturedIdentity,rootIdentity,size:PNG.byteLength,sha256:DIGEST,stat:async()=>({identity:capturedIdentity,nlink:1 as const,size:PNG.byteLength,isFile:()=>true as const}),read:async(buffer,offset,length,position)=>{const bytes=PNG.subarray(position,position+length);buffer.set(bytes,offset);return{bytesRead:bytes.length};},verify:async()=>{},close:async()=>{}})},
       maxRecentIds: 8,
       nextPreviewId: () => `project_preview_${(sequence++).toString(36).padStart(26, "0")}`,
     });
 
+    const metadata=await import("node:fs/promises").then(({lstat})=>lstat(target));
     for (let index = 0; index < 1_300; index += 1) {
-      await grant(current);
+      await current.grant({digest:DIGEST,identity:{dev:metadata.dev,ino:metadata.ino,nlink:metadata.nlink,size:metadata.size},native_identity:capturedIdentity,media_type:"image/png",node_id:"project_node_01k00000000000000000000000",relative_path:"frame.png",scope:{kind:"project",project_id:PROJECT_ID},scope_revision:0,size:PNG.byteLength});
       now += 5 * 60_000;
     }
     expect(sequence).toBeLessThanOrEqual(1_300 * 2);
@@ -272,6 +287,7 @@ describe("ProjectPreviewProtocol", () => {
     await expect(current.grant({
       digest: DIGEST,
       identity: { dev: metadata.dev, ino: metadata.ino, nlink: metadata.nlink, size: metadata.size },
+      native_identity:await nativeIdentity(),
       media_type: "image/png",
       node_id: "project_node_01k00000000000000000000000",
       relative_path: "frame.mp4",

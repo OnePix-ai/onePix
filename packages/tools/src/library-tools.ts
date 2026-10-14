@@ -58,6 +58,7 @@ const readOutputSchema = z.strictObject({
 
 const mutationOutputSchema = z.strictObject({
   approval_id: recordIdSchema.optional(),
+  deleted: z.literal(true).optional(),
   record_id: recordIdSchema.optional(),
   revision: z.int().nonnegative().optional(),
   status: z.enum(["applied", "approval_required", "conflict", "invalid"]),
@@ -90,6 +91,7 @@ export type AgentLibraryMutationInput =
 
 export type AgentLibraryMutationOutput =
   | { readonly record_id: string; readonly revision: number; readonly status: "applied" }
+  | { readonly deleted: true; readonly record_id: string; readonly status: "applied" }
   | { readonly approval_id: string; readonly status: "approval_required" }
   | { readonly record_id: string; readonly status: "conflict" | "invalid" };
 
@@ -251,9 +253,27 @@ function ownedDraftInput(input: LibraryDraftUpsertToolInput): AgentLibraryMutati
   });
 }
 
-function ownedMutationOutput(value: unknown): AgentLibraryMutationOutput {
+function ownedMutationOutput(
+  value: unknown,
+  operation: AgentLibraryMutationInput["operation"],
+): AgentLibraryMutationOutput {
   const parsed = mutationOutputSchema.safeParse(value);
   if (!parsed.success) throw new Error("Invalid Agent library response");
+  if (
+    operation === "delete" &&
+    parsed.data.status === "applied" &&
+    parsed.data.deleted === true &&
+    parsed.data.record_id !== undefined &&
+    parsed.data.revision === undefined &&
+    parsed.data.approval_id === undefined
+  ) {
+    return Object.freeze({
+      deleted: true,
+      record_id: parsed.data.record_id,
+      status: "applied" as const,
+    });
+  }
+  if (parsed.data.deleted !== undefined) throw new Error("Invalid Agent library response");
   if (
     parsed.data.status === "applied" &&
     parsed.data.record_id !== undefined &&
@@ -344,7 +364,7 @@ export function createLibraryToolDefinitions(portValue: AgentLibraryManagementPo
     async execute(input: LibraryDraftUpsertToolInput, context: ToolContext) {
       context.cancellation.throwIfAborted();
       const mutation = ownedDraftInput(input);
-      const output = ownedMutationOutput(await port.mutate(mutation));
+      const output = ownedMutationOutput(await port.mutate(mutation), mutation.operation);
       await context.trace.emit({
         operation: mutation.operation,
         record_id: mutation.record_id,
@@ -370,7 +390,7 @@ export function createLibraryToolDefinitions(portValue: AgentLibraryManagementPo
         operation: input.operation,
         record_id: input.record_id,
       });
-      const output = ownedMutationOutput(await port.mutate(scopeFreeInput));
+      const output = ownedMutationOutput(await port.mutate(scopeFreeInput), scopeFreeInput.operation);
       await context.trace.emit({
         operation: input.operation,
         record_id: input.record_id,

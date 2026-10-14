@@ -59,6 +59,7 @@ export interface AgentPlanningPreparerPort {
   prepare(
     goal: AgentGoalRequestV1,
     agentSessionId: string,
+    options?:{readonly signal:AbortSignal},
   ): Promise<PreparedAgentPlanningContext>;
 }
 

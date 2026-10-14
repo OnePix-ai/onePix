@@ -1,3 +1,5 @@
+import type { ProductionPhasePort } from "@onepix/application";
+import type { FullPipelineCompositionPort } from "../full-pipeline-composition.js";
 import type {
   AssetBasedInputV2,
   Clock,
@@ -40,7 +42,7 @@ export interface AssetBasedScriptPlanRequest {
 
 export interface AssetBasedSpeechSynthesisRequest
   extends Omit<SpeechSynthesisRequest, "selection"> {
-  readonly selection: AssetBasedInputV2["speech"]["selection"];
+  readonly selection: NonNullable<AssetBasedInputV2["speech"]>["selection"];
   readonly workflow_key: string;
 }
 
@@ -76,6 +78,7 @@ export interface AssetBasedTemplatePort {
 }
 
 export interface AssetBasedPlanningServices {
+  readonly composition?: FullPipelineCompositionPort;
   readonly analysis: AssetBasedAnalysisPort;
   readonly templates: AssetBasedTemplatePort;
   readonly workspace: AssetBasedWorkspacePort;
@@ -88,6 +91,7 @@ export interface AssetBasedPlanningRuntime {
 
 export interface AssetBasedPublishedArtifact {
   readonly artifact: ArtifactRef;
+  readonly generation_proof?: import("@onepix/application").PipelineProducedInputEvidence["proof"] | undefined;
   readonly path: RelativeArtifactPath;
   readonly size: number;
 }
@@ -111,6 +115,9 @@ export interface AssetBasedMaterializeVisualRequest {
 }
 
 export interface AssetBasedAnimationRequest {
+  readonly reference_source_receipt?:ResourceRef;
+  readonly reference_proof?:import("@onepix/application").PipelineProducedInputEvidence["proof"];
+  readonly driving_audio_proof?:import("@onepix/application").PipelineProducedInputEvidence["proof"];
   readonly driving_audio: ArtifactRef | null;
   readonly duration_seconds: number;
   readonly frame_index: number;
@@ -141,6 +148,8 @@ export interface AssetBasedComposeSceneRequest {
 }
 
 export interface AssetBasedTailFrameRequest {
+  readonly video_proof?:import("@onepix/application").PipelineProducedInputEvidence["proof"];
+  readonly video_source_receipt?:ResourceRef;
   readonly frame_index: number;
   readonly output: IntendedArtifact;
   readonly task_id: TaskId;
@@ -176,6 +185,7 @@ export interface AssetBasedMediaPort {
   concatAudio(
     job: Extract<MediaJob, { readonly kind: "concatAudio" }>,
     signal: AbortSignal,
+    production?:{readonly frame_index:number;readonly inputs:readonly import("@onepix/application").PipelineProducedInputEvidence[]},
   ): Promise<AssetBasedMeasuredPublishedArtifact>;
   concat(
     job: Extract<MediaJob, { readonly kind: "concat" }>,
@@ -192,11 +202,14 @@ export interface AssetBasedMediaPort {
 }
 
 export interface AssetBasedProductionServices {
+  readonly capabilities?: import("../standard/services.js").StandardCapabilityPort;
+  readonly composition?: FullPipelineCompositionPort;
   readonly assets: AssetBasedAssetPort;
   readonly media: Pick<AssetBasedMediaPort, "concatAudio">;
 }
 
 export interface AssetBasedPostProductionServices {
+  readonly composition?: FullPipelineCompositionPort;
   readonly media: Pick<AssetBasedMediaPort, "concat" | "mixBgm" | "probe">;
 }
 
@@ -214,10 +227,14 @@ export interface AssetBasedPersistencePort {
 }
 
 export interface AssetBasedFinalizationServices {
+  readonly composition?: FullPipelineCompositionPort;
   readonly persistence: AssetBasedPersistencePort;
 }
 
 export interface AssetBasedServices {
+  readonly capabilities?: import("../standard/services.js").StandardCapabilityPort;
+  readonly productionPhase?: ProductionPhasePort;
+  readonly composition?: FullPipelineCompositionPort;
   readonly analysis: AssetBasedAnalysisPort;
   readonly assets: AssetBasedAssetPort;
   readonly clock: Clock;

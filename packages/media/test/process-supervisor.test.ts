@@ -1,3 +1,4 @@
+import { runtimeDecoders, runtimeEncoders, runtimeFilters, runtimeVerifiedFormats } from "../src/node/runtime-capabilities.js";
 import {
   spawn as spawnChild,
   type ChildProcessWithoutNullStreams,
@@ -1811,21 +1812,7 @@ function runtimeUsingNode(): VerifiedFfmpegRuntime {
     ffmpegPath: process.execPath,
     ffprobePath: process.execPath,
     metadata: Object.freeze({
-      capabilities: Object.freeze({
-        decoders: Object.freeze(["aac", "h264"] as const),
-        encoders: Object.freeze(["aac", "libx264"] as const),
-        ffprobeJson: true as const,
-        filters: Object.freeze([
-          "aloop",
-          "amix",
-          "apad",
-          "atrim",
-          "overlay",
-          "pad",
-          "scale",
-        ] as const),
-        formats: Object.freeze(["image2", "mp4"] as const),
-      }),
+      capabilities: Object.freeze({ decoders: runtimeDecoders, encoders: runtimeEncoders, ffprobeJson: true as const, filters: runtimeFilters, formats: runtimeVerifiedFormats }),
       ffmpegVersion: "8.0.1" as const,
       ffprobeVersion: "8.0.1" as const,
       provider: "development-cache" as const,

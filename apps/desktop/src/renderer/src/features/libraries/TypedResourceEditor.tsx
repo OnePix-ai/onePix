@@ -1,0 +1,235 @@
+import { useEffect, useRef, useState } from "react";
+import { creationStageSchema, sameResourceRevision, styleProfileBodySchema, type ResourceDescriptor, type ResourceRevisionRef, type ResourceScope, type StyleProfileBody } from "@onepix/domain";
+import { skillResourceBodySchema, type SkillResourceBody } from "@onepix/library-management";
+import type { SettingsResourceAction, SettingsResourceValue } from "@onepix/contracts";
+import { useI18n } from "../../localization/LocaleProvider.js";
+import { readSettingsBody, settingsCall, type ResourceSettingsProps, type SettingsRecord } from "./ResourceSettingsData.js";
+
+type Kind = "skill" | "style";
+type Body = SkillResourceBody | StyleProfileBody;
+interface Props extends Pick<ResourceSettingsProps, "api" | "projects"> {
+  readonly kind: Kind;
+  readonly record?: SettingsRecord;
+  readonly scope: ResourceScope;
+  readonly busy: boolean;
+  readonly mutate: (scope: ResourceScope, action: SettingsResourceAction) => Promise<boolean>;
+  readonly onSaved: () => void;
+  readonly onUseStyle?: (ref: NonNullable<import("@onepix/domain").TaskSourceSelections["styles"]>[number]) => void;
+}
+const defaultSkill = (id: string): SkillResourceBody => skillResourceBodySchema.parse({
+  schema_version: 1,
+  manifest: { schema_version: 2, id, version: "1.0.0", description: "Describe when and how to use this method", capabilities: ["text"], dependencies: { commands: [], skills: [] }, permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] }, execution: { worker_role: "editor", max_turns: 1, max_retries: 0, completion_artifact_kinds: ["text"] } },
+  markdown: `---\nname: ${id}\ndescription: Describe when and how to use this method\n---\nWrite the method instructions here.`, files: [], resource_dependencies: [],
+  examples: [{ id: "case.one", input: "Example input", execution: { kind: "text" }, criteria: [{ id: "result", instruction: "Describe the expected result" }] }],
+});
+const bodyFor = (kind: Kind, record: SettingsRecord | undefined, id: string): Body | undefined => record ? kind === "skill" ? skillResourceBodySchema.safeParse(record.body).data : styleProfileBodySchema.safeParse(record.body).data : kind === "skill" ? defaultSkill(id) : undefined;
+function nextDraftId(prefix:string,existing:readonly string[]){let index=1;while(existing.includes(`${prefix}.${index}`))index++;return `${prefix}.${index}`;}
+
+export function TypedResourceEditor({ api, projects, kind, record, scope: initialScope, busy: requestBusy, mutate, onSaved, onUseStyle }: Props) {
+  const { t } = useI18n();
+  const initialId = record?.descriptor.ref.id ?? `${kind}.user-${Date.now().toString(36)}`;
+  const [base, setBase] = useState(record?.descriptor);
+  const [id, setId] = useState(initialId);
+  const [name, setName] = useState(record?.descriptor.name ?? "");
+  const [summary, setSummary] = useState(record?.descriptor.summary ?? "");
+  const [condition, setCondition] = useState(record?.descriptor.applicability.condition ?? "");
+  const [stages, setStages] = useState<readonly (typeof creationStageSchema.options)[number][]>(record?.descriptor.applicability.stages ?? []);
+  const [scope, setScope] = useState<ResourceScope>(record?.descriptor.ref.scope ?? initialScope);
+  const [body, setBody] = useState<Body | undefined>(() => bodyFor(kind, record, initialId));
+  const [advanced, setAdvanced] = useState(false);
+  const [advancedJson, setAdvancedJson] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const [error, setError] = useState<string>();
+  const [cloneId, setCloneId] = useState("");
+  const [history, setHistory] = useState<ResourceRevisionRef[]>();
+  const [historyRef, setHistoryRef] = useState<ResourceRevisionRef>();
+  const [historyText, setHistoryText] = useState("");
+  const [fileText, setFileText] = useState("");
+  const [dependencyQuery,setDependencyQuery]=useState("");
+  const [dependencyCandidates,setDependencyCandidates]=useState<ResourceDescriptor[]>([]);
+  const [preview, setPreview] = useState<Extract<SettingsResourceValue,{kind:"style_preview_media"}>>();
+  const [previewState, setPreviewState] = useState<"idle"|"loading"|"ready"|"error">("idle");
+  const generation = useRef(0);
+  const locked = Boolean(base?.system_protected || base && !base.allowed_operations.includes("update"));
+  const busy = requestBusy || Boolean(!dirty && record && base && (record.descriptor.ref.digest !== base.ref.digest || record.descriptor.state_revision !== base.state_revision));
+  const loadCurrent = () => {
+    if (!record) return;
+    setBase(record.descriptor); setId(record.descriptor.ref.id); setName(record.descriptor.name);
+    setSummary(record.descriptor.summary); setCondition(record.descriptor.applicability.condition);
+    setStages(record.descriptor.applicability.stages); setScope(record.descriptor.ref.scope);
+    setBody(bodyFor(kind, record, record.descriptor.ref.id)); setAdvancedJson(""); setFileText("");
+  };
+  useEffect(() => { if (!dirty) loadCurrent(); }, [record]);
+  useEffect(() => () => { generation.current++; }, []);
+  const changed = (update: () => void) => { setDirty(true); update(); };
+  // Editing is a loose draft: empty intermediate values remain visible and only save validates.
+  const updateSkill = (update: (current: SkillResourceBody) => SkillResourceBody) => changed(() => setBody(current => update(current as SkillResourceBody)));
+  const updateStyle = (update: (current: StyleProfileBody) => StyleProfileBody) => changed(() => setBody(current => update(current as StyleProfileBody)));
+  const method = kind === "skill" ? body as SkillResourceBody | undefined : undefined;
+  const style = kind === "style" ? body as StyleProfileBody | undefined : undefined;
+  const previewKey = kind === "style" && base?.status.projection.state === "ready" && base.status.projection.manifest_ref && base.status.effective_ref && sameResourceRevision(base.ref,base.status.effective_ref) ? `${base.ref.digest}:${base.status.projection.manifest_ref.digest}` : undefined;
+  const loadPreview = async (ref: ResourceRevisionRef, token: number) => {
+    setPreviewState("loading"); setPreview(undefined);
+    try {
+      const result=await settingsCall(api,ref.scope,{kind:"style_preview_media",ref:{...ref,kind:"style"}});
+      if(token!==generation.current)return;
+      if(result.kind!=="style_preview_media")throw Error("Style preview access was not granted");
+      setPreview(result);setPreviewState("ready");
+    }catch(failure){if(token===generation.current){setPreviewState("error");setError(String(failure));}}
+  };
+  useEffect(() => {
+    const token=++generation.current;
+    if(!previewKey || !base){setPreview(undefined);setPreviewState("idle");return;}
+    void loadPreview(base.ref,token);
+    return()=>{generation.current++;};
+  },[previewKey,api]);
+  const operation = (value: ResourceDescriptor["allowed_operations"][number]) => base?.allowed_operations.includes(value) ?? false;
+  const toggleAdvanced = () => {
+    if (!advanced) { setAdvancedJson(JSON.stringify(body, null, 2)); setAdvanced(true); setError(undefined); return; }
+    try {
+      const candidate: unknown = JSON.parse(advancedJson);
+      setBody(kind === "skill" ? skillResourceBodySchema.parse(candidate) : styleProfileBodySchema.parse(candidate));
+      setAdvanced(false); setAdvancedJson(""); setError(undefined); setDirty(true);
+    } catch (failure) { setError(String(failure)); }
+  };
+  const save = async () => {
+    if (busy || locked) return;
+    try {
+      const source = advanced && advancedJson.trim() ? JSON.parse(advancedJson) as unknown : body;
+      const parsed = kind === "skill" ? skillResourceBodySchema.parse(source) : styleProfileBodySchema.parse(source);
+      const fields = { name, summary, applicability: { stages: [...stages], tags: base?.applicability.tags ?? [], languages: base?.applicability.languages ?? [], condition } };
+      const action: SettingsResourceAction = kind === "skill" ? { kind: "save_skill", id, expected_revision: base?.ref.revision ?? null, fields, body: parsed as SkillResourceBody } : { kind: "save_style", id, expected_revision: base?.ref.revision ?? null, fields, body: parsed as StyleProfileBody };
+      if (await mutate(scope, action)) { setDirty(false); onSaved(); }
+    } catch (failure) { setError(String(failure)); }
+  };
+  const lifecycle = async (action: "validate" | "rebuild_projection" | "trash" | "restore") => {
+    if (!base) return;
+    await mutate(scope, { kind: "lifecycle", resource_kind: kind, id, expected_revision: base.ref.revision, expected_state_revision: base.state_revision, action });
+  };
+  const changeDefault = async (target: ResourceRevisionRef | null) => {
+    if (!base) return;
+    try {
+      const value = await settingsCall(api, scope, { kind: "get_default", resource_kind: kind });
+      if (value.kind !== "get_default") throw Error("recovery_required");
+      const displayed = base.default_bindings.find(binding => binding.kind === kind && binding.purpose === "creation");
+      if (target === null && (!displayed?.target || !value.binding?.target || displayed.revision !== value.binding.revision || !sameResourceRevision(displayed.target, value.binding.target))) throw Error("revision_conflict");
+      await mutate(scope, { kind: "set_default", resource_kind: kind, expected_revision: value.binding?.revision ?? null, target });
+    } catch (failure) { setError(String(failure)); }
+  };
+  const readHistory = async () => {
+    if (!base) return;
+    try {
+      const refs: ResourceRevisionRef[] = []; let cursor: Extract<SettingsResourceAction, {kind:"history"}>["cursor"];
+      for (let page = 0; page < 128; page++) {
+        const result = await settingsCall(api, scope, { kind: "history", identity: { kind, id, scope }, ...(cursor ? { cursor } : {}) });
+        if (result.kind !== "history") throw Error("recovery_required");
+        refs.push(...result.page.items);
+        if (!result.page.next_cursor) break;
+        if (page === 127 || cursor && result.page.next_cursor.offset <= cursor.offset) throw Error("cursor_invalid");
+        cursor = result.page.next_cursor;
+      }
+      setHistory(refs);
+    } catch (failure) { setError(String(failure)); }
+  };
+  const readFile = async (path: string) => {
+    if (!base) return;
+    const epoch = ++generation.current;
+    try {
+      let text = "", offset = 0;
+      for (let page = 0; page < 64; page++) {
+        const result = await settingsCall(api, scope, { kind: "read_skill_file", ref: { ...base.ref, kind: "skill" }, path, offset, limit: 65536 });
+        if (epoch !== generation.current) return;
+        if (result.kind !== "read_skill_file" || result.page.offset !== offset) throw Error("recovery_required");
+        text += result.page.text;
+        if (result.page.next_offset === undefined) { setFileText(text); return; }
+        if (result.page.next_offset <= offset) throw Error("cursor_invalid");
+        offset = result.page.next_offset;
+      }
+      throw Error("recovery_required");
+    } catch (failure) { if (epoch === generation.current) setError(String(failure)); }
+  };
+  const findDependencies=async()=>{
+    try{
+      const value=await settingsCall(api,scope,{kind:"list",resource_kind:"skill",query:dependencyQuery,lifecycle:"live"});
+      if(value.kind!=="list")throw Error("recovery_required");
+      setDependencyCandidates(value.page.items.filter(item=>item.ref.kind==="skill"&&Boolean(item.status.effective_ref)));
+    }catch(failure){setError(String(failure));}
+  };
+  const addDependency=async(descriptor:ResourceDescriptor)=>{
+    const ref=descriptor.status.effective_ref;
+    if(!ref||ref.kind!=="skill"||ref.id===id&&JSON.stringify(ref.scope)===JSON.stringify(scope))return;
+    try{
+      const dependency=await readSettingsBody(api,ref);
+      if(!("manifest" in dependency))throw Error("Selected dependency is not a Skill Bundle V2");
+      updateSkill(current=>{
+        if(current.resource_dependencies.some(existing=>sameResourceRevision(existing,ref))||current.manifest.dependencies.skills.some(existing=>existing.id===dependency.manifest.id))return current;
+        return {...current,resource_dependencies:[...current.resource_dependencies,ref],manifest:{...current.manifest,dependencies:{...current.manifest.dependencies,skills:[...current.manifest.dependencies.skills,{id:dependency.manifest.id,version:dependency.manifest.version}]}}};
+      });
+      setDependencyCandidates([]);setDependencyQuery("");
+    }catch(failure){setError(String(failure));}
+  };
+  return <form aria-label={kind === "skill" ? t("skill.details") : t("renderStyles.previewHeading")} className="library-detail-form typed-resource-editor" onSubmit={event => { event.preventDefault(); void save(); }}>
+    {base ? <div className="library-detail-state"><p>{t("resourceSettings.status", { revision: base.ref.revision, validation: base.status.validation.state, projection: base.status.projection.state })}</p><p>{base.status.effective_ref ? t("resourceSettings.effective", { revision: base.status.effective_ref.revision }) : t("resourceSettings.candidate")}</p><p>{t("resourceSettings.origin", { origin: base.origin })}</p>{base.status.validation.issues.concat(base.status.projection.issues).map(issue => <p key={issue}>{issue}</p>)}</div> : null}
+    {kind==="skill"?record?.skill_trial_issues?.map(issue=><p className="library-detail-state" key={issue}>{issue}</p>):null}
+    {kind==="skill"&&record?.skill_trials?.length?<section className="library-detail-state" aria-label={t("skill.trialEvidence")}>{record.skill_trials.map(trial=><div key={trial.trial_id}><p>{t("skill.trialStatus",{state:trial.state})}</p><p>{trial.trial_id} · @{trial.candidate_ref.revision}</p>{trial.issues.map(issue=><p key={issue}>{issue}</p>)}{trial.evidence.map(item=><p key={item.action_event_id}>{item.command} · {item.status}<br/><code>{item.action_event_id}</code></p>)}</div>)}</section>:null}
+    {!base ? <label>{t(kind === "skill" ? "skill.id" : "renderStyles.field.name")}<input className="library-control" value={id} required onChange={event => { const value = event.target.value; changed(() => { setId(value); if (kind === "skill") setBody(current => current ? { ...current, manifest: { ...(current as SkillResourceBody).manifest, id: value }, markdown: (current as SkillResourceBody).markdown.replace(/^name: .*$/mu, `name: ${value}`) } as SkillResourceBody : current); }); }} /></label> : null}
+    <label>{t("memory.name")}<input className="library-control" value={name} required disabled={busy || locked} onChange={event => changed(() => setName(event.target.value))} /></label>
+    <label>{t("resourceSettings.summary")}<input className="library-control" value={summary} disabled={busy || locked} onChange={event => changed(() => setSummary(event.target.value))} /></label>
+    <label>{t("resourceSettings.applicability")}<input className="library-control" value={condition} disabled={busy || locked} onChange={event => changed(() => setCondition(event.target.value))} /></label>
+    <fieldset className="typed-resource-stages" disabled={busy || locked}><legend>{t("skill.stages")}</legend><div className="typed-resource-stages-options">{creationStageSchema.options.map(stage => <label key={stage}><input type="checkbox" checked={stages.includes(stage)} onChange={event => changed(() => setStages(current => event.target.checked ? [...current, stage] : current.filter(value => value !== stage)))} />{t(`skill.stage.${stage}`)}</label>)}</div></fieldset>
+    <label>{t("library.scope")}<select className="library-control" disabled={Boolean(base) || busy} value={scope.kind === "global" ? "global" : `project:${scope.project_id}`} onChange={event => changed(() => setScope(event.target.value === "global" ? { kind: "global" } : { kind: "project", project_id: event.target.value.slice(8) }))}><option value="global">{t("library.scope.global")}</option>{projects.map(project => <option key={project.project_id} value={`project:${project.project_id}`}>{project.display_name}</option>)}</select></label>
+    {method ? <>
+      <label>{t("skill.version")}<input className="library-control" value={method.manifest.version} disabled={busy || locked || advanced} onChange={event => updateSkill(current => ({ ...current, manifest: { ...current.manifest, version: event.target.value } }))} /></label>
+      <label>{t("skill.description")}<input className="library-control" value={method.manifest.description} disabled={busy || locked || advanced} onChange={event => updateSkill(current => ({ ...current, manifest: { ...current.manifest, description: event.target.value } }))} /></label>
+      <label>{t("skill.instructions")}<textarea rows={8} value={method.markdown} disabled={busy || locked || advanced} onChange={event => updateSkill(current => ({ ...current, markdown: event.target.value }))} /></label>
+      <fieldset disabled={busy || locked || advanced}>
+        <legend>{t("skill.examples")}</legend>
+        {method.examples.map((example,index)=><div className="typed-resource-example" key={index}>
+          <label>{t("skill.exampleId")}<input className="library-control" value={example.id} onChange={event=>updateSkill(current=>({...current,examples:current.examples.map((value,at)=>at===index?{...value,id:event.target.value}:value)}))}/></label>
+          <label>{t("skill.exampleInput")}<textarea rows={2} value={example.input} onChange={event=>updateSkill(current=>({...current,examples:current.examples.map((value,at)=>at===index?{...value,input:event.target.value}:value)}))}/></label>
+          <label><input type="checkbox" checked={example.execution?.kind==="text"} onChange={event=>updateSkill(current=>({...current,examples:current.examples.map((value,at)=>at===index?{...value,...(event.target.checked?{execution:{kind:"text" as const}}:{execution:undefined})}:value)}))}/>{t("skill.textCase")}</label>
+          {example.criteria.map((criterion,criterionIndex)=><div key={criterionIndex}>
+            <label>{t("skill.criterionId")}<input className="library-control" value={criterion.id} onChange={event=>updateSkill(current=>({...current,examples:current.examples.map((value,at)=>at===index?{...value,criteria:value.criteria.map((entry,atCriterion)=>atCriterion===criterionIndex?{...entry,id:event.target.value}:entry)}:value)}))}/></label>
+            <label>{t("skill.criterion")}<input className="library-control" value={criterion.instruction} onChange={event=>updateSkill(current=>({...current,examples:current.examples.map((value,at)=>at===index?{...value,criteria:value.criteria.map((entry,atCriterion)=>atCriterion===criterionIndex?{...entry,instruction:event.target.value}:entry)}:value)}))}/></label>
+            <button type="button" disabled={example.criteria.length<=1} onClick={()=>updateSkill(current=>({...current,examples:current.examples.map((value,at)=>at===index?{...value,criteria:value.criteria.filter((_,atCriterion)=>atCriterion!==criterionIndex)}:value)}))}>{t("skill.removeCriterion")}</button>
+          </div>)}
+          <button type="button" disabled={example.criteria.length>=8} onClick={()=>updateSkill(current=>({...current,examples:current.examples.map((value,at)=>at===index?{...value,criteria:[...value.criteria,{id:nextDraftId("criterion",value.criteria.map(entry=>entry.id)),instruction:"Expected result"}]}:value)}))}>{t("skill.addCriterion")}</button>
+          <button type="button" disabled={method.examples.length<=1} onClick={()=>updateSkill(current=>({...current,examples:current.examples.filter((_,at)=>at!==index)}))}>{t("skill.removeExample")}</button>
+        </div>)}
+        <button type="button" disabled={method.examples.length>=16} onClick={()=>updateSkill(current=>({...current,examples:[...current.examples,{id:nextDraftId("case",current.examples.map(example=>example.id)),input:"Example input",execution:{kind:"text"},criteria:[{id:"result",instruction:"Expected result"}]}]}))}>{t("skill.addExample")}</button>
+      </fieldset>
+      <fieldset disabled={busy || locked || advanced}>
+        <legend>{t("skill.dependencies")}</legend>
+        {method.resource_dependencies.map((ref,index)=><div key={JSON.stringify(ref)}>
+          <span>{ref.id} @{ref.revision} · {method.manifest.dependencies.skills[index]?.version}</span>
+          <button type="button" onClick={()=>updateSkill(current=>({...current,resource_dependencies:current.resource_dependencies.filter((_,at)=>at!==index),manifest:{...current.manifest,dependencies:{...current.manifest.dependencies,skills:current.manifest.dependencies.skills.filter((_,at)=>at!==index)}}}))}>{t("skill.removeDependency")}</button>
+        </div>)}
+        <label>{t("skill.findDependency")}<input className="library-control" value={dependencyQuery} onChange={event=>setDependencyQuery(event.target.value)}/></label>
+        <button type="button" onClick={()=>void findDependencies()}>{t("skill.searchDependency")}</button>
+        {dependencyCandidates.map(descriptor=><button key={JSON.stringify(descriptor.ref)} type="button" disabled={!descriptor.status.effective_ref||descriptor.ref.id===id} onClick={()=>void addDependency(descriptor)}>{descriptor.name} @{descriptor.status.effective_ref?.revision}</button>)}
+      </fieldset>
+      <p>{t("skill.files")}: {method.files.length}</p>
+      {method.files.map((file,index)=><div key={file.path}><button type="button" onClick={()=>void readFile(file.path)}>{file.path}</button><button type="button" disabled={busy||locked||advanced} onClick={()=>updateSkill(current=>({...current,files:current.files.filter((_,at)=>at!==index)}))}>{t("skill.removeFile")}</button></div>)}
+      {fileText?<pre>{fileText}</pre>:null}
+    </> : null}
+    {style ? <><label>{t("renderStyles.field.description")}<textarea rows={4} value={style.description} disabled={busy || locked || advanced} onChange={event => updateStyle(current => ({ ...current, description: event.target.value }))} /></label><label>{t("renderStyles.field.useCases")}<input className="library-control" value={style.guidance.intent.use_cases.join(", ")} disabled={busy || locked || advanced} onChange={event => updateStyle(current => ({ ...current, guidance: { ...current.guidance, intent: { ...current.guidance.intent, use_cases: event.target.value.split(",").map(value => value.trim()).filter(Boolean) } } }))} /></label>{(["accent", "ink", "muted", "surface"] as const).map(color => <label key={color}>{color}<input type="color" value={style.rules.colors[color]} disabled={busy || locked || advanced} onChange={event => updateStyle(current => ({ ...current, rules: { ...current.rules, colors: { ...current.rules.colors, [color]: event.target.value.toUpperCase() } } }))} /></label>)}<p>{t("skill.files")}: {style.guidance.reference_images.length} · {t("renderStyles.field.font")}: {style.rules.fonts.length}</p><div className="render-style-preview-media" data-testid="style-preview-media">{previewState==="loading"?<p role="status">{t("common.loading")}</p>:null}{preview?<><video controls preload="metadata" poster={preview.thumbnail.url} src={preview.video.url} onError={()=>setPreviewState("error")}/><button type="button" onClick={()=>{if(base)void loadPreview(base.ref,++generation.current);}}>{t("resourceSettings.refresh")}</button></>:null}{previewState==="error"?<p role="alert">{t("renderStyles.previewMediaUnavailable")}</p>:null}{!previewKey?<p>{t("renderStyles.previewNotReady")}</p>:null}</div></> : null}
+    {body ? <div className="typed-resource-advanced"><button type="button" aria-expanded={advanced} onClick={toggleAdvanced}>{t("skill.advancedJson")}</button>{advanced ? <textarea aria-label={t("skill.advancedJson")} rows={12} value={advancedJson} disabled={busy || locked} onChange={event => changed(() => setAdvancedJson(event.target.value))} /> : null}</div> : null}
+    {error ? <p className="library-error" role="alert">{error}</p> : null}
+    {dirty && record && base && (record.descriptor.ref.digest !== base.ref.digest || record.descriptor.state_revision !== base.state_revision) ? <div className="library-conflict" role="alert"><p>{t("resourceSettings.changed")}</p><button type="button" onClick={() => setBase(record.descriptor)}>{t("memory.keepDraft")}</button><button type="button" onClick={() => { setDirty(false); loadCurrent(); }}>{t("memory.useCurrent")}</button></div> : null}
+    <div className="library-dialog-actions typed-resource-actions">
+      {!locked && body ? <button className="action-button library-control" type="submit" disabled={busy}>{t("common.save")}</button> : null}
+      {operation("validate") ? <button type="button" disabled={busy || dirty} onClick={() => void lifecycle("validate")}>{t("resourceSettings.validate")}</button> : null}
+      {kind==="style" && base?.system_protected && !previewKey ? <button type="button" disabled={busy||dirty} onClick={()=>void mutate(scope,{kind:"prepare_system",ref:{...base.ref,kind:"style"}})}>{t("renderStyles.previewHeading")}</button> : null}
+      {operation("rebuild_projection") ? <button type="button" disabled={busy || dirty} onClick={() => void lifecycle("rebuild_projection")}>{t("renderStyles.previewHeading")}</button> : null}
+      {operation("set_enabled") && base ? <button type="button" disabled={busy || dirty} onClick={() => void mutate(scope, { kind: "set_enabled", resource_kind: kind, id, expected_revision: base.ref.revision, expected_state_revision: base.state_revision, enabled: !base.status.requested_enabled })}>{t(base.status.requested_enabled ? "resourceSettings.disable" : "resourceSettings.enable")}</button> : null}
+      {operation("trash") && base?.status.lifecycle === "live" ? <button type="button" disabled={busy || dirty} onClick={() => void lifecycle("trash")}>{t("resourceSettings.trash")}</button> : null}
+      {operation("restore") ? <button type="button" disabled={busy} onClick={() => void lifecycle("restore")}>{t("resourceSettings.restore")}</button> : null}
+      {base ? <button type="button" disabled={busy} onClick={() => void readHistory()}>{t("resourceSettings.history")}</button> : null}
+      {operation("set_default") && base?.status.effective_ref ? <button type="button" disabled={busy || dirty} onClick={() => void changeDefault(base.status.effective_ref!)}>{t("resourceSettings.default")}</button> : null}
+      {base?.default_bindings.length ? <button type="button" disabled={busy || dirty} onClick={() => void changeDefault(null)}>{t("resourceSettings.clearDefault")}</button> : null}
+      {kind === "style" && onUseStyle && base?.status.effective_ref && sameResourceRevision(base.ref, base.status.effective_ref) ? <button type="button" disabled={busy || dirty} onClick={() => onUseStyle({...base.ref,kind:"style"})}>{t("renderStyles.use")}</button> : null}
+    </div>
+    {operation("clone") && base ? <div className="library-dialog-actions"><label>{t("resourceSettings.cloneId")}<input className="library-control" value={cloneId} onChange={event => setCloneId(event.target.value)} /></label><button type="button" disabled={busy || !cloneId.trim()} onClick={() => void mutate(scope, { kind: "clone", id: cloneId, source: base.ref })}>{t("resourceSettings.clone")}</button></div> : null}
+    {history ? <div><h3>{t("resourceSettings.history")}</h3>{history.map(ref => <button key={`${ref.revision}:${ref.digest}`} type="button" onClick={() => void readSettingsBody(api, ref).then(value => { setHistoryRef(ref); setHistoryText(JSON.stringify(value, null, 2)); }).catch(failure => setError(String(failure)))}>{ref.revision} · {ref.digest.slice(0, 12)}</button>)}{historyText ? <pre>{historyText}</pre> : null}{historyRef && base && !locked ? <button type="button" disabled={busy || dirty} onClick={() => void mutate(scope, { kind: "restore_version", resource_kind: kind, id, expected_revision: base.ref.revision, expected_state_revision: base.state_revision, source: historyRef })}>{t("resourceSettings.restoreVersion")}</button> : null}</div> : null}
+  </form>;
+}

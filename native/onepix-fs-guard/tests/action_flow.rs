@@ -45,7 +45,7 @@ fn publishes_multi_chunk_multi_artifact_and_zero_byte_with_exact_actions() {
     let mut m = ProtocolMachine::new();
     assert!(matches!(
         output(
-            m.accept(frame(0, r#""type":"hello","protocol_version":"1.1""#))
+            m.accept(frame(0, r#""type":"hello","protocol_version":"2.0""#))
                 .unwrap()
         ),
         OutputFrame::Ready {
@@ -53,7 +53,7 @@ fn publishes_multi_chunk_multi_artifact_and_zero_byte_with_exact_actions() {
             ..
         }
     ));
-    let lease=m.accept(frame(1,&format!(r#""type":"publish","project_id":"p","task_id":"t","attempt_id":"a","expected_revision":1,"slot":0,"manifest_sha256":"{digest}""#))).unwrap();
+    let lease=m.accept(frame(1,&format!(r#""type":"publish","project_id":"p","task_id":"t","output_owner_task_id":"t","attempt_id":"a","expected_revision":1,"slot":0,"manifest_sha256":"{digest}""#))).unwrap();
     let lt = token(&lease);
     assert!(matches!(
         output(
@@ -199,9 +199,9 @@ fn duplicate_terminal_input_and_ack_close() {
         let arts = [artifact(0, "x", &[])];
         let digest = canonical_manifest_sha256(&arts);
         let mut m = ProtocolMachine::new();
-        m.accept(frame(0, r#""type":"hello","protocol_version":"1.1""#))
+        m.accept(frame(0, r#""type":"hello","protocol_version":"2.0""#))
             .unwrap();
-        let l=m.accept(frame(1,&format!(r#""type":"publish","project_id":"p","task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"{digest}""#))).unwrap();
+        let l=m.accept(frame(1,&format!(r#""type":"publish","project_id":"p","task_id":"t","output_owner_task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"{digest}""#))).unwrap();
         m.ack(ActionResult::LeaseAcquired {
             token: token(&l),
             root_identity: "r".into(),
@@ -249,14 +249,14 @@ fn exact_committed_probe_is_a_read_only_terminal_protocol_action() {
     let mut machine = ProtocolMachine::new();
     output(
         machine
-            .accept(frame(0, r#""type":"hello","protocol_version":"1.1""#))
+            .accept(frame(0, r#""type":"hello","protocol_version":"2.0""#))
             .unwrap(),
     );
     let lease = machine
         .accept(frame(
             1,
             &format!(
-                r#""type":"publish","project_id":"project-a","task_id":"task-a","attempt_id":"attempt-a","expected_revision":1,"slot":7,"manifest_sha256":"{digest}""#
+                r#""type":"publish","project_id":"project-a","task_id":"task-a","output_owner_task_id":"task-a","attempt_id":"attempt-a","expected_revision":1,"slot":7,"manifest_sha256":"{digest}""#
             ),
         ))
         .unwrap();
@@ -290,10 +290,10 @@ fn exact_committed_probe_is_a_read_only_terminal_protocol_action() {
     assert!(matches!(
         output(
             machine
-                .ack(ActionResult::AlreadyCommittedExact { token })
+                .ack(ActionResult::ExactPublicationProof { token })
                 .unwrap()
         ),
-        OutputFrame::AlreadyCommittedExact {
+        OutputFrame::ExactPublicationProof {
             frame_sequence: 2,
             attempt_id,
             manifest_sha256,

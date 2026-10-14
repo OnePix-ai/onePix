@@ -1,3 +1,7 @@
+import {pipelineProducedInputEvidenceSchema} from "@onepix/application";
+import {continuityGenerationOutcomeSchema} from "@onepix/application";
+import {productionPlanSchema} from "@onepix/application";
+import { productionPhaseResultSchema } from "@onepix/application";
 import {
   assetBasedAssetInputSchema,
   assetBasedInputSchema,
@@ -7,6 +11,10 @@ import {
 } from "@onepix/application";
 import {
   artifactRefSchema,
+  creationDocumentSchema,
+  creationShotRecipeSchema,
+  resourceRefSchema,
+  resourceRevisionRefSchema,
   relativeArtifactPathSchema,
   storyboardSchema,
   taskIdSchema,
@@ -115,6 +123,8 @@ const inventoryOperationSchema = z.enum([
   "tail",
   "composed",
   "segment",
+  "music",
+  "effect",
   "concat",
   "final",
 ]);
@@ -125,18 +135,24 @@ const rawAssetBasedArtifactInventoryItemSchema = z.object({
   operation: inventoryOperationSchema,
   path: relativeArtifactPathSchema,
   size_bytes: z.number().int().min(0),
+  probe: normalizedProbeSchema.optional(),
+  source_receipt: resourceRefSchema.optional(),
+  generation_proof:pipelineProducedInputEvidenceSchema.shape.proof.optional(),
+  effect_source: resourceRefSchema.optional(),
+  generation_inputs: z.array(artifactRefSchema).max(8).optional(),
 }).strict().superRefine((value, context) => {
-  const terminal = value.operation === "concat" || value.operation === "final";
+  const terminal = value.operation === "effect" || value.operation === "music" || value.operation === "concat" || value.operation === "final";
   if (terminal !== (value.frame_index === null)) {
     context.addIssue({ code: "custom", message: "Only terminal inventory items omit frame index" });
   }
-  const validKind = value.operation === "speech" || value.operation === "speech_concat"
+  const validKind = value.operation === "effect" || value.operation === "music" || value.operation === "speech" || value.operation === "speech_concat"
     ? value.artifact.kind === "audio"
     : value.operation === "materialized"
       ? value.artifact.kind === "image" || value.artifact.kind === "video"
       : value.operation === "tail" || value.operation === "composed"
         ? value.artifact.kind === "image"
         : value.artifact.kind === "video";
+  if ((value.operation === "effect") !== Boolean(value.effect_source)) context.addIssue({ code: "custom", message: "Effect inventory requires its exact original resource" });
   if (!validKind) {
     context.addIssue({ code: "custom", message: "Inventory operation and artifact kind disagree", path: ["artifact", "kind"] });
   }
@@ -161,14 +177,21 @@ const inventorySchema = immutableAssetBasedSchema(
   z.array(assetBasedArtifactInventoryItemSchema),
 );
 const plannedScenesSchema = immutableAssetBasedSchema(
-  z.array(assetBasedPlannedSceneSchema).max(100),
+  z.array(rawAssetBasedPlannedSceneSchema.extend({narrations:z.array(narrationSchema).max(5)})).max(100),
 );
 const scriptScenesSchema = immutableAssetBasedSchema(
-  z.array(assetBasedScriptSceneSchema).max(100),
+  z.array(rawAssetBasedScriptSceneSchema.extend({narrations:z.array(narrationSchema).max(5)})).max(100),
 );
 const immutableStoryboardSchema = immutableAssetBasedSchema(storyboardSchema);
 
 const rawAssetBasedContextSchema = z.object({
+  continuity_results:z.array(continuityGenerationOutcomeSchema).max(1088).optional(),
+  production_plan:productionPlanSchema.optional(),
+  production_source_context:z.record(z.string(),z.json()).optional(),
+  prepared_recipes: z.array(z.object({ target_shot_id: z.string().nullable(), recipe: creationShotRecipeSchema }).strict()).optional(),
+  prepared_style: resourceRevisionRefSchema.refine(ref => ref.kind === "style").optional(),
+  production_preparation: productionPhaseResultSchema.optional(),
+  composition: z.object({ document: creationDocumentSchema, owner_id: z.string().min(1), receipt_ref: resourceRefSchema, work_ref: resourceRefSchema }).strict().optional(),
   analyzed_assets: analyzedAssetsSchema,
   final_probe: normalizedProbeSchema.nullable(),
   final_video: videoArtifactSchema.nullable(),
@@ -220,6 +243,10 @@ const rawAssetBasedContextSchema = z.object({
   }
   if (value.title !== null && value.title !== value.input.title) {
     context.addIssue({ code: "custom", message: "Title must preserve AssetBased input", path: ["title"] });
+  }
+  for(const [index,scene] of [...value.scenes,...value.script].entries()){
+    const frame=index<value.scenes.length?index:index-value.scenes.length;
+    if(!scene.narrations.length&&(value.production_plan?.effective.shots[frame]?.narration?.parts.length!==0||value.production_plan.document.shots[frame]?.narration?.parts.length!==0))context.addIssue({code:"custom",message:"Empty narration requires the exact explicit sealed silence"});
   }
   for (const [index, scene] of value.scenes.entries()) {
     if (scene.scene_number !== index + 1) {

@@ -35,6 +35,7 @@ export {
 export { NullDocumentStore, NullRetriever } from "./null-retriever.js";
 export {
   RetrievalCitationError,
+  admittedRetrievalChunksSchema,
   citationForResult,
   snapshotRetrievalQueryInput,
   tokenizeRetrievalText,

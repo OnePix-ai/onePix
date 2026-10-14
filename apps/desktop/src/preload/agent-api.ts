@@ -6,6 +6,8 @@ import {
   type AgentActivityForTaskRequestV1,
   type AgentActivitySnapshotViewV1,
   type AgentCurrentSessionValueV1,
+  type AgentCurrentSessionRequestV1,
+  type AgentDocumentImportIpcV1,
   type AgentDocumentRemoveRequestV1,
   type AgentDocumentViewV1,
   type AgentIpcChannel,
@@ -24,8 +26,8 @@ export interface AgentApi {
   ): Promise<AgentActivitySnapshotViewV1 | null>;
   approveAndStart(request: AgentApprovalDecisionV1): Promise<AgentSessionViewV1>;
   cancel(request: AgentSessionRequestV1): Promise<AgentSessionViewV1>;
-  current(): Promise<AgentCurrentSessionValueV1>;
-  importDocument(): Promise<AgentDocumentViewV1>;
+  current(request?: AgentCurrentSessionRequestV1): Promise<AgentCurrentSessionValueV1>;
+  importDocument(request: AgentDocumentImportIpcV1): Promise<AgentDocumentViewV1>;
   plan(request: AgentPlanRequestIpcV1): Promise<AgentSessionViewV1>;
   reject(request: AgentRejectRequestV1): Promise<AgentSessionViewV1>;
   removeDocument(request: AgentDocumentRemoveRequestV1): Promise<void>;
@@ -194,16 +196,16 @@ export function createAgentApi(port: IpcRendererPort): AgentApi {
       invokeSession(agentIpcChannels.approveAndStart, request),
     cancel: (request: AgentSessionRequestV1) =>
       invokeSession(agentIpcChannels.cancel, request),
-    current: async () => {
+    current: async (request: AgentCurrentSessionRequestV1 = {}) => {
       const current = await invoke(
         agentIpcChannels.sessionCurrent,
-        {},
+        request,
       ) as AgentCurrentSessionValueV1;
       if (current.session !== null) void bind(current.session);
       return current;
     },
-    importDocument: () =>
-      invoke(agentIpcChannels.documentImport, {}) as Promise<AgentDocumentViewV1>,
+    importDocument: (request: AgentDocumentImportIpcV1) =>
+      invoke(agentIpcChannels.documentImport, request) as Promise<AgentDocumentViewV1>,
     plan: (request: AgentPlanRequestIpcV1) => invokeSession(agentIpcChannels.plan, request),
     reject: (request: AgentRejectRequestV1) => invokeSession(agentIpcChannels.reject, request),
     removeDocument: async (request: AgentDocumentRemoveRequestV1) => {

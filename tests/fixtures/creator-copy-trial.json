@@ -1,0 +1,1646 @@
+{
+  "provenance": {
+    "scope": "Portable read-only evaluator fixture extracted from newly owned i5-copy-red-02. Never opens or restores the original root; no fresh native/App authority claim.",
+    "source_root": "/var/folders/6t/tv6rmt7x2p1c0mthkbbz80c40000gn/T/creator-local-policy-pbraJL",
+    "captured_record_count": 70
+  },
+  "events": [
+    {
+      "document_revision": 0,
+      "event_id": "message-workspace-skill-trial",
+      "payload": {
+        "text": "Maintain my local resources",
+        "type": "user.message"
+      },
+      "schema_version": 1,
+      "sequence": 0,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "9fd82be3-85c5-488d-98f5-aa7418313fb1",
+      "payload": {
+        "active_time_policy": {
+          "max_active_ms": 1800000,
+          "max_dispatch_ms": 300000,
+          "schema_version": 1
+        },
+        "continuation_id": "workspace-skill-trial",
+        "model_call_limit": 8,
+        "tool_call_limit": 8,
+        "type": "continuation.start"
+      },
+      "schema_version": 1,
+      "sequence": 1,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "06a98b9f-8630-4cec-960a-a52e84d10288",
+      "payload": {
+        "applied_resources": [],
+        "continuation_id": "workspace-skill-trial",
+        "resource_catalog": {
+          "after_revision": 0,
+          "catalog_revision": 1,
+          "items": [
+            {
+              "action": "create",
+              "catalog_revision": 1,
+              "committed_at": "2026-09-09T04:00:00.000Z",
+              "default_bindings": [],
+              "operation_id": "resource_operation_seed_effect_skill",
+              "resource_ref": {
+                "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+                "id": "workspace.trial",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              }
+            }
+          ],
+          "schema_version": 1,
+          "scope": {
+            "kind": "global"
+          },
+          "system_inventory_digest": "685d7c59f474f4fbcd9af6a5fa496266c3bb178a97a51309366cf3aa9505fbf7",
+          "through_revision": 1
+        },
+        "resource_context_issues": [],
+        "type": "model.request"
+      },
+      "schema_version": 1,
+      "sequence": 2,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "5d89e21a-72d7-470a-a6e9-c8f61038350a",
+      "payload": {
+        "call_event_id": "06a98b9f-8630-4cec-960a-a52e84d10288",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "model",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 3,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "f842b098-9ed3-436c-bbac-6f046cba5dff",
+      "payload": {
+        "call_event_id": "06a98b9f-8630-4cec-960a-a52e84d10288",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 2,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 4,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "396ec8bd-e1a9-4bd1-88c4-7a3642150409",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision": {
+          "assistant_message": "Use the local resource",
+          "input": {
+            "ref": {
+              "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+              "id": "workspace.trial",
+              "kind": "skill",
+              "revision": 0,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "schema_version": 1
+          },
+          "schema_version": 1,
+          "tool": {
+            "id": "resources.skill.trial",
+            "version": "1.0.0"
+          },
+          "type": "command"
+        },
+        "request_event_id": "06a98b9f-8630-4cec-960a-a52e84d10288",
+        "type": "model.decision"
+      },
+      "schema_version": 1,
+      "sequence": 5,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "cc1c938f-b8f6-4963-92e4-bb8c0680aa99",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision_event_id": "396ec8bd-e1a9-4bd1-88c4-7a3642150409",
+        "operation_id": "8969277e-b5d0-43b8-bf3d-3da3650437af",
+        "type": "action.intent"
+      },
+      "schema_version": 1,
+      "sequence": 6,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "bc2ab086-6291-48cf-be1e-2918c772931e",
+      "payload": {
+        "call_event_id": "cc1c938f-b8f6-4963-92e4-bb8c0680aa99",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "tool",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 7,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "5bb236ae-5ece-4c45-94e7-6839b0424e67",
+      "payload": {
+        "call_event_id": "cc1c938f-b8f6-4963-92e4-bb8c0680aa99",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 5937,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 8,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "60d8db5b-3572-41da-9e80-5dd003467b52",
+      "payload": {
+        "action_event_id": "cc1c938f-b8f6-4963-92e4-bb8c0680aa99",
+        "continuation_id": "workspace-skill-trial",
+        "operation_id": "8969277e-b5d0-43b8-bf3d-3da3650437af",
+        "output": {
+          "cases": [
+            {
+              "check_id": "output",
+              "command": {
+                "id": "workspace.copy",
+                "version": "1.0.0"
+              },
+              "example_id": "note",
+              "input": {
+                "destination": "onepix-output/task_8d6ab204bb6be0b572668bca05/skill-trials/trial_859fd1d38b5f70e199d7445686c22020/note.txt",
+                "expected_sha256": "602fd2e78aea904e393a585376971cbd98dce1c67590da59aca0364f33ae9aac",
+                "operation": "copy",
+                "path": "source.txt",
+                "root_id": "root_global",
+                "schema_version": 1,
+                "source_kind": "file"
+              },
+              "input_digest": "fe25bbc623a17a2153375b40394fd18e46b18703d89843df788f10c11f29ac8a",
+              "normalized_input": {
+                "destination": "onepix-output/task_8d6ab204bb6be0b572668bca05/skill-trials/trial_859fd1d38b5f70e199d7445686c22020/note.txt",
+                "expected_sha256": "602fd2e78aea904e393a585376971cbd98dce1c67590da59aca0364f33ae9aac",
+                "operation": "copy",
+                "path": "source.txt",
+                "root_id": "root_global",
+                "schema_version": 1,
+                "source_kind": "file"
+              },
+              "raw_input_digest": "fe25bbc623a17a2153375b40394fd18e46b18703d89843df788f10c11f29ac8a"
+            }
+          ],
+          "ref": {
+            "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+            "id": "workspace.trial",
+            "kind": "skill",
+            "revision": 0,
+            "scope": {
+              "kind": "global"
+            }
+          },
+          "schema_version": 1,
+          "state": "admitted",
+          "trial_id": "trial_859fd1d38b5f70e199d7445686c22020"
+        },
+        "status": "succeeded",
+        "type": "action.observation"
+      },
+      "schema_version": 1,
+      "sequence": 9,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "741ffcaa-7842-4618-8902-436bf9dde619",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision_event_id": "396ec8bd-e1a9-4bd1-88c4-7a3642150409",
+        "text": "Use the local resource",
+        "type": "assistant.response",
+        "verified_previews": []
+      },
+      "schema_version": 1,
+      "sequence": 10,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "75c28a70-7480-4bf4-9a37-7e6bb23a1d59",
+      "payload": {
+        "applied_resources": [
+          {
+            "completeness": "whole",
+            "format": "text",
+            "offset": 0,
+            "page_digest": "74ca6a9425b840fb3d04f7cf8c509c68783888482cfb64fcc7ed9a1935c4db0c",
+            "ref": {
+              "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+              "id": "workspace.trial",
+              "kind": "skill",
+              "revision": 0,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "schema_version": 1,
+            "source": {
+              "kind": "skill_file",
+              "path": "SKILL.md"
+            },
+            "total_bytes": 97,
+            "trial_id": "trial_859fd1d38b5f70e199d7445686c22020"
+          }
+        ],
+        "continuation_id": "workspace-skill-trial",
+        "resource_catalog": {
+          "after_revision": 1,
+          "catalog_revision": 1,
+          "items": [],
+          "schema_version": 1,
+          "scope": {
+            "kind": "global"
+          },
+          "system_inventory_digest": "685d7c59f474f4fbcd9af6a5fa496266c3bb178a97a51309366cf3aa9505fbf7",
+          "through_revision": 1
+        },
+        "resource_context_issues": [],
+        "type": "model.request"
+      },
+      "schema_version": 1,
+      "sequence": 11,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "37acc273-086d-4f82-b1a3-dd6b012e910a",
+      "payload": {
+        "call_event_id": "75c28a70-7480-4bf4-9a37-7e6bb23a1d59",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "model",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 12,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "5fe4e06e-5e0b-4ece-bd96-f27315669695",
+      "payload": {
+        "call_event_id": "75c28a70-7480-4bf4-9a37-7e6bb23a1d59",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 1,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 13,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "c1b9be03-af48-4ecf-951a-c9f101ebef6e",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision": {
+          "assistant_message": "Use the local resource",
+          "input": {
+            "operation": "mkdir",
+            "path": "onepix-output/task_8d6ab204bb6be0b572668bca05/skill-trials",
+            "root_id": "root_global",
+            "schema_version": 1
+          },
+          "schema_version": 1,
+          "tool": {
+            "id": "workspace.mkdir",
+            "version": "1.0.0"
+          },
+          "type": "command"
+        },
+        "request_event_id": "75c28a70-7480-4bf4-9a37-7e6bb23a1d59",
+        "type": "model.decision"
+      },
+      "schema_version": 1,
+      "sequence": 14,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "84c9da45-6ccb-42a4-9d26-27e73de531f3",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision_event_id": "c1b9be03-af48-4ecf-951a-c9f101ebef6e",
+        "operation_id": "29403288-9f4d-43b3-877e-079550ac5d48",
+        "type": "action.intent"
+      },
+      "schema_version": 1,
+      "sequence": 15,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "92db24ba-4e37-40ad-a8da-b6f6a726df57",
+      "payload": {
+        "call_event_id": "84c9da45-6ccb-42a4-9d26-27e73de531f3",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "tool",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 16,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "a07bef76-a889-48cd-8e88-fd3a0e0033de",
+      "payload": {
+        "call_event_id": "84c9da45-6ccb-42a4-9d26-27e73de531f3",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 7616,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 17,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "8be47b05-c4c6-4509-944f-a666634b3ab0",
+      "payload": {
+        "action_event_id": "84c9da45-6ccb-42a4-9d26-27e73de531f3",
+        "continuation_id": "workspace-skill-trial",
+        "operation_id": "29403288-9f4d-43b3-877e-079550ac5d48",
+        "output": {
+          "binding_sha256": "09359dcc1891949cc389a260b4007a62577d049f24827bc7158baffd19a32078",
+          "byte_count": 0,
+          "operation_id": "e1df120e3182296cd9f0bb128b021335e700bc9a80f9f067b5b641dc299e1cac",
+          "schema_version": 1,
+          "sha256": null,
+          "status": "committed"
+        },
+        "status": "succeeded",
+        "type": "action.observation"
+      },
+      "schema_version": 1,
+      "sequence": 18,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "a1946b36-434b-4807-88e9-de216f24c6c4",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision_event_id": "c1b9be03-af48-4ecf-951a-c9f101ebef6e",
+        "text": "Use the local resource",
+        "type": "assistant.response",
+        "verified_previews": []
+      },
+      "schema_version": 1,
+      "sequence": 19,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "2634e8c0-3727-4cd8-bf6d-9a72c08ebfd6",
+      "payload": {
+        "applied_resources": [
+          {
+            "completeness": "whole",
+            "format": "text",
+            "offset": 0,
+            "page_digest": "74ca6a9425b840fb3d04f7cf8c509c68783888482cfb64fcc7ed9a1935c4db0c",
+            "ref": {
+              "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+              "id": "workspace.trial",
+              "kind": "skill",
+              "revision": 0,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "schema_version": 1,
+            "source": {
+              "kind": "skill_file",
+              "path": "SKILL.md"
+            },
+            "total_bytes": 97,
+            "trial_id": "trial_859fd1d38b5f70e199d7445686c22020"
+          }
+        ],
+        "continuation_id": "workspace-skill-trial",
+        "resource_catalog": {
+          "after_revision": 1,
+          "catalog_revision": 1,
+          "items": [],
+          "schema_version": 1,
+          "scope": {
+            "kind": "global"
+          },
+          "system_inventory_digest": "685d7c59f474f4fbcd9af6a5fa496266c3bb178a97a51309366cf3aa9505fbf7",
+          "through_revision": 1
+        },
+        "resource_context_issues": [],
+        "type": "model.request"
+      },
+      "schema_version": 1,
+      "sequence": 20,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "0c22117a-02d8-44d3-a6ea-99601f99ee2f",
+      "payload": {
+        "call_event_id": "2634e8c0-3727-4cd8-bf6d-9a72c08ebfd6",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "model",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 21,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "8be124f1-f011-4759-b49c-c45a0010e2b2",
+      "payload": {
+        "call_event_id": "2634e8c0-3727-4cd8-bf6d-9a72c08ebfd6",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 1,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 22,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "dd84fee3-e8df-4efa-83b6-6929669644e1",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision": {
+          "assistant_message": "Use the local resource",
+          "input": {
+            "operation": "mkdir",
+            "path": "onepix-output/task_8d6ab204bb6be0b572668bca05/skill-trials/trial_859fd1d38b5f70e199d7445686c22020",
+            "root_id": "root_global",
+            "schema_version": 1
+          },
+          "schema_version": 1,
+          "tool": {
+            "id": "workspace.mkdir",
+            "version": "1.0.0"
+          },
+          "type": "command"
+        },
+        "request_event_id": "2634e8c0-3727-4cd8-bf6d-9a72c08ebfd6",
+        "type": "model.decision"
+      },
+      "schema_version": 1,
+      "sequence": 23,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "8d7a3aae-1717-47a8-8dcd-d447fe4dfbf0",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision_event_id": "dd84fee3-e8df-4efa-83b6-6929669644e1",
+        "operation_id": "3a21ea36-39a0-44a8-962d-432b6a5d082a",
+        "type": "action.intent"
+      },
+      "schema_version": 1,
+      "sequence": 24,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "6e684b23-54fd-4a32-be07-5d1e5c448074",
+      "payload": {
+        "call_event_id": "8d7a3aae-1717-47a8-8dcd-d447fe4dfbf0",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "tool",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 25,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "3148b77c-61ff-470f-9a5a-63f07efb644b",
+      "payload": {
+        "call_event_id": "8d7a3aae-1717-47a8-8dcd-d447fe4dfbf0",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 5211,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 26,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "90e0609a-0f24-4c5f-b9c3-9c91acc66b25",
+      "payload": {
+        "action_event_id": "8d7a3aae-1717-47a8-8dcd-d447fe4dfbf0",
+        "continuation_id": "workspace-skill-trial",
+        "operation_id": "3a21ea36-39a0-44a8-962d-432b6a5d082a",
+        "output": {
+          "binding_sha256": "f27c7c8ed6e9ba5d1b4a72c7ad4717272cede20836d315ad52fa1ab39a2169da",
+          "byte_count": 0,
+          "operation_id": "07de40089a35bec5db640d6a733d9ff8b316366683eac07ff0f2192986472667",
+          "schema_version": 1,
+          "sha256": null,
+          "status": "committed"
+        },
+        "status": "succeeded",
+        "type": "action.observation"
+      },
+      "schema_version": 1,
+      "sequence": 27,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "2eb9ee4c-e9b3-4fb4-b4b3-060cfbd8d6c5",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision_event_id": "dd84fee3-e8df-4efa-83b6-6929669644e1",
+        "text": "Use the local resource",
+        "type": "assistant.response",
+        "verified_previews": []
+      },
+      "schema_version": 1,
+      "sequence": 28,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "6aba720d-c88b-4504-978c-1f452be1db83",
+      "payload": {
+        "applied_resources": [
+          {
+            "completeness": "whole",
+            "format": "text",
+            "offset": 0,
+            "page_digest": "74ca6a9425b840fb3d04f7cf8c509c68783888482cfb64fcc7ed9a1935c4db0c",
+            "ref": {
+              "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+              "id": "workspace.trial",
+              "kind": "skill",
+              "revision": 0,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "schema_version": 1,
+            "source": {
+              "kind": "skill_file",
+              "path": "SKILL.md"
+            },
+            "total_bytes": 97,
+            "trial_id": "trial_859fd1d38b5f70e199d7445686c22020"
+          }
+        ],
+        "continuation_id": "workspace-skill-trial",
+        "resource_catalog": {
+          "after_revision": 1,
+          "catalog_revision": 1,
+          "items": [],
+          "schema_version": 1,
+          "scope": {
+            "kind": "global"
+          },
+          "system_inventory_digest": "685d7c59f474f4fbcd9af6a5fa496266c3bb178a97a51309366cf3aa9505fbf7",
+          "through_revision": 1
+        },
+        "resource_context_issues": [],
+        "type": "model.request"
+      },
+      "schema_version": 1,
+      "sequence": 29,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "14a1a953-0c4a-4b3e-bb00-8482d46aa91f",
+      "payload": {
+        "call_event_id": "6aba720d-c88b-4504-978c-1f452be1db83",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "model",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 30,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "1331bfdf-977d-42af-a1df-8a1c898f90dd",
+      "payload": {
+        "call_event_id": "6aba720d-c88b-4504-978c-1f452be1db83",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 1,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 31,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "515f1047-f94c-4a4a-b548-1abf7a3d84ed",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision": {
+          "assistant_message": "Use the local resource",
+          "input": {
+            "destination": "onepix-output/task_8d6ab204bb6be0b572668bca05/skill-trials/trial_859fd1d38b5f70e199d7445686c22020/note.txt",
+            "expected_sha256": "602fd2e78aea904e393a585376971cbd98dce1c67590da59aca0364f33ae9aac",
+            "operation": "copy",
+            "path": "source.txt",
+            "root_id": "root_global",
+            "schema_version": 1,
+            "source_kind": "file"
+          },
+          "schema_version": 1,
+          "skill_trial": {
+            "check_id": "output",
+            "example_id": "note",
+            "input_digest": "fe25bbc623a17a2153375b40394fd18e46b18703d89843df788f10c11f29ac8a",
+            "schema_version": 1,
+            "trial_id": "trial_859fd1d38b5f70e199d7445686c22020"
+          },
+          "tool": {
+            "id": "workspace.copy",
+            "version": "1.0.0"
+          },
+          "type": "command"
+        },
+        "request_event_id": "6aba720d-c88b-4504-978c-1f452be1db83",
+        "type": "model.decision"
+      },
+      "schema_version": 1,
+      "sequence": 32,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "f505efe9-d081-4f5c-96ba-79d003d4add5",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision_event_id": "515f1047-f94c-4a4a-b548-1abf7a3d84ed",
+        "operation_id": "fe4676d1-def5-4ecd-83e6-c2412f798a45",
+        "type": "action.intent"
+      },
+      "schema_version": 1,
+      "sequence": 33,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "21291818-c6cd-49ad-9214-50ed6c889b0b",
+      "payload": {
+        "call_event_id": "f505efe9-d081-4f5c-96ba-79d003d4add5",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "tool",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 34,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "77809126-3f16-4396-8172-172e29646a78",
+      "payload": {
+        "call_event_id": "f505efe9-d081-4f5c-96ba-79d003d4add5",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 7527,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 35,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "6649821c-599c-44fb-8ec2-160dbd7ec901",
+      "payload": {
+        "action_event_id": "f505efe9-d081-4f5c-96ba-79d003d4add5",
+        "continuation_id": "workspace-skill-trial",
+        "operation_id": "fe4676d1-def5-4ecd-83e6-c2412f798a45",
+        "output": {
+          "binding_sha256": "ea973168942f11d386046bd41f29016d79b89d6e07a29e8bb7c05c901b21df3b",
+          "byte_count": 21,
+          "operation_id": "3249fa2955f1133635f6a4f5c171f71b627452ef2ea62fe9daff2495401b3ced",
+          "schema_version": 1,
+          "sha256": "602fd2e78aea904e393a585376971cbd98dce1c67590da59aca0364f33ae9aac",
+          "status": "committed"
+        },
+        "status": "succeeded",
+        "type": "action.observation"
+      },
+      "schema_version": 1,
+      "sequence": 36,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "8fab6cd3-e0ca-4e2d-96ab-5460de2120c4",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision_event_id": "515f1047-f94c-4a4a-b548-1abf7a3d84ed",
+        "text": "Use the local resource",
+        "type": "assistant.response",
+        "verified_previews": []
+      },
+      "schema_version": 1,
+      "sequence": 37,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "c3885999-4510-446c-ad52-efcad0b3df60",
+      "payload": {
+        "applied_resources": [
+          {
+            "completeness": "whole",
+            "format": "text",
+            "offset": 0,
+            "page_digest": "74ca6a9425b840fb3d04f7cf8c509c68783888482cfb64fcc7ed9a1935c4db0c",
+            "ref": {
+              "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+              "id": "workspace.trial",
+              "kind": "skill",
+              "revision": 0,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "schema_version": 1,
+            "source": {
+              "kind": "skill_file",
+              "path": "SKILL.md"
+            },
+            "total_bytes": 97,
+            "trial_id": "trial_859fd1d38b5f70e199d7445686c22020"
+          }
+        ],
+        "continuation_id": "workspace-skill-trial",
+        "resource_catalog": {
+          "after_revision": 1,
+          "catalog_revision": 1,
+          "items": [],
+          "schema_version": 1,
+          "scope": {
+            "kind": "global"
+          },
+          "system_inventory_digest": "685d7c59f474f4fbcd9af6a5fa496266c3bb178a97a51309366cf3aa9505fbf7",
+          "through_revision": 1
+        },
+        "resource_context_issues": [],
+        "type": "model.request"
+      },
+      "schema_version": 1,
+      "sequence": 38,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "fe78de10-e229-4159-b124-4c3a2c2047ab",
+      "payload": {
+        "call_event_id": "c3885999-4510-446c-ad52-efcad0b3df60",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "model",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 39,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "70288eb0-3a02-4434-89e6-474531077a90",
+      "payload": {
+        "call_event_id": "c3885999-4510-446c-ad52-efcad0b3df60",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 1,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 40,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "decb8254-ab55-4d96-bae1-ff56ae3d9afe",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision": {
+          "assistant_message": "Use the local resource",
+          "input": {
+            "length": 262144,
+            "offset": 0,
+            "operation": "read",
+            "path": "onepix-output/task_8d6ab204bb6be0b572668bca05/skill-trials/trial_859fd1d38b5f70e199d7445686c22020/note.txt",
+            "root_id": "root_global",
+            "schema_version": 1
+          },
+          "schema_version": 1,
+          "tool": {
+            "id": "workspace.read",
+            "version": "1.0.0"
+          },
+          "type": "command"
+        },
+        "request_event_id": "c3885999-4510-446c-ad52-efcad0b3df60",
+        "type": "model.decision"
+      },
+      "schema_version": 1,
+      "sequence": 41,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "8b80af90-b2b1-4e80-809d-7d37f8de80e6",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision_event_id": "decb8254-ab55-4d96-bae1-ff56ae3d9afe",
+        "operation_id": "0153ce3f-1698-44d9-a157-fab9a8dd5c1d",
+        "type": "action.intent"
+      },
+      "schema_version": 1,
+      "sequence": 42,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "67704172-4963-440e-b15d-e63a9cac9a0a",
+      "payload": {
+        "call_event_id": "8b80af90-b2b1-4e80-809d-7d37f8de80e6",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "tool",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 43,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "e51d2b8a-a831-49c4-b6a7-8e6074fb68c8",
+      "payload": {
+        "call_event_id": "8b80af90-b2b1-4e80-809d-7d37f8de80e6",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 5409,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 44,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "af7f4666-1b1b-4090-a935-0665b2825142",
+      "payload": {
+        "action_event_id": "8b80af90-b2b1-4e80-809d-7d37f8de80e6",
+        "continuation_id": "workspace-skill-trial",
+        "operation_id": "0153ce3f-1698-44d9-a157-fab9a8dd5c1d",
+        "output": {
+          "byte_length": 21,
+          "offset": 0,
+          "schema_version": 1,
+          "sha256": "602fd2e78aea904e393a585376971cbd98dce1c67590da59aca0364f33ae9aac",
+          "text": "Original method proof",
+          "total_bytes": 21
+        },
+        "status": "succeeded",
+        "type": "action.observation"
+      },
+      "schema_version": 1,
+      "sequence": 45,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "cb8f16b5-4538-4382-b5b2-77ad957e94ea",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision_event_id": "decb8254-ab55-4d96-bae1-ff56ae3d9afe",
+        "text": "Use the local resource",
+        "type": "assistant.response",
+        "verified_previews": []
+      },
+      "schema_version": 1,
+      "sequence": 46,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "604e61de-8aba-4a12-a692-ca3cbb6ff73c",
+      "payload": {
+        "applied_resources": [
+          {
+            "completeness": "whole",
+            "format": "text",
+            "offset": 0,
+            "page_digest": "74ca6a9425b840fb3d04f7cf8c509c68783888482cfb64fcc7ed9a1935c4db0c",
+            "ref": {
+              "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+              "id": "workspace.trial",
+              "kind": "skill",
+              "revision": 0,
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "schema_version": 1,
+            "source": {
+              "kind": "skill_file",
+              "path": "SKILL.md"
+            },
+            "total_bytes": 97,
+            "trial_id": "trial_859fd1d38b5f70e199d7445686c22020"
+          }
+        ],
+        "continuation_id": "workspace-skill-trial",
+        "resource_catalog": {
+          "after_revision": 1,
+          "catalog_revision": 1,
+          "items": [],
+          "schema_version": 1,
+          "scope": {
+            "kind": "global"
+          },
+          "system_inventory_digest": "685d7c59f474f4fbcd9af6a5fa496266c3bb178a97a51309366cf3aa9505fbf7",
+          "through_revision": 1
+        },
+        "resource_context_issues": [],
+        "type": "model.request"
+      },
+      "schema_version": 1,
+      "sequence": 47,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "4f04ea75-9821-42e4-9406-c3e99e9daa7b",
+      "payload": {
+        "call_event_id": "604e61de-8aba-4a12-a692-ca3cbb6ff73c",
+        "continuation_id": "workspace-skill-trial",
+        "kind": "model",
+        "reserved_ms": 300000,
+        "type": "execution.time.reserve"
+      },
+      "schema_version": 1,
+      "sequence": 48,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "f45b4fed-d6fe-479d-9524-988cadaafa7d",
+      "payload": {
+        "call_event_id": "604e61de-8aba-4a12-a692-ca3cbb6ff73c",
+        "continuation_id": "workspace-skill-trial",
+        "elapsed_ms": 1,
+        "type": "execution.time.settle"
+      },
+      "schema_version": 1,
+      "sequence": 49,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    },
+    {
+      "document_revision": 0,
+      "event_id": "fe191697-d0d3-49c9-a02c-c0dcfda88b4d",
+      "payload": {
+        "continuation_id": "workspace-skill-trial",
+        "decision": {
+          "assistant_message": "Use the local resource",
+          "input": {
+            "action": "validate",
+            "expected_revision": 0,
+            "expected_state_revision": 0,
+            "identity": {
+              "id": "workspace.trial",
+              "kind": "skill",
+              "scope": {
+                "kind": "global"
+              }
+            },
+            "reason": "Validate exact copy readback",
+            "schema_version": 1,
+            "trial_id": "trial_859fd1d38b5f70e199d7445686c22020"
+          },
+          "schema_version": 1,
+          "tool": {
+            "id": "resources.skill.mutate",
+            "version": "1.0.0"
+          },
+          "type": "command"
+        },
+        "request_event_id": "604e61de-8aba-4a12-a692-ca3cbb6ff73c",
+        "type": "model.decision"
+      },
+      "schema_version": 1,
+      "sequence": 50,
+      "stage": "brief",
+      "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timestamp": "2026-09-09T04:00:00.000Z"
+    }
+  ],
+  "trial": {
+    "action_event_id": "cc1c938f-b8f6-4963-92e4-bb8c0680aa99",
+    "action_operation_id": "8969277e-b5d0-43b8-bf3d-3da3650437af",
+    "admission_operation_id": "resource_operation_505a916a960c14ce83f4e0f21407c24358063051ee3a60c1bbde38932b9acb5c",
+    "admitted_at": "2026-09-09T04:00:00.000Z",
+    "availability_digest": "9be65164782c17a8c40ded266fbd80a12fb5d566d4c5a8877e7aafbb168d2c01",
+    "bundle_digest": "375b739d953bf6a077e16d8f436452c462d00f0fe46be55fcc1512adaaea4941",
+    "candidate_ref": {
+      "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+      "id": "workspace.trial",
+      "kind": "skill",
+      "revision": 0,
+      "scope": {
+        "kind": "global"
+      }
+    },
+    "candidate_state_revision": 0,
+    "cases": [
+      {
+        "check_id": "output",
+        "command": {
+          "id": "workspace.copy",
+          "version": "1.0.0"
+        },
+        "example_id": "note",
+        "input": {
+          "destination": "onepix-output/task_8d6ab204bb6be0b572668bca05/skill-trials/trial_859fd1d38b5f70e199d7445686c22020/note.txt",
+          "expected_sha256": "602fd2e78aea904e393a585376971cbd98dce1c67590da59aca0364f33ae9aac",
+          "operation": "copy",
+          "path": "source.txt",
+          "root_id": "root_global",
+          "schema_version": 1,
+          "source_kind": "file"
+        },
+        "input_digest": "fe25bbc623a17a2153375b40394fd18e46b18703d89843df788f10c11f29ac8a",
+        "normalized_input": {
+          "destination": "onepix-output/task_8d6ab204bb6be0b572668bca05/skill-trials/trial_859fd1d38b5f70e199d7445686c22020/note.txt",
+          "expected_sha256": "602fd2e78aea904e393a585376971cbd98dce1c67590da59aca0364f33ae9aac",
+          "operation": "copy",
+          "path": "source.txt",
+          "root_id": "root_global",
+          "schema_version": 1,
+          "source_kind": "file"
+        },
+        "raw_input_digest": "fe25bbc623a17a2153375b40394fd18e46b18703d89843df788f10c11f29ac8a"
+      }
+    ],
+    "continuation_id": "workspace-skill-trial",
+    "deadline_at": "2026-09-09T04:05:00.000Z",
+    "dependency_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "document_revision": 0,
+    "examples_digest": "7551ff259ef260484ec84aae8766798fcb1e83c24bca3e4946bd0ee7073890b0",
+    "model_digest": "98010fe1aab8e188c8b811b3d2d39fe951f6702faafaad84fdd91f1a4caedbae",
+    "original_owner_digest": "91bf2b82abab47edc39ce6210452225a7527ea75a1fe95bfe07cd4e191e22e02",
+    "page_digest": "74ca6a9425b840fb3d04f7cf8c509c68783888482cfb64fcc7ed9a1935c4db0c",
+    "policy_digest": "276a9806e41698b078c5e2598369ca8a0fb66730e642da0677ecaf631111970f",
+    "schema_version": 1,
+    "scope": {
+      "kind": "global"
+    },
+    "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "trial_id": "trial_859fd1d38b5f70e199d7445686c22020"
+  },
+  "modelPin": {
+    "continuation_id": "workspace-skill-trial",
+    "created_at": "2026-09-09T04:00:00.000Z",
+    "model": {
+      "model_digest": "98010fe1aab8e188c8b811b3d2d39fe951f6702faafaad84fdd91f1a4caedbae",
+      "provider_snapshot": {
+        "agent_defaults": {
+          "planning": {
+            "model_id": "model-b",
+            "profile_id": "provider_profile_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "provider_id": "openai-compatible"
+          }
+        },
+        "defaults": {},
+        "profiles": [
+          {
+            "adapter": {
+              "id": "openai-compatible",
+              "version": "1.0.0"
+            },
+            "alias": "Evaluation",
+            "config": {},
+            "credential_kind": "bearer",
+            "credential_ref": "credential_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "display_name": "Evaluation",
+            "enabled": true,
+            "endpoint": {
+              "kind": "https",
+              "origin": "https://api.example",
+              "proxy": null
+            },
+            "limits": {
+              "concurrency": 1,
+              "connect_timeout_ms": 5000,
+              "first_byte_timeout_ms": 30000,
+              "idle_timeout_ms": 30000,
+              "max_attempts": 1,
+              "retry_base_delay_ms": 250,
+              "retry_max_delay_ms": 250,
+              "total_timeout_ms": 60000
+            },
+            "models": [
+              {
+                "adapter": {
+                  "id": "openai-compatible",
+                  "version": "1.0.0"
+                },
+                "capabilities": [
+                  "text"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "model_id": "model-b",
+                "output_modalities": [
+                  "text"
+                ],
+                "parameter_schema": {},
+                "provider_id": "openai-compatible",
+                "verified": true,
+                "version": "1.0.0"
+              },
+              {
+                "adapter": {
+                  "id": "openai-compatible",
+                  "version": "1.0.0"
+                },
+                "capabilities": [
+                  "text"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "model_id": "model-a",
+                "output_modalities": [
+                  "text"
+                ],
+                "parameter_schema": {},
+                "provider_id": "openai-compatible",
+                "verified": true,
+                "version": "1.0.0"
+              }
+            ],
+            "profile_id": "provider_profile_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "provider_id": "openai-compatible",
+            "result_origins": [
+              "https://api.example"
+            ],
+            "template_id": "openai-compatible",
+            "template_version": 1
+          }
+        ],
+        "revision": 1,
+        "schema_version": 6,
+        "snapshot_id": "provider_snapshot_fcf1dfed3302d3d8127bca7392165f3eba4d0c0540b4ffb4c804ed334e849e3a"
+      },
+      "schema_version": 1,
+      "selection": {
+        "model_id": "model-b",
+        "profile_id": "provider_profile_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "provider_id": "openai-compatible"
+      },
+      "snapshot_id": "provider_snapshot_fcf1dfed3302d3d8127bca7392165f3eba4d0c0540b4ffb4c804ed334e849e3a"
+    },
+    "original_owner_digest": "91bf2b82abab47edc39ce6210452225a7527ea75a1fe95bfe07cd4e191e22e02",
+    "schema_version": 1,
+    "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "validation": {
+    "actor": "agent",
+    "admitted_at": "2026-09-09T04:00:00.000Z",
+    "command": {
+      "action": "validate",
+      "default_changes": [],
+      "primary": {
+        "expected_revision": 0,
+        "expected_state_revision": 0,
+        "kind": "state",
+        "state": {
+          "ref": {
+            "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+            "id": "workspace.trial",
+            "kind": "skill",
+            "revision": 0,
+            "scope": {
+              "kind": "global"
+            }
+          },
+          "state_revision": 1,
+          "status": {
+            "effective_ref": null,
+            "lifecycle": "live",
+            "projection": {
+              "issues": [],
+              "ref": {
+                "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+                "id": "workspace.trial",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "state": "not_required"
+            },
+            "requested_enabled": true,
+            "validation": {
+              "issues": [],
+              "ref": {
+                "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+                "id": "workspace.trial",
+                "kind": "skill",
+                "revision": 0,
+                "scope": {
+                  "kind": "global"
+                }
+              },
+              "state": "pending"
+            }
+          }
+        }
+      },
+      "schema_version": 1
+    },
+    "command_digest": "bcac03588406ca0b80926aecf2caaaf016037939af51ad0c8044ff8462ad2f4f",
+    "intent_digest": "5b3fd9e87e7ef1c6a18c35f7c0431c7f69432188e394f2b28de7794a268c6f14",
+    "operation_id": "resource_operation_9b43ecdd581ccba8221e78ce848ff74c92fb3617096b5d7be9e0294f3a199379",
+    "reason": "Validate exact copy readback",
+    "schema_version": 1,
+    "task_scope": {
+      "kind": "global"
+    }
+  },
+  "candidate": {
+    "content": {
+      "body": {
+        "examples": [
+          {
+            "criteria": [
+              {
+                "assessment": "deterministic",
+                "id": "output",
+                "instruction": "The written note exists with the original exact digest."
+              }
+            ],
+            "execution": {
+              "checks": [
+                {
+                  "controlled_input": {
+                    "literals": {
+                      "expected_sha256": "602fd2e78aea904e393a585376971cbd98dce1c67590da59aca0364f33ae9aac",
+                      "operation": "copy",
+                      "path": "source.txt",
+                      "schema_version": 1,
+                      "source_kind": "file"
+                    },
+                    "references": [
+                      {
+                        "field": "root_id",
+                        "source": "workspace_root"
+                      },
+                      {
+                        "field": "destination",
+                        "path": "note.txt",
+                        "source": "trial_path"
+                      }
+                    ],
+                    "schema_version": 1
+                  },
+                  "id": "output",
+                  "kind": "workspace",
+                  "operation": "copy",
+                  "path": "note.txt",
+                  "readback": true
+                }
+              ],
+              "kind": "effect",
+              "schema_version": 1
+            },
+            "id": "note",
+            "input": "Write the exact note"
+          }
+        ],
+        "files": [],
+        "manifest": {
+          "capabilities": [
+            "text",
+            "authoring.workspace"
+          ],
+          "dependencies": {
+            "commands": [
+              {
+                "id": "workspace.copy",
+                "version": "1.0.0"
+              },
+              {
+                "id": "workspace.read",
+                "version": "1.0.0"
+              }
+            ],
+            "skills": []
+          },
+          "description": "Write a task-owned note",
+          "effect_requirements": {
+            "schema_version": 1,
+            "workspace": {
+              "read_operations": [
+                "read"
+              ],
+              "write_operations": [
+                "copy"
+              ],
+              "write_scope": "trial-output"
+            }
+          },
+          "execution": {
+            "completion_artifact_kinds": [
+              "text"
+            ],
+            "max_retries": 0,
+            "max_turns": 8,
+            "worker_role": "editor"
+          },
+          "id": "workspace.trial",
+          "permissions": {
+            "browser": false,
+            "credential_slots": [],
+            "network_hosts": [],
+            "scripts": false,
+            "workspace_prefixes": []
+          },
+          "schema_version": 2,
+          "version": "1.0.0"
+        },
+        "markdown": "---\nname: workspace.trial\ndescription: Write a task-owned note\n---\nWrite a note and read it back.",
+        "resource_dependencies": [],
+        "schema_version": 1
+      },
+      "metadata": {
+        "applicability": {
+          "condition": "",
+          "languages": [],
+          "stages": [],
+          "tags": []
+        },
+        "created_at": "2026-09-09T04:00:00.000Z",
+        "dependencies": [],
+        "name": "Workspace trial",
+        "origin": "user",
+        "ref": {
+          "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+          "id": "workspace.trial",
+          "kind": "skill",
+          "revision": 0,
+          "scope": {
+            "kind": "global"
+          }
+        },
+        "schema_version": 1,
+        "summary": "Task note",
+        "updated_at": "2026-09-09T04:00:00.000Z"
+      }
+    },
+    "state": {
+      "ref": {
+        "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+        "id": "workspace.trial",
+        "kind": "skill",
+        "revision": 0,
+        "scope": {
+          "kind": "global"
+        }
+      },
+      "state_revision": 1,
+      "status": {
+        "effective_ref": null,
+        "lifecycle": "live",
+        "projection": {
+          "issues": [],
+          "ref": {
+            "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+            "id": "workspace.trial",
+            "kind": "skill",
+            "revision": 0,
+            "scope": {
+              "kind": "global"
+            }
+          },
+          "state": "not_required"
+        },
+        "requested_enabled": true,
+        "validation": {
+          "issues": [],
+          "ref": {
+            "digest": "ed6fbc7ce6fd02f2d056b7872fd9776b46230dbddfb95647343bac6c40ce2495",
+            "id": "workspace.trial",
+            "kind": "skill",
+            "revision": 0,
+            "scope": {
+              "kind": "global"
+            }
+          },
+          "state": "pending"
+        }
+      }
+    }
+  },
+  "owner": {
+    "created_at": "2026-09-09T04:00:00.000Z",
+    "original_sha256": "91bf2b82abab47edc39ce6210452225a7527ea75a1fe95bfe07cd4e191e22e02",
+    "revision": 0,
+    "revoked": false,
+    "root_id": "root_global",
+    "root_identity": "nfi1:darwin:0000000001000004:010000040000001a:00000000000000000000000008d7b75d",
+    "root_revision": 0,
+    "schema_version": 2,
+    "scope": {
+      "kind": "global"
+    },
+    "session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "source": "initialization",
+    "source_operation_id": "original-local-authority",
+    "task_id": "task_8d6ab204bb6be0b572668bca05",
+    "writable_prefixes": []
+  },
+  "copyOperation": {
+    "action_id": "f505efe9-d081-4f5c-96ba-79d003d4add5",
+    "binding_sha256": "ea973168942f11d386046bd41f29016d79b89d6e07a29e8bb7c05c901b21df3b",
+    "command_sha256": "fe25bbc623a17a2153375b40394fd18e46b18703d89843df788f10c11f29ac8a",
+    "operation_id": "3249fa2955f1133635f6a4f5c171f71b627452ef2ea62fe9daff2495401b3ced",
+    "root_id": "root_global",
+    "root_identity": "nfi1:darwin:0000000001000004:010000040000001a:00000000000000000000000008d7b75d",
+    "root_revision": 0,
+    "schema_version": 2,
+    "session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "task_id": "task_8d6ab204bb6be0b572668bca05"
+  },
+  "receipt": {
+    "binding_sha256": "ea973168942f11d386046bd41f29016d79b89d6e07a29e8bb7c05c901b21df3b",
+    "byte_count": 21,
+    "operation_id": "3249fa2955f1133635f6a4f5c171f71b627452ef2ea62fe9daff2495401b3ced",
+    "schema_version": 1,
+    "sha256": "602fd2e78aea904e393a585376971cbd98dce1c67590da59aca0364f33ae9aac",
+    "status": "committed"
+  },
+  "originalAction": {
+    "document_revision": 0,
+    "event_id": "bb7595cc-2c3c-4ac5-87f5-ab340d834dfa",
+    "payload": {
+      "continuation_id": "workspace-skill-trial",
+      "decision_event_id": "fe191697-d0d3-49c9-a02c-c0dcfda88b4d",
+      "operation_id": "2ed72920-8939-4a2e-82a5-34b7b7718b3f",
+      "type": "action.intent"
+    },
+    "schema_version": 1,
+    "sequence": 51,
+    "stage": "brief",
+    "task_session_id": "task_session_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "timestamp": "2026-09-09T04:00:00.000Z"
+  }
+}

@@ -333,7 +333,7 @@
       "legacy_artifact": "reference/python/tests/characterization/test_storyboard_models.py",
       "replacement_tests": [
         "packages/domain/test/domain-schemas.test.ts",
-        "packages/persistence/test/legacy-history-importer.test.ts"
+        "packages/persistence/test/history-repository.test.ts"
       ]
     },
     {
@@ -342,7 +342,6 @@
       ],
       "legacy_artifact": "reference/python/tests/characterization/test_template_contract.py",
       "replacement_tests": [
-        "packages/resources/test/legacy-template-import.test.ts",
         "tests/contract/production-templates.test.ts"
       ]
     },

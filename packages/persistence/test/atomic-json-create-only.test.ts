@@ -1,5 +1,7 @@
+import {freshOutputRoot} from "../../../tests/support/invocation-output.js";
 import { fork, type ChildProcess } from "node:child_process";
 import {
+  cp,
   lstat,
   link,
   mkdir,
@@ -7,6 +9,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -18,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const fsAudit = vi.hoisted(() => ({
   authorityLstatCalls: 0,
   opendirCalls: 0,
+  beforeDirectoryLstat: undefined as undefined | ((path: string) => Promise<void>),
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -26,6 +30,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
       if (String(args[0]).includes("authority.json")) fsAudit.authorityLstatCalls += 1;
+      await fsAudit.beforeDirectoryLstat?.(String(args[0]));
       return await actual.lstat(...args);
     },
     opendir: async (...args: Parameters<typeof actual.opendir>) => {
@@ -36,6 +41,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import {
+  DirectoryGuard,
   readCreateOnlyAtomicJson,
   writeAtomicCanonicalJsonIfAbsent,
 } from "../src/atomic-json.js";
@@ -51,13 +57,15 @@ describe("create-only atomic JSON", () => {
   beforeEach(async () => {
     fsAudit.authorityLstatCalls = 0;
     fsAudit.opendirCalls = 0;
+    fsAudit.beforeDirectoryLstat = undefined;
     directory = await realpath(await mkdtemp(join(tmpdir(), "onepix-create-only-")));
   });
 
-  afterEach(async () => {
+  afterEach(async ({task}) => {
     const fixtureDirectory = directory;
     await terminateTrackedWorkers();
     await Promise.allSettled([...activeOperations]);
+    if(task.result?.state==="fail")await cp(fixtureDirectory,join(freshOutputRoot("atomic-json-create-only-failed"),fixtureDirectory.split("/").pop()!),{recursive:true});
     await rm(fixtureDirectory, { force: true, recursive: true });
   });
 
@@ -76,6 +84,40 @@ describe("create-only atomic JSON", () => {
     expect(["first", "second"]).toContain(record?.winner);
     expect(await readFile(join(directory, "authority.json"), "utf8"))
       .toBe(`${JSON.stringify(record)}\n`);
+  });
+
+  it.each(["missing", "existing"] as const)("reads %s authority while an unrelated publication changes directory entries", async (state) => {
+    const records = join(directory, "records");
+    await mkdir(records, { mode: 0o700 });
+    const record = { authority: "original" };
+    if (state === "existing") await writeAtomicCanonicalJsonIfAbsent(records, "authority.json", record);
+    const before = await lstat(records);
+    const race = interleaveDirectoryRead(records, () => mkdir(join(records, "unrelated-publication"), { mode: 0o700 }));
+    try {
+      await expect(readCreateOnlyAtomicJson(records, "authority.json", value => value)).resolves.toEqual(state === "existing" ? record : undefined);
+      expect(race.didRun()).toBe(true);
+      const after = await lstat(records);
+      expect({ dev: after.dev, ino: after.ino }).toEqual({ dev: before.dev, ino: before.ino });
+      if (state === "existing") expect(await readFile(join(records, "authority.json"), "utf8")).toBe(`${JSON.stringify(record)}\n`);
+      else await expect(lstat(join(records, "authority.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { race.restore(); }
+  });
+
+  it("rejects a replaced parent at the same directory read boundary", async () => {
+    const records = join(directory, "records"), preserved = join(directory, "preserved-records");
+    await mkdir(records, { mode: 0o700 });
+    const record = { authority: "original" };
+    await writeAtomicCanonicalJsonIfAbsent(records, "authority.json", record);
+    const race = interleaveDirectoryRead(records, async () => {
+      await rename(records, preserved);
+      await mkdir(records, { mode: 0o700 });
+      await writeFile(join(records, "authority.json"), `${JSON.stringify(record)}\n`, { mode: 0o600 });
+    });
+    try {
+      await expect(readCreateOnlyAtomicJson(records, "authority.json", value => value)).rejects.toMatchObject({ code: "STORAGE_FAILED" });
+      expect(race.didRun()).toBe(true);
+      expect(await readFile(join(preserved, "authority.json"), "utf8")).toBe(`${JSON.stringify(record)}\n`);
+    } finally { race.restore(); }
   });
 
   it.each([
@@ -241,6 +283,27 @@ describe("create-only atomic JSON", () => {
     )).resolves.toBe("foreign");
   });
 });
+
+/** Interleave a real entry mutation between the held directory's fstat and pathname lstat. */
+function interleaveDirectoryRead(directory: string, mutate: () => Promise<unknown>) {
+  const seen = new Set<DirectoryGuard>(), original = DirectoryGuard.prototype.assertStable;
+  let armed = false, ran = false;
+  const spy = vi.spyOn(DirectoryGuard.prototype, "assertStable").mockImplementation(function (this: DirectoryGuard, allowEntryChurn = false) {
+    seen.add(this);
+    // Create-only reads first recover any exact publication link, then open their bounded read.
+    if (seen.size === 2 && !armed) {
+      armed = true;
+      fsAudit.beforeDirectoryLstat = async path => {
+        if (path !== directory) return;
+        fsAudit.beforeDirectoryLstat = undefined;
+        ran = true;
+        await mutate();
+      };
+    }
+    return original.call(this, allowEntryChurn);
+  });
+  return { didRun: () => ran, restore: () => { fsAudit.beforeDirectoryLstat = undefined; spy.mockRestore(); } };
+}
 
 function startCreateBoundaryWorker(
   mode: string,

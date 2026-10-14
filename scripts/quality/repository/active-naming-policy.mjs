@@ -48,6 +48,7 @@ const APPROVED_OPAQUE_MILESTONE_MATCHES = Object.freeze(new Map([
       ["eM", "0IBMJt8zfaxX1P3QhVwrYe"].join(""),
       ["wM", "7MoPojPxsOBYnyd2hy0bxtIlVrihNs9pj5SUvY8Zz1sQcQG2tG1hSr8PDxfgEB8RNKDhqbIlroIarSNDNsQ"].join(""),
       ["bM", "2O5Au6SO3AWCSEfW4mQ"].join(""),
+      ["sM", "0S7B7XLXjKGzXxMDVFg7uEn706niAtyYovKbyq1oT9YwDcly721"].join(""),
     ])),
   ],
   [

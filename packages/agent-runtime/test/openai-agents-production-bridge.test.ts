@@ -1,3 +1,4 @@
+import { strictJsonRecordSchema } from "@onepix/model-ports";
 import {
   type PortableJsonSchema,
 } from "@onepix/agent-contracts";
@@ -77,7 +78,7 @@ describe("OpenAI Agents production bridge", () => {
     const port = new CapturingTextGenerationPort({
       adapter: { id: "fixture-text", version: "1.0.0" },
       diagnostics: [],
-      response: reviewed.candidate,
+      response: strictJsonRecordSchema.parse(reviewed.candidate),
       response_format: "json",
       usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
     });

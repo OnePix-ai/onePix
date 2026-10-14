@@ -140,7 +140,7 @@ function validateSchema(value: unknown, depth: number, path: readonly (string | 
     }
   }
   if (value.additionalProperties !== undefined && typeof value.additionalProperties !== "boolean") {
-    addIssue(issues, "additionalProperties must be a boolean", [...path, "additionalProperties"]);
+    validateSchema(value.additionalProperties, depth + 1, [...path, "additionalProperties"], issues);
   }
   if (value.format !== undefined && (typeof value.format !== "string" || !allowedFormats.has(value.format))) {
     addIssue(issues, "format must be date-time, uri, or uuid", [...path, "format"]);

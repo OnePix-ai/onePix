@@ -1,0 +1,233 @@
+import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { z } from "zod";
+import { createResourceOwnerSchemas, type ResourceAccessContext, type ResourceAttachmentStore, type ResourceMutationContext } from "@onepix/application";
+import { resourceIdSchema, resourceRevisionRefSchema, sameResourceRevision, sha256Schema, type ResourceAttachmentRef } from "@onepix/domain";
+import { knowledgeDocumentBodySchema, knowledgeSearchInputSchema, readOwnedResourceBytes, type KnowledgeDocumentRevision, type KnowledgeProjectionPort, type KnowledgeSearchHit, type KnowledgeSearchInput, type KnowledgeSearchPage } from "@onepix/library-management";
+import { ingestAgentDocument, tokenizeRetrievalText } from "@onepix/retrieval";
+import { ensureTaskDirectory, ensureTasksRoot, readCreateOnlyAtomicJson, writeAtomicCanonicalJsonIfAbsent, type TaskDirectoryReference } from "./atomic-json.js";
+import { canonicalAgentJson, recordFileName } from "./agent-record-file.js";
+import { ResourceStoreFailure, requireResourceScope, resourceAccess, resourceHash, resourceResult, resourceSnapshotInput } from "./resource-commit-store.js";
+import { resourceContentDigest } from "./resource-owner-store.js";
+const revisionSchema = createResourceOwnerSchemas(knowledgeDocumentBodySchema).revision;
+const rowSchema = z.object({
+  ordinal: z.number().int().min(0).max(4_095),
+  section_id: resourceIdSchema,
+  digest: sha256Schema
+}).strict();
+const chunkSchema = rowSchema.extend({
+  schema_version: z.literal(1),
+  ref: resourceRevisionRefSchema,
+  text: z.string().min(1).max(16_384).refine(value => new TextEncoder().encode(value).byteLength <= 16_384)
+}).strict();
+const manifestSchema = z.object({
+  schema_version: z.literal(1),
+  ref: resourceRevisionRefSchema,
+  source_digest: sha256Schema,
+  chunks: z.array(rowSchema).min(1).max(4_096)
+}).strict().refine(value => value.chunks.every((row, index) => row.ordinal === index), "Projection chunks must have contiguous identities");
+type Chunk = z.infer<typeof chunkSchema>;
+const byteDigest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const key = (content: KnowledgeDocumentRevision) => `knowledge:${canonicalAgentJson(content.metadata.ref)}`;
+export interface FileKnowledgeProjectionStoreOptions {
+  readonly root: string;
+  readonly files: ResourceAttachmentStore;
+  readonly hooks?: {
+    readonly beforeManifest?: () => Promise<void>;
+  };
+}
+/** Derived, exact-revision index. Only the owning resource's ready state makes it selectable. */
+export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
+  readonly #options: FileKnowledgeProjectionStoreOptions;
+  constructor(options: FileKnowledgeProjectionStoreOptions) {
+    this.#options = {
+      ...options,
+      ...(options.hooks ? {
+        hooks: {
+          ...options.hooks
+        }
+      } : {})
+    };
+  }
+  rebuild(rawContext: ResourceMutationContext, rawContent: KnowledgeDocumentRevision,guard?:import("@onepix/application").ResourceVersionEffectGuard) {
+    return resourceResult(async () => {
+      await guard?.check();
+      const context = resourceAccess(rawContext);
+      const content = this.#content(context, rawContent);
+      const files = new Map<string, Uint8Array>();
+      const read = async (ref: ResourceAttachmentRef) => {
+        await guard?.check();
+        let bytes = files.get(ref.id);
+        if (!bytes) {
+          bytes = await readOwnedResourceBytes(this.#options.files, context, ref);
+          if (byteDigest(bytes) !== ref.digest) throw new ResourceStoreFailure("recovery_required", "Knowledge reference bytes do not match their complete source digest");
+          files.set(ref.id, bytes);
+        }
+        return bytes;
+      };
+      await read(content.body.source.snapshot);
+      const chunks: Chunk[] = [];
+      for (const section of content.body.sections) {
+        const bytes = await read(section.content);
+        const extension = {
+          text: "txt",
+          markdown: "md",
+          srt: "srt",
+          vtt: "vtt"
+        }[section.format];
+        const ingested = ingestAgentDocument({
+          bytes,
+          display_name: `section.${extension}`,
+          document_id: `knowledge_${content.metadata.ref.digest}`,
+          scope: content.metadata.ref.scope.kind === "global" ? "user:global" : `project:${content.metadata.ref.scope.project_id}`
+        });
+        for (const chunk of ingested.chunks) {
+          if (chunks.length >= 4_096) throw new ResourceStoreFailure("unsupported_capability", "Knowledge index exceeds 4096 chunks; split this source into documents");
+          chunks.push(chunkSchema.parse({
+            schema_version: 1,
+            ref: content.metadata.ref,
+            ordinal: chunks.length,
+            section_id: section.id,
+            digest: chunk.content_sha256,
+            text: chunk.content
+          }));
+        }
+      }
+      const manifest = manifestSchema.parse({
+        schema_version: 1,
+        ref: content.metadata.ref,
+        source_digest: content.body.source.snapshot.digest,
+        chunks: chunks.map(({
+          ordinal,
+          section_id,
+          digest
+        }) => ({
+          ordinal,
+          section_id,
+          digest
+        }))
+      });
+      if (Buffer.byteLength(JSON.stringify(manifest), "utf8") > 1_000_000) throw new ResourceStoreFailure("unsupported_capability", "Knowledge index inventory exceeds its JSON boundary; split this document");
+      const directory = await this.#directory();
+      for (const chunk of chunks) await this.#save(directory, `${key(content)}:chunk:${chunk.ordinal}`, chunk, chunkSchema,guard);
+      await this.#options.hooks?.beforeManifest?.();
+      await this.#save(directory, key(content), {
+        manifest,
+        digest: resourceHash(manifest)
+      }, z.object({
+        manifest: manifestSchema,
+        digest: sha256Schema
+      }).strict(),guard);
+      await guard?.check();
+      return {
+        ref: content.metadata.ref,
+        state: "ready" as const,
+        issues: []
+      };
+    });
+  }
+  search(rawContext: ResourceAccessContext, rawContent: KnowledgeDocumentRevision, rawQuery: KnowledgeSearchInput) {
+    return resourceResult(async () => {
+      const context = resourceAccess(rawContext);
+      const content = this.#content(context, rawContent);
+      const query = resourceSnapshotInput(rawQuery, knowledgeSearchInputSchema);
+      const queryDigest = resourceHash({
+        query: query.query
+      });
+      const offset = query.cursor?.offset ?? 0;
+      if (query.cursor && (!sameResourceRevision(query.cursor.ref, content.metadata.ref) || query.cursor.query_digest !== queryDigest)) throw new ResourceStoreFailure("cursor_invalid", "Knowledge search cursor belongs to another query or exact document revision");
+      const directory = await this.#directory();
+      const record = await this.#read(directory, key(content), z.object({
+        manifest: manifestSchema,
+        digest: sha256Schema
+      }).strict());
+      if (!record || resourceHash(record.manifest) !== record.digest || !sameResourceRevision(record.manifest.ref, content.metadata.ref) || record.manifest.source_digest !== content.body.source.snapshot.digest) throw new ResourceStoreFailure("recovery_required", "Knowledge projection manifest is missing or inconsistent");
+      const searchText = query.query.normalize("NFKC").toLocaleLowerCase("und");
+      const terms = [...new Set(tokenizeRetrievalText(searchText))];
+      const matches: {
+        readonly ordinal: number;
+        readonly hit: KnowledgeSearchHit;
+      }[] = [];
+      for (const row of record.manifest.chunks) {
+        const chunk = await this.#read(directory, `${key(content)}:chunk:${row.ordinal}`, chunkSchema);
+        if (!chunk || !sameResourceRevision(chunk.ref, content.metadata.ref) || chunk.ordinal !== row.ordinal || chunk.section_id !== row.section_id || chunk.digest !== row.digest || byteDigest(new TextEncoder().encode(chunk.text)) !== chunk.digest || !content.body.sections.some(section => section.id === row.section_id)) throw new ResourceStoreFailure("recovery_required", "Knowledge index chunk could not be verified");
+        const normalized = chunk.text.normalize("NFKC").toLocaleLowerCase("und");
+        const tokens = new Set(tokenizeRetrievalText(normalized));
+        const score = (normalized.includes(searchText) ? 1 : 0) + terms.filter(term => tokens.has(term)).length;
+        if (score === 0) continue;
+        matches.push({
+          ordinal: chunk.ordinal,
+          hit: {
+            text: chunk.text,
+            score,
+            citation: {
+              resource_ref: content.metadata.ref,
+              section_id: chunk.section_id,
+              chunk_id: `knowledge_${content.metadata.ref.digest}.chunk-${String(chunk.ordinal).padStart(4, "0")}`,
+              chunk_digest: chunk.digest,
+              source_digest: content.body.source.snapshot.digest,
+              interpretation: content.body.interpretation,
+              evidence: content.body.evidence,
+              origin: content.body.source.origin,
+              usage: content.body.source.usage
+            }
+          }
+        });
+      }
+      matches.sort((a, b) => b.hit.score - a.hit.score || a.ordinal - b.ordinal);
+      if (query.cursor && offset >= matches.length) throw new ResourceStoreFailure("cursor_invalid", "Knowledge search cursor is outside its result snapshot");
+      const items: KnowledgeSearchHit[] = [];
+      const page = (): KnowledgeSearchPage => ({
+        indexed: true,
+        ref: content.metadata.ref,
+        offset,
+        total_count: matches.length,
+        items,
+        issues: [],
+        ...(offset + items.length < matches.length ? {
+          next_cursor: {
+            schema_version: 1,
+            ref: content.metadata.ref,
+            query_digest: queryDigest,
+            offset: offset + items.length
+          }
+        } : {})
+      });
+      for (const {
+        hit
+      } of matches.slice(offset, offset + query.limit)) {
+        items.push(hit);
+        if (Buffer.byteLength(JSON.stringify(page()), "utf8") > 262_144) {
+          items.pop();
+          break;
+        }
+      }
+      if (!items.length && offset < matches.length) throw new ResourceStoreFailure("unsupported_capability", "A knowledge search hit exceeds the response byte boundary");
+      return page();
+    });
+  }
+  #content(context: ResourceAccessContext, raw: KnowledgeDocumentRevision) {
+    const content = resourceSnapshotInput(raw, revisionSchema);
+    requireResourceScope(context, content.metadata.ref.scope);
+    if (content.metadata.ref.kind !== "knowledge" || resourceContentDigest(content) !== content.metadata.ref.digest) throw new ResourceStoreFailure("validation_failed", "Knowledge index requires exact typed source revision bytes");
+    return content;
+  }
+  async #directory() {
+    const root = await ensureTasksRoot(this.#options.root);
+    return ensureTaskDirectory(root.path, "resource-knowledge-index-v1", root);
+  }
+  async #read<T>(directory: TaskDirectoryReference, id: string, schema: z.ZodType<T>): Promise<T | undefined> {
+    const name = recordFileName(id);
+    if ((await readdir(directory.path)).some(entry => entry.startsWith(`${name}.`) && entry.endsWith(".bad"))) throw new ResourceStoreFailure("recovery_required", "Knowledge projection has quarantined evidence");
+    return readCreateOnlyAtomicJson(directory.path, name, raw => schema.parse(raw), directory.identity);
+  }
+  async #save<T>(directory: TaskDirectoryReference, id: string, value: T, schema: z.ZodType<T>,guard?:import("@onepix/application").ResourceVersionEffectGuard) {
+    await guard?.check();
+    let existing: T | undefined = await this.#read(directory, id, schema);
+    if (!existing) {
+      const outcome = await writeAtomicCanonicalJsonIfAbsent(directory.path, recordFileName(id), value, directory.identity,guard?{beforeLink:()=>guard.check(),assertBeforeLink:()=>guard.assertActive()}:{});
+      existing = outcome.status === "created" ? value : await this.#read(directory, id, schema);
+    }
+    if (!existing || canonicalAgentJson(existing) !== canonicalAgentJson(value)) throw new ResourceStoreFailure("recovery_required", "Immutable knowledge projection conflicts with saved evidence");
+  }
+}

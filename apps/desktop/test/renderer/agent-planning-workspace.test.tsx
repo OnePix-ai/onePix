@@ -1,12 +1,17 @@
+import { createHash } from "node:crypto";
+import { canonicalCreationValue } from "@onepix/application/canonical-creation-value";
+import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
+import {taskResourceApi,resourceDescriptor} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
 
 import {
   agentActivitySnapshotViewSchema,
+  agentCurrentSessionValueSchema,
   agentDocumentViewSchema,
   agentSessionViewSchema,
   MAX_AGENT_GOAL_BYTES,
-  type RendererLibraryPageV1,
   type AgentSessionViewV1,
+  type AgentCurrentSessionValueV1,
   type AgentActivitySnapshotViewV1,
   type AgentActivityStatusEventV1,
 } from "@onepix/contracts";
@@ -223,11 +228,14 @@ const FAILED_WITH_RETIRED_SKILL = agentSessionViewSchema.parse({
   ...FAILED_SPEECH_MODEL,
   selected_skills: [{ id: "retired-skill", version: "3.0.0" }],
 });
+// Pure UI port owner/receipt fixtures; no native owner, persisted receipt or generation authority.
+const PLANNING_OWNER = { owner_id: "controlled_schema_owner", owner_token: "a".repeat(64) };
 const DOCUMENT = agentDocumentViewSchema.parse({
   display_label: "brief.md",
   document_id: "doc-one",
   scope: { id: "local", kind: "user" },
   source_sha256: "1".repeat(64),
+  attachment: { owner: PLANNING_OWNER, operation_id: "controlled_schema_import", receipt_digest: "c".repeat(64) },
 });
 const PROCESS_ACTIVITY = agentActivitySnapshotViewSchema.parse({
   record_status: "available",
@@ -368,45 +376,54 @@ function singleProcessActivity(
     },
   });
 }
-const SKILL_PAGE = {
-  items: [{
-    display_name: "Brand tone",
-    id: "skill.brand-tone",
-    kind: "skill" as const,
-    origin: "human-created" as const,
-    revision: 1,
-    schema_version: 1 as const,
-    scope: { kind: "global" as const },
-    status: "active" as const,
-    skill_reference: { id: "brand-tone", version: "1.2.0" },
-    updated_at: NOW,
-    version: "1.2.0",
-  }],
-  schema_version: 1 as const,
-  total: 1,
-};
-const BATCH_SKILL_PAGE: RendererLibraryPageV1 = {
-  items: [{
-    display_name: "Batch",
-    id: "skill.batch",
-    kind: "skill",
-    origin: "human-created",
-    revision: 1,
-    schema_version: 1,
-    scope: { kind: "global" },
-    status: "active",
-    skill_reference: { id: "batch", version: "1.0.0" },
-    updated_at: NOW,
-    version: "1.0.0",
-  }],
-  schema_version: 1,
-  total: 1,
-};
+
+
 
 function createWorkspaceApi(
   currentSession: AgentSessionViewV1 | null = null,
   currentActivity?: AgentActivitySnapshotViewV1,
 ) {
+  const imports: NonNullable<AgentCurrentSessionValueV1["planning_recovery"]>["imports"] = [];
+  const plans: NonNullable<AgentCurrentSessionValueV1["planning_recovery"]>["plans"] = [];
+  const states: NonNullable<AgentCurrentSessionValueV1["planning_states"]> = [];
+  let latestPlanOperation: string | undefined;
+  const ownedActionTerminals = new Set<string>();
+  const currentValue = (overrides: Partial<AgentCurrentSessionValueV1> = {}): AgentCurrentSessionValueV1 =>
+    agentCurrentSessionValueSchema.parse({
+      availability: {
+        available: true,
+        capability_defaults: {},
+        capability_catalog: CAPABILITY_CATALOG,
+        planning_default: {
+          model_id: "text-model",
+          profile_id: PROFILE_ID,
+          provider_id: "reviewed-provider",
+        },
+      },
+      ...(currentActivity === undefined ? {} : { activity: currentActivity }),
+      session: currentSession,
+      planning_recovery: { owner: PLANNING_OWNER, imports, plans },
+      planning_states: states,
+      ...overrides,
+    });
+  const recordSession = (session: AgentSessionViewV1, operationId: string | undefined, fromPlan = false): void => {
+    // A settled cancel/reject/approve remains authoritative for its original operation.
+    if (fromPlan && operationId !== undefined && ownedActionTerminals.has(operationId)) return;
+    if (operationId !== undefined) {
+      const index = states.findIndex(item => item.plan_operation_id === operationId);
+      const plan = plans.find(item => item.plan_operation_id === operationId);
+      const state = { owner_id: plan?.status === "admitted" ? plan.selection.owner_id : PLANNING_OWNER.owner_id,
+        plan_operation_id: operationId, status: "available" as const, session };
+      const prior = index < 0 ? undefined : states[index];
+      if (prior?.status === "available" && prior.session.agent_session_id === session.agent_session_id && prior.session.revision > session.revision) return;
+      if (index < 0) states.push(state);
+      else states[index] = state;
+    }
+    // A late first response cannot replace the current view of a newer operation.
+    if (operationId === latestPlanOperation && !(currentSession?.agent_session_id === session.agent_session_id && currentSession.revision > session.revision)) {
+      currentSession = session;
+    }
+  };
   const disposeAgent = vi.fn();
   let batchListener: ((event: BatchEvent) => void) | undefined;
   const batchSubscribe = vi.fn((_batchId: string, listener: (event: BatchEvent) => void) => {
@@ -424,43 +441,82 @@ function createWorkspaceApi(
     return vi.fn();
   });
   const taskResume = vi.fn(async (taskId: string) => ({ task_id: taskId }));
-  const libraryList = vi.fn<OnePixApi["library"]["list"]>(async () => SKILL_PAGE);
+
   let agentListener: Parameters<OnePixApi["agent"]["subscribe"]>[0] | undefined;
   const agent = {
     activityForTask: vi.fn(async () => null),
-    approveAndStart: vi.fn(async () => STARTED),
-    cancel: vi.fn(async () => ({ ...AWAITING, status: "cancelled" } as AgentSessionViewV1)),
-    current: vi.fn<OnePixApi["agent"]["current"]>(async () => ({
-      availability: {
-        available: true,
-        capability_defaults: {},
-        capability_catalog: CAPABILITY_CATALOG,
-        planning_default: {
-          model_id: "text-model",
-          profile_id: PROFILE_ID,
-          provider_id: "reviewed-provider",
-        },
-      } as const,
-      ...(currentActivity === undefined ? {} : { activity: currentActivity }),
-      session: currentSession,
-    })),
-    importDocument: vi.fn(async () => DOCUMENT),
-    plan: vi.fn(async () => AWAITING),
-    reject: vi.fn(async () => ({ ...AWAITING, status: "rejected" } as AgentSessionViewV1)),
+    approveAndStart: vi.fn(async (_request: Parameters<OnePixApi["agent"]["approveAndStart"]>[0]) => STARTED),
+    cancel: vi.fn(async (_request: Parameters<OnePixApi["agent"]["cancel"]>[0]) => ({ ...AWAITING, status: "cancelled" } as AgentSessionViewV1)),
+    current: vi.fn<OnePixApi["agent"]["current"]>(async () => currentValue()),
+    importDocument: vi.fn(async (request: Parameters<OnePixApi["agent"]["importDocument"]>[0]) => {
+      if (!request.owner) throw Error("controlled_ui_document_owner_required");
+      return agentDocumentViewSchema.parse({ ...DOCUMENT, attachment: {
+        owner: request.owner, operation_id: request.operation_id, receipt_digest: DOCUMENT.attachment!.receipt_digest,
+      } });
+    }),
+    plan: vi.fn(async (_request: Parameters<OnePixApi["agent"]["plan"]>[0]) => AWAITING),
+    reject: vi.fn(async (_request: Parameters<OnePixApi["agent"]["reject"]>[0]) => ({ ...AWAITING, status: "rejected" } as AgentSessionViewV1)),
     removeDocument: vi.fn(async () => undefined),
     subscribe: vi.fn((listener) => {
       agentListener = listener;
       return disposeAgent;
     }),
   } satisfies OnePixApi["agent"];
+  const controlledAgent: OnePixApi["agent"] = {
+    ...agent,
+    plan: async request => {
+      const planning = request.planning;
+      if (!planning?.owner) throw Error("controlled_ui_planning_owner_required");
+      const base = schemaPlanningSelectionFixture({ schema_version: 1, kind: "agent_plan",
+        plan_operation_id: planning.plan_operation_id, request: request.request, workspace: request.workspace,
+        ...(request.task_session_id ? { task_session_id: request.task_session_id } : {}),
+      });
+      const { selection_digest: _digest, ...unsigned } = { ...base, owner_id: planning.owner.owner_id, receipts: planning.receipts };
+      const selection = { ...unsigned, selection_digest: createHash("sha256").update(canonicalCreationValue(unsigned)).digest("hex") };
+      plans.push({ plan_operation_id: planning.plan_operation_id, status: "admitted", selection });
+      states.push({ owner_id: planning.owner.owner_id, plan_operation_id: planning.plan_operation_id, status: "unknown" });
+      latestPlanOperation = planning.plan_operation_id;
+      const session = await agent.plan(request);
+      recordSession(session, planning.plan_operation_id, true);
+      return session;
+    },
+    importDocument: async request => {
+      const document = await agent.importDocument(request);
+      imports.push({ operation_id: request.operation_id, status: "committed", kind: "file_picker",
+        receipt_digest: document.attachment!.receipt_digest, document });
+      return document;
+    },
+    approveAndStart: async request => {
+      const operationId = currentSession?.agent_session_id === request.agent_session_id ? latestPlanOperation : undefined;
+      const session = await agent.approveAndStart(request);
+      if (operationId !== undefined) ownedActionTerminals.add(operationId);
+      recordSession(session, operationId);
+      return session;
+    },
+    cancel: async request => {
+      const operationId = currentSession?.agent_session_id === request.agent_session_id ? latestPlanOperation : undefined;
+      const session = await agent.cancel(request);
+      if (operationId !== undefined) ownedActionTerminals.add(operationId);
+      recordSession(session, operationId);
+      return session;
+    },
+    reject: async request => {
+      const operationId = currentSession?.agent_session_id === request.agent_session_id ? latestPlanOperation : undefined;
+      const session = await agent.reject(request);
+      if (operationId !== undefined) ownedActionTerminals.add(operationId);
+      recordSession(session, operationId);
+      return session;
+    },
+  };
   const api = {
-    agent,
+    agent: controlledAgent,
     batch: {
       cancel: batchCancel,
       start: vi.fn(),
       subscribe: batchSubscribe,
     },
-    library: { list: libraryList },
+
+    taskResources:{...taskResourceApi([resourceDescriptor(),resourceDescriptor("brief","knowledge","brief.md",0)]),importKnowledge:vi.fn(async()=>({kind:"import" as const,descriptor:resourceDescriptor("brief","knowledge","brief.md",0)}))},
     providers: {
       actionTransferCatalog: vi.fn(async () => []),
       capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
@@ -484,6 +540,7 @@ function createWorkspaceApi(
   } as unknown as OnePixApi;
   return {
     agent,
+    currentValue,
     api: scopedOnePixApi(api, {
       display_title: "新任务",
       output_policy: "global",
@@ -495,15 +552,23 @@ function createWorkspaceApi(
       act(() => batchListener?.(event));
     },
     emit(session: AgentSessionViewV1, sequence: number) {
+      recordSession(session, latestPlanOperation);
       act(() => agentListener?.({ schema_version: 1, sequence, session, timestamp: NOW }));
     },
     emitActivity(event: AgentActivityStatusEventV1) {
+      const previous = currentActivity?.record_status === "available" && currentActivity.snapshot.agent_session_id === event.event.agent_session_id
+        ? currentActivity.snapshot.activities : [];
+      const activities = [...previous.filter(item => item.activity_id !== event.event.activity_id), event.event]
+        .sort((left, right) => left.sequence - right.sequence);
+      currentActivity = agentActivitySnapshotViewSchema.parse({ record_status: "available", snapshot: {
+        activities, agent_session_id: event.event.agent_session_id,
+        last_sequence: Math.max(...activities.map(item => item.sequence)), schema_version: 1,
+      } });
       act(() => agentListener?.(event));
     },
     emitTask(event: Parameters<NonNullable<typeof taskListener>>[0]) {
       act(() => taskListener?.(event));
     },
-    libraryList,
     taskCancel,
     taskResume,
     taskSubscribe,
@@ -1042,7 +1107,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     const estimates = await screen.findByLabelText("计划预估");
-    expect(within(estimates).getByText("预计成本（微单位）")).toBeDefined();
+    expect(within(estimates).getByText("模型估算（非可信报价）")).toBeDefined();
     expect(within(estimates).getByText("5,000,000")).toBeDefined();
     expect(within(estimates).getByText("预计耗时")).toBeDefined();
     expect(within(estimates).getByText("300 秒")).toBeDefined();
@@ -1394,7 +1459,7 @@ describe("inline Agent planning workspace", () => {
     render(
       <AgentPlanningWorkspace
         api={harness.api.agent}
-        libraryApi={harness.api.library}
+        resourceApi={harness.api.taskResources}
         onExecutionStarted={() => undefined}
         taskCreationDefaults={{ schema_version: 99 } as never}
         utilityReady
@@ -1449,7 +1514,7 @@ describe("inline Agent planning workspace", () => {
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a launch video.",
     );
-    harness.agent.current.mockResolvedValue({
+    harness.agent.current.mockImplementation(async () => harness.currentValue({
       activity: failedProcess,
       availability: {
         available: true,
@@ -1462,7 +1527,7 @@ describe("inline Agent planning workspace", () => {
         },
       },
       session: FAILED_PROVIDER,
-    });
+    }));
     await user.click(screen.getByRole("button", { name: "Start" }));
 
     const conversation = await screen.findByRole("log", { name: "Agent conversation" });
@@ -1488,7 +1553,7 @@ describe("inline Agent planning workspace", () => {
     render(
       <AgentPlanningWorkspace
         api={harness.api.agent}
-        libraryApi={harness.api.library}
+        resourceApi={harness.api.taskResources}
         onExecutionStarted={() => undefined}
         recoverExistingSession={false}
         utilityReady
@@ -1547,14 +1612,14 @@ describe("inline Agent planning workspace", () => {
 
   it("does not narrate context import while the native file picker is open", async () => {
     const harness = createWorkspaceApi();
-    harness.agent.importDocument.mockImplementation(() =>
+    vi.mocked(harness.api.taskResources.importKnowledge).mockImplementation(() =>
       new Promise(() => undefined)
     );
     const user = userEvent.setup();
     render(
       <AgentPlanningWorkspace
         api={harness.api.agent}
-        libraryApi={harness.api.library}
+        resourceApi={harness.api.taskResources}
         onExecutionStarted={() => undefined}
         utilityReady
         workspace={{ display_title: "New task", output_policy: "global" }}
@@ -1592,7 +1657,7 @@ describe("inline Agent planning workspace", () => {
     expect(harness.agent.plan).toHaveBeenCalledOnce();
   });
 
-  it("restores unavailable Skills once and blocks Start until the user removes them", async () => {
+  it("preserves unresolved old Skills once and blocks Start until actual reselection", async () => {
     const harness = createWorkspaceApi(FAILED_WITH_RETIRED_SKILL);
     const user = userEvent.setup();
     render(
@@ -1605,7 +1670,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    expect(await screen.findByText("retired-skill · 3.0.0 · Unavailable"))
+    expect(await screen.findByText("原技能选择已保留，请重新选择知识或技能参考。"))
       .toBeDefined();
     await user.type(
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
@@ -1614,7 +1679,9 @@ describe("inline Agent planning workspace", () => {
     const create = screen.getByRole("button", { name: "Start" });
     expect(create).toHaveProperty("disabled", true);
 
-    await user.click(screen.getByRole("button", { name: "Remove retired-skill" }));
+    await user.click(screen.getByRole("button", {name:"Add skill"}));
+    await user.click(await screen.findByRole("checkbox",{name:/Brand tone/}));
+    await user.keyboard("{Escape}");
     await waitFor(() => expect(create).toHaveProperty("disabled", false));
     harness.emit(agentSessionViewSchema.parse({
       ...FAILED_WITH_RETIRED_SKILL,
@@ -1797,7 +1864,7 @@ describe("inline Agent planning workspace", () => {
     });
     await user.type(goal, "Create a concise launch video.");
     await user.click(screen.getByRole("button", { name: "Add context" }));
-    expect(await screen.findByText("brief.md")).toBeDefined();
+    expect(await screen.findByText("brief.md · 0")).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Add skill" }));
     await user.click(await screen.findByRole("checkbox", { name: /Brand tone/ }));
     expect(container.textContent).not.toContain("/tmp/");
@@ -1825,11 +1892,10 @@ describe("inline Agent planning workspace", () => {
       request: expect.objectContaining({
         context_scopes: [
           { id: "global", kind: "user" },
-          { id: "local", kind: "user" },
         ],
         capability_requirements: [],
         goal: "Create a concise launch video.",
-        selected_skills: [{ id: "brand-tone", version: "1.2.0" }],
+        source_guidance:{knowledge:[resourceDescriptor("brief","knowledge","brief.md",0).ref],skills:[resourceDescriptor().ref]},
       }),
       workspace: { display_title: "新任务", output_policy: "global" },
     }));
@@ -1874,9 +1940,9 @@ describe("inline Agent planning workspace", () => {
     expect(harness.disposeAgent).toHaveBeenCalledTimes(1);
   });
 
-  it("requests the batch capability when Batch is selected from the Skill picker", async () => {
+  it("keeps a Batch-named typed method as guidance without granting batch capability", async () => {
     const harness = createWorkspaceApi();
-    harness.libraryList.mockResolvedValue(BATCH_SKILL_PAGE);
+    Object.assign(harness.api.taskResources,taskResourceApi([resourceDescriptor("batch","skill","Batch",0)]));
     const user = userEvent.setup();
     render(
       <TaskWorkspace
@@ -1898,8 +1964,8 @@ describe("inline Agent planning workspace", () => {
 
     await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
-        capability_requirements: ["batch"],
-        selected_skills: [{ id: "batch", version: "1.0.0" }],
+        capability_requirements: [],
+        source_guidance:{knowledge:[],skills:[resourceDescriptor("batch","skill","Batch",0).ref]},
       }),
     })));
   });
@@ -2039,7 +2105,7 @@ describe("inline Agent planning workspace", () => {
   it("shows the frozen exact profile and blocks approval when the catalog drifts", async () => {
     const harness = createWorkspaceApi(AWAITING);
     const alternateProfileId = "provider_profile_01j00000000000000000000001";
-    harness.agent.current.mockResolvedValue({
+    harness.agent.current.mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -2050,7 +2116,7 @@ describe("inline Agent planning workspace", () => {
         }],
       },
       session: AWAITING,
-    });
+    }));
     const user = userEvent.setup();
     render(
       <TaskWorkspace
@@ -2084,7 +2150,7 @@ describe("inline Agent planning workspace", () => {
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
     expect(await screen.findByRole("button", { name: "Approve and run" }))
       .toBeDefined();
-    harness.agent.current.mockResolvedValue({
+    harness.agent.current.mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -2095,7 +2161,7 @@ describe("inline Agent planning workspace", () => {
         }],
       },
       session: AWAITING,
-    });
+    }));
 
     view.rerender(
       <TaskWorkspace
@@ -2134,7 +2200,7 @@ describe("inline Agent planning workspace", () => {
       },
     });
     const harness = createWorkspaceApi(session);
-    harness.agent.current.mockResolvedValue({
+    harness.agent.current.mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -2145,7 +2211,7 @@ describe("inline Agent planning workspace", () => {
         }],
       },
       session,
-    });
+    }));
     const user = userEvent.setup();
     render(
       <TaskWorkspace
@@ -2165,10 +2231,10 @@ describe("inline Agent planning workspace", () => {
 
   it("keeps Manual usable when Agent planning is unavailable", async () => {
     const harness = createWorkspaceApi();
-    harness.agent.current.mockResolvedValue({
+    harness.agent.current.mockImplementation(async () => harness.currentValue({
       availability: { available: false, reason: "provider_unavailable" },
       session: null,
-    });
+    }));
     const user = userEvent.setup();
     render(
       <TaskWorkspace
@@ -2190,7 +2256,7 @@ describe("inline Agent planning workspace", () => {
 
   it("keeps provider-managed Harness configuration out of each task request", async () => {
     const harness = createWorkspaceApi();
-    harness.agent.current.mockResolvedValue({
+    harness.agent.current.mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -2213,7 +2279,7 @@ describe("inline Agent planning workspace", () => {
         },
       },
       session: null,
-    });
+    }));
     const user = userEvent.setup();
     render(
       <TaskWorkspace
@@ -2244,7 +2310,7 @@ describe("inline Agent planning workspace", () => {
 
   it("allows Automatic planning when no planning default exists", async () => {
     const harness = createWorkspaceApi();
-    harness.agent.current.mockResolvedValue({
+    harness.agent.current.mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
         capability_defaults: {},
@@ -2263,7 +2329,7 @@ describe("inline Agent planning workspace", () => {
         }],
       },
       session: null,
-    });
+    }));
     const user = userEvent.setup();
     render(
       <TaskWorkspace
@@ -2348,8 +2414,8 @@ describe("inline Agent planning workspace", () => {
     } as const;
     const harness = createWorkspaceApi();
     harness.agent.current
-      .mockResolvedValueOnce({ availability: initialAvailability, session: null })
-      .mockResolvedValue({ availability: staleAvailability, session: AWAITING });
+      .mockResolvedValueOnce(harness.currentValue({ availability: initialAvailability, session: null }))
+      .mockImplementation(async () => harness.currentValue({ availability: staleAvailability, session: AWAITING }));
     const user = userEvent.setup();
     render(
       <TaskWorkspace
@@ -2561,4 +2627,52 @@ describe("inline Agent planning workspace", () => {
       request: expect.objectContaining({ goal: rawGoal }),
     }));
   });
+});
+
+
+it("known original provider refusal reveals the existing Start action for an explicit corrected planning request", async () => {
+  const harness = createWorkspaceApi();
+  const owner = { owner_id: "original", owner_token: "a".repeat(64) };
+  const failed = agentSessionViewSchema.parse({ agent_session_id: SESSION_ID, owner_token: OWNER_TOKEN,
+    schema_version: 1, revision: 1, created_at: NOW, updated_at: NOW, status: "failed",
+    error: { code: "unavailable", retryable: true, diagnostic: { schema_version: 1,
+      stage: "context_assembly", reason: "agent_unavailable" } } });
+  let current: AgentSessionViewV1 | null = null;
+  let selection: ReturnType<typeof schemaPlanningSelectionFixture> | undefined;
+  harness.agent.current.mockImplementation(async () => ({
+    session: current,
+    planning_recovery: { owner, imports: [], plans: selection ? [{ plan_operation_id: selection.plan_operation_id,
+      status: "admitted", selection }] : [] },
+    planning_states: selection ? [{ owner_id: owner.owner_id, plan_operation_id: selection.plan_operation_id,
+      status: "available", session: failed }] : [],
+    availability: { available: true, capability_defaults: {}, capability_catalog: CAPABILITY_CATALOG },
+  }));
+  harness.agent.plan.mockImplementationOnce(async submitted => {
+    selection = schemaPlanningSelectionFixture({ schema_version: 1, kind: "agent_plan",
+      plan_operation_id: submitted.planning!.plan_operation_id, request: submitted.request,
+      workspace: submitted.workspace });
+    const { selection_digest: _digest, ...unsigned } = { ...selection, owner_id: owner.owner_id };
+    selection = { ...unsigned, selection_digest: createHash("sha256").update(canonicalCreationValue(unsigned)).digest("hex") };
+    current = failed;
+    return failed;
+  });
+  render(<TaskWorkspace agentWorkspace={{ display_title: "New task", output_policy: "global" }}
+    api={harness.api} utilityReady workflowCatalogRevision={0} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+  const goal = await screen.findByRole("textbox", { name: "Describe what you want to create" });
+  await user.type(goal, "Create the original film.");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
+  await user.click(screen.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  // Corrected settings are represented by current readonly availability; retry submits the same goal under a new ID.
+  await user.clear(goal);
+  await user.type(goal, "Create the original film.");
+  await user.click(screen.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledTimes(2));
+  expect(harness.agent.plan.mock.calls[0]![0].planning?.plan_operation_id)
+    .not.toBe(harness.agent.plan.mock.calls[1]![0].planning?.plan_operation_id);
+  expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
 });

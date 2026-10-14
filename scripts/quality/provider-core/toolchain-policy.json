@@ -58,6 +58,25 @@
       "path": ".github/workflows/media-resources-visual-windows.yml",
       "setupCount": 0,
       "sha256": "48bdbdb0d5f4a29c9db421cb7e920ddf066c6ccad2b45e0de3d90c0b61b7f935"
+    },
+    {
+      "actions": [
+        {
+          "count": 1,
+          "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+        },
+        {
+          "count": 1,
+          "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
+        },
+        {
+          "count": 1,
+          "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
+        }
+      ],
+      "path": ".github/workflows/windows-native-workspace-test.yml",
+      "setupCount": 0,
+      "sha256": "6df9a3651a10a51a791e9cf541851661cfa351ce8a8298abf50baafde92f6ffc"
     }
   ]
 }

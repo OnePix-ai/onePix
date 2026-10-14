@@ -1,0 +1,487 @@
+import {
+  creationCurrentWorkViewSchema,
+  creationJournalCardPageSchema,
+  creationJournalEventSchema,
+  creationJournalHeadSchema,
+  creationReviewArtifactPageCursorSchema,
+  creationViewPageCursorSchema,
+  CREATION_VIEW_PAGE_SIZE,
+  type CreationCurrentWorkViewV1,
+  type CreationJournalCardPageV1,
+  type CreationJournalCardV1,
+  type CreationJournalEventV1,
+  type CreationJournalHeadV1,
+  type CreationJournalPage,
+  type CreationReviewArtifactPageCursorV1,
+  type CreationViewPageCursorV1,
+} from "@onepix/agent-contracts";
+import { canonicalCreationValue, creationStateSchema, type CreationStateV1 } from "@onepix/application";
+import {
+  type ArtifactRef,
+  type CreationEdit,
+  type CreationStage,
+} from "@onepix/domain";
+
+type CreationMode = "direct" | "plan_review" | "interactive";
+
+export interface CreationCurrentWorkProjectionOptions {
+  readonly verified_quality?:NonNullable<Awaited<ReturnType<import("@onepix/application").CreationQualityService["current"]>>>;
+  readonly verified_phase_preview?: ArtifactRef;
+  readonly artifact_preview_cursor?: CreationViewPageCursorV1;
+  readonly confirmation_cursor?: CreationViewPageCursorV1;
+  readonly journal_head?: CreationJournalHeadV1;
+  readonly review_artifact_cursors?: readonly CreationReviewArtifactPageCursorV1[];
+  readonly requested_mode?: CreationMode;
+}
+
+function cursorStart(
+  cursor: CreationViewPageCursorV1 | undefined,
+  state: CreationStateV1,
+  total: number,
+): number {
+  if (cursor === undefined) return 0;
+  if (
+    cursor.task_session_id !== state.session.task_session_id ||
+    cursor.aggregate_revision !== state.revision ||
+    cursor.document_revision !== state.document.revision
+  ) {
+    throw new TypeError("Creation view cursor revision mismatch");
+  }
+  if (cursor.next_index > total) {
+    throw new TypeError("Creation view cursor points outside the source list");
+  }
+  return cursor.next_index;
+}
+
+function pageCursor(state: CreationStateV1, nextIndex: number): CreationViewPageCursorV1 {
+  return {
+    aggregate_revision: state.revision,
+    document_revision: state.document.revision,
+    next_index: nextIndex,
+    schema_version: 1,
+    task_session_id: state.session.task_session_id,
+  };
+}
+
+function pageItems<Item>(
+  items: readonly Item[],
+  start: number,
+  makeCursor: (nextIndex: number) => CreationViewPageCursorV1,
+) {
+  const page = items.slice(start, start + CREATION_VIEW_PAGE_SIZE);
+  const nextIndex = start + page.length;
+  return {
+    items: page,
+    ...(nextIndex < items.length ? { next_cursor: makeCursor(nextIndex) } : {}),
+    offset: start,
+    total_count: items.length,
+  };
+}
+
+function reviewArtifactPage(
+  state: CreationStateV1,
+  reviewId: string,
+  artifacts: readonly { readonly id: string; readonly revision: number }[],
+  rawCursor: CreationReviewArtifactPageCursorV1 | undefined,
+) {
+  const cursor = rawCursor === undefined
+    ? undefined
+    : creationReviewArtifactPageCursorSchema.parse(rawCursor);
+  if (cursor && cursor.review_id !== reviewId) {
+    throw new TypeError("Creation view cursor review mismatch");
+  }
+  const start = cursorStart(cursor, state, artifacts.length);
+  return pageItems(artifacts, start, (nextIndex) => ({
+    ...pageCursor(state, nextIndex),
+    review_id: reviewId,
+  }));
+}
+
+function recoverableStatus(
+  state: CreationStateV1,
+  head: CreationJournalHeadV1 | undefined,
+): CreationCurrentWorkViewV1["recoverable_status"] {
+  if (state.operations.some((operation) => operation.status === "unknown")) {
+    return { code: "execution_result_unknown", label: "Execution result unknown" };
+  }
+  if ((head?.continuation?.active_request?.status === "unknown" || head?.continuation?.phase_feedback?.status === "unknown")) {
+    return { code: "model_result_unknown", label: "Model result unknown" };
+  }
+  if (state.session.pending_review) {
+    return { code: "awaiting_stage_review", label: "Stage review required" };
+  }
+  if (
+    state.session.execution_policy.mode === "plan_review" &&
+    state.session.execution_policy.approved_plan_revision === null
+  ) {
+    return { code: "awaiting_plan_approval", label: "Plan approval required" };
+  }
+  if (state.session.phase === "completed") {
+    return { code: "completed", label: "Creation completed" };
+  }
+  if (head?.continuation?.status === "active") {
+    return { code: "working", label: "Creation in progress" };
+  }
+  return { code: "ready_to_continue", label: "Ready to continue" };
+}
+
+export function projectCreationCurrentWork(
+  rawState: CreationStateV1,
+  options: CreationCurrentWorkProjectionOptions = {},
+): CreationCurrentWorkViewV1 {
+  const state = creationStateSchema.parse(rawState);
+  const head = options.journal_head === undefined
+    ? undefined
+    : creationJournalHeadSchema.parse(options.journal_head);
+  if (head && head.task_session_id !== state.session.task_session_id) {
+    throw new TypeError("Creation journal ownership mismatch");
+  }
+  const phase=state.production_phase,phasePreview=options.verified_phase_preview;
+  if(phasePreview&&(!phase||canonicalCreationValue(phasePreview)!==canonicalCreationValue(phase.preview)||phase.review.document_revision!==state.document.revision))throw Error("phase_preview_projection_mismatch");
+  const quality=options.verified_quality;
+  if(quality&&(!state.current_quality||canonicalCreationValue(quality.publication)!==canonicalCreationValue(state.current_quality)||quality.report.id!==quality.publication.report_id||quality.report.task_session_id!==state.session.task_session_id||quality.report.work.id!==state.document.id||!quality.report.artifacts.some(ref=>canonicalCreationValue(ref)===canonicalCreationValue(quality.publication.output))))throw Error("quality_view_publication_mismatch");
+  const policy = state.session.execution_policy;
+  const pending = state.session.pending_review;
+  const mediaArtifacts = state.document.artifacts.flatMap((artifact) =>
+    artifact.kind === "text" ? [] : [{
+      artifact: { id: artifact.id, revision: artifact.revision },
+      preview: artifact.content,
+    }]);
+  const artifactPreviewStart = cursorStart(
+    options.artifact_preview_cursor === undefined
+      ? undefined
+      : creationViewPageCursorSchema.parse(options.artifact_preview_cursor),
+    state,
+    mediaArtifacts.length,
+  );
+  const confirmationStart = cursorStart(
+    options.confirmation_cursor === undefined
+      ? undefined
+      : creationViewPageCursorSchema.parse(options.confirmation_cursor),
+    state,
+    state.session.confirmations.length,
+  );
+  const reviewCursors = new Map<string, CreationReviewArtifactPageCursorV1>();
+  for (const rawCursor of options.review_artifact_cursors ?? []) {
+    const cursor = creationReviewArtifactPageCursorSchema.parse(rawCursor);
+    if (reviewCursors.has(cursor.review_id)) {
+      throw new TypeError("Duplicate creation view review cursor");
+    }
+    reviewCursors.set(cursor.review_id, cursor);
+  }
+  if (reviewCursors.size > CREATION_VIEW_PAGE_SIZE + 1) {
+    throw new TypeError("Too many creation view review cursors");
+  }
+  const usedReviewCursors = new Set<string>();
+  const projectReviewArtifacts = (
+    reviewId: string,
+    artifacts: readonly { readonly id: string; readonly revision: number }[],
+  ) => {
+    const cursor = reviewCursors.get(reviewId);
+    if (cursor) usedReviewCursors.add(reviewId);
+    return reviewArtifactPage(state, reviewId, artifacts, cursor);
+  };
+  const confirmationSlice = state.session.confirmations.slice(
+    confirmationStart,
+    confirmationStart + CREATION_VIEW_PAGE_SIZE,
+  );
+  const confirmations = confirmationSlice.map((confirmation) => ({
+    artifacts: projectReviewArtifacts(confirmation.id, confirmation.artifacts),
+    confirmed_at: confirmation.confirmed_at,
+    document_revision: confirmation.document_revision,
+    id: confirmation.id,
+    stage: confirmation.stage,
+  }));
+  const pendingReview = pending ? {
+    artifacts: projectReviewArtifacts(pending.id, pending.artifacts),
+    document_revision: pending.document_revision,
+    id: pending.id,
+    stage: pending.stage,
+  } : undefined;
+  if ([...reviewCursors.keys()].some((id) => !usedReviewCursors.has(id))) {
+    throw new TypeError("Creation view cursor does not match a projected review");
+  }
+  const continuation=head?.continuation,time=continuation?.execution_time;
+  return creationCurrentWorkViewSchema.parse({
+    ...(continuation?{orchestration_budget:{remaining_model_calls:continuation.model_call_limit-continuation.model_calls,remaining_tool_calls:continuation.tool_call_limit-continuation.tool_calls,...(time?{remaining_active_ms:time.policy.max_active_ms-time.charged_ms}:{})}}:{}),
+    aggregate_revision: state.revision,
+    ...(quality?{quality_report:{status:quality.status,report:quality.report}}:{}),
+    ...(phasePreview&&phase?{phase_preview:{phase_id:phase.proof.phase_id,document_revision:state.document.revision,preview:phasePreview}}:{}),
+    artifact_previews: pageItems(
+      mediaArtifacts,
+      artifactPreviewStart,
+      (nextIndex) => pageCursor(state, nextIndex),
+    ),
+    ...(policy.mode === "interactive" && policy.auto_advance_through !== undefined
+      ? { automatic_interval: policy.auto_advance_through }
+      : {}),
+    confirmations: {
+      items: confirmations,
+      ...(confirmationStart + confirmations.length < state.session.confirmations.length
+        ? { next_cursor: pageCursor(state, confirmationStart + confirmations.length) }
+        : {}),
+      offset: confirmationStart,
+      total_count: state.session.confirmations.length,
+    },
+    creation_id: state.document.id,
+    current_mode: policy.mode,
+    current_stage: state.session.current_stage,
+    document_revision: state.document.revision,
+    ...(pendingReview ? { pending_review: pendingReview } : {}),
+    phase: state.session.phase,
+    recoverable_status: recoverableStatus(state, head),
+    ...(options.requested_mode === undefined ? {} : {
+      requested_mode: options.requested_mode,
+    }),
+    schema_version: 1,
+    task_session_id: state.session.task_session_id,
+  });
+}
+
+export type CreationRequestPreconditionErrorCode =
+  | "TASK_SESSION_MISMATCH"
+  | "REVISION_CONFLICT"
+  | "DOCUMENT_REVISION_CONFLICT"
+  | "EDIT_REVISION_CONFLICT"
+  | "REVIEW_CONFLICT";
+
+export class CreationRequestPreconditionError extends Error {
+  readonly code: CreationRequestPreconditionErrorCode;
+
+  constructor(code: CreationRequestPreconditionErrorCode) {
+    super(code);
+    this.name = "CreationRequestPreconditionError";
+    this.code = code;
+  }
+}
+
+interface CreationRequestBase {
+  readonly expected_revision: number;
+  readonly operation_id: string;
+  readonly schema_version: 1;
+  readonly task_session_id: string;
+}
+
+export interface CreationDocumentRequestPreconditions extends CreationRequestBase {
+  readonly document_revision: number;
+}
+
+export interface CreationPolicyRequestPreconditions extends CreationRequestBase {
+  readonly requested_policy:
+    | { readonly mode: "direct" }
+    | { readonly mode: "plan_review" }
+    | { readonly auto_advance_through?: CreationStage; readonly mode: "interactive" };
+}
+
+export interface CreationEditRequestPreconditions extends CreationDocumentRequestPreconditions {
+  readonly edit: CreationEdit;
+}
+
+export interface CreationReviewRequestPreconditions extends CreationDocumentRequestPreconditions {
+  readonly review_id: string;
+  readonly stage: CreationStage;
+}
+
+function assertBase(state: CreationStateV1, request: CreationRequestBase): void {
+  if (request.task_session_id !== state.session.task_session_id) {
+    throw new CreationRequestPreconditionError("TASK_SESSION_MISMATCH");
+  }
+  if (request.expected_revision !== state.revision) {
+    throw new CreationRequestPreconditionError("REVISION_CONFLICT");
+  }
+}
+
+export function assertCreationPolicyRequestPreconditions(
+  rawState: CreationStateV1,
+  request: CreationPolicyRequestPreconditions,
+): void {
+  assertBase(creationStateSchema.parse(rawState), request);
+}
+
+export function assertCreationDocumentRequestPreconditions(
+  rawState: CreationStateV1,
+  request: CreationDocumentRequestPreconditions,
+): void {
+  const state = creationStateSchema.parse(rawState);
+  assertBase(state, request);
+  if (request.document_revision !== state.document.revision) {
+    throw new CreationRequestPreconditionError("DOCUMENT_REVISION_CONFLICT");
+  }
+}
+
+export function assertCreationEditRequestPreconditions(
+  rawState: CreationStateV1,
+  request: CreationEditRequestPreconditions,
+): void {
+  const state = creationStateSchema.parse(rawState);
+  assertBase(state, request);
+  if (request.document_revision !== state.document.revision) {
+    throw new CreationRequestPreconditionError("DOCUMENT_REVISION_CONFLICT");
+  }
+  if (
+    request.edit.expected_revision !== request.document_revision ||
+    request.edit.expected_revision !== state.document.revision
+  ) {
+    throw new CreationRequestPreconditionError("EDIT_REVISION_CONFLICT");
+  }
+}
+
+export function assertCreationReviewRequestPreconditions(
+  rawState: CreationStateV1,
+  request: CreationReviewRequestPreconditions,
+): void {
+  const state = creationStateSchema.parse(rawState);
+  assertBase(state, request);
+  if (request.document_revision !== state.document.revision) {
+    throw new CreationRequestPreconditionError("DOCUMENT_REVISION_CONFLICT");
+  }
+  const review = state.session.pending_review;
+  if (
+    !review ||
+    review.id !== request.review_id ||
+    review.stage !== request.stage ||
+    review.document_revision !== request.document_revision
+  ) {
+    throw new CreationRequestPreconditionError("REVIEW_CONFLICT");
+  }
+}
+
+export interface CreationJournalProjectionOptions {
+  readonly display_text?: (
+    text: string,
+    event: Readonly<CreationJournalEventV1>,
+  ) => string | undefined;
+}
+
+type CreationJournalProcessCard = Extract<CreationJournalCardV1, { kind: "process" }>;
+
+function processCard(
+  event: CreationJournalEventV1,
+  label: string,
+  status: CreationJournalProcessCard["status"],
+): CreationJournalProcessCard {
+  return {
+    document_revision: event.document_revision,
+    event_id: event.event_id,
+    kind: "process",
+    label,
+    sequence: event.sequence,
+    stage: event.stage,
+    status,
+  };
+}
+
+function projectJournalEvent(
+  event: CreationJournalEventV1,
+  options: CreationJournalProjectionOptions,
+): CreationJournalCardV1 | undefined {
+  const payload = event.payload;
+  const text = "text" in payload && typeof payload.text === "string"
+    ? options.display_text?.(payload.text, event)
+    : undefined;
+  const binding = {
+    document_revision: event.document_revision,
+    event_id: event.event_id,
+    sequence: event.sequence,
+    stage: event.stage,
+  };
+  switch (payload.type) {
+    case "user.message":
+      return text === undefined ? undefined : {
+        ...binding, kind: "message", role: "user", text,
+      };
+    case "control.notice":
+      return text === undefined ? undefined : {
+        ...binding, kind: "message", role: "system", text,
+      };
+    case "phase.feedback.response":
+    case "assistant.response":
+      if (payload.verified_previews.length > 0) {
+        return {
+          ...binding,
+          kind: "artifact",
+          previews: payload.verified_previews,
+          ...(text === undefined ? {} : { text }),
+        };
+      }
+      return text === undefined ? undefined : {
+        ...binding, kind: "message", role: "assistant", text,
+      };
+    case "continuation.start":
+      return processCard(event, "Creation continued", "running");
+    case "continuation.yield":
+      return processCard(event, "Creation paused", "yielded");
+    case "continuation.finish":
+      return processCard(event, "Creation finished", "completed");
+    case "continuation.cancel":
+      return processCard(event, "Creation cancelled", "cancelled");
+    case "phase.feedback.request":
+    case "model.request":
+      return processCard(event, "Model request started", "running");
+    case "phase.feedback.failure":
+    case "model.failure":
+      return processCard(event, "Model request failed", "failed");
+    case "phase.feedback.unknown":
+    case "model.unknown":
+      return processCard(event, "Model result unknown", "unknown");
+    case "model.retry":
+      return processCard(event, "Model request retried", "running");
+    case "model.decision":
+      if (payload.decision.type !== "submit_review") return undefined;
+      return {
+        ...processCard(event, "Review submitted", "completed"),
+        review: {
+          document_revision: event.document_revision,
+          stage: event.stage,
+          status: "historical",
+        },
+      };
+    case "action.intent":
+      return processCard(event, "Action started", "running");
+    case "action.observation":
+      return processCard(
+        event,
+        payload.status === "succeeded" ? "Action completed" :
+          payload.status === "failed" ? "Action failed" :
+          payload.status === "unknown" ? "Action result unknown" : "Action running",
+        payload.status === "succeeded" ? "completed" : payload.status,
+      );
+    case "application.receipt":
+      return undefined;
+  }
+}
+
+export function projectCreationJournalPage(
+  taskSessionId: string,
+  page: CreationJournalPage,
+  options: CreationJournalProjectionOptions = {},
+): CreationJournalCardPageV1 {
+  if (page.items.length > 100) {
+    throw new TypeError("Creation journal projection requires a bounded page");
+  }
+  const events = page.items.map((item) => creationJournalEventSchema.parse(item));
+  if (events.some((event) => event.task_session_id !== taskSessionId)) {
+    throw new TypeError("Creation journal event ownership mismatch");
+  }
+  for (let index = 1; index < events.length; index += 1) {
+    if (events[index]!.sequence <= events[index - 1]!.sequence) {
+      throw new TypeError("Creation journal page sequence is not increasing");
+    }
+  }
+  if (
+    page.next_cursor !== undefined &&
+    (!Number.isSafeInteger(page.next_cursor) || page.next_cursor < 0 ||
+      page.next_cursor !== events.at(-1)?.sequence)
+  ) {
+    throw new TypeError("Creation journal continuation cursor is false");
+  }
+  return creationJournalCardPageSchema.parse({
+    items: events.flatMap((event) => {
+      const card = projectJournalEvent(event, options);
+      return card === undefined ? [] : [card];
+    }),
+    ...(page.next_cursor === undefined ? {} : { next_cursor: page.next_cursor }),
+    schema_version: 1,
+    task_session_id: taskSessionId,
+  });
+}

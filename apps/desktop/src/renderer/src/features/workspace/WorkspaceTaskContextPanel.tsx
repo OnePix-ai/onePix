@@ -93,6 +93,7 @@ export function WorkspaceTaskContextPanel({
           {...(initialSelection === undefined ? {} : { initialSelection })}
           onCollapse={onCollapse}
           refreshKey={detail.revision}
+          taskSessionId={detail.task_session_id}
           {...(referenceTarget === undefined ? {} : { referenceTarget })}
           scope={scope}
           {...(scopeRevision === undefined ? {} : { scopeRevision })}

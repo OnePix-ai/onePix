@@ -17,10 +17,10 @@ import {
   RunningHubWorkflowAdapter,
   WorkflowTaskBindingStore,
   compileRunningHubSource,
-  createProviderConfigSnapshot,
+
   createRunningHubRegistration,
   refreshRunningHubWorkflow,
-  runningHubMappingDigest,
+
   runningHubProviderDigest,
   type CompiledRunningHubWorkflowSource,
   type ProviderSemaphoreClock,
@@ -407,182 +407,11 @@ function expectCredentialPlacement(request: ProviderHttpRequest, upload = false)
   expect(request.headers).not.toHaveProperty("authorization");
 }
 
-function currentSnapshot() {
-  return createProviderConfigSnapshot({
-    defaults: {},
-    profiles: [PROFILE],
-    revision: 1,
-    agent_defaults: {},
-    schema_version: 6,
-  });
-}
-
-function legacyBindingIdentityKey(binding: {
-  readonly adapter: typeof ADAPTER;
-  readonly external_task_ref: string;
-  readonly snapshot_id: string;
-  readonly workflow_digest: string;
-}): string {
-  return JSON.stringify({
-    adapter_id: binding.adapter.id,
-    adapter_version: binding.adapter.version,
-    external_task_ref: binding.external_task_ref,
-    provider_snapshot_id: binding.snapshot_id,
-    workflow_digest: binding.workflow_digest,
-  });
-}
-
-function initializedPersistence(initial: unknown) {
-  let value = structuredClone(initial);
-  return {
-    async load(): Promise<unknown> {
-      return structuredClone(value);
-    },
-    async update(transform: (current: unknown) => unknown): Promise<void> {
-      value = structuredClone(transform(structuredClone(value)));
-    },
-    value: () => structuredClone(value),
-  };
-}
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("RunningHub workflow binding migration", () => {
-  it("migrates a schema-v2 legacy binding onto the exact current profile authority", async () => {
-    const snapshot = currentSnapshot();
-    const legacyBinding = {
-      adapter: ADAPTER,
-      external_task_ref: REMOTE_TASK_ID,
-      snapshot_id: snapshot.snapshot_id,
-      submitted_at: "2026-08-01T00:00:00.000Z",
-      task_id: TASK_ID,
-      workflow_digest: SOURCE_DESCRIPTOR.digest,
-    } as const;
-    const persistence = initializedPersistence({
-      bindings: [{
-        binding: legacyBinding,
-        identity_key: legacyBindingIdentityKey(legacyBinding),
-      }],
-      schema_version: 2,
-    });
-    const store = new WorkflowTaskBindingStore(persistence);
-
-    await store.migrateLegacyBindings(snapshot, [SOURCE_DESCRIPTOR], TASK_ID);
-
-    expect(persistence.value()).toMatchObject({
-      bindings: [{
-        binding: {
-          profile_id: PROFILE.profile_id,
-          snapshot_id: snapshot.snapshot_id,
-          workflow_digest: SOURCE_DESCRIPTOR.digest,
-        },
-        record_version: 2,
-      }],
-      schema_version: 3,
-    });
-    await expect(store.require({
-      adapter: ADAPTER,
-      external_task_ref: REMOTE_TASK_ID,
-      profile_id: PROFILE.profile_id,
-      snapshot_id: snapshot.snapshot_id,
-      task_id: TASK_ID,
-      workflow_digest: SOURCE_DESCRIPTOR.digest,
-    })).resolves.toMatchObject({ profile_id: PROFILE.profile_id });
-  });
-
-  it("retains and recovers one digest-bound RunningHub mapping during migration", async () => {
-    const http = new FakeHttp();
-    const mapping = await refreshedBundle(http);
-    const snapshot = currentSnapshot();
-    const legacyBinding = {
-      adapter: ADAPTER,
-      client_id: "client_01",
-      external_task_ref: REMOTE_TASK_ID,
-      snapshot_id: snapshot.snapshot_id,
-      submitted_at: "2026-08-01T00:00:00.000Z",
-      task_id: TASK_ID,
-      workflow_digest: mapping.descriptor.digest,
-    } as const;
-    const persistence = initializedPersistence({
-      bindings: [{
-        binding: legacyBinding,
-        identity_key: legacyBindingIdentityKey(legacyBinding),
-        recovery: { kind: "runninghub", mapping },
-      }],
-      schema_version: 2,
-    });
-    const store = new WorkflowTaskBindingStore(persistence);
-
-    await store.migrateLegacyBindings(snapshot, [mapping.descriptor], TASK_ID);
-
-    await expect(store.runningHubMappingsForTask(TASK_ID, snapshot.snapshot_id))
-      .resolves.toEqual([mapping]);
-    expect(persistence.value()).toMatchObject({
-      bindings: [{
-        binding: { client_id: "client_01", profile_id: PROFILE.profile_id },
-        recovery: { kind: "runninghub", mapping },
-        record_version: 2,
-      }],
-      schema_version: 3,
-    });
-  });
-
-  it("upgrades a legacy provider digest and rebinds the mapping digest atomically", async () => {
-    const http = new FakeHttp();
-    const currentMapping = await refreshedBundle(http);
-    const {
-      alias: _alias,
-      config: _config,
-      template_id: _templateId,
-      template_version: _templateVersion,
-      ...legacyProfile
-    } = PROFILE;
-    const provisional = {
-      ...currentMapping,
-      provider_digest: runningHubProviderDigest(
-        legacyProfile as unknown as SafeProviderProfileV4,
-      ),
-    };
-    const legacyMapping = {
-      ...provisional,
-      descriptor: {
-        ...provisional.descriptor,
-        digest: runningHubMappingDigest(provisional),
-      },
-    } as RunningHubWorkflowBundle;
-    const snapshot = currentSnapshot();
-    const legacyBinding = {
-      adapter: ADAPTER,
-      external_task_ref: REMOTE_TASK_ID,
-      snapshot_id: snapshot.snapshot_id,
-      submitted_at: "2026-08-01T00:00:00.000Z",
-      task_id: TASK_ID,
-      workflow_digest: legacyMapping.descriptor.digest,
-    } as const;
-    const persistence = initializedPersistence({
-      bindings: [{
-        binding: legacyBinding,
-        identity_key: legacyBindingIdentityKey(legacyBinding),
-        recovery: { kind: "runninghub", mapping: legacyMapping },
-      }],
-      schema_version: 2,
-    });
-    const store = new WorkflowTaskBindingStore(persistence);
-
-    await store.migrateLegacyBindings(snapshot, [], TASK_ID);
-
-    const [migrated] = await store.runningHubMappingsForTask(
-      TASK_ID,
-      snapshot.snapshot_id,
-    );
-    expect(migrated).toBeDefined();
-    expect(migrated?.provider_digest).toBe(runningHubProviderDigest(PROFILE));
-    expect(migrated?.descriptor.digest).not.toBe(legacyMapping.descriptor.digest);
-    expect(migrated?.descriptor.digest).toBe(runningHubMappingDigest(migrated!));
-  });
-});
 
 describe("RunningHub metadata refresh", () => {
   it("binds mapping identity to every provider field except enabled", () => {

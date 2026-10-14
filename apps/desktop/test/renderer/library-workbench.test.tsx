@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   LibraryWorkbench,
-  useLibraryData,
 } from "../../src/renderer/src/features/libraries/LibraryWorkbench.js";
 import { ProjectSidebar } from "../../src/renderer/src/features/projects/ProjectSidebar.js";
 import { WorkspaceContextPanel } from "../../src/renderer/src/features/workspace/WorkspaceContextPanel.js";
@@ -30,60 +29,6 @@ function localized(children: React.ReactNode): React.JSX.Element {
 afterEach(() => cleanup());
 
 describe("LibraryWorkbench", () => {
-  it("clears a stale selected-detail failure after a refreshed list selects a valid replacement", async () => {
-    const first = {
-      display_name: "旧记录",
-      id: "memory.old",
-      kind: "memory" as const,
-      origin: "human-created" as const,
-      revision: 0,
-      schema_version: 1 as const,
-      scope: { kind: "global" as const },
-      status: "active" as const,
-      updated_at: "2026-08-15T00:00:00.000Z",
-    };
-    const second = { ...first, display_name: "新记录", id: "memory.new" };
-    const api = {
-      get: vi.fn(async (recordId: string) => {
-        if (recordId === first.id) throw new Error("deleted");
-        const record = second;
-        return {
-          audit: [],
-          record: {
-            ...record,
-            content: "新内容",
-            name: record.display_name,
-          },
-          schema_version: 1 as const,
-        };
-      }),
-      list: vi.fn().mockResolvedValue({
-        items: [first, second],
-        schema_version: 1,
-        total: 2,
-      }),
-    } as never;
-
-    function Probe(): React.JSX.Element {
-      const data = useLibraryData(api, {
-        kind: "memory",
-        limit: 100,
-        offset: 0,
-      }, true);
-      return (
-        <div>
-          <span>{data.error ?? data.detail?.record.id ?? "loading"}</span>
-          <button onClick={() => data.select(second.id)} type="button">选择替代记录</button>
-        </div>
-      );
-    }
-
-    render(<Probe />);
-    expect(await screen.findByText("detail")).toBeDefined();
-    await userEvent.click(screen.getByRole("button", { name: "选择替代记录" }));
-    expect(await screen.findByText("memory.new")).toBeDefined();
-  });
-
   it("keeps heading, New, search, filters, list, and detail in the active library surface", async () => {
     const onSearchChange = vi.fn();
     const onDetailChange = vi.fn();
@@ -210,6 +155,7 @@ describe("LibraryWorkbench", () => {
 
   it("keeps bottom navigation in the exact order without a Configuration title", async () => {
     const api = {
+      taskSession: { list: async () => ({ schema_version: 1, items: [] }) },
       history: { list: vi.fn(async () => ({ items: [], page: 1, page_size: 20, schema_version: 1, stats: { cancelled: 0, completed: 0, failed: 0, interrupted: 0, pending: 0, running: 0, schema_version: 1, total: 0 }, total: 0, total_pages: 0 })) },
       project: { list: vi.fn(async () => []) },
     } as never;

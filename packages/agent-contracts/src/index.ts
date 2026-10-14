@@ -154,8 +154,11 @@ export {
   agentCapabilityCatalogEntrySchema,
   agentCapabilityModelIdSchema,
   agentCitationSchema,
+  agentCitationIdentity,
   agentContextScopeSchema,
   agentContextV2Schema,
+  agentKnowledgeQueryReportSchema,
+  agentPlanningMethodProjectionSchema,
   agentExactModelSelectionSchema,
   agentExecutionModelCapabilitySchema,
   agentExecutionModelSelectionsSchema,
@@ -200,6 +203,8 @@ export {
   type AgentContextItemV1,
   type AgentContextScopeV1,
   type AgentContextV2,
+  type AgentKnowledgeQueryReportV1,
+  type AgentPlanningMethodProjectionV1,
   type AgentExactModelSelectionV1,
   type AgentExecutionModelCapability,
   type AgentExecutionModelSelectionsV1,
@@ -233,3 +238,94 @@ export {
   type RenderStyleAgentProposalV2,
   type RenderStyleAgentRequestV2,
 } from "@onepix/domain";
+export {
+  creationExecutionInputsSchema, type CreationExecutionInputsV1,
+  creationAuthoringRecipeSchema, type CreationAuthoringRecipeV1,
+  creationTurnSchema,
+  creationDecisionSchema,
+  parseCreationTurn,
+  parseCreationDecision,
+  type CreationTurnV1,
+  type CreationDecisionV1,
+} from "./creation.js";
+export {
+  parseCreationAppliedResources, creationAppliedResourceProof, creationAppliedResourceProofSchema, creationResourceContextIssuesSchema, type CreationResourceContextIssue,
+  type CreationAppliedResourceV1,
+  type CreationDecisionCapabilitiesV1,
+  type CreationDecisionOptions,
+  type CreationDecisionPort,
+} from "./creation-port.js";
+export {
+  MAX_CREATION_JOURNAL_EVENT_BYTES,
+  CreationJournalError,
+  creationJournalEventSchema,
+  creationContinuationSchema,
+  creationJournalHeadSchema,
+  reduceCreationJournal,
+  type CreationJournalErrorCode,
+  type CreationJournalEventV1,
+  type CreationContinuationV1,
+  type CreationJournalHeadV1,
+  type CreationJournalStore,
+  type CreationJournalAppendResult,
+  type CreationJournalPage,
+  type CreationJournalPageQuery,
+} from "./creation-journal.js";
+
+export { portableJsonSchemaFromZod } from "./portable-json-schema.js";
+export {
+  creationCurrentWorkViewSchema,
+  creationJournalCardPageSchema,
+  creationJournalCardSchema,
+  creationRecoverableStatusSchema,
+  creationReviewArtifactPageCursorSchema,
+  creationViewPageCursorSchema,
+  CREATION_VIEW_PAGE_SIZE,
+  type CreationCurrentWorkViewV1,
+  type CreationJournalCardPageV1,
+  type CreationJournalCardV1,
+  type CreationRecoverableStatusV1,
+  type CreationReviewArtifactPageCursorV1,
+  type CreationViewPageCursorV1,
+} from "./creation-view.js";
+export { creationAdmissionSchema, creationDirectInputSchema, type CreationAdmissionV1, type CreationDirectInput, type CreationAdmissionStore } from "./creation-admission.js";
+export { creationInitializationSchema, creationInitializationInputSchema, type CreationInitializationV1, type CreationInitializationInput, type CreationInitializationStore } from "./creation-admission.js";
+
+export { creationPlanInputSchema, type CreationPlanInput } from "./creation-admission.js";
+export {creationPlanningAttemptSchema,creationPlanningBindingSchema,type CreationPlanningAttemptV1,type CreationPlanningBindingV1,type CreationPlanningStore} from "./creation-admission.js";
+
+export { creationLocalToolPolicySchema, creationExecutionTimePolicySchema, defaultCreationLocalToolPolicy, type CreationExecutionTimePolicy, type CreationLocalToolPolicy } from "./creation-local-tools.js";
+
+export { creationAuxiliaryModelCallSchema, creationAuxiliaryModelReservationSchema, type CreationAuxiliaryModelReservation } from "./creation-auxiliary-model.js";
+
+export { workspaceCommandSchema, workspaceDirectoryGrantSchema, workspaceGrantAllows, workspaceMutationReceiptSchema, workspaceOperationSchema, workspacePrefixContains, workspaceRelativePathSchema, type WorkspaceCommandV1, type WorkspaceDirectoryGrantV1, type WorkspaceMutationReceiptV1, type WorkspaceOperation } from "./workspace.js";
+
+export { workspaceOutputOwnerRefSchema, type WorkspaceOutputOwnerRefV1 } from "./workspace.js";
+
+export { creationAdmissionIdentity, creationAdmissionAuthorization } from "./creation-admission.js";
+
+export { creationIntentGrantSchema, type CreationIntentGrantV1 } from "./creation-admission.js";
+
+export { creationResearchGrantSchema, creationResearchActionSchemaV1, creationResearchReservationSchema, creationResearchLedgerSchema, creationResearchOutcomeSchema, creationResearchReceiptSchema, type CreationResearchGrantV1, type CreationResearchActionV1, type CreationResearchLedgerV1, type CreationResearchReservationV1, type CreationResearchOutcomeV1 } from "./creation-research.js";
+
+export { creationResearchImportSchema, type CreationResearchImportV1 } from "./creation-research.js";
+
+export {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "./creation-resource-selection.js";
+
+export {planningAttachmentOwnerReferenceSchema,planningAttachmentOwnerSchema,planningAttachmentReceiptSchema,planningAttachmentChunkProofSchema,type PlanningAttachmentOwnerV1,type PlanningAttachmentOwnerReferenceV1,type PlanningAttachmentReceiptV1,type PlanningAttachmentChunkProofV1} from "./planning-attachments.js";
+
+export {snapshotPlanningAttachmentHostInput} from "./planning-attachments.js";
+
+export {planningAttachmentImportInputSchema,type PlanningAttachmentImportInputV1} from "./planning-attachments.js";
+
+export {agentPlanningAdmissionSchema,type AgentPlanningAdmissionV1} from "./session.js";
+
+export {planningOriginalHostRequestSchema,planningAttachmentSelectionSchema,type PlanningOriginalHostRequestV1,type PlanningAttachmentSelectionV1} from "./session.js";
+
+export { planningSkillSelectionSchema, type PlanningSkillSelectionV1 } from "./creation-resource-selection.js";
+
+export { agentPlanningOwnerProofSchema, agentPlanningResearchOwnerSchema, type AgentPlanningResearchOwnerV1 } from "./session.js";
+
+export { planningAttachmentImportFailureCodeSchema, planningAttachmentImportFailureSchema } from "./planning-attachments.js";
+
+export { phaseFeedbackBindingSchema,phaseFeedbackDecisionSchema,phaseFeedbackSlotSchema,type PhaseFeedbackBinding,type PhaseFeedbackDecision,type PhaseFeedbackSlot } from "./creation-phase-feedback.js";

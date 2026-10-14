@@ -32,6 +32,7 @@ export function ProjectFilePreview({
   const mounted = useRef(false);
   const previewGeneration = useRef(0);
   const referenceGeneration = useRef(0);
+  const originalAgentImports = useRef(new Map<string, string>());
 
   useEffect(() => {
     mounted.current = true;
@@ -84,8 +85,19 @@ export function ProjectFilePreview({
     const target = referenceTarget;
     const generation = ++referenceGeneration.current;
     setReferenceState("loading");
+    let originalOperation: string | undefined;
+    if (target.kind === "agent") {
+      const identity = JSON.stringify([target.planning, scope, node.node_id]);
+      originalOperation = originalAgentImports.current.get(identity);
+      if (originalOperation === undefined) {
+        originalOperation = `planning_import_${crypto.randomUUID().replaceAll("-", "")}`;
+        originalAgentImports.current.set(identity, originalOperation);
+      }
+    }
     const operation = target.kind === "agent"
-      ? api.referenceFileForAgent(scope, node.node_id)
+      ? api.referenceFileForAgent(scope, node.node_id, {
+        ...target.planning, operation_id: originalOperation!,
+      })
       : api.referenceFile(scope, node.node_id, target.taskId);
     void operation.then(
       (value) => {

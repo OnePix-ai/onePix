@@ -1,3 +1,5 @@
+import {NativeSourceClient} from "../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
+import {testRecordLeaseResolver} from "../../../tests/support/configure-record-lease.js";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import {
@@ -39,6 +41,9 @@ import {
 } from "../src/main/project-file-service.js";
 import { ProjectPreviewProtocol } from "../src/main/project-preview-protocol.js";
 
+const nativeSource=new NativeSourceClient(testRecordLeaseResolver);
+let originalProjectIdentity="";
+let globalRootIdentity="";
 const PROJECT_ID = "project_01k00000000000000000000000";
 const TASK_ID = "task_01k00000000000000000000000";
 const PNG = Uint8Array.from(Buffer.from(
@@ -54,6 +59,7 @@ function project(rootPath: string, revision = 0): StoredProjectV1 {
     project_id: PROJECT_ID,
     revision,
     root_path: rootPath,
+    root_identity:originalProjectIdentity,
     schema_version: 1,
     updated_at: "2026-08-13T00:00:00.000Z",
   });
@@ -90,6 +96,7 @@ describe("ProjectFileService", () => {
     await writeFile(join(projectRoot, "素材", "frame.png"), PNG);
     await writeFile(join(globalRoot, "brief.txt"), "Global brief");
     await mkdir(join(globalRoot, "素材"));
+    originalProjectIdentity=await nativeSource.root(projectRoot);globalRootIdentity=await nativeSource.root(globalRoot);
     currentProject = project(projectRoot);
     now = Date.parse("2026-08-13T00:00:00.000Z");
     nextNode = 0;
@@ -101,7 +108,7 @@ describe("ProjectFileService", () => {
   });
 
   afterEach(async () => {
-    await rm(temporaryRoot, { force: true, recursive: true });
+    // Preserve original fixture bytes, including failures.
     vi.restoreAllMocks();
   });
 
@@ -126,7 +133,7 @@ describe("ProjectFileService", () => {
     const projects = repository();
     const previewProtocol = new ProjectPreviewProtocol({
       clock: { now: () => new Date(now) },
-      globalWorkspaceRoot: globalRoot,
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
       nextPreviewId: () => id("project_preview", nextPreview++),
       projects,
     });
@@ -145,7 +152,7 @@ describe("ProjectFileService", () => {
           }) };
         },
       },
-      globalWorkspaceRoot: globalRoot,
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
       nextCursorId: () => id("project_cursor", nextCursor++),
       nextNodeId: () => id("project_node", nextNode++),
       previewProtocol,
@@ -180,6 +187,136 @@ describe("ProjectFileService", () => {
   ) {
     return service.list({ cursor, parent_node_id: parentNodeId, scope });
   }
+
+  it("resolves relative stat and ranged text through the existing panel authority", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    const panel = await list(service, scope);
+    const stat = await service.statRelative({ scope, relative_path: "brief.txt" });
+    expect(stat.node.node_id).toBe(panel.items.find((node) => node.label === "brief.txt")?.node_id);
+    expect(stat.sha256).toBe(createHash("sha256").update("Project brief").digest("hex"));
+    expect(await service.readRelativeText({ scope, relative_path: "brief.txt", offset: 8, length: 5 }))
+      .toMatchObject({ text: "brief", offset: 8, byte_length: 5, total_bytes: 13, sha256: stat.sha256 });
+    expect(await service.readRelativeText({ scope: { kind: "global" }, relative_path: "brief.txt", offset: 0, length: 6 }))
+      .toMatchObject({ text: "Global", total_bytes: 12 });
+  });
+
+  it.each([1, 2, 5])("pages Chinese and emoji losslessly with a %i-byte request", async length => {
+    const source = "中文🙂A𠮷文", bytes = Buffer.from(source);
+    await writeFile(join(projectRoot, "multilingual.txt"), bytes);
+    const { service } = harness(), scope = { kind: "project", project_id: PROJECT_ID } as const;
+    let offset = 0, joined = "", pages = 0;
+    while (offset < bytes.length) {
+      const page = await service.readRelativeText({ scope, relative_path: "multilingual.txt", offset, length });
+      expect(page.offset).toBe(offset);
+      expect(page.byte_length).toBe(Buffer.byteLength(page.text));
+      expect(page.byte_length).toBeGreaterThan(0);
+      expect(page.byte_length).toBeLessThanOrEqual(Math.max(length, 4));
+      expect(page).toMatchObject({ total_bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+      joined += page.text; offset += page.byte_length;
+      expect(++pages).toBeLessThanOrEqual(source.length);
+    }
+    expect(joined).toBe(source); expect(offset).toBe(bytes.length);
+    expect(await service.readRelativeText({ scope, relative_path: "multilingual.txt", offset, length }))
+      .toMatchObject({ text: "", byte_length: 0, offset: bytes.length });
+    await expect(service.readRelativeText({ scope, relative_path: "multilingual.txt", offset: 1, length }))
+      .rejects.toBeInstanceOf(ProjectFileServiceError);
+  });
+
+  it("rejects malformed and unsafe Unicode pages and source changes during held-file read", async () => {
+    const { service } = harness(), scope = { kind: "project", project_id: PROJECT_ID } as const;
+    for (const bytes of [Buffer.from([0xc0, 0xaf]), Buffer.from([0xed, 0xa0, 0x80]), Buffer.from([0xe4, 0xb8]), Buffer.from([0xff]), Buffer.from("\u0001"), Buffer.from("\u0085")]) {
+      await writeFile(join(projectRoot, "bad-page.txt"), bytes);
+      await expect(service.readRelativeText({ scope, relative_path: "bad-page.txt", offset: 0, length: 1 }))
+        .rejects.toBeInstanceOf(ProjectFileServiceError);
+      service.invalidatePaths(scope, ["bad-page.txt"]);
+    }
+    await writeFile(join(projectRoot, "changing.txt"), "Original");
+    const originalOpen = nativeSource.openFile.bind(nativeSource); let changed = false;
+    vi.spyOn(nativeSource, "openFile").mockImplementation(async request => {
+      const reader = await originalOpen(request);
+      return { ...reader, read: async (...args: Parameters<typeof reader.read>) => {
+        const result = await reader.read(...args);
+        if (!changed) { changed = true; await writeFile(join(projectRoot, "changing.txt"), "Modified"); }
+        return result;
+      } };
+    });
+    await expect(service.readRelativeText({ scope, relative_path: "changing.txt", offset: 0, length: 3 }))
+      .rejects.toBeInstanceOf(ProjectFileServiceError);
+    expect(changed).toBe(true);
+  });
+
+  it("retains an unrelated directory cursor while retiring the changed parent cursor", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    for (const name of ["A", "B"]) {
+      await mkdir(join(projectRoot, name));
+      await Promise.all(Array.from({ length: 201 }, (_, index) => writeFile(join(projectRoot, name, `${index.toString().padStart(3, "0")}.txt`), "text")));
+    }
+    const root = await list(service, scope), a = root.items.find(node => node.label === "A")!, b = root.items.find(node => node.label === "B")!;
+    const firstA = await list(service, scope, a.node_id), firstB = await list(service, scope, b.node_id);
+    service.invalidatePaths(scope, ["A/000.txt"]);
+    await expect(list(service, scope, null, firstA.cursor)).rejects.toBeInstanceOf(ProjectFileServiceError);
+    expect((await list(service, scope, null, firstB.cursor)).items).toHaveLength(1);
+  });
+
+  it("bounds whole-source digest work for tiny ranges and observes cancellation within hashing", async () => {
+    const { service } = harness(); const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    await expect(service.statRelative({ scope, relative_path: "brief.txt", max_bytes: 4 })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    await expect(service.readRelativeText({ scope, relative_path: "brief.txt", offset: 0, length: 1, max_bytes: 4 })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    const { open } = await import("node:fs/promises");
+    const handle = await open(join(projectRoot, "cancel.txt"), "w+"); await handle.truncate(262144);
+    const controller = new AbortController(); let digestReads = 0;
+    const originalOpen = nativeSource.openFile.bind(nativeSource);
+    const spy = vi.spyOn(nativeSource, "openFile").mockImplementation(async request => {
+      expect(request.signal).toBe(controller.signal);
+      const reader=await originalOpen(request);
+      return {...reader,read:async(...args:Parameters<typeof reader.read>)=>{const result=await reader.read(...args);digestReads++;controller.abort();return result;}};
+    });
+    try { await expect(service.statRelative({ scope, relative_path: "cancel.txt", max_bytes: 262144, signal: controller.signal })).rejects.toBeInstanceOf(ProjectFileServiceError); expect(digestReads).toBe(1); }
+    finally { spy.mockRestore(); await handle.close(); }
+  });
+
+  it("invalidates only changed path identities while retaining unaffected discovery nodes", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    await writeFile(join(projectRoot, "untouched.txt"), "untouched");
+    const before = await list(service, scope);
+    const original = before.items.find(node => node.relative_path === "brief.txt")!;
+    const untouched = before.items.find(node => node.relative_path === "untouched.txt")!;
+    await writeFile(join(projectRoot, "brief.txt"), "changed original");
+    service.invalidatePaths(scope, ["brief.txt"]);
+    const after = await list(service, scope);
+    expect(after.items.find(node => node.relative_path === "brief.txt")?.node_id).not.toBe(original.node_id);
+    expect(after.items.find(node => node.relative_path === "untouched.txt")?.node_id).toBe(untouched.node_id);
+    await expect(service.preview({ scope, node_id: original.node_id })).rejects.toBeInstanceOf(ProjectFileServiceError);
+  });
+
+  it("rejects private, escaping, linked and oversized relative reads", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    await symlink(join(globalRoot, "brief.txt"), join(projectRoot, "linked.txt"));
+    await link(join(globalRoot, "brief.txt"), join(projectRoot, "hard.txt"));
+    for (const relative_path of ["../global/brief.txt", "/brief.txt", ".onepix/private.txt", "linked.txt", "hard.txt", "素材/../brief.txt"]) {
+      await expect(service.statRelative({ scope, relative_path })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    }
+    await expect(service.readRelativeText({ scope, relative_path: "brief.txt", offset: 0, length: 262145 }))
+      .rejects.toBeInstanceOf(ProjectFileServiceError);
+  });
+
+  it("bounds recursive discovery and refreshes changed panel identities without rebinding old ids", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    const original = await service.statRelative({ scope, relative_path: "brief.txt" });
+    await writeFile(join(projectRoot, "brief.txt"), "Changed source");
+    const refreshed = await list(service, scope);
+    expect(refreshed.items.find((node) => node.label === "brief.txt")?.node_id).not.toBe(original.node.node_id);
+    await expect(service.preview({ scope, node_id: original.node.node_id })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    const result = await service.searchRelative({ scope, relative_path: "", query: "frame", max_entries: 10, max_results: 2 });
+    expect(result.matches.map((entry) => entry.relative_path)).toEqual(["素材/frame.png"]);
+    expect(result.truncated).toBe(false);
+    expect((await service.searchRelative({ scope, relative_path: "", query: "", max_entries: 1, max_results: 1 })).truncated).toBe(true);
+  });
 
   async function writeNumberedFiles(directory: string, count: number): Promise<void> {
     for (let start = 0; start < count; start += 200) {
@@ -324,6 +461,7 @@ describe("ProjectFileService", () => {
   it("accepts exactly 5,000 directory entries and rejects 5,001 before issuing a page", async () => {
     await rm(projectRoot, { recursive: true });
     await mkdir(projectRoot);
+    originalProjectIdentity=await nativeSource.root(projectRoot);currentProject=project(projectRoot);
     await writeNumberedFiles(projectRoot, 5_000);
     const enumerateDirectory = vi.fn(boundEnumeration);
     const first = harness({ enumerateDirectory }).service;
@@ -348,6 +486,7 @@ describe("ProjectFileService", () => {
   it("counts distinct indexed nodes instead of exhausting the cap on repeated listings", async () => {
     await rm(projectRoot, { recursive: true });
     await mkdir(projectRoot);
+    originalProjectIdentity=await nativeSource.root(projectRoot);currentProject=project(projectRoot);
     await writeNumberedFiles(projectRoot, 201);
     const { service } = harness();
 
@@ -767,7 +906,7 @@ describe("ProjectFileService", () => {
   ])("rejects an Agent result with a mismatched authorized %s", async (_name, override) => {
     const projects = repository();
     const previewProtocol = new ProjectPreviewProtocol({
-      globalWorkspaceRoot: globalRoot,
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
       nextPreviewId: () => `project_preview_${"p".repeat(26)}`,
       projects,
     });
@@ -784,7 +923,7 @@ describe("ProjectFileService", () => {
           ...override,
         }) }),
       },
-      globalWorkspaceRoot: globalRoot,
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
       nextCursorId: () => id("project_cursor", nextCursor++),
       nextNodeId: () => id("project_node", nextNode++),
       previewProtocol,
@@ -858,14 +997,14 @@ describe("ProjectFileService", () => {
     await rm(join(projectRoot, "素材"), { recursive: true });
     const projects = repository();
     const previewProtocol = new ProjectPreviewProtocol({
-      globalWorkspaceRoot: globalRoot,
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
       nextPreviewId: () => `project_preview_${"p".repeat(26)}`,
       projects,
     });
     const repeatedId = `project_node_${"n".repeat(26)}`;
     const service = new ProjectFileService({
       agentDocuments: { deleteIfOwned: async () => false, ingest: vi.fn() },
-      globalWorkspaceRoot: globalRoot,
+      globalWorkspaceRoot: globalRoot,nativeSource,globalRootIdentity,
       nextCursorId: () => `project_cursor_${"c".repeat(26)}`,
       nextNodeId: () => repeatedId,
       previewProtocol,

@@ -1,3 +1,4 @@
+import {createProductEntryBrowserForward} from "../../src/main/product-entry-research-transport-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -217,4 +218,29 @@ describe("ElectronResearchBrowserPageFactory", () => {
     expect(f.view.show).toHaveBeenCalledOnce();
     expect(f.view.hide).toHaveBeenCalledOnce();
   });
+});
+
+it("routes the real controlled browser handler through the bounded fixture forwarder and keeps accounting",async()=>{
+ const original=fixture();let handler:((request:Request)=>Promise<Response>)|undefined;
+ const bypass=vi.fn(async()=>{throw Error("Unsubstituted network forbidden");});
+ const session=Object.assign(original.session,{fetch:bypass,protocol:{handle:vi.fn((_scheme:string,next:(request:Request)=>Promise<Response>)=>{handler=next;}),unhandle:vi.fn()}});
+ const received:{url:string;method:string|undefined;redirect:RequestRedirect|undefined;signal:boolean}[]=[],consumed:number[]=[];
+ const fetcher:typeof fetch=async(target,init)=>{received.push({url:String(target),method:init?.method,redirect:init?.redirect,signal:init?.signal instanceof AbortSignal});return new Response("Original dated record",{headers:{"content-type":"text/html"}});};
+ // The old session-level protocol substitute cannot intercept the production bypass call.
+ const unsubstituted=new ElectronResearchBrowserPageFactory({createView:()=>original.view,sessionFromPartition:()=>session});
+ const baseline=await unsubstituted.create({...secureOptions,authorizeUrl:async()=>true,acceptResponseBytes:async()=>{}});
+ await expect(handler!(new Request("https://entry-source.onepix.test/entry"))).rejects.toThrow("Unsubstituted network forbidden");
+ expect(bypass).toHaveBeenCalledWith(expect.any(Request),{redirect:"manual",bypassCustomProtocolHandlers:true});await baseline.close();
+ bypass.mockClear();session.protocol.handle.mockClear();
+ const forward=createProductEntryBrowserForward({isPackaged:false,e2eTest:"1",origin:"http://127.0.0.1:23456",record:()=>{}},fetcher)!;
+ const factory=new ElectronResearchBrowserPageFactory({createView:()=>original.view,sessionFromPartition:()=>session,forwardRequest:forward});
+ const authorize=vi.fn(async(url:string)=>url==="https://entry-source.onepix.test/entry");
+ const page=await factory.create({...secureOptions,authorizeUrl:authorize,acceptResponseBytes:async bytes=>{consumed.push(bytes);}});
+ expect(session.protocol.handle).toHaveBeenCalledTimes(1);
+ const response=await handler!(new Request("https://entry-source.onepix.test/entry"));expect(await response.text()).toBe("Original dated record");
+ expect(consumed.reduce((a,b)=>a+b,0)).toBe(Buffer.byteLength("Original dated record"));
+ expect(authorize).toHaveBeenCalledWith("https://entry-source.onepix.test/entry","GET",false,"request");
+ expect(received).toEqual([{url:"http://127.0.0.1:23456/entry",method:"GET",redirect:"error",signal:true}]);expect(bypass).not.toHaveBeenCalled();
+ await expect(handler!(new Request("https://127.0.0.1/entry"))).rejects.toThrow("research_network_not_authorized");expect(received).toHaveLength(1);
+ await page.close();expect(session.protocol.unhandle).toHaveBeenCalledWith("https");
 });

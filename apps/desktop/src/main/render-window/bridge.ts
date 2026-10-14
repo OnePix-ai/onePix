@@ -226,6 +226,7 @@ function copyRenderResult(result: RenderResult): RenderResult {
   return {
     ...result,
     diagnostics: result.diagnostics.map((diagnostic) => ({ ...diagnostic })),
+    ...(result.text_measurements === undefined ? {} : { text_measurements: structuredClone(result.text_measurements) }),
     png: png.buffer,
   };
 }

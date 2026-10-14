@@ -44,7 +44,7 @@ test("committed policy pins one reviewed source set and exactly four build targe
     "win32-x64": { binary_name: "onepix-fs-guard.exe", rust_triple: "x86_64-pc-windows-msvc" },
   });
   assert.equal(policy.rust_toolchain, "1.85.1");
-  assert.equal(policy.protocol_version, "1.1");
+  assert.equal(policy.protocol_version, "2.0");
   assert.equal(policy.binary_version, "0.1.0");
   assert.match(policy.reviewed_source_sha256, /^[a-f0-9]{64}$/u);
   assert.equal(await nativeFsGuardSourceSha256(repositoryRoot, policy), policy.reviewed_source_sha256);
@@ -181,7 +181,7 @@ async function fakeBuildRepository() {
     binary_version: "0.1.0",
     maximum_binary_bytes: 16 * 1024 * 1024,
     posix_executable_mode: 320,
-    protocol_version: "1.1",
+    protocol_version: "2.0",
     reviewed_source_sha256: "0".repeat(64),
     rust_toolchain: "1.85.1",
     schema_version: 1,
@@ -301,7 +301,7 @@ test("target manifest is canonical, single-target, and binds exact helper bytes"
       binary_version: "0.1.0",
       byte_size: bytes.byteLength,
       path: "native/onepix-fs-guard/onepix-fs-guard",
-      protocol_version: "1.1",
+      protocol_version: "2.0",
       sha256: createHash("sha256").update(bytes).digest("hex"),
       target: "linux-x64",
     }],

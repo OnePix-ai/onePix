@@ -25,6 +25,15 @@ const detail = taskSessionDetailViewSchema.parse({
 });
 
 describe("UtilityTaskSessionHost", () => {
+  it("forwards original Batch activity through the real desktop host", async () => {
+    const observeBatchActivity = vi.fn(async () => undefined);
+    const host = new UtilityTaskSessionHost({ clock: { now: () => new Date("2026-09-02T00:00:00.000Z") }, post: () => undefined,
+      service: { observeBatchActivity } as never });
+    const activity = { schema_version: 1 as const, batch_id: "task_batch", total: 1, completed: 0, active_index: 0,
+      phase: "running" as const, items: [{ index: 0, task_id: "task_child", status: "running" as const }] };
+    await host.observeBatchActivity(activity);
+    expect(observeBatchActivity).toHaveBeenCalledExactlyOnceWith(activity);
+  });
   it("correlates commands and forwards task-scoped subscription events", async () => {
     const posted: UtilityEvent[] = [];
     let listener: ((event: TaskSessionSubscriptionEventV1) => void) | undefined;

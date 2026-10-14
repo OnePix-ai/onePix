@@ -1,3 +1,4 @@
+import { schemaPlanningSelectionFixture } from "../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import {
   AgentPlanningFailure,
   agentApprovalDecisionV1Schema,
@@ -16,6 +17,7 @@ import {
   AgentExecutionStartRetryableError,
   AgentExecutionModelUnavailableError,
   AgentPlanningCoordinator,
+  canonicalSha256,
   type AgentExecutionStartPort,
   type AgentExecutionRequestNormalizerPort,
   type AgentPlanningResearchPort,
@@ -974,3 +976,63 @@ async function captureFailure(promise: Promise<unknown>): Promise<Error> {
   }
   throw new Error("expected promise rejection");
 }
+
+test("claims an original admitted planning session before prepare and preserves submitted identity when final goal differs", async () => {
+  const runtime = new FixtureRuntime();
+  const fixture = coordinatorFixture(runtime);
+  const originalRequest = {
+    kind: "agent_plan" as const, schema_version: 1 as const, plan_operation_id: "original_plan",
+    request: goal, workspace: { display_title: "Original plan", output_policy: "global" as const },
+  };
+  const admission = {
+    schema_version: 1 as const,
+    submitted_goal: goal,
+    submitted_goal_digest: await canonicalSha256(goal),
+    host_selection: schemaPlanningSelectionFixture(originalRequest),
+    original_request: originalRequest,
+  };
+  const claim = await fixture.coordinator.claimPlanningSession(sessionId, goal, admission);
+  expect(claim.created).toBe(true);
+  expect(claim.session).toMatchObject({status:"idle",goal_request:goal,planning_admission:admission});
+  expect(runtime.calls).toBe(0);
+  fixture.preparer.failure = new Error("Original prepare sentinel");
+  const finalGoal = {...goal, source_guidance_context: {scope: {kind: "global" as const}, attachment_selection: {owner_id: admission.host_selection.owner_id, plan_operation_id: admission.host_selection.plan_operation_id, selection_digest: admission.host_selection.selection_digest}}};
+  const result = await fixture.coordinator.planClaimed(sessionId, finalGoal);
+  expect(result.status).toBe("failed");
+  expect(result.planning_admission).toEqual(admission);
+  expect(result.goal_request).toEqual(finalGoal);
+  expect(result.authoritative_goal_digest).toMatch(/^[a-f0-9]{64}$/u);
+  const duplicate = await fixture.coordinator.claimPlanningSession(sessionId, goal, admission);
+  expect(duplicate.created).toBe(false);
+  expect(duplicate.session).toEqual(result);
+  await expect(fixture.coordinator.claimPlanningSession(sessionId, {...goal,goal:"Changed original"}, admission))
+    .rejects.toThrow("planning_original_request_conflict");
+  await expect(fixture.coordinator.planClaimed(sessionId, finalGoal))
+    .rejects.toThrow("planning_original_session_not_claimable");
+  expect(runtime.calls).toBe(0);
+});
+
+
+test("known availability refusal cannot settle a foreign admission or a session that already attempted preparation", async () => {
+  const fixture = coordinatorFixture();
+  const original = { kind: "agent_plan" as const, schema_version: 1 as const,
+    plan_operation_id: "original_refusal", workspace: { display_title: "Original", output_policy: "global" as const }, request: goal };
+  const admission = { schema_version: 1 as const, host_selection: schemaPlanningSelectionFixture(original),
+    original_request: original, submitted_goal: goal, submitted_goal_digest: await canonicalSha256(goal) };
+  const claim = await fixture.coordinator.claimPlanningSession(sessionId, goal, admission);
+  await expect(fixture.coordinator.refuseClaimedPlanningSession(sessionId, {
+    ...admission, host_selection: { ...admission.host_selection, owner_id: "foreign_owner" },
+  })).rejects.toThrow();
+  expect(await fixture.sessions.get(sessionId)).toEqual(claim.session);
+  const result = await fixture.coordinator.refuseClaimedPlanningSession(sessionId, admission);
+  expect(result).toMatchObject({ status: "failed", error: { code: "unavailable", diagnostic: { reason: "agent_unavailable" } } });
+  expect(result.goal_request).toEqual(goal);
+  expect(result.planning_admission).toEqual(admission);
+  await expect(fixture.coordinator.refuseClaimedPlanningSession(sessionId, admission)).rejects.toThrow("planning_original_session_not_claimable");
+  const second = coordinatorFixture();
+  await second.coordinator.claimPlanningSession(sessionId, goal, admission);
+  second.preparer.failure = Error("Already attempted original preparation");
+  const preparedFailure = await second.coordinator.planClaimed(sessionId, goal);
+  await expect(second.coordinator.refuseClaimedPlanningSession(sessionId, admission)).rejects.toThrow("planning_original_session_not_claimable");
+  expect(await second.sessions.get(sessionId)).toEqual(preparedFailure);
+});

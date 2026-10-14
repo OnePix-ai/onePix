@@ -1,3 +1,5 @@
+import { resourceRefSchema } from "@onepix/domain";
+
 import {
   assetBasedContextSchema,
   assetBasedPlannedSceneSchema,
@@ -13,13 +15,22 @@ export async function planAssetBasedVisuals(
   contextValue: unknown,
 ): Promise<AssetBasedContextV1> {
   const context = parseAssetBasedScriptedContext(contextValue);
-  const fallback = context.input.assets[0]!;
   const scenes = context.script.map((scene) => {
-    const asset = context.input.assets.find(
+    let asset = context.input.assets.find(
       (candidate) => candidate.resource.id === scene.asset_reference,
-    ) ?? context.input.assets.find(
-      (candidate) => candidate.display_name === scene.asset_reference,
-    ) ?? fallback;
+    );
+    if (asset === undefined && !resourceRefSchema.shape.id.safeParse(scene.asset_reference).success) {
+      asset = context.input.assets.find(
+        (candidate) => candidate.display_name === scene.asset_reference,
+      );
+    }
+    if (asset === undefined) {
+      throw Object.freeze({
+        code: "WORKFLOW_FAILED" as const,
+        message: `AssetBased scene ${scene.scene_number} asset reference is unavailable`,
+        retryable: false,
+      });
+    }
     return assetBasedPlannedSceneSchema.parse({
       asset,
       duration_seconds: scene.duration_seconds,

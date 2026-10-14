@@ -11,7 +11,10 @@ export function assertNoSpeechProvidersPackageMaterial(path, bytes) {
     throw new Error(`${normalizedPath}: forbidden legacy Speech selector`);
   }
   if (
-    normalizedPath.endsWith("apps/desktop/src/utility/index.ts") &&
+    (
+      normalizedPath.endsWith("apps/desktop/src/utility/index.ts") ||
+      normalizedPath.endsWith("packages/node-engine/src/internal/utility/assembly.ts")
+    ) &&
     DETERMINISTIC_SPEECH_REGISTRATION.test(source)
   ) {
     throw new Error(`${normalizedPath}: forbidden deterministic production Speech registration`);

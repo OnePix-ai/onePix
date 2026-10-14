@@ -1,0 +1,416 @@
+import {lockedNarrationShotIds} from "@onepix/domain";
+import type { ProductionPlan } from "./production-plan.js";
+import type { CreationOperationV1 } from "./contracts.js";
+import { z } from "zod";
+import {
+  applyCreationEdit,
+  CreationEditError,
+  creationAudioLockConflicts,
+  creationVisualLockConflicts,
+  canAdvanceCreationStage,
+  creationDocumentSchema,
+  creationStageSchema,
+  taskSessionIdSchema,
+  type CreationDocumentV1,
+  type TaskSessionId,
+} from "@onepix/domain";
+import {
+  canonicalCreationValue, expandCreationAllowanceSchema,
+  checkCreationCommitAdmission,
+  type CreationCommitAdmission,
+  CreationSessionError,
+  creationStateSchema,
+  createCreationSessionInputSchema,
+  creationEditInputSchema,
+  reviseCreationDocumentInputSchema,
+  submitCreationReviewInputSchema,
+  confirmCreationReviewInputSchema,
+  setCreationPolicyInputSchema,
+  creationHistoryInputSchema,
+  beginDirectGenerationInputSchema,
+  type CreationStateV1,
+  type CreationSessionStore,
+  type CreationMutationReceiptV1,
+  type CreateCreationSessionInput,
+  type CreationEditInput,
+  type ReviseCreationDocumentInput,
+  type SubmitCreationReviewInput,
+  type ConfirmCreationReviewInput,
+  type SetCreationPolicyInput,
+  type CreationHistoryInput,
+  type BeginDirectGenerationInput,
+} from "./contracts.js";
+function parse<T>(schema: z.ZodType<T>, input: unknown): T {
+  const result = schema.safeParse(input);
+  if (!result.success) {
+    throw new CreationSessionError("INVALID_STATE");
+  }
+  return result.data;
+}
+function assertIdle(state: CreationStateV1): void {
+  if (state.operations.some(o => ["prepared", "dispatched", "running", "unknown"].includes(o.status))) {
+    throw new CreationSessionError("ACTIVE_OPERATION");
+  }
+}
+function advance(state: CreationStateV1): void {
+  const stages = creationStageSchema.options;
+  state.session.phase = state.session.current_stage === "final" ? "completed" : "working";
+  state.session.current_stage = stages[Math.min(stages.indexOf(state.session.current_stage) + 1, stages.length - 1)]!;
+  delete state.session.pending_review;
+}
+function replaceDocument(state: CreationStateV1, document: CreationDocumentV1): void {
+  if (document.revision === state.document.revision) {
+    return;
+  }
+  state.undo_stack.push(state.document.revision);
+  state.redo_stack = [];
+  state.document = document;
+  state.session.phase = "working";
+  delete state.session.pending_review;
+}
+export function assertCreationProposal(before: CreationDocumentV1, after: CreationDocumentV1): void {
+  if (after.id !== before.id || after.revision !== before.revision + 1) {
+    throw new CreationSessionError("INVALID_STATE");
+  }
+  for (const artifact of before.artifacts) {
+    if (!after.artifacts.some(a => a.id === artifact.id && a.revision === artifact.revision && canonicalCreationValue(a) === canonicalCreationValue(artifact))) {
+      throw new CreationSessionError("INVALID_STATE");
+    }
+  }
+  const pinValue=({locked:_locked,...value}:{locked:boolean;[key:string]:unknown})=>value;
+  for(const kind of ["visual_pins","voice_pins"] as const)for(const pin of before.continuity?.[kind]??[]){
+    if(!pin.locked)continue;
+    const next=after.continuity?.[kind].find(value=>value.id===pin.id);
+    if(!next||canonicalCreationValue(pinValue(pin))!==canonicalCreationValue(pinValue(next)))throw new CreationSessionError("INVALID_STATE",[pin.id]);
+    for(const shot of before.shots){
+      const current=after.shots.find(value=>value.id===shot.id);
+      if(kind==="visual_pins"){
+        const refs=shot.continuity?.visuals.filter(value=>value.pin_id===pin.id)??[],actual=current?.continuity?.visuals.filter(value=>value.pin_id===pin.id)??[];
+        if(refs.length&&canonicalCreationValue(refs)!==canonicalCreationValue(actual))throw new CreationSessionError("INVALID_STATE",[pin.id,shot.id]);
+      }else if(shot.continuity?.voice_pin_id===pin.id&&current?.continuity?.voice_pin_id!==pin.id)throw new CreationSessionError("INVALID_STATE",[pin.id,shot.id]);
+    }
+  }
+  for(const id of lockedNarrationShotIds(before))if(canonicalCreationValue(before.shots.find(shot=>shot.id===id)?.narration)!==canonicalCreationValue(after.shots.find(shot=>shot.id===id)?.narration))throw new CreationSessionError("INVALID_STATE",[id,"locked narration"]);
+  const compositionConflicts = [...creationAudioLockConflicts(before, after), ...creationVisualLockConflicts(before, after)];
+  if (compositionConflicts.length) throw new CreationSessionError("INVALID_STATE", compositionConflicts);
+  if (before.audio_tracks.some(track => track.locked)) {
+    const previousFps = before.brief.output.fps;
+    const nextFps = after.brief.output.fps;
+    // Track times use the work's frame clock, so changing it also changes locked sound.
+    if (BigInt(previousFps.numerator) * BigInt(nextFps.denominator) !==
+        BigInt(nextFps.numerator) * BigInt(previousFps.denominator)) {
+      throw new CreationSessionError("INVALID_STATE");
+    }
+    for (const track of before.audio_tracks.filter(track => track.locked)) {
+      const next = after.audio_tracks.find(value => value.id === track.id);
+      if (canonicalCreationValue(track) !== canonicalCreationValue(next)) {
+        throw new CreationSessionError("INVALID_STATE");
+      }
+    }
+    const positions = new Map(before.audio_tracks.map((track, index) => [track.id, index]));
+    let previousPosition = -1;
+    for (const track of after.audio_tracks) {
+      const position = positions.get(track.id);
+      if (position === undefined) continue;
+      if (position < previousPosition) throw new CreationSessionError("INVALID_STATE");
+      previousPosition = position;
+    }
+  }
+  for (const shot of before.shots) {
+    const next = after.shots.find(s => s.id === shot.id);
+    if (Object.values(shot.locked).some(Boolean) && !next) {
+      throw new CreationSessionError("INVALID_STATE");
+    }
+    if (!next) {
+      continue;
+    }
+    if (shot.locked.visual && shot.candidates.some(ref => !next.candidates.some(candidate => candidate.id === ref.id && candidate.revision === ref.revision))) {
+      throw new CreationSessionError("INVALID_STATE");
+    }
+    for (const field of ["visual", "duration", "caption"] as const) {
+      const key = field === "visual" ? "selected_visual" : field === "duration" ? "duration_frames" : "caption";
+      if (shot.locked[field] && (!next.locked[field] || canonicalCreationValue(shot[key]) !== canonicalCreationValue(next[key]))) {
+        throw new CreationSessionError("INVALID_STATE");
+      }
+    }
+  }
+}
+export class CreationSessionService {
+  readonly store: CreationSessionStore;
+  readonly clock: {
+    now(): Date;
+  };
+  constructor(dependencies: {
+    store: CreationSessionStore;
+    clock: {
+      now(): Date;
+    };
+  }) {
+    this.store = dependencies.store;
+    this.clock = dependencies.clock;
+  }
+  async create(raw: CreateCreationSessionInput, admission?: CreationCommitAdmission): Promise<CreationStateV1> {
+    const input = parse(createCreationSessionInputSchema, raw);
+    if (input.document.revision !== 0) {
+      throw new CreationSessionError("INVALID_STATE");
+    }
+    const now = this.clock.now().toISOString();
+    const state = parse(creationStateSchema, {
+      schema_version: 1,
+      revision: 0,
+      document: input.document,
+      session: {
+        task_session_id: input.task_session_id,
+        scope: input.scope,
+        ...(input.project_id === undefined ? {} : {
+          project_id: input.project_id
+        }),
+        execution_policy: input.execution_policy,
+        current_stage: "brief",
+        phase: "working",
+        confirmations: [],
+        resource_catalog_revision: input.resource_catalog_revision,
+        created_at: now,
+        updated_at: now
+      },
+      undo_stack: [],
+      redo_stack: [],
+      receipts: [],
+      operations: []
+    });
+    await checkCreationCommitAdmission(admission);
+    if (!await this.store.save(state, null, admission)) {
+      throw new CreationSessionError("REVISION_CONFLICT");
+    }
+    return state;
+  }
+  /** Host-only typed budget control; never exposed through the creator tool registry. */
+  async expandAllowance(raw:z.infer<typeof expandCreationAllowanceSchema>,beforeCommit?:()=>Promise<void>):Promise<CreationStateV1>{
+    const input=parse(expandCreationAllowanceSchema,raw),state=await this.get(input.task_session_id);
+    if(!state||!state.parent_allowance)throw new CreationSessionError("NOT_FOUND");
+    const request_digest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(input))))).map(byte=>byte.toString(16).padStart(2,"0")).join("");
+    const previous=state.allowance_changes?.find(change=>change.operation_id===input.operation_id);
+    if(previous){if(previous.request_digest!==request_digest)throw new CreationSessionError("OPERATION_ID_REUSED");return state;}
+    if(state.operations.some(operation=>operation.id===input.operation_id)||state.receipts.some(receipt=>receipt.operation_id===input.operation_id))throw new CreationSessionError("OPERATION_ID_REUSED");
+    const before=state.parent_allowance;
+    if(state.revision!==input.expected_revision||before.version!==input.expected_allowance_version)throw new CreationSessionError("REVISION_CONFLICT");
+    const oldCost=before.cost_policy??{kind:"bounded" as const,max_cost_microunits:before.max_cost_microunits};
+    if(input.max_calls<before.max_calls||oldCost.kind==="unknown_allowed"&&input.cost_policy.kind!=="unknown_allowed"||oldCost.kind==="bounded"&&input.cost_policy.kind==="bounded"&&input.cost_policy.max_cost_microunits<oldCost.max_cost_microunits||input.max_calls===before.max_calls&&canonicalCreationValue(oldCost)===canonicalCreationValue(input.cost_policy))throw new CreationSessionError("AUTHORIZATION_DENIED");
+    const after={...before,version:before.version+1,max_calls:input.max_calls,cost_policy:input.cost_policy,max_cost_microunits:input.cost_policy.kind==="bounded"?input.cost_policy.max_cost_microunits:before.max_cost_microunits};
+    state.parent_allowance=after;state.allowance_changes=[...(state.allowance_changes??[]),{schema_version:1,operation_id:input.operation_id,request:input,request_digest,at:this.clock.now().toISOString(),before,after}];
+    state.revision++;state.session.updated_at=this.clock.now().toISOString();const next=parse(creationStateSchema,state);
+    await beforeCommit?.();if(!await this.store.save(next,input.expected_revision))throw new CreationSessionError("REVISION_CONFLICT");return next;
+  }
+  get(id: TaskSessionId): Promise<CreationStateV1 | undefined> {
+    return this.store.get(parse(taskSessionIdSchema, id));
+  }
+  private async mutate<T extends CreationHistoryInput>(kind: string, input: T, change: (state: CreationStateV1) => void | Promise<void>, beforeCommit?: () => Promise<void>, admission?: CreationCommitAdmission): Promise<CreationMutationReceiptV1> {
+    const { expected_revision: _expected, ...payload } = input;
+    const identity = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalCreationValue({
+      kind,
+      ...payload
+    }))))).map(byte => byte.toString(16).padStart(2, "0")).join("");
+    const state = await this.get(input.task_session_id);
+    if (!state) {
+      throw new CreationSessionError("NOT_FOUND");
+    }
+    const previous = state.receipts.find(r => r.operation_id === input.operation_id);
+    if (previous) {
+      if (previous.command_identity !== identity) {
+        throw new CreationSessionError("OPERATION_ID_REUSED");
+      }
+      return previous;
+    }
+    if (state.operations.some(o => o.id === input.operation_id)) {
+      throw new CreationSessionError("OPERATION_ID_REUSED");
+    }
+    if (state.revision !== input.expected_revision) {
+      throw new CreationSessionError("REVISION_CONFLICT");
+    }
+    const phase=state.production_phase;
+    const confirmingOriginalPhase=kind==="confirm_review"&&phase&&state.session.pending_review?.id===phase.review.id&&state.document.revision===phase.review.document_revision&&state.operations.filter(operation=>["prepared","dispatched","running","unknown"].includes(operation.status)).every(operation=>operation.id===phase.proof.pipeline_operation_id&&["dispatched","running"].includes(operation.status)&&!operation.cancel_requested_at);
+    if(!confirmingOriginalPhase)assertIdle(state);
+    await change(state);
+    state.revision++;
+    state.session.updated_at = this.clock.now().toISOString();
+    const receipt: CreationMutationReceiptV1 = {
+      schema_version: 1,
+      operation_id: input.operation_id,
+      command_identity: identity,
+      revision: state.revision,
+      document_revision: state.document.revision,
+      current_stage: state.session.current_stage,
+      phase: state.session.phase,
+      ...(state.session.pending_review ? {
+        pending_review: state.session.pending_review
+      } : {})
+    };
+    state.receipts.push(receipt);
+    const next = parse(creationStateSchema, state);
+    // This is the owning commit admission boundary; no awaited preparation follows it.
+    if (beforeCommit) await beforeCommit();
+    await checkCreationCommitAdmission(admission);
+    if (!await this.store.save(next, input.expected_revision, admission)) {
+      const winner = (await this.get(input.task_session_id))?.receipts.find(r => r.operation_id === input.operation_id);
+      if (winner) {
+        if (winner.command_identity !== identity) {
+          throw new CreationSessionError("OPERATION_ID_REUSED");
+        }
+        return winner;
+      }
+      throw new CreationSessionError("REVISION_CONFLICT");
+    }
+    return receipt;
+  }
+  async edit(raw: CreationEditInput) {
+    const input = parse(creationEditInputSchema, raw);
+    return this.mutate("edit", input, state => {
+      if (input.edit.expected_revision !== state.document.revision) {
+        throw new CreationSessionError("REVISION_CONFLICT");
+      }
+      try {
+        replaceDocument(state, applyCreationEdit(state.document, input.edit));
+      }
+      catch (error) {
+        if (error instanceof CreationSessionError) {
+          throw error;
+        }
+        throw new CreationSessionError("INVALID_STATE", error instanceof CreationEditError ? error.affected_ids : []);
+      }
+    });
+  }
+  async reviseDocument(raw: ReviseCreationDocumentInput, beforeCommit?: () => Promise<void>, admission?: CreationCommitAdmission) {
+    const input = parse(reviseCreationDocumentInputSchema, raw);
+    return this.mutate("revise_document", input, state => {
+      assertCreationProposal(state.document, input.document);
+      replaceDocument(state, input.document);
+    }, beforeCommit, admission);
+  }
+  /** A trusted manual submission starts a new version; Agent revisions still enforce every existing lock. */
+  async beginDirectGeneration(raw: BeginDirectGenerationInput, beforeCommit?: () => Promise<void>) {
+    const input = parse(beginDirectGenerationInputSchema, raw);
+    return this.mutate("begin_direct_generation", input, state => {
+      if (state.session.execution_policy.mode !== "direct") throw new CreationSessionError("AUTHORIZATION_DENIED");
+      if (state.document.revision !== input.document_revision) throw new CreationSessionError("REVISION_CONFLICT");
+      const { continuity: _continuity, ...original } = state.document;
+      replaceDocument(state, creationDocumentSchema.parse({ ...original, revision: original.revision + 1, shots: [], timeline: { clips: [] }, audio_tracks: [], resource_bindings: original.resource_bindings.filter(binding => binding.target_shot_id === undefined) }));
+      state.session.current_stage = "brief";
+      state.session.execution_policy = { schema_version: 1, mode: "direct", submitted_input_revision: state.document.revision };
+      delete state.production_phase;
+      delete state.current_quality;
+    }, beforeCommit);
+  }
+  /** Trusted terminal kernel adoption, with the same immutable revision and lock checks as edits. */
+  async adoptCompletedDocument(raw: ReviseCreationDocumentInput & { pipeline_operation_id: string }, beforeCommit?: () => Promise<void>, verifyPhase?: (state: CreationStateV1, operation: CreationOperationV1) => Promise<ProductionPlan>, admission?: CreationCommitAdmission) {
+    const input = parse(reviseCreationDocumentInputSchema.extend({ pipeline_operation_id: z.string().min(1).max(128) }).strict(), raw);
+    return this.mutate("adopt_completed_document", input, async state => {
+      const operation = state.operations.find(value => value.id === input.pipeline_operation_id);
+      if (!operation || operation.status !== "succeeded" || operation.outcome?.status !== "succeeded" || operation.cancel_requested_at || !operation.outcome.artifacts.length) throw new CreationSessionError("INVALID_STATE");
+      const phase = state.production_phase;
+      if (operation.document_revision !== state.document.revision || phase?.proof.pipeline_operation_id === operation.id) {
+        if (!phase?.production || !verifyPhase || phase.proof.pipeline_operation_id !== operation.id || phase.proof.original_document_revision !== operation.document_revision || state.session.pending_review) throw new CreationSessionError("INVALID_STATE");
+        const plan = await verifyPhase(state, operation);
+        const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalCreationValue(state.document))))).map(byte => byte.toString(16).padStart(2, "0")).join("");
+        if (canonicalCreationValue(plan) !== canonicalCreationValue(phase.production) || canonicalCreationValue(plan.document) !== canonicalCreationValue(state.document) || plan.work.id !== state.document.id || plan.work.revision !== state.document.revision || plan.work.digest !== digest || plan.phase_id !== phase.proof.phase_id || plan.request_digest !== phase.proof.request_digest || plan.checkpoint_digest !== phase.proof.checkpoint_digest) throw new CreationSessionError("INVALID_STATE");
+      }
+      const completedArtifacts = operation.outcome.artifacts;
+      if (completedArtifacts.some(ref => !input.document.artifacts.some(artifact => typeof artifact.content === "object" && canonicalCreationValue(artifact.content) === canonicalCreationValue(ref) && artifact.digest === ref.digest))) throw new CreationSessionError("INVALID_STATE");
+      assertCreationProposal(state.document, input.document);
+      replaceDocument(state, input.document);
+      state.session.current_stage = "final";
+      if (canAdvanceCreationStage(state.session.execution_policy, "final", input.document.revision)) {
+        state.session.phase = "completed";
+        delete state.session.pending_review;
+      } else {
+        state.session.phase = "awaiting_review";
+        state.session.pending_review = {id: input.operation_id, stage: "final", document_revision: input.document.revision, artifacts: input.document.artifacts.filter(artifact => completedArtifacts.some(ref => canonicalCreationValue(artifact.content) === canonicalCreationValue(ref))).map(({id, revision}) => ({id, revision})), summary: "Final output ready for review"};
+      }
+    }, beforeCommit, admission);
+  }
+  async submitReview(raw: SubmitCreationReviewInput, beforeCommit?: () => Promise<void>) {
+    const input = parse(submitCreationReviewInputSchema, raw);
+    return this.mutate("submit_review", input, state => {
+      if (state.session.phase === "completed") {
+        throw new CreationSessionError("REVIEW_CONFLICT");
+      }
+      if (input.stage !== state.session.current_stage || input.document_revision !== state.document.revision || state.session.pending_review || input.artifacts.some(ref => !state.document.artifacts.some(a => a.id === ref.id && a.revision === ref.revision))) {
+        throw new CreationSessionError("REVIEW_CONFLICT");
+      }
+      const policy = state.session.execution_policy;
+      if (policy.mode === "plan_review" && policy.approved_plan_revision === null) {
+        throw new CreationSessionError("REVIEW_CONFLICT");
+      }
+      if (canAdvanceCreationStage(policy, input.stage, input.document_revision)) {
+        advance(state);
+      }
+      else {
+        state.session.phase = "awaiting_review";
+        state.session.pending_review = {
+          id: input.operation_id,
+          stage: input.stage,
+          document_revision: input.document_revision,
+          artifacts: input.artifacts,
+          summary: input.summary
+        };
+      }
+    }, beforeCommit);
+  }
+  async confirmReview(raw: ConfirmCreationReviewInput) {
+    const input = parse(confirmCreationReviewInputSchema, raw);
+    return this.mutate("confirm_review", input, state => {
+      const review = state.session.pending_review;
+      const phase=state.production_phase,original=phase&&state.operations.find(value=>value.id===phase.proof.pipeline_operation_id);
+      if(phase&&review?.stage==="rough_cut"&&(!original||!["dispatched","running"].includes(original.status)||original.cancel_requested_at))throw new CreationSessionError("REVIEW_CONFLICT");
+      if (!review || review.stage !== input.stage || review.document_revision !== input.document_revision || state.document.revision !== input.document_revision) {
+        throw new CreationSessionError("REVIEW_CONFLICT");
+      }
+      if (!canAdvanceCreationStage(state.session.execution_policy, input.stage, input.document_revision, {
+        stage: input.stage,
+        revision: input.document_revision
+      }))
+        throw new CreationSessionError("REVIEW_CONFLICT");
+      state.session.confirmations.push({
+        ...review,
+        confirmed_at: this.clock.now().toISOString()
+      });
+      advance(state);
+    });
+  }
+  async setPolicy(raw: SetCreationPolicyInput, admission?: CreationCommitAdmission) {
+    const input = parse(setCreationPolicyInputSchema, raw);
+    return this.mutate("set_policy", input, state => {
+      state.session.execution_policy = input.execution_policy;
+      const review = state.session.pending_review;
+      if (review && canAdvanceCreationStage(input.execution_policy, review.stage, review.document_revision))
+        advance(state);
+    }, undefined, admission);
+  }
+  async undo(raw: CreationHistoryInput) {
+    return this.history("undo", parse(creationHistoryInputSchema, raw));
+  }
+  async redo(raw: CreationHistoryInput) {
+    return this.history("redo", parse(creationHistoryInputSchema, raw));
+  }
+  private history(kind: "undo" | "redo", input: CreationHistoryInput) {
+    return this.mutate(kind, input, async (state) => {
+      if (input.document_revision !== undefined && input.document_revision !== state.document.revision) throw new CreationSessionError("REVISION_CONFLICT");
+      const source = kind === "undo" ? state.undo_stack : state.redo_stack;
+      const target = kind === "undo" ? state.redo_stack : state.undo_stack;
+      const revision = source.pop();
+      if (revision === undefined) {
+        throw new CreationSessionError("INVALID_STATE");
+      }
+      const doc = await this.store.getDocument(input.task_session_id, revision);
+      if (!doc || doc.id !== state.document.id) {
+        throw new CreationSessionError("INVALID_STATE");
+      }
+      target.push(state.document.revision);
+      state.document = parse(creationDocumentSchema, {
+        ...doc,
+        revision: state.document.revision + 1
+      });
+      state.session.phase = "working";
+      delete state.session.pending_review;
+    });
+  }
+}

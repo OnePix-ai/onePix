@@ -15,10 +15,9 @@ import {
 } from "../shared/external-search-bridge.js";
 
 const maximumPendingRequests = 16;
-const maximumIssuedRequests = 256;
 type PortListener = (...args: unknown[]) => void;
 
-interface PendingSearch { readonly controller: AbortController }
+interface PendingSearch { readonly controller: AbortController; readonly sequence: number }
 interface GenerationPort { close(): void }
 
 interface ExternalSearchBridgePort extends WebSearchPort {
@@ -31,7 +30,8 @@ interface ExternalSearchBridgePort extends WebSearchPort {
 }
 
 export class ExternalSearchBridgeHost {
-  readonly #issued = new Set<string>();
+  #highestSequence = 0;
+  #inFlight = 0;
   readonly #pending = new Map<string, PendingSearch>();
   #closeListener: PortListener | undefined;
   #disposed = false;
@@ -61,32 +61,34 @@ export class ExternalSearchBridgeHost {
     if (!parsed.success) return this.#dispose(true);
     if ("type" in parsed.data && parsed.data.type === "availability") {
       if (
-        this.#pending.size >= maximumPendingRequests ||
-        this.#issued.size >= maximumIssuedRequests ||
-        this.#issued.has(parsed.data.request_id)
+        this.#inFlight >= maximumPendingRequests ||
+        parsed.data.sequence <= this.#highestSequence ||
+        this.#pending.has(parsed.data.request_id)
       ) return this.#dispose(true);
-      this.#issued.add(parsed.data.request_id);
-      const pending = { controller: new AbortController() };
+      this.#highestSequence = parsed.data.sequence;
+      const pending = { controller: new AbortController(), sequence: parsed.data.sequence };
       this.#pending.set(parsed.data.request_id, pending);
+      this.#inFlight++;
       void this.#executeAvailability(parsed.data.request_id, pending);
       return;
     }
     if ("type" in parsed.data) {
       const pending = this.#pending.get(parsed.data.request_id);
-      if (pending !== undefined) {
+      if (pending !== undefined && pending.sequence === parsed.data.sequence) {
         this.#pending.delete(parsed.data.request_id);
         pending.controller.abort();
       }
       return;
     }
     if (
-      this.#pending.size >= maximumPendingRequests ||
-      this.#issued.size >= maximumIssuedRequests ||
-      this.#issued.has(parsed.data.request_id)
+      this.#inFlight >= maximumPendingRequests ||
+      parsed.data.sequence <= this.#highestSequence ||
+      this.#pending.has(parsed.data.request_id)
     ) return this.#dispose(true);
-    this.#issued.add(parsed.data.request_id);
-    const pending = { controller: new AbortController() };
+    this.#highestSequence = parsed.data.sequence;
+    const pending = { controller: new AbortController(), sequence: parsed.data.sequence };
     this.#pending.set(parsed.data.request_id, pending);
+    this.#inFlight++;
     void this.#execute(parsed.data, pending);
   }
 
@@ -102,6 +104,7 @@ export class ExternalSearchBridgeHost {
       if (this.#pending.get(request.request_id) !== pending || this.#disposed) return;
       this.#post({
         request_id: request.request_id,
+        sequence: pending.sequence,
         result,
         schema_version: 1,
         status: "completed",
@@ -111,10 +114,12 @@ export class ExternalSearchBridgeHost {
       this.#post({
         error: { code: failureCode(error), message: "External search operation failed" },
         request_id: request.request_id,
+        sequence: pending.sequence,
         schema_version: 1,
         status: "failed",
       });
     } finally {
+      this.#inFlight--;
       if (this.#pending.get(request.request_id) === pending) {
         this.#pending.delete(request.request_id);
       }
@@ -127,16 +132,17 @@ export class ExternalSearchBridgeHost {
         searchConnectorIdSchema.parse(id)
       );
       if (this.#pending.get(requestId) !== pending || this.#disposed) return;
-      this.#post({ connectors, request_id: requestId, schema_version: 1, status: "available" });
+      this.#post({ connectors, request_id: requestId, sequence: pending.sequence, schema_version: 1, status: "available" });
     } catch {
       if (this.#pending.get(requestId) !== pending || this.#disposed) return;
       this.#post({
         error: { code: "unavailable", message: "External search operation failed" },
-        request_id: requestId,
+        request_id: requestId, sequence: pending.sequence,
         schema_version: 1,
         status: "failed",
       });
     } finally {
+      this.#inFlight--;
       if (this.#pending.get(requestId) === pending) this.#pending.delete(requestId);
     }
   }

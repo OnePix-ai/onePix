@@ -141,6 +141,7 @@ function memoryArtifacts(clock: Clock): ArtifactStore {
 function utilityStandardFixture(options: {
   readonly audit?: (operation: string) => void;
   readonly fixtureCapabilities: boolean;
+  readonly composition?: import("@onepix/pipelines").FullPipelineCompositionPort;
   readonly speech?: SpeechSynthesisPort;
   readonly templateInputs?: readonly ("image" | "video")[];
   readonly text?: TextGenerationPort;
@@ -150,6 +151,7 @@ function utilityStandardFixture(options: {
   const externalRequests: unknown[] = [];
   let sequence = 0;
   const dependencies: UtilityStandardServiceDependencies = {
+    ...(options.composition ? { composition: options.composition } : {}),
     artifactStore,
     bundleLoader: {
       async load(id, version, bundleDigest) {
@@ -609,8 +611,8 @@ describe("Utility Standard service assembly", () => {
     });
   });
 
-  it("routes V2 Text through an exact profile and never reads retained defaults", async () => {
-    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+  it.each([false, true])("routes V2 Text through an exact profile and never reads retained defaults (fixtures=%s)", async (fixtureCapabilities) => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities });
     const profileA = "provider_profile_01k00000000000000000000001";
     const profileB = "provider_profile_01k00000000000000000000002";
     const selected = {
@@ -674,6 +676,7 @@ describe("Utility Standard service assembly", () => {
 
     const task = fixture.taskServices.create(lease);
     await expect(task.services.content.title({
+      task_id: "task_standard_original",
       narrations: ["Exact"],
       selection: selected,
       source_text: "Exact",
@@ -693,6 +696,43 @@ describe("Utility Standard service assembly", () => {
       },
     });
     expect(fixture.externalRequests).toEqual([]);
+  });
+
+  it.each([fixtureProfileId, "provider_profile_00000000000000000000000005"])(
+    "retains the original provider snapshot while resolving controlled Text profile %s",
+    async (profile_id) => {
+      const audit: string[] = [];
+      const fixture = utilityStandardFixture({ fixtureCapabilities: true, audit: operation => audit.push(operation) });
+      const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [] });
+      const resolveText = vi.fn(() => { throw new Error("Controlled text must not use a remote provider"); });
+      const lease = { snapshot, snapshot_id: snapshot.snapshot_id, workflow_catalog: [], catalog: [], resolveText } as unknown as ProviderRegistryLease;
+      const task = fixture.taskServices.create(lease);
+      await expect(task.services.content.title({ task_id: taskId, narrations: ["Original"], selection: { ...fixtureTextSelection, profile_id }, source_text: "Original", strategy: "automatic" }, new AbortController().signal)).resolves.toBe("Original");
+      const context = await task.definition.createContext(await fixture.requests.create(standardDraft("Original")), { emitProgress: async () => undefined, taskId });
+      expect(context.provider_snapshot).toEqual({ provider_snapshot_id: snapshot.snapshot_id, provider_snapshot_sha256: snapshot.snapshot_id.slice("provider_snapshot_".length) });
+      expect(task.lease).toBe(lease);
+      expect(task.snapshot).toBe(snapshot);
+      expect(resolveText).not.toHaveBeenCalled();
+      expect(audit).toEqual(["text.generate"]);
+    },
+  );
+
+  it.each([
+    { fixtureCapabilities: false, selection: fixtureTextSelection },
+    { fixtureCapabilities: true, selection: { ...fixtureTextSelection, profile_id: "provider_profile_00000000000000000000000009" } },
+    { fixtureCapabilities: true, selection: { ...fixtureTextSelection, provider_id: "configured" } },
+    { fixtureCapabilities: true, selection: { ...fixtureTextSelection, model_id: "configured" } },
+    { fixtureCapabilities: true, selection: { ...fixtureTextSelection, workflow_id: "original-workflow" } },
+  ])("delegates non-fixture Text selections to the retained provider lease: %j", async ({ fixtureCapabilities, selection }) => {
+    const audit: string[] = [];
+    const fixture = utilityStandardFixture({ fixtureCapabilities, audit: operation => audit.push(operation) });
+    const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [] });
+    const original = new Error("Original provider failure");
+    const resolveText = vi.fn(() => { throw original; });
+    const lease = { snapshot, snapshot_id: snapshot.snapshot_id, workflow_catalog: [], catalog: [], resolveText } as unknown as ProviderRegistryLease;
+    await expect(fixture.taskServices.create(lease).services.content.title({ task_id: taskId, narrations: ["Original"], selection, source_text: "Original", strategy: "automatic" }, new AbortController().signal)).rejects.toBe(original);
+    expect(resolveText).toHaveBeenCalledExactlyOnceWith(selection);
+    expect(audit).toEqual([]);
   });
 
   it("maps a reviewed image input capability to the visual render grant", async () => {
@@ -817,6 +857,7 @@ describe("Utility Standard service assembly", () => {
     });
 
     await expect(fixture.services.content.title({
+      task_id: "task_standard_original",
       narrations: ["Safe narration."],
       selection: fixtureTextSelection,
       source_text: "Safe source.",
@@ -829,6 +870,7 @@ describe("Utility Standard service assembly", () => {
   it("holds fixture text failure through three retries and recovers on resume", async () => {
     const fixture = utilityStandardFixture();
     const request = {
+      task_id: "task_standard_original",
       narrations: ["Safe narration."],
       selection: fixtureTextSelection,
       source_text: "[onepix-fixture-fail-until-resume] Fixed failure.",
@@ -853,6 +895,7 @@ describe("Utility Standard service assembly", () => {
     const fixture = utilityStandardFixture();
     const controller = new AbortController();
     const pending = fixture.services.content.title({
+      task_id: "task_standard_original",
       narrations: ["Safe narration."],
       selection: fixtureTextSelection,
       source_text: "[onepix-fixture-delay-once] Cancel and resume.",
@@ -898,6 +941,7 @@ describe("Utility Standard service assembly", () => {
       },
     });
     const error = await fixture.services.content.title({
+      task_id: "task_standard_original",
       narrations: ["Safe narration."],
       selection: {
         model_id: "configured",
@@ -926,12 +970,14 @@ describe("Utility Standard service assembly", () => {
     expect(second.selections).toEqual([]);
     const [titleA, titleB] = await Promise.all([
       taskA.services.content.title({
+      task_id: "task_standard_original",
         narrations: ["A"],
         selection: first.selection,
         source_text: "Source A",
         strategy: "automatic",
       }, new AbortController().signal),
       taskB.services.content.title({
+      task_id: "task_standard_original",
         narrations: ["B"],
         selection: second.selection,
         source_text: "Source B",
@@ -1124,6 +1170,8 @@ describe("Utility Standard service assembly", () => {
     };
     const lease = {
       ...base.lease,
+      speechConfiguration:()=>({voice_ids:["retained_voice"],custom_voice_id_allowed:false,speed:{min:0.5,max:2},reference_audio:false}),
+      workflowReferenceInputs:()=>({workflow_digest:"d".repeat(64),inputs:[]}),
       resolveWorkflow(candidate: unknown, workflowId: string) {
         expect(candidate).toEqual(selection);
         expect(workflowId).toBe("tts-edge");
@@ -1147,6 +1195,9 @@ describe("Utility Standard service assembly", () => {
       }],
     } as ProviderRegistryLease;
     const task = fixture.taskServices.create(lease);
+    const resolved=await task.services.capabilities.resolve({media_kind:"audio",registry_identity:selection.workflow_id,selection},new AbortController().signal);
+    expect(resolved).toMatchObject({speech_configuration:{voice_ids:["retained_voice"]},reference_inputs:{workflow_digest:"d".repeat(64),inputs:[]}});
+
 
     await expect(task.services.assets.submitWorkflow({
       artifacts: [],
@@ -1225,6 +1276,10 @@ describe("Utility Standard service assembly", () => {
       resolveVideo(selection: unknown) {
         resolved.push(selection);
         return { async generate() { throw videoFailure; } };
+      },
+      videoInputRoles(selection: unknown) {
+        expect(selection).toEqual(videoSelection);
+        return [];
       },
     } as ProviderRegistryLease;
     const task = fixture.taskServices.create(lease);
@@ -1692,3 +1747,28 @@ function providerLease(
     speechSelections,
   };
 }
+
+import { createUtilityAssetBasedTaskServiceFactory } from "../src/utility/asset-based/services.js";
+it("injects the same original-run composition owner into default, standard snapshot and asset snapshot services", () => {
+  const composition: import("@onepix/pipelines").FullPipelineCompositionPort = { compose: async () => { throw Error("No dispatch during factory construction"); } };
+  const f = utilityStandardFixture({ fixtureCapabilities: false, composition });
+  const { lease } = providerLease(7, "Full pipeline");
+  expect(f.services.composition).toBe(composition);
+  expect(f.taskServices.create(lease).services.composition).toBe(composition);
+  const assets = createUtilityAssetBasedTaskServiceFactory({ artifactManifest: new StandardArtifactManifestRegistry(), artifactStore: f.artifactStore, generationMedia: { resolve: async () => { throw Error("No media during assembly"); } }, ids: { nextCorrelationId: () => `correlation_${"a".repeat(26)}` }, media: f.media, standardTaskServices: f.taskServices });
+  expect(assets.create(lease).services.composition).toBe(composition);
+});
+it.each([false,true])("keeps actual Speech publication identity and refuses ambiguous fresh outputs (ambiguous=%s)",async ambiguous=>{
+ const fixture=utilityStandardFixture({fixtureCapabilities:false});let index=0;
+ const lease=providerLease(22,"Same audio",{synthesize:async request=>{
+  const id=`art_${String(++index).padStart(26,"0")}`,record=await fixture.artifactStore.put({task_id:request.task_id,kind:"audio",path:`speech/${id}.wav`,bytes:new Uint8Array([1,2,3])});
+  if(ambiguous&&index===2)await fixture.artifactStore.put({task_id:request.task_id,kind:"audio",path:`speech/another-${id}.wav`,bytes:new Uint8Array([1,2,3])});
+  return {adapter:{id:"fixture",version:"1.0.0"},artifact:{schema_version:1,id,kind:"audio",task_id:request.task_id,digest:record.sha256},channels:1,diagnostics:[],duration_seconds:0.25,format:"wav",sample_rate:24000};
+ }});
+ const services=fixture.taskServices.create(lease.lease).services;
+ const first=await services.assets.synthesizeSpeech(speechRequest("First",lease.speechSelection),new AbortController().signal);
+ const pending=services.assets.synthesizeSpeech({...speechRequest("Second",lease.speechSelection),correlation_id:`correlation_${"b".repeat(26)}`},new AbortController().signal);
+ if(ambiguous){await expect(pending).rejects.toThrow("Artifact manifest correlation failed");expect(index).toBe(2);return;}
+ const second=await pending;
+ expect(first.artifact.digest).toBe(second.artifact.digest);expect(first.path).not.toBe(second.path);expect(second.path).toBe(`speech/${second.artifact.id}.wav`);expect(index).toBe(2);
+});

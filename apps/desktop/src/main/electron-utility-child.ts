@@ -1,3 +1,4 @@
+import { workspaceBridgeCommandSchema, type WorkspaceBridgeCommand } from "../shared/workspace-bridge.js";
 import { isAbsolute, join, normalize } from "node:path";
 import nodeProcess from "node:process";
 
@@ -113,6 +114,9 @@ export function forkElectronUtilityChild(
     postMessage(message: UtilityCommand): void {
       process.postMessage(message);
     },
+    transferWorkspacePort(command: WorkspaceBridgeCommand, port: UtilityTransferPort): void {
+      const parsed = workspaceBridgeCommandSchema.parse(command); assertTransferPort(port, "workspace"); process.postMessage(parsed, [port]);
+    },
     transferBrowserResearchPort(
       command: BrowserResearchBridgeCommand,
       port: UtilityTransferPort,
@@ -153,7 +157,7 @@ export function forkElectronUtilityChild(
 
 function assertTransferPort(
   port: UtilityTransferPort,
-  purpose: "browser research" | "credential" | "external search" | "render",
+  purpose: "browser research" | "credential" | "external search" | "render" | "workspace",
 ): void {
   if (port === null || typeof port !== "object" || Array.isArray(port)) {
     throw new Error(`Invalid ${purpose} bridge port`);

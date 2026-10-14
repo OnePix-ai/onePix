@@ -1,6 +1,16 @@
 import {
   utilityCommandSchema,
   type TaskSessionApproveRequestV1,
+  type TaskSessionCreationBudgetExpandRequestV1,
+  type TaskSessionCreationNewIntentRequestV1,
+
+  type TaskSessionCreationPolicyRequestV1,
+  type TaskSessionCreationContinueRequestV1,
+  type TaskSessionCreationEditRequestV1,
+  type TaskSessionCreationUndoRequestV1,
+  type TaskSessionCreationRedoRequestV1,
+  type TaskSessionCreationConfirmReviewRequestV1,
+
   type TaskSessionCancelRequestV1,
   type TaskSessionCreateAgentRequestV1,
   type TaskSessionCreateManualRequestV1,
@@ -8,7 +18,7 @@ import {
   type TaskSessionDeleteResultV1,
   type TaskSessionDesktopErrorV1,
   type TaskSessionDetailViewV1,
-  type TaskSessionGenerateRequestV1,
+  type TaskSessionGenerateHostRequestV1,
   type TaskSessionGetRequestV1,
   type TaskSessionListRequestV1,
   type TaskSessionPageViewV1,
@@ -97,6 +107,37 @@ export class TaskSessionUtilityClient {
     });
   }
 
+  creationPolicy(request: TaskSessionCreationPolicyRequestV1, signal?: AbortSignal) {
+    return this.#detail("task-session.creation-policy", request, signal);
+  }
+
+  creationContinue(request: TaskSessionCreationContinueRequestV1, signal?: AbortSignal) {
+    return this.#detail("task-session.creation-continue", request, signal);
+  }
+
+  creationEdit(request: TaskSessionCreationEditRequestV1, signal?: AbortSignal) {
+    return this.#detail("task-session.creation-edit", request, signal);
+  }
+
+  creationUndo(request: TaskSessionCreationUndoRequestV1, signal?: AbortSignal) {
+    return this.#detail("task-session.creation-undo", request, signal);
+  }
+
+  creationRedo(request: TaskSessionCreationRedoRequestV1, signal?: AbortSignal) {
+    return this.#detail("task-session.creation-redo", request, signal);
+  }
+
+  creationConfirmReview(request: TaskSessionCreationConfirmReviewRequestV1, signal?: AbortSignal) {
+    return this.#detail("task-session.creation-confirm-review", request, signal);
+  }
+
+  creationBudgetExpand(request: TaskSessionCreationBudgetExpandRequestV1, signal?: AbortSignal) {
+    return this.#detail("task-session.creation-budget-expand", request, signal);
+  }
+  creationNewIntent(request: TaskSessionCreationNewIntentRequestV1, signal?: AbortSignal) {
+    return this.#detail("task-session.creation-new-intent", request, signal);
+  }
+
   approve(request: TaskSessionApproveRequestV1, signal?: AbortSignal) {
     return this.#detail("task-session.approve", request, signal);
   }
@@ -126,7 +167,7 @@ export class TaskSessionUtilityClient {
     return event.result;
   }
 
-  generate(request: TaskSessionGenerateRequestV1, signal?: AbortSignal) {
+  generate(request: TaskSessionGenerateHostRequestV1, signal?: AbortSignal) {
     return this.#detail("task-session.generate", request, signal);
   }
 

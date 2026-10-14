@@ -9,6 +9,7 @@ import {
 } from "./safety.js";
 import {
   agentCitationSchema,
+  agentCitationIdentity,
   agentContextScopeSchema,
   agentManagedToolNameSchema,
   agentPublicErrorSchema,
@@ -148,7 +149,7 @@ const knowledgeRetrievalDetailSchema = z.object({
   }
   addDuplicateIssues(
     detail.citations,
-    (citation) => `${citation.document_id}:${citation.chunk_id}`,
+    agentCitationIdentity,
     context,
     "citations",
   );

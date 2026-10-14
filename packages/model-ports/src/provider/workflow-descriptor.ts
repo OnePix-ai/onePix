@@ -68,3 +68,7 @@ export const workflowCatalogEntrySchema = z.object({
   availability: workflowAvailabilitySchema,
   descriptor: workflowDescriptorSchema,
 }).strict();
+
+/** Original compiled binding order. Parameters are literal mapping keys, never guessed model roles. */
+export const workflowReferenceInputsSchema=z.object({workflow_digest:z.string().regex(/^[a-f0-9]{64}$/u),inputs:z.array(z.object({parameter:z.string().regex(/^[A-Za-z_][A-Za-z0-9_-]{0,127}$/u),source:z.enum(["resource","artifact"]),required:z.boolean(),media_kind:z.enum(["image","video","audio"]).optional()}).strict()).max(256)}).strict();
+export type WorkflowReferenceInputs=z.infer<typeof workflowReferenceInputsSchema>;

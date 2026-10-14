@@ -2,11 +2,14 @@ import type {
   AgentActivitySnapshotViewV1,
   AgentActivityStatusEventV1,
   AgentAvailabilityV1,
+  AgentCurrentSessionValueV1,
+  AgentCurrentSessionRequestV1,
   AgentDocumentViewV1,
   AgentPlanRequestIpcV1,
   AgentSessionViewV1,
   AgentStatusEventV1,
 } from "@onepix/contracts/agent";
+import { canonicalCreationValue } from "@onepix/application/canonical-creation-value";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentApi } from "../../../preload/agent-api.js";
@@ -27,6 +30,7 @@ export interface AgentSessionController {
   readonly activity: AgentActivitySnapshotViewV1 | undefined;
   readonly availability: AgentAvailabilityV1 | undefined;
   readonly documents: readonly AgentDocumentViewV1[];
+  readonly availableDocuments: readonly AgentDocumentViewV1[];
   readonly errorCode: string | undefined;
   readonly operation: AgentOperation | undefined;
   readonly session: AgentSessionViewV1 | undefined;
@@ -46,6 +50,7 @@ export interface AgentSessionRecoveryScope {
 }
 
 interface UseAgentSessionOptions {
+  readonly planning?: NonNullable<AgentCurrentSessionRequestV1["planning"]>;
   readonly recoverExistingSession?: boolean;
   readonly recoveryScope?: AgentSessionRecoveryScope;
 }
@@ -71,6 +76,47 @@ export function useAgentSession(
   options: UseAgentSessionOptions = {},
 ): AgentSessionController {
   const recoverExistingSession = options.recoverExistingSession ?? true;
+  const planningKey = canonicalCreationValue(options.planning ?? null);
+  const planning = useMemo(() => options.planning, [planningKey]);
+  const planningKeyRef = useRef(planningKey);
+  planningKeyRef.current = planningKey;
+  const scopeKey = canonicalCreationValue(planning ? {
+    ...planning,
+    workspace: (({ display_title: _title, ...scope }) => scope)(planning.workspace),
+  } : null);
+  const previousScopeKey = useRef(scopeKey);
+  const hostRecovery = useRef<AgentCurrentSessionValueV1["planning_recovery"]>(undefined);
+  const [hostOwnerIdentity, setHostOwnerIdentity] = useState<string>();
+  const restoredSelection = useRef<string | undefined>(undefined);
+  const pendingImport = useRef<string | undefined>(undefined);
+  const pendingPlan = useRef<{ operation_id: string; input: string } | undefined>(undefined);
+  const [availableDocuments, setAvailableDocuments] = useState<readonly AgentDocumentViewV1[]>([]);
+  const readCurrent = useCallback(async () => {
+    const current = await api.current(planning ? { planning } : undefined);
+    if (!mounted.current || planningKeyRef.current !== planningKey) throw Error("planning_scope_changed");
+    hostRecovery.current = current.planning_recovery;
+    setHostOwnerIdentity(current.planning_recovery?.owner.owner_id);
+    const originalImport = current.planning_recovery?.imports.find(item => item.operation_id === pendingImport.current);
+    if (originalImport?.status === "cancelled" || originalImport?.status === "committed" || originalImport?.status === "failed") {
+      pendingImport.current = undefined;
+    }
+    const originalPlan = current.planning_states?.find(item => item.plan_operation_id === pendingPlan.current?.operation_id);
+    if (originalPlan?.status === "available" && !["idle", "assembling", "planning", "interrupted"].includes(originalPlan.session.status)) pendingPlan.current = undefined;
+    const available = current.planning_recovery?.imports.flatMap(item => item.status === "committed" && item.document ? [item.document] : []) ?? [];
+    if (mounted.current) {
+      setAvailableDocuments(available);
+      const latest = current.planning_recovery?.plans.at(-1);
+      if (latest?.status === "admitted") {
+        const key = `${latest.selection.owner_id}:${latest.selection.selection_digest}`;
+        if (restoredSelection.current !== key) {
+          restoredSelection.current = key;
+          setDocuments(available.filter(document => latest.selection.receipts.some(receipt =>
+            receipt.operation_id === document.attachment?.operation_id && receipt.receipt_digest === document.attachment.receipt_digest)));
+        }
+      }
+    }
+    return current;
+  }, [api, planning, planningKey]);
   const [activity, setActivity] = useState<AgentActivitySnapshotViewV1>();
   const [availability, setAvailability] = useState<AgentAvailabilityV1>();
   const [documents, setDocuments] = useState<readonly AgentDocumentViewV1[]>([]);
@@ -185,6 +231,26 @@ export function useAgentSession(
   }, [recoverExistingSession, recoveryScope]);
 
   useEffect(() => {
+    if (previousScopeKey.current === scopeKey) return;
+    previousScopeKey.current = scopeKey;
+    hostRecovery.current = undefined;
+    restoredSelection.current = undefined;
+    pendingImport.current = undefined;
+    pendingPlan.current = undefined;
+    sessionRef.current = undefined;
+    sequence.current = undefined;
+    claimSessionGeneration.current = undefined;
+    recoveryScope.baselineInitialized = false;
+    recoveryScope.ignoredSessionId = undefined;
+    recoveryScope.ownedSessionId = undefined;
+    setHostOwnerIdentity(undefined);
+    setDocuments([]);
+    setAvailableDocuments([]);
+    setActivity(undefined);
+    setSession(undefined);
+  }, [scopeKey, recoveryScope]);
+
+  useEffect(() => {
     mounted.current = true;
     if (!utilityReady) {
       operationGeneration.current += 1;
@@ -198,6 +264,16 @@ export function useAgentSession(
     let dispose: () => void = () => undefined;
     try {
       dispose = api.subscribe((event) => {
+        if (planning) {
+          const generation = operationGeneration.current;
+          void readCurrent().then(current => {
+            if (!mounted.current || generation !== operationGeneration.current) return;
+            setAvailability(current.availability);
+            commitSession(current.session ?? undefined);
+            acceptActivitySnapshot(current.activity);
+          }).catch(() => undefined);
+          return;
+        }
         if ("current" in event) {
           setAvailability(event.current.availability);
           commitSession(event.current.session ?? undefined);
@@ -211,7 +287,7 @@ export function useAgentSession(
     }
     const generation = ++operationGeneration.current;
     setOperation("loading");
-    void api.current().then(
+    void readCurrent().then(
       (current) => {
         if (!mounted.current || generation !== operationGeneration.current) return;
         setAvailability(current.availability);
@@ -243,6 +319,7 @@ export function useAgentSession(
     acceptActivity,
     acceptActivitySnapshot,
     api,
+    readCurrent,
     commitSession,
     recoverExistingSession,
     recoveryScope,
@@ -252,7 +329,7 @@ export function useAgentSession(
   useEffect(() => {
     if (operation !== "planning") return;
     const timer = setInterval(() => {
-      void api.current().then((current) => {
+      void readCurrent().then((current) => {
         if (mounted.current) {
           commitSession(current.session ?? undefined);
           acceptActivitySnapshot(current.activity);
@@ -260,12 +337,12 @@ export function useAgentSession(
       }).catch(() => undefined);
     }, 300);
     return () => clearInterval(timer);
-  }, [operation, acceptActivitySnapshot, api, commitSession]);
+  }, [operation, acceptActivitySnapshot, readCurrent, commitSession]);
 
   useEffect(() => {
     if (!utilityReady || session?.status !== "awaiting_approval") return;
     const refresh = (): void => {
-      void api.current().then((current) => {
+      void readCurrent().then((current) => {
         if (!mounted.current) return;
         setAvailability(current.availability);
         if (current.session !== null) {
@@ -277,7 +354,7 @@ export function useAgentSession(
     refresh();
     const timer = setInterval(refresh, 300);
     return () => clearInterval(timer);
-  }, [acceptActivitySnapshot, api, commitSession, session?.status, utilityReady]);
+  }, [acceptActivitySnapshot, readCurrent, commitSession, session?.status, utilityReady]);
 
   const runSession = useCallback(async (
     nextOperation: Exclude<AgentOperation, "importing" | "loading" | "removing">,
@@ -309,7 +386,7 @@ export function useAgentSession(
         generation === operationGeneration.current
       ) {
         try {
-          const current = await api.current();
+          const current = await readCurrent();
           if (mounted.current && generation === operationGeneration.current) {
             setAvailability(current.availability);
             if (
@@ -334,10 +411,36 @@ export function useAgentSession(
         setOperation(undefined);
       }
     }
-  }, [acceptActivitySnapshot, api, commitSession, operation, recoveryScope]);
+  }, [acceptActivitySnapshot, readCurrent, commitSession, operation, recoveryScope]);
 
-  const plan = useCallback((request: AgentPlanRequestIpcV1) =>
-    runSession("planning", () => api.plan(request)), [api, runSession]);
+  const plan = useCallback(async (request: AgentPlanRequestIpcV1) => {
+    if (!planning || operation !== undefined) return undefined;
+    const current = await readCurrent();
+    const owner = current.planning_recovery?.owner;
+    if (!owner) { setErrorCode("operation_unknown"); return undefined; }
+    const receipts = documents.flatMap(document => document.attachment ? [{
+      operation_id: document.attachment.operation_id, receipt_digest: document.attachment.receipt_digest,
+    }] : []);
+    if (receipts.length !== documents.length) { setErrorCode("document_invalid"); return undefined; }
+    const submitted = { request: request.request, workspace: request.workspace,
+      ...(request.task_session_id ? { task_session_id: request.task_session_id } : {}) };
+    const input = canonicalCreationValue({ ...submitted, receipts });
+    const originalUnknown = current.planning_recovery?.plans.some(item => {
+      if (item.status !== "admitted" || item.selection.host_request.kind !== "agent_plan") return false;
+      const original = item.selection.host_request;
+      const state = current.planning_states?.find(candidate => candidate.plan_operation_id === item.plan_operation_id);
+      const unfinished = !state || state.status === "unknown" || ["idle", "assembling", "planning", "interrupted"].includes(state.session.status);
+      return unfinished && canonicalCreationValue({ request: original.request, workspace: original.workspace,
+        ...(original.task_session_id ? { task_session_id: original.task_session_id } : {}), receipts: item.selection.receipts }) === input;
+    });
+    if (originalUnknown || pendingPlan.current?.input === input) {
+      setErrorCode("operation_unknown");
+      return undefined;
+    }
+    const operationId = `planning_plan_${crypto.randomUUID().replaceAll("-", "")}`;
+    pendingPlan.current = { operation_id: operationId, input };
+    return runSession("planning", () => api.plan({ ...submitted, planning: { owner, plan_operation_id: operationId, receipts } }));
+  }, [api, documents, operation, planning, readCurrent, runSession]);
 
   const approveAndStart = useCallback(() => {
     const current = sessionRef.current;
@@ -385,7 +488,16 @@ export function useAgentSession(
     setOperation("importing");
     setErrorCode(undefined);
     try {
-      const document = await api.importDocument();
+      const current = await readCurrent();
+      const owner = current.planning_recovery?.owner;
+      if (!planning || !owner || pendingImport.current || current.planning_recovery?.imports.some(item => item.status === "pending" || item.status === "unknown")) {
+        setErrorCode("operation_unknown");
+        return undefined;
+      }
+      const operationId = `planning_import_${crypto.randomUUID().replaceAll("-", "")}`;
+      pendingImport.current = operationId;
+      const document = await api.importDocument({ ...planning, owner, operation_id: operationId });
+      pendingImport.current = undefined;
       if (!mounted.current || generation !== operationGeneration.current) return undefined;
       setDocuments((current) => Object.freeze([
         ...current.filter(({ document_id: id }) => id !== document.document_id),
@@ -395,7 +507,8 @@ export function useAgentSession(
     } catch (error) {
       if (mounted.current && generation === operationGeneration.current) {
         const code = errorCodeOf(error);
-        if (code !== "cancelled") setErrorCode(code);
+        if (code === "cancelled") pendingImport.current = undefined;
+        else setErrorCode(code);
       }
       return undefined;
     } finally {
@@ -403,39 +516,26 @@ export function useAgentSession(
         setOperation(undefined);
       }
     }
-  }, [api, operation]);
+  }, [api, operation, planning, readCurrent]);
 
   const addDocument = useCallback((document: AgentDocumentViewV1): void => {
     if (!mounted.current) return;
+    const owner = hostRecovery.current?.owner;
+    if (!owner || !document.attachment || canonicalCreationValue(owner) !== canonicalCreationValue(document.attachment.owner)) {
+      setErrorCode("document_invalid");
+      return;
+    }
     setDocuments((current) => Object.freeze([
       ...current.filter(({ document_id: id }) => id !== document.document_id),
       document,
     ]));
-  }, []);
+  }, [hostOwnerIdentity]);
 
   const removeDocument = useCallback(async (documentId: string): Promise<boolean> => {
-    if (operation !== undefined) return false;
-    const generation = ++operationGeneration.current;
-    setOperation("removing");
-    setErrorCode(undefined);
-    try {
-      await api.removeDocument({ document_id: documentId });
-      if (!mounted.current || generation !== operationGeneration.current) return false;
-      setDocuments((current) => Object.freeze(
-        current.filter(({ document_id: id }) => id !== documentId),
-      ));
-      return true;
-    } catch (error) {
-      if (mounted.current && generation === operationGeneration.current) {
-        setErrorCode(errorCodeOf(error));
-      }
-      return false;
-    } finally {
-      if (mounted.current && generation === operationGeneration.current) {
-        setOperation(undefined);
-      }
-    }
-  }, [api, operation]);
+    if (operation !== undefined || !mounted.current) return false;
+    setDocuments(current => Object.freeze(current.filter(document => document.document_id !== documentId)));
+    return true;
+  }, [operation]);
 
   const active = useMemo(
     () => operation !== undefined || (session !== undefined && activeStatuses.has(session.status)),
@@ -452,6 +552,7 @@ export function useAgentSession(
     documents,
     errorCode,
     importDocument,
+    availableDocuments,
     operation,
     plan,
     reject,

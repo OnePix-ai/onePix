@@ -7,7 +7,3 @@ export {
   type DigitalHumanProductInputV2,
 } from "./contracts.js";
 export { createDigitalHumanInput } from "./defaults.js";
-export {
-  recoverDigitalHumanInputV1,
-  type DigitalHumanV1RetainedSnapshot,
-} from "./compatibility.js";

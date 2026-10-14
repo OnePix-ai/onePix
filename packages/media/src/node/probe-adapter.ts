@@ -1,4 +1,5 @@
 import type { NormalizedProbe } from "../contracts/probe.js";
+import { exactMediaTimingSchema, type ExactMediaTiming } from "../contracts/exact-timing.js";
 import type {
   MediaProcessBinaryInput,
   MediaProcessResult,
@@ -18,6 +19,8 @@ export interface ProbeContext {
   readonly candidatePath?: string;
   readonly candidateRoot?: string;
   readonly correlationId: string;
+  /** Decode/count frames explicitly; ordinary metadata probes do not scan all frames. */
+  readonly countFrames?: boolean;
   readonly cwd: string;
   readonly durationFallbackSeconds?: number;
   readonly signal: AbortSignal;
@@ -26,6 +29,8 @@ export interface ProbeContext {
 export interface MediaStreamTiming {
   readonly audioDuration?: number;
   readonly videoDuration?: number;
+  readonly audioExact?: ExactMediaTiming;
+  readonly videoExact?: ExactMediaTiming;
 }
 
 export interface MediaProbeInspection {
@@ -75,6 +80,7 @@ export class FfmpegProbeAdapter {
     path: string,
     context: ProbeContext,
   ): Promise<MediaProbeInspection> {
+    const countFrames = context.countFrames === true;
     const candidate =
       context.candidatePath === undefined ||
       context.candidateRoot === undefined
@@ -87,8 +93,9 @@ export class FfmpegProbeAdapter {
       argv: [
         "-v",
         "error",
+        ...(countFrames ? ["-count_frames"] : []),
         "-show_entries",
-        "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration",
+        "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration,time_base,start_pts,duration_ts,nb_read_frames",
         "-of",
         "json",
         context.binaryInput === undefined ? path : "pipe:0",
@@ -129,7 +136,7 @@ export class FfmpegProbeAdapter {
       );
       return Object.freeze({
         probe: normalizeProbe(normalizedInput),
-        timing: streamTiming(raw),
+        timing: streamTiming(raw, countFrames),
       });
     } catch {
       throw probeExecutionError(
@@ -171,7 +178,7 @@ function withDurationFallback(
   };
 }
 
-function streamTiming(raw: unknown): MediaStreamTiming {
+function streamTiming(raw: unknown, countFrames: boolean): MediaStreamTiming {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     return Object.freeze({});
   }
@@ -179,31 +186,59 @@ function streamTiming(raw: unknown): MediaStreamTiming {
   if (!Array.isArray(streams)) {
     return Object.freeze({});
   }
-  let audioDuration: number | undefined;
-  let videoDuration: number | undefined;
+  let audio: Record<string, unknown> | undefined;
+  let video: Record<string, unknown> | undefined;
   for (const stream of streams) {
     if (stream === null || typeof stream !== "object" || Array.isArray(stream)) {
       continue;
     }
-    const evidence = stream as {
-      readonly codec_type?: unknown;
-      readonly duration?: unknown;
-    };
-    const duration = finiteDuration(evidence.duration);
-    if (duration === undefined) {
-      continue;
-    }
-    if (evidence.codec_type === "audio" && audioDuration === undefined) {
-      audioDuration = duration;
-    }
-    if (evidence.codec_type === "video" && videoDuration === undefined) {
-      videoDuration = duration;
-    }
+    const rawStream = stream as Record<string, unknown>;
+    // normalizeProbe already validates numeric text; retain the same stream identity.
+    const index = typeof rawStream.index === "string" ? Number(rawStream.index) : rawStream.index;
+    if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) continue;
+    const evidence: Record<string, unknown> = { ...rawStream, index };
+    if (evidence.codec_type === "audio" && (audio === undefined || index < (audio.index as number))) audio = evidence;
+    if (evidence.codec_type === "video" && (video === undefined || index < (video.index as number))) video = evidence;
   }
+  const audioDuration = finiteDuration(audio?.duration);
+  const videoDuration = finiteDuration(video?.duration);
+  const audioExact = exactTiming(audio, countFrames);
+  const videoExact = exactTiming(video, countFrames);
   return Object.freeze({
     ...(audioDuration === undefined ? {} : { audioDuration }),
     ...(videoDuration === undefined ? {} : { videoDuration }),
+    ...(audioExact === undefined ? {} : { audioExact }),
+    ...(videoExact === undefined ? {} : { videoExact }),
   });
+}
+
+function integerText(value: unknown): unknown {
+  // JSON numeric values beyond this range have already lost precision.
+  return typeof value === "number" ? (Number.isSafeInteger(value) ? String(value) : undefined) : value;
+}
+
+function exactTiming(stream: Record<string, unknown> | undefined, countFrames: boolean): ExactMediaTiming | undefined {
+  if (stream === undefined) return undefined;
+  const parts = typeof stream.time_base === "string" && /^[1-9][0-9]{0,15}\/[1-9][0-9]{0,15}$/u.test(stream.time_base)
+    ? stream.time_base.split("/") : undefined;
+  const fields = exactMediaTimingSchema.unwrap().shape;
+  const base = fields.time_base.unwrap().safeParse(parts === undefined ? undefined : {
+    numerator: Number(parts[0]), denominator: Number(parts[1]),
+  });
+  const start = fields.start_ticks.unwrap().safeParse(integerText(stream.start_pts));
+  const duration = fields.duration_ticks.unwrap().safeParse(integerText(stream.duration_ts));
+  const frames = fields.decoded_frames.unwrap().safeParse(countFrames ? integerText(stream.nb_read_frames) : undefined);
+  const parsed = exactMediaTimingSchema.safeParse({
+    schema_version: 1,
+    stream_index: stream.index,
+    ...(base.success ? { time_base: base.data } : {}),
+    ...(base.success && start.success ? { start_ticks: start.data } : {}),
+    ...(base.success && duration.success ? { duration_ticks: duration.data } : {}),
+    ...(frames.success ? { decoded_frames: frames.data } : {}),
+  });
+  if (!parsed.success) return undefined;
+  if (parsed.data.time_base) Object.freeze(parsed.data.time_base);
+  return Object.freeze(parsed.data);
 }
 
 function finiteDuration(value: unknown): number | undefined {

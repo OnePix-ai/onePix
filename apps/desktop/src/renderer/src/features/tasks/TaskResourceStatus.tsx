@@ -95,6 +95,7 @@ export function TaskResourceStatus({
           value={cacheValue(usage)}
         />
       </div>
+      {usage?.planning_measurements === "unavailable" ? <span role="status">{t("workspace.resource.planningUnavailable")}</span> : null}
       {failed ? (
         <span className="visually-hidden" role="status">
           {t("workspace.resource.unavailable")}

@@ -306,14 +306,14 @@ describe("Standard pipeline version, ownership, and architecture boundaries", ()
     ).toThrow();
   });
 
-  it("locks standard@1.0.0, all eight stages, and the pre-terminal 0.99 ceiling", () => {
+  it("locks standard@1.0.0, all nine stages, and the pre-terminal 0.99 ceiling", () => {
     const definition = createStandardDefinition();
     expect({ id: definition.id, version: definition.version }).toEqual({
       id: "standard",
       version: "1.0.0",
     });
     expect(definition.steps.map(({ id }) => id)).toEqual(pipelineStages);
-    expect(pipelineStages).toHaveLength(8);
+    expect(pipelineStages).toHaveLength(9);
 
     const projected = projectTaskActivity({
       detail: "still running",
@@ -350,13 +350,26 @@ describe("Standard pipeline version, ownership, and architecture boundaries", ()
   });
 
   it("keeps workflow provider identity in Utility composition and packages only approved workflow assets", async () => {
-    const runtime = await readFile("apps/desktop/src/utility/runtime.ts", "utf8");
-    const visual = await readFile(
+    const runtimeFacade = await readFile("apps/desktop/src/utility/runtime.ts", "utf8");
+    const visualFacade = await readFile(
       "apps/desktop/src/utility/standard/visual-service.ts",
       "utf8",
     );
-    const services = await readFile(
+    const servicesFacade = await readFile(
       "apps/desktop/src/utility/standard/services.ts",
+      "utf8",
+    );
+    expect(runtimeFacade).toBe("export * from \"../../../../packages/node-engine/src/internal/utility/runtime.js\";\n");
+    expect(visualFacade).toBe("export * from \"../../../../../packages/node-engine/src/internal/utility/standard/visual-service.js\";\n");
+    expect(servicesFacade).toBe("export * from \"../../../../../packages/node-engine/src/internal/utility/standard/services.js\";\n");
+
+    const runtime = await readFile("packages/node-engine/src/internal/utility/runtime.ts", "utf8");
+    const visual = await readFile(
+      "packages/node-engine/src/internal/utility/standard/visual-service.ts",
+      "utf8",
+    );
+    const services = await readFile(
+      "packages/node-engine/src/internal/utility/standard/services.ts",
       "utf8",
     );
     expect(`${runtime}\n${visual}`).not.toMatch(/comfyui|runninghub/iu);

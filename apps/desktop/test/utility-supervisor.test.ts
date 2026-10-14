@@ -107,6 +107,8 @@ class FakeChild implements UtilityChild {
     this.renderTransfers.push({ command, port });
   }
 
+  readonly workspaceTransfers: Array<{ command: UtilityCommand; port: object }> = [];
+  transferWorkspacePort(command: UtilityCommand, port: object): void { this.workspaceTransfers.push({ command, port }); }
   transferBrowserResearchPort(command: UtilityCommand, port: object): void {
     this.browserResearchTransfers.push({ command, port });
   }
@@ -483,6 +485,30 @@ describe("UtilitySupervisor", () => {
     ).toThrow(/render\.bridge/iu);
   });
 
+  it("transfers only a strict workspace bridge after readiness", () => {
+    const { children, supervisor } = createHarness();
+    supervisor.start();
+    const command = utilityCommandSchema.parse({
+      request_id: `workspace_bridge_${"a".repeat(26)}`,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "workspace.bridge",
+    });
+    expect(() => supervisor.transferWorkspacePort(command, {})).toThrow(
+      "Utility process is not ready",
+    );
+    children[0]?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.ready",
+    });
+    const port = {};
+    supervisor.transferWorkspacePort(command, port);
+    expect(children[0]?.workspaceTransfers).toEqual([{ command, port }]);
+    expect(() => supervisor.request(command)).toThrow("Use a transfer method");
+  });
+
   it("transfers only a strict browser research bridge after readiness", () => {
     const { children, supervisor } = createHarness();
     supervisor.start();
@@ -688,6 +714,20 @@ describe("UtilitySupervisor", () => {
     expect(supervisor.isReady()).toBe(true);
   });
 
+  it("retains original generation events and joins repeated normal closes until the actual exit", async () => {
+    const {children,supervisor,timer}=createHarness();let disposed=0,settled=false;const events:UtilityEvent[]=[];
+    supervisor.onGenerationDisposed(()=>{disposed++;});supervisor.subscribe(event=>events.push(event));supervisor.start();
+    const child=children[0]!;child.emitMessage({schema_version:1,request_id:"utility_startup",timestamp:"2026-07-11T12:34:56.000Z",type:"health.ready"});
+    const command={schema_version:1 as const,request_id:"original_shutdown",timestamp:"2026-07-11T12:34:56.000Z",type:"utility.shutdown" as const};
+    const original=supervisor.shutdownGracefully(command);void original.then(()=>{settled=true;});
+    expect(supervisor.shutdownGracefully(command)).toBe(original);expect(supervisor.isReady()).toBe(false);
+    expect(()=>supervisor.request(startCommand("new_ingress","task_new"))).toThrow();
+    expect(disposed).toBe(0);expect(timer.scheduled).toEqual([]);await flushMicrotasks();expect(child.killed).toBe(0);expect(settled).toBe(false);
+    child.emitMessage({schema_version:1,request_id:"original_progress",timestamp:"2026-07-11T12:34:56.000Z",type:"task.interrupted",task_id:"task_original"});
+    expect(events.at(-1)).toMatchObject({type:"task.interrupted",task_id:"task_original"});
+    child.exit(0);await original;expect(settled).toBe(true);expect(disposed).toBe(1);expect(child.listenerCount()).toBe(0);
+  });
+
   it("requests graceful shutdown and resolves on child exit without killing", async () => {
     const { children, supervisor } = createHarness();
     supervisor.start();
@@ -706,7 +746,7 @@ describe("UtilitySupervisor", () => {
       type: "utility.shutdown",
     });
 
-    expect(supervisor.state).toBe("stopped");
+    expect(supervisor.state).toBe("draining");
     expect(supervisor.isReady()).toBe(false);
     expect(child?.messages.at(-1)?.type).toBe("utility.shutdown");
     expect(child?.killed).toBe(0);
@@ -721,71 +761,27 @@ describe("UtilitySupervisor", () => {
     expect(child?.killed).toBe(0);
   });
 
-  it("remains bounded after kill while retaining ownership until a late exit", async () => {
-    const { children, supervisor, timer } = createHarness();
-    supervisor.start();
-    const child = children[0];
-
-    const shutdown = supervisor.shutdownGracefully({
-      request_id: "shutdown_timeout",
-      schema_version: 1,
-      timestamp: "2026-07-11T12:34:56.000Z",
-      type: "utility.shutdown",
-    });
-    timer.runNext();
-    await flushMicrotasks();
-    expect(child?.killed).toBe(1);
-    timer.runNext();
-    await shutdown;
-
-    expect(child?.listenerCount()).toBe(1);
-    expect(child?.messageListenerCount()).toBe(1);
-    expect(supervisor.state).toBe("stopped");
-
-    supervisor.start();
-    expect(children).toHaveLength(1);
-    expect(supervisor.state).toBe("failed");
-
-    child?.exit(0);
-    expect(child?.listenerCount()).toBe(0);
-    expect(child?.messageListenerCount()).toBe(0);
-    supervisor.start();
-    expect(children).toHaveLength(2);
+  it("does not turn an elapsed grace period into original shutdown settlement", async () => {
+    const {children,supervisor,timer}=createHarness();supervisor.start();const child=children[0]!;
+    let done=false;const command={schema_version:1 as const,request_id:"shutdown_delayed",timestamp:"2026-07-11T12:34:56.000Z",type:"utility.shutdown" as const};
+    const shutdown=supervisor.shutdownGracefully(command);void shutdown.then(()=>{done=true;});
+    await flushMicrotasks();expect(timer.scheduled).toEqual([]);expect(done).toBe(false);expect(child.killed).toBe(0);
+    supervisor.start();expect(children).toHaveLength(1);expect(child.listenerCount()).toBe(1);
+    child.exit(0);await shutdown;expect(done).toBe(true);expect(supervisor.state).toBe("stopped");
   });
 
-  it("retains shutdown ownership after kill false until late exit or final abandonment", async () => {
-    const { children, supervisor, timer } = createHarness();
-    supervisor.start();
-    const child = children[0];
-    if (child === undefined) {
-      throw new Error("Expected an initial utility child");
-    }
-    child.killResult = false;
+  it.each([1,null])("reports an actual original exit %s as unconfirmed drain without restart", async code=>{
+    const {children,supervisor,timer}=createHarness();let disposed=0;supervisor.onGenerationDisposed(()=>{disposed++;});supervisor.start();const child=children[0]!;
+    const shutdown=supervisor.shutdownGracefully({schema_version:1,request_id:"shutdown_failed",timestamp:"2026-07-11T12:34:56.000Z",type:"utility.shutdown"});
+    const rejected=expect(shutdown).rejects.toThrow("original drain was not confirmed");child.exit(code);await rejected;
+    expect(supervisor.state).toBe("failed");expect(disposed).toBe(1);expect(child.killed).toBe(0);expect(timer.scheduled).toEqual([]);
+  });
 
-    const shutdown = supervisor.shutdownGracefully({
-      request_id: "shutdown_false",
-      schema_version: 1,
-      timestamp: "2026-07-11T12:34:56.000Z",
-      type: "utility.shutdown",
-    });
-    timer.runNext();
-    await flushMicrotasks();
-    expect(child.killed).toBe(1);
-    timer.runNext();
-    await shutdown;
-
-    expect(child.listenerCount()).toBe(1);
-    supervisor.start();
-    expect(children).toHaveLength(1);
-
-    child.exit(0);
-    expect(child.listenerCount()).toBe(0);
-    supervisor.start();
-    expect(children).toHaveLength(2);
-
-    children[1]!.killResult = false;
-    supervisor.shutdown();
-    expect(children[1]?.listenerCount()).toBe(0);
+  it("keeps explicit process-exit abandonment distinct from normal shutdown join", async()=>{
+    const {children,supervisor}=createHarness();supervisor.start();const child=children[0]!;
+    const shutdown=supervisor.shutdownGracefully({schema_version:1,request_id:"shutdown_abandon",timestamp:"2026-07-11T12:34:56.000Z",type:"utility.shutdown"});
+    const rejected=expect(shutdown).rejects.toThrow("original drain was not confirmed");supervisor.shutdown();await rejected;
+    expect(child.listenerCount()).toBe(0);expect(child.messageListenerCount()).toBe(0);
   });
 
   it("interrupts each active request exactly once and schedules one immediate restart", () => {

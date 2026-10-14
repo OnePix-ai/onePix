@@ -10,7 +10,6 @@ import {
   createAssetCharacterizationGolden,
 } from "../../scripts/quality/asset-pipeline/asset-characterization.mjs";
 import { runAssetTypescriptCharacterization } from "../../scripts/quality/asset-pipeline/run-asset-typescript.mjs";
-import { runAssetPipelineCharacterization } from "../../scripts/run-asset-pipeline-characterization.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 
@@ -143,22 +142,17 @@ describe("Asset pipeline AssetBased characterization comparator", () => {
 });
 
 describe("Asset pipeline TypeScript AssetBased characterization", () => {
-  it("rejects a TypeScript run whose normalized input differs from the frozen legacy input", async () => {
-    await expect(runAssetPipelineCharacterization({
-      mapTypescriptResult: (
-        typescript: Awaited<ReturnType<typeof runAssetTypescriptCharacterization>>,
-      ) => ({
-        ...typescript,
-        input: { ...typescript.input, title: "Changed TypeScript title" },
-      }),
-    })).rejects.toThrow(/unapproved.*input\.title/iu);
-  }, 15_000);
+  it("refuses the historical missing scene source instead of silently choosing another asset", async () => {
+    const input = JSON.parse(await readFile(resolve(repositoryRoot, "tests/fixtures/asset-pipeline/asset-mixed.input.json"), "utf8"));
+    await expect(runAssetTypescriptCharacterization(input)).rejects.toMatchObject({ message: "AssetBased scene 3 asset reference is unavailable" });
+  });
 
-  it("runs the actual eight-stage pipeline twice with exact offline results", async () => {
+  it("runs the actual nine-stage pipeline twice with exact offline results", async () => {
     const input = JSON.parse(await readFile(
       resolve(repositoryRoot, "tests/fixtures/asset-pipeline/asset-mixed.input.json"),
       "utf8",
     ));
+    input.script[2].asset_reference = input.assets[0].resource.id;
     const first = await runAssetTypescriptCharacterization(input);
     const second = await runAssetTypescriptCharacterization(input);
 
@@ -169,17 +163,25 @@ describe("Asset pipeline TypeScript AssetBased characterization", () => {
       "generate_content",
       "plan_visuals",
       "initialize_storyboard",
+      "prepare_production",
       "produce_assets",
       "post_production",
       "finalize",
     ]);
     expect(first.output).toMatchObject({
-      duration_seconds: 4,
+      duration_seconds: 15,
       frame_count: 3,
       pipeline: "asset-based@1.0.0",
       resolved_assets: ["asset:image:1", "asset:video:2", "asset:image:1"],
       warnings: ["storyboard"],
     });
+    expect(first.trace.find(({ stage }: { stage: string }) => stage === "prepare_production")?.operations).toEqual([
+      { name: "production.prepare", status: "unavailable", shot_count: 3 },
+      { name: "production.reconcile", status: "unavailable" },
+    ]);
+    expect(first.trace.find(({ stage }: { stage: string }) => stage === "produce_assets")?.operations[0]).toEqual({ name: "production.resolve", shot_count: 3 });
+    expect(first.trace.find(({ stage }: { stage: string }) => stage === "post_production")?.operations).toEqual([{ name: "composition.publish", duration_seconds: 15 }]);
+    expect(first.trace.find(({ stage }: { stage: string }) => stage === "finalize")?.operations).toEqual(expect.arrayContaining([{ name: "composition.verify" }]));
     expect(first.safety).toEqual({ network_calls: 0, paid_provider_calls: 0 });
   });
 

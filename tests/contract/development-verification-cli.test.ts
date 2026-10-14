@@ -65,6 +65,19 @@ describe("development verification CLI", () => {
       .toEqual({ explain: true, mode: "task" });
   });
 
+  it("parses a unique explicit report path and forwards it without changing the plan", async () => {
+    expect(parseDevelopmentVerificationArgs(["task", "--", "--report-path", "test-results/new trial/report.json"]))
+      .toEqual({ explain: false, mode: "task", reportPath: "test-results/new trial/report.json" });
+    const runner=vi.fn(async()=>({local_status:"LOCAL_PASS"}));
+    expect(await runDevelopmentVerificationCli(["task","--report-path","test-results/new trial/report.json"],{
+      collector:async()=>changeSet,planner:()=>plan,runner,outputWriter:vi.fn(),repositoryRoot:"/repository",
+    })).toBe(0);
+    expect(runner).toHaveBeenCalledExactlyOnceWith(plan,{reportPath:"/repository/test-results/new trial/report.json",repositoryRoot:"/repository"});
+    for(const args of [["task","--report-path"],["task","--report-path",""],["task","--report-path","--explain"],["task","--report-path","a","--report-path","b"],["task","--report-path","bad\0path"]]){
+      expect(()=>parseDevelopmentVerificationArgs(args)).toThrow();
+    }
+  });
+
   it("rejects unsupported and invalid command-line arguments", () => {
     expect(() => parseDevelopmentVerificationArgs(["task", "--unknown"]))
       .toThrow("Unknown development verification option");

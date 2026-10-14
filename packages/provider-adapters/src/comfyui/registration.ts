@@ -106,6 +106,7 @@ export function createComfyUiRegistration(
     dispose() {},
     models,
     profile_id: pinnedProfile.profile_id,
+    workflow_reference_inputs:Object.fromEntries(pinnedBundles.map(bundle=>[bundle.descriptor.workflow_id,{workflow_digest:bundle.descriptor.digest,inputs:bundle.inputs.filter(binding=>binding.source!=="parameter").map(binding=>({parameter:binding.parameter,source:binding.source as "resource"|"artifact",required:binding.required}))}])),
     workflows: Object.freeze(pinnedBundles.map(({ descriptor }) => descriptor)),
   });
 }

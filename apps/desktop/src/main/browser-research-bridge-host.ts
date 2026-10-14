@@ -1,3 +1,4 @@
+import type { CreatorResearchHost } from "./creator-research-host.js";
 import {
   browserResearchBridgeMessageSchema,
   browserResearchBridgeResponseSchema,
@@ -12,7 +13,6 @@ import {
 } from "../shared/browser-research-bridge.js";
 
 const maximumPendingRequests = 32;
-const maximumIssuedRequests = 256;
 type PortListener = (...args: unknown[]) => void;
 
 export interface BrowserResearchService extends BrowserResearchPort {
@@ -20,6 +20,7 @@ export interface BrowserResearchService extends BrowserResearchPort {
 }
 
 interface PendingOperation {
+  readonly sequence: number;
   readonly controller: AbortController;
   readonly operation: BrowserResearchBridgeRequestV1["operation"]["type"];
 }
@@ -30,6 +31,7 @@ interface BrowserResearchGenerationPort {
 
 export interface BrowserResearchBridgeGenerationDependencies {
   readonly browser: BrowserResearchService;
+  readonly creator?: Pick<CreatorResearchHost,"execute"|"lookup"> & Partial<Pick<CreatorResearchHost,"dispose">>;
   readonly command: BrowserResearchBridgeCommand;
   readonly createChannel: () => {
     readonly port1: BrowserResearchMessagePort;
@@ -43,14 +45,15 @@ export interface BrowserResearchBridgeGenerationDependencies {
 
 export class BrowserResearchBridgeHost {
   readonly #browser: BrowserResearchService;
-  readonly #issued = new Set<string>();
+  #highestSequence = 0;
+  #inFlight = 0;
   readonly #pending = new Map<string, PendingOperation>();
   #closeListener: PortListener | undefined;
   #disposed = false;
   #messageListener: PortListener | undefined;
   #port: BrowserResearchMessagePort | undefined;
 
-  constructor(browser: BrowserResearchService) {
+  constructor(browser: BrowserResearchService, readonly creator?: Pick<CreatorResearchHost,"execute"|"lookup"> & Partial<Pick<CreatorResearchHost,"dispose">>) {
     this.#browser = browser;
   }
 
@@ -85,7 +88,7 @@ export class BrowserResearchBridgeHost {
     }
     if ("type" in parsed.data && parsed.data.type === "cancel") {
       const pending = this.#pending.get(parsed.data.request_id);
-      if (pending !== undefined) {
+      if (pending !== undefined && pending.sequence === parsed.data.sequence) {
         this.#pending.delete(parsed.data.request_id);
         pending.controller.abort();
       }
@@ -96,20 +99,22 @@ export class BrowserResearchBridgeHost {
       return;
     }
     if (
-      this.#pending.size >= maximumPendingRequests ||
-      this.#issued.size >= maximumIssuedRequests ||
-      this.#issued.has(parsed.data.request_id)
+      this.#inFlight >= maximumPendingRequests ||
+      parsed.data.sequence <= this.#highestSequence ||
+      this.#pending.has(parsed.data.request_id)
     ) {
       this.#dispose(true);
       return;
     }
-    this.#issued.add(parsed.data.request_id);
+    this.#highestSequence = parsed.data.sequence;
     const controller = new AbortController();
     const pending: PendingOperation = {
+      sequence: parsed.data.sequence,
       controller,
       operation: parsed.data.operation.type,
     };
     this.#pending.set(parsed.data.request_id, pending);
+    this.#inFlight++;
     void this.#execute(parsed.data, pending);
   }
 
@@ -118,7 +123,9 @@ export class BrowserResearchBridgeHost {
     pending: PendingOperation,
   ): Promise<void> {
     try {
-      const result = await executeOperation(
+      const result = request.operation.type === "creator"
+        ? await this.#creatorOperation(request.operation.request,pending.controller.signal)
+        : await executeOperation(
         this.#browser,
         request,
         pending.controller.signal,
@@ -127,6 +134,7 @@ export class BrowserResearchBridgeHost {
       this.#post({
         operation: request.operation.type,
         request_id: request.request_id,
+        sequence: request.sequence,
         result,
         schema_version: 1,
         status: "completed",
@@ -139,14 +147,22 @@ export class BrowserResearchBridgeHost {
           message: "Browser research operation failed",
         },
         request_id: request.request_id,
+        sequence: request.sequence,
         schema_version: 1,
         status: "failed",
       });
     } finally {
+      this.#inFlight--;
       if (this.#pending.get(request.request_id) === pending) {
         this.#pending.delete(request.request_id);
       }
     }
+  }
+
+  async #creatorOperation(input:Extract<BrowserResearchBridgeRequestV1["operation"],{type:"creator"}>["request"],signal:AbortSignal){
+    if(!this.creator)throw Error("Creator research is unavailable");
+    signal.throwIfAborted();
+    return input.phase==="lookup"?(await this.creator.lookup(input.request))??null:this.creator.execute(input.request,signal);
   }
 
   #isCurrent(requestId: string, pending: PendingOperation): boolean {
@@ -176,7 +192,7 @@ export class BrowserResearchBridgeHost {
     }
     this.#messageListener = undefined;
     this.#closeListener = undefined;
-    this.#browser.dispose();
+    this.#browser.dispose();this.creator?.dispose?.();
     if (close && port !== undefined) closePort(port);
   }
 }
@@ -185,7 +201,7 @@ export function openBrowserResearchBridgeGeneration(
   dependencies: BrowserResearchBridgeGenerationDependencies,
 ): BrowserResearchBridgeHost {
   const command = browserResearchBridgeCommandSchema.parse(dependencies.command);
-  const host = new BrowserResearchBridgeHost(dependencies.browser);
+  const host = new BrowserResearchBridgeHost(dependencies.browser,dependencies.creator);
   let channel:
     | ReturnType<BrowserResearchBridgeGenerationDependencies["createChannel"]>
     | undefined;

@@ -1,12 +1,10 @@
 import { fork, type ChildProcess } from "node:child_process";
 import {
-  chmod,
   mkdir,
   mkdtemp,
   readFile,
   realpath,
   rename,
-  rm,
   stat,
   symlink,
   writeFile,
@@ -72,7 +70,9 @@ function preparation(
     expected_project_revision: 7,
     manifest_sha256: "a".repeat(64),
     project_id: PROJECT_ID,
-    protocol_version: "1.1",
+    output_owner_task_id: TASK_ID,
+    expected_root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000002",
+    protocol_version: "2.0",
     schema_version: 1,
     slot: 9,
     task_id: TASK_ID,
@@ -119,8 +119,6 @@ describe("FsProjectOutputIntentStore", () => {
   afterEach(async () => {
     fsAudit.afterLstatAttempt = undefined;
     await terminateStoreWorkers();
-    await chmod(tasksRoot, 0o700).catch(() => undefined);
-    await rm(tasksRoot, { force: true, recursive: true });
   });
 
   it("persists one canonical prepared intent without filesystem authority", async () => {
@@ -147,8 +145,8 @@ describe("FsProjectOutputIntentStore", () => {
 
     await expect(store.prepare({
       ...preparation(),
-      protocol_version: "1.1",
-    } as never)).resolves.toMatchObject({ protocol_version: "1.1" });
+      protocol_version: "2.0",
+    } as never)).resolves.toMatchObject({ protocol_version: "2.0" });
   });
 
   it("fails closed on a pre-existing protocol 1.0 intent", async () => {
@@ -245,6 +243,8 @@ describe("FsProjectOutputIntentStore", () => {
   });
 
   it.each([
+    ["output owner binding", { output_owner_task_id: OTHER_TASK_ID }],
+    ["root identity binding", { expected_root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000003" }],
     ["task binding", { task_id: OTHER_TASK_ID }],
     ["project binding", { project_id: "project_01k00000000000000000000001" }],
     ["stale revision", { expected_project_revision: 8 }],
@@ -483,7 +483,7 @@ describe("FsProjectOutputIntentStore", () => {
       join(`${replacementRoot}-observed`, TASK_ID, PREPARED_FILE),
       "utf8",
     )).toBe(replacementBytes);
-    await rm(`${replacementRoot}-observed`, { force: true, recursive: true });
+    // Preserve the actual replacement fixture.
   });
 
   it("rejects invalid bounds before writing a record", async () => {
@@ -639,7 +639,7 @@ function installAfterMissingProbe(path: string, action: () => Promise<void>): vo
       : undefined;
     if (candidate !== path || code !== "ENOENT") return;
     misses += 1;
-    if (misses !== 2) return;
+    if (misses !== 1) return;
     fsAudit.afterLstatAttempt = undefined;
     await action();
   };

@@ -616,7 +616,7 @@ describe("Utility AssetBased services", () => {
         provider_id: "fixture",
       },
     }), signal);
-    expect(animated.artifact.id).toBe("art_01k00000000000000000000004");
+    expect(animated.artifact).toEqual(providerArtifact);
     expect(standardServices.assets.render).not.toHaveBeenCalled();
     expect(media.segment).toHaveBeenCalledWith(expect.objectContaining({
       height: 1_920,

@@ -46,6 +46,7 @@ export function ManualTaskEditor({
           value={textField}
         />
       </label>
+      <p className="quiet-text">{t("creation.directCost")}</p>
       <div className="task-session-composer-actions">
         {detail.phase !== "running" ? null : (
           <button

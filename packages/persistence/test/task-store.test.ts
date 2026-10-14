@@ -1,6 +1,6 @@
 import {
   chmod,
-  copyFile,
+
   link,
   mkdir,
   mkdtemp,
@@ -15,15 +15,15 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join} from "node:path";
+import { } from "node:url";
 import process from "node:process";
 
 import {
   storyboardSchema,
   taskMetadataSchema,
   taskRunSchema,
-  type OnePixErrorRecord,
+
   type TaskId,
   type TaskRunV1,
 } from "@onepix/domain";
@@ -31,7 +31,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   FsTaskStore,
-  LegacyHistoryReader,
   writeAtomicJson,
 } from "@onepix/persistence";
 import { DirectoryGuard, validateTasksRoot } from "../src/atomic-json.js";
@@ -255,11 +254,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const TASK_ID = "task_alpha" as TaskId;
-const FIXTURE_TASK_ID = "20250102_030405_abcd" as TaskId;
-const FIXTURE_DIRECTORY = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../tests/fixtures/compatibility/history/v1",
-);
+
 
 function makeRun(taskId: TaskId, status: TaskRunV1["status"] = "running"): TaskRunV1 {
   return taskRunSchema.parse({
@@ -415,6 +410,17 @@ describe("FsTaskStore", () => {
     await rm(tasksRoot, { force: true, recursive: true });
   });
 
+  it("preserves original creation origin across status writes and rejects rebinding or removal", async () => {
+    const store = new FsTaskStore(tasksRoot);
+    const run = { ...makeRun(TASK_ID), origin: { kind: "creation" as const, operation_id: "direct_original", task_session_id: "task_session_original" } };
+    await store.saveRun(run);
+    await store.saveRun({ ...run, status: "completed" });
+    expect((await new FsTaskStore(tasksRoot).loadRun(TASK_ID))?.origin).toEqual(run.origin);
+    await expect(store.saveRun({ ...run, origin: { kind: "standalone" } })).rejects.toMatchObject({ code: "STORAGE_FAILED" });
+    await expect(store.saveRun(makeRun(TASK_ID))).rejects.toMatchObject({ code: "STORAGE_FAILED" });
+    expect((await store.loadRun(TASK_ID))?.status).toBe("completed");
+  });
+
   it("persists current run and metadata schemas and preserves only versioned config fields", async () => {
     const store = new FsTaskStore(tasksRoot);
     const run = makeRun(TASK_ID);
@@ -429,7 +435,7 @@ describe("FsTaskStore", () => {
     await expect(store.loadRun(TASK_ID)).resolves.toEqual(run);
     await expect(store.loadMetadata(TASK_ID)).resolves.toEqual(metadata);
     await expect(store.loadStoryboard(TASK_ID)).resolves.toMatchObject({
-      config: { api_video_params: null },
+      config: { api_video_params: { duration: 5 } },
       frames: [{ image_prompt: null }],
     });
 
@@ -438,7 +444,7 @@ describe("FsTaskStore", () => {
     const snapshotPayload = JSON.parse(
       await readFile(join(taskDirectory, "config.snapshot.json"), "utf8"),
     );
-    expect(legacyPayload.config).not.toHaveProperty("api_video_params");
+    expect(legacyPayload.config.api_video_params).toEqual({ duration: 5 });
     expect(snapshotPayload).toEqual({
       config: storyboard.config,
       schema_version: 1,
@@ -1715,130 +1721,5 @@ describe("FsTaskStore", () => {
     expect(() => new FsTaskStore(`${tasksRoot}\0suffix`)).toThrowError(
       expect.objectContaining({ code: "STORAGE_FAILED" }),
     );
-  });
-});
-
-describe("LegacyHistoryReader", () => {
-  let tasksRoot = "";
-  let fixtureBefore = "";
-
-  beforeEach(async () => {
-    tasksRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-legacy-reader-")));
-    const taskDirectory = join(tasksRoot, FIXTURE_TASK_ID);
-    await mkdir(taskDirectory);
-    await copyFile(join(FIXTURE_DIRECTORY, "metadata.json"), join(taskDirectory, "metadata.json"));
-    await copyFile(join(FIXTURE_DIRECTORY, "storyboard.json"), join(taskDirectory, "storyboard.json"));
-    fixtureBefore = await readFile(join(FIXTURE_DIRECTORY, "storyboard.json"), "utf8");
-    fsAudit.afterClose = undefined;
-    fsAudit.beforeOpen = undefined;
-    fsAudit.onOpen = undefined;
-  });
-
-  afterEach(async () => {
-    await rm(tasksRoot, { force: true, recursive: true });
-  });
-
-  it("applies exact legacy defaults, preserves null prompts, and canonicalizes aliases", async () => {
-    const reader = new LegacyHistoryReader(tasksRoot);
-
-    const loaded = await reader.loadStoryboard(FIXTURE_TASK_ID);
-
-    expect(loaded?.config).toEqual({
-      api_video_params: null,
-      frame_template: "1080x1920/image_default.html",
-      max_image_prompt_words: 60,
-      max_narration_words: 20,
-      media_height: 1920,
-      media_width: 1080,
-      media_workflow: "selfhost/image_flux.json",
-      min_image_prompt_words: 30,
-      min_narration_words: 5,
-      n_storyboard: 2,
-      ref_audio: null,
-      task_id: FIXTURE_TASK_ID,
-      template_params: null,
-      tts_inference_mode: "local",
-      tts_speed: null,
-      tts_workflow: null,
-      video_fps: 30,
-      voice_id: null,
-    });
-    expect(loaded?.config).not.toHaveProperty("image_width");
-    expect(loaded?.config).not.toHaveProperty("image_height");
-    expect(loaded?.config).not.toHaveProperty("image_workflow");
-    expect(loaded?.frames[0]?.image_prompt).toBeNull();
-    await expect(reader.loadMetadata(FIXTURE_TASK_ID)).resolves.toMatchObject({
-      task_id: FIXTURE_TASK_ID,
-      status: "completed",
-    });
-    expect(await readFile(join(FIXTURE_DIRECTORY, "storyboard.json"), "utf8")).toBe(fixtureBefore);
-  });
-
-  it("returns missing quietly and malformed as undefined with one fixed diagnostic", async () => {
-    const diagnostics: OnePixErrorRecord[] = [];
-    const reader = new LegacyHistoryReader(tasksRoot, (error) => diagnostics.push(error));
-
-    await expect(reader.loadStoryboard("task_missing" as TaskId)).resolves.toBeUndefined();
-    expect(diagnostics).toEqual([]);
-
-    const malformed = "provider-secret-content {";
-    await writeFile(join(tasksRoot, FIXTURE_TASK_ID, "storyboard.json"), malformed);
-    await expect(reader.loadStoryboard(FIXTURE_TASK_ID)).resolves.toBeUndefined();
-    expect(diagnostics).toEqual([
-      { code: "STORAGE_FAILED", message: "Storage operation failed", retryable: false },
-    ]);
-    expect(JSON.stringify(diagnostics)).not.toMatch(/provider-secret|onepix-legacy-reader/u);
-  });
-
-  it("diagnoses a legacy file that disappears after its initial probe", async () => {
-    const diagnostics: OnePixErrorRecord[] = [];
-    const reader = new LegacyHistoryReader(tasksRoot, (error) => diagnostics.push(error));
-    const metadataPath = join(tasksRoot, FIXTURE_TASK_ID, "metadata.json");
-    fsAudit.beforeOpen = (path) => {
-      if (path !== metadataPath) {
-        return undefined;
-      }
-      return unlink(metadataPath);
-    };
-
-    await expect(reader.loadMetadata(FIXTURE_TASK_ID)).resolves.toBeUndefined();
-    expect(diagnostics).toEqual([
-      { code: "STORAGE_FAILED", message: "Storage operation failed", retryable: false },
-    ]);
-  });
-
-  it("rejects a task-directory replacement between legacy discovery and read", async () => {
-    const diagnostics: OnePixErrorRecord[] = [];
-    const reader = new LegacyHistoryReader(tasksRoot, (error) => diagnostics.push(error));
-    const taskDirectory = join(tasksRoot, FIXTURE_TASK_ID);
-    const movedOriginal = join(tasksRoot, "moved-legacy-task");
-    const outsideDirectory = join(tasksRoot, "outside-legacy-directory");
-    const outsideMetadata = join(outsideDirectory, "metadata.json");
-    const outsideBytes = JSON.stringify(makeMetadata(FIXTURE_TASK_ID));
-    await mkdir(outsideDirectory);
-    await writeFile(outsideMetadata, outsideBytes);
-    fsAudit.afterClose = (path) => {
-      if (path !== taskDirectory) {
-        return undefined;
-      }
-      return (async () => {
-        await rename(taskDirectory, movedOriginal);
-        await rename(outsideDirectory, taskDirectory);
-      })();
-    };
-
-    let loaded;
-    try {
-      loaded = await reader.loadMetadata(FIXTURE_TASK_ID);
-    } finally {
-      await rename(taskDirectory, outsideDirectory);
-      await rename(movedOriginal, taskDirectory);
-    }
-
-    expect(loaded).toBeUndefined();
-    expect(diagnostics).toEqual([
-      { code: "STORAGE_FAILED", message: "Storage operation failed", retryable: false },
-    ]);
-    expect(await readFile(outsideMetadata, "utf8")).toBe(outsideBytes);
   });
 });

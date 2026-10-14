@@ -6,6 +6,7 @@ import {
   renderCanvasSchema,
   renderRequestSchema,
   renderResultSchema,
+  renderTextFieldsSchema,
 } from "@onepix/media";
 import {
   previewRefSchema,
@@ -110,6 +111,7 @@ export const previewCreateInputSchema = z
     bundle: renderBundleIdentitySchema,
     expected_canvas: renderCanvasSchema,
     parameters: z.record(z.string(), z.json()),
+    measure_text: renderTextFieldsSchema.optional(),
     resource_grants: z.record(z.string(), resourceRefSchema),
     task_id: taskIdSchema,
   })

@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@onepix/agent-contracts": "workspace:*",
+    "@onepix/application": "workspace:*",
     "@onepix/domain": "workspace:*",
     "@onepix/memory": "workspace:*",
     "@onepix/retrieval": "workspace:*",

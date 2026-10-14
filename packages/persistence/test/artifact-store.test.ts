@@ -37,6 +37,7 @@ const fsAudit = vi.hoisted(() => ({
   metadataRenamed: false,
   readCalls: 0,
   readFileCalls: 0,
+  openPaths: [] as string[],
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -58,6 +59,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
       const path = String(args[0]);
+      fsAudit.openPaths.push(path);
       const originalRead = handle.read.bind(handle);
       const originalReadFile = handle.readFile.bind(handle);
       const originalSync = handle.sync.bind(handle);
@@ -170,6 +172,7 @@ describe("FsArtifactStore", () => {
     fsAudit.metadataRenamed = false;
     fsAudit.readCalls = 0;
     fsAudit.readFileCalls = 0;
+    fsAudit.openPaths.length = 0;
   });
 
   afterEach(async () => {
@@ -216,6 +219,44 @@ describe("FsArtifactStore", () => {
     );
     expect(fsAudit.readFileCalls).toBe(0);
     expect(fsAudit.readCalls).toBeGreaterThan(0);
+  });
+
+  it("reads the complete expected artifact record and bytes from one fresh manifest", async () => {
+    const artifacts = new FsArtifactStore(tasksRoot, clock);
+    const record = await artifacts.put({ task_id: TASK_ID, path: "frames/verified.txt", kind: "fixture", bytes: Buffer.from("fixture") });
+    fsAudit.openPaths.length = 0;
+    fsAudit.forbidReadFilePath = join(tasksRoot, TASK_ID, record.path);
+    await expect(artifacts.getVerified(record)).resolves.toEqual(Buffer.from("fixture"));
+    expect(fsAudit.openPaths.filter(path => path === join(tasksRoot, TASK_ID, "artifacts.json"))).toHaveLength(1);
+    expect(fsAudit.readFileCalls).toBe(0);
+    for (const changed of [
+      { ...record, created_at: "2026-07-15T01:02:04.000Z" }, { ...record, kind: "other" },
+      { ...record, path: "frames/missing.txt" }, { ...record, sha256: "f".repeat(64) },
+      { ...record, size: record.size + 1 }, { ...record, task_id: "task_other" },
+    ]) await expect(artifacts.getVerified(changed)).resolves.toBeUndefined();
+    expectStorageFailure(await captureFailure(artifacts.getVerified({ ...record, schema_version: 2 } as never)));
+    const manifestPath = join(tasksRoot, TASK_ID, "artifacts.json");
+    await writeFile(manifestPath, JSON.stringify({ schema_version: 1, artifacts: [{ ...record, created_at: "2026-07-15T01:02:04.000Z" }] }));
+    await expect(artifacts.getVerified(record)).resolves.toBeUndefined();
+    await writeFile(manifestPath, JSON.stringify({ schema_version: 1, artifacts: [record] }));
+    await writeFile(join(tasksRoot, TASK_ID, record.path), "changed");
+    expectStorageFailure(await captureFailure(artifacts.getVerified(record)));
+    await rm(join(tasksRoot, TASK_ID, record.path));
+    expectStorageFailure(await captureFailure(artifacts.getVerified(record)));
+  });
+
+  it("rejects links and invalid directories during expected-record reads", async () => {
+    const artifacts = new FsArtifactStore(tasksRoot, clock);
+    const record = await artifacts.put({ task_id: TASK_ID, path: "frames/verified.txt", kind: "fixture", bytes: Buffer.from("fixture") });
+    const path = join(tasksRoot, TASK_ID, record.path), outside = join(tasksRoot, "outside.txt");
+    await writeFile(outside, "fixture");
+    await rm(path); await symlink(outside, path);
+    expectStorageFailure(await captureFailure(artifacts.getVerified(record)));
+    await rm(path); await link(outside, path);
+    expectStorageFailure(await captureFailure(artifacts.getVerified(record)));
+    await rm(path); await mkdir(path);
+    expectStorageFailure(await captureFailure(artifacts.getVerified(record)));
+    expect(await readFile(outside, "utf8")).toBe("fixture");
   });
 
   it("returns the verified Buffer without a Uint8Array boundary copy", async () => {

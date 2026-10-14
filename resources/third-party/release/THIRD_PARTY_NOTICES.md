@@ -741,13 +741,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - License: GPL-3.0-or-later
 - Identity: pkg:generic/ffmpeg@8.0.1
 - Source: https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz
-- SHA-256: 8e07f6bc1512395b4447b6407442a1dea6b2c9ea29f72ff97cb4d2c7970a5db6
+- SHA-256: 5ef9c34d44240449a9adf38fae3502306b721ddeee9ba5e1ec46e32861c42d37
 
 ## onepix-fs-guard 0.1.0
 
 - License: Apache-2.0
 - Identity: pkg:generic/onepix-fs-guard@0.1.0
-- SHA-256: 3f3eb20cc8ba5feba69eb85807f3f2556010dac60bd591be869584c71dcef8ce
+- SHA-256: a9b2b01bf2c08e1f3d3e39bf161463e0d974b155636ffd864a637abccf0bfebc
 
 ## @hono/node-server 2.0.12
 
@@ -762,6 +762,100 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/%40modelcontextprotocol/sdk@1.30.0
 - Source: https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.30.0.tgz
 - SHA-512: c4a77c388ce5a8dcdca9c36e98601aea0f8f5b69230f9beba5c28e9df95d0143cfde3ee59ea30fc254d7426f2017e5301fbdb3d25a9a45b8ebf61a86cf47884c
+
+## @napi-rs/canvas-android-arm64 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-android-arm64@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Source: https://registry.npmjs.org/@napi-rs/canvas-android-arm64/-/canvas-android-arm64-1.0.9.tgz
+- SHA-512: e0b197936ff41d5cc4dbd2bc4b330be56b9b802a7ef81d451f7aa0977e57992644fa52ddafa3fd5514049d9d0c08b64c4d2b893f8d72ca1b68895344bafad320
+
+## @napi-rs/canvas-darwin-arm64 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-darwin-arm64@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Source: https://registry.npmjs.org/@napi-rs/canvas-darwin-arm64/-/canvas-darwin-arm64-1.0.9.tgz
+- SHA-512: 60d75f2c1cd8d16fcf7a9f5fa362fa466a0d94d92c9e7d392d19d7eba5badd1de28f9f12db940e4dc8ddb44b76bfcf8f9c2112cea66c633528f903de211e3834
+
+## @napi-rs/canvas-darwin-x64 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-darwin-x64@1.0.9
+- Source: https://registry.npmjs.org/@napi-rs/canvas-darwin-x64/-/canvas-darwin-x64-1.0.9.tgz
+- SHA-512: 71e6504a49d311ccb774e5e87a4bf9f4b4c29178ef9cbb2af955b93de34d0c710f41b452e44aef926d446836bb58b02389858c2ee4904d14c76a8d5d117e29ae
+
+## @napi-rs/canvas-linux-arm-gnueabihf 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-linux-arm-gnueabihf@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Source: https://registry.npmjs.org/@napi-rs/canvas-linux-arm-gnueabihf/-/canvas-linux-arm-gnueabihf-1.0.9.tgz
+- SHA-512: 5e17c8d16c2fe2596177a9e7583b58de440a8ead2bfb2d62f753e5265248db86a0d94f56ae7c1b1b5a92dfe7c32c4ca8bb011515c8622a44c41e8ccafb989434
+
+## @napi-rs/canvas-linux-arm64-gnu 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-linux-arm64-gnu@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Source: https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-gnu/-/canvas-linux-arm64-gnu-1.0.9.tgz
+- SHA-512: d35da8898b4a684ee2f68c5cf2aee7ada4fb9033a92dc6829852f355ef53cb7e111c37680f36d62eb561f36ec2371621fc40035f57928a4037ca62e3a3f9cdbb
+
+## @napi-rs/canvas-linux-arm64-musl 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-linux-arm64-musl@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Source: https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-musl/-/canvas-linux-arm64-musl-1.0.9.tgz
+- SHA-512: 2ece545981459faddc6ac4d911ccdb7b2120def443464bfd96c72e1b07dc86d639c8b2d0860381f12378606c667c9e6f4da070676614c414b736d9a326615774
+
+## @napi-rs/canvas-linux-riscv64-gnu 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-linux-riscv64-gnu@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Source: https://registry.npmjs.org/@napi-rs/canvas-linux-riscv64-gnu/-/canvas-linux-riscv64-gnu-1.0.9.tgz
+- SHA-512: 84b2841b157b662447aa775e3d3a2480331d065a3fac37f383b3f8a78408bfda5486e6286e7bb747634814b0918211b49f07e8facdacc3e735c5915e0a6100b3
+
+## @napi-rs/canvas-linux-x64-gnu 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-linux-x64-gnu@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Source: https://registry.npmjs.org/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-1.0.9.tgz
+- SHA-512: ea46b3df0d10332efb3c35a4eab27592c22285d69ddeacc4c97da8da8193f06c026b2a5f4f99a18ebf1bb8e3b986cb722f17165c349cbb3e7a46c20d2ed04f21
+
+## @napi-rs/canvas-linux-x64-musl 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-linux-x64-musl@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Source: https://registry.npmjs.org/@napi-rs/canvas-linux-x64-musl/-/canvas-linux-x64-musl-1.0.9.tgz
+- SHA-512: c6b1af992defe7986667cea5b3f9012d534c513622a377fa224d038ab79e986f7de157cf030880dd95c0d147f56c1c9cb64077350d527dbf87e5b91d5279f37d
+
+## @napi-rs/canvas-win32-arm64-msvc 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-win32-arm64-msvc@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Source: https://registry.npmjs.org/@napi-rs/canvas-win32-arm64-msvc/-/canvas-win32-arm64-msvc-1.0.9.tgz
+- SHA-512: ca39954b702b65e45508fee3a9b3eae2ba596bf0614de23b10b1365ea260dec9c80900437af2d9c80af1b301e48939d3df829189cdf7ff87cb8abac723e498f0
+
+## @napi-rs/canvas-win32-x64-msvc 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas-win32-x64-msvc@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Source: https://registry.npmjs.org/@napi-rs/canvas-win32-x64-msvc/-/canvas-win32-x64-msvc-1.0.9.tgz
+- SHA-512: 42549841d310b2507cd67940068f7035f43a9e916113bfcefac68265da951ae7866a7c919388c2a200f913041e9df3f7908abd7be9a6e86ade4018d7e4cac0f2
+
+## @napi-rs/canvas 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40napi-rs/canvas@1.0.9
+- Source: https://registry.npmjs.org/@napi-rs/canvas/-/canvas-1.0.9.tgz
+- SHA-512: 42f88f7492260e2fe3300bc17ea6b0fb5f419dd31dfec8b35d55b7367a4c7775491b3fbe41790e1dc3fd91647fb261c6d213631decae1c5cabc7fe650f4a0d71
 
 ## @openai/agents-core 0.13.5
 
@@ -805,6 +899,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/@types/ws/-/ws-8.18.1.tgz
 - SHA-512: 4e1545e83095840f24506cbe69acc543891743b1354f2ec0df2a4539ed0870957c3bf339d751bdf405b6e22acaad6e7a5ade38c86f7e8a3f056aaa011a4b815e
 
+## @xmldom/xmldom 0.8.15
+
+- License: MIT
+- Identity: pkg:npm/%40xmldom/xmldom@0.8.15
+- Source: https://registry.npmjs.org/@xmldom/xmldom/-/xmldom-0.8.15.tgz
+- SHA-512: ff9355fef0c02d51435e02e67eccbd4d108194ac0ed8b341173a73bdbf62223fa347e79273a0cb618bd539d8af4ff8e6eccb54e9379b62e466cc4388ef0e3450
+
 ## accepts 2.0.0
 
 - License: MIT
@@ -826,6 +927,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/ajv/-/ajv-8.20.0.tgz
 - SHA-512: 4e16e58be3a53a3fa230f60505505f2773a60809da4b2367e0cd6fcfd4fa1a46b926df5b6bf1c8479ea3a32eb9b58ea4c7f142179557341f35f58eff194ac118
 
+## argparse 1.0.10
+
+- License: MIT
+- Identity: pkg:npm/argparse@1.0.10
+- Source: https://registry.npmjs.org/argparse/-/argparse-1.0.10.tgz
+- SHA-512: a39468cbab4d1b848bfc53a408037a4738e26a4652db944b605adc32db49a9b75df015ab9c0f9f1b3e7b88de4f6f4ea9bc11af979810d01e3c74996c957be84e
+
 ## argparse 2.0.1
 
 - License: Python-2.0
@@ -839,6 +947,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/backslash@0.2.2
 - Source: https://registry.npmjs.org/backslash/-/backslash-0.2.2.tgz
 - SHA-512: 3ca4583c4d8b2d3b4d518cf576cceabb129206ce97c8bc89447805a58e6b96aef2dc3b1c0f1db7f64e469becde9e8638ece538080a5a9f5a3493647ca6d642d5
+
+## base64-js 1.5.1
+
+- License: MIT
+- Identity: pkg:npm/base64-js@1.5.1
+- Source: https://registry.npmjs.org/base64-js/-/base64-js-1.5.1.tgz
+- SHA-512: 00aa5a6251e7f2de1255b3870b2f9be7e28a82f478bebb03f2f6efadb890269b3b7ca0d3923903af2ea38b4ad42630b49336cd78f2f0cf1abc8b2a68e35a9e58
 
 ## body-parser 2.3.0
 
@@ -917,6 +1032,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/cookie/-/cookie-0.7.2.tgz
 - SHA-512: ca48b95e72ae7fbe74979d2e193965b7a90a20b6389d0d5e34841ab685c40726797568272aa6e7aa64eb044e41e0dee5acc24a436cad58c8933b6a34bfa130ff
 
+## core-util-is 1.0.3
+
+- License: MIT
+- Identity: pkg:npm/core-util-is@1.0.3
+- Source: https://registry.npmjs.org/core-util-is/-/core-util-is-1.0.3.tgz
+- SHA-512: 65006f8b50dca49e060ea6a78ee719d878f7c043b9a590d2f3d0566e472bbddc64b09a2bc140c365a997f65745929f5ac369660432e090e6c40380d6349f4561
+
 ## cors 2.8.6
 
 - License: MIT
@@ -944,6 +1066,20 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/depd@2.0.0
 - Source: https://registry.npmjs.org/depd/-/depd-2.0.0.tgz
 - SHA-512: 83b9c7e8fe9dc838a8268800006a6b1a90ad5489898693e4feba02cdd6f77c887ad7fb3f9cfb1f47aa27c8cc2408047f3a50b7c810b49444af52840402cb08af
+
+## dingbat-to-unicode 1.0.2
+
+- License: BSD-2-Clause
+- Identity: pkg:npm/dingbat-to-unicode@1.0.2
+- Source: https://registry.npmjs.org/dingbat-to-unicode/-/dingbat-to-unicode-1.0.2.tgz
+- SHA-512: 4746d17ab633cbf1193fa4330f71e497a2635030353279fea5df76f30d275a33f38a19db011e9d7231891a2472ce78f91384b576e10acd6ad3ab0d360cf71dce
+
+## duck 0.1.12
+
+- License: BSD-2-Clause
+- Identity: pkg:npm/duck@0.1.12
+- Source: https://registry.npmjs.org/duck/-/duck-0.1.12.tgz
+- SHA-512: c2472d95ad4ee957cff3d810f89ff20deb0cd12ec1ed72d78ca1b35f130354583bb849fbd3a9e202dc98a2f29bcaad684fd6300dc972ef6d7f8945a873c31546
 
 ## dunder-proto 1.0.1
 
@@ -1162,6 +1298,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.7.3.tgz
 - SHA-512: 20a5e9bc8ce39c2f574c051b54170c7c64b410f6885ed5babfecebf91469fa1a942c4a68d28c196b1eb0c91c0f3896d66f38d8b29430bac4ec7d5af489f878b9
 
+## immediate 3.0.6
+
+- License: MIT
+- Identity: pkg:npm/immediate@3.0.6
+- Source: https://registry.npmjs.org/immediate/-/immediate-3.0.6.tgz
+- SHA-512: 5d7385b72a838cd0c043155f631b85ee0f4897f21b5a69a5420d8c60a387f04c484f5aa0eb1738cf24b71da10401382cd5bb5fcf1ab5e5c894898ee08d25d119
+
 ## inherits 2.0.4
 
 - License: ISC
@@ -1189,6 +1332,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/is-promise@4.0.0
 - Source: https://registry.npmjs.org/is-promise/-/is-promise-4.0.0.tgz
 - SHA-512: 86fa6823a928ae124c9de8f6f3975283a9eed7e7babb1b3bcc6dc16009b96f2a83b2024d5b0c7333acfa8998808104784c9df42660533b0a99530dd69721f701
+
+## isarray 1.0.0
+
+- License: MIT
+- Identity: pkg:npm/isarray@1.0.0
+- Source: https://registry.npmjs.org/isarray/-/isarray-1.0.0.tgz
+- SHA-512: 54b82121634ce842d0ce8ef3c26720d0d99357258a623bc878cf37ca3a74c110d39949eb33aefc7d06dc281a3a9f6089105d2cce81bfff2b60f932a56bcf402d
 
 ## isexe 2.0.0
 
@@ -1239,12 +1389,26 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/jsonfile/-/jsonfile-6.2.1.tgz
 - SHA-512: cf039374bdeb150fe545d0679ed295397ea4e5c289c047351dd8a54fbd41584bbb278d605c8076311a7ebf176e3d2c1924f581c44cefe321f5c182c91941d7e1
 
+## jszip 3.10.2
+
+- License: (MIT OR GPL-3.0-or-later)
+- Identity: pkg:npm/jszip@3.10.2
+- Source: https://registry.npmjs.org/jszip/-/jszip-3.10.2.tgz
+- SHA-512: de5fab6f5e48396b54854d07e4c16a112fd3e8a87b69b6308e8b017b2fef0fa843b7cce811f7e4482e56b39486b60570de0071d8d11b8537925b5fa45a4a724d
+
 ## lazy-val 1.0.5
 
 - License: MIT
 - Identity: pkg:npm/lazy-val@1.0.5
 - Source: https://registry.npmjs.org/lazy-val/-/lazy-val-1.0.5.tgz
 - SHA-512: d3f06718209fc943240697838168a16a720017d2666611c1814844ab3bdff9a7613462e83fa4da888e6817ca326f7238e4ff8f727aea8a149fd353349741b9f9
+
+## lie 3.3.0
+
+- License: MIT
+- Identity: pkg:npm/lie@3.3.0
+- Source: https://registry.npmjs.org/lie/-/lie-3.3.0.tgz
+- SHA-512: 51a88c27379646512e8f302ec392e8918d4be5e70d41864a7e6c99f4bef00c76ffa797ad29ac5786884172bc341186f2f86fcd039daf452378377f5dc47008c1
 
 ## lodash.escaperegexp 4.1.2
 
@@ -1260,12 +1424,26 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/lodash.isequal/-/lodash.isequal-4.5.0.tgz
 - SHA-512: a43a3796ef0985f8ea96ce8690c8296a1b05f640b26b2860ca48f22cc3454ca5aba5574042d6320789ae00c5a8cc10788a0fddb56026b0cc4b108f30bb3f8361
 
+## lop 0.4.2
+
+- License: BSD-2-Clause
+- Identity: pkg:npm/lop@0.4.2
+- Source: https://registry.npmjs.org/lop/-/lop-0.4.2.tgz
+- SHA-512: 45e7c82d50d0e032a8459b09e0f8f6d93c44de89833b8ef21699080680cace4a8f4484ace54d5c9c0760ff9e7cdd83e458f68b2181ce2913104af8c5b0edba73
+
 ## lucide-react 1.24.0
 
 - License: ISC
 - Identity: pkg:npm/lucide-react@1.24.0
 - Source: https://registry.npmjs.org/lucide-react/-/lucide-react-1.24.0.tgz
 - SHA-512: 613ea6043f2518a920e27337f5e9e59bde3fb1f248896d182944fad1f072e182bcb5a8b7d72960d55846356c64a52287a3d51a81f9d9ab021f7f71d30d0c1778
+
+## mammoth 1.13.0
+
+- License: BSD-2-Clause
+- Identity: pkg:npm/mammoth@1.13.0
+- Source: https://registry.npmjs.org/mammoth/-/mammoth-1.13.0.tgz
+- SHA-512: d9c6b071815c3fb2127d76c170bf65995813356a3cf2fff9d8d0f5827cb01ed553fe95f4fffa6e3e77f488c3d5f59826baf34e13ece42210e067d3367367430e
 
 ## math-intrinsics 1.1.0
 
@@ -1358,6 +1536,20 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/openai/-/openai-6.49.0.tgz
 - SHA-512: 69809cd02e8bf3ae1e47a592608c101b25eb8b0fe7232671d0e6ef87338456e934ce8043a729e349bae2a27588eeaeb90791fc8c95f40d747db2713333a6df3e
 
+## option 0.2.4
+
+- License: BSD-2-Clause
+- Identity: pkg:npm/option@0.2.4
+- Source: https://registry.npmjs.org/option/-/option-0.2.4.tgz
+- SHA-512: a6412a6c3ca5f28bb9729abe56c9d06defd6944cb9a92ef13f3312d54e793821bd28fbf0143e3acc36f14088f77a025215cdc3f9785838f533cf8f73400572ec
+
+## pako 1.0.11
+
+- License: (MIT AND Zlib)
+- Identity: pkg:npm/pako@1.0.11
+- Source: https://registry.npmjs.org/pako/-/pako-1.0.11.tgz
+- SHA-512: e212c1f0fcb8cd971ee6ce3277d5f3a29ab056fff218d855d4197c353982ab5efadc778adbe130553bfe95e19e2f5dc39e1db07dbaa8c153d70883b4cf8b5a63
+
 ## parse5 8.0.0
 
 - License: MIT
@@ -1386,6 +1578,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/path-to-regexp/-/path-to-regexp-8.4.2.tgz
 - SHA-512: a9172e21d3faf4d3e6e2a6c008af9a0e8808e42043322d6329ed2bcb9ad2409cfc2552ec0bb8d5f17a622631912cba25dcdf91e6284661cacf2d39e8ea901d04
 
+## pdfjs-dist 6.3.289
+
+- License: Apache-2.0
+- Identity: pkg:npm/pdfjs-dist@6.3.289
+- Source: https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.3.289.tgz
+- SHA-512: 6478d25690dadc3ea2cccabcff4e25be48640135262fda71e8284f69773593a9d4d8cae1960d7fec5d1b754a82c148f0dcdb0f4df3d9b0c0d453a64871169e43
+
 ## picocolors 1.1.1
 
 - License: ISC
@@ -1399,6 +1598,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/pkce-challenge@5.0.1
 - Source: https://registry.npmjs.org/pkce-challenge/-/pkce-challenge-5.0.1.tgz
 - SHA-512: c10d1bfd6e05af4d6ab691e5a92aaca5c8f712106f8a6b1d8742a51e11fc1d166732c11ad1e6b67d350b397392f5c710af7a26f86706464e1efa2b2b65657ca9
+
+## playwright-core 1.61.1
+
+- License: Apache-2.0
+- Identity: pkg:npm/playwright-core@1.61.1
+- Source: https://registry.npmjs.org/playwright-core/-/playwright-core-1.61.1.tgz
+- SHA-512: 87b425b7a9b8444a76e6abc876f6c3b55983e0ba955dfa51c61391bfd2f48f3113334e69e1fb8f27774acae4974310d26d79e64bbf470208bde7cf65192a4b92
 
 ## pngjs 7.0.0
 
@@ -1420,6 +1626,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/postcss@8.5.6
 - Source: https://registry.npmjs.org/postcss/-/postcss-8.5.6.tgz
 - SHA-512: dd86e2d6d02ec003fdb34af5510d89e27e58d06d396c99295083b4fdb23d321c260fbd12e5a4d66d7181c311eb7a54fe5ccd64e9d334a64f92c0d9294d137b3e
+
+## process-nextick-args 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/process-nextick-args@2.0.1
+- Source: https://registry.npmjs.org/process-nextick-args/-/process-nextick-args-2.0.1.tgz
+- SHA-512: de8b943a9421b60adb39ad7b27bfaec4e4e92136166863fbfc0868477f80fbfd5ef6c92bcde9468bf757cc4632bdbc6e6c417a5a7db2a6c7132a22891459f56a
 
 ## proxy-addr 2.0.7
 
@@ -1463,6 +1676,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/react/-/react-19.2.7.tgz
 - SHA-512: 1cd7bd5ac9536d79852bca3c726c2001e245481bedd5b3dd1c254ab5a695f96940377ea6a53e21711a706dfddf639e9aaf6a085f3b01a4e0222111c0758d0e95
 
+## readable-stream 2.3.8
+
+- License: MIT
+- Identity: pkg:npm/readable-stream@2.3.8
+- Source: https://registry.npmjs.org/readable-stream/-/readable-stream-2.3.8.tgz
+- SHA-512: f29d00524e173838087b04a2d25f04a63b3e1159d688aecda03204194d07844efe67263c0f520c63ba1dbb9951ac55c683bd4bd79286f10acf9ae9b8e514ed74
+
 ## require-from-string 2.0.2
 
 - License: MIT
@@ -1476,6 +1696,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/router@2.2.0
 - Source: https://registry.npmjs.org/router/-/router-2.2.0.tgz
 - SHA-512: 9cb4eb50a9b653288beeb9616a9bbf665e3917036091919a0a965b2076a30d883094908eccb4a4f9c20f027b04a95f79e468c82c99ca6dd402d6754fcfe80061
+
+## safe-buffer 5.1.2
+
+- License: MIT
+- Identity: pkg:npm/safe-buffer@5.1.2
+- Source: https://registry.npmjs.org/safe-buffer/-/safe-buffer-5.1.2.tgz
+- SHA-512: 19dd94641243917958ec66c9c5fb04f3f9ef2a45045351b7f1cd6c88de903fa6bd3d3f4c98707c1a7a6c71298c252a05f0b388aedf2e77fc0fb688f2b381bafa
 
 ## safer-buffer 2.1.2
 
@@ -1518,6 +1745,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/serve-static@2.2.1
 - Source: https://registry.npmjs.org/serve-static/-/serve-static-2.2.1.tgz
 - SHA-512: c515c19f4a4fa904d54220bcc3242b2acd8c3a55f6e334343ce19a8f492e96dbe8382b2d050339caf3a1015494c0e32342d4efb0f5a83421df3c6c1a6902614f
+
+## setimmediate 1.0.5
+
+- License: MIT
+- Identity: pkg:npm/setimmediate@1.0.5
+- Source: https://registry.npmjs.org/setimmediate/-/setimmediate-1.0.5.tgz
+- SHA-512: 3004c9759a7cb0ba8397febc2df4266cff3328f2d0355e81219a0882bb1c14343e46cbcafc1c5e0d03a0cb128aa21d32ffc87706a5459c2a90fe077eade8885c
 
 ## setprototypeof 1.2.0
 
@@ -1575,12 +1809,26 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.1.tgz
 - SHA-512: 51758c2a12cec1529bef6f0852d40f5f17d853ebac7726ed52b2bff2e184f0240cbeb84ea70bf30c1c23d108522fb31073bbc8b084811bc550f3e203431a5f40
 
+## sprintf-js 1.0.3
+
+- License: BSD-3-Clause
+- Identity: pkg:npm/sprintf-js@1.0.3
+- Source: https://registry.npmjs.org/sprintf-js/-/sprintf-js-1.0.3.tgz
+- SHA-512: 0fd70f824bcb955deddc8ccbd03d182ef180f40864e0f72f57051b3747521abd5a3f436bb780049d351bb86beab840b4980eb81aab757f38ab951b3989b5f1f2
+
 ## statuses 2.0.2
 
 - License: MIT
 - Identity: pkg:npm/statuses@2.0.2
 - Source: https://registry.npmjs.org/statuses/-/statuses-2.0.2.tgz
 - SHA-512: 0ef132e795770c1eee927468fb888e193e5f3f5b2547cc10a2155d9278a064f32932cb5a289416870898040089137525da94e70138a18416274616501c606247
+
+## string_decoder 1.1.1
+
+- License: MIT
+- Identity: pkg:npm/string_decoder@1.1.1
+- Source: https://registry.npmjs.org/string_decoder/-/string_decoder-1.1.1.tgz
+- SHA-512: 9ff4a19ef0e2e851db6d57ef8aba3e5a88e2173bfeb3c30f30705ccd578f7d4a4324bc282d3d21b759786300426e2f29240bde104767907c8fc933ff9b345fc2
 
 ## tiny-typed-emitter 2.1.0
 
@@ -1602,6 +1850,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/type-is@2.1.0
 - Source: https://registry.npmjs.org/type-is/-/type-is-2.1.0.tgz
 - SHA-512: 7da607c346a705b73f916177cc54c49f14853801945fd1856ce06d86f0dd2ec22512858e14eb52d3380289063022c90bf6219764bde40170fc3a86781a63004c
+
+## underscore 1.13.8
+
+- License: MIT
+- Identity: pkg:npm/underscore@1.13.8
+- Source: https://registry.npmjs.org/underscore/-/underscore-1.13.8.tgz
+- SHA-512: 0d7b43dd9b4443373b33c9b8717a2dc8747e1404b5f02eb86ac058639bea65ec5f62bc8d3670dcd365b884a837add42ea8e61ab358e4b1e5f4fa76578d35e7bd
 
 ## undici-types 7.18.2
 
@@ -1631,6 +1886,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/unpipe/-/unpipe-1.0.0.tgz
 - SHA-512: a63cb66d8852b2e7f05a52b03dcfa5ddc37bfb0b8994aeaecf461d2443a54036e5ea3a3f6253e2e266fc6a0524542f0117b57c36ecdec8f36a464b00de1ced29
 
+## util-deprecate 1.0.2
+
+- License: MIT
+- Identity: pkg:npm/util-deprecate@1.0.2
+- Source: https://registry.npmjs.org/util-deprecate/-/util-deprecate-1.0.2.tgz
+- SHA-512: 10f0f9ab5b97c85c49a42acb9c27359c79eade039ae83641a1c008888d93692080ed5089d5424331a802cc891736c5187c3d5d68afff2d3110f318886eb1ed73
+
 ## vary 1.1.2
 
 - License: MIT
@@ -1658,6 +1920,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/ws@8.21.0
 - Source: https://registry.npmjs.org/ws/-/ws-8.21.0.tgz
 - SHA-512: 56ca76f1bec345c8a6150bebaaed967a4df3d626310c25aa1d807c42c9e4fd2e117da090ccf18fc8136e563255ddc77a5222ad52da7ab0d33bee05afcdc087fa
+
+## xmlbuilder 10.1.1
+
+- License: MIT
+- Identity: pkg:npm/xmlbuilder@10.1.1
+- Source: https://registry.npmjs.org/xmlbuilder/-/xmlbuilder-10.1.1.tgz
+- SHA-512: 3b2ceb7052cbfe76fa7cc1876e2443b8fba9f658c1c9cb1d0b2a70bb28390001efc96cc67c2849a425cc1bcf0019320c161199f5171c14dd5eea5860de19302a
 
 ## yazl 3.3.1
 

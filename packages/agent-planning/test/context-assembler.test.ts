@@ -1,3 +1,4 @@
+import {DEFAULT_CREATION_ANALYSIS_LIMITS} from "@onepix/domain";
 import {
   agentPlanRequestV2Schema,
   agentToolMetadataSchema,
@@ -243,7 +244,7 @@ describe("Agent ContextAssembler", () => {
 
     expect(first.context.context_digest).toBe(second.context.context_digest);
     expect(first.serialized_context).toBe(second.serialized_context);
-    expect(first.context.context_items.map((item) => item.citation?.document_id ?? "memory")).toEqual([
+    expect(first.context.context_items.map((item) => item.citation && !("kind" in item.citation) ? item.citation.document_id : "memory")).toEqual([
       "memory",
       "document-high",
       "document-low",
@@ -408,7 +409,7 @@ describe("Agent ContextAssembler", () => {
       max_context_bytes: fullBytes - 50,
     });
 
-    expect(bounded.context.context_items.map((item) => item.citation?.document_id ?? "memory")).toEqual([
+    expect(bounded.context.context_items.map((item) => item.citation && !("kind" in item.citation) ? item.citation.document_id : "memory")).toEqual([
       "memory",
       "document-high",
     ]);
@@ -652,3 +653,110 @@ describe("Agent ContextAssembler", () => {
   });
 });
 import { createHash } from "node:crypto";
+
+test("includes exact typed source guidance in the actual serialized model context and report digest without granting capabilities",async()=>{
+ const {assembler,input}=await fixture(false);const plain=await assembler.assemble(input);
+ const text="Keep source facts.";
+ const page={schema_version:1 as const,ref:{id:"method",kind:"skill" as const,scope:{kind:"global" as const},revision:0,digest:"a".repeat(64)},source:{kind:"skill_file" as const,path:"SKILL.md"},offset:0,total_bytes:new TextEncoder().encode(text).length,format:"text" as const,text,page_digest:await sha256Utf8(text),completeness:"whole" as const};
+ const guided=await assembler.assemble({...input,source_guidance:[page]});
+ expect(guided.serialized_context).toContain(text);
+ expect(guided.context.context_digest).not.toBe(plain.context.context_digest);
+ expect(guided.context.available_tools).toEqual(plain.context.available_tools);
+ expect(guided.context.available_skills).toEqual(plain.context.available_skills);
+ expect(guided.report.source_guidance?.proofs[0]).toMatchObject({ref:page.ref,source:page.source,page_digest:page.page_digest});
+});
+
+test("retains a fixed explicit stage omission notice in model context and report without claiming pages loaded",async()=>{
+ const {assembler,input}=await fixture(false);
+ const issue="knowledge:stage_not_applicable:exact omitted at this stage; use resources.get-default with purpose creation to inspect" as const;
+ const result=await assembler.assemble({...input,source_guidance:[],source_guidance_issues:[issue]});
+ expect(result.serialized_context).toContain(issue);
+ expect(result.context.source_guidance).toBeUndefined();
+ expect(result.report.source_guidance).toMatchObject({proofs:[],issues:[issue]});
+});
+
+test("retains exact shared Knowledge excerpt proof and metadata as a real planning citation",async()=>{
+ const {assembler,input}=await fixture(false);
+ const supplied_text="A current-owner launch fact. A current-owner launch fact.";
+ const citation={kind:"shared_resource" as const,schema_version:1 as const,display_label:"Current owner facts",scope:{kind:"user" as const,id:"global"},supplied_text,metadata:{source_digest:digestA,origin:{kind:"authored" as const,description:"Actual source"},usage:{state:"unknown" as const},interpretation:"source_material" as const,evidence:{authority:{level:"unassessed" as const,rationale:""},inference:null,assessments:[],human_reviews:[]},captured_at:"2026-09-30T00:00:00Z",attribution:"Source author"},proof:{kind:"indexed_excerpt" as const,resource_ref:{kind:"knowledge" as const,id:"current-facts",scope:{kind:"global" as const},revision:1,digest:digestA},section_id:"fact-section",chunk_id:"current-facts.chunk-0001",chunk_digest:await sha256Utf8(supplied_text),source_digest:digestA}};
+ const assembled=await assembler.assemble({...input,source_citations:[citation]});
+ expect(assembled.report.knowledge.citations).toContainEqual(citation);
+ expect(JSON.parse(assembled.context.context_items.find(item=>item.citation&&"kind" in item.citation)!.content)).toEqual(citation);
+ expect(assembled.serialized_context).toContain(supplied_text);
+ await expect(assembler.assemble({...input,source_citations:[{...citation,proof:{...citation.proof,chunk_digest:"e".repeat(64)}}]})).rejects.toThrow("Shared resource citation text does not match its owner proof");
+});
+
+
+test("assembler applies exact host attachment proofs before retrieval limits and excludes an empty admitted selection", async () => {
+  const { assembler, input } = await fixture();
+  const content = "launch concise project approved brief";
+  const proof = {
+    chunk_id: "document-high.chunk-0001", document_id: "document-high",
+    display_label: "Approved launch brief", source_sha256: "d".repeat(64),
+    content_digest: await sha256Utf8(content), byte_length: new TextEncoder().encode(content).byteLength,
+    scope: "project:launch" as const,
+  };
+  const assembly = { ...input, retrieval_limit: 1, admitted_chunks: [proof] };
+  const selected = await assembler.assemble(assembly);
+  expect(selected.report.knowledge.citations).toEqual([expect.objectContaining({ chunk_id: proof.chunk_id })]);
+  expect((await assembler.assemble({ ...assembly, admitted_chunks: [] })).report.knowledge.citations).toEqual([]);
+  await expect(assembler.assemble({ ...assembly, admitted_chunks: [{ ...proof, source_sha256: "e".repeat(64) }] }))
+    .rejects.toThrow("Invalid retrieval input");
+});
+
+test("automatic queried Knowledge can be omitted for context budget with truthful retained coverage", async () => {
+  const { assembler, input } = await fixture(false);
+  const plain = await assembler.assemble({ ...input, admitted_chunks: [] });
+  const text = "Actual indexed evidence. ".repeat(300);
+  const citation = {
+    kind: "shared_resource" as const, schema_version: 1 as const,
+    display_label: "Current facts", scope: { kind: "user" as const, id: "global" }, supplied_text: text,
+    metadata: {
+      source_digest: digestA, origin: { kind: "authored" as const, description: "Actual source" },
+      usage: { state: "unknown" as const }, interpretation: "source_material" as const,
+      evidence: { authority: { level: "unassessed" as const, rationale: "" }, inference: null, assessments: [], human_reviews: [] },
+      captured_at: "2026-09-30T00:00:00Z", attribution: "",
+    },
+    proof: {
+      kind: "indexed_excerpt" as const,
+      resource_ref: { kind: "knowledge" as const, id: "current-facts", scope: { kind: "global" as const }, revision: 1, digest: digestA },
+      section_id: "facts", chunk_id: "current-facts.chunk-0001", chunk_digest: await sha256Utf8(text), source_digest: digestA,
+    },
+  };
+  const coverage = {
+    schema_version: 1 as const, query_digest: digestA, query_truncated: false,
+    catalog: { pages: 1, scanned: 1, total: 1, complete: true },
+    documents: { eligible: 1, queried: 1, indexed: 1, searched: 1, ineligible: 0, unindexed: 0 }, supplied_count: 1, remaining_hits: 0, remaining_hits_lower_bound: false,
+  };
+  const assembled = await assembler.assemble({
+    ...input, admitted_chunks: [], source_citations: [citation], knowledge_query: coverage,
+    max_context_bytes: Buffer.byteLength(plain.serialized_context) + 1024,
+  });
+  expect(assembled.report.knowledge).toMatchObject({ retained_count: 0, retrieved_count: 1 });
+  expect(assembled.context.knowledge_query).toMatchObject({ supplied_count: 1, retained_count: 0 });
+  expect(assembled.report.knowledge.query).toEqual(assembled.context.knowledge_query);
+  expect(assembled.context.context_items.some(item => item.citation)).toBe(false);
+  await expect(assembler.assemble({
+    ...input,
+    admitted_chunks: [],
+    source_citations: [citation],
+    knowledge_query: { ...coverage, supplied_count: 2 },
+  })).rejects.toThrow("Invalid context assembly input");
+});
+
+
+test("host-admitted assembly reads typed Memory guidance instead of old materialized scope memories", async () => {
+ const { assembler, input } = await fixture();
+ const text = JSON.stringify({ preference: "Current typed preference: use concise narration." });
+ const page = { schema_version: 1 as const, ref: { kind: "memory" as const, id: "narration-preference", scope: { kind: "global" as const }, revision: 1, digest: digestA }, source: { kind: "body" as const }, offset: 0, total_bytes: Buffer.byteLength(text), format: "json" as const, text, page_digest: await sha256Utf8(text), completeness: "whole" as const };
+ const assembled = await assembler.assemble({ ...input, admitted_chunks: [], source_guidance: [page] });
+ expect(assembled.report.memory.item_count).toBe(0);
+ expect(assembled.context.context_items.some(item => item.stable_id.startsWith("memory-"))).toBe(false);
+ expect(assembled.context.source_guidance?.[0]?.text).toBe(text);
+});
+
+test("binds original bounded analysis scope into host planning context",async()=>{
+ const {assembler,input}=await fixture(false),analysis_scope={schema_version:1 as const,task_session_id:`task_session_${"a".repeat(26)}`,work_id:"work_source",scope:{kind:"global" as const},source_policy:"current-work-committed-snapshots" as const,modes:["document" as const],limits:DEFAULT_CREATION_ANALYSIS_LIMITS,selections:{}};
+ const plain=await assembler.assemble(input),result=await assembler.assemble({...input,analysis_scope});
+ expect(result.context.analysis_scope).toEqual(analysis_scope);expect(result.context.context_digest).not.toBe(plain.context.context_digest);
+});

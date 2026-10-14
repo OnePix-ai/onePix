@@ -1,3 +1,6 @@
+import {imageGenerationConstraintsSchema,type ImageGenerationConstraints} from "@onepix/model-ports";
+import {workflowReferenceInputsSchema,type WorkflowReferenceInputs} from "@onepix/model-ports";
+import {speechConfigurationSchema,type SpeechConfiguration} from "@onepix/model-ports";
 import type { CapabilitySelection } from "@onepix/application";
 import {
   modelDescriptorSchema,
@@ -56,6 +59,9 @@ export type ProviderConnectionCapability =
 export interface ProviderAdapterRegistration {
   readonly connection: ProviderConnectionCapability;
   readonly descriptor: ProviderDescriptor;
+  readonly workflow_reference_inputs?:Readonly<Record<string,WorkflowReferenceInputs>>;
+  readonly image_configurations?:Readonly<Record<string,ImageGenerationConstraints>>;
+  readonly speech_configurations?:Readonly<Record<string,SpeechConfiguration>>;
   readonly directMediaBindings?: readonly DirectMediaModelBinding[];
   readonly models: readonly ModelDescriptor[];
   readonly profile_id: ProviderProfileId;
@@ -118,6 +124,9 @@ export interface ImmutableProviderRegistrySnapshotOptions {
 }
 
 interface FrozenRegistration {
+  readonly workflow_reference_inputs:Readonly<Record<string,WorkflowReferenceInputs>>;
+  readonly image_configurations:Readonly<Record<string,ImageGenerationConstraints>>;
+  readonly speech_configurations:Readonly<Record<string,SpeechConfiguration>>;
   readonly connection: ProviderConnectionCapability;
   readonly createImage: ProviderAdapterRegistration["createImage"];
   readonly createManagedText: ProviderAdapterRegistration["createManagedText"];
@@ -386,6 +395,20 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     }));
   }
 
+  imageConfiguration(selection:CapabilitySelection){return this.#imageConfiguration("direct",selection);}
+  #imageConfiguration(scope:ProviderInvocationScope,selection:CapabilitySelection):ImageGenerationConstraints|undefined{
+    this.#assertUsable();const resolved=this.#resolve(scope,selection),factory=resolved?.registration.createImage;
+    if(selection.workflow_id!==undefined||!canResolveCapability(resolved,"image",factory))throw unavailable(selection,resolved);
+    return resolved.registration.image_configurations[resolved.model.model_id];
+  }
+  imageInputRoles(selection:CapabilitySelection):readonly "reference_image"[]{return this.#imageInputRoles("direct",selection);}
+  #imageInputRoles(scope:ProviderInvocationScope,selection:CapabilitySelection):readonly "reference_image"[]{
+    this.#assertUsable();const resolved=this.#resolve(scope,selection),factory=resolved?.registration.createImage;
+    if(selection.workflow_id!==undefined||!canResolveCapability(resolved,"image",factory))throw unavailable(selection,resolved);
+    const binding=resolved.registration.directMediaBindings[directMediaModelBindingKeyForModel(resolved.profile.profile_id,resolved.model,"image")];
+    if(!binding||binding.protocol.input_roles.some(role=>role!=="reference_image"))throw unavailable(selection,resolved);
+    return Object.freeze(binding.protocol.input_roles.filter((role):role is "reference_image"=>role==="reference_image"));
+  }
   videoInputRoles(
     selection: CapabilitySelection,
   ): readonly VideoGenerationInput["kind"][] {
@@ -416,6 +439,12 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     return Object.freeze([...binding.protocol.input_roles]);
   }
 
+  speechConfiguration(selection:CapabilitySelection){return this.#speechConfiguration("direct",selection);}
+  #speechConfiguration(scope:ProviderInvocationScope,selection:CapabilitySelection):SpeechConfiguration|undefined{
+    this.#assertUsable();const resolved=this.#resolve(scope,selection),factory=resolved?.registration.createSpeech;
+    if(selection.workflow_id!==undefined||!canResolveCapability(resolved,"speech",factory))throw unavailable(selection,resolved);
+    return resolved.registration.speech_configurations[resolved.model.model_id];
+  }
   resolveSpeech(selection: CapabilitySelection): SpeechSynthesisPort {
     return this.#resolveSpeech("direct", selection);
   }
@@ -434,6 +463,12 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     }));
   }
 
+  workflowReferenceInputs(selection:CapabilitySelection){return this.#workflowReferenceInputs("direct",selection);}
+  #workflowReferenceInputs(scope:ProviderInvocationScope,selection:CapabilitySelection):WorkflowReferenceInputs|undefined{
+    this.#assertUsable();const resolved=this.#resolve(scope,selection),workflow=selection.workflow_id?this.#workflows[workflowKey(selection.profile_id,selection.model_id,selection.workflow_id)]:undefined;
+    if(!canResolveWorkflow(workflow)||!this.#allows(scope,workflow.profile.profile_id))throw unavailable(selection,resolved);
+    return workflow.registration.workflow_reference_inputs[workflow.workflow.workflow_id];
+  }
   resolveWorkflow(selection: CapabilitySelection, workflowId: string): WorkflowExecutionPort {
     return this.#resolveWorkflow("direct", selection, workflowId);
   }
@@ -504,14 +539,18 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
         assertLeaseUsable();
         return this.#resolveVideo(scope, selection);
       },
+      imageConfiguration:(selection:CapabilitySelection)=>{assertLeaseUsable();return this.#imageConfiguration(scope,selection);},
+      imageInputRoles:(selection:CapabilitySelection)=>{assertLeaseUsable();return this.#imageInputRoles(scope,selection);},
       videoInputRoles: (selection: CapabilitySelection) => {
         assertLeaseUsable();
         return this.#videoInputRoles(scope, selection);
       },
+      speechConfiguration:(selection:CapabilitySelection)=>{assertLeaseUsable();return this.#speechConfiguration(scope,selection);},
       resolveSpeech: (selection: CapabilitySelection) => {
         assertLeaseUsable();
         return this.#resolveSpeech(scope, selection);
       },
+      workflowReferenceInputs:(selection:CapabilitySelection)=>{assertLeaseUsable();return this.#workflowReferenceInputs(scope,selection);},
       resolveWorkflow: (selection: CapabilitySelection, workflowId: string) => {
         assertLeaseUsable();
         return this.#resolveWorkflow(scope, selection, workflowId);
@@ -765,6 +804,18 @@ function createRegistrations(
       models[model.model_id] = model;
     }
 
+    const image_configurations=Object.create(null) as Record<string,ImageGenerationConstraints>;
+    for(const [modelId,raw] of Object.entries(registration.image_configurations??{})){
+      if(!models[modelId]?.capabilities.includes("image")||!registration.createImage)throw invalidConfiguration();
+      image_configurations[modelId]=freezeValue(imageGenerationConstraintsSchema.parse(raw)) as ImageGenerationConstraints;
+    }
+    Object.freeze(image_configurations);
+    const speech_configurations=Object.create(null) as Record<string,SpeechConfiguration>;
+    for(const [modelId,raw] of Object.entries(registration.speech_configurations??{})){
+      if(!models[modelId]?.capabilities.includes("speech")||!registration.createSpeech)throw invalidConfiguration();
+      speech_configurations[modelId]=freezeValue(speechConfigurationSchema.parse(raw)) as SpeechConfiguration;
+    }
+    Object.freeze(speech_configurations);
     const workflows = Object.create(null) as Record<string, WorkflowDescriptor>;
     for (const rawWorkflow of registration.workflows ?? []) {
       const workflow = freezeValue(workflowDescriptorSchema.parse(rawWorkflow)) as WorkflowDescriptor;
@@ -783,6 +834,13 @@ function createRegistrations(
       workflows[workflowKey(workflow.provider_id, workflow.model_id, workflow.workflow_id)] = workflow;
     }
 
+    const workflow_reference_inputs=Object.create(null) as Record<string,WorkflowReferenceInputs>;
+    for(const [workflowId,raw] of Object.entries(registration.workflow_reference_inputs??{})){
+      const matches=Object.values(workflows).filter(workflow=>workflow.workflow_id===workflowId),proof=workflowReferenceInputsSchema.parse(raw);
+      if(matches.length!==1||matches[0]!.digest!==proof.workflow_digest)throw invalidConfiguration();
+      workflow_reference_inputs[workflowId]=freezeValue(proof) as WorkflowReferenceInputs;
+    }
+    Object.freeze(workflow_reference_inputs);
     const directMediaBindings = Object.create(null) as Record<string, DirectMediaModelBinding>;
     for (const rawBinding of registration.directMediaBindings ?? []) {
       const binding = verifyDirectMediaModelBinding(rawBinding);
@@ -809,6 +867,9 @@ function createRegistrations(
     );
 
     registrations[profileId] = Object.freeze({
+      workflow_reference_inputs,
+      image_configurations,
+      speech_configurations,
       connection,
       createImage: registration.createImage,
       createManagedText: registration.createManagedText,

@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { extractFile, getRawHeader, listPackage } from "@electron/asar";
 import { parse as parseJavaScript } from "@babel/parser";
 import { build as buildWithEsbuild } from "esbuild";
+import { parse as parseYaml } from "yaml";
 
 import {
   assertNoSensitiveProviderSource,
@@ -354,6 +355,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "licenses",
     "native",
     "compiled-skills",
+    "document-runtime",
     "templates",
     "third-party",
     "workflows",
@@ -364,6 +366,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "licenses",
     "native",
     "compiled-skills",
+    "document-runtime",
     "templates",
     "third-party",
     "workflows",
@@ -5060,6 +5063,60 @@ function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** The document worker must remain a physical, closed extraResources tree. */
+export async function verifyPackagedDocumentRuntime(packagedResourcesRoot, target, sourceRepositoryRoot = repositoryRoot) {
+  if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
+    throw new Error("document runtime target is unsupported");
+  }
+  const nativeName = `@napi-rs/canvas-${target}${target.startsWith("win32-") ? "-msvc" : ""}`;
+  const pins = { "pdfjs-dist": "6.3.289", mammoth: "1.13.0", "@napi-rs/canvas": "1.0.9", "@xmldom/xmldom": "0.8.15", [nativeName]: "1.0.9" };
+  const lock = parseYaml((await readRegularFileBounded(join(sourceRepositoryRoot, "pnpm-lock.yaml"), 16 * 1024 * 1024)).toString("utf8"));
+  const rootFiles = new Set(["worker.mjs", "pdf.mjs", "pdf.worker.mjs", "canvas.cjs", "canvas.node", "mammoth.cjs", "xml.cjs"]);
+  const directories = new Set(["cmaps", "standard_fonts", "wasm"]);
+  const assetPath = /^(?:cmaps\/[A-Za-z0-9_.-]+\.bcmap|cmaps\/LICENSE|standard_fonts\/(?:[A-Za-z0-9_.-]+\.(?:pfb|ttf)|LICENSE_[A-Z_]+)|wasm\/(?:[A-Za-z0-9_.-]+\.(?:wasm|js)|LICENSE_[A-Z0-9_]+))$/u;
+  const inspect = async (root) => {
+    if (await realpath(root) !== resolve(root) || !(await lstat(root)).isDirectory()) throw new Error("document runtime root is not physical");
+    const bytes = await readRegularFileBounded(join(root, "manifest.json"), 1024 * 1024);
+    const manifest = JSON.parse(bytes.toString("utf8"));
+    if (!exactKeys(manifest, ["schema_version", "target", "node_major", "packages", "files"]) || manifest.schema_version !== 1 || manifest.target !== target || manifest.node_major !== 24 || !Array.isArray(manifest.packages) || manifest.packages.length !== 5 || !Array.isArray(manifest.files) || manifest.files.length > 1024) throw new Error("document runtime manifest is invalid");
+    for (const [name, version] of Object.entries(pins)) {
+      const matches = manifest.packages.filter(item => exactKeys(item, ["name", "version", "integrity"]) && item.name === name && item.version === version && typeof item.integrity === "string" && /^sha512-[A-Za-z0-9+/]+={0,2}$/u.test(item.integrity) && item.integrity === lock.packages?.[`${name}@${version}`]?.resolution?.integrity);
+      if (matches.length !== 1) throw new Error("document runtime package pin or integrity mismatch");
+    }
+    const files = new Map(); let total = 0;
+    for (const file of manifest.files) {
+      if (!exactKeys(file, ["path", "sha256", "bytes"]) || typeof file.path !== "string" || (!rootFiles.has(file.path) && !assetPath.test(file.path)) || files.has(file.path) || !/^[a-f0-9]{64}$/u.test(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes <= 0 || file.bytes > 100 * 1024 * 1024) throw new Error("document runtime manifest file is invalid");
+      total += file.bytes; if (total > 256 * 1024 * 1024) throw new Error("document runtime exceeds tree bound");
+      files.set(file.path, file);
+    }
+    if ([...rootFiles].some(name => !files.has(name)) || [...directories].some(name => ![...files.keys()].some(path => path.startsWith(name + "/")))) throw new Error("document runtime asset group missing");
+    const found = new Set(); let entries = 0;
+    const scan = async (directory, prefix = "") => {
+      for (const entry of await readProviderCoreBoundedPackageDirectory(directory)) {
+        if (++entries > 1030) throw new Error("document runtime exceeds entry bound");
+        const path = join(directory, entry.name), name = prefix + entry.name, metadata = await lstat(path);
+        if (metadata.isSymbolicLink() || await realpath(path) !== path) throw new Error("document runtime symlink refused");
+        if (metadata.isDirectory()) {
+          if (prefix || !directories.has(name)) throw new Error("document runtime unlisted directory");
+          await scan(path, name + "/");
+        } else {
+          if (name === "manifest.json") continue;
+          const file = files.get(name); if (!file) throw new Error("document runtime unlisted file set");
+          const content = await readRegularFileBounded(path, file.bytes);
+          if (content.length !== file.bytes || createHash("sha256").update(content).digest("hex") !== file.sha256) throw new Error("document runtime digest mismatch");
+          found.add(name);
+        }
+      }
+    };
+    await scan(root); if (found.size !== files.size) throw new Error("document runtime file set incomplete");
+    return bytes;
+  };
+  const source = await inspect(join(sourceRepositoryRoot, "apps/desktop/out/document-runtime"));
+  const packaged = await inspect(join(packagedResourcesRoot, "document-runtime"));
+  // Exact manifests plus independently checked bytes bind the complete shipped tree to the build.
+  if (!source.equals(packaged)) throw new Error("document runtime manifest differs from source");
+}
+
 async function verifyPackagedMediaResources(packagedResourcesRoot, target) {
   if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
     throw new Error(`Unsupported packaged FFmpeg target: ${String(target)}`);
@@ -5068,6 +5125,7 @@ async function verifyPackagedMediaResources(packagedResourcesRoot, target) {
     repositoryRoot,
     packagedResourcesRoot,
   );
+  await verifyPackagedDocumentRuntime(packagedResourcesRoot, target);
   await verifyPackagedFfmpegFiles(packagedResourcesRoot, target);
   await verifyPackagedTask16Resources(packagedResourcesRoot);
   await verifyPackagedTemplateCatalog(join(packagedResourcesRoot, "templates"));
@@ -5807,7 +5865,7 @@ function parseCompiledSkillInventory(raw) {
       !isCompiledSkillDigest(entry.bundle_digest) ||
       typeof entry.id !== "string" ||
       typeof entry.version !== "string" ||
-      (entry.source !== "manifest-v1" && entry.source !== "bundle-v2") ||
+      (entry.source !== "bundle-v2") ||
       entry.path !== `${entry.bundle_digest}.v2.json`
     ) throw new Error("Compiled Skill inventory entry is invalid");
     const identity = `${entry.id}@${entry.version}`;

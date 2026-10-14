@@ -1,0 +1,1379 @@
+{
+  "schema_version": 1,
+  "original": "entry-interactive-resource-recovery-07",
+  "provenance": [
+    {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-07/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-89af7b99-c5ed-4237-8786-01d3d4bc3305/profile/home/.onepix/data/tasks/task_b95251bd262ff3a30ac800119c/events.ndjson",
+      "bytes": 8676,
+      "mode": "0o600",
+      "sha256": "0529992a513be4bbb911ebff981f87b8458c630b4fd2e83d51351158ca110383"
+    },
+    {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-07/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-89af7b99-c5ed-4237-8786-01d3d4bc3305/profile/home/.onepix/data/tasks/task_b95251bd262ff3a30ac800119c/checkpoint.json",
+      "bytes": 19564,
+      "mode": "0o600",
+      "sha256": "2de790cf94c8a6a0a2a2278c478198bc40ded54f5595ba13e537c413f2975b47"
+    },
+    {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-07/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-89af7b99-c5ed-4237-8786-01d3d4bc3305/profile/home/.onepix/data/tasks/task_b95251bd262ff3a30ac800119c/resource-usage.json",
+      "bytes": 3124,
+      "mode": "0o600",
+      "sha256": "be57b2f291449466b7c5210ecacb710808578792f86f237c8227a4681d0d0590"
+    },
+    {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-07/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-89af7b99-c5ed-4237-8786-01d3d4bc3305/profile/home/.onepix/data/tasks/task_b95251bd262ff3a30ac800119c/run.json",
+      "bytes": 580,
+      "mode": "0o600",
+      "sha256": "30c26b0203199d69e89079a1a11ebe2e01ab46472ad6c63e384c2eca4911db06"
+    },
+    {
+      "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-interactive-resource-recovery-07/e2e-product-entry-quick.el-04a93-ys-the-real-pipeline-output/original-89af7b99-c5ed-4237-8786-01d3d4bc3305/profile/home/.onepix/data/agent/creation-model-pins-v1/ra2ac2374ce32d48b71a9dbc43841e21a0b2c36c310040f9d66f8c99766.json",
+      "bytes": 3122,
+      "mode": "0o600",
+      "sha256": "2cb8b4c8442cfe1e7b2a27f85d901cad416b9cf9f970b1ab0e062b0aea56c9c3"
+    }
+  ],
+  "events": [
+    {
+      "journal_sequence": 0,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 0,
+        "timestamp": "2026-10-07T05:31:19.735Z",
+        "pipeline_id": "standard",
+        "pipeline_version": "1.0.0",
+        "type": "pipeline.started"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 1,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "pipeline_id": "standard",
+          "pipeline_version": "1.0.0",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "pipeline.started",
+        "schema_version": 1,
+        "sequence": 0,
+        "timestamp": "2026-10-07T05:31:23.851Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 2,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 1,
+        "timestamp": "2026-10-07T05:31:24.199Z",
+        "stage": "setup_environment",
+        "type": "stage.started"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 3,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "attempt": 1,
+          "stage": "setup_environment",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.attempt.started",
+        "schema_version": 1,
+        "sequence": 1,
+        "timestamp": "2026-10-07T05:31:24.834Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 4,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 2,
+        "timestamp": "2026-10-07T05:31:32.697Z",
+        "stage": "setup_environment",
+        "type": "stage.completed"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 5,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "stage": "setup_environment",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.completed",
+        "schema_version": 1,
+        "sequence": 2,
+        "timestamp": "2026-10-07T05:31:32.957Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 6,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 3,
+        "timestamp": "2026-10-07T05:31:33.284Z",
+        "stage": "generate_content",
+        "type": "stage.started"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 7,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "attempt": 1,
+          "stage": "generate_content",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.attempt.started",
+        "schema_version": 1,
+        "sequence": 3,
+        "timestamp": "2026-10-07T05:31:33.464Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 8,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 4,
+        "timestamp": "2026-10-07T05:31:42.255Z",
+        "stage": "generate_content",
+        "type": "stage.completed"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 9,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "stage": "generate_content",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.completed",
+        "schema_version": 1,
+        "sequence": 4,
+        "timestamp": "2026-10-07T05:31:42.562Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 10,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 5,
+        "timestamp": "2026-10-07T05:31:42.727Z",
+        "stage": "determine_title",
+        "type": "stage.started"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 11,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "attempt": 1,
+          "stage": "determine_title",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.attempt.started",
+        "schema_version": 1,
+        "sequence": 5,
+        "timestamp": "2026-10-07T05:31:42.920Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 12,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 6,
+        "timestamp": "2026-10-07T05:31:51.433Z",
+        "stage": "determine_title",
+        "type": "stage.completed"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 13,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "stage": "determine_title",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.completed",
+        "schema_version": 1,
+        "sequence": 6,
+        "timestamp": "2026-10-07T05:31:51.592Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 14,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 7,
+        "timestamp": "2026-10-07T05:31:51.715Z",
+        "stage": "plan_visuals",
+        "type": "stage.started"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 15,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "attempt": 1,
+          "stage": "plan_visuals",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.attempt.started",
+        "schema_version": 1,
+        "sequence": 7,
+        "timestamp": "2026-10-07T05:31:51.808Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 16,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 8,
+        "timestamp": "2026-10-07T05:32:00.064Z",
+        "stage": "plan_visuals",
+        "type": "stage.completed"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 17,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "stage": "plan_visuals",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.completed",
+        "schema_version": 1,
+        "sequence": 8,
+        "timestamp": "2026-10-07T05:32:00.147Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 18,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 9,
+        "timestamp": "2026-10-07T05:32:00.238Z",
+        "stage": "initialize_storyboard",
+        "type": "stage.started"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 19,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "attempt": 1,
+          "stage": "initialize_storyboard",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.attempt.started",
+        "schema_version": 1,
+        "sequence": 9,
+        "timestamp": "2026-10-07T05:32:00.457Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 20,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 10,
+        "timestamp": "2026-10-07T05:32:01.124Z",
+        "stage": "initialize_storyboard",
+        "type": "stage.completed"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 21,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "stage": "initialize_storyboard",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.completed",
+        "schema_version": 1,
+        "sequence": 10,
+        "timestamp": "2026-10-07T05:32:01.201Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 22,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 11,
+        "timestamp": "2026-10-07T05:32:01.327Z",
+        "stage": "prepare_production",
+        "type": "stage.started"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 23,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "attempt": 1,
+          "stage": "prepare_production",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.attempt.started",
+        "schema_version": 1,
+        "sequence": 11,
+        "timestamp": "2026-10-07T05:32:01.436Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 24,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 12,
+        "timestamp": "2026-10-07T05:33:14.045Z",
+        "stage": "prepare_production",
+        "type": "stage.completed"
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 25,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "stage": "prepare_production",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "stage.completed",
+        "schema_version": 1,
+        "sequence": 12,
+        "timestamp": "2026-10-07T05:33:14.135Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 26,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "attributes": {
+          "phase_id": "phase_6e684417c640e6ce93caa4651a01735d12063562",
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "name": "pipeline.awaiting_review",
+        "schema_version": 1,
+        "sequence": 13,
+        "timestamp": "2026-10-07T05:33:30.143Z"
+      },
+      "kind": "trace"
+    },
+    {
+      "journal_sequence": 27,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 13,
+        "timestamp": "2026-10-07T05:33:30.290Z",
+        "type": "pipeline.awaiting_review",
+        "review": {
+          "schema_version": 1,
+          "phase_id": "phase_6e684417c640e6ce93caa4651a01735d12063562",
+          "stage": "rough_cut",
+          "work": {
+            "id": "work_41ecd0af9f3d22d1bd37def095",
+            "revision": 3
+          },
+          "request_digest": "de2f0ab063be3ce9d6fafece921603b878a20ce0a534d16eedc8c966210f1fc6",
+          "checkpoint_digest": "fb03425dda76cd97286b38a5102a0393ae1a01af49af2b04b152af7b1951147c",
+          "artifacts": [
+            {
+              "digest": "9c229118934be30100cd322a7b817796de83a73437eabb67aee7736e86f37a2a",
+              "id": "art_a2ded8a95d61be517dc5c37fa6",
+              "kind": "image",
+              "schema_version": 1,
+              "task_id": "task_b95251bd262ff3a30ac800119c"
+            },
+            {
+              "digest": "03756d4068c82edb51c12b7244af3b4e08c66c48cbaa8b2efb06b7f97bbbd7cc",
+              "id": "art_8c41ea8e355c9e1b262f020695",
+              "kind": "video",
+              "schema_version": 1,
+              "task_id": "task_b95251bd262ff3a30ac800119c"
+            }
+          ]
+        }
+      },
+      "kind": "pipeline"
+    },
+    {
+      "journal_sequence": 28,
+      "schema_version": 1,
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "event": {
+        "schema_version": 1,
+        "sequence": 1,
+        "timestamp": "2026-10-07T05:37:54.474Z",
+        "error": {
+          "code": "WORKFLOW_FAILED",
+          "message": "Pipeline execution failed",
+          "retryable": false
+        },
+        "type": "pipeline.failed"
+      },
+      "kind": "pipeline"
+    }
+  ],
+  "checkpoint": {
+    "completed_stage": "prepare_production",
+    "context": {
+      "production_preparation": {
+        "schema_version": 1,
+        "phase_id": "phase_6e684417c640e6ce93caa4651a01735d12063562",
+        "request_digest": "de2f0ab063be3ce9d6fafece921603b878a20ce0a534d16eedc8c966210f1fc6",
+        "draft": {
+          "schema_version": 1,
+          "id": "work_41ecd0af9f3d22d1bd37def095",
+          "revision": 3,
+          "brief": {
+            "title": "Source facts in",
+            "objective": "A silent portrait source-preserving video with two distinct scenes. Use the discovered caption recipe on the source scene and automatic Style layout for the next step.",
+            "language": "zh-CN",
+            "output": {
+              "schema_version": 1,
+              "width": 1080,
+              "height": 1920,
+              "fps": {
+                "numerator": 30,
+                "denominator": 1
+              },
+              "duration_frames": 180,
+              "duration_tolerance_frames": 0
+            }
+          },
+          "shots": [
+            {
+              "narration": {
+                "schema_version": 1,
+                "parts": [
+                  "A clear source fact leads to a useful next step."
+                ]
+              },
+              "id": "brand_source",
+              "intent": "A clear source fact leads to a useful next step.",
+              "duration_frames": 90,
+              "candidates": [
+                {
+                  "id": "phase_6e684417c640e6ce93caa4651a01735d12063562_visual_0",
+                  "revision": 0
+                }
+              ],
+              "selected_visual": {
+                "id": "phase_6e684417c640e6ce93caa4651a01735d12063562_visual_0",
+                "revision": 0
+              },
+              "caption": "A clear source fact leads to a useful next step.",
+              "visual_motion": {
+                "kind": "still"
+              },
+              "locked": {
+                "visual": false,
+                "duration": false,
+                "caption": false
+              }
+            },
+            {
+              "narration": {
+                "schema_version": 1,
+                "parts": [
+                  "Compare the preserved original date before sharing the source."
+                ]
+              },
+              "id": "source_followup",
+              "intent": "Compare the preserved original date before sharing the source.",
+              "duration_frames": 90,
+              "candidates": [
+                {
+                  "id": "phase_6e684417c640e6ce93caa4651a01735d12063562_visual_0",
+                  "revision": 0
+                }
+              ],
+              "selected_visual": {
+                "id": "phase_6e684417c640e6ce93caa4651a01735d12063562_visual_0",
+                "revision": 0
+              },
+              "caption": "Compare the preserved original date before sharing the source.",
+              "visual_motion": {
+                "kind": "still"
+              },
+              "locked": {
+                "visual": false,
+                "duration": false,
+                "caption": false
+              }
+            }
+          ],
+          "artifacts": [
+            {
+              "id": "entry_script",
+              "revision": 0,
+              "digest": "8c099d376a791e29ffc8b556a5becc9fce38e0c8c8325b25b2a870e98ca5b6c4",
+              "dependencies": [],
+              "kind": "text",
+              "content": "Keep the original source date and offer a concrete source-checking next step."
+            },
+            {
+              "id": "phase_6e684417c640e6ce93caa4651a01735d12063562_visual_0",
+              "revision": 0,
+              "digest": "9c229118934be30100cd322a7b817796de83a73437eabb67aee7736e86f37a2a",
+              "dependencies": [],
+              "kind": "image",
+              "content": {
+                "digest": "9c229118934be30100cd322a7b817796de83a73437eabb67aee7736e86f37a2a",
+                "id": "art_a2ded8a95d61be517dc5c37fa6",
+                "kind": "image",
+                "schema_version": 1,
+                "task_id": "task_b95251bd262ff3a30ac800119c"
+              },
+              "placeholder": {
+                "schema_version": 1,
+                "kind": "storyboard",
+                "phase_id": "phase_6e684417c640e6ce93caa4651a01735d12063562"
+              }
+            }
+          ],
+          "timeline": {
+            "clips": [
+              {
+                "id": "clip_0",
+                "artifact": {
+                  "id": "phase_6e684417c640e6ce93caa4651a01735d12063562_visual_0",
+                  "revision": 0
+                },
+                "start_frame": 0,
+                "duration_frames": 90,
+                "source_in_frame": 0,
+                "shot_id": "brand_source"
+              },
+              {
+                "id": "clip_1",
+                "artifact": {
+                  "id": "phase_6e684417c640e6ce93caa4651a01735d12063562_visual_0",
+                  "revision": 0
+                },
+                "start_frame": 90,
+                "duration_frames": 90,
+                "source_in_frame": 0,
+                "shot_id": "source_followup"
+              }
+            ]
+          },
+          "audio_tracks": [],
+          "resource_bindings": [
+            {
+              "ref": {
+                "id": "onepix-neutral",
+                "kind": "style",
+                "scope": {
+                  "kind": "global"
+                },
+                "revision": 1,
+                "digest": "1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"
+              }
+            }
+          ]
+        },
+        "draft_ref": {
+          "digest": "408e65a2e48bd721eae14998b409ca8bc696ba903faf44dfdd9548fdb03343c8",
+          "id": "res_e9c9e0ba39361939be2aeac20b",
+          "schema_version": 1,
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "assessment_ref": {
+          "digest": "6cb1c0ab32ea916fad49a2747c69c5bce304fe58e0799048dc4660e56ed1f2ff",
+          "id": "res_3d0ad28b280a5f61255b9feda7",
+          "schema_version": 1,
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "status": "ready",
+        "proxy": {
+          "digest": "03756d4068c82edb51c12b7244af3b4e08c66c48cbaa8b2efb06b7f97bbbd7cc",
+          "id": "art_8c41ea8e355c9e1b262f020695",
+          "kind": "video",
+          "schema_version": 1,
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "receipt_ref": {
+          "digest": "7c6174b6a96f885ac80635667da98aac774095752051ad2b3f101c0bba7d0195",
+          "id": "res_b7b260c1310b03642ce10e0fdf",
+          "schema_version": 1,
+          "task_id": "task_b95251bd262ff3a30ac800119c"
+        },
+        "owner_id": "pipeline_d56d85d7eb985216f65d2536a10f2d4d5f7b4fcffac83f1bba8d33bffeb5e931_storyboard"
+      },
+      "prepared_recipes": [
+        {
+          "target_shot_id": "brand_source",
+          "recipe": {
+            "schema_version": 1,
+            "bundle": {
+              "digest": "8d1fceaeacc456fe69592d2e11341c95c02e455ca58eabc9049e1d4dd1a12bfc",
+              "id": "onepix.1080x1920.video-default",
+              "version": "1.0.0"
+            },
+            "parameters": {
+              "text": "Verify the original source date.",
+              "title": "Original source"
+            },
+            "policy": "caption-recipe-v1",
+            "layout": {
+              "id": "video-caption",
+              "description": "Selected media with a dark lower title and caption panel",
+              "regions": {
+                "media": {
+                  "x": 0,
+                  "y": 0,
+                  "width": 1,
+                  "height": 1
+                },
+                "title": {
+                  "x": 0.07,
+                  "y": 0.67,
+                  "width": 0.86,
+                  "height": 0.11
+                },
+                "caption": {
+                  "x": 0.07,
+                  "y": 0.78,
+                  "width": 0.86,
+                  "height": 0.13
+                }
+              },
+              "layers": [
+                "media",
+                "title",
+                "caption"
+              ]
+            },
+            "overrides": {
+              "colors": {
+                "accent": "#EF6754",
+                "ink": "#FFFFFF",
+                "muted": "#DFE6E3",
+                "surface": "#17211F"
+              },
+              "composition": {
+                "density": "balanced",
+                "text_align": "left"
+              },
+              "caption": {
+                "safe_area": {
+                  "top": 0.05,
+                  "right": 0.06,
+                  "bottom": 0.08,
+                  "left": 0.06
+                },
+                "max_lines": 4,
+                "background": "#17211F",
+                "text_color": "#FFFFFF"
+              }
+            },
+            "title": "Original source",
+            "caption": "Verify the original source date."
+          }
+        }
+      ],
+      "prepared_style": {
+        "id": "onepix-neutral",
+        "kind": "style",
+        "scope": {
+          "kind": "global"
+        },
+        "revision": 1,
+        "digest": "1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"
+      },
+      "final_probe": null,
+      "final_video": null,
+      "input": {
+        "bgm": {
+          "mode": "none",
+          "music": null,
+          "volume": 0
+        },
+        "execution": {
+          "runninghub_concurrency": 1
+        },
+        "schema_version": 2,
+        "authoring": {
+          "schema_version": 1,
+          "narration": false,
+          "visual_kind": "image",
+          "output": {
+            "schema_version": 1,
+            "width": 1080,
+            "height": 1920,
+            "fps": {
+              "numerator": 30,
+              "denominator": 1
+            },
+            "duration_frames": 180,
+            "duration_tolerance_frames": 0
+          },
+          "shots": [
+            {
+              "id": "brand_source",
+              "visual_kind": "image",
+              "duration_frames": 90,
+              "recipe": {
+                "bundle": {
+                  "digest": "8d1fceaeacc456fe69592d2e11341c95c02e455ca58eabc9049e1d4dd1a12bfc",
+                  "id": "onepix.1080x1920.video-default",
+                  "version": "1.0.0"
+                },
+                "parameters": {
+                  "text": "Verify the original source date.",
+                  "title": "Original source"
+                }
+              }
+            },
+            {
+              "id": "source_followup",
+              "visual_kind": "image",
+              "duration_frames": 90
+            }
+          ]
+        },
+        "production_phase": {
+          "schema_version": 1,
+          "policy_version": "production-phase-v1",
+          "storyboard_proxy": true,
+          "final_generation": true,
+          "assessment": {
+            "mode": "local"
+          },
+          "automatic_repair": {
+            "max_attempts_per_input": 1,
+            "remedies": [
+              "text",
+              "source-selection",
+              "trim",
+              "timing",
+              "mix"
+            ],
+            "target_selector": {
+              "kind": "original-canonical-shot-set"
+            }
+          },
+          "regeneration": []
+        },
+        "speech": null,
+        "template": {
+          "digest": "732df21df6937ce2aa063cbbc99c2081750a3ee85658f24adeb9b11b99c33b5e",
+          "id": "onepix.1080x1920.image-default",
+          "version": "1.0.0"
+        },
+        "template_params": null,
+        "text": "A silent portrait source-preserving video with two distinct scenes. Use the discovered caption recipe on the source scene and automatic Style layout for the next step.",
+        "text_selection": {
+          "model_id": "entry-model",
+          "profile_id": "provider_profile_d833c69977b7481888023a04eb",
+          "provider_id": "ollama"
+        },
+        "video_fps": 30,
+        "visual": {
+          "model_id": "gpt-image-2",
+          "profile_id": "provider_profile_9c32d4dcde9346a39f1da9f141",
+          "provider_id": "openai-image",
+          "max_prompt_words": 60,
+          "min_prompt_words": 30
+        },
+        "n_scenes": 2,
+        "narration_max_words": 20,
+        "narration_min_words": 5,
+        "mode": "generate"
+      },
+      "inventory": [],
+      "narrations": [
+        "A clear source fact leads to a useful next step.",
+        "Compare the preserved original date before sharing the source."
+      ],
+      "progress": {
+        "completed_work": 0,
+        "total_work": 1
+      },
+      "provider_snapshot": {
+        "provider_snapshot_id": "provider_snapshot_a6f7d8f1f51e6fc44bf3872f4314e54074415dda309e7d4041b7ecb4b9a42dbc",
+        "provider_snapshot_sha256": "a6f7d8f1f51e6fc44bf3872f4314e54074415dda309e7d4041b7ecb4b9a42dbc"
+      },
+      "schema_version": 1,
+      "storyboard": {
+        "completed_at": null,
+        "config": {
+          "api_video_params": {
+            "author": "@onePix",
+            "brand": "onePix",
+            "describe": "Agent-ready visual storytelling",
+            "index": "01",
+            "text": "把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。",
+            "title": "让每一帧，都有明确的表达"
+          },
+          "frame_template": "onepix.1080x1920.image-default",
+          "max_image_prompt_words": 60,
+          "max_narration_words": 20,
+          "media_height": 1920,
+          "media_width": 1080,
+          "media_workflow": "workflow.image.default",
+          "min_image_prompt_words": 30,
+          "min_narration_words": 5,
+          "n_storyboard": 2,
+          "ref_audio": null,
+          "task_id": "task_b95251bd262ff3a30ac800119c",
+          "template_params": null,
+          "tts_inference_mode": "none",
+          "tts_speed": null,
+          "tts_workflow": null,
+          "video_fps": 30,
+          "voice_id": null
+        },
+        "content_metadata": null,
+        "final_video_path": null,
+        "frames": [
+          {
+            "audio_path": null,
+            "composed_image_path": null,
+            "created_at": "2026-10-07T05:32:00.563Z",
+            "duration": 0,
+            "image_path": null,
+            "image_prompt": "A quiet library table in morning light with an open notebook and a clear handwritten source note beside a cup of tea, warm natural colors, detailed realistic photographic composition, no typography",
+            "index": 0,
+            "media_type": "image",
+            "narration": "A clear source fact leads to a useful next step.",
+            "video_path": null,
+            "video_segment_path": null
+          },
+          {
+            "audio_path": null,
+            "composed_image_path": null,
+            "created_at": "2026-10-07T05:32:00.563Z",
+            "duration": 0,
+            "image_path": null,
+            "image_prompt": "A bright reading room with a large wooden desk and preserved library records beside a sunlit window, soft afternoon shadows across carefully arranged archival folders, natural daylight, detailed realistic photographic composition, no typography",
+            "index": 1,
+            "media_type": "image",
+            "narration": "Compare the preserved original date before sharing the source.",
+            "video_path": null,
+            "video_segment_path": null
+          }
+        ],
+        "title": "Source facts in",
+        "total_duration": 0
+      },
+      "task_id": "task_b95251bd262ff3a30ac800119c",
+      "template": {
+        "bundle": {
+          "digest": "732df21df6937ce2aa063cbbc99c2081750a3ee85658f24adeb9b11b99c33b5e",
+          "id": "onepix.1080x1920.image-default",
+          "version": "1.0.0"
+        },
+        "canvas": {
+          "height": 1920,
+          "width": 1080
+        },
+        "category": "image",
+        "compatible_resource_fields": [
+          "visual"
+        ],
+        "default_parameters": {
+          "author": "@onePix",
+          "brand": "onePix",
+          "describe": "Agent-ready visual storytelling",
+          "index": "01",
+          "text": "把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。",
+          "title": "让每一帧，都有明确的表达"
+        },
+        "frame_template": "onepix.1080x1920.image-default",
+        "media_workflow": "workflow.image.default",
+        "visual_prompt_prefix": ""
+      },
+      "template_category": "image",
+      "title": "Source facts in",
+      "visual_prompts": [
+        "A quiet library table in morning light with an open notebook and a clear handwritten source note beside a cup of tea, warm natural colors, detailed realistic photographic composition, no typography",
+        "A bright reading room with a large wooden desk and preserved library records beside a sunlit window, soft afternoon shadows across carefully arranged archival folders, natural daylight, detailed realistic photographic composition, no typography"
+      ],
+      "warnings": [],
+      "workspace_path": "workspaces/task_b95251bd262ff3a30ac800119c"
+    },
+    "external_task_refs": {},
+    "next_stage": "produce_assets",
+    "pipeline_id": "standard",
+    "pipeline_version": "1.0.0",
+    "request_sha256": "de2f0ab063be3ce9d6fafece921603b878a20ce0a534d16eedc8c966210f1fc6",
+    "original_request": {
+      "input": {
+        "authoring": {
+          "narration": false,
+          "output": {
+            "duration_frames": 180,
+            "duration_tolerance_frames": 0,
+            "fps": {
+              "denominator": 1,
+              "numerator": 30
+            },
+            "height": 1920,
+            "schema_version": 1,
+            "width": 1080
+          },
+          "schema_version": 1,
+          "shots": [
+            {
+              "duration_frames": 90,
+              "id": "brand_source",
+              "recipe": {
+                "bundle": {
+                  "digest": "8d1fceaeacc456fe69592d2e11341c95c02e455ca58eabc9049e1d4dd1a12bfc",
+                  "id": "onepix.1080x1920.video-default",
+                  "version": "1.0.0"
+                },
+                "parameters": {
+                  "text": "Verify the original source date.",
+                  "title": "Original source"
+                }
+              },
+              "visual_kind": "image"
+            },
+            {
+              "duration_frames": 90,
+              "id": "source_followup",
+              "visual_kind": "image"
+            }
+          ],
+          "visual_kind": "image"
+        },
+        "bgm": {
+          "mode": "none",
+          "music": null,
+          "volume": 0
+        },
+        "execution": {
+          "runninghub_concurrency": 1
+        },
+        "mode": "generate",
+        "n_scenes": 2,
+        "narration_max_words": 20,
+        "narration_min_words": 5,
+        "production_phase": {
+          "assessment": {
+            "mode": "local"
+          },
+          "automatic_repair": {
+            "max_attempts_per_input": 1,
+            "remedies": [
+              "text",
+              "source-selection",
+              "trim",
+              "timing",
+              "mix"
+            ],
+            "target_selector": {
+              "kind": "original-canonical-shot-set"
+            }
+          },
+          "final_generation": true,
+          "policy_version": "production-phase-v1",
+          "regeneration": [],
+          "schema_version": 1,
+          "storyboard_proxy": true
+        },
+        "schema_version": 2,
+        "speech": null,
+        "template": {
+          "digest": "732df21df6937ce2aa063cbbc99c2081750a3ee85658f24adeb9b11b99c33b5e",
+          "id": "onepix.1080x1920.image-default",
+          "version": "1.0.0"
+        },
+        "template_params": null,
+        "text": "A silent portrait source-preserving video with two distinct scenes. Use the discovered caption recipe on the source scene and automatic Style layout for the next step.",
+        "text_selection": {
+          "model_id": "entry-model",
+          "profile_id": "provider_profile_d833c69977b7481888023a04eb",
+          "provider_id": "ollama"
+        },
+        "video_fps": 30,
+        "visual": {
+          "max_prompt_words": 60,
+          "min_prompt_words": 30,
+          "model_id": "gpt-image-2",
+          "profile_id": "provider_profile_9c32d4dcde9346a39f1da9f141",
+          "provider_id": "openai-image"
+        }
+      },
+      "pipeline_id": "standard",
+      "pipeline_version": "1.0.0",
+      "schema_version": 1
+    },
+    "schema_version": 1,
+    "task_id": "task_b95251bd262ff3a30ac800119c",
+    "updated_at": "2026-10-07T05:33:13.312Z"
+  },
+  "usage": {
+    "active_interval": null,
+    "applied_observations": [
+      {
+        "digest": "0a4b82b3a4047c054353185bc82b3afbf7ceff79252570755ad525f6564661e8",
+        "key": "task_usage_observation_d0dab2c5550fc41319125378f5101fc2fc23aa00f363a774579df746a942e98b"
+      },
+      {
+        "digest": "c42a0b8dfe65fef0f6e6d2c50109dd0bc5468c6256fd0a28b9313454f83bdd28",
+        "key": "task_usage_observation_d9b90b04cd5097402eee5372b8d79b306cf20aa5351bf8d58bc38b5a3ac8b1ed"
+      },
+      {
+        "digest": "8a301dd8c9b6c031cb8b6987ca2c06145654097aab15a4921f162ce3e9454a27",
+        "key": "task_usage_observation_9b32e8d506244479413712f87e43574a9f46683b1160dadb08860d474e0ca359"
+      },
+      {
+        "digest": "80c6b8c29c029f5de90d22b1b78a045acba8adde7aa0dde2339b52ab0613c934",
+        "key": "task_usage_observation_b460167c5c0424a7a832395f05df5a29a560cf5d2f32359a514fde617b200678"
+      },
+      {
+        "digest": "78894e079fa076702ff643fbb9d935b5eacccec69c0a65bd7eee057df26ac812",
+        "key": "task_usage_observation_9c8992d325946f63f74d12695f893d3375bb1b75760e8bdf9f73f6a82ec4b68d"
+      },
+      {
+        "digest": "0346075b30c643977f141274db928a42d3858051e895621252217d70fd4edbd3",
+        "key": "task_usage_observation_a07e78d69fe64757d4239e40d5d7dcc208a9481d60496c1e7a0fff250dab7ff8"
+      },
+      {
+        "digest": "a3c9a6269e52b8c545181decb02ed06ccfac6c378fdec688c2221b81aa6e10e8",
+        "key": "task_usage_observation_ecd327170cb4cb977c6de6a7551b1564d0852f426f2ed7c7ec06dbe57831e325"
+      },
+      {
+        "digest": "301b45a844093faf204590246e2c9c4e996cadda4931741072c36a7e48d310a3",
+        "key": "task_usage_observation_d52bef466bc31617ef0ae460f79d45ee7d0f4c4bb2dd84ff618ba43c05c67b44"
+      }
+    ],
+    "first_request": {
+      "epoch_id": "task_usage_epoch_1d82510c6a1413f43bfc2a5662",
+      "monotonic_ms": 291415,
+      "request_key": "task_usage_request_c91b3d89bd4f65feaa7a3cf2740be5064f8100df945ed8ce449e5798bae6f85b"
+    },
+    "interval_keys": [
+      "task_usage_interval_5599a2b788cc97c19b8e87b175505256499aea49af52e83bbd2935af6b1257e5"
+    ],
+    "requests": [
+      {
+        "epoch_id": "task_usage_epoch_1d82510c6a1413f43bfc2a5662",
+        "monotonic_ms": 291415,
+        "request_key": "task_usage_request_c91b3d89bd4f65feaa7a3cf2740be5064f8100df945ed8ce449e5798bae6f85b",
+        "response_epoch_id": "task_usage_epoch_1d82510c6a1413f43bfc2a5662",
+        "response_monotonic_ms": 292107,
+        "token_applicable": true,
+        "usage_recorded": true,
+        "validated": true
+      },
+      {
+        "epoch_id": "task_usage_epoch_1d82510c6a1413f43bfc2a5662",
+        "monotonic_ms": 300110,
+        "request_key": "task_usage_request_47edd5d4628b8cde36e27f84b076f5aa0a1c306f28a835435eb7e0ed5c4c7fb4",
+        "response_epoch_id": "task_usage_epoch_1d82510c6a1413f43bfc2a5662",
+        "response_monotonic_ms": 301464,
+        "token_applicable": true,
+        "usage_recorded": true,
+        "validated": true
+      },
+      {
+        "epoch_id": "task_usage_epoch_1d82510c6a1413f43bfc2a5662",
+        "monotonic_ms": 308933,
+        "request_key": "task_usage_request_d1fc7bfd0e5f9b9bdf0aa26d3115819844d744a5e58d07ac556735fdf1b9ea26",
+        "response_epoch_id": "task_usage_epoch_1d82510c6a1413f43bfc2a5662",
+        "response_monotonic_ms": 310350,
+        "token_applicable": true,
+        "usage_recorded": true,
+        "validated": true
+      }
+    ],
+    "schema_version": 1,
+    "snapshot": {
+      "active_execution_ms": 394728,
+      "cache_eligible_lookups": null,
+      "cache_hits": null,
+      "first_response_ms": 692,
+      "generation_requests": 3,
+      "input_tokens": 30,
+      "output_tokens": 30,
+      "schema_version": 1,
+      "token_reporting": "complete"
+    },
+    "task_id": "task_b95251bd262ff3a30ac800119c",
+    "token_applicable_requests": 3,
+    "token_reported_requests": 3
+  },
+  "run": {
+    "created_at": "2026-10-07T05:31:17.351Z",
+    "error": {
+      "code": "WORKFLOW_FAILED",
+      "message": "Pipeline execution failed",
+      "retryable": false
+    },
+    "pipeline_id": "standard",
+    "pipeline_version": "1.0.0",
+    "provider_invocation_scope": "agent-interactive",
+    "origin": {
+      "kind": "creation",
+      "operation_id": "83a15801-53ac-4982-abfe-b19a41981f9c",
+      "task_session_id": "task_session_5912ecedfeed4acd9a0c1401d4"
+    },
+    "schema_version": 1,
+    "status": "failed",
+    "task_id": "task_b95251bd262ff3a30ac800119c",
+    "updated_at": "2026-10-07T05:37:54.687Z"
+  },
+  "modelPin": {
+    "continuation_id": "continue_8cfce2fc1f1015f155f8a2fe2bdd388de918cf0c",
+    "created_at": "2026-10-07T05:27:54.463Z",
+    "model": {
+      "model_digest": "08025468aac68da2adc089d06e17020b799afd944d48540eee10327ba9191bc6",
+      "provider_snapshot": {
+        "agent_defaults": {},
+        "defaults": {
+          "text": {
+            "model_id": "entry-model",
+            "profile_id": "provider_profile_d833c69977b7481888023a04eb",
+            "provider_id": "ollama"
+          }
+        },
+        "profiles": [
+          {
+            "adapter": {
+              "id": "llm-text",
+              "version": "1.0.0"
+            },
+            "alias": "Entry pipeline text",
+            "config": {
+              "base_path": "/v1"
+            },
+            "credential_kind": "none",
+            "display_name": "Ollama",
+            "enabled": true,
+            "endpoint": {
+              "kind": "local-http",
+              "origin": "http://127.0.0.1:54496",
+              "proxy": null
+            },
+            "limits": {
+              "concurrency": 2,
+              "connect_timeout_ms": 5000,
+              "first_byte_timeout_ms": 30000,
+              "idle_timeout_ms": 30000,
+              "max_attempts": 3,
+              "retry_base_delay_ms": 250,
+              "retry_max_delay_ms": 5000,
+              "total_timeout_ms": 60000
+            },
+            "models": [
+              {
+                "adapter": {
+                  "id": "llm-text",
+                  "version": "1.0.0"
+                },
+                "capabilities": [
+                  "text"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "model_id": "entry-model",
+                "output_modalities": [
+                  "text",
+                  "json"
+                ],
+                "parameter_schema": {},
+                "provider_id": "ollama",
+                "verified": true,
+                "version": "provider-managed"
+              }
+            ],
+            "profile_id": "provider_profile_d833c69977b7481888023a04eb",
+            "provider_id": "ollama",
+            "result_origins": [],
+            "template_id": "ollama",
+            "template_version": 1
+          },
+          {
+            "adapter": {
+              "id": "openai-image",
+              "version": "1.0.0"
+            },
+            "alias": "Owned controlled image",
+            "config": {},
+            "credential_kind": "bearer",
+            "credential_ref": "credential_c06e8b22f197466fbefe56af03",
+            "display_name": "OpenAI Image",
+            "enabled": true,
+            "endpoint": {
+              "kind": "https",
+              "origin": "https://api.openai.com",
+              "proxy": null
+            },
+            "limits": {
+              "concurrency": 2,
+              "connect_timeout_ms": 5000,
+              "first_byte_timeout_ms": 30000,
+              "idle_timeout_ms": 30000,
+              "max_attempts": 3,
+              "retry_base_delay_ms": 250,
+              "retry_max_delay_ms": 5000,
+              "total_timeout_ms": 60000
+            },
+            "models": [
+              {
+                "adapter": {
+                  "id": "openai-image",
+                  "version": "1.0.0"
+                },
+                "capabilities": [
+                  "image"
+                ],
+                "input_modalities": [
+                  "text",
+                  "image"
+                ],
+                "model_id": "gpt-image-2",
+                "output_modalities": [
+                  "image"
+                ],
+                "parameter_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "background": {
+                      "enum": [
+                        "auto",
+                        "opaque"
+                      ]
+                    },
+                    "moderation": {
+                      "enum": [
+                        "auto",
+                        "low"
+                      ]
+                    },
+                    "output_compression": {
+                      "maximum": 100,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "output_format": {
+                      "enum": [
+                        "png",
+                        "jpeg",
+                        "webp"
+                      ]
+                    },
+                    "quality": {
+                      "enum": [
+                        "auto",
+                        "low",
+                        "medium",
+                        "high"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                "provider_id": "openai-image",
+                "verified": true,
+                "version": "2026-04-21"
+              }
+            ],
+            "profile_id": "provider_profile_9c32d4dcde9346a39f1da9f141",
+            "provider_id": "openai-image",
+            "result_origins": [],
+            "template_id": "openai-image",
+            "template_version": 1
+          }
+        ],
+        "revision": 6,
+        "schema_version": 6,
+        "snapshot_id": "provider_snapshot_a6f7d8f1f51e6fc44bf3872f4314e54074415dda309e7d4041b7ecb4b9a42dbc"
+      },
+      "schema_version": 1,
+      "selection": {
+        "model_id": "entry-model",
+        "profile_id": "provider_profile_d833c69977b7481888023a04eb",
+        "provider_id": "ollama"
+      },
+      "snapshot_id": "provider_snapshot_a6f7d8f1f51e6fc44bf3872f4314e54074415dda309e7d4041b7ecb4b9a42dbc"
+    },
+    "original_owner_digest": "79f2222143c0c6eb442cf2c3d8f094d98f71fa2c07751778b4e21e4f0f3e4faa",
+    "schema_version": 1,
+    "task_session_id": "task_session_5912ecedfeed4acd9a0c1401d4"
+  }
+}

@@ -3,6 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   ipcContract,
   taskSessionCreateAgentRequestSchema,
+  taskSessionCreationConfirmReviewRequestSchema,
+  taskSessionCreationContinueRequestSchema,
+  taskSessionCreationEditRequestSchema,
+  taskSessionCreationPolicyRequestSchema,
+  taskSessionCreationRedoRequestSchema,
+  taskSessionCreationUndoRequestSchema,
   taskSessionDetailViewSchema,
   taskSessionIpcChannels,
   taskSessionListRequestSchema,
@@ -96,6 +102,39 @@ describe("task session desktop contracts", () => {
       ...detail,
       owner_token: `agt_owner_${"c".repeat(64)}`,
     })).toThrow();
+
+    const manualInteractive = taskSessionDetailViewSchema.parse({
+      ...detail,
+      creation: {
+        aggregate_revision: 7,
+        artifact_previews: { items: [], offset: 0, total_count: 0 },
+        confirmations: { items: [], offset: 0, total_count: 0 },
+        creation_id: "work_1",
+        current_mode: "direct",
+        current_stage: "brief",
+        document_revision: 4,
+        phase: "working",
+        recoverable_status: {
+          code: "ready_to_continue",
+          label: "Ready to continue",
+        },
+        schema_version: 1,
+        task_session_id: taskSessionId,
+      },
+      kind: "manual",
+    });
+    expect(manualInteractive).toMatchObject({
+      creation: { task_session_id: taskSessionId },
+      kind: "manual",
+      task_session_id: taskSessionId,
+    });
+    expect(() => taskSessionDetailViewSchema.parse({
+      ...manualInteractive,
+      creation: {
+        ...manualInteractive.creation,
+        task_session_id: `task_session_${"z".repeat(26)}`,
+      },
+    })).toThrow(/ownership/i);
   });
 
   it("accepts strict transient reply deltas and rejects unsafe text", () => {
@@ -121,5 +160,81 @@ describe("task session desktop contracts", () => {
       turn_sequence: 4,
       type: "reply.delta",
     })).toThrow();
+  });
+
+  it("accepts exact creation commands and rejects fake authority or conflicting edit revisions", () => {
+    const common = {
+      expected_revision: 7,
+      operation_id: `task_session_operation_${"b".repeat(26)}`,
+      schema_version: 1 as const,
+      task_session_id: taskSessionId,
+    };
+    expect(taskSessionCreationPolicyRequestSchema.parse({
+      ...common,
+      requested_policy: {
+        auto_advance_through: "script",
+        mode: "interactive",
+      },
+    })).toMatchObject({ requested_policy: { mode: "interactive" } });
+    for (const field of ["actor", "authorization", "grant", "provider_id"] as const) {
+      expect(() => taskSessionCreationPolicyRequestSchema.parse({
+        ...common,
+        requested_policy: { mode: "plan_review" },
+        [field]: "forged",
+      })).toThrow();
+    }
+    expect(() => taskSessionCreationPolicyRequestSchema.parse({
+      ...common,
+      requested_policy: { approved_plan_revision: 3, mode: "plan_review" },
+    })).toThrow();
+    expect(() => taskSessionCreationPolicyRequestSchema.parse({
+      ...common,
+      requested_policy: { mode: "direct", submitted_input_revision: 3 },
+    })).toThrow();
+
+    expect(taskSessionCreationContinueRequestSchema.parse({
+      ...common,
+      document_revision: 4,
+    })).toMatchObject({ document_revision: 4 });
+    expect(taskSessionCreationUndoRequestSchema.parse({
+      ...common,
+      document_revision: 4,
+    })).toMatchObject({ document_revision: 4 });
+    expect(taskSessionCreationRedoRequestSchema.parse({
+      ...common,
+      document_revision: 4,
+    })).toMatchObject({ document_revision: 4 });
+    expect(taskSessionCreationConfirmReviewRequestSchema.parse({
+      ...common,
+      document_revision: 4,
+      review_id: "review_brief_4",
+      stage: "brief",
+    })).toMatchObject({ review_id: "review_brief_4", stage: "brief" });
+    expect(() => taskSessionCreationConfirmReviewRequestSchema.parse({
+      ...common,
+      document_revision: 4,
+      review_id: "review:brief:4",
+      stage: "brief",
+    })).toThrow();
+    expect(taskSessionCreationEditRequestSchema.parse({
+      ...common,
+      document_revision: 4,
+      edit: {
+        caption: "保留用户写的 /Users/me/reference.md",
+        expected_revision: 4,
+        shot_id: "shot-1",
+        type: "set_caption",
+      },
+    })).toMatchObject({ document_revision: 4, edit: { expected_revision: 4 } });
+    expect(() => taskSessionCreationEditRequestSchema.parse({
+      ...common,
+      document_revision: 4,
+      edit: {
+        caption: "冲突",
+        expected_revision: 3,
+        shot_id: "shot-1",
+        type: "set_caption",
+      },
+    })).toThrow(/revision/i);
   });
 });

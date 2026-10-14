@@ -91,6 +91,7 @@ export function createRunningHubRegistration(
     dispose() {},
     models: pinnedProfile.models,
     profile_id: pinnedProfile.profile_id,
+    workflow_reference_inputs:Object.fromEntries(pinnedBundles.map(bundle=>[bundle.descriptor.workflow_id,{workflow_digest:bundle.descriptor.digest,inputs:bundle.inputs.filter(binding=>binding.source!=="parameter").map(binding=>({parameter:binding.parameter,source:binding.source as "resource"|"artifact",required:binding.required,...("media_kind" in binding&&binding.media_kind?{media_kind:binding.media_kind}:{})}))}])),
     workflows: Object.freeze(pinnedBundles.map(({ descriptor }) => descriptor)),
   });
 }

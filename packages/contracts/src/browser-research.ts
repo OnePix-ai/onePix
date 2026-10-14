@@ -1,3 +1,4 @@
+import { creatorResearchBridgeInputSchema, creatorResearchResultSchema } from "./creator-research.js";
 import {
   browserCloseRequestSchema,
   browserCloseResultSchema,
@@ -15,6 +16,7 @@ export const browserResearchRequestIdSchema = z.string()
 
 export const browserResearchBridgeRequestSchema = z.object({
   operation: z.discriminatedUnion("type", [
+    z.object({request:creatorResearchBridgeInputSchema,type:z.literal("creator")}).strict(),
     z.object({ request: browserOpenRequestSchema, type: z.literal("open") }).strict(),
     z.object({ request: browserReadRequestSchema, type: z.literal("read") }).strict(),
     z.object({ request: browserFindRequestSchema, type: z.literal("find") }).strict(),
@@ -22,11 +24,13 @@ export const browserResearchBridgeRequestSchema = z.object({
     z.object({ request: browserCloseRequestSchema, type: z.literal("close") }).strict(),
   ]),
   request_id: browserResearchRequestIdSchema,
+  sequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   schema_version: z.literal(1),
 }).strict();
 
 export const browserResearchBridgeCancelSchema = z.object({
   request_id: browserResearchRequestIdSchema,
+  sequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   schema_version: z.literal(1),
   type: z.literal("cancel"),
 }).strict();
@@ -38,11 +42,13 @@ export const browserResearchBridgeMessageSchema = z.union([
 
 const responseEnvelope = {
   request_id: browserResearchRequestIdSchema,
+  sequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   schema_version: z.literal(1),
 } as const;
 
 export const browserResearchBridgeResponseSchema = z.union([
   ...z.discriminatedUnion("operation", [
+    z.object({...responseEnvelope,operation:z.literal("creator"),result:creatorResearchResultSchema,status:z.literal("completed")}).strict(),
     z.object({
       ...responseEnvelope,
       operation: z.literal("open"),

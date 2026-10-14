@@ -1,3 +1,5 @@
+import { canonicalCreationValue, resolveAssetShotStrategy, resolveAssetShotAnimation } from "@onepix/application";
+import type { PipelineAuthoring, CapabilitySelection } from "@onepix/application";
 import type {
   AgentExactModelSelectionV1,
   AgentExecutionModelCapability,
@@ -40,6 +42,22 @@ function projection(
   });
 }
 
+function authoredCapabilities(input: { readonly authoring?: PipelineAuthoring | undefined; readonly speech?: { readonly selection: CapabilitySelection } | null | undefined; readonly visual: CapabilitySelection | { readonly mode: "none" } }): AgentExecutionCapabilityProjection[] {
+  const result: AgentExecutionCapabilityProjection[] = [];
+  if (input.authoring?.narration !== false) {
+    if (!input.speech) throw Error("Narration requires original speech capability");
+    result.push(projection("speech", ["speech"], input.speech.selection));
+  }
+  const shots = input.authoring?.shots ?? [{ visual_kind: input.authoring?.visual_kind ?? "image" }];
+  for (const shot of shots) {
+    if (shot.visual_kind === "graphic" || "source" in shot && shot.source || "source_artifact" in shot && shot.source_artifact || "source_work" in shot && shot.source_work) continue;
+    const selected = "selection" in shot && shot.selection ? shot.selection : "mode" in input.visual ? undefined : input.visual;
+    if (!selected) throw Error("Generated shot requires original capability selection");
+    result.push(projection("visual", [shot.visual_kind], selected));
+  }
+  return result;
+}
+
 export function projectAgentExecutionCapabilities(
   execution: AgentExecutionRequestV1,
 ): readonly AgentExecutionCapabilityProjection[] {
@@ -47,25 +65,30 @@ export function projectAgentExecutionCapabilities(
     case "standard":
       return Object.freeze([
         projection("text", ["text"], execution.input.text_selection),
-        projection("speech", ["speech"], execution.input.speech.selection),
-        ...("mode" in execution.input.visual
-          ? []
-          : [projection("visual", ["image", "video"], execution.input.visual)]),
+        ...authoredCapabilities(execution.input),
       ]);
     case "batch":
       return Object.freeze([
         projection("text", ["text"], execution.input.configuration.text_selection),
-        projection("speech", ["speech"], execution.input.configuration.speech.selection),
-        projection("visual", ["image", "video"], execution.input.configuration.visual),
+        ...authoredCapabilities(execution.input.configuration),
       ]);
     case "asset-based":
       return Object.freeze([
         projection("analysis", ["vision"], execution.input.analysis_selection),
         projection("text", ["text"], execution.input.text_selection),
-        projection("speech", ["speech"], execution.input.speech.selection),
-        ...(execution.input.animation.mode === "provider"
-          ? [projection("animation", ["video"], execution.input.animation.selection)]
-          : []),
+        ...(execution.input.speech ? [projection("speech", ["speech"], execution.input.speech.selection)] : []),
+        ...(execution.input.authoring?.shots
+          ? execution.input.authoring.shots.flatMap(shot => {
+            const asset = shot.source ? execution.input.assets.find(asset => canonicalCreationValue(asset.resource) === canonicalCreationValue(shot.source)) : undefined;
+            if (shot.source && !asset) throw Error("Asset shot source is not selected");
+            if (asset) {
+              const strategy = resolveAssetShotStrategy(asset, shot, execution.input.animation);
+              return strategy.kind === "animate" ? [projection("animation", ["video"], strategy.selection)] : [];
+            }
+            const animation = resolveAssetShotAnimation(shot, execution.input.animation);
+            return animation.mode === "provider" ? [projection("animation", ["video"], animation.selection)] : [];
+          })
+          : execution.input.animation.mode === "provider" ? [projection("animation", ["video"], execution.input.animation.selection)] : []),
       ]);
     case "digital-human":
       return Object.freeze([

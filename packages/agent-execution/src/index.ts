@@ -120,4 +120,35 @@ export {
   type AgentCapabilityRunResult,
 } from "./capability-runner.js";
 
-export { runAgentCli, type AgentCliIo } from "./cli.js";
+export { runAgentCli, creationCliSchemas, type CreationCliCommand, type CreationCliRequest, type CreationCliHost, type CreationCliStatus, type AgentCliIo } from "./cli.js";
+
+export {
+  CreationRunner, resolveCreationOperationPayload,
+  type CreationRunnerDependencies, type CreationRunInput, type CreationRunResult,
+  type CreationResourceContextPort, type CreationContextBudgetPort,
+} from "./creation-runner.js";
+export { type AgentCommandReconciliation } from "./command-registry.js";
+export {
+  CreationRequestPreconditionError,
+  assertCreationDocumentRequestPreconditions,
+  assertCreationEditRequestPreconditions,
+  assertCreationPolicyRequestPreconditions,
+  assertCreationReviewRequestPreconditions,
+  projectCreationCurrentWork,
+  projectCreationJournalPage,
+  type CreationCurrentWorkProjectionOptions,
+  type CreationDocumentRequestPreconditions,
+  type CreationEditRequestPreconditions,
+  type CreationJournalProjectionOptions,
+  type CreationPolicyRequestPreconditions,
+  type CreationRequestPreconditionErrorCode,
+  type CreationReviewRequestPreconditions,
+} from "./creation-view.js";
+export { CreationController, type CreationControllerDependencies, type CreationPlanApprovalIntent } from "./creation-controller.js";
+export { CreationAuxiliaryModelCalls, type CreationAuxiliaryModelCallsOptions } from "./creation-auxiliary-model-calls.js";
+
+export { createHostWorkspaceCommandDefinitions, type HostWorkspaceCommandPort } from "./host-workspace-commands.js";
+
+export {type CreationPhaseFeedbackPort,type CreationPhaseFeedbackReceipt} from "./creation-phase-feedback.js";
+
+export { verifyCreationConversationAction } from "./creation-conversation-authority.js";

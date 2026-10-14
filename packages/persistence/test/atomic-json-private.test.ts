@@ -34,7 +34,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import {
+  asStorageFailure,
   readPrivateAtomicJson,
+  storageFailureRecord,
   writeAtomicCanonicalJson,
 } from "../src/atomic-json.js";
 
@@ -52,6 +54,19 @@ async function temporaryRoot(): Promise<string> {
 }
 
 describe("private atomic JSON reads", () => {
+  it("retains the original storage cause privately while keeping public errors sanitized", () => {
+    const original = Object.assign(Error("private filesystem location"), { code: "ENOSPC" });
+    const failure = asStorageFailure(original);
+    expect(failure.cause).toBe(original);
+    expect(asStorageFailure(failure)).toBe(failure);
+    expect(failure.message).not.toContain(original.message);
+    expect(Object.keys(failure)).not.toContain("cause");
+    expect(storageFailureRecord()).toEqual({
+      code: "STORAGE_FAILED", message: failure.message, retryable: false,
+    });
+    expect(JSON.stringify(storageFailureRecord())).not.toContain(original.message);
+  });
+
   it("accepts only an exact private 0600 authority", async () => {
     const root = await temporaryRoot();
     const target = join(root, "private.json");

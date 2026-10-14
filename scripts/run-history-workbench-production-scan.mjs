@@ -17,6 +17,7 @@ export async function scanHistoryWorkbenchProductionSources(repositoryRoot, opti
   const root = resolve(repositoryRoot);
   const scanBaseline = options.scanBaseline ?? scanHistoryStorageProductionSources;
   await scanBaseline(root);
+  const readText = options.readText ?? ((path) => readFile(path, "utf8"));
 
   const rendererRoot = join(
     root,
@@ -38,11 +39,14 @@ export async function scanHistoryWorkbenchProductionSources(repositoryRoot, opti
   );
   const [rendererFiles, utilityFiles, mainSource, preloadSource, workspace] =
     await Promise.all([
-      readSources(rendererRoot),
-      readSources(utilityHistoryRoot),
-      readFile(join(root, "apps", "desktop", "src", "main", "index.ts"), "utf8"),
-      readFile(join(root, "apps", "desktop", "src", "preload", "api.ts"), "utf8"),
-      readFile(join(root, "pnpm-workspace.yaml"), "utf8"),
+      readSources(rendererRoot, readText),
+      Promise.all([
+        readSources(utilityHistoryRoot, readText),
+        readSources(join(root, "packages", "node-engine", "src", "internal", "utility", "history"), readText),
+      ]).then((groups) => groups.flat()),
+      readText(join(root, "apps", "desktop", "src", "main", "index.ts")),
+      readText(join(root, "apps", "desktop", "src", "preload", "api.ts")),
+      readText(join(root, "pnpm-workspace.yaml")),
     ]);
 
   assertRendererSources(rendererFiles, root);
@@ -73,7 +77,7 @@ function assertRendererSources(files, repositoryRoot) {
     const imports = [...file.source.matchAll(/from\s+["']([^"']+)["']/gu)]
       .map((match) => match[1]);
     if (imports.some((specifier) =>
-      /(?:^|\/)(?:main|utility)(?:\/|$)|(?:^|\/)persistence(?:\/|$)|@onepix\/persistence/u
+      /(?:^|\/)(?:main|utility)(?:\/|$)|(?:^|\/)persistence(?:\/|$)|@onepix\/(?:persistence|node-engine)(?:\/|$)/u
         .test(specifier)
     )) {
       throw new Error(
@@ -98,7 +102,7 @@ function assertHistoryApi(source) {
     /\n  history:\s*\{([\s\S]*?)\n  \};\n  providers:/u,
   )?.[1];
   const implementationBlock = source.match(
-    /\n    history:\s*Object\.freeze\(\{([\s\S]*?)\n    \}\),\n    library:/u,
+    /\n    history:\s*Object\.freeze\(\{([\s\S]*?)\n    \}\),\n    taskResources:\s*Object\.freeze/u,
   )?.[1];
   if (interfaceBlock === undefined || implementationBlock === undefined) {
     throw new Error("History Workbench strict History Preload surface is missing");
@@ -165,15 +169,15 @@ function assertNoPythonHistoryRuntime(files, repositoryRoot) {
   }
 }
 
-async function readSources(root) {
+async function readSources(root, readText) {
   const entries = await readdir(root, { withFileTypes: true });
   const files = [];
   for (const entry of entries) {
     const path = join(root, entry.name);
     if (entry.isDirectory()) {
-      files.push(...await readSources(path));
+      files.push(...await readSources(path, readText));
     } else if ([".ts", ".tsx"].includes(extname(entry.name))) {
-      files.push({ path, source: await readFile(path, "utf8") });
+      files.push({ path, source: await readText(path) });
     }
   }
   return files;

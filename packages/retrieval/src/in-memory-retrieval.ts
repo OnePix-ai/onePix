@@ -73,10 +73,17 @@ export class DeterministicTokenRetriever implements Retriever {
       const parsed = snapshotRetrievalQueryInput(query);
       const queryTokens = new Set(tokenizeRetrievalText(parsed.query));
       if (queryTokens.size === 0) return Object.freeze([]);
-      const rawDocuments = await this.#documents.list({
+      const exactIds=parsed.admitted_chunks?.map(proof=>proof.chunk_id)??parsed.chunk_ids;
+      const rawDocuments = exactIds === undefined ? await this.#documents.list({
         limit: MAX_MEMORY_QUERY_LIMIT,
         scopes: parsed.scopes,
-      });
+      }) : await Promise.all(exactIds.map(async id => {
+        const document = await this.#documents.get(id);
+        if (!document || document.id !== id || !parsed.scopes.includes(document.scope)) throw retrievalBoundaryError();
+        const proof=parsed.admitted_chunks?.find(proof=>proof.chunk_id===id);
+        if(proof&&(document.document_id!==proof.document_id||document.source_sha256!==proof.source_sha256||document.display_label!==proof.display_label||document.scope!==proof.scope||document.content_sha256!==proof.content_digest||new TextEncoder().encode(document.content).byteLength!==proof.byte_length))throw retrievalBoundaryError();
+        return document;
+      }));
       const documents: RetrievalDocumentV1[] = [];
       for (const rawDocument of rawDocuments) {
         const document = snapshotRetrievalDocumentInput(rawDocument);

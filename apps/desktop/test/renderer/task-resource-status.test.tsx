@@ -171,3 +171,9 @@ describe("TaskResourceStatus", () => {
       .toBeDefined();
   });
 });
+
+it("shows missing planning coverage alongside retained measured counters",async()=>{
+ renderStatus(async()=>usage({planning_measurements:"unavailable"}));
+ await waitFor(()=>expect(screen.getByText("规划阶段的测量数据不可用；仅显示已记录的数据")).toBeTruthy());
+ expect(screen.getByLabelText("请求次数").textContent).toContain("12");
+});

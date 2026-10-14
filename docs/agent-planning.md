@@ -1,193 +1,222 @@
-# Agent-native Generation
+# Agent creation and resources
 
-onePix provides **Direct** and **Agent** as peer creation entrances.
-Direct accepts explicit parameters. Agent accepts an outcome, reviewed local
-context, constraints, and a bounded budget. Both entrances converge on the
-same typed deterministic Pipeline; Agent execution is an orchestration layer,
-not a second media runtime.
+onePix preserves manual one-click creation and the existing plan-review-approve
+path, and adds interactive creation within the current forms, conversation and
+preview surfaces. Desktop Utility and the delivered CLI use the same
+`@onepix/node-engine` host, creation services, JSON stores, resource owners and
+deterministic media kernel. Agent decisions are admitted above that kernel.
 
-## Execution model
+## Creation policies and work
+
+| Policy | User interaction | Execution boundary |
+| --- | --- | --- |
+| Direct | Submit an outcome and receive completed work, with no mandatory plan or stage review | Execute within the admitted request and finite allowance |
+| Plan review | Review or revise a concrete saved plan, then approve that exact revision and bundle | Run the approved scope continuously without adding mandatory stage confirmations |
+| Interactive | Review previews and give repeated feedback at the stages selected by the review policy | Confirm the current task/document/review identity before advancing a required review |
+
+Manual parameters and Agent direct are distinct entrances with the same media
+owners. Shared versioned work documents retain the brief, script, shots,
+timeline, artifacts, source links and selected resource pins. Feedback, edits,
+undo/redo and continuation use expected revisions. A permitted policy change
+preserves existing work, artifacts and receipts; it does not manufacture a
+confirmation or automatically create a new video.
+
+Ordinary conversation can perform authorized resource, file and research
+maintenance during a waiting script review, at a matching current rough-cut
+review, and after completion. It retains the current work/review and sends the
+actual tool result into the next model turn. Stage confirmation and feedback
+remain guarded by the current task/document/review and selected run; policy,
+composition edits and other settings retain their own activity guards.
+
+## Shared architecture
 
 ```text
-Agent goal -> reviewed plan -> root approval
-           -> manager Agent -> bounded worker task
-           -> admitted command -> deterministic Pipeline
-           -> verified artifact/evidence -> completion
+User intent and selected policy
+  -> durable work / conversation / exact plan
+  -> model decision + original intent admission
+  -> registered resource, workspace or research owner
+     or admitted Pipeline request
+  -> deterministic media kernel + original receipts
+  -> persisted work and verified preview / output
 ```
 
-The Utility process owns the canonical Agent run ledger, scheduling, retries,
-cancellation, command observations, and completion checks. Model adapters may
-return structured decisions but never receive direct Pipeline, filesystem,
-Provider-secret, Electron, or FFmpeg authority.
+Domain, application, pipeline, model-port and Agent contracts do not depend on
+Electron, React, provider SDKs or concrete storage. Renderer uses typed preload
+ports and cannot access Node, arbitrary IPC, Provider secrets, unrestricted
+files or FFmpeg. Host adapters supply those services to the shared Node engine;
+models receive bounded capabilities and results rather than host authority.
+JSON task artifacts remain the source of truth.
 
-The manager selects only ready tasks and decides whether to delegate, request
-approval, finish, or fail. Each worker receives one task, one versioned Skill,
-an explicit command allowlist, allocated write paths, and bounded turns and
-retries. A worker can request one command per turn; it cannot create workers,
-change permissions, approve itself, or bypass the command registry.
+A bounded manager/worker command graph is an execution mechanism for admitted
+plans, rather than a mandatory review entrance for every creation or ordinary
+message. Pipeline internals become commands only through a stable schema and
+an owned application port. Capability and resource catalogs are versioned,
+filtered and paginated; their counts are not a product contract.
 
-The desktop's approved execution boundary currently compiles each reviewed
-creation request into one manager delegation to one workflow worker. The same
-orchestrator accepts dependency graphs with multiple workers, so additional
-decomposition does not require a second execution architecture.
+## Four resource roles
 
-## Skills, commands, and configuration
+| Resource | Purpose | Publication and use |
+| --- | --- | --- |
+| Style | Presentation and supported per-shot authoring recipes | Validate the current style/recipe, then resolve the exact selected resource revision |
+| Knowledge | Source evidence for content and retrieval | Validate the source-backed resource and retain provenance with its content |
+| Memory | Stable preferences grounded in genuine user evidence | Validate the original scope/content before publication and default use |
+| Skill | A bounded method with declared capabilities | Compile and validate, then obtain the required execution/judgement evidence before publication |
 
-Built-in Skills are bounded executable policies. Core creation and
-configuration Skills include:
+Existing Styles, Knowledge, Memory and Skill settings entries share the same
+owners as Agent commands. Authorized conversation can read full paginated
+content, create and update custom resources, manage clone/trash/restore and
+select defaults through the current typed lifecycle. A candidate, a validated
+published resource, an enabled default and a resource actually used by a work
+are distinct states. Publication and enablement still require the corresponding
+validation and authority; a model saying that validation succeeded is not proof.
 
-- `script-to-video@1.0.0`
-- `asset-based@1.0.0`
-- `digital-human@1.0.0`
-- `image-to-video@1.0.0`
-- `action-transfer@1.0.0`
-- `batch@1.0.0`
-- `configuration-management@1.0.0`
-- `library-management@1.0.0`
+System resources are read-only. Built-in Skill visibility does not imply
+protected execution is enabled: its immutable package reference needs the
+required original protected trial proof. Skills do not carry arbitrary scripts,
+entrypoints or new permissions. Project/global scopes, revision conflicts and
+historical selected pins remain enforced. A later default affects eligible new
+work without rewriting an already confirmed document. History can derive a
+typed creation preset from a similar task; it is not another mutable template
+resource authority.
 
-Every Skill declares its allowed commands, required completion artifact kinds,
-worker role, turn ceiling, and retry ceiling. Skills remain immutable JSON and
-cannot contain executable code, scripts, entrypoints, or automatic activation.
-The eleven-command catalog is deliberately bounded:
+## Versioned authority and budgets
 
-| Command | Effect | Boundary |
-|---|---|---|
-| `pipeline.execute@1.0.0` | External cost and artifact writes | Starts one typed request through the existing Pipeline start port |
-| `workspace.list@1.0.0` | Read only | Lists bounded entries in one run workspace |
-| `workspace.read-text@1.0.0` | Read only | Reads bounded UTF-8 text with digest and truncation evidence |
-| `workspace.write-text@1.0.0` | Local write | Atomically writes bounded UTF-8 text to a preallocated path |
-| `render-style.list/create/update/remove@1.0.0` | V2 semantic style read/write (`spec` + `intent`) | Utility-owned render-style service |
-| `library.read/draft-upsert/change-request@1.0.0` | Bounded library read/draft/proposal | Utility-owned Library service |
+Every effect binds the original task/work, user message or approved plan,
+request digest, model decision, continuation, operation and receipt. Host
+admission validates the latest permitted intent and owner before dispatch and
+again at commit. Conversation journals persist before effects. Nested tools and
+auxiliary Skill execution/judgement share their original cumulative parent
+allowance; adding a message or restarting does not replenish it.
 
-## External web research
+Current v2 active-time policy records original dispatch reservations. A
+workspace action's fixed deadline derives from its unique original
+`execution.time.reserve` timestamp and reserved duration, matched against its
+call/tool/continuation/accounting and recorded policy. It is not a new
+`now + timeout` grant. Execution and commit require a still-valid unsettled
+reservation; lookup may read the original settled or retained record without
+reserving or dispatching a new effect. Existing records without that v2 policy
+keep their recorded deadline semantics. Waiting for a stage review pauses active
+execution accounting; resuming starts the next interval without charging the
+review wait.
 
-Research-dependent goals can select the reviewed `web-research`,
-`browser-research`, `research-synthesis`, `exa-search-connector`, and
-`tavily-search-connector` Skill Bundle V2 policies. The model requests only the
-provider-neutral `web.search@1.0.0` command; the enabled Exa/Tavily order is
-captured for that planning run and executed through a onePix-owned bridge. This
-works even when the planning model Provider has no managed web-search tool.
+UNKNOWN outcomes retain their original operation identity and reserved charge.
+Recovery performs original lookup/reconciliation only, with no duplicate
+submission, new allowance or invented successful terminal. Original model,
+Provider snapshot, resource selection, root identity and receipt bindings stay
+attached to the task. Explicit cancellation is a separate authorized action.
 
-Users configure their own connector keys under **Settings → Search services**.
-Keys are encrypted with Electron `safeStorage`, are never readable back by the
-Renderer, and never enter Skill text, Agent context, bridge messages, activities,
-or logs. Search results are normalized to bounded source IDs, canonical HTTPS
-URLs, snippets, dates, and content digests before the research worker can use
-them. Only enabled, configured connectors are admitted; changing settings does
-not broaden an in-flight planning run.
+## Files and research
 
-When a selected source requires authentication, onePix shows the same isolated,
-task-scoped research page in a visible window with a login prompt. The user alone
-interacts with credential fields. After the login affordance disappears, the
-window hides, onePix captures a sanitized snapshot, and the same live planning
-task continues automatically. Downloads, permissions, popups, Node access, and
-non-public network targets remain denied; the ephemeral browser storage is
-cleared when the page closes or the task is cancelled. Authenticated state is
-not restored across an app or Utility restart.
+The model chooses a useful operation; workspace/resource owners decide whether
+it is permitted. Typed workspace operations cover list/stat/search/read,
+write/patch/mkdir, copy/move, trash/restore, import and export. Grants constrain
+registered roots, native root identity, readable/writable/protected prefixes,
+operations, deadlines and byte/operation limits. Paths are normalized; traversal,
+absolute paths, symlinks, devices and unallocated writes are refused. Text
+commands are bounded UTF-8 operations, with expected digests for mutation and
+original byte/digest receipts. Media uses task artifact/publication owners.
 
-The configuration resource families are render styles, Memory, Knowledge, and
-Skills. Task templates are intentionally absent: history can derive a typed,
-revalidated creation preset from a similar task without creating another
-mutable configuration authority. One Utility-owned configuration service is the mutation
-boundary shared by manual RPC and Agent commands; neither owns an independent
-write path. The configuration Agent is composed in Utility, but this increment
-adds no conversational settings IPC or UI.
+Registered `web.search` and browser owners can search, open/read/follow or click
+sanitized observations, capture screenshots, import permitted downloads and
+close a task-scoped page. Collected bytes become task resources and scoped
+workspace imports with SHA, source URL and rights/provenance status. A failed
+expected digest is a typed failure fed to the following model; it does not turn
+an unverified import into success. Collected provenance and a source URL actually
+shown in the final conversation reply are separate facts.
 
-Configuration planning is proposal-before-effect: bounded catalog snapshots are
-translated into an exact typed DAG, its digest and budget receive root approval,
-and deterministic manager/workers execute only that frozen plan. There is no
-arbitrary workflow synthesis and no mid-run approval-resume claim.
+Users configure connector credentials in Settings → Search services. Renderer
+cannot read them back; they do not enter Skill text or model context. Research
+uses admitted connector/browser capabilities and bounded source observations,
+not a Provider's implicit managed browser. Arbitrary downloads, non-public
+network destinations, popups, permissions and Node access remain denied.
+Permitted downloads go through the registered import owner and its validation.
+When authentication is required, the user alone enters credentials in the
+isolated visible research page. Ephemeral authenticated state is cleared on
+close/cancellation and is not restored across an app or Utility restart.
 
-Pipeline nodes remain deterministic internals. A node becomes an Agent command
-only when it has a stable schema, a useful standalone result, and an owned
-application port.
+## Completion and recovery
 
-## File authority
+A model's completion reply is not sufficient media evidence. The original
+kernel, resource and publication owners validate actual outputs and receipts;
+preview/output references retain task, artifact and digest identity. Material
+request dimensions respect the admitted Provider capability separately from the
+final video output dimensions. Supported per-shot recipes are prepared into the
+draft before its review; final production preserves that reviewed document and
+its locks instead of silently replacing it with later defaults.
 
-AI decides whether a file operation is useful; deterministic code decides
-whether it is permitted. The manager schedules work and a worker requests the
-file command. No model receives a raw filesystem object.
+Current recovery restores the original task, checkpoint, request, Provider
+snapshot and receipt owner. A successful intermediate media receipt plus a
+nonterminal checkpoint is distinct from reopening a completed video. Accepted
+work and native children are joined at their original close boundary; an early
+exit or a missing callback cannot be relabelled as successful drain. Corrupt,
+unknown or incompatible local records and user source/media are preserved;
+startup does not replace them with fabricated empty success.
 
-- Paths are normalized relative to one trusted run root.
-- Absolute paths, traversal, backslashes, symlinks, devices, and unallocated
-  writes are rejected.
-- Reads and writes are UTF-8 and limited to 256 KiB.
-- Writes use a sibling temporary file, `fsync`, and atomic rename.
-- Command cancellation and keyed idempotency are enforced at the registry.
-- Media outputs stay in the artifact store; workspace files are for JSON task
-  artifacts, scripts, subtitles, manifests, reports, and explicit exports.
+## Delivered CLI
 
-## Approval and completion
-
-The plan review is the root authorization for the declared workflow and budget.
-Safe local reads may proceed inside the grant. Creates, updates, removes, and
-draft writes require exact root approval. Library activate, disable, delete,
-and restore actions stay change requests requiring explicit human handling.
-
-| Operation | Approval boundary |
-|---|---|
-| Read | Within the approved grant |
-| Create/update/remove/draft write | Exact root approval for the typed command bundle |
-| Library activate/disable/delete/restore | Change request and explicit human handling |
-
-The model saying “done” is not sufficient. The orchestrator finishes only when
-all tasks succeeded, required artifact kinds exist, worker artifacts pass the
-deterministic verifier, and the manager's completion set matches persisted
-results. Invalid decisions, denied commands, budget exhaustion, failed quality
-checks, and cancellation fail closed.
-
-## Local enablement
-
-Agent creation requires an enabled text Provider profile. If none is available,
-the Agent entrance reports unavailable and Direct remains usable.
-
-The deterministic fixture runtime is enabled only when all three conditions
-hold:
-
-1. execution mode is `development`;
-2. `ONEPIX_E2E_TEST_MODE=1`;
-3. `ONEPIX_AGENT_CREATION_FIXTURE=1`.
-
-Packaged builds ignore the fixture flags.
-
-## Context and recovery
-
-Local documents are ingested, chunked, and retrieved deterministically. Context
-is scoped and user-controlled; deleting a document removes its retrieval index.
-The planning model sees bounded retrieved content as untrusted reference data.
-
-Agent planning sessions are persisted under the user-data root. An
-`awaiting_approval` plan is replayed and revalidated after restart; stale plans
-must be revised. Agent execution uses strict `AgentRunV1` JSON snapshots, stored
-before observable events. Terminal and `awaiting_approval` states persist even
-when no event is emitted; IDs, observations, and event ordering remain
-deterministic.
-
-Successful runs may settle durable learning only after two distinct successful
-runs have the same trusted structural facts. Only Memory may become active;
-Knowledge remains disabled and Skills remain draft/declarative. Stored evidence
-excludes prompts, content, secrets, paths, and raw command inputs.
-
-## CLI boundary
-
-The repository CLI exposes the reviewed catalog and validates an
-`AgentRunRequestV1` JSON request.
-It never runs a Provider, Pipeline, shell command, or filesystem effect:
+The repository entry uses the shared host through strict current creation
+command schemas. Validation reads a bounded request without host effects:
 
 ```bash
-pnpm agent:cli capabilities
-pnpm agent:cli validate path/to/run-request.json
+pnpm agent:cli validate create path/to/create-request.json
+pnpm agent:cli validate inspect path/to/inspect-request.json
 ```
+
+`create` wraps `{ "kind": "agent" | "manual", "request": ... }`; the inner
+request is the current typed creation contract. `approve` additionally binds
+`expected_plan_id` and `expected_bundle_digest`. Other requests use their current
+command-specific schema and expected revisions, not the obsolete
+`AgentRunRequestV1` CLI shape.
+
+With an explicitly configured installation, actual commands execute through
+current services:
+
+```bash
+pnpm agent:cli --host path/to/installation.json capabilities
+pnpm agent:cli --host path/to/installation.json inspect path/to/inspect-request.json
+```
+
+Supported names are `capabilities`, `start`, `inspect`, `create`, `generate`,
+`approve`, `register-root`, `resources`, `resource-read`, `resource-resolve`,
+`export`, `feedback`, `continue`, `edit`, `undo`, `redo`, `confirm-review`,
+`select-policy` and `cancel`. Capabilities accept an optional paginated request
+with `schema_version: 1`, `cursor` and `limit` (1–100). Resource reads are paged;
+resolve still enforces current resource validity.
+
+The versioned installation specifies absolute `onePixRoot`, `resourcesRoot`,
+`nativeFsGuardResourcesRoot`, `repositoryRoot`, `documentRuntimeRoot` and
+`executionMode`. Optional rendering requires explicit installed Chromium
+`render.executablePath` and host `render.assetsRoot`; it is not an implicit
+browser download. Host options precede the command. Optional `--credential-fd`
+accepts an inherited descriptor supplied by the invoking process for ephemeral,
+purpose/profile/snapshot-bound credentials. The CLI does not decrypt Electron
+safeStorage or write those credentials to disk. Standalone external search and
+browser research are unavailable; Desktop supplies its research adapters.
+
+| Status | Exit code |
+| --- | --- |
+| Ready / completed | 0 |
+| Awaiting exact plan approval | 10 |
+| Awaiting stage review | 11 |
+| Pending | 12 |
+| Unknown / interrupted observation or incomplete drain | 13 |
+| Invalid request / conflict / unavailable / failed | 2 / 3 / 4 / 5 |
+
+Without `--host`, execution reports unavailable, including `capabilities`.
+Validation remains available. Unknown is an observation outcome, not permission
+to redispatch the original operation. See the
+[current CLI schemas](../packages/agent-execution/src/cli.ts) and
+[standalone installation contract](../packages/node-engine/src/standalone.ts).
 
 ## Verification
 
-Focused checks:
-
-```bash
-CI=1 pnpm exec vitest run packages/agent-execution/test
-CI=1 pnpm agent-skills:check
-CI=1 pnpm typecheck
-```
+During development, run the smallest causal failure and its direct regression
+set, strict TypeScript and a necessary current build when runtime changes.
+Focused real entry evidence uses controlled external seams while retaining the
+actual app, stores, owners, kernel, receipts and playback. This proves only that
+recorded boundary, not general-model reasoning, public DNS/TLS, billing,
+Windows, one-minute visual quality or release acceptance. Fixture switches are
+restricted to their development/test admission and ignored by packaged builds.
 
 Production scans continue to reject Agent SDK imports outside the runtime
 adapter, executable Skill manifests, and execution authority outside Utility.

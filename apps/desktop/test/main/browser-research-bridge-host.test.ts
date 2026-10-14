@@ -69,6 +69,7 @@ describe("BrowserResearchBridgeHost", () => {
         request: { schema_version: 1, url: "https://example.com/" },
         type: "open",
       },
+      sequence: 1,
       request_id: `browser_${"a".repeat(32)}`,
       schema_version: 1,
     });
@@ -77,6 +78,7 @@ describe("BrowserResearchBridgeHost", () => {
     expect(service.open).toHaveBeenCalledOnce();
     expect(port.outbound[0]).toEqual({
       operation: "open",
+      sequence: 1,
       request_id: `browser_${"a".repeat(32)}`,
       result: snapshot,
       schema_version: 1,
@@ -100,12 +102,13 @@ describe("BrowserResearchBridgeHost", () => {
         request: { schema_version: 1, url: "https://example.com/" },
         type: "open",
       },
+      sequence: 1,
       request_id: requestId,
       schema_version: 1,
     };
     port.emitMessage(request);
     await vi.waitFor(() => expect(receivedSignal).toBeDefined());
-    port.emitMessage({ request_id: requestId, schema_version: 1, type: "cancel" });
+    port.emitMessage({ request_id: requestId, sequence: 1, schema_version: 1, type: "cancel" });
     expect(receivedSignal?.aborted).toBe(true);
 
     port.emitMessage(request);
@@ -124,12 +127,14 @@ describe("BrowserResearchBridgeHost", () => {
         request: { schema_version: 1, url: "https://example.com/" },
         type: "open",
       },
+      sequence: 1,
       request_id: `browser_${"d".repeat(32)}`,
       schema_version: 1,
     });
     await vi.waitFor(() => expect(port.outbound).toHaveLength(1));
     expect(port.outbound[0]).toEqual({
       error: { code: "unsafe_url", message: "Browser research operation failed" },
+      sequence: 1,
       request_id: `browser_${"d".repeat(32)}`,
       schema_version: 1,
       status: "failed",

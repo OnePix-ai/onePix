@@ -1,43 +1,28 @@
-import { mkdir, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+
 
 import {
-  _electron,
   expect,
   test,
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
-import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
+import { launchCleanupElectron } from "./support/configuration-cleanup-electron-evidence.js";
 
-const require = createRequire(import.meta.url);
-const electronExecutable = require("electron") as string;
-const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 interface Runtime {
   readonly application: ElectronApplication;
   readonly page: Page;
+  close(): Promise<void>;
 }
 
 async function launchRuntime(
   profilePath: string,
   errors: string[],
 ): Promise<Runtime> {
-  const application = await _electron.launch({
-    args: onePixElectronArgs(profilePath, [
-      "--force-color-profile=srgb",
-    ]),
-    chromiumSandbox: true,
-    cwd: repositoryRoot,
-    executablePath: electronExecutable,
-    env: {
-      ...process.env,
-      ONEPIX_E2E_TEST_MODE: "1",
-    },
-    timeout: 20_000,
-  });
+  const original = await launchCleanupElectron(profilePath);
+  const application = original.application;
   try {
     const page = await application.firstWindow({ timeout: 20_000 });
     page.on("console", (message) => {
@@ -57,9 +42,9 @@ async function launchRuntime(
         return false;
       }
     })).toBe(true);
-    return { application, page };
+    return { application, page, close: original.close };
   } catch (error) {
-    await application.close().catch(() => undefined);
+    await original.close();
     throw error;
   }
 }
@@ -97,11 +82,9 @@ async function systemLocale(page: Page): Promise<"en-US" | "zh-CN"> {
 }
 
 test("persists bilingual preferences and hands an exact render style to Quick Create", async ({}, testInfo) => {
-  test.setTimeout(120_000);
-  const profilePath = testInfo.outputPath("localization-template-profile");
+  test.setTimeout(240_000);
+  const profilePath = testInfo.outputPath(`localization-template-${randomUUID()}`);
   const errors: string[] = [];
-  await rm(profilePath, { force: true, recursive: true });
-  await mkdir(profilePath, { recursive: true });
 
   let runtime: Runtime | undefined;
   try {
@@ -109,7 +92,7 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await selectPreference(runtime.page, 1, "en-US", "en-US");
     await expect(runtime.page.getByRole("main", { name: "onePix workbench" }))
       .toBeVisible();
-    await runtime.application.close();
+    await runtime.close();
     runtime = undefined;
 
     runtime = await launchRuntime(profilePath, errors);
@@ -117,10 +100,10 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await selectPreference(runtime.page, 2, "zh-CN", "zh-CN");
     await runtime.page.locator(".new-task-button").click();
     await runtime.page.getByRole("switch", { exact: true, name: "手动参数" }).click();
-    await runtime.page.getByRole("button", { exact: true, name: "渲染样式" }).click();
+    await runtime.page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "样式" }).click();
     await expect(runtime.page.getByRole("heading", { exact: true, name: "渲染样式" }))
       .toBeVisible();
-    await runtime.application.close();
+    await runtime.close();
     runtime = undefined;
 
     runtime = await launchRuntime(profilePath, errors);
@@ -128,34 +111,45 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await expectPersisted(page, "zh-CN", "zh-CN");
     await page.locator(".new-task-button").click();
     await page.getByRole("switch", { exact: true, name: "手动参数" }).click();
-    await page.getByRole("button", { exact: true, name: "渲染样式" }).click();
+    await page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "样式" }).click();
     const template = await page.evaluate(async () => {
-      const selected = (await window.onePix.renderStyles.list()).builtins
-        .filter((candidate) => !candidate.hidden)
-        .sort((left, right) => left.displayName < right.displayName ? -1 : 1)[0];
-      if (selected === undefined) throw new Error("Visible template is missing");
-      return {
-        digest: selected.digest,
-        displayName: selected.displayName,
-        id: selected.id,
-        version: selected.version,
-      };
+      const reply = await window.onePix.taskResources.settings({ target: { kind: "workspace" }, action: { kind: "list", resource_kind: "style", query: "", lifecycle: "live" } });
+      if (reply.kind !== "settings" || reply.value.kind !== "list") throw Error("Current Style catalog unavailable");
+      const selected = reply.value.page.items.find(item => item.system_protected);
+      if (!selected || selected.ref.kind !== "style") throw Error("Protected current Style unavailable");
+      return { name: selected.name, ref: { ...selected.ref, kind: "style" as const } };
     });
-    await expect(page.getByRole("button", { name: `选择${template.displayName}` }))
-      .toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator(".preview-stage img")).toBeVisible();
-    await page.getByRole("button", {
-      exact: true,
-      name: `使用${template.displayName}`,
-    }).click();
-    await expect.poll(() => page.evaluate(() => window.location.hash))
-      .toBe("#tasks");
-    await expect(page.getByRole("button", { exact: true, name: "文案" }))
-      .toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByRole("combobox", { exact: true, name: "渲染样式" })).toHaveValue(
-      JSON.stringify([template.id, template.version, template.digest]),
-    );
+    await page.locator(".render-style-card-main").filter({ hasText: template.name }).first().click();
+    await page.locator(".typed-resource-editor").getByRole("button", { name: "预览与使用", exact: true }).click();
+    await expect.poll(() => page.evaluate(async ref => {
+      const reply = await window.onePix.taskResources.settings({ target: { kind: "workspace" }, action: { kind: "get", identity: { kind: "style", id: ref.id, scope: ref.scope } } });
+      if (reply.kind !== "settings" || reply.value.kind !== "get" || !reply.value.descriptor) return false;
+      const current = reply.value.descriptor;
+      return current.ref.digest === ref.digest && current.status.projection.state === "ready" && current.status.effective_ref?.digest === ref.digest;
+    }, template.ref), { timeout: 90_000 }).toBe(true);
+    const preview = page.getByTestId("style-preview-media").locator("video");
+    await expect(preview).toBeVisible({ timeout: 30_000 });
+    const decoded = await preview.evaluate(async video => {
+      if (!(video instanceof HTMLVideoElement)) throw Error("Actual Style preview is not a video element");
+      video.muted = true;
+      await video.play();
+      if (video.readyState < 2) await new Promise<void>((done, fail) => { video.addEventListener("loadeddata", () => done(), { once: true }); video.addEventListener("error", () => fail(Error("Current Kernel preview cannot decode")), { once: true }); });
+      video.pause();
+      const image = new Image();
+      await new Promise<void>((done, fail) => { image.onload = () => done(); image.onerror = () => fail(Error("Current Kernel thumbnail cannot decode")); image.src = video.poster; });
+      return { width: video.videoWidth, height: video.videoHeight, thumbnail_width: image.naturalWidth, duration: video.duration };
+    });
+    expect(decoded.width).toBeGreaterThan(0);
+    expect(decoded.height).toBeGreaterThan(0);
+    expect(decoded.thumbnail_width).toBeGreaterThan(0);
+    expect(decoded.duration).toBeGreaterThan(0);
+    await writeFile(testInfo.outputPath("current-style-preview.json"), JSON.stringify({ template, decoded }, null, 2) + "\n");
+    await page.screenshot({ path: testInfo.outputPath("current-style-preview.png") });
+    await page.locator(".typed-resource-editor").getByRole("button", { exact: true, name: "用于任务" }).click();
+    await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("#tasks");
+    await expect(page.locator(".agent-skill-tags").filter({ hasText: template.name })).toBeVisible();
 
+    await page.getByRole("switch", { exact: true, name: "手动参数" }).click();
     await page.getByRole("button", { exact: true, name: "批量" }).click();
     await expect(page.getByRole("textbox", { name: "主题列表" })).toBeVisible();
     expect(await application.evaluate(
@@ -169,7 +163,7 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await expect(page.getByRole("heading", { exact: true, name: "服务商" }))
       .toBeVisible();
     await selectPreference(page, 0, "system", expectedSystemLocale);
-    await application.close();
+    await runtime.close();
     runtime = undefined;
 
     runtime = await launchRuntime(profilePath, errors);
@@ -179,6 +173,6 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     )).toBe(1);
     expect(errors).toEqual([]);
   } finally {
-    await runtime?.application.close().catch(() => undefined);
+    await runtime?.close();
   }
 });

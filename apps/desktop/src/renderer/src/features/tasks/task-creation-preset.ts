@@ -104,7 +104,7 @@ function requirements(
     case "script":
       return [
         { capabilities: ["text"], selection: configuration.text_selection, slot: "script.text" },
-        { capabilities: ["speech"], selection: configuration.speech.selection, slot: "script.speech" },
+        ...(configuration.speech ? [{ capabilities: ["speech" as const], selection: configuration.speech.selection, slot: "script.speech" as const }] : []),
         ...(configuration.visual.mode === "provider"
           ? [{
             capabilities: ["image", "video"] as const,
@@ -117,7 +117,7 @@ function requirements(
       return [
         { capabilities: ["vision"], selection: configuration.analysis_selection, slot: "assets.analysis" },
         { capabilities: ["text"], selection: configuration.text_selection, slot: "assets.text" },
-        { capabilities: ["speech"], selection: configuration.speech.selection, slot: "assets.speech" },
+        ...(configuration.speech ? [{ capabilities: ["speech" as const], selection: configuration.speech.selection, slot: "assets.speech" as const }] : []),
         ...(configuration.animation.mode === "provider"
           ? [{ capabilities: ["video"] as const, selection: configuration.animation.selection, slot: "assets.animation" as const }]
           : []),

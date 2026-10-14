@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -13,22 +12,15 @@ import {
   type Page,
 } from "@playwright/test";
 import { productIdentity } from "@onepix/contracts";
-import { computeTemplateBundleDigest } from "@onepix/resources";
 
 import { trustedAppUrl } from "../../apps/desktop/src/main/security-policy.js";
-import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
+import { onePixElectronArgs, waitForInitializedTask, observeElectronProcess } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutablePath = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
 const electronLaunchTimeout = 30_000;
-const previewBundle = {
-  displayName: "E2E preview",
-  id: "onepix.320x180.static-e2e",
-  version: "1.0.0",
-} as const;
-
 async function expectedDesktopIdentity(): Promise<{
   readonly name: "onePix";
   readonly version: string;
@@ -66,7 +58,6 @@ interface ElectronFixtures {
   inputFilePath: string;
   page: Page;
   profilePath: string;
-  resourcesPath: string | undefined;
   runtimeLog: string[];
   standardPipelineFixtureCapabilities: boolean;
 }
@@ -81,68 +72,6 @@ interface MainDiagnosticsSnapshot {
   windowId: number | undefined;
 }
 
-async function writePreviewBundle(resourcesPath: string): Promise<void> {
-  const html = Buffer.from(
-    "<!doctype html><html><body><main data-onepix-field=\"title\">Preview</main></body></html>",
-  );
-  const htmlDigest = createHash("sha256").update(html).digest("hex");
-  const candidate = {
-    agentMetadata: {
-      compatibleInputs: [],
-      summary: "Production preview E2E fixture",
-      tags: ["fixture"],
-      visualTraits: ["deterministic"],
-    },
-    assets: [],
-    capabilities: { inputs: [], media: [] },
-    canvas: { dpr: 1, height: 180, width: 320 },
-    category: "static",
-    digest: undefined,
-    displayName: previewBundle.displayName,
-    entry: "index.html",
-    files: [
-      {
-        license: "Apache-2.0",
-        mediaType: "text/html",
-        path: "index.html",
-        sha256: htmlDigest,
-        size: html.byteLength,
-      },
-    ],
-    fonts: [],
-    hidden: false,
-    id: previewBundle.id,
-    parameters: {
-      title: { default: "Production preview", type: "string" },
-    },
-    schemaVersion: 1,
-    version: previewBundle.version,
-  };
-  const digest = await computeTemplateBundleDigest(candidate);
-  const blobDirectory = join(
-    resourcesPath,
-    "templates",
-    "blobs",
-    "sha256",
-    htmlDigest.slice(0, 2),
-  );
-  await mkdir(blobDirectory, { recursive: true });
-  await writeFile(join(blobDirectory, htmlDigest), html);
-  const manifestDirectory = join(
-    resourcesPath,
-    "templates",
-    "builtin",
-    previewBundle.id,
-    previewBundle.version,
-    digest,
-  );
-  await mkdir(manifestDirectory, { recursive: true });
-  await writeFile(
-    join(manifestDirectory, "manifest.json"),
-    `${JSON.stringify({ ...candidate, digest })}\n`,
-  );
-}
-
 const test = base.extend<ElectronFixtures>({
   inputFilePath: async ({}, use, testInfo) => {
     const inputFilePath = testInfo.outputPath("input.mp4");
@@ -155,9 +84,6 @@ const test = base.extend<ElectronFixtures>({
     await mkdir(profilePath, { recursive: true });
     await use(profilePath);
   },
-  resourcesPath: async ({}, use) => {
-    await use(undefined);
-  },
   runtimeLog: async ({}, use) => {
     await use([]);
   },
@@ -166,7 +92,6 @@ const test = base.extend<ElectronFixtures>({
   },
   electronApp: async ({
     profilePath,
-    resourcesPath,
     runtimeLog,
     standardPipelineFixtureCapabilities,
   }, use) => {
@@ -183,11 +108,9 @@ const test = base.extend<ElectronFixtures>({
         ...(standardPipelineFixtureCapabilities
           ? { ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1" }
           : {}),
-        ...(resourcesPath === undefined
-          ? {}
-          : { ONEPIX_E2E_RESOURCES_ROOT: resourcesPath }),
       },
     });
+    const flushObservation = observeElectronProcess(electronApp, profilePath);
     const stderr = electronApp.process().stderr;
     const captureStderr = (value: Buffer): void => {
       runtimeLog.push(value.toString("utf8"));
@@ -198,6 +121,7 @@ const test = base.extend<ElectronFixtures>({
     } finally {
       await electronApp.close().catch(() => undefined);
       stderr?.off("data", captureStderr);
+      await flushObservation();
     }
   },
   page: async ({ electronApp }, use) => {
@@ -205,30 +129,6 @@ const test = base.extend<ElectronFixtures>({
       timeout: electronLaunchTimeout,
     });
     await use(page);
-  },
-});
-
-const previewTest = test.extend({
-  resourcesPath: async ({}, use, testInfo) => {
-    const resourcesPath = testInfo.outputPath("preview-resources");
-    await mkdir(resourcesPath, { recursive: true });
-    await cp(
-      join(repositoryRoot, "resources", "workflows"),
-      join(resourcesPath, "workflows"),
-      { recursive: true },
-    );
-    await cp(
-      join(repositoryRoot, "resources", "skills"),
-      join(resourcesPath, "skills"),
-      { recursive: true },
-    );
-    await cp(
-      join(repositoryRoot, "resources", "compiled-skills"),
-      join(resourcesPath, "compiled-skills"),
-      { recursive: true },
-    );
-    await writePreviewBundle(resourcesPath);
-    await use(resourcesPath);
   },
 });
 
@@ -270,15 +170,14 @@ async function expectSecureLaunch(
       "batch",
       "health",
       "history",
-      "library",
       "project",
       "providers",
-      "renderStyles",
       "resource",
       "searchConnectors",
       "settings",
       "storage",
       "task",
+      "taskResources",
       "taskSession",
       "templates",
       "updates",
@@ -292,7 +191,7 @@ async function expectSecureLaunch(
     .locator('meta[http-equiv="Content-Security-Policy"]')
     .getAttribute("content");
   expect(effectiveMetaPolicy).toBe(
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: onepix-media: onepix-resource:; media-src 'self' onepix-media:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: onepix-media: onepix-project: onepix-resource:; media-src 'self' onepix-media: onepix-project:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'",
   );
   expect(effectiveMetaPolicy).not.toContain("'unsafe-inline'");
   const routedAppUrl = page.url();
@@ -459,62 +358,50 @@ async function expectContainedWorkbench(page: Page): Promise<void> {
   expect(geometry.textLength).toBeGreaterThan(50);
 }
 
-previewTest("renders a production template through Main, Utility, and the preview protocol", async ({
-  electronApp,
-  page,
-}) => {
-  previewTest.setTimeout(120_000);
+test("renders a protected semantic style through Main, Utility, and the preview protocol", async ({ electronApp, page }) => {
+  test.setTimeout(120_000);
   await expectSecureLaunch(electronApp, page);
-  await page.locator(".new-task-button").click();
-  await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
-  const template = page.locator("#tasks").getByRole("combobox", {
-    exact: true,
-    name: "Rendering style",
+  const style = await page.evaluate(async () => {
+    const response = await window.onePix.taskResources.settings({ target: { kind: "workspace" }, action: {
+      kind: "list", resource_kind: "style", query: "", lifecycle: "live",
+    } });
+    if (response.kind !== "settings" || response.value.kind !== "list") throw Error("Current style catalog unavailable");
+    const style = response.value.page.items.find(item => item.ref.id === "onepix-neutral");
+    if (!style) throw Error("Current protected style unavailable");
+    return style;
   });
-  await expect(template).toBeVisible();
-  await expect(
-    template.getByRole("option", { name: previewBundle.displayName }),
-  ).toBeAttached();
-
-  await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
-  await expect(page.getByRole("button", {
-    exact: true,
-    name: `Select ${previewBundle.displayName}`,
-  })).toHaveAttribute("aria-pressed", "true");
-
-  const previewRegion = page.getByRole("region", {
-    exact: true,
-    name: "Rendering style visual preview",
+  expect(style.system_protected).toBe(true);
+  await page.getByTestId("configuration-nav").getByRole("button", { name: "Styles", exact: true }).click();
+  await page.locator(".render-style-card-main").filter({ hasText: style.name }).first().click();
+  const form = page.locator(".typed-resource-editor");
+  await expect(form.getByLabel("Name", { exact: true })).toBeDisabled();
+  await form.getByRole("button", { name: "Preview and use", exact: true }).click();
+  const video = form.getByTestId("style-preview-media").locator("video");
+  await expect(video).toBeVisible({ timeout: 60_000 });
+  const playback = await video.evaluate(async element => {
+    const media = element as HTMLVideoElement;
+    media.muted = true;
+    await media.play();
+    const before = media.currentTime;
+    await new Promise(resolve => setTimeout(resolve, 500));
+    media.pause();
+    return { before, after: media.currentTime, duration: media.duration, width: media.videoWidth,
+      height: media.videoHeight, error: media.error?.code ?? null, src: media.currentSrc, poster: media.poster };
   });
-  const image = previewRegion.getByAltText(previewBundle.displayName, {
-    exact: true,
+  expect(playback).toMatchObject({ width: 1080, height: 1920, error: null,
+    src: expect.stringMatching(/^onepix-media:\/\//u), poster: expect.stringMatching(/^onepix-media:\/\//u) });
+  expect(playback.duration).toBeGreaterThan(0);
+  expect(playback.after).toBeGreaterThan(playback.before);
+  const current = await page.evaluate(async () => {
+    const response = await window.onePix.taskResources.settings({ target: { kind: "workspace" }, action: {
+      kind: "list", resource_kind: "style", query: "", lifecycle: "live",
+    } });
+    if (response.kind !== "settings" || response.value.kind !== "list") throw Error("Current style catalog unavailable");
+    return response.value.page.items.find(item => item.ref.id === "onepix-neutral");
   });
-  await expect(image).toHaveCount(1);
-  await expect(image).toBeVisible();
-  await expect
-    .poll(() =>
-      image.evaluate((element) => {
-        const candidate = element as HTMLImageElement;
-        return {
-          complete: candidate.complete,
-          height: candidate.naturalHeight,
-          src: candidate.src,
-          width: candidate.naturalWidth,
-        };
-      }),
-    )
-    .toEqual({
-      complete: true,
-      height: 180,
-      src: expect.stringMatching(
-        /^onepix-media:\/\/preview_[a-z0-9]{26}\/[a-f0-9]{64}\.png$/u,
-      ),
-      width: 320,
-    });
-  await expect(previewRegion.getByText("Rendering preview", { exact: true }))
-    .toHaveCount(0);
-  await expect(previewRegion.locator(".preview-stage"))
-    .not.toHaveAttribute("aria-busy", "true");
+  expect(current?.ref).toEqual(style.ref);
+  expect(current?.status.projection.state).toBe("ready");
+  expect(current?.status.projection.manifest_ref).toBeDefined();
 });
 
 test("closes the native main window without reporting cleanup failure", async ({
@@ -730,6 +617,7 @@ test("persists provider settings and encrypted credentials without echo", async 
 failureTest("survives a Utility crash after a task failure", async ({
   electronApp,
   page,
+  profilePath,
 }, testInfo) => {
   failureTest.setTimeout(120_000);
   await expectSecureLaunch(electronApp, page);
@@ -740,6 +628,7 @@ failureTest("survives a Utility crash after a task failure", async ({
     "[onepix-fixture-fail-until-resume] Utility crash recovery",
   );
   await page.getByRole("button", { exact: true, name: "Create" }).click();
+  await waitForInitializedTask(electronApp, profilePath, 1);
   await expect(page.locator(".task-status")).toHaveText("Failed");
   await expect(page.locator('.history-diagnostic[role="alert"]'))
     .toContainText("Text provider is temporarily unavailable");

@@ -1,3 +1,4 @@
+import {openAiImageConfiguration} from "./configuration.js";
 import {
   imageGenerationRequestSchema,
   imageGenerationResultSchema,
@@ -131,6 +132,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
     try {
       parameters = this.#parameters(request);
       assertDimensions(request.width, request.height);
+      if(request.dimension_constraints&&canonicalProviderJson(request.dimension_constraints)!==canonicalProviderJson(openAiImageConfiguration))throw new TypeError();
       assertParameterCombination(parameters);
     } catch {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);

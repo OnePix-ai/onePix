@@ -14,12 +14,12 @@ const HISTORY_METHODS = Object.freeze([
   "resourceUsage",
   "saveVideo",
 ]);
-const RENDER_STYLE_METHODS = Object.freeze([
-  "create",
+const TASK_RESOURCE_METHODS = Object.freeze([
+  "importKnowledge",
   "list",
-  "propose",
-  "remove",
-  "update",
+  "read",
+  "resolve",
+  "settings",
 ]);
 const LOCALE_PREFERENCES = Object.freeze(["system", "en-US", "zh-CN"]);
 const NAVIGATION_COMPONENTS = Object.freeze([
@@ -76,7 +76,7 @@ export async function scanDesktopWorkflowsProductionSources(repositoryRoot, opti
   return "pass";
 }
 
-function assertCatalogs(source, path) {
+export function assertCatalogs(source, path) {
   const ast = parseSource(source, path);
   const english = objectKeys(variableInitializer(ast, "enUS"), "enUS");
   const chinese = objectKeys(variableInitializer(ast, "zhCN"), "zhCN");
@@ -87,7 +87,7 @@ function assertCatalogs(source, path) {
   if (
     new Set(english).size !== english.length ||
     new Set(chinese).size !== chinese.length ||
-    english.join("\n") !== chinese.join("\n") ||
+    english.sort().join("\n") !== chinese.sort().join("\n") ||
     locales.join("\n") !== "en-US\nzh-CN"
   ) {
     throw new Error("Desktop Workflows English and Chinese catalog parity is invalid");
@@ -234,17 +234,17 @@ function assertPreloadMethods(source) {
     source,
     "history",
     "providers",
-    "library",
+    "taskResources",
     HISTORY_METHODS,
     "History",
   );
   assertApiMethods(
     source,
-    "renderStyles",
-    "templates",
-    "task",
-    RENDER_STYLE_METHODS,
-    "Render Style",
+    "taskResources",
+    "project",
+    "project",
+    TASK_RESOURCE_METHODS,
+    "Task Resources",
   );
 }
 

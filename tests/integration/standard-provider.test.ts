@@ -1,14 +1,12 @@
-import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 
-import { PNG } from "pngjs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   pipelineRequestSchema,
-  taskRunSchema,
   templateBundleRefSchema,
   type PipelineRequestV1,
   type TaskEventPayloadV1,
@@ -32,18 +30,13 @@ import type {
   WorkflowExecutionPort,
 } from "@onepix/model-ports";
 import { ProviderOperationError } from "@onepix/model-ports";
-import { PipelineRunner, type PipelineCheckpointV1 } from "@onepix/pipelines";
 import {
   FsArtifactStore,
-  FsCheckpointStore,
-  FsProviderSnapshotStore,
   FsTaskStore,
 } from "@onepix/persistence";
 import {
   createProviderConfigSnapshot,
   createProviderFailure,
-  verifyProviderConfigSnapshot,
-  WorkflowTaskBindingStore,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
 import {
@@ -58,9 +51,7 @@ import {
 import {
   UtilityProviderHost,
 } from "../../apps/desktop/src/utility/provider/host.js";
-import {
-  UtilityPipelineExecutionAdapter,
-} from "../../apps/desktop/src/utility/runtime.js";
+import { createStandardRealMediaOwnerFixture, retainStandardOriginalExpectation, standardMediaCaseDeadlineMs } from "../support/standard-real-media-owner-fixture.js";
 import {
   createUtilityStandardServices,
 } from "../../apps/desktop/src/utility/standard/services.js";
@@ -72,63 +63,43 @@ import {
 
 const providerHttpsBoundary = (() => {
   let firstRequestStartedResolve!: () => void;
-  const firstRequestStarted = new Promise<void>((resolve) => {
-    firstRequestStartedResolve = resolve;
-  });
-  const calls: Array<{
-    readonly authorization: string | undefined;
-    readonly model_id: string;
-    readonly url: string;
-  }> = [];
+  const firstRequestStarted = new Promise<void>(resolve => { firstRequestStartedResolve = resolve; });
+  const calls: Array<{ readonly authorization: string | undefined; readonly model_id: string; readonly url: string }> = [];
+  const abortedCalls: number[] = [];
   let blockFirstRequest = true;
+  let armed: (() => void) | undefined;
   return {
-    calls,
-    firstRequestStarted,
-    async request(
-      url: string | URL,
-      options: {
-        readonly body?: Uint8Array;
-        readonly headers?: Readonly<Record<string, string>>;
-        readonly signal?: AbortSignal;
-      },
-    ) {
-      const body = JSON.parse(
-        new TextDecoder().decode(options.body),
-      ) as { readonly model: string };
-      calls.push({
-        authorization: options.headers?.authorization,
-        model_id: body.model,
-        url: String(url),
-      });
-      if (blockFirstRequest) {
-        blockFirstRequest = false;
-        firstRequestStartedResolve();
+    calls, abortedCalls, firstRequestStarted,
+    armNext() {
+      if (armed) throw Error("Controlled cancellation request already armed");
+      return new Promise<void>(resolve => { armed = resolve; });
+    },
+    async request(url: string | URL, options: {
+      readonly body?: Uint8Array; readonly headers?: Readonly<Record<string, string>>; readonly signal?: AbortSignal;
+    }) {
+      const body = JSON.parse(new TextDecoder().decode(options.body)) as { readonly model: string };
+      const ordinal = calls.length;
+      calls.push({ authorization: options.headers?.authorization, model_id: body.model, url: String(url) });
+      const started = blockFirstRequest ? firstRequestStartedResolve : armed;
+      if (started) {
+        blockFirstRequest = false; armed = undefined;
+        const signal = options.signal;
+        if (!signal) throw Error("Controlled transport must retain its original signal");
         await new Promise<never>((_resolve, reject) => {
-          const abort = () => reject(new Error("HTTPS fixture aborted"));
-          options.signal?.addEventListener("abort", abort, { once: true });
-          if (options.signal?.aborted === true) abort();
+          const abort = () => {
+            signal.removeEventListener("abort", abort); abortedCalls.push(ordinal);
+            reject(new Error("HTTPS fixture aborted"));
+          };
+          signal.addEventListener("abort", abort, { once: true }); started();
+          if (signal.aborted) abort();
         });
       }
       const responseBody = JSON.stringify({
-        choices: [{
-          finish_reason: "stop",
-          index: 0,
-          message: {
-            content: JSON.stringify({
-              narrations: [`Narration from ${body.model}.`],
-            }),
-            role: "assistant",
-          },
-        }],
-        model: body.model,
+        choices: [{ finish_reason: "stop", index: 0, message: {
+          content: JSON.stringify({ narrations: [`Narration from ${body.model}.`] }), role: "assistant",
+        } }], model: body.model,
       });
-      return {
-        body: (async function* () {
-          yield new TextEncoder().encode(responseBody);
-        })(),
-        headers: {},
-        statusCode: 200,
-      };
+      return { body: (async function* () { yield new TextEncoder().encode(responseBody); })(), headers: {}, statusCode: 200 };
     },
   };
 })();
@@ -137,6 +108,13 @@ const repositoryRoot = new URL("../..", import.meta.url).pathname;
 const resourcesRoot = join(repositoryRoot, "resources");
 const fixtureRoot = join(repositoryRoot, "tests", "fixtures", "media");
 const roots: string[] = [];
+const require = createRequire(import.meta.url);
+const http = require("node:http") as typeof import("node:http");
+const https = require("node:https") as typeof import("node:https");
+const net = require("node:net") as typeof import("node:net");
+const tls = require("node:tls") as typeof import("node:tls");
+const externalIoAttempts: string[] = [];
+const networkSpies: Array<{ mockRestore(): void }> = [];
 const now = "2026-07-29T00:00:00.000Z";
 const pipelineClock = { now: () => new Date(now) };
 const profileId =
@@ -147,6 +125,7 @@ const credentialB =
   "credential_01j00000000000000000000001" as CredentialRef;
 const taskA = "task_00000000000000000000000011" as TaskId;
 const taskB = "task_00000000000000000000000012" as TaskId;
+const taskCancelled = "task_00000000000000000000000016" as TaskId;
 const taskMissingCredential =
   "task_00000000000000000000000013" as TaskId;
 const taskMissingCapability =
@@ -289,19 +268,6 @@ const snapshotWithoutCapability = createProviderConfigSnapshot({
   schema_version: 6,
 });
 
-function taskRun(taskId: TaskId) {
-  return taskRunSchema.parse({
-    created_at: now,
-    pipeline_id: "standard",
-    pipeline_version: "1.0.0",
-    provider_invocation_scope: "direct",
-    schema_version: 1,
-    status: "running",
-    task_id: taskId,
-    updated_at: now,
-  });
-}
-
 function trace(snapshotValue: ProviderConfigSnapshot) {
   return {
     provider_snapshot_id: snapshotValue.snapshot_id,
@@ -311,37 +277,45 @@ function trace(snapshotValue: ProviderConfigSnapshot) {
   };
 }
 
-function checkpointForTask(
-  source: PipelineCheckpointV1,
-  taskId: TaskId,
-  snapshotValue: ProviderConfigSnapshot,
-): PipelineCheckpointV1 {
-  return {
-    ...source,
-    context: {
-      ...source.context,
-      provider_snapshot: trace(snapshotValue),
-      task_id: taskId,
-      workspace_path: `workspaces/${taskId}`,
-    },
-    task_id: taskId,
-  };
-}
-
 describe("Standard Provider filesystem integration", () => {
   let runtime: VerifiedFfmpegRuntime;
+  let preserveFailureRoots = false;
+  const ownedFixtures: Array<Awaited<ReturnType<typeof createHarness>>> = [];
 
   beforeAll(async () => {
+    const deny = (boundary: string) => () => { externalIoAttempts.push(boundary); throw new TypeError(`External I/O is denied: ${boundary}`); };
+    vi.stubGlobal("fetch", deny("fetch"));
+    networkSpies.push(
+      vi.spyOn(http, "request").mockImplementation(deny("http.request") as typeof http.request),
+      vi.spyOn(http, "get").mockImplementation(deny("http.get") as typeof http.get),
+      vi.spyOn(https, "request").mockImplementation(deny("https.request") as typeof https.request),
+      vi.spyOn(https, "get").mockImplementation(deny("https.get") as typeof https.get),
+      vi.spyOn(net, "connect").mockImplementation(deny("net.connect") as typeof net.connect),
+      vi.spyOn(net, "createConnection").mockImplementation(deny("net.createConnection") as typeof net.createConnection),
+      vi.spyOn(tls, "connect").mockImplementation(deny("tls.connect") as typeof tls.connect),
+    );
     runtime = await new FfmpegRuntimeResolver().resolve({
       isPackaged: false,
       repositoryRoot,
     });
   });
 
+  afterEach(({ task }) => {
+    if (task.result?.state === "fail") {
+      preserveFailureRoots = true;
+      // The lifecycle case has already joined in finally; this also covers later assertions.
+      for (const fixture of ownedFixtures) fixture.noteCaseFailure();
+    }
+  });
+
   afterAll(async () => {
-    await Promise.all(roots.splice(0).map((root) =>
-      rm(root, { force: true, recursive: true })
-    ));
+    try {
+      if (!preserveFailureRoots && !ownedFixtures.some(fixture => fixture.retainFailureRoot)) {
+        await Promise.all(roots.splice(0).map(root => rm(root, { force: true, recursive: true })));
+      }
+    } finally {
+      vi.unstubAllGlobals(); for (const spy of networkSpies.splice(0)) spy.mockRestore();
+    }
   });
 
   it("derives workflow capability descriptors only from the retained provider lease", async () => {
@@ -568,12 +542,7 @@ describe("Standard Provider filesystem integration", () => {
 
   it("persists, pins, restores, fails closed, and cleans terminal snapshots", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-provider-fs-"));
-    const recoveryRoot = await mkdtemp(
-      join(tmpdir(), "onepix-provider-recovery-"),
-    );
-    roots.push(root, recoveryRoot);
-    const tasksRoot = join(root, "tasks");
-    const recoveryTasksRoot = join(recoveryRoot, "tasks");
+    roots.push(root);
     const providerOrigin = "https://offline-provider.example";
     const snapshotA = snapshot(
       101,
@@ -616,45 +585,52 @@ describe("Standard Provider filesystem integration", () => {
           `provider_prepared_${(preparedSequence++).toString(36).padStart(26, "0")}`,
       },
     });
-    const original = await createHarness(tasksRoot, root, host, runtime);
-    const recovery = await createHarness(
-      recoveryTasksRoot,
-      recoveryRoot,
-      host,
-      runtime,
-    );
+    const original = await createHarness(root, host, runtime);
+    ownedFixtures.push(original);
+    let recovery: Awaited<ReturnType<typeof createHarness>> | undefined;
     const observer = (events: TaskEventPayloadV1[]) => ({
-      onEvent: async (event: TaskEventPayloadV1) => void events.push(event),
+      onEvent: async (event: TaskEventPayloadV1) => {
+        events.push(event);
+      },
     });
     const eventsA: TaskEventPayloadV1[] = [];
     const eventsB: TaskEventPayloadV1[] = [];
     const eventsResume: TaskEventPayloadV1[] = [];
     let pendingA: ReturnType<typeof original.execution.start> | undefined;
+    let pendingCancel: ReturnType<typeof original.execution.start> | undefined;
 
     try {
+      // Immutable caller oracle survives the fixture close and is never read from recovery state.
+      const originalA = retainStandardOriginalExpectation(await original.requestFor(snapshotA), snapshotA);
+      const requestA = originalA.request;
       await host.applyStartupSnapshot(snapshotA);
-      await original.taskStore.saveRun(taskRun(taskA));
       pendingA = original.execution.start(
         taskA,
-        await original.requestFor(snapshotA),
+        requestA,
         observer(eventsA),
+        snapshotA,
       );
-      await providerHttpsBoundary.firstRequestStarted;
+      await Promise.race([providerHttpsBoundary.firstRequestStarted, pendingA.then(() => { throw Error("Original A ended before its controlled transport boundary"); })]);
       expect(credentialResolver.calls.map(({ reference }) => reference))
         .toEqual([credentialA]);
       const persistedA = await original.snapshotStore.loadForTask(taskA);
       const checkpointA = await original.checkpointStore.load(taskA);
+      const runningA = await original.taskStore.loadRun(taskA), workspaceA = await original.workspaces.load(taskA);
+      expect(runningA).toMatchObject({ status: "running", origin: { kind: "standalone" }, provider_invocation_scope: "direct" });
+      expect(workspaceA).toMatchObject({ task_id: taskA, output_policy: "global" });
       expect(persistedA?.snapshot_id).toBe(snapshotA.snapshot_id);
       expect(checkpointA?.context.provider_snapshot).toEqual(trace(snapshotA));
 
       await host.applyStartupSnapshot(snapshotB);
-      await original.taskStore.saveRun(taskRun(taskB));
       const outcomeB = await original.execution.start(
         taskB,
         await original.requestFor(snapshotB),
         observer(eventsB),
+        snapshotB,
       );
       expect(outcomeB.status).toBe("completed");
+      if (outcomeB.status !== "completed") throw Error("Expected B publication");
+      await original.assertPublication(taskB, outcomeB.output);
       expect(await original.taskStore.loadMetadata(taskB)).toMatchObject({
         config: trace(snapshotB),
       });
@@ -665,35 +641,35 @@ describe("Standard Provider filesystem integration", () => {
         .toEqual(["fixture-text-a", "fixture-text-b"]);
       expect(transportDispatches).toHaveLength(2);
 
-      await mkdir(recoveryTasksRoot, { recursive: true });
-      await cp(
-        join(tasksRoot, taskA),
-        join(recoveryTasksRoot, taskA),
-        { recursive: true },
-      );
-      await mkdir(join(recoveryRoot, "media"), {
-        mode: 0o700,
-        recursive: true,
-      });
-      expect(
-        (await recovery.snapshotStore.loadForTask(taskA))?.snapshot_id,
-      ).toBe(snapshotA.snapshot_id);
-      expect(await recovery.checkpointStore.load(taskA)).toBeDefined();
-      await recovery.taskStore.markUnfinishedInterrupted(now);
-      expect((await recovery.taskStore.loadRun(taskA))?.status).toBe(
-        "interrupted",
-      );
-
-      await original.execution.cancel(taskA);
-      const cancelledA = await pendingA;
-      expect(cancelledA.status).toBe("cancelled");
-      expect(await original.snapshotStore.loadForTask(taskA)).toBeUndefined();
+      if (!checkpointA || !persistedA) throw Error("Original A recovery evidence unavailable");
+      await original.execution.interrupt(taskA);
+      expect((await pendingA).status).toBe("interrupted");
+      const interruptedA = await original.taskStore.loadRun(taskA);
+      expect(interruptedA).toEqual(runningA);
+      expect(await original.workspaces.load(taskA)).toEqual(workspaceA);
+      expect(await original.snapshotStore.loadForTask(taskA)).toEqual(persistedA);
+      expect(await original.checkpointStore.load(taskA)).toEqual(checkpointA);
+      expect(eventsA.some(payload => payload.kind === "pipeline" && payload.event.type === "pipeline.cancelled")).toBe(false);
+      await original.close();
+      recovery = await createHarness(root, host, runtime);
+      ownedFixtures.push(recovery);
+      expect(recovery.layout.tasksRoot).toBe(original.layout.tasksRoot);
+      expect(await recovery.taskStore.loadRun(taskA)).toEqual(interruptedA);
+      expect(await recovery.workspaces.load(taskA)).toEqual(workspaceA);
+      expect(await recovery.snapshotStore.loadForTask(taskA)).toEqual(persistedA);
+      expect(await recovery.checkpointStore.load(taskA)).toEqual(checkpointA);
 
       const resumedA = await recovery.execution.resume(
         taskA,
         observer(eventsResume),
+        originalA,
       );
       expect(resumedA.status).toBe("completed");
+      if (resumedA.status !== "completed") throw Error("Expected original A resumed publication");
+      const publishedA = await recovery.assertPublication(taskA, resumedA.output);
+      expect(publishedA.owner.run.created_at).toBe(runningA?.created_at);
+      expect(publishedA.owner.workspace).toEqual(workspaceA);
+      expect(publishedA.owner.snapshots.provider).toEqual({ id: snapshotA.snapshot_id, digest: snapshotA.snapshot_id.slice("provider_snapshot_".length) });
       expect(await recovery.taskStore.loadMetadata(taskA)).toMatchObject({
         config: trace(snapshotA),
       });
@@ -717,19 +693,21 @@ describe("Standard Provider filesystem integration", () => {
       ]);
       expect(transportDispatches).toHaveLength(3);
 
-      if (checkpointA === undefined) {
-        throw new Error("Interrupted checkpoint was not persisted");
-      }
-      await recovery.taskStore.saveRun(taskRun(taskMissingCredential));
-      await recovery.checkpointStore.save(checkpointForTask(
-        checkpointA,
-        taskMissingCredential,
-        snapshotA,
-      ));
-      await recovery.snapshotStore.saveForTask(
-        taskMissingCredential,
-        snapshotA,
-      );
+      const cancelStarted = providerHttpsBoundary.armNext();
+      pendingCancel = recovery.execution.start(taskCancelled, await recovery.requestFor(snapshotB), observer([]), snapshotB);
+      await Promise.race([cancelStarted, pendingCancel.then(() => { throw Error("Original cancel task ended before its controlled transport boundary"); })]);
+      await recovery.execution.cancel(taskCancelled);
+      expect((await pendingCancel).status).toBe("cancelled");
+      expect((await recovery.taskStore.loadRun(taskCancelled))?.status).toBe("cancelled");
+      expect(await recovery.snapshotStore.loadForTask(taskCancelled)).toBeUndefined();
+      expect(await recovery.artifactStore.list(taskCancelled)).toEqual([]);
+      expect(recovery.renderRequests.filter(request => request.task_id === taskCancelled)).toEqual([]);
+      expect(providerHttpsBoundary.calls.map(({ model_id }) => model_id)).toEqual(["fixture-text-a", "fixture-text-b", "fixture-text-a", "fixture-text-b"]);
+      expect(providerHttpsBoundary.abortedCalls).toEqual([0, 3]);
+      expect(transportDispatches).toHaveLength(4);
+      expect(host.currentSnapshotId()).toBe(snapshotB.snapshot_id);
+
+      await recovery.seedRecoveryFault(taskMissingCredential, checkpointA, snapshotA, originalA);
       const dispatchesBeforeMissingCredential = transportDispatches.length;
       const httpsCallsBeforeMissingCredential =
         providerHttpsBoundary.calls.length;
@@ -805,16 +783,7 @@ describe("Standard Provider filesystem integration", () => {
         await recovery.snapshotStore.loadForTask(taskMissingCredential),
       ).toBeUndefined();
 
-      await recovery.taskStore.saveRun(taskRun(taskMissingCapability));
-      await recovery.checkpointStore.save(checkpointForTask(
-        checkpointA,
-        taskMissingCapability,
-        snapshotWithoutCapability,
-      ));
-      await recovery.snapshotStore.saveForTask(
-        taskMissingCapability,
-        snapshotWithoutCapability,
-      );
+      await recovery.seedRecoveryFault(taskMissingCapability, checkpointA, snapshotWithoutCapability, { request: requestA, snapshot: snapshotWithoutCapability });
       const callsBeforeCapability = transportDispatches.length;
       const missingCapability = await recovery.execution.resume(
         taskMissingCapability,
@@ -833,7 +802,7 @@ describe("Standard Provider filesystem integration", () => {
         await recovery.snapshotStore.loadForTask(taskMissingCapability),
       ).toBeUndefined();
 
-      await recovery.taskStore.saveRun(taskRun(taskMissingSnapshot));
+      await recovery.seedRecoveryFault(taskMissingSnapshot, checkpointA, undefined, originalA);
       const callsBeforeMissing = transportDispatches.length;
       const missingSnapshot = await recovery.execution.resume(
         taskMissingSnapshot,
@@ -849,151 +818,46 @@ describe("Standard Provider filesystem integration", () => {
       });
       expect(transportDispatches).toHaveLength(callsBeforeMissing);
       expect(host.currentSnapshotId()).toBe(snapshotB.snapshot_id);
+      expect(externalIoAttempts).toEqual([]);
     } finally {
-      await original.execution.cancel(taskA);
-      await pendingA;
-      host.dispose();
+      try {
+        await (recovery ?? original).close();
+        await Promise.allSettled([...(pendingA ? [pendingA] : []), ...(pendingCancel ? [pendingCancel] : [])]);
+      } catch (error) {
+        // Keep the owned root if any original close failed; never remove below unjoined work.
+        roots.splice(roots.indexOf(root), 1); throw error;
+      } finally {
+        host.dispose();
+      }
     }
-  }, 120_000);
+  // Two complete publications, interruption/cancellation, and three denied resumes.
+  // Preserve the 120s per-operation deadlines; the enclosing scenario needs its full budget.
+  }, 5 * standardMediaCaseDeadlineMs);
 });
 
-async function createHarness(
-  tasksRoot: string,
-  root: string,
-  host: UtilityProviderHost,
-  runtime: VerifiedFfmpegRuntime,
-) {
-  const artifactStore = new FsArtifactStore(tasksRoot, pipelineClock);
-  const checkpointStore = new FsCheckpointStore(tasksRoot);
-  const snapshotStore = new FsProviderSnapshotStore(tasksRoot, {
-    verify: verifyProviderConfigSnapshot,
+async function createHarness(root: string, host: UtilityProviderHost, runtime: VerifiedFfmpegRuntime) {
+  const owned = await createStandardRealMediaOwnerFixture({
+    home: root, repositoryRoot, resourcesRoot, clock: pipelineClock, runtime, provider: host,
+    fixtureVideoBytes: new Uint8Array(await readFile(join(fixtureRoot, "square-input.mp4"))),
   });
-  const taskStore = new FsTaskStore(tasksRoot);
-  const catalog = new ImmutableTemplateCatalog(resourcesRoot);
-  const entries = await catalog.list();
-  const template = entries.find(
+  const template = (await new ImmutableTemplateCatalog(resourcesRoot).list()).find(
     ({ id }) => id === "onepix.1080x1920.static-default",
   );
-  if (template === undefined) throw new Error("Static template is unavailable");
-  let sequence = 0;
-  const assembly = createUtilityStandardServices({
-    artifactStore,
-    bundleLoader: new ImmutableTemplateBundleLoader(resourcesRoot),
-    clock: pipelineClock,
-    fixtureCapabilities: true,
-    fixtureVideoBytes: new Uint8Array(
-      await readFile(join(fixtureRoot, "square-input.mp4")),
-    ),
-    ids: {
-      nextArtifactId: () =>
-        `art_${(sequence++).toString(36).padStart(26, "0")}`,
-      nextCorrelationId: () =>
-        `correlation_${(sequence++).toString(36).padStart(26, "0")}`,
-      nextExternalTaskRef: () =>
-        `fixture.${(sequence++).toString(36).padStart(26, "0")}`,
-      nextRenderRequestId: () =>
-        `render_${(sequence++).toString(36).padStart(26, "0")}`,
-    },
-    renderBridge: {
-      async render(payload) {
-        const png = new PNG({
-          height: payload.request.expected_canvas.height,
-          width: payload.request.expected_canvas.width,
-        });
-        png.data.fill(0xff);
-        const bytes = Uint8Array.from(PNG.sync.write(png));
-        return {
-          correlation_id: payload.request.correlation_id,
-          diagnostics: [],
-          has_alpha: false,
-          height: payload.request.expected_canvas.height,
-          png: bytes.buffer,
-          png_sha256: createHash("sha256").update(bytes).digest("hex"),
-          render_duration_ms: 1,
-          schema_version: 1 as const,
-          task_id: payload.request.task_id,
-          width: payload.request.expected_canvas.width,
-        };
-      },
-    },
-    runtimeResolver: async () => runtime,
-    taskStore,
-    templateCatalog: catalog,
-    utilityRoot: join(root, "media"),
-  });
-  const requestFor = async (
-    snapshotValue: ProviderConfigSnapshot,
-  ): Promise<PipelineRequestV1> => {
+  if (!template) { await owned.close(); throw Error("Static template is unavailable"); }
+  const requestFor = async (snapshotValue: ProviderConfigSnapshot): Promise<PipelineRequestV1> => {
     const textSelection = snapshotValue.defaults.text;
-    if (textSelection === undefined) {
-      throw new TypeError("Provider snapshot has no exact Text selection");
-    }
-    const input = await assembly.requests.create({
-      mode: "fixed",
-      schema_version: 2,
-      speech: {
-        mode: "direct",
-        selection: {
-          model_id: "fixture",
-          profile_id: "provider_profile_00000000000000000000000000",
-          provider_id: "deterministic",
-        },
-      },
-      template: templateBundleRefSchema.parse({
-        digest: template.digest,
-        id: template.id,
-        version: template.version,
-      }),
-      text: "Provider filesystem fixture.",
-      text_selection: textSelection,
-      visual: { mode: "none" },
+    if (!textSelection) throw new TypeError("Provider snapshot has no exact Text selection");
+    const input = await owned.assembly.requests.create({
+      mode: "fixed", schema_version: 2,
+      authoring: { schema_version: 1, narration: true, visual_kind: "graphic",
+        output: { schema_version: 1, width: 1080, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: 150, duration_tolerance_frames: 0 } },
+      speech: { mode: "direct", selection: {
+        model_id: "fixture", profile_id: "provider_profile_00000000000000000000000000", provider_id: "deterministic",
+      } },
+      template: templateBundleRefSchema.parse({ digest: template.digest, id: template.id, version: template.version }),
+      text: "Provider filesystem fixture.", text_selection: textSelection, visual: { mode: "none" },
     });
-    return pipelineRequestSchema.parse({
-      input,
-      pipeline_id: "standard",
-      pipeline_version: "1.0.0",
-      schema_version: 1,
-    });
+    return pipelineRequestSchema.parse({ input, pipeline_id: "standard", pipeline_version: "1.0.0", schema_version: 1 });
   };
-  const execution = new UtilityPipelineExecutionAdapter({
-    clock: pipelineClock,
-    createRunner(observer) {
-      const runner = new PipelineRunner({
-        checkpointStore,
-        clock: pipelineClock,
-        pipelineEventSink: {
-          emit: (event) => observer.onEvent({ event, kind: "pipeline" }),
-        },
-        requestHasher: { hash: async () => "a".repeat(64) },
-        sleeper: { sleep: async () => undefined },
-        traceSink: {
-          emit: (event) => observer.onEvent({ event, kind: "trace" }),
-        },
-      });
-      return {
-        resume: (value) =>
-          runner.resume(
-            value as Parameters<PipelineRunner["resume"]>[0],
-          ),
-        run: (value) =>
-          runner.run(value as Parameters<PipelineRunner["run"]>[0]),
-      };
-    },
-    providerTasks: {
-      bindings: new WorkflowTaskBindingStore(),
-      providers: host,
-      snapshots: snapshotStore,
-      standardTaskServices: assembly.taskServices,
-    },
-    registry: assembly.registry,
-    services: assembly.services,
-    taskRuns: taskStore,
-  });
-  return {
-    checkpointStore,
-    execution,
-    requestFor,
-    snapshotStore,
-    taskStore,
-  };
+  return { ...owned, get retainFailureRoot() { return owned.retainFailureRoot; }, requestFor };
 }

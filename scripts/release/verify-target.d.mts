@@ -40,7 +40,7 @@ export interface ReleaseTargetVerificationV1 {
     readonly helper_file: string;
     readonly manifest_file: string;
     readonly manifest_sha256: string;
-    readonly protocol_version: "1.1";
+    readonly protocol_version: "2.0";
     readonly sha256: string;
     readonly state: "verified";
     readonly target: "darwin-x64" | "darwin-arm64" | "win32-x64" | "linux-x64";

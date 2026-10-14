@@ -60,12 +60,13 @@ function manifestSha256(artifacts) {
 
 function publicationFrames(artifacts, bytes, attempt, slot) {
   const frames = [
-    { frame_sequence: 0, protocol_version: "1.1", type: "hello" },
+    { frame_sequence: 0, protocol_version: "2.0", type: "hello" },
     {
       attempt_id: attempt,
       expected_revision: 1,
       frame_sequence: 1,
       manifest_sha256: manifestSha256(artifacts),
+      output_owner_task_id: "native-smoke-owner",
       project_id: "onepix-native-smoke",
       slot,
       task_id: "native-smoke-task",
@@ -144,7 +145,7 @@ export async function smokeNativeFsGuard(input) {
         !first.stdout.includes('"type":"committed"')) {
       fail("two-file publication failed");
     }
-    const finalRoot = join(projectRoot, "生成结果", "native-smoke-task");
+    const finalRoot = join(projectRoot, "onepix-output", "native-smoke-owner", "media", "native-smoke-task");
     const before = await Promise.all([
       readFile(join(finalRoot, "first.txt")),
       readFile(join(finalRoot, "nested/second.txt")),

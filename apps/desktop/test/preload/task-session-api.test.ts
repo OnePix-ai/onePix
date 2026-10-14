@@ -120,3 +120,16 @@ describe("closed task session Preload API", () => {
     })]);
   });
 });
+
+
+it("forwards exact creation review identity through the closed bridge", async () => {
+  const port = new FakePort();
+  const api = createTaskSessionApi(port);
+  const request = { schema_version: 1 as const, task_session_id: taskSessionId,
+    operation_id: `task_session_operation_${"r".repeat(26)}`, expected_revision: 9,
+    document_revision: 3, review_id: "review_script_3", stage: "script" as const };
+  await expect(api.creationConfirmReview(request)).resolves.toEqual(detail);
+  expect(port.invocations.at(-1)).toEqual({channel: "task-session:creation-confirm-review", request});
+  await expect(api.creationConfirmReview({...request, local_path: "/tmp/private"} as never))
+    .rejects.toMatchObject({code: "invalid_request"});
+});

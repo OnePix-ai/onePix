@@ -7,11 +7,7 @@ import {
 } from "@onepix/application";
 
 import { defaultRetryPolicy } from "../retry.js";
-import {
-  projectV1InputCheckpointContext,
-  recoverLegacyCheckpointContext,
-  type LegacyInputRecovery,
-} from "../checkpoint-compatibility.js";
+
 import {
   standardProviderSnapshotTraceSchema,
   type StandardProviderSnapshotTrace,
@@ -189,7 +185,7 @@ async function buildActionTransferResult(
 
 export interface ActionTransferDefinitionOptions {
   readonly provider_snapshot: StandardProviderSnapshotTrace;
-  readonly recover_legacy_input?: LegacyInputRecovery<ActionTransferInput> | undefined;
+
 }
 
 export type ActionTransferDefinition = Omit<
@@ -210,19 +206,11 @@ export function createActionTransferDefinition(
     || options.provider_snapshot === undefined
     ? null
     : standardProviderSnapshotTraceSchema.parse(options.provider_snapshot);
-  const recoverLegacyInput = options?.recover_legacy_input;
-  if (recoverLegacyInput !== undefined && providerSnapshot === null) {
-    throw new TypeError(
-      "Action Transfer V1 recovery requires a retained Provider snapshot",
-    );
-  }
+
+
   const contextSchema = Object.freeze({
     parse(value: unknown): ActionTransferJsonContext {
-      const context = jsonContext(recoverLegacyCheckpointContext(
-        value,
-        actionTransferContextSchema,
-        recoverLegacyInput,
-      ));
+      const context = jsonContext(value);
       const actual = context.provider_snapshot;
       const matches = providerSnapshot === null
         ? actual === null
@@ -245,7 +233,7 @@ export function createActionTransferDefinition(
     id: "action-transfer",
     inputSchema: actionTransferInputSchema,
     outputSchema: Object.freeze({ parse: jsonOutput }),
-    projectCheckpointContext: projectV1InputCheckpointContext,
+
     steps: Object.freeze([
       setupEnvironmentStep,
       resolveCapabilityStep,

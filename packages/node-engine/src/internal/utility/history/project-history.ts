@@ -1,0 +1,576 @@
+import {
+  actionTransferInputSchema,
+  assetBasedInputSchema,
+  digitalHumanInputSchema,
+  imageToVideoInputSchema,
+  standardInputSchema,
+} from "@onepix/application";
+import {
+  historyFactSchema,
+  historyTaskSummarySchema,
+  historyUtilityDetailSchema,
+  historyUtilityErrorSchema,
+  normalizedRendererTextSchema,
+  type HistoryFactV1,
+  type HistoryMediaDescriptorV1,
+  type HistoryTaskSummaryV1,
+  type HistoryUtilityDetailV1,
+  type HistoryUtilityErrorV1,
+  type TaskResourceUsageV1,
+} from "@onepix/contracts";
+import {
+  onePixErrorCodeSchema,
+  type ArtifactRecord,
+  type Storyboard,
+  type TaskEventRecordV1,
+  type TaskRunV1,
+  type ProjectId,
+} from "@onepix/domain";
+import {
+  actionTransferOutputSchema,
+  assetBasedOutputSchema,
+  digitalHumanOutputSchema,
+  imageToVideoOutputSchema,
+  standardOutputSchema,
+} from "@onepix/pipelines";
+import { creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
+import { compositionEvidenceSchema, normalizedProbeSchema } from "@onepix/media";
+import type { HistoryStoredBundle } from "@onepix/persistence";
+
+import { projectTaskCreationPreset } from "./task-creation-preset.js";
+
+const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
+const PIPELINE_TITLES: Readonly<Record<string, string>> = Object.freeze({
+  "action-transfer": "Action Transfer",
+  "asset-based": "Asset-based Video",
+  "digital-human": "Digital Human",
+  "creation.compose": "Edited Video",
+  "image-to-video": "Image to Video",
+  standard: "Standard Video",
+});
+const PERSISTENCE_WARNING = "Some task history could not be saved";
+
+interface KnownOutputFacts {
+  readonly duration_seconds: number | null;
+  readonly final_path: string | undefined;
+  readonly frame_count: number | null;
+  readonly persistence_warning: boolean;
+}
+
+interface ProjectionCore {
+  readonly facts: readonly HistoryFactV1[];
+  readonly title: string;
+}
+
+export interface HistoryProjectionContext {
+  readonly display_title?: string;
+  readonly project_available?: boolean;
+  readonly project_id?: ProjectId;
+  readonly resource_usage?: TaskResourceUsageV1;
+  readonly workspace_available?: boolean;
+}
+
+export function projectHistoryBundle(
+  bundle: HistoryStoredBundle,
+  context: HistoryProjectionContext = {},
+): HistoryUtilityDetailV1 {
+  const core = projectCore(bundle);
+  const output = projectKnownOutput(bundle);
+  const finalMedia = projectFinalMedia(bundle, output.final_path);
+  const frames = projectFrames(bundle.storyboard, bundle.artifacts);
+  const terminalDiagnostic = projectTerminalDiagnostic(bundle.run, bundle.events);
+  const creationPreset = projectTaskCreationPreset(bundle, context);
+  const persistenceWarning = output.persistence_warning ||
+    (bundle.run.status === "completed" && bundle.metadata === undefined);
+  const duration = output.duration_seconds ?? storyboardDuration(bundle.storyboard);
+  const frameCount = output.frame_count ?? bundle.storyboard?.frames.length ?? 0;
+  const isTerminal = TERMINAL_STATUSES.has(bundle.run.status);
+  const summary = historyTaskSummarySchema.parse({
+    completed_at: normalizedCompletedAt(bundle),
+    created_at: bundle.run.created_at,
+    diagnostic_code: terminalDiagnostic?.code ?? null,
+    duration_seconds: duration,
+    export_available: isTerminal,
+    frame_count: frameCount,
+    has_final_video: finalMedia !== undefined,
+    persistence_warning: persistenceWarning,
+    pipeline_id: bundle.run.pipeline_id,
+    ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
+    resumable: bundle.run.status === "interrupted",
+    schema_version: 1,
+    similar_task_available: creationPreset !== undefined,
+    status: bundle.run.status,
+    task_id: bundle.run.task_id,
+    title: context.display_title ?? core.title,
+    updated_at: normalizedUpdatedAt(bundle.run),
+  });
+
+  return historyUtilityDetailSchema.parse({
+    ...(creationPreset === undefined ? {} : { creation_preset: creationPreset }),
+    delete_eligible: isTerminal,
+    export_eligible: summary.export_available,
+    facts: core.facts,
+    ...(finalMedia === undefined ? {} : { final_media: finalMedia }),
+    frames,
+    ...(context.resource_usage === undefined
+      ? {}
+      : { resource_usage: context.resource_usage }),
+    schema_version: 1,
+    summary,
+    terminal_diagnostic: terminalDiagnostic,
+    warnings: persistenceWarning ? [PERSISTENCE_WARNING] : [],
+  });
+}
+
+export function resolveHistoryFinalVideoArtifact(
+  bundle: HistoryStoredBundle,
+): ArtifactRecord | undefined {
+  return finalVideoArtifact(bundle, projectKnownOutput(bundle).final_path);
+}
+
+export function projectUnavailableHistorySummary(
+  run: TaskRunV1,
+  context: HistoryProjectionContext = {},
+): HistoryTaskSummaryV1 {
+  const isTerminal = TERMINAL_STATUSES.has(run.status);
+  return historyTaskSummarySchema.parse({
+    completed_at: null,
+    created_at: run.created_at,
+    diagnostic_code: "STORAGE_FAILED",
+    duration_seconds: null,
+    export_available: isTerminal,
+    frame_count: 0,
+    has_final_video: false,
+    persistence_warning: true,
+    pipeline_id: run.pipeline_id,
+    ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
+    resumable: run.status === "interrupted",
+    schema_version: 1,
+    similar_task_available: false,
+    status: run.status,
+    task_id: run.task_id,
+    title: context.display_title ?? pipelineTitle(run.pipeline_id),
+    updated_at: normalizedUpdatedAt(run),
+  });
+}
+
+function projectCore(bundle: HistoryStoredBundle): ProjectionCore {
+  const input = bundle.metadata?.input;
+  switch (bundle.run.pipeline_id) {
+    case "standard": {
+      const parsed = standardInputSchema.safeParse(input);
+      if (!parsed.success) return fallbackCore(bundle.run.pipeline_id);
+      const selection = "provider_id" in parsed.data.visual
+        ? parsed.data.visual
+        : undefined;
+      return {
+        facts: sortFacts([
+          fact("mode", "Mode", parsed.data.mode),
+          fact("template_id", "Template", parsed.data.template.id),
+          ...(parsed.data.mode === "fixed"
+            ? [fact("split_mode", "Split mode", parsed.data.split_mode)]
+            : []),
+          ...selectionFacts(selection),
+        ]),
+        title: safeTitle(
+          parsed.data.title,
+          bundle.storyboard?.title,
+          pipelineTitle(bundle.run.pipeline_id),
+        ),
+      };
+    }
+    case "asset-based": {
+      const parsed = assetBasedInputSchema.safeParse(input);
+      if (!parsed.success) return fallbackCore(bundle.run.pipeline_id);
+      const selection = parsed.data.animation.mode === "provider"
+        ? parsed.data.animation.selection
+        : parsed.data.analysis_selection;
+      return {
+        facts: sortFacts([
+          fact("resource_count", "Resources", parsed.data.assets.length),
+          fact("template_id", "Template", parsed.data.template.id),
+          ...selectionFacts(selection),
+        ]),
+        title: safeTitle(
+          parsed.data.title,
+          bundle.storyboard?.title,
+          pipelineTitle(bundle.run.pipeline_id),
+        ),
+      };
+    }
+    case "digital-human": {
+      const parsed = digitalHumanInputSchema.safeParse(input);
+      if (!parsed.success) return fallbackCore(bundle.run.pipeline_id);
+      return {
+        facts: sortFacts([
+          fact("mode", "Mode", parsed.data.mode),
+          fact(
+            "resource_count",
+            "Resources",
+            parsed.data.mode === "product" ? 2 : 1,
+          ),
+          ...selectionFacts(parsed.data.video.selection),
+        ]),
+        title: parsed.data.mode === "product"
+          ? safeTitle(parsed.data.product_name, pipelineTitle(bundle.run.pipeline_id))
+          : pipelineTitle(bundle.run.pipeline_id),
+      };
+    }
+    case "image-to-video": {
+      const parsed = imageToVideoInputSchema.safeParse(input);
+      if (!parsed.success) return fallbackCore(bundle.run.pipeline_id);
+      return {
+        facts: sortFacts([
+          fact("resource_count", "Resources", parsed.data.images.length),
+          ...selectionFacts(parsed.data.selection),
+        ]),
+        title: pipelineTitle(bundle.run.pipeline_id),
+      };
+    }
+    case "action-transfer": {
+      const parsed = actionTransferInputSchema.safeParse(input);
+      if (!parsed.success) return fallbackCore(bundle.run.pipeline_id);
+      return {
+        facts: sortFacts([
+          fact("resource_count", "Resources", 2),
+          ...selectionFacts(parsed.data.selection),
+        ]),
+        title: pipelineTitle(bundle.run.pipeline_id),
+      };
+    }
+
+    default:
+      return { facts: [], title: "Untitled task" };
+  }
+}
+
+function projectKnownOutput(bundle: HistoryStoredBundle): KnownOutputFacts {
+  const output = completedOutput(bundle.events);
+  if (output === undefined) return emptyOutputFacts();
+  switch (bundle.run.pipeline_id) {
+    case "creation.compose": {
+      const parsed = creationCompositionOutputSchema.safeParse(output);
+      if (!parsed.success || parsed.data.task_id !== bundle.run.task_id ||
+        bundle.run.pipeline_version !== parsed.data.pipeline.version || bundle.run.status !== "completed") return emptyOutputFacts();
+      const probe = normalizedProbeSchema.safeParse(parsed.data.probe);
+      const evidence = compositionEvidenceSchema.safeParse(parsed.data.evidence);
+      if (!probe.success || !evidence.success || evidence.data.work.id !== parsed.data.work.id ||
+        evidence.data.work.revision !== parsed.data.work.revision) return emptyOutputFacts();
+      const final = parsed.data.final_video;
+      const artifact = bundle.artifacts.find(candidate =>
+        candidate.task_id === final.task_id && candidate.kind === "video" &&
+        candidate.path === `media/${final.id}.mp4` && candidate.sha256 === final.digest
+      );
+      return {
+        duration_seconds: probe.data.format.duration,
+        final_path: artifact?.path,
+        // History frame_count describes storyboard shots, not decoded media frames.
+        frame_count: null,
+        persistence_warning: false,
+      };
+    }
+    case "standard": {
+      const parsed = standardOutputSchema.safeParse(output);
+      return parsed.success
+        ? {
+          duration_seconds: parsed.data.duration_seconds,
+          final_path: parsed.data.storyboard.final_video_path ?? undefined,
+          frame_count: parsed.data.frame_count,
+          persistence_warning: parsed.data.warnings.length > 0,
+        }
+        : emptyOutputFacts();
+    }
+    case "asset-based": {
+      const parsed = assetBasedOutputSchema.safeParse(output);
+      return parsed.success
+        ? {
+          duration_seconds: parsed.data.duration_seconds,
+          final_path: parsed.data.storyboard.final_video_path ?? undefined,
+          frame_count: parsed.data.frame_count,
+          persistence_warning: parsed.data.warnings.length > 0,
+        }
+        : emptyOutputFacts();
+    }
+    case "digital-human": {
+      const parsed = digitalHumanOutputSchema.safeParse(output);
+      return parsed.success
+        ? {
+          duration_seconds: parsed.data.final_video.probe.format.duration,
+          final_path: parsed.data.final_video.path,
+          frame_count: 0,
+          persistence_warning: parsed.data.warnings.length > 0,
+        }
+        : emptyOutputFacts();
+    }
+    case "image-to-video": {
+      const parsed = imageToVideoOutputSchema.safeParse(output);
+      return parsed.success
+        ? {
+          duration_seconds: parsed.data.final_video.probe.format.duration,
+          final_path: parsed.data.final_video.path,
+          frame_count: 0,
+          persistence_warning: parsed.data.warnings.length > 0,
+        }
+        : emptyOutputFacts();
+    }
+    case "action-transfer": {
+      const parsed = actionTransferOutputSchema.safeParse(output);
+      return parsed.success
+        ? {
+          duration_seconds: parsed.data.final_video.probe.format.duration,
+          final_path: parsed.data.final_video.path,
+          frame_count: 0,
+          persistence_warning: parsed.data.warnings.length > 0,
+        }
+        : emptyOutputFacts();
+    }
+    default:
+      return emptyOutputFacts();
+  }
+}
+
+function completedOutput(events: readonly TaskEventRecordV1[]): unknown {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event?.kind === "pipeline" && event.event.type === "pipeline.completed") {
+      return event.event.output;
+    }
+  }
+  return undefined;
+}
+
+function emptyOutputFacts(): KnownOutputFacts {
+  return {
+    duration_seconds: null,
+    final_path: undefined,
+    frame_count: null,
+    persistence_warning: false,
+  };
+}
+
+function projectFinalMedia(
+  bundle: HistoryStoredBundle,
+  outputPath: string | undefined,
+): HistoryMediaDescriptorV1 | undefined {
+  const artifact = finalVideoArtifact(bundle, outputPath);
+  return artifact === undefined
+    ? undefined
+    : descriptor(artifact, "video/mp4", "final_playback");
+}
+
+function finalVideoArtifact(
+  bundle: HistoryStoredBundle,
+  outputPath: string | undefined,
+): ArtifactRecord | undefined {
+  const candidates = (bundle.run.pipeline_id === "creation.compose" ? [outputPath] : [
+    outputPath,
+    bundle.storyboard?.final_video_path ?? undefined,
+    "video/final.mp4",
+    "final/video.mp4",
+    "final.mp4",
+  ]).filter((value): value is string => value !== undefined);
+  for (const path of candidates) {
+    const artifact = bundle.artifacts.find((candidate) => candidate.path === path);
+    if (
+      artifact !== undefined &&
+      artifact.kind === "video" &&
+      artifact.task_id === bundle.run.task_id &&
+      mediaType(artifact.path) === "video/mp4"
+    ) {
+      return artifact;
+    }
+  }
+  return undefined;
+}
+
+function projectFrames(
+  value: Storyboard | undefined,
+  artifacts: readonly ArtifactRecord[],
+): HistoryUtilityDetailV1["frames"] {
+  if (value === undefined) return [];
+  const indexes = new Set<number>();
+  return [...value.frames].sort((left, right) => left.index - right.index)
+    .flatMap((frame) => {
+      if (indexes.has(frame.index)) return [];
+      indexes.add(frame.index);
+      const paths = frame.media_type === "video"
+        ? [frame.video_path]
+        : frame.media_type === "image"
+        ? [frame.composed_image_path, frame.image_path]
+        : [frame.video_path, frame.composed_image_path, frame.image_path];
+      const artifact = paths
+        .filter((path): path is string => path !== null)
+        .map((path) => artifacts.find((candidate) => candidate.path === path))
+        .find((candidate): candidate is ArtifactRecord => candidate !== undefined);
+      const type = artifact === undefined ? undefined : mediaType(artifact.path);
+      const media =
+        artifact !== undefined &&
+          type !== undefined
+          ? descriptor(artifact, type, "frame_preview")
+          : undefined;
+      return [{
+        duration_seconds: frame.duration,
+        index: frame.index,
+        ...(media === undefined ? {} : { media }),
+        media_kind: media === undefined
+          ? frame.media_type
+          : type === "video/mp4"
+          ? "video"
+          : "image",
+        narration: safeTitle(frame.narration, `Frame ${frame.index + 1}`),
+        schema_version: 1 as const,
+      }];
+    });
+}
+
+function descriptor(
+  artifact: ArtifactRecord,
+  media_type: HistoryMediaDescriptorV1["media_type"],
+  purpose: HistoryMediaDescriptorV1["purpose"],
+): HistoryMediaDescriptorV1 {
+  return {
+    digest: artifact.sha256,
+    media_type,
+    path: artifact.path,
+    purpose,
+    schema_version: 1,
+    size: artifact.size,
+    task_id: artifact.task_id,
+  };
+}
+
+function mediaType(
+  path: string,
+): HistoryMediaDescriptorV1["media_type"] | undefined {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".mp4")) return "video/mp4";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  return undefined;
+}
+
+function projectTerminalDiagnostic(
+  run: TaskRunV1,
+  events: readonly TaskEventRecordV1[],
+): HistoryUtilityErrorV1 | null {
+  const eventError = [...events].reverse().find((record) =>
+    record.kind === "pipeline" &&
+    (record.event.type === "pipeline.failed" ||
+      record.event.type === "pipeline.cancelled")
+  );
+  const candidate = run.error ?? (
+    eventError?.kind === "pipeline" &&
+      (eventError.event.type === "pipeline.failed" ||
+        eventError.event.type === "pipeline.cancelled")
+      ? eventError.event.error
+      : undefined
+  );
+  if (candidate !== undefined) {
+    const parsed = historyUtilityErrorSchema.safeParse(candidate);
+    if (parsed.success) return parsed.data;
+    const code = onePixErrorCodeSchema.safeParse(candidate.code);
+    return {
+      code: code.success ? code.data : "WORKFLOW_FAILED",
+      message: fixedDiagnosticMessage(run.status),
+      retryable: candidate.retryable === true,
+    };
+  }
+  if (run.status === "interrupted") {
+    return {
+      code: "TASK_INTERRUPTED",
+      message: "Task interrupted",
+      retryable: true,
+    };
+  }
+  return null;
+}
+
+function fixedDiagnosticMessage(status: TaskRunV1["status"]): string {
+  if (status === "cancelled") return "Task cancelled";
+  if (status === "interrupted") return "Task interrupted";
+  return "Task failed";
+}
+
+function normalizedCompletedAt(bundle: HistoryStoredBundle): string | null {
+  const value = bundle.metadata?.completed_at ?? null;
+  return value !== null && instant(value) >= instant(bundle.run.created_at)
+    ? value
+    : null;
+}
+
+function normalizedUpdatedAt(run: TaskRunV1): string {
+  return instant(run.updated_at) >= instant(run.created_at)
+    ? run.updated_at
+    : run.created_at;
+}
+
+function instant(value: string): number {
+  return Date.parse(/(?:Z|[+-][0-9]{2}:[0-9]{2})$/u.test(value)
+    ? value
+    : `${value}Z`);
+}
+
+function storyboardDuration(value: Storyboard | undefined): number | null {
+  return value !== undefined && Number.isFinite(value.total_duration)
+    ? value.total_duration
+    : null;
+}
+
+
+function fallbackCore(pipelineId: string): ProjectionCore {
+  return { facts: [], title: pipelineTitle(pipelineId) };
+}
+
+function pipelineTitle(pipelineId: string): string {
+  return PIPELINE_TITLES[pipelineId] ?? "Untitled task";
+}
+
+function safeTitle(...candidates: readonly unknown[]): string {
+  for (const candidate of candidates) {
+    const parsed = normalizedRendererTextSchema.safeParse(candidate);
+    if (parsed.success && [...parsed.data].length <= 256) {
+      return parsed.data;
+    }
+  }
+  return "Untitled task";
+}
+
+function selectionFacts(selection: {
+  readonly model_id: string;
+  readonly provider_id: string;
+  readonly workflow_id?: string | undefined;
+} | undefined): HistoryFactV1[] {
+  if (selection === undefined) return [];
+  return [
+    fact("model_id", "Model", selection.model_id),
+    fact("provider_id", "Provider", selection.provider_id),
+    fact(
+      "source_kind",
+      "Source",
+      selection.workflow_id === undefined ? "direct" : "workflow",
+    ),
+    ...(selection.workflow_id === undefined
+      ? []
+      : [fact("workflow_id", "Workflow", selection.workflow_id)]),
+  ].filter((value): value is HistoryFactV1 => value !== undefined);
+}
+
+function fact(
+  key: string,
+  label: string,
+  value: unknown,
+): HistoryFactV1 | undefined {
+  if (typeof value === "string" && !normalizedRendererTextSchema.safeParse(value).success) {
+    return undefined;
+  }
+  const parsed = historyFactSchema.safeParse({ key, label, value });
+  return parsed.success ? parsed.data : undefined;
+}
+
+function sortFacts(
+  facts: readonly (HistoryFactV1 | undefined)[],
+): readonly HistoryFactV1[] {
+  return facts.filter((value): value is HistoryFactV1 => value !== undefined)
+    .sort((left, right) => left.key.localeCompare(right.key, "en-US"));
+}

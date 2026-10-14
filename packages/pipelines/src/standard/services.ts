@@ -1,3 +1,5 @@
+import type { ProductionPhasePort } from "@onepix/application";
+import type { FullPipelineCompositionPort } from "../full-pipeline-composition.js";
 import type { Clock, RenderUseCaseRequest } from "@onepix/application";
 import {
   artifactRefSchema,
@@ -51,6 +53,7 @@ type StandardSpeechSynthesisRequest = SpeechSynthesisRequest & {
 };
 
 export interface StandardNarrationPlanRequest {
+  readonly task_id: TaskId;
   readonly max_words: number;
   readonly min_words: number;
   readonly n_scenes: number;
@@ -59,6 +62,7 @@ export interface StandardNarrationPlanRequest {
 }
 
 export interface StandardTitlePlanRequest {
+  readonly task_id: TaskId;
   readonly narrations: readonly string[];
   readonly source_text: string;
   readonly strategy: "automatic" | "characterized-llm";
@@ -66,6 +70,7 @@ export interface StandardTitlePlanRequest {
 }
 
 export interface StandardVisualPromptPlanRequest {
+  readonly task_id: TaskId;
   readonly category: "image" | "video";
   readonly max_words: number;
   readonly min_words: number;
@@ -143,6 +148,7 @@ export interface StandardWorkflowCancelRequest {
 }
 
 export interface StandardAssetPort {
+  publishGraphic?(request: { readonly task_id: string; readonly frame_index: number; readonly width: number; readonly height: number }, signal: AbortSignal): Promise<StandardPublishedArtifact>;
   synthesizeSpeech(
     request: StandardSpeechSynthesisRequest,
     signal: AbortSignal,
@@ -214,6 +220,8 @@ export interface StandardPersistencePort {
 }
 
 export interface StandardServices {
+  readonly productionPhase?: ProductionPhasePort;
+  readonly composition?: FullPipelineCompositionPort;
   readonly assets: StandardAssetPort;
   readonly capabilities: StandardCapabilityPort;
   readonly clock: Clock;

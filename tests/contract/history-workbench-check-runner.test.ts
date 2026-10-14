@@ -26,6 +26,25 @@ describe("History Workbench local completion check", () => {
     })).resolves.toBe("pass");
   });
 
+  it.each([
+    ["packages/node-engine/src/internal/utility/history/export-service.ts", '\nspawn("python3", []);\n', "Python history runtime"],
+    ["apps/desktop/src/utility/history/export-service.ts", '\nspawn("python3", []);\n', "Python history runtime"],
+    ["apps/desktop/src/renderer/src/features/history/HistoryList.tsx", '\nimport { createNodeCreationHost } from "@onepix/node-engine/host";\n', "privileged history authority"],
+  ])("rejects moved authority in %s", async (file, addition, message) => {
+    const target = join(repositoryRoot, file);
+    let mutated = false;
+    await expect(scanHistoryWorkbenchProductionSources(repositoryRoot, {
+      scanBaseline: async () => "pass",
+      readText: async (path: string) => {
+        const source = await readFile(path, "utf8");
+        if (path !== target) return source;
+        mutated = true;
+        return source + addition;
+      },
+    })).rejects.toThrow(message);
+    expect(mutated).toBe(true);
+  });
+
   it("runs the exact local-only phases and writes atomic candidate evidence", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-history-workbench-check-"));
     roots.push(root);

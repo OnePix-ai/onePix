@@ -15,12 +15,17 @@ export {
 } from "./template-catalog.js";
 export {
   CompositeTemplateBundleLoader,
-  CompositeTemplateCatalog,
-  ManagedRenderStyleBundleCompiler,
-  type ManagedRenderStyleCompileInput,
 } from "./managed-render-style.js";
 export {
   createLocalServiceCapability,
   isLocalServiceCapability,
   type LocalServiceSettings,
 } from "./local-service-capability.js";
+export { StyleFontLoader, type LoadedStyleFont } from "./style-font-loader.js";
+export {
+  prepareStyleScene, styleSceneInputSchema,
+  type PreparedStyleScene, type PreparedStyleTextPlane, type StylePixelRect, type StyleSceneInput,
+} from "./style-profile-compiler.js";
+export { StylePlanePublisher } from "./style-plane-publisher.js";
+export { StyleSourceValidator } from "./style-source-validator.js";
+export { loadPackagedKnowledgeSources, loadPackagedResourceExamples } from "./packaged-knowledge.js";

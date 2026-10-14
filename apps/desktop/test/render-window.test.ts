@@ -442,6 +442,7 @@ class FakeWindow implements RenderBrowserWindowLike {
   emulation: unknown;
   openHandler: (() => { action: "deny" }) | undefined;
   readonly setupOrder: string[] = [];
+  readiness: Record<string, unknown> | undefined;
 
   constructor(cleanup: string[], image: FakeImage) {
     this.cleanup = cleanup;
@@ -483,7 +484,7 @@ class FakeWindow implements RenderBrowserWindowLike {
         frame: this.mainFrame,
         level: "info",
         lineNumber: 1,
-        message: `${renderHostReadyPrefix}${JSON.stringify({
+        message: `${renderHostReadyPrefix}${JSON.stringify(this.readiness ?? {
           height: 180,
           requestId: request().request_id,
           width: 320,
@@ -626,6 +627,18 @@ function windowHarness(options: {
 }
 
 describe("verified RenderWindow bootstrap", () => {
+  it("projects only explicitly requested declared string fields for measurement", async () => {
+    const registry = new RenderGrantRegistry();
+    const grant = activeGrant(registry);
+    const bootstrap = createVerifiedRenderBootstrapFactory({
+      loader: { async load() { return { manifest: descriptorManifest() }; } },
+      registry,
+    });
+    const prepared = await bootstrap(request({ measure_text: ["title"] }), grant);
+    const descriptor = JSON.parse(new TextDecoder().decode((await prepared.read()).bytes));
+    expect(descriptor.measureText).toEqual(["title"]);
+    await expect(bootstrap(request({ measure_text: ["enabled"] }), grant)).rejects.toThrow();
+  });
   it("projects each request resource through its exact active protocol scope", async () => {
     const registry = new RenderGrantRegistry();
     const scope = resourceScope();
@@ -783,6 +796,30 @@ describe("RenderWindow security policy ownership", () => {
 });
 
 describe("isolated RenderWindow adapter", () => {
+  it("carries original bound subpixel text measurements through capture and rejects substituted text", async () => {
+    const measurement = {
+      field: "title", content: "Hello",
+      bounds: [{ x: 20.25, y: 30.5, width: 65.5, height: 25.25 }],
+      box: { x: 20, y: 25, width: 280, height: 40 },
+      font: { family: "Fixture Sans", size_px: 24, weight: "400", ready: true },
+      visible: true, overflow: false,
+    };
+    for (const content of ["Hello", "substituted"]) {
+      const state = windowHarness();
+      state.window.readiness = {
+        height: 180, width: 320, requestId: request().request_id,
+        textMeasurements: [{ ...measurement, content }],
+      };
+      const capture = renderInIsolatedWindow(state.dependencies,
+        request({ measure_text: ["title"] }), state.grant, new AbortController().signal);
+      if (content === "Hello") {
+        expect((await capture).textMeasurements).toEqual([measurement]);
+      } else {
+        await expect(capture).rejects.toThrow(/measurement|binding/u);
+        expect(state.window.captureCalls).toHaveLength(0);
+      }
+    }
+  });
   it("uses exact hidden content geometry, frozen preferences, DPR1 emulation, and capture options", async () => {
     const harness = windowHarness();
     harness.window.captureImages.push(
@@ -798,6 +835,7 @@ describe("isolated RenderWindow adapter", () => {
 
     expect(Object.isFrozen(renderPreferences)).toBe(true);
     expect(renderPreferences).toEqual({
+      backgroundThrottling: false,
       contextIsolation: true,
       javascript: true,
       nodeIntegration: false,

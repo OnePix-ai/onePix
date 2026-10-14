@@ -8,15 +8,18 @@ export const externalSearchBridgeRequestSchema = z.object({
   connectors: z.array(searchConnectorIdSchema).min(1).max(2).optional(),
   request: webSearchRequestSchema,
   request_id: externalSearchRequestIdSchema,
+  sequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   schema_version: z.literal(1),
 }).strict();
 export const externalSearchBridgeCancelSchema = z.object({
   request_id: externalSearchRequestIdSchema,
+  sequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   schema_version: z.literal(1),
   type: z.literal("cancel"),
 }).strict();
 export const externalSearchBridgeAvailabilityRequestSchema = z.object({
   request_id: externalSearchRequestIdSchema,
+  sequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   schema_version: z.literal(1),
   type: z.literal("availability"),
 }).strict();
@@ -46,11 +49,13 @@ export const externalSearchBridgeResponseSchema = z.union([
   z.object({
     connectors: z.array(searchConnectorIdSchema).max(2),
     request_id: externalSearchRequestIdSchema,
+  sequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
     schema_version: z.literal(1),
     status: z.literal("available"),
   }).strict(),
   z.object({
     request_id: externalSearchRequestIdSchema,
+  sequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
     result: webSearchResultPageSchema,
     schema_version: z.literal(1),
     status: z.literal("completed"),
@@ -58,6 +63,7 @@ export const externalSearchBridgeResponseSchema = z.union([
   z.object({
     error: bridgeErrorSchema,
     request_id: externalSearchRequestIdSchema,
+  sequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
     schema_version: z.literal(1),
     status: z.literal("failed"),
   }).strict(),

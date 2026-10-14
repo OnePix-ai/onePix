@@ -1,11 +1,17 @@
 import {
   agentDocumentViewSchema,
+  agentPlanRequestHostSchema,
+  agentPlanningSubmittedRequestSchema,
+  type AgentDocumentImportIpcV1,
+  type AgentPlanRequestHostV1,
   agentIpcChannels,
   ipcContract,
   type AgentApprovalDecisionV1,
   type AgentActivityForTaskRequestV1,
   type AgentActivitySnapshotViewV1,
   type AgentCurrentSessionValueV1,
+  type AgentCurrentSessionRequestV1,
+  type AgentCurrentHostRequestV1,
   type AgentDesktopErrorV1,
   type AgentDocumentRemoveRequestV1,
   type AgentIpcChannel,
@@ -15,7 +21,9 @@ import {
   type AgentSessionViewV1,
   type AgentSubscriptionEventV1,
 } from "@onepix/contracts";
-import type { IngestedAgentDocumentV1 } from "@onepix/retrieval";
+import type { AgentDocumentImportService } from "./agent-document-import-service.js";
+import { planningAttachmentImportFailureCodeSchema } from "@onepix/agent-contracts";
+import { canonicalCreationValue } from "@onepix/application";
 
 import { AgentUtilityClientError } from "./agent-utility-client.js";
 import type {
@@ -30,9 +38,6 @@ import {
   type TrustedSenderSnapshot,
 } from "./sender-policy.js";
 
-const localAgentContextScope = Object.freeze({ id: "local", kind: "user" as const });
-const localDocumentScope = "user:local" as const;
-
 export interface AgentIpcClient {
   activityForTask(
     request: AgentActivityForTaskRequestV1,
@@ -43,9 +48,9 @@ export interface AgentIpcClient {
     signal?: AbortSignal,
   ): Promise<AgentSessionViewV1>;
   cancel(request: AgentSessionRequestV1, signal?: AbortSignal): Promise<AgentSessionViewV1>;
-  current(signal?: AbortSignal): Promise<AgentCurrentSessionValueV1>;
+  current(signal?: AbortSignal, request?: AgentCurrentHostRequestV1): Promise<AgentCurrentSessionValueV1>;
   onGenerationDisposed(listener: () => void): () => void;
-  plan(request: AgentPlanRequestIpcV1, signal?: AbortSignal): Promise<AgentSessionViewV1>;
+  plan(request: AgentPlanRequestHostV1, signal?: AbortSignal): Promise<AgentSessionViewV1>;
   reject(request: AgentRejectRequestV1, signal?: AbortSignal): Promise<AgentSessionViewV1>;
   removeDocument(request: AgentDocumentRemoveRequestV1, signal?: AbortSignal): Promise<void>;
   subscribe(listener: (event: AgentSubscriptionEventV1) => void): () => void;
@@ -54,12 +59,8 @@ export interface AgentIpcClient {
 export interface AgentIpcHandlerDependencies {
   readonly appOrigin: string;
   readonly client: AgentIpcClient;
-  readonly documentImport: {
-    importSelectedDocument(
-      request: { readonly scope: typeof localDocumentScope },
-      signal?: AbortSignal,
-    ): Promise<IngestedAgentDocumentV1 | undefined>;
-  };
+  readonly documentImport: Pick<AgentDocumentImportService,
+    "beginDraft" | "importSelectedDocument" | "importProjectDocument" | "admitPlanningRequest" | "recoverPlanningControls">;
   readonly frameResolver: CurrentFrameResolver;
   readonly onExecutionStarted?: (
     sender: IpcSender,
@@ -175,12 +176,79 @@ export class AgentIpcHandlers {
           request as AgentActivityForTaskRequestV1,
           signal,
         );
-      case agentIpcChannels.plan:
-        return this.#dependencies.client.plan(request as AgentPlanRequestIpcV1, signal);
+      case agentIpcChannels.plan: {
+        const submitted = request as AgentPlanRequestIpcV1;
+        if (submitted.planning === undefined) {
+          throw new AgentIpcFailure("invalid_request", false);
+        }
+        const { planning, ...original } = submitted;
+        const originalRequest = agentPlanningSubmittedRequestSchema.parse(original);
+        const owner = await this.#dependencies.documentImport.beginDraft({
+          workspace: submitted.workspace,
+          ...(submitted.task_session_id ? { task_session_id: submitted.task_session_id } : {}),
+          ...(planning.owner ? { owner: planning.owner } : {}),
+        }, signal);
+        const selection = await this.#dependencies.documentImport.admitPlanningRequest({
+          owner,
+          plan_operation_id: planning.plan_operation_id,
+          receipts: planning.receipts,
+          original_request: originalRequest,
+        }, signal);
+        signal.throwIfAborted();
+        if (!this.#isCurrentFrame(frame)) {
+          throw new AgentIpcFailure("untrusted_sender", false);
+        }
+        const hostRequest = agentPlanRequestHostSchema.parse({
+          ...originalRequest,
+          host_selection: selection,
+        });
+        const result = await this.#dependencies.client.plan(hostRequest, signal);
+        signal.throwIfAborted();
+        const retained = await this.#dependencies.documentImport.admitPlanningRequest({
+          owner,
+          plan_operation_id: planning.plan_operation_id,
+          receipts: planning.receipts,
+          original_request: originalRequest,
+        }, signal);
+        if (canonicalCreationValue(retained) !== canonicalCreationValue(selection)) {
+          throw new AgentIpcFailure("operation_unknown", false);
+        }
+        signal.throwIfAborted();
+        if (!this.#isCurrentFrame(frame)) {
+          throw new AgentIpcFailure("untrusted_sender", false);
+        }
+        return result;
+      }
       case agentIpcChannels.cancel:
         return this.#dependencies.client.cancel(request as AgentSessionRequestV1, signal);
-      case agentIpcChannels.sessionCurrent:
-        return this.#dependencies.client.current(signal);
+      case agentIpcChannels.sessionCurrent: {
+        const control = request as AgentCurrentSessionRequestV1;
+        const planningRecovery = control.planning
+          ? await this.#dependencies.documentImport.recoverPlanningControls(control.planning, signal)
+          : undefined;
+        const current = await this.#dependencies.client.current(signal, planningRecovery ? {
+          host_selections: planningRecovery.plans.flatMap(plan => plan.status === "admitted" ? [plan.selection] : []),
+        } : undefined);
+        signal.throwIfAborted();
+        if (control.planning && canonicalCreationValue(await this.#dependencies.documentImport.recoverPlanningControls(control.planning, signal)) !== canonicalCreationValue(planningRecovery)) {
+          throw new AgentIpcFailure("interrupted", false);
+        }
+        if (!planningRecovery) return current;
+        const planningStates = planningRecovery.plans.map(plan => {
+          const actual = current.planning_states?.find(state =>
+            state.owner_id === planningRecovery.owner.owner_id && state.plan_operation_id === plan.plan_operation_id);
+          return plan.status === "admitted" && actual ? actual : {
+            owner_id: planningRecovery.owner.owner_id, plan_operation_id: plan.plan_operation_id, status: "unknown" as const,
+          };
+        });
+        const latest = planningStates.at(-1);
+        return {
+          ...current,
+          session: latest?.status === "available" ? latest.session : null,
+          planning_recovery: planningRecovery,
+          planning_states: planningStates,
+        };
+      }
       case agentIpcChannels.approveAndStart:
         return this.#dependencies.client.approveAndStart(
           request as AgentApprovalDecisionV1,
@@ -189,16 +257,28 @@ export class AgentIpcHandlers {
       case agentIpcChannels.reject:
         return this.#dependencies.client.reject(request as AgentRejectRequestV1, signal);
       case agentIpcChannels.documentImport: {
+        const control = request as AgentDocumentImportIpcV1;
+        const owner = await this.#dependencies.documentImport.beginDraft({
+          workspace: control.workspace,
+          ...(control.task_session_id ? { task_session_id: control.task_session_id } : {}),
+          ...(control.owner ? { owner: control.owner } : {}),
+        }, signal);
         const imported = await this.#dependencies.documentImport.importSelectedDocument(
-          { scope: localDocumentScope },
-          signal,
+          { owner, operation_id: control.operation_id }, signal,
         );
         if (imported === undefined) throw new AgentIpcFailure("cancelled", false);
         return agentDocumentViewSchema.parse({
           display_label: imported.display_label,
           document_id: imported.document_id,
-          scope: localAgentContextScope,
+          scope: imported.scope === "user:global"
+            ? { kind: "user", id: "global" }
+            : { kind: "project", id: imported.scope.slice("project:".length) },
           source_sha256: imported.source_sha256,
+          attachment: {
+            owner,
+            operation_id: imported.receipt.operation_id,
+            receipt_digest: imported.receipt.receipt_digest,
+          },
         });
       }
       case agentIpcChannels.documentRemove:
@@ -404,6 +484,13 @@ function normalizeFailure(error: unknown): AgentIpcFailure {
   const code = error !== null && typeof error === "object" && "code" in error
     ? Reflect.get(error, "code")
     : undefined;
+  const identity = typeof code === "string" ? code : error instanceof Error ? error.message : undefined;
+  if (identity && ["planning_attachment_import_unknown", "planning_attachment_control_unknown", "planning_original_submission_unknown", "planning_original_session_unknown", "planning_attachment_draft_pending"].includes(identity)) {
+    return new AgentIpcFailure("operation_unknown", false);
+  }
+  if (planningAttachmentImportFailureCodeSchema.safeParse(code).success) {
+    return new AgentIpcFailure("document_invalid", false);
+  }
   if (typeof code === "string" && (
     code.includes("document") || code.includes("resource_grant") || code.includes("binary")
   )) {

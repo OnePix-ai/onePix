@@ -1,3 +1,4 @@
+import {DEFAULT_CREATION_ANALYSIS_LIMITS} from "@onepix/domain";
 import {
   agentContextV2Schema,
   agentPlanRequestV2Schema,
@@ -465,7 +466,7 @@ describe("Agent PlanValidator", () => {
         ...standardInput.speech,
         mode: "workflow",
         selection: {
-          ...standardInput.speech.selection,
+          ...standardInput.speech!.selection,
           workflow_id: "speech-invented",
         },
       },
@@ -768,14 +769,14 @@ describe("Agent PlanValidator", () => {
         case "standard":
           inputs.push(
             { capability: "text", input: { ...original.input, text_selection: { ...original.input.text_selection, profile_id: missingProfile } } },
-            { capability: "speech", input: { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech.selection, profile_id: missingProfile } } } },
+            { capability: "speech", input: { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech!.selection, profile_id: missingProfile } } } },
             { capability: "image|video", input: { ...original.input, visual: { ...original.input.visual, profile_id: missingProfile } } },
           );
           break;
         case "batch":
           inputs.push(
             { capability: "text", input: { ...original.input, configuration: { ...original.input.configuration, text_selection: { ...original.input.configuration.text_selection, profile_id: missingProfile } } } },
-            { capability: "speech", input: { ...original.input, configuration: { ...original.input.configuration, speech: { ...original.input.configuration.speech, selection: { ...original.input.configuration.speech.selection, profile_id: missingProfile } } } } },
+            { capability: "speech", input: { ...original.input, configuration: { ...original.input.configuration, speech: { ...original.input.configuration.speech, selection: { ...original.input.configuration.speech!.selection, profile_id: missingProfile } } } } },
             { capability: "image|video", input: { ...original.input, configuration: { ...original.input.configuration, visual: { ...original.input.configuration.visual, profile_id: missingProfile } } } },
           );
           break;
@@ -783,7 +784,7 @@ describe("Agent PlanValidator", () => {
           inputs.push(
             { capability: "vision", input: { ...original.input, analysis_selection: { ...original.input.analysis_selection, profile_id: missingProfile } } },
             { capability: "text", input: { ...original.input, text_selection: { ...original.input.text_selection, profile_id: missingProfile } } },
-            { capability: "speech", input: { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech.selection, profile_id: missingProfile } } } },
+            { capability: "speech", input: { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech!.selection, profile_id: missingProfile } } } },
             { capability: "video", input: {
               ...original.input,
               animation: {
@@ -797,7 +798,7 @@ describe("Agent PlanValidator", () => {
         case "digital-human": {
           inputs.push(
             { capability: "text", input: { ...original.input, text_selection: { ...original.input.text_selection, profile_id: missingProfile } } },
-            { capability: "speech", input: { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech.selection, profile_id: missingProfile } } } },
+            { capability: "speech", input: { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech!.selection, profile_id: missingProfile } } } },
             { capability: "video", input: { ...original.input, video: { ...original.input.video, selection: { ...original.input.video.selection, profile_id: missingProfile } } } },
           );
           const product = {
@@ -969,4 +970,33 @@ describe("Agent PlanValidator", () => {
     const computed = await canonicalSha256(validation.context.skill_manifests);
     expect(computed).toBe(validation.context.skill_set_digest);
   });
+});
+
+test("validates exact retained shared Knowledge fact and rejects forged excerpt or raw coordinates",async()=>{
+ const {candidate,validation}=await fixture();
+ const supplied_text="A genuine current-owner fact. A genuine current-owner fact.";
+ const citation={kind:"shared_resource" as const,schema_version:1 as const,display_label:"Actual current facts",scope:{kind:"user" as const,id:"global"},supplied_text,metadata:{source_digest:"b".repeat(64),origin:{kind:"authored" as const,description:"Actual owner source"},usage:{state:"unknown" as const},interpretation:"source_material" as const,evidence:{authority:{level:"unassessed" as const,rationale:""},inference:null,assessments:[],human_reviews:[]},captured_at:"2026-09-30T00:00:00Z",attribution:"Source author"},proof:{kind:"indexed_excerpt" as const,resource_ref:{kind:"knowledge" as const,id:"current-facts",scope:{kind:"global" as const},revision:1,digest:"a".repeat(64)},section_id:"facts",chunk_id:"current-facts.chunk-0001",chunk_digest:await sha256Utf8(supplied_text),source_digest:"b".repeat(64)}};
+ const canonical=(value:unknown):string=>value===null||typeof value!=="object"?JSON.stringify(value):Array.isArray(value)?`[${value.map(canonical).join(",")}]`:`{${Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
+ const withCitation=async(next:typeof citation)=>{
+  const content=canonical(next);
+  const context=await contextWithCatalog({...validation.context,context_items:[...validation.context.context_items,{citation:next,content,content_digest:await sha256Utf8(content),scope:next.scope,stable_id:"shared-knowledge-current",truncated:false}]},validation.context.capability_catalog);
+  return {candidate:{...candidate,citations:[next]},validation:{...validation,context}};
+ };
+ const real=await withCitation(citation);
+ const validator=new PlanValidator();
+ const bundle=await validator.validate(real.candidate,real.validation);
+ expect(bundle.citations).toEqual([citation]);
+ const forged=await withCitation({...citation,supplied_text:"A model-invented replacement fact."});
+ await expect(validator.validate(forged.candidate,forged.validation)).rejects.toThrow("Shared resource citation text does not match its owner proof");
+ await expect(validator.validate({...real.candidate,citations:[{...citation,proof:{...citation.proof,offset:0}}]},real.validation)).rejects.toThrow();
+});
+
+test("pins host analysis scope in the exact approved bundle and refuses changed scope",async()=>{
+ const {candidate,validation}=await fixture(),analysis_scope={schema_version:1 as const,task_session_id:`task_session_${"a".repeat(26)}`,work_id:"work_source",scope:{kind:"global" as const},source_policy:"current-work-committed-snapshots" as const,modes:["document" as const],limits:DEFAULT_CREATION_ANALYSIS_LIMITS,selections:{}};
+ const {context_digest:_digest,...context}=validation.context;
+ const extended={...context,analysis_scope},current={...validation,context:agentContextV2Schema.parse({...extended,context_digest:await canonicalSha256(extended)})};
+ const validator=new PlanValidator(),bundle=await validator.validate(candidate,current);
+ expect(bundle.analysis_scope).toEqual(analysis_scope);
+ const changed={...extended,analysis_scope:{...analysis_scope,limits:{...analysis_scope.limits,max_pages:1}}};
+ await expect(validator.revalidateBundle(bundle,{...current,context:agentContextV2Schema.parse({...changed,context_digest:await canonicalSha256(changed)})})).rejects.toThrow();
 });

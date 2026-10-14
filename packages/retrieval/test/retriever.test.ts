@@ -113,6 +113,45 @@ describe("deterministic Agent retrieval", () => {
     ]);
   });
 
+  test("restricts exact admitted chunks before catalog limits and ranking", async () => {
+    for (let index = 0; index < 260; index++) {
+      await store.put(await importedDocument({
+        chunkId: `legacy-${String(index).padStart(4, "0")}.chunk-0001`,
+        content: "alpha beta",
+        documentId: `legacy-${String(index).padStart(4, "0")}`,
+        label: "Preserved unbound projection",
+        scope: projectScope,
+      }));
+    }
+    await store.put(await importedDocument({
+      chunkId: "selected.chunk-0001", content: "alpha source",
+      documentId: "selected", label: "Selected original attachment", scope: projectScope,
+    }));
+    await store.put(await importedDocument({
+      chunkId: "foreign.chunk-0001", content: "alpha beta",
+      documentId: "foreign", label: "Foreign attachment", scope: userScope,
+    }));
+    const retriever = new DeterministicTokenRetriever(store);
+    const results = await retriever.retrieve({
+      chunk_ids: ["selected.chunk-0001"], limit: 1, query: "alpha beta", scopes: [projectScope],
+    });
+    expect(results.map(result => result.document_id)).toEqual(["selected"]);
+    expect(await retriever.retrieve({chunk_ids: [], limit: 1, query: "alpha", scopes: [projectScope]})).toEqual([]);
+    await expect(retriever.retrieve({chunk_ids: ["foreign.chunk-0001"], limit: 1, query: "alpha", scopes: [projectScope]})).rejects.toThrow("Invalid retrieval input");
+  });
+
+  test("checks admitted source and exact chunk proof before ranking even when identities match", async () => {
+    const selected=await importedDocument({chunkId:"selected.chunk-0001",content:"alpha admitted",documentId:"selected",label:"Selected file",scope:projectScope});
+    await store.put(selected);
+    const proof={chunk_id:selected.id,document_id:selected.document_id!,content_digest:selected.content_sha256,source_sha256:selected.source_sha256!,byte_length:Buffer.byteLength(selected.content),scope:selected.scope,display_label:selected.display_label!};
+    const retriever=new DeterministicTokenRetriever(store);
+    expect((await retriever.retrieve({admitted_chunks:[proof],limit:1,query:"alpha",scopes:[projectScope]}))[0]?.document_id).toBe("selected");
+    await store.put({...selected,source_sha256:"e".repeat(64)});
+    await expect(retriever.retrieve({admitted_chunks:[proof],limit:1,query:"alpha",scopes:[projectScope]})).rejects.toThrow("Invalid retrieval input");
+    await store.put({...selected,content:"alpha invented",content_sha256:await sha256Utf8("alpha invented")});
+    await expect(retriever.retrieve({admitted_chunks:[proof],limit:1,query:"alpha",scopes:[projectScope]})).rejects.toThrow("Invalid retrieval input");
+  });
+
   test("creates and verifies citation-complete immutable results", async () => {
     await store.put(await importedDocument({
       chunkId: "doc-a.chunk-0001",

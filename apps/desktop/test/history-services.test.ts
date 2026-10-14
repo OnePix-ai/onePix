@@ -175,7 +175,6 @@ class FakeHistoryRepository implements DesktopHistoryRepository {
     this.reconciled += 1;
     return {
       indexed: this.bundles.size,
-      legacy_derived: 0,
       repaired_index: false,
       schema_version: 1,
       skipped_invalid: 0,
@@ -425,7 +424,7 @@ describe("desktop history projection", () => {
     expect(page.total).toBe(1);
   });
 
-  it("projects the five current pipelines, both Standard modes, and legacy", async () => {
+  it("projects the five current pipelines, both Standard modes, and an unknown pipeline", async () => {
     const repository = new FakeHistoryRepository();
     const standardGenerateId = "task_standard_generate" as TaskId;
     const standardFixedId = "task_standard_fixed" as TaskId;
@@ -433,7 +432,7 @@ describe("desktop history projection", () => {
     const digitalId = "task_digital_history" as TaskId;
     const imageId = "task_i2v_history" as TaskId;
     const actionId = "task_action_history" as TaskId;
-    const legacyId = "20250102_030405_abcd" as TaskId;
+    const unknownId = "task_unknown_pipeline" as TaskId;
 
     const standardGenerate = createStandardInput({
       mode: "generate",
@@ -517,9 +516,9 @@ describe("desktop history projection", () => {
       metadata(actionId, actionInput),
     ));
     addBundle(repository, bundle(
-      run(legacyId, "legacy-history", "2025-01-02T03:04:05"),
-      metadata(legacyId, { title: "Legacy fixture" }),
-      storyboard(legacyId, "Legacy fixture"),
+      run(unknownId, "custom.pipeline", "2026-08-04T08:01:00.000Z"),
+      metadata(unknownId, { title: "Untitled task" }),
+      storyboard(unknownId, "Untitled task"),
     ));
 
     const service = createDesktopHistoryService(repository);
@@ -538,7 +537,7 @@ describe("desktop history projection", () => {
       "Product presenter",
       "Image to Video",
       "Action Transfer",
-      "Legacy fixture",
+      "Untitled task",
     ]);
     const factKeys = await Promise.all(page.items.map(async ({ task_id }) =>
       (await service.get(task_id, SIGNAL)).facts.map(({ key }) => key)));
@@ -565,12 +564,12 @@ describe("desktop history projection", () => {
         source_task_id: standardGenerateId,
       },
     });
-    await expect(service.get(legacyId, SIGNAL)).resolves.not.toHaveProperty(
+    await expect(service.get(unknownId, SIGNAL)).resolves.not.toHaveProperty(
       "creation_preset",
     );
     expect(page.items[6]).toMatchObject({
-      pipeline_id: "legacy-history",
-      task_id: legacyId,
+      pipeline_id: "custom.pipeline",
+      task_id: unknownId,
     });
     expect(page.items[6]).not.toHaveProperty("project_id");
     expect(page.items[0]).toMatchObject({
@@ -914,7 +913,6 @@ describe("desktop history projection", () => {
       calls.push("reconcile");
       return {
         indexed: 0,
-        legacy_derived: 0,
         repaired_index: false,
         schema_version: 1,
         skipped_invalid: 0,
@@ -988,4 +986,40 @@ describe("desktop history projection", () => {
       }),
     ]);
   });
+});
+
+it("projects the exact completed creation output into history playback and refuses substituted refs", async () => {
+  const taskId = "task_creation_composition" as TaskId;
+  const finalId = `art_${"v".repeat(26)}`;
+  const finalPath = `media/${finalId}.mp4`;
+  const output = {
+    schema_version: 1,
+    task_id: taskId,
+    pipeline: { id: "creation.compose", version: "1.0.0" },
+    final_video: { schema_version: 1, task_id: taskId, id: finalId, digest: "c".repeat(64), kind: "video" },
+    thumbnail: { schema_version: 1, task_id: taskId, id: `art_${"i".repeat(26)}`, digest: "d".repeat(64), kind: "image" },
+    receipt_ref: resource(taskId, "receipt"),
+    work: { id: "authored", revision: 17, digest: "e".repeat(64) },
+    variant: { id: "authored", revision: 0, purpose: "preview", policy_version: "composition-v1" },
+    probe: { format: { duration: 3, format_name: "mp4" }, streams: [{ codec_type: "video", codec_name: "h264", width: 1080, height: 1920, pixel_format: "yuv420p", r_frame_rate: "30/1" }] },
+    evidence: { schema_version: 1, work: { id: "authored", revision: 17 }, video: { width: 1080, height: 1920, frames: 90, fps: { numerator: 30, denominator: 1 } }, audio: null, motion: [], sources: [], rasters: [] },
+  };
+  const base = bundle(run(taskId, "creation.compose", "2026-08-04T08:00:00.000Z"), undefined);
+  const event = { journal_sequence: 0, schema_version: 1 as const, task_id: taskId, kind: "pipeline" as const,
+    event: { schema_version: 1 as const, sequence: 0, timestamp: "2026-08-04T08:00:01.000Z", type: "pipeline.completed" as const, output } };
+  const stored = { ...base, artifacts: [...base.artifacts, artifact(taskId, finalPath, "video", "c".repeat(64))], events: [event] };
+  const repository = new FakeHistoryRepository();
+  addBundle(repository, stored);
+  const service = createDesktopHistoryService(repository);
+  const projected = await service.get(taskId, SIGNAL);
+  expect(projected.final_media).toMatchObject({ task_id: taskId, digest: "c".repeat(64), path: finalPath });
+  expect(projected.summary).toMatchObject({ duration_seconds: 3, has_final_video: true });
+  for (const altered of [
+    { ...output, task_id: "task_other_owner" },
+    { ...output, final_video: { ...output.final_video, digest: "f".repeat(64) } },
+    { ...output, final_video: { ...output.final_video, id: `art_${"x".repeat(26)}` } },
+  ]) {
+    addBundle(repository, { ...stored, events: [{ ...event, event: { ...event.event, output: altered } }] });
+    expect((await service.get(taskId, SIGNAL)).final_media).toBeUndefined();
+  }
 });

@@ -11,12 +11,12 @@ import type { TaskCreationDefaultsV1 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
   type TaskCreationDraftV1,
+  type TaskSourceSelections,
 } from "@onepix/domain";
 import type {
   AgentModelOverrides,
-  AgentSkillReferenceV1,
 } from "@onepix/agent-contracts";
-import { LoaderCircle, Paperclip, Play, Square, Trash2 } from "lucide-react";
+import { LoaderCircle, Play, Square } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentApi } from "../../../../preload/agent-api.js";
@@ -35,7 +35,8 @@ import {
   AgentModelSettings,
   areAgentModelSelectionsValid,
 } from "./AgentModelSettings.js";
-import { AgentSkillPicker } from "./AgentSkillPicker.js";
+import {TaskSourceControls} from "./TaskSourceControls.js";
+import {buildTaskComposition} from "./task-source-composition.js";
 import {
   appendAgentTurn,
   attachAgentActivity,
@@ -77,7 +78,8 @@ interface AgentPlanningWorkspaceProps {
   readonly executionActive?: boolean;
   readonly executionStopping?: boolean;
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "agent" }>;
-  readonly libraryApi: Pick<OnePixApi["library"], "list">;
+  readonly initialStyleRef?: NonNullable<TaskSourceSelections["styles"]>[number];
+  readonly resourceApi: OnePixApi["taskResources"];
   readonly onActiveChange?: (active: boolean) => void;
   readonly onInitializationChange?: (initializing: boolean) => void;
   readonly onExecutionStarted: (
@@ -101,7 +103,8 @@ export function AgentPlanningWorkspace({
   executionActive = false,
   executionStopping = false,
   initialDraft,
-  libraryApi,
+  initialStyleRef,
+  resourceApi,
   onActiveChange,
   onExecutionStarted,
   onInitializationChange,
@@ -118,6 +121,7 @@ export function AgentPlanningWorkspace({
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
   const controller = useAgentSession(api, utilityReady, {
+    planning: { workspace },
     recoverExistingSession,
     ...(recoveryScope === undefined ? {} : { recoveryScope }),
   });
@@ -127,7 +131,9 @@ export function AgentPlanningWorkspace({
   );
   const [turns, setTurns] = useState<readonly AgentConversationTurn[]>([]);
   const [modelOverrides, setModelOverrides] = useState<AgentModelOverrides>();
-  const [selectedSkills, setSelectedSkills] = useState<readonly AgentSkillReferenceV1[]>([]);
+  const [unresolvedSources,setUnresolvedSources]=useState(false);
+  const [sourceSelections,setSourceSelections]=useState<TaskSourceSelections>({knowledge:[],skills:[],...(initialStyleRef ? {styles:[initialStyleRef]} : {})});
+  useEffect(() => { if (initialStyleRef) setSourceSelections(current => ({...current,styles:[initialStyleRef]})); }, [initialStyleRef]);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
   const editedSession = useRef<string | undefined>(undefined);
   const restoredSkillSession = useRef<string | undefined>(undefined);
@@ -144,7 +150,7 @@ export function AgentPlanningWorkspace({
   const modelSelectionsValid = controller.availability?.available === true &&
     areAgentModelSelectionsValid(controller.availability, modelOverrides);
   const canCreate = !controller.active && available && modelSelectionsValid &&
-    selectedSkillsValid && goalValid;
+    !unresolvedSources && selectedSkillsValid && goalValid;
   useEffect(() => {
     if (referencedDocument !== undefined) controller.addDocument(referencedDocument);
   }, [controller.addDocument, referencedDocument]);
@@ -172,7 +178,8 @@ export function AgentPlanningWorkspace({
       restoredSkillSession.current !== current.agent_session_id
     ) {
       restoredSkillSession.current = current.agent_session_id;
-      setSelectedSkills(current.selected_skills ?? []);
+      setSourceSelections(current.source_guidance ?? {knowledge:[],skills:[]});
+      setUnresolvedSources(!current.source_guidance&&Boolean(current.selected_skills?.length));
     }
     if (current !== undefined) {
       setTurns((existing) => {
@@ -214,7 +221,7 @@ export function AgentPlanningWorkspace({
     const turnKey = `turn:${String(++turnSequence.current)}`;
     const parsed = agentGoalRequestIpcSchema.safeParse({
       budget: DEFAULT_BUDGET,
-      capability_requirements: selectedSkills.some(({ id }) => id === "batch") ? ["batch"] : [],
+      capability_requirements: [],
       constraints: taskCreationDefaults === undefined
         ? {}
         : { task_creation_defaults: taskCreationDefaults },
@@ -224,7 +231,7 @@ export function AgentPlanningWorkspace({
       ...(modelOverrides === undefined ? {} : { model_overrides: modelOverrides }),
       prompt_version: "1.0.0",
       schema_version: 1,
-      ...(selectedSkills.length === 0 ? {} : { selected_skills: selectedSkills }),
+      source_guidance:buildTaskComposition(sourceSelections,modelOverrides).source_selections,
       skill_set_version: "1.0.0",
     });
     localSubmissionStarted.current = true;
@@ -253,7 +260,7 @@ export function AgentPlanningWorkspace({
     goal,
     modelOverrides,
     projectId,
-    selectedSkills,
+    sourceSelections,
     taskCreationDefaults,
     workspace,
   ]);
@@ -352,25 +359,7 @@ export function AgentPlanningWorkspace({
               </span>
             ) : null}
           </label>
-          {controller.documents.length > 0 ? (
-            <ul aria-label={t("agent.context.list")} className="agent-context-list">
-              {controller.documents.map((document) => (
-                <li key={document.document_id}>
-                  <span>{document.display_label}</span>
-                  <button
-                    aria-label={t("agent.action.removeContext", { name: document.display_label })}
-                    className="icon-button"
-                    disabled={busy || executionActive || showReview}
-                    onClick={() => void controller.removeDocument(document.document_id)}
-                    title={t("agent.action.removeContext", { name: document.display_label })}
-                    type="button"
-                  >
-                    <Trash2 aria-hidden="true" size={16} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
+          {unresolvedSources?<p role="status" className="inline-status">原技能选择已保留，请重新选择知识或技能参考。</p>:null}
           {controller.availability?.available === true ? (
             <AgentModelSettings
               availability={controller.availability}
@@ -383,23 +372,29 @@ export function AgentPlanningWorkspace({
 
         <div className="agent-planning-actions">
           <div className="agent-composer-toolbar">
-            <button
-              className="agent-attachment-button"
-              disabled={busy || executionActive || showReview}
-              onClick={() => void controller.importDocument()}
-              title={t("agent.action.addContext")}
-              type="button"
-            >
-              <Paperclip aria-hidden="true" size={16} />
-              {t("agent.action.addContext")}
+            <TaskSourceControls api={resourceApi} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={busy||executionActive||showReview} onChange={selected=>{setSourceSelections(selected);if(selected.knowledge.length||selected.skills.length)setUnresolvedSources(false);}} onValidityChange={setSelectedSkillsValid}/>
+            <button type="button" disabled={busy || executionActive || showReview} onClick={() => void controller.importDocument()}>
+              {t("agent.action.attachFile")}
             </button>
-            <AgentSkillPicker
-              disabled={busy || executionActive || showReview}
-              libraryApi={libraryApi}
-              onChange={setSelectedSkills}
-              onValidityChange={setSelectedSkillsValid}
-              selected={selectedSkills}
-            />
+            {controller.availableDocuments.some(document => !controller.documents.some(selected => selected.document_id === document.document_id)) ? (
+              <select aria-label={t("agent.context.available")} value="" disabled={busy || executionActive || showReview}
+                onChange={event => {
+                  const document = controller.availableDocuments.find(candidate => candidate.document_id === event.target.value);
+                  if (document) controller.addDocument(document);
+                }}>
+                <option value="">{t("agent.context.available")}</option>
+                {controller.availableDocuments.filter(document => !controller.documents.some(selected => selected.document_id === document.document_id)).map(document => (
+                  <option key={document.document_id} value={document.document_id}>{document.display_label}</option>
+                ))}
+              </select>
+            ) : null}
+            {controller.documents.map(document => (
+              <button key={document.document_id} type="button" disabled={busy || executionActive || showReview}
+                aria-label={t("agent.action.removeContext", { name: document.display_label })}
+                onClick={() => void controller.removeDocument(document.document_id)}>
+                {document.display_label} ×
+              </button>
+            ))}
           </div>
           {!showReview ? (
             <>

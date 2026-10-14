@@ -109,8 +109,79 @@ describe("TaskResourceStore", () => {
     });
   });
 
+  it("materializes exact owned bytes into a distinct destination resource and rechecks publication authority",async()=>{
+    const opened=await openedSource(sourcePath);
+    try{
+      const original=await store.import(TASK_A,opened.source);
+      const target=await store.copyInto(TASK_B,original,async()=>{});
+      expect(target.task_id).toBe(TASK_B);expect(target.digest).toBe(original.digest);expect(target.id).not.toBe(original.id);
+      expect((await store.resolve(target)).bytes).toEqual((await store.resolve(original)).bytes);
+      let checks=0;
+      await expect(store.copyInto("task_revoked",original,async()=>{if(++checks>=2)throw Error("revoked");})).rejects.toThrow();
+      expect(checks).toBeGreaterThanOrEqual(2);
+      expect((await store.resolve(original)).bytes).toEqual(new Uint8Array(WAV));
+    }finally{await opened.close();}
+  });
+
+  it("publishes derived media from owned bytes with physical authority checks",async()=>{
+    const reference=await store.putDerivedMedia(TASK_A,{bytes:WAV,mediaType:"audio/wav",displayName:"derived.wav"},async()=>{});
+    expect(Buffer.from((await store.resolve(reference)).bytes).equals(WAV)).toBe(true);
+    let checks=0;await expect(store.putDerivedMedia(TASK_B,{bytes:WAV,mediaType:"audio/wav",displayName:"denied.wav"},async()=>{if(++checks>=2)throw Error("revoked");})).rejects.toThrow();
+  });
+
+  it("imports a bounded document through the document sibling and preserves media limits",async()=>{
+    const bytes=Buffer.alloc(17*1024*1024,32);bytes.write("%PDF-1.7");await writeFile(sourcePath,bytes);
+    const opened=await openedSource(sourcePath,"application/pdf");
+    try{
+      await expect(store.import(TASK_A,opened.source)).rejects.toThrow();
+      const reference=await store.importDocument(TASK_A,opened.source);
+      expect(Buffer.from((await store.resolve(reference)).bytes).equals(bytes)).toBe(true);
+      const target=await store.copyInto(TASK_B,reference,async()=>{});expect(target.task_id).toBe(TASK_B);expect(target.digest).toBe(reference.digest);
+      await expect(store.importDocument(TASK_A,{...opened.source,mediaType:"audio/wav"})).rejects.toThrow();
+    }finally{await opened.close();}
+  });
+
+  it("keeps identity checks per chunk while bounding full import admission checks", async () => {
+    const bytes = Buffer.alloc(TASK_RESOURCE_CHUNK_BYTES * 5, 0); WAV.copy(bytes); await writeFile(sourcePath, bytes);
+    const opened = await openedSource(sourcePath); let admissions = 0, identities = 0;
+    try {
+      const ref = await store.import(TASK_A, { ...opened.source,
+        assertIdentity: async () => { identities++; await opened.source.assertIdentity(); },
+        admit: async () => { if (++admissions > 4) throw Error("full authority check budget exhausted"); },
+      });
+      expect(admissions).toBeGreaterThan(0); expect(identities).toBeGreaterThan(admissions);
+      expect((await store.resolve(ref)).bytes).toEqual(new Uint8Array(bytes));
+    } finally { await opened.close(); }
+  });
+
+  it("rejects an import whose held source digest differs from the original workspace request", async () => {
+    const opened = await openedSource(sourcePath);
+    try {
+      const error = await captureFailure(store.import(TASK_A, { ...opened.source, expectedDigest: "a".repeat(64) }));
+      expectStorageFailure(error);
+      const good = await store.import(TASK_A, opened.source);
+      expect(good.task_id).toBe(TASK_A);
+      expect((await store.resolve(good)).bytes).toEqual(new Uint8Array(WAV));
+    } finally { await opened.close(); }
+  });
+
   afterEach(async () => {
-    await rm(root, { force: true, recursive: true });
+  });
+
+  it("exports an exact owned resource through bounded verified chunks", async () => {
+    const opened = await openedSource(sourcePath);
+    try {
+      const reference = await store.import(TASK_A, opened.source);
+      const bytes = await store.withStream(reference, async source => {
+        expect(source.size).toBe(WAV.byteLength);
+        expect(source.sha256).toBe(reference.digest);
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of source.chunks) { expect(chunk.byteLength).toBeLessThanOrEqual(TASK_RESOURCE_CHUNK_BYTES); chunks.push(chunk); }
+        return Buffer.concat(chunks);
+      });
+      expect(bytes).toEqual(WAV);
+      await expect(store.withStream({ ...reference, task_id: TASK_B }, async () => "wrong")).rejects.toThrow();
+    } finally { await opened.close(); }
   });
 
   it("imports an already-open no-follow file and resolves exact task/id/digest ownership", async () => {

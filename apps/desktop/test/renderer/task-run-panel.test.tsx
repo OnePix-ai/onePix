@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { HistoryDetailV1, TaskSessionRunSummaryV1 } from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { OnePixApi } from "../../src/preload/api.js";
+import type { OnePixApi, TaskEvent } from "../../src/preload/api.js";
 import {
   selectDefaultRun,
   TaskRunPanel,
@@ -40,6 +40,88 @@ function deferred<Value>() {
 }
 
 describe("TaskRunPanel", () => {
+  it("projects a live worker interruption and waits for actual recovery without changing the selected version", async () => {
+    const run = { ...newer, status: "running" as const };
+    const get = vi.fn(async () => ({
+      export_eligible: false,
+      summary: { task_id: run.task_id, status: "running", resumable: false, updated_at: run.updated_at },
+    } as unknown as HistoryDetailV1));
+    const resume = vi.fn();
+    let listener: ((event: TaskEvent) => void) | undefined;
+    const dispose = vi.fn();
+    const subscribe = vi.fn((_taskId: string, callback: (event: TaskEvent) => void) => {
+      listener = callback;
+      return dispose;
+    });
+    const api = { history: { get }, task: { resume, subscribe } } as unknown as OnePixApi;
+    const settings = { get: async () => ({ ui_language: "en-US" as const }), update: async (value: { readonly ui_language: "en-US" | "zh-CN" | "system" }) => value };
+    const panel = (
+      <LocaleProvider settings={settings} systemLanguages={["en-US"]}>
+        <TaskRunPanel api={api} runs={[run]} />
+      </LocaleProvider>
+    );
+    const view = render(panel);
+    await screen.findByText("Running");
+    expect(subscribe).toHaveBeenCalledExactlyOnceWith(run.task_id, expect.any(Function));
+    act(() => listener?.({ event_type: "interrupted", action: "Worker interrupted", progress: 0 }));
+
+    await screen.findByText("Interrupted");
+    expect(get).toHaveBeenCalledOnce();
+    expect((screen.getByRole("combobox", { name: "Select generated version" }) as HTMLSelectElement).value)
+      .toBe(run.task_id);
+    expect(resume).not.toHaveBeenCalled();
+    act(() => listener?.({ event_type: "running", action: "Pipeline resumed", progress: 0 }));
+    await screen.findByText("Running");
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(resume).not.toHaveBeenCalled();
+    view.unmount();
+    expect(dispose).toHaveBeenCalledOnce();
+    act(() => listener?.({ event_type: "running", action: "Late event", progress: 0 }));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an interruption when a batch adopts a newer pre-crash running response after another version finishes reading", async () => {
+    const run = { ...newer, status: "running" as const };
+    const stored = { export_eligible: false, summary: {
+      task_id: run.task_id, status: "running", resumable: false, updated_at: run.updated_at,
+    } } as unknown as HistoryDetailV1;
+    const oldDetail = { export_eligible: false, summary: {
+      task_id: older.task_id, status: "completed", updated_at: older.updated_at,
+    } } as unknown as HistoryDetailV1;
+    const pending = deferred<HistoryDetailV1>();
+    const beforeCrash = { ...stored, summary: { ...stored.summary, updated_at: "2026-09-02T00:01:01.000Z" } };
+    const get = vi.fn().mockResolvedValueOnce(oldDetail).mockResolvedValueOnce(stored)
+      .mockImplementationOnce(() => pending.promise).mockResolvedValueOnce(beforeCrash);
+    let listener: ((event: TaskEvent) => void) | undefined;
+    const api = { history: { get }, task: { subscribe: (_: string, callback: (event: TaskEvent) => void) => {
+      if (_ === run.task_id) listener = callback;
+      return () => undefined;
+    } } } as unknown as OnePixApi;
+    const panel = (runs: readonly TaskSessionRunSummaryV1[]) => (
+      <LocaleProvider settings={{ get: async () => ({ ui_language: "en-US" }), update: async value => value }} systemLanguages={["en-US"]}>
+        <TaskRunPanel api={api} runs={runs} />
+      </LocaleProvider>
+    );
+    const view = render(panel([older, run]));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Select generated version" }), run.task_id);
+    await screen.findByText("Running");
+    view.rerender(panel([older, { ...run, artifact_available: true }]));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(4));
+    act(() => listener?.({ event_type: "interrupted", action: "Worker interrupted", progress: 0 }));
+    await act(async () => pending.resolve(oldDetail));
+    await screen.findByText("Interrupted");
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(stored.summary.status).toBe("running");
+  });
+  it("offers an explicit original recovery check for a persisted running version without resuming on read",async()=>{
+    const run={...newer,status:"running" as const},resume=vi.fn(async()=>{});
+    const get=vi.fn(async()=>({export_eligible:false,summary:{status:"running",resumable:false,task_id:run.task_id}} as unknown as HistoryDetailV1));
+    const api={history:{get},task:{resume}} as unknown as OnePixApi;
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async settings=>settings}} systemLanguages={["en-US"]}><TaskRunPanel api={api} runs={[run]}/></LocaleProvider>);
+    const control=await screen.findByRole("button",{name:"Check task recovery"});expect(resume).not.toHaveBeenCalled();
+    await userEvent.click(control);await waitFor(()=>expect(resume).toHaveBeenCalledExactlyOnceWith(run.task_id));
+  });
   it("keeps the latest successful artifact selected and exposes save/export parity", async () => {
     expect(selectDefaultRun([older, newer])).toBe("task_older");
     const get = vi.fn(async (taskId: string) => ({
@@ -71,6 +153,34 @@ describe("TaskRunPanel", () => {
     await waitFor(() => expect(saveVideo).toHaveBeenCalledWith("task_older"));
     await userEvent.click(screen.getByRole("button", { name: "导出归档" }));
     await waitFor(() => expect(exportTask).toHaveBeenCalledWith("task_older"));
+  });
+
+  it.each([false, true])("does not save an older run when the selected completed output is unavailable (missing detail: %s)", async (missing) => {
+    const latest = { ...newer, status: "completed" as const, artifact_available: true };
+    const get = vi.fn(async (taskId: string) => {
+      if (missing && taskId === latest.task_id) throw Error("unavailable");
+      return ({
+      export_eligible: true,
+      ...(taskId === older.task_id ? { final_media: { url: "onepix-media://old.mp4" } } : {}),
+      summary: { status: "completed", task_id: taskId },
+    } as unknown as HistoryDetailV1); });
+    const saveVideo = vi.fn();
+    const api = { history: { get, saveVideo } } as unknown as OnePixApi;
+    render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }),
+      update: async settings => settings }} systemLanguages={["zh-CN"]}>
+      <TaskRunPanel api={api} runs={[older, latest]} />
+    </LocaleProvider>);
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText("正在加载详情…")).toBeNull());
+    expect((screen.getByRole("combobox", { name: "选择生成版本" }) as HTMLSelectElement).value)
+      .toBe(latest.task_id);
+    const save = screen.queryByRole("button", { name: "保存最终视频" });
+    if (save !== null) {
+      expect(save).toHaveProperty("disabled", true);
+      await userEvent.click(save);
+    }
+    expect(screen.getByRole("button", { name: "刷新媒体" })).toBeDefined();
+    expect(saveVideo).not.toHaveBeenCalled();
   });
 
   it("reloads a linked run when its outcome changes without changing task identity", async () => {
@@ -236,6 +346,7 @@ describe("TaskRunPanel", () => {
   });
 
   it("does not restore automatic latest selection after a user choice during loading", async () => {
+    const completedNewer = { ...newer, status: "completed" as const, artifact_available: true };
     const latest: TaskSessionRunSummaryV1 = {
       artifact_available: false,
       ordinal: 3,
@@ -264,14 +375,14 @@ describe("TaskRunPanel", () => {
         <TaskRunPanel api={api} runs={runs} />
       </LocaleProvider>
     );
-    const rendered = render(localized([older, newer]));
+    const rendered = render(localized([older, completedNewer]));
     const select = await screen.findByRole("combobox", { name: "选择生成版本" });
     await waitFor(() => expect((select as HTMLSelectElement).value).toBe(newer.task_id));
 
-    rendered.rerender(localized([older, newer, latest]));
+    rendered.rerender(localized([older, completedNewer, latest]));
     await waitFor(() => expect(get.mock.calls.some(([id]) => id === latest.task_id)).toBe(true));
     await userEvent.selectOptions(select, older.task_id);
-    rendered.rerender(localized([older, newer, {
+    rendered.rerender(localized([older, completedNewer, {
       ...latest,
       status: "failed",
       updated_at: "2026-09-02T00:04:00.000Z",

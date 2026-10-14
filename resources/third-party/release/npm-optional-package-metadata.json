@@ -1,0 +1,224 @@
+{
+  "schemaVersion": 1,
+  "parent": "@napi-rs/canvas@1.0.9",
+  "verification": {
+    "status": "root-verified-own-manifests",
+    "method": "FULL_ACTUAL_TARBALL_SHA512_AND_INDEPENDENT_RAW_OWN_MANIFEST",
+    "tenPackageVerifiedAt": "2026-10-08T23:55:15.952090+00:00",
+    "darwinX64VerifiedAt": "2026-10-09T00:51:20.002602+00:00",
+    "tenPackageCaptureSealSha256": "d81bcdfebd5302c34bb74b9834e0bec095a20a8445788592ef882294e07c53d2",
+    "tenPackageIndependentAuthSha256": "a0b4b9e71a576d0b5b99a9b50a9606cdc3a63684af2a9f5a5613b1996d0ebf36",
+    "darwinX64SupplementAuthSha256": "95b36cfb93d3dcd121f278163353df3ca2697d830f47838f556f23bc5341efc2",
+    "scope": "eleven exact Canvas optional package own manifests; no install, native binary composition or runtime-platform claim"
+  },
+  "packages": [
+    {
+      "name": "@napi-rs/canvas-android-arm64",
+      "version": "1.0.9",
+      "integrity": "sha512-4LGXk2/0HVzE29K8SzML5WubgCp++B1FH3qgl35XmSZE+lLdr6P9VRQEnZ0MCLZMTSuJP41yyhtoiVNEuvrTIA==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-android-arm64/-/canvas-android-arm64-1.0.9.tgz",
+      "tarballSha256": "6177f30a7da37d730ddeb38049918903a56bb18a3b0256f27548ece89f0d0d66",
+      "os": [
+        "android"
+      ],
+      "cpu": [
+        "arm64"
+      ],
+      "libc": null,
+      "ownManifestSha256": "03f59d10cb3f4d921586c4af5c2535ddc0a1cc891dcab8d05909a8f094c19319",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-android-arm64\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"android\"\n  ],\n  \"cpu\": [\n    \"arm64\"\n  ],\n  \"main\": \"skia.android-arm64.node\",\n  \"files\": [\n    \"skia.android-arm64.node\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    },
+    {
+      "name": "@napi-rs/canvas-darwin-arm64",
+      "version": "1.0.9",
+      "integrity": "sha512-YNdfLBzY0W/Pep9fo2L6RmoNlNksnn05LRnX66W63R3ij58S25QOTcjdtEt2v8+PnCESzqZsYzUo+QPeIR44NA==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-darwin-arm64/-/canvas-darwin-arm64-1.0.9.tgz",
+      "tarballSha256": "12b318615c9a86933b5df4999cef16a1f67d72fdfee2b2d05f82a51d9a537b7b",
+      "os": [
+        "darwin"
+      ],
+      "cpu": [
+        "arm64"
+      ],
+      "libc": null,
+      "ownManifestSha256": "6e5200005c6b9fd9935abaf6a28e2ce75cf204834915ce471b9359876cf02edd",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-darwin-arm64\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"darwin\"\n  ],\n  \"cpu\": [\n    \"arm64\"\n  ],\n  \"main\": \"skia.darwin-arm64.node\",\n  \"files\": [\n    \"skia.darwin-arm64.node\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    },
+    {
+      "name": "@napi-rs/canvas-darwin-x64",
+      "version": "1.0.9",
+      "integrity": "sha512-ceZQSknTEcy3dOXoekv59LTCkXjvnLsq+VW5PeNNDHEPQbRS5Ervkm1EaDa7WLAjiYWMLuSQTRTHao1dEX4prg==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-darwin-x64/-/canvas-darwin-x64-1.0.9.tgz",
+      "tarballSha256": "1a5de05040dfdc24998895b1d2d8b554e42a939a8021e7955cf37fe4deace800",
+      "os": [
+        "darwin"
+      ],
+      "cpu": [
+        "x64"
+      ],
+      "libc": null,
+      "ownManifestSha256": "b01a86ea2cd77436c5b3af4dca56e8f2c85ffee60aa582e0cf8685cd9c7196cc",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-darwin-x64\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"darwin\"\n  ],\n  \"cpu\": [\n    \"x64\"\n  ],\n  \"main\": \"skia.darwin-x64.node\",\n  \"files\": [\n    \"skia.darwin-x64.node\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    },
+    {
+      "name": "@napi-rs/canvas-linux-arm-gnueabihf",
+      "version": "1.0.9",
+      "integrity": "sha512-XhfI0Wwv4llhd6nnWDtY3kQKjq0r+y1i91PlJlJI24ag2U9WrnwbG1qS3+fDLEyouwEVFchiKkTEHozK+5iUNA==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm-gnueabihf/-/canvas-linux-arm-gnueabihf-1.0.9.tgz",
+      "tarballSha256": "35ecfd8e85cfa6f62a83d2ad50e6a37e785409f307d8c0f45b2fcf6f5fb312e4",
+      "os": [
+        "linux"
+      ],
+      "cpu": [
+        "arm"
+      ],
+      "libc": null,
+      "ownManifestSha256": "1fbd328fb90f790cf854265fdf8dc090b82f534753143064c32874e90c64c3cd",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-linux-arm-gnueabihf\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"linux\"\n  ],\n  \"cpu\": [\n    \"arm\"\n  ],\n  \"main\": \"skia.linux-arm-gnueabihf.node\",\n  \"files\": [\n    \"skia.linux-arm-gnueabihf.node\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    },
+    {
+      "name": "@napi-rs/canvas-linux-arm64-gnu",
+      "version": "1.0.9",
+      "integrity": "sha512-012oiYtKaE7i9oxc8q7nraT7kDOpLcaCmFLzVe9Ty34RHDdoDzbWLrVh827CNxYh/EADX1eSikA3ymLjo/nNuw==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-gnu/-/canvas-linux-arm64-gnu-1.0.9.tgz",
+      "tarballSha256": "9d00b41abd35aca69b8c1c84ba076102a676a0b5f5ee958ef5d9d597face6798",
+      "os": [
+        "linux"
+      ],
+      "cpu": [
+        "arm64"
+      ],
+      "libc": [
+        "glibc"
+      ],
+      "ownManifestSha256": "e0b3545cfa25999da346795a164a1188aa5ddec42fd07dc3f8f8b63330acac45",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-linux-arm64-gnu\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"linux\"\n  ],\n  \"cpu\": [\n    \"arm64\"\n  ],\n  \"main\": \"skia.linux-arm64-gnu.node\",\n  \"files\": [\n    \"skia.linux-arm64-gnu.node\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"libc\": [\n    \"glibc\"\n  ],\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    },
+    {
+      "name": "@napi-rs/canvas-linux-arm64-musl",
+      "version": "1.0.9",
+      "integrity": "sha512-Ls5UWYFFn63casTZEczbeyEg3vRDRkv9lscuGwfchtY5yLLQhgOB8SN4YGxmfJ5vTaBwZ2YUxBS3NtmjJmFXdA==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-musl/-/canvas-linux-arm64-musl-1.0.9.tgz",
+      "tarballSha256": "e004f07ab66ebfd7a23785320764b7b1b1710729535245ecb4f4aa0c8373d2f9",
+      "os": [
+        "linux"
+      ],
+      "cpu": [
+        "arm64"
+      ],
+      "libc": [
+        "musl"
+      ],
+      "ownManifestSha256": "b50f0cfa15b67996ceec96b90691a6367c443a8fb27476a80b37a740382ae34f",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-linux-arm64-musl\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"linux\"\n  ],\n  \"cpu\": [\n    \"arm64\"\n  ],\n  \"main\": \"skia.linux-arm64-musl.node\",\n  \"files\": [\n    \"skia.linux-arm64-musl.node\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"libc\": [\n    \"musl\"\n  ],\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    },
+    {
+      "name": "@napi-rs/canvas-linux-riscv64-gnu",
+      "version": "1.0.9",
+      "integrity": "sha512-hLKEGxV7ZiRHqndePTokgDMdBlo/rDfzg7P4p4QIv9pUhuYobnu3R2NIFLCRghG0nwfo+s2sw+c1xZFeCmEAsw==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-riscv64-gnu/-/canvas-linux-riscv64-gnu-1.0.9.tgz",
+      "tarballSha256": "d6cf5d8e7c5466c63b86398ae39d6921fea870947e15910e543d93ccb4d48068",
+      "os": [
+        "linux"
+      ],
+      "cpu": [
+        "riscv64"
+      ],
+      "libc": [
+        "glibc"
+      ],
+      "ownManifestSha256": "128f0e918a802be059cfaf4ec9941b089d16a3c3b20fa1f1f8f5b2eb43555265",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-linux-riscv64-gnu\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"linux\"\n  ],\n  \"cpu\": [\n    \"riscv64\"\n  ],\n  \"main\": \"skia.linux-riscv64-gnu.node\",\n  \"files\": [\n    \"skia.linux-riscv64-gnu.node\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"libc\": [\n    \"glibc\"\n  ],\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    },
+    {
+      "name": "@napi-rs/canvas-linux-x64-gnu",
+      "version": "1.0.9",
+      "integrity": "sha512-6kaz3w0QMy77PDWk6rJ1ksIihdad3qzEyX2o2oGT8GwCaypfT5mhjr8buOO5hstyLxcWXDScuz56RsINLtBPIQ==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-1.0.9.tgz",
+      "tarballSha256": "5f61c05860e78096582c5b2cfde652916c5019b87713dfc4b79f7aa1f9fff415",
+      "os": [
+        "linux"
+      ],
+      "cpu": [
+        "x64"
+      ],
+      "libc": [
+        "glibc"
+      ],
+      "ownManifestSha256": "ff5183ad72e20d10dceb4f18d59a4326edf023b5ae2d022a2f2b8ed8a693ffc2",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-linux-x64-gnu\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"linux\"\n  ],\n  \"cpu\": [\n    \"x64\"\n  ],\n  \"main\": \"skia.linux-x64-gnu.node\",\n  \"files\": [\n    \"skia.linux-x64-gnu.node\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"libc\": [\n    \"glibc\"\n  ],\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    },
+    {
+      "name": "@napi-rs/canvas-linux-x64-musl",
+      "version": "1.0.9",
+      "integrity": "sha512-xrGvmS3v55hmZ86ls/kBLVNMUTYio3f6Ik0DireemG994VfPAwiA3ZXA0Uf1bByctkB3NQ1Sfb+H5bkdUnnzfQ==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-musl/-/canvas-linux-x64-musl-1.0.9.tgz",
+      "tarballSha256": "5eeff7fc82acf1d028e2da3035e6287c763b5f8591879a16214d8e44b576cc16",
+      "os": [
+        "linux"
+      ],
+      "cpu": [
+        "x64"
+      ],
+      "libc": [
+        "musl"
+      ],
+      "ownManifestSha256": "49ce74c87cb8a8800da596426a309ecc072178616261d4e3c4aefb2e16bba387",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-linux-x64-musl\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"linux\"\n  ],\n  \"cpu\": [\n    \"x64\"\n  ],\n  \"main\": \"skia.linux-x64-musl.node\",\n  \"files\": [\n    \"skia.linux-x64-musl.node\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"libc\": [\n    \"musl\"\n  ],\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    },
+    {
+      "name": "@napi-rs/canvas-win32-arm64-msvc",
+      "version": "1.0.9",
+      "integrity": "sha512-yjmVS3ArZeRVCP7jqbPq4rpZa/BhTeI7ELE2XqJg3snICQBDevLZyArxswHkiTnT34KRic33/4fLirrHI+SY8A==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-win32-arm64-msvc/-/canvas-win32-arm64-msvc-1.0.9.tgz",
+      "tarballSha256": "ffac6e721be2f9a5c4a955f901e311e19ba278c458bd13e3a719c7512cf5ec0c",
+      "os": [
+        "win32"
+      ],
+      "cpu": [
+        "arm64"
+      ],
+      "libc": null,
+      "ownManifestSha256": "c20d76bb8f1d3305b0a60ba30f461ca4359ae7bea2e0889b8f131beeb8d5bf69",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-win32-arm64-msvc\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"win32\"\n  ],\n  \"cpu\": [\n    \"arm64\"\n  ],\n  \"main\": \"skia.win32-arm64-msvc.node\",\n  \"files\": [\n    \"skia.win32-arm64-msvc.node\",\n    \"icudtl.dat\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    },
+    {
+      "name": "@napi-rs/canvas-win32-x64-msvc",
+      "version": "1.0.9",
+      "integrity": "sha512-QlSYQdMQslB81nlABo9wNfQ6npFhE7/O+saCZdqVGueGanyRk4jCogD5EwQenfP3kIq9e+mm6GreQBjX5MrA8g==",
+      "url": "https://registry.npmjs.org/@napi-rs/canvas-win32-x64-msvc/-/canvas-win32-x64-msvc-1.0.9.tgz",
+      "tarballSha256": "f78a3f43e4a6a2fd24e54937fad6d6a8732bb8d7a1a495ed70325249f54075a4",
+      "os": [
+        "win32"
+      ],
+      "cpu": [
+        "x64"
+      ],
+      "libc": null,
+      "ownManifestSha256": "674ec1a788db9f2ece7f305152a04a6d15d91f8d46d9ebf6389b9874c3c6fc64",
+      "ownManifestText": "{\n  \"name\": \"@napi-rs/canvas-win32-x64-msvc\",\n  \"version\": \"1.0.9\",\n  \"os\": [\n    \"win32\"\n  ],\n  \"cpu\": [\n    \"x64\"\n  ],\n  \"main\": \"skia.win32-x64-msvc.node\",\n  \"files\": [\n    \"skia.win32-x64-msvc.node\",\n    \"icudtl.dat\"\n  ],\n  \"description\": \"Canvas for Node.js with skia backend\",\n  \"keywords\": [\n    \"napi-rs\",\n    \"NAPI\",\n    \"N-API\",\n    \"Rust\",\n    \"node-addon\",\n    \"node-addon-api\",\n    \"canvas\",\n    \"image\",\n    \"pdf\",\n    \"svg\",\n    \"skia\"\n  ],\n  \"license\": \"MIT\",\n  \"engines\": {\n    \"node\": \">= 10\"\n  },\n  \"publishConfig\": {\n    \"registry\": \"https://registry.npmjs.org/\",\n    \"access\": \"public\"\n  },\n  \"repository\": {\n    \"type\": \"git\",\n    \"url\": \"git+https://github.com/Brooooooklyn/canvas.git\"\n  },\n  \"funding\": {\n    \"type\": \"github\",\n    \"url\": \"https://github.com/sponsors/Brooooooklyn\"\n  }\n}",
+      "license": "MIT",
+      "reviewStatus": "root-verified-own-manifest"
+    }
+  ]
+}

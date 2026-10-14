@@ -161,20 +161,19 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
   async load(taskId: TaskId): Promise<TaskWorkspaceRecordV1 | undefined> {
     try {
       const parsedTaskId = validateTaskId(taskId);
-      return await withProcessTaskLock(this.#tasksRoot, parsedTaskId, async () => {
-        const directory = await getExistingTaskDirectory(this.#tasksRoot, parsedTaskId);
-        if (directory === undefined) return undefined;
-        const workspace = await readAtomicJson(
-          directory.path,
-          WORKSPACE_FILE,
-          parseWorkspace,
-          directory.identity,
-        );
-        if (workspace !== undefined && workspace.task_id !== parsedTaskId) {
-          throw new StorageFailure();
-        }
-        return workspace;
-      });
+      return await withProcessTaskLock(this.#tasksRoot, parsedTaskId, () => this.loadSnapshot(parsedTaskId));
+    } catch (error) { throw asStorageFailure(error); }
+  }
+
+  /** Guarded atomic read for admission that may already hold this task's write queue. Never creates state. */
+  async loadSnapshot(taskId: TaskId): Promise<TaskWorkspaceRecordV1 | undefined> {
+    try {
+      const parsedTaskId = validateTaskId(taskId);
+      const directory = await getExistingTaskDirectory(this.#tasksRoot, parsedTaskId);
+      if (directory === undefined) return undefined;
+      const workspace = await readAtomicJson(directory.path, WORKSPACE_FILE, parseWorkspace, directory.identity);
+      if (workspace !== undefined && workspace.task_id !== parsedTaskId) throw new StorageFailure();
+      return workspace;
     } catch (error) {
       throw asStorageFailure(error);
     }

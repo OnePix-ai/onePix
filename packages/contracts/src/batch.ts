@@ -1,8 +1,8 @@
+import { standardGenerateConfigurationSchema } from "@onepix/application/standard-input";
 import {
   onePixErrorRecordSchema,
   taskIdSchema,
 } from "@onepix/domain";
-import { providerProfileIdSchema } from "@onepix/model-ports";
 import { z } from "zod";
 
 const MAX_BATCH_TOPICS = 100;
@@ -23,84 +23,7 @@ function boundedNonBlankText(maximum: number) {
   });
 }
 
-const directSelectionFields = {
-  model_id: z.string().min(1).max(128),
-  profile_id: providerProfileIdSchema,
-  provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
-};
-const capabilitySelectionFields = {
-  ...directSelectionFields,
-  workflow_id: z.string().min(1).max(256).optional(),
-};
-
-const exactSelectionSchema = z.object(capabilitySelectionFields).strict();
-const directSelectionSchema = z.object(directSelectionFields).strict();
-const workflowSpeechSelectionSchema = exactSelectionSchema.superRefine(
-  (selection, context) => {
-    if (selection.workflow_id === undefined) {
-      context.addIssue({
-        code: "custom",
-        message: "Workflow Speech requires an exact workflow",
-        path: ["workflow_id"],
-      });
-    }
-  },
-);
-const desktopBatchSpeechSchema = z.discriminatedUnion("mode", [
-  z.object({
-    mode: z.literal("direct"),
-    selection: directSelectionSchema,
-    speed: z.number().min(0.5).max(2).optional(),
-    voice_id: z.string().min(1).max(256).optional(),
-  }).strict(),
-  z.object({
-    mode: z.literal("workflow"),
-    selection: workflowSpeechSelectionSchema,
-    speed: z.number().min(0.5).max(2).optional(),
-    voice_id: z.string().min(1).max(256).optional(),
-  }).strict(),
-]);
-
-const visualPromptFields = {
-  max_prompt_words: z.number().int().min(0).max(10_000).optional(),
-  min_prompt_words: z.number().int().min(0).max(10_000).optional(),
-};
-
-const desktopBatchVisualSchema = z.object({
-  ...capabilitySelectionFields,
-  ...visualPromptFields,
-}).strict().superRefine((value, context) => {
-  if (
-    value.min_prompt_words !== undefined &&
-    value.max_prompt_words !== undefined &&
-    value.min_prompt_words > value.max_prompt_words
-  ) {
-    context.addIssue({
-      code: "custom",
-      message: "Minimum prompt words cannot exceed maximum prompt words",
-    });
-  }
-});
-
-export const desktopBatchGenerateConfigurationSchema = z.object({
-  n_scenes: z.number().int().min(1).max(100).optional(),
-  narration_max_words: z.number().int().min(0).max(10_000).optional(),
-  narration_min_words: z.number().int().min(0).max(10_000).optional(),
-  speech: desktopBatchSpeechSchema,
-  text_selection: directSelectionSchema,
-  visual: desktopBatchVisualSchema,
-}).strict().superRefine((value, context) => {
-  if (
-    value.narration_min_words !== undefined &&
-    value.narration_max_words !== undefined &&
-    value.narration_min_words > value.narration_max_words
-  ) {
-    context.addIssue({
-      code: "custom",
-      message: "Minimum narration words cannot exceed maximum narration words",
-    });
-  }
-});
+export const desktopBatchGenerateConfigurationSchema = standardGenerateConfigurationSchema;
 
 export const desktopBatchCreateInputSchema = z.object({
   configuration: desktopBatchGenerateConfigurationSchema,

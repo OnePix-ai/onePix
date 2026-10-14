@@ -102,3 +102,29 @@ describe("SearchConnectorSettingsService", () => {
     });
   });
 });
+it("pins opaque credential versions across restart and rejects a replaced or removed credential",async()=>{
+ const settingsFile=new MemoryFile(),encryptedFile=new MemoryFile();
+ const open=()=>new SearchConnectorSettingsService({credentials:new CredentialService(safeStorage,encryptedFile),settingsFile});
+ const service=open();await service.setCredential("exa","original-secret");await service.setEnabled("exa",true);
+ const pin=await service.pinConnector("exa");
+ expect(pin).toMatchObject({connector_id:"exa",adapter_version:"1.0.0"});
+ expect(JSON.stringify(pin)).not.toContain("secret");
+ const restored=open();expect(await restored.pinConnector("exa")).toEqual(pin);
+ await restored.setCredential("tavily","other-secret");await restored.setEnabled("tavily",true);await restored.setPrimary("tavily");
+ await expect(restored.resolvePinnedCredential(pin)).resolves.toBe("original-secret");
+ await restored.setCredential("exa","replacement-secret");
+ await expect(restored.resolvePinnedCredential(pin)).rejects.toThrow("Original search connector is unavailable");
+ const replacement=await restored.pinConnector("exa");expect(replacement.credential_version).not.toBe(pin.credential_version);
+ await restored.removeCredential("exa");await expect(restored.resolvePinnedCredential(replacement)).rejects.toThrow("Original search connector is unavailable");
+});
+it("does not race a queued credential replacement when resolving the original pin",async()=>{
+ const settingsFile=new MemoryFile(),encryptedFile=new MemoryFile();
+ const service=new SearchConnectorSettingsService({credentials:new CredentialService(safeStorage,encryptedFile),settingsFile});
+ await service.setCredential("exa","original-secret");await service.setEnabled("exa",true);const pin=await service.pinConnector("exa");
+ const write=encryptedFile.writeAtomic.bind(encryptedFile);let unblock!:()=>void;const gate=new Promise<void>(resolve=>{unblock=resolve;});
+ encryptedFile.writeAtomic=async bytes=>{await gate;await write(bytes);};
+ const replacement=service.setCredential("exa","new-secret");
+ let finished=false;const resolved=service.resolvePinnedCredential(pin).finally(()=>{finished=true;});
+ const rejected=expect(resolved).rejects.toThrow("Original search connector is unavailable");
+ await Promise.resolve();await Promise.resolve();expect(finished).toBe(false);unblock();await replacement;await rejected;
+});

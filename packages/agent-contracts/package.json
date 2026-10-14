@@ -4,11 +4,13 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },
   "dependencies": {
     "@onepix/domain": "workspace:*",
-    "zod": "4.4.3"
+    "zod": "4.4.3",
+    "@onepix/model-ports": "workspace:*"
   }
 }

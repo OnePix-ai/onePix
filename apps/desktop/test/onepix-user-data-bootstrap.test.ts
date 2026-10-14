@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, mkdtemp, readlink, realpath, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,6 +20,25 @@ async function temporaryHome(): Promise<string> {
 }
 
 describe("prepareOnePixUserDataLayout", () => {
+  it("starts with current state without reading or rewriting obsolete records and media", async () => {
+    const home = await temporaryHome();
+    const oldRoot = join(home, ".onepix");
+    await mkdir(join(oldRoot, "config"), { recursive: true });
+    await mkdir(join(oldRoot, "data", "agent"), { recursive: true });
+    await mkdir(join(oldRoot, "data", "tasks", "old-task"), { recursive: true });
+    const originals = [
+      [join(oldRoot, "config", "providers.json"), "obsolete broken settings"],
+      [join(oldRoot, "data", "agent", "old-state.json"), "obsolete broken task"],
+      [join(oldRoot, "data", "tasks", "old-task", "result.mp4"), "original media"],
+    ] as const;
+    for (const [path, bytes] of originals) await writeFile(path, bytes);
+    const layout = await prepareOnePixUserDataLayout(home);
+    expect(layout.providersFile).toBe(join(oldRoot, "runtime-v1", "config", "providers.json"));
+    expect(layout.agentRoot).toBe(join(oldRoot, "runtime-v1", "data", "agent"));
+    expect(layout.tasksRoot).toBe(join(oldRoot, "runtime-v1", "data", "tasks"));
+    for (const [path, bytes] of originals) expect(await readFile(path, "utf8")).toBe(bytes);
+    await expect(readFile(layout.providersFile)).rejects.toMatchObject({ code: "ENOENT" });
+  });
   it("creates the complete managed directory tree without configuration files", async () => {
     const home = await temporaryHome();
     const layout = await prepareOnePixUserDataLayout(home);

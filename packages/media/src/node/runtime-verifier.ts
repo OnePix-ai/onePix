@@ -1,3 +1,4 @@
+import { runtimeDecoders, runtimeEncoders, runtimeFilters, runtimeFormatChecks, runtimeVerifiedFormats } from "./runtime-capabilities.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -22,15 +23,7 @@ import {
 const execFileAsync = promisify(execFile);
 const processTimeoutMs = 20_000;
 const maxOutputBytes = 2 * 1024 * 1024;
-const requiredCapabilities = Object.freeze({
-  decoders: Object.freeze(["aac", "h264"]),
-  encoders: Object.freeze(["aac", "libx264"]),
-  filters: Object.freeze(["aloop", "amix", "apad", "atrim", "overlay", "pad", "scale"]),
-  formats: Object.freeze([
-    Object.freeze({ direction: "D" as const, name: "image2" }),
-    Object.freeze({ direction: "E" as const, name: "mp4" }),
-  ]),
-});
+const requiredCapabilities = Object.freeze({ decoders: runtimeDecoders, encoders: runtimeEncoders, filters: runtimeFilters, formats: runtimeFormatChecks });
 
 export interface RuntimeDirectoryEntry {
   readonly isFile: boolean;
@@ -79,19 +72,11 @@ export interface RuntimeVerificationInput {
 }
 
 export interface VerifiedFfmpegCapabilities {
-  readonly decoders: readonly ["aac", "h264"];
-  readonly encoders: readonly ["aac", "libx264"];
+  readonly decoders: typeof runtimeDecoders;
+  readonly encoders: typeof runtimeEncoders;
   readonly ffprobeJson: true;
-  readonly filters: readonly [
-    "aloop",
-    "amix",
-    "apad",
-    "atrim",
-    "overlay",
-    "pad",
-    "scale",
-  ];
-  readonly formats: readonly ["image2", "mp4"];
+  readonly filters: typeof runtimeFilters;
+  readonly formats: typeof runtimeVerifiedFormats;
 }
 
 export interface VerifiedFfmpegRuntime {
@@ -217,19 +202,8 @@ export async function verifyFfmpegRuntime(
   await verifyProbeFixture(input, probes);
 
   const capabilities: VerifiedFfmpegCapabilities = Object.freeze({
-    decoders: Object.freeze(["aac", "h264"] as const),
-    encoders: Object.freeze(["aac", "libx264"] as const),
-    ffprobeJson: true,
-    filters: Object.freeze([
-      "aloop",
-      "amix",
-      "apad",
-      "atrim",
-      "overlay",
-      "pad",
-      "scale",
-    ] as const),
-    formats: Object.freeze(["image2", "mp4"] as const),
+    decoders: runtimeDecoders, encoders: runtimeEncoders, ffprobeJson: true,
+    filters: runtimeFilters, formats: runtimeVerifiedFormats,
   });
   return Object.freeze({
     ffmpegPath: input.ffmpegPath,

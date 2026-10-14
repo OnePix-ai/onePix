@@ -20,7 +20,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
-import { listAllTaskSessions } from "../tasks/task-session-pages.js";
 import type {
   ConfigurationDestination,
   WorkspaceDestination,
@@ -29,8 +28,7 @@ import { CreateProjectDialog } from "./CreateProjectDialog.js";
 import { ProjectTree } from "./ProjectTree.js";
 
 interface ProjectSidebarProps {
-  readonly api: Pick<OnePixApi, "history" | "project"> &
-    Partial<Pick<OnePixApi, "taskSession">>;
+  readonly api: Pick<OnePixApi, "history" | "project" | "taskSession">;
   readonly destination: WorkspaceDestination;
   readonly historyRefreshRevision?: number;
   readonly newTaskDisabled: boolean;
@@ -67,6 +65,8 @@ export function ProjectSidebar({
   const [searchResults, setSearchResults] =
     useState<readonly TaskSessionSummaryViewV1[]>();
   const [searchFailed, setSearchFailed] = useState(false);
+  const [searchNext, setSearchNext] = useState<string>();
+  const [searchPageBusy, setSearchPageBusy] = useState(false);
   const [projectHistoryRevision, setProjectHistoryRevision] = useState(0);
   const listGeneration = useRef(0);
   const pickGeneration = useRef(0);
@@ -79,18 +79,21 @@ export function ProjectSidebar({
     const query = search.trim();
     const generation = ++searchGeneration.current;
     setSearchFailed(false);
-    if (query.length === 0 || typeof api.taskSession?.list !== "function") {
+    setSearchNext(undefined);
+    setSearchPageBusy(false);
+    setSearchResults(undefined);
+    if (query.length === 0) {
       setSearchResults(undefined);
       return;
     }
     const timer = setTimeout(() => {
-      void listAllTaskSessions(api.taskSession!, {
+      void api.taskSession.list({
         page_size: 100,
         schema_version: 1,
         search: query,
       }).then(
-        (items) => {
-          if (searchGeneration.current === generation) setSearchResults(items);
+        (page) => {
+          if (searchGeneration.current === generation) { setSearchResults(page.items); setSearchNext(page.next_cursor); }
         },
         () => {
           if (searchGeneration.current === generation) setSearchFailed(true);
@@ -102,6 +105,22 @@ export function ProjectSidebar({
       if (searchGeneration.current === generation) searchGeneration.current += 1;
     };
   }, [api.taskSession, historyRefreshRevision, search]);
+
+  const loadMoreSearch = async (): Promise<void> => {
+    if (!searchNext || searchPageBusy) return;
+    const cursor = searchNext;
+    const generation = ++searchGeneration.current;
+    setSearchPageBusy(true);
+    setSearchFailed(false);
+    try {
+      const page = await api.taskSession.list({ schema_version: 1, page_size: 100, search: search.trim(), cursor });
+      if (searchGeneration.current !== generation) return;
+      if (page.next_cursor === cursor) throw new Error("task_session_cursor_cycle");
+      setSearchResults(current => [...current ?? [], ...page.items]);
+      setSearchNext(page.next_cursor);
+    } catch { if (searchGeneration.current === generation) setSearchFailed(true); }
+    finally { if (searchGeneration.current === generation) setSearchPageBusy(false); }
+  };
 
   const commitProjects = useCallback((next: readonly RendererProjectSummaryV1[]) => {
     const ordered = Object.freeze([...next].sort((left, right) =>
@@ -274,6 +293,7 @@ export function ProjectSidebar({
                 </section>
               ))
             )}
+            {searchNext ? <button type="button" disabled={searchPageBusy} onClick={() => void loadMoreSearch()}>{t("workspace.task.loadMore")}</button> : null}
           </div>
         )}
         <div hidden={search.trim().length > 0}>

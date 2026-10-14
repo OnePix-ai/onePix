@@ -2,7 +2,7 @@
   "name": "@onepix/desktop",
   "version": "0.1.0-rc.1",
   "private": true,
-  "description": "onePix / 一素 desktop application",
+  "description": "onePix / \u4e00\u7d20 desktop application",
   "license": "Apache-2.0",
   "packageManager": "pnpm@11.7.0",
   "type": "module",
@@ -20,6 +20,7 @@
     "preview": "electron-vite preview -- --force-color-profile=srgb"
   },
   "dependencies": {
+    "@napi-rs/canvas": "1.0.9",
     "@onepix/agent-contracts": "workspace:*",
     "@onepix/agent-execution": "workspace:*",
     "@onepix/agent-planning": "workspace:*",
@@ -34,21 +35,24 @@
     "@onepix/persistence": "workspace:*",
     "@onepix/pipelines": "workspace:*",
     "@onepix/provider-adapters": "workspace:*",
-    "@onepix/resources": "workspace:*",
     "@onepix/research": "workspace:*",
+    "@onepix/resources": "workspace:*",
     "@onepix/retrieval": "workspace:*",
     "@onepix/skills": "workspace:*",
     "@onepix/tools": "workspace:*",
     "electron-updater": "6.8.9",
     "json-dup-key-validator": "1.0.3",
     "lucide-react": "1.24.0",
+    "mammoth": "1.13.0",
+    "pdfjs-dist": "6.3.289",
     "pngjs": "7.0.0",
     "react": "19.2.7",
     "react-dom": "19.2.7",
     "undici": "7.28.0",
     "ws": "8.21.0",
     "yazl": "3.3.1",
-    "zod": "4.4.3"
+    "zod": "4.4.3",
+    "@onepix/node-engine": "workspace:*"
   },
   "devDependencies": {
     "@types/ws": "8.18.1",

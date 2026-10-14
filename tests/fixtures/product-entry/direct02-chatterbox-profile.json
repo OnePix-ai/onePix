@@ -1,0 +1,63 @@
+{
+  "source": {
+    "path": "/Users/wangyl/.codex/worktrees/90d9/onePix/test-results/playwright/product-entry-agent-direct-completed-files-dh-02/e2e-product-entry-quick.el-23f70-ys-the-real-pipeline-output/original-d198deec-6eaf-45b0-a4ed-a0da3cb5e052/profile/home/.onepix/config/providers.json",
+    "bytes": 9244,
+    "sha256": "1febe34e9c8428c5f8a2358cf59a9c3076f3957ef82d8e4c68bcc2afeafe0f25",
+    "mode": 384
+  },
+  "profile": {
+    "adapter": {
+      "id": "direct-tts",
+      "version": "1.0.0"
+    },
+    "display_name": "Chatterbox Local",
+    "enabled": true,
+    "limits": {
+      "concurrency": 1,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000
+    },
+    "models": [
+      {
+        "adapter": {
+          "id": "direct-tts",
+          "version": "1.0.0"
+        },
+        "capabilities": [
+          "speech"
+        ],
+        "input_modalities": [
+          "text"
+        ],
+        "model_id": "chatterbox",
+        "output_modalities": [
+          "audio"
+        ],
+        "parameter_schema": {},
+        "provider_id": "chatterbox-local",
+        "verified": true,
+        "version": "provider-managed"
+      }
+    ],
+    "profile_id": "provider_profile_7d2afd997a2440be8693782489",
+    "provider_id": "chatterbox-local",
+    "result_origins": [],
+    "alias": "Original digital human speech",
+    "config": {
+      "base_path": "/v1"
+    },
+    "credential_kind": "none",
+    "endpoint": {
+      "kind": "local-http",
+      "origin": "http://127.0.0.1:62477",
+      "proxy": null
+    },
+    "template_id": "chatterbox-local",
+    "template_version": 1
+  }
+}

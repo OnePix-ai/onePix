@@ -4,10 +4,11 @@ import type {
   RendererProjectSummaryV1,
   TaskCreationPresetV1,
   TaskSessionDetailViewV1,
-  TemplateSummary,
   WorkspaceFileScopeV1,
 } from "@onepix/contracts";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { TaskSourceSelections } from "@onepix/domain";
+import type { TemplateEntryRequest } from "./features/templates/template-entry.js";
 
 import type { OnePixApi } from "../../preload/api.js";
 
@@ -43,11 +44,6 @@ import {
   type WorkspaceDestination,
   type WorkspacePanel,
 } from "./features/workspace/workspace-state.js";
-import {
-  templateEntryRequest,
-  type TemplateParameterValues,
-  type TemplateEntryRequest,
-} from "./features/templates/template-entry.js";
 import { LocaleProvider, useI18n } from "./localization/LocaleProvider.js";
 import { SettingsProvider, useSettings } from "./settings/SettingsProvider.js";
 import { ThemeProvider } from "./theme/ThemeProvider.js";
@@ -77,6 +73,7 @@ function Workbench(): React.JSX.Element {
     { viewportWidth: window.innerWidth },
     initialWorkspaceState,
   );
+  const [styleEntry, setStyleEntry] = useState<NonNullable<TaskSourceSelections["styles"]>[number]>();
   const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
   const [creationPreset, setCreationPreset] = useState<TaskCreationPresetV1>();
   const [editingManualSession, setEditingManualSession] =
@@ -100,7 +97,6 @@ function Workbench(): React.JSX.Element {
   const [workflowCatalogRevision, setWorkflowCatalogRevision] = useState(0);
   const healthGeneration = useRef(0);
   const mounted = useRef(false);
-  const templateEntryCounter = useRef(0);
   const workflowWasActive = useRef(false);
   const selectedTaskSubscriptionGeneration = useRef(0);
 
@@ -192,18 +188,15 @@ function Workbench(): React.JSX.Element {
     setTaskSessionDetailState({ detail, taskSessionId });
   }, []);
 
-  const useTemplate = useCallback((
-    template: TemplateSummary,
-    parameters?: TemplateParameterValues,
-  ) => {
-    if (workflowActive) return;
-    const requestId = ++templateEntryCounter.current;
+  const useStyle = useCallback((ref: NonNullable<TaskSourceSelections["styles"]>[number]) => {
+    if (workflowActive || workspace.newTask.locked) return;
     setEditingManualSession(undefined);
     setCreationPreset(undefined);
-    setTemplateEntry(templateEntryRequest(template, requestId, parameters));
+    setTemplateEntry(undefined);
+    setStyleEntry(ref);
     dispatchWorkspace({ destination: { kind: "new-task" }, type: "destination.navigate" });
     window.location.hash = "tasks";
-  }, [workflowActive]);
+  }, [workflowActive, workspace.newTask.locked]);
 
   const navigate = useCallback((destination: WorkspaceDestination) => {
     setEditingManualSession(undefined);
@@ -228,6 +221,7 @@ function Workbench(): React.JSX.Element {
     setEditingManualSession(undefined);
     setCreationPreset(undefined);
     setTemplateEntry(undefined);
+    setStyleEntry(undefined);
     dispatchWorkspace({ type: "new-task.reset" });
     window.location.hash = "tasks";
   }, []);
@@ -236,6 +230,7 @@ function Workbench(): React.JSX.Element {
     if (workflowActive) return;
     setEditingManualSession(undefined);
     setTemplateEntry(undefined);
+    setStyleEntry(undefined);
     setCreationPreset(undefined);
     dispatchWorkspace({
       display_title: t("workspace.newTask"),
@@ -257,6 +252,7 @@ function Workbench(): React.JSX.Element {
     }
     setEditingManualSession(undefined);
     setTemplateEntry(undefined);
+    setStyleEntry(undefined);
     setCreationPreset(preset);
     const localizedSuffix = t("workspace.newTask.similarTitle", { title: "" });
     const boundedSourceTitle = [...preset.source_display_title]
@@ -277,6 +273,7 @@ function Workbench(): React.JSX.Element {
   ): void => {
     if (workflowActive || detail.kind !== "manual" || detail.manual_draft === undefined) return;
     setTemplateEntry(undefined);
+    setStyleEntry(undefined);
     setCreationPreset(preset);
     setEditingManualSession(detail);
     dispatchWorkspace({
@@ -396,6 +393,8 @@ function Workbench(): React.JSX.Element {
     <NewTaskWorkspace
       api={api}
       {...(creationPreset === undefined ? {} : { creationPreset })}
+      {...(styleEntry === undefined ? {} : { initialStyleRef: styleEntry })}
+      {...(templateEntry === undefined ? {} : { templateEntry })}
       {...(editingManualSession === undefined ? {} : { existingManualSession: editingManualSession })}
       key={workspace.newTask.draftRevision}
       onActiveChange={workflowActiveChanged}
@@ -424,7 +423,6 @@ function Workbench(): React.JSX.Element {
       onWorkspaceLocked={() => dispatchWorkspace({ type: "draft.locked" })}
       projects={projects}
       selection={workspace.newTask}
-      {...(templateEntry === undefined ? {} : { templateEntry })}
       utilityReady={health === "ready"}
       workflowCatalogRevision={workflowCatalogRevision}
     />
@@ -468,8 +466,9 @@ function Workbench(): React.JSX.Element {
       <RenderStyleWorkbench
         active={workflowActive}
         api={api}
+        projects={projects}
         onDetailChange={setRenderStyleDetail}
-        onUseTemplate={useTemplate}
+        onUseStyle={useStyle}
         useDisabled={workflowActive || workspace.newTask.locked}
         utilityReady={health === "ready"}
       />
@@ -488,7 +487,7 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.section === "memory"
     ? (
       <MemoryWorkbench
-        api={api.library}
+        api={api.taskResources}
         onDetailChange={setLibraryDetail}
         projects={projects}
         utilityReady={health === "ready"}
@@ -497,7 +496,7 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.section === "knowledge"
     ? (
       <KnowledgeWorkbench
-        api={api.library}
+        api={api.taskResources}
         onDetailChange={setLibraryDetail}
         projects={projects}
         utilityReady={health === "ready"}
@@ -505,7 +504,7 @@ function Workbench(): React.JSX.Element {
     )
     : (
       <SkillWorkbench
-        api={api.library}
+        api={api.taskResources}
         onDetailChange={setLibraryDetail}
         projects={projects}
         utilityReady={health === "ready"}
@@ -534,6 +533,9 @@ function Workbench(): React.JSX.Element {
         : {})}
       scope={fileScope}
       scopeRevision={fileProject?.revision}
+      {...(activeTaskSessionDetail === undefined
+        ? {}
+        : { taskSessionId: activeTaskSessionDetail.task_session_id })}
     />
   );
   const currentContext = workspace.destination.kind === "task"

@@ -3,12 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   assetBasedDraftInputSchema,
   assetBasedInputSchema,
-  capabilitySelectionSchema,
+
   createAssetBasedInput,
-  recoverAssetBasedInputV1,
+
 } from "@onepix/application";
 import {
-  providerProfileIdSchema,
+
   resourceRefSchema,
   templateBundleRefSchema,
 } from "@onepix/domain";
@@ -87,6 +87,8 @@ describe("AssetBased application contracts", () => {
     });
 
     expect(input).toEqual({
+      production_phase: {schema_version:1,policy_version:"production-phase-v1",storyboard_proxy:true,assessment:{mode:"local"},final_generation:true,automatic_repair:{max_attempts_per_input:1,remedies:["text","source-selection","trim","timing","mix"],target_selector:{kind:"original-canonical-shot-set"}},regeneration:[]},
+      authoring: { schema_version: 1, narration: true, visual_kind: "image" },
       analysis_selection: analysisSelection,
       animation: { mode: "none" },
       assets: [asset(1)],
@@ -163,7 +165,6 @@ describe("AssetBased application contracts", () => {
       { ...base, schema_version: 1 },
       { ...base, analysis_selection: undefined },
       { ...base, text_selection: undefined },
-      { ...base, speech: undefined },
       {
         ...base,
         analysis_selection: {
@@ -193,6 +194,12 @@ describe("AssetBased application contracts", () => {
     ]) {
       expect(assetBasedDraftInputSchema.safeParse(value).success).toBe(false);
     }
+  });
+
+  it("requires speech when normalizing a narrated draft but allows an explicit silent draft", () => {
+    const draft = { ...exactDraft(), speech: undefined };
+    expect(() => createAssetBasedInput(draft, { defaultTemplate: template })).toThrow();
+    expect(createAssetBasedInput({ ...draft, authoring: { schema_version: 1, narration: false, visual_kind: "image" } }, { defaultTemplate: template }).speech).toBeNull();
   });
 
   it("rejects non-canonical output frame rates before provider work", () => {
@@ -269,7 +276,7 @@ describe("AssetBased application contracts", () => {
     expect(Object.isFrozen(input.analysis_selection)).toBe(true);
     expect(Object.isFrozen(input.assets[0]?.resource)).toBe(true);
     expect(Object.isFrozen(input.animation)).toBe(true);
-    expect(Object.isFrozen(input.speech.selection)).toBe(true);
+    expect(Object.isFrozen(input.speech!.selection)).toBe(true);
     expect(Object.isFrozen(input.text_selection)).toBe(true);
 
     expect(() => assetBasedDraftInputSchema.parse({
@@ -282,175 +289,10 @@ describe("AssetBased application contracts", () => {
   });
 });
 
-describe("AssetBased V1 retained-snapshot recovery", () => {
-  function retainedProfile(
-    profileId: string,
-    providerId: string,
-    modelId: string,
-    capability: "speech" | "text" | "video" | "vision" | "workflow",
-  ) {
-    return {
-      enabled: true,
-      models: [{ capabilities: [capability], model_id: modelId, verified: true }],
-      profile_id: providerProfileIdSchema.parse(profileId),
-      provider_id: providerId,
-    };
-  }
 
-  const legacyInput = {
-    analysis: {
-      model_id: analysisSelection.model_id,
-      provider_id: analysisSelection.provider_id,
-    },
-    animation: {
-      mode: "provider" as const,
-      parameters: { duration: 5 },
-      selection: {
-        model_id: animationSelection.model_id,
-        provider_id: animationSelection.provider_id,
-      },
-    },
-    assets: [asset(1)],
-    bgm: { mode: "none" as const, music: null, volume: 0 },
-    execution: { runninghub_concurrency: 1 },
-    intent: "Introduce it",
-    schema_version: 1 as const,
-    speech: {
-      mode: "local" as const,
-      reference_audio: null,
-      speed: 1.2,
-      voice_id: "voice",
-    },
-    target_duration_seconds: 30,
-    template,
-    template_params: null,
-    title: "Collection",
-    video_fps: 30 as const,
-  };
-
-  function retainedSnapshot() {
-    return {
-      defaults: {
-        speech: capabilitySelectionSchema.parse(speechSelection),
-        text: capabilitySelectionSchema.parse(textSelection),
-      },
-      profiles: [
-        retainedProfile(analysisSelection.profile_id, analysisSelection.provider_id, analysisSelection.model_id, "vision"),
-        retainedProfile(textSelection.profile_id, textSelection.provider_id, textSelection.model_id, "text"),
-        retainedProfile(speechSelection.profile_id, speechSelection.provider_id, speechSelection.model_id, "speech"),
-        retainedProfile(animationSelection.profile_id, animationSelection.provider_id, animationSelection.model_id, "video"),
-      ],
-    };
-  }
-
-  it("recovers all consumed capabilities into an isolated deeply frozen V2 view", () => {
-    const source = structuredClone(legacyInput);
-    const before = structuredClone(source);
-
-    const recovered = recoverAssetBasedInputV1(source, retainedSnapshot());
-
-    expect(recovered).toMatchObject({
-      analysis_selection: analysisSelection,
-      animation: { mode: "provider", selection: animationSelection },
-      schema_version: 2,
-      speech: { mode: "direct", selection: speechSelection },
-      text_selection: textSelection,
-    });
-    expect(source).toEqual(before);
-    expect(Object.isFrozen(source)).toBe(false);
-    expect(Object.isFrozen(source.assets)).toBe(false);
-    expect(Object.isFrozen(recovered)).toBe(true);
-    expect(Object.isFrozen(recovered.analysis_selection)).toBe(true);
-    expect(Object.isFrozen(recovered.animation)).toBe(true);
-  });
-
-  it("fails safely when retained analysis has zero or multiple exact matches", () => {
-    const snapshot = retainedSnapshot();
-    expect(() => recoverAssetBasedInputV1(legacyInput, {
-      ...snapshot,
-      profiles: snapshot.profiles.filter((profile) =>
-        profile.profile_id !== analysisSelection.profile_id
-      ),
-    })).toThrow("UNRESOLVED_LEGACY_SELECTION");
-    expect(() => recoverAssetBasedInputV1(legacyInput, {
-      ...snapshot,
-      profiles: [
-        ...snapshot.profiles,
-        retainedProfile(
-          "provider_profile_01j00000000000000000000005",
-          analysisSelection.provider_id,
-          analysisSelection.model_id,
-          "vision",
-        ),
-      ],
-    })).toThrow("AMBIGUOUS_LEGACY_SELECTION");
-  });
-
-  it("does not use a retained local-Speech default profile ID to resolve ambiguity", () => {
-    const snapshot = retainedSnapshot();
-    expect(() => recoverAssetBasedInputV1(legacyInput, {
-      ...snapshot,
-      profiles: [
-        ...snapshot.profiles,
-        retainedProfile(
-          "provider_profile_01j00000000000000000000006",
-          speechSelection.provider_id,
-          speechSelection.model_id,
-          "speech",
-        ),
-      ],
-    })).toThrow("AMBIGUOUS_LEGACY_SELECTION");
-  });
-
-  it("recovers a legacy workflow Speech tuple to its exact retained profile", () => {
-    const workflowSelection = {
-      model_id: "workflow-runtime",
-      profile_id: "provider_profile_01j00000000000000000000007",
-      provider_id: "runninghub",
-      workflow_id: "speech-clone",
-    };
-    const snapshot = retainedSnapshot();
-    const recovered = recoverAssetBasedInputV1({
-      ...legacyInput,
-      speech: {
-        mode: "workflow",
-        reference_audio: null,
-        selection: {
-          model_id: workflowSelection.model_id,
-          provider_id: workflowSelection.provider_id,
-          workflow_id: workflowSelection.workflow_id,
-        },
-        speed: 1,
-        voice_id: "reference",
-      },
-    }, {
-      ...snapshot,
-      profiles: [
-        ...snapshot.profiles,
-        retainedProfile(
-          workflowSelection.profile_id,
-          workflowSelection.provider_id,
-          workflowSelection.model_id,
-          "workflow",
-        ),
-      ],
-    });
-
-    expect(recovered.speech).toMatchObject({
-      mode: "workflow",
-      selection: workflowSelection,
-    });
-  });
-
-  it("keeps the V1 reader strict and separate from current V2 creation", () => {
-    const snapshot = retainedSnapshot();
-    expect(() => recoverAssetBasedInputV1(
-      { ...legacyInput, unexpected: true },
-      snapshot,
-    )).toThrow();
-    expect(() => recoverAssetBasedInputV1(
-      createAssetBasedInput(exactDraft(), { defaultTemplate: template }),
-      snapshot,
-    )).toThrow();
-  });
+it("pins original production phase before dynamic asset scene selection", () => {
+ const input=createAssetBasedInput(exactDraft(),{defaultTemplate:template});
+ expect(input).toHaveProperty("production_phase.automatic_repair.target_selector.kind","original-canonical-shot-set");
+ expect(input).toHaveProperty("production_phase.automatic_repair.max_attempts_per_input",1);
+ expect(input).toHaveProperty("production_phase.regeneration",[]);
 });

@@ -1,0 +1,35 @@
+import {z} from "zod";
+import {resourceDefaultBindingSchema,resourceDefaultSlotSchema,resourceKindSchema,resourceRevisionRefSchema,resourceIdSchema,sameResourceRevision} from "@onepix/domain";
+const request=z.discriminatedUnion("kind",[z.object({kind:z.literal("exact"),ref:resourceRevisionRefSchema}).strict(),z.object({kind:z.literal("default"),resource_kind:resourceKindSchema,purpose:resourceIdSchema}).strict()]);
+const selection=z.object({ref:resourceRevisionRefSchema,from:z.discriminatedUnion("kind",[z.object({kind:z.literal("exact")}).strict(),z.object({kind:z.literal("default"),binding:resourceDefaultBindingSchema}).strict()])}).strict().refine(value=>value.from.kind==="exact"||value.from.binding.target!==null&&sameResourceRevision(value.ref,value.from.binding.target));
+/** Original desired references and observed slots; preparing does not select new defaults. */
+export const creationResourceSelectionIntentSchema=z.object({schema_version:z.literal(1),choices:z.array(z.object({request,observation:z.object({selection:selection.optional(),observations:z.array(z.object({slot:resourceDefaultSlotSchema,binding:resourceDefaultBindingSchema.optional()}).strict()).max(2),automatic_context_suppressed:z.boolean()}).strict()}).strict()).max(64),rendering_fallback:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").nullable()}).strict();
+export type CreationResourceSelectionIntent=z.infer<typeof creationResourceSelectionIntentSchema>;
+
+
+/** Read-only original planner selection proof. It grants no resource adoption or invocation. */
+export const planningSkillSelectionSchema = creationResourceSelectionIntentSchema.superRefine((value, context) => {
+  if (value.rendering_fallback !== null) {
+    context.addIssue({ code: "custom", message: "Planning Skill selection cannot contain a rendering fallback" });
+  }
+  for (const choice of value.choices) {
+    const request = choice.request;
+    if (request.kind === "exact") {
+      if (request.ref.kind !== "skill" || !choice.observation.selection ||
+          choice.observation.selection.from.kind !== "exact" ||
+          !sameResourceRevision(request.ref, choice.observation.selection.ref) ||
+          choice.observation.observations.length !== 0 || choice.observation.automatic_context_suppressed) {
+        context.addIssue({ code: "custom", message: "Planning exact Skill selection differs from its original request" });
+      }
+    } else if (request.resource_kind !== "skill" || request.purpose !== "creation" ||
+        choice.observation.selection?.from.kind === "exact" ||
+        choice.observation.observations.length === 0) {
+      context.addIssue({ code: "custom", message: "Planning default Skill selection requires original creation observations" });
+    }
+    if (choice.observation.selection && choice.observation.selection.ref.kind !== "skill" ||
+        choice.observation.observations.some(entry => entry.slot.kind !== "skill" || entry.slot.purpose !== "creation")) {
+      context.addIssue({ code: "custom", message: "Planning Skill selection contains another resource kind or purpose" });
+    }
+  }
+});
+export type PlanningSkillSelectionV1 = z.infer<typeof planningSkillSelectionSchema>;

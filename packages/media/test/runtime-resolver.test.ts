@@ -1,3 +1,4 @@
+import { runtimeDecoders, runtimeEncoders, runtimeFilters, runtimeVerifiedFormats } from "../src/node/runtime-capabilities.js";
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -39,21 +40,11 @@ function manifestRecord(
   const suffix = target === "win32-x64" ? ".exe" : "";
   return {
     capabilities: {
-      decoders: ["aac", "h264"],
-      encoders: ["aac", "libx264"],
+      decoders: runtimeDecoders,
+      encoders: runtimeEncoders,
       ffprobeJson: true,
-      filters: [
-        "aloop",
-        "amix",
-        "apad",
-        "atrim",
-        "concat",
-        "overlay",
-        "pad",
-        "scale",
-        "trim",
-      ],
-      inputs: ["image2"],
+      filters: runtimeFilters,
+      inputs: ["image2", "f32le", "jpeg_pipe", "webp_pipe"],
     },
     configuration,
     configurationSha256: "c".repeat(64),
@@ -85,28 +76,29 @@ const encoderOutput = `
 Encoders:
  V..... libx264              H.264
  A..... aac                  AAC
+ A..... pcm_f32le            PCM
+ V..... png                  PNG
+ V..... rawvideo             raw video
 `;
 const decoderOutput = `
 Decoders:
  V..... h264                 H.264
  A..... aac                  AAC
+ V..... png                  PNG
+ V..... mjpeg                JPEG
+ V..... webp                 WebP
+ A..... pcm_f32le            PCM
+ A..... pcm_s16le            PCM
 `;
-const filterOutput = `
-Filters:
- ... aloop             A->A
- ..C amix              N->A
- ... apad              A->A
- ... atrim             A->A
- ..C concat            N->N
- TSC overlay           VV->V
- ... pad               V->V
- ..C scale             V->V
- ... trim              V->V
-`;
+const filterOutput = `Filters:\n${runtimeFilters.map(name => ` ... ${name} V->V`).join("\n")}\n`;
 const formatOutput = `
 File formats:
  DE  mov,mp4,m4a,3gp,3g2,mj2 QuickTime / MOV
  D   image2                  image2 sequence
+ DE  f32le                   PCM
+  E  rawvideo                raw video
+ D   jpeg_pipe               JPEG
+ D   webp_pipe               WebP
 `;
 const probeOutput = JSON.stringify({
   format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
@@ -215,19 +207,8 @@ function verifiedFixture(): VerifiedFfmpegRuntime {
     ffprobePath: "/verified/ffprobe",
     metadata: Object.freeze({
       capabilities: Object.freeze({
-        decoders: Object.freeze(["aac", "h264"] as const),
-        encoders: Object.freeze(["aac", "libx264"] as const),
-        ffprobeJson: true,
-        filters: Object.freeze([
-          "aloop",
-          "amix",
-          "apad",
-          "atrim",
-          "overlay",
-          "pad",
-          "scale",
-        ] as const),
-        formats: Object.freeze(["image2", "mp4"] as const),
+        decoders: runtimeDecoders, encoders: runtimeEncoders, ffprobeJson: true,
+        filters: runtimeFilters, formats: runtimeVerifiedFormats,
       }),
       ffmpegVersion: "8.0.1",
       ffprobeVersion: "8.0.1",
@@ -588,11 +569,11 @@ describe("verifyFfmpegRuntime", () => {
         ffprobePath: verificationInput(target).ffprobePath,
         metadata: {
           capabilities: {
-            decoders: ["aac", "h264"],
-            encoders: ["aac", "libx264"],
+            decoders: runtimeDecoders,
+            encoders: runtimeEncoders,
             ffprobeJson: true,
-            filters: ["aloop", "amix", "apad", "atrim", "overlay", "pad", "scale"],
-            formats: ["image2", "mp4"],
+            filters: runtimeFilters,
+            formats: runtimeVerifiedFormats,
           },
           ffmpegVersion: "8.0.1",
           ffprobeVersion: "8.0.1",
@@ -872,6 +853,7 @@ describe("verifyFfmpegRuntime", () => {
     ["AAC encoder", "-encoders", encoderOutput.replace(" aac ", " mp3 ")],
     ["H.264 decoder", "-decoders", decoderOutput.replace(" h264 ", " hevc ")],
     ["AAC decoder", "-decoders", decoderOutput.replace(" aac ", " mp3 ")],
+    ["composition blend filter", "-filters", filterOutput.replace(" blend ", " xblend ")],
     ...["scale", "pad", "overlay", "amix", "aloop", "atrim", "apad"].map(
       (filter) => [`${filter} filter`, "-filters", filterOutput.replace(filter, `x${filter}`)],
     ),

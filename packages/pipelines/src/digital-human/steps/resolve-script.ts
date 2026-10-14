@@ -30,6 +30,7 @@ export async function resolveDigitalHumanScript(
     let generated: unknown;
     try {
       generated = await services.content.productScript({
+        task_id: context.task_id,
         max_output_tokens: 8_192,
         prompt: digitalHumanProductScriptPrompt({
           product_name: context.input.product_name,

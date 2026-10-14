@@ -20,42 +20,15 @@ afterEach(async () => {
 async function fixtureRoot(utilitySource = guardedUtilitySource): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "onepix-image-to-video-pipeline-production-"));
   roots.push(root);
-  const utilityPath = join(root, "apps", "desktop", "src", "utility", "index.ts");
+  const utilityPath = join(root, "packages", "node-engine", "src", "internal", "utility", "assembly.ts");
   await mkdir(dirname(utilityPath), { recursive: true });
   await writeFile(utilityPath, utilitySource, "utf8");
   return root;
 }
 
-const guardedUtilitySource = `
-const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
-  executionMode,
-  process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,
-);
-const providerTaskFixtures = readUtilityProviderTaskFixtureSetting(
-  executionMode,
-  process.env.ONEPIX_E2E_TEST_MODE,
-  fixtureCapabilities,
-  process.env.ONEPIX_PROVIDER_TASK_FIXTURES,
-);
-const fixtureVideoBytes = fixtureCapabilities
-  ? new Uint8Array(readFileSync("input.mp4"))
-  : undefined;
-const imageToVideoTaskServices = createUtilityImageToVideoTaskServiceFactory({});
-const fixtureImageToVideoTask = fixtureVideoBytes === undefined
-  ? undefined
-  : Object.freeze({
-      definition: createImageToVideoDefinition(),
-      services: createUtilityFixtureImageToVideoServices({}),
-    });
-const execution = {
-  localTasks: fixtureImageToVideoTask === undefined
-    ? undefined
-    : { create(id) { if (id === "image-to-video") return fixtureImageToVideoTask; } },
-  providerTasks: fixtureCapabilities && !providerTaskFixtures
-    ? undefined
-    : { imageToVideoTaskServices },
-};
-`;
+const guardedUtilitySource = await readFile(resolve(
+  repositoryRoot, "packages/node-engine/src/internal/utility/assembly.ts",
+), "utf8");
 
 const readProviderTaskFixtureSetting = (
   mode: string,
@@ -63,6 +36,7 @@ const readProviderTaskFixtureSetting = (
   fixtureCapabilities: boolean,
   value: unknown,
 ) => {
+  if (mode !== "development" || e2eMode !== "1" || !fixtureCapabilities) return false;
   if (value !== undefined && value !== "" && value !== "1") {
     throw new TypeError("invalid provider-task fixture setting");
   }
@@ -115,8 +89,8 @@ describe("Image-to-Video pipeline production scan", () => {
 
     const providerRoot = await fixtureRoot(
       guardedUtilitySource.replace(
-        "providerTasks: fixtureCapabilities && !providerTaskFixtures\n    ? undefined\n    : { imageToVideoTaskServices }",
-        "providerTasks: { imageToVideoTaskServices }",
+        "imageToVideoTaskServices: localTaskFixtures && !providerTaskFixtures && fixtureImageToVideoTask",
+        "imageToVideoTaskServices: fixtureImageToVideoTask",
       ),
     );
     await expect(scanImageToVideoPipelineProductionSources(providerRoot, {
@@ -141,6 +115,60 @@ describe("Image-to-Video pipeline production scan", () => {
         scanBaseline: async () => "pass",
       },
     )).rejects.toThrow("provider-task fixture guard");
+  });
+
+  it.each([
+    ["forced local fixture setting", "process.env.ONEPIX_LOCAL_TASK_FIXTURES", '"1"', "local-task fixture isolation guard"],
+    ["disabled local fixture bypass", "imageToVideoTaskServices: localTaskFixtures && !providerTaskFixtures && fixtureImageToVideoTask", "imageToVideoTaskServices: true && !providerTaskFixtures && fixtureImageToVideoTask", "provider registration guard"],
+    ["provider-task fixture bypass", "imageToVideoTaskServices: localTaskFixtures && !providerTaskFixtures && fixtureImageToVideoTask", "imageToVideoTaskServices: localTaskFixtures && true && fixtureImageToVideoTask", "provider registration guard"],
+    ["replaced retained lease", "imageToVideoTaskServices.create(lease)", 'imageToVideoTaskServices.create({...lease, pipeline_version:"2.0.0"})', "provider registration guard"],
+  ])("rejects %s at the canonical provider factory", async (_label, before, after, message) => {
+    const changed = guardedUtilitySource.replace(before, after);
+    expect(changed).not.toBe(guardedUtilitySource);
+    const root = await fixtureRoot(changed);
+    await expect(scanImageToVideoPipelineProductionSources(root, {
+      readFixtureSetting: (mode: string, value: unknown) =>
+        mode === "development" && value === "1",
+      readProviderTaskFixtureSetting,
+      scanBaseline: async () => "pass",
+    })).rejects.toThrow(message);
+  });
+
+  it("accepts the original composition route in the actual canonical owner", async () => {
+    const source = await readFile(resolve(
+      repositoryRoot,
+      "packages/node-engine/src/internal/utility/assembly.ts",
+    ), "utf8");
+    expect(source).toContain("const composition = creationCompositionLocal.create(id, version);");
+    const root = await fixtureRoot(source);
+    await expect(scanImageToVideoPipelineProductionSources(root, {
+      readFixtureSetting: (mode: string, value: unknown) =>
+        mode === "development" && value === "1",
+      readProviderTaskFixtureSetting,
+      scanBaseline: async () => "pass",
+    })).resolves.toBe("pass");
+  });
+
+  it.each([
+    ["action-transfer", "fixtureActionTransferTask"],
+    ["image-to-video", "fixtureImageToVideoTask"],
+    ["digital-human", "fixtureDigitalHumanTask"],
+  ])("rejects an early %s fixture return while retaining the original composition call", async (id, fixture) => {
+    const guard = "const composition = creationCompositionLocal.create(id, version);";
+    const changed = guardedUtilitySource.replace(
+      guard,
+      'if (id === "' + id + '") return ' + fixture + ";\n      " + guard,
+    );
+    expect(changed).not.toBe(guardedUtilitySource);
+    expect(changed).toContain(guard);
+    expect(changed).toContain("const composition = creationCompositionLocal.create(id, version);");
+    const root = await fixtureRoot(changed);
+    await expect(scanImageToVideoPipelineProductionSources(root, {
+      readFixtureSetting: (mode: string, value: unknown) =>
+        mode === "development" && value === "1",
+      readProviderTaskFixtureSetting,
+      scanBaseline: async () => "pass",
+    })).rejects.toThrow("local-task fixture isolation guard");
   });
 
   it("propagates Python, fixture, secret, and URL failures from the baseline", async () => {

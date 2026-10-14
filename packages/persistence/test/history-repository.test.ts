@@ -15,14 +15,13 @@ import {
   storyboardSchema,
   taskMetadataSchema,
   taskRunSchema,
-  type OnePixErrorRecord,
+
   type TaskId,
   type TaskRunV1,
 } from "@onepix/domain";
 import {
   FsHistoryRepository,
   FsTaskStore,
-  LegacyHistoryReader,
   type HistoryDirectoryEntry,
   type HistoryDirectoryPort,
 } from "@onepix/persistence";
@@ -106,7 +105,44 @@ describe("FsHistoryRepository", () => {
     await rm(tasksRoot, { force: true, recursive: true });
   });
 
-  it("reconciles current and legacy tasks into one canonical index", async () => {
+  it("does not discover obsolete metadata-only tasks or modify their files", async () => {
+    await copyLegacyFixture(tasksRoot);
+    const file = join(tasksRoot, FIXTURE_TASK_ID, "storyboard.json");
+    const before = await readFile(file);
+    const repository = new FsHistoryRepository(tasksRoot);
+    expect(await repository.listRuns()).toEqual([]);
+    await repository.reconcile(SIGNAL);
+    expect(await repository.load(FIXTURE_TASK_ID)).toBeUndefined();
+    expect(await readFile(file)).toEqual(before);
+  });
+
+  it("keeps workspace output reservations out of rebuilt video history without removing their metadata", async () => {
+    const store = new FsTaskStore(tasksRoot);
+    const taskId = "task_01k00000000000000000000000";
+    await store.saveMetadata(taskId, { task_id: taskId, created_at: "2026-09-12T09:00:00.000Z", status: "pending", input: { schema_version: 1, kind: "creation-workspace", task_session_id: "task_session_01k00000000000000000000000", original_sha256: "a".repeat(64) } });
+    const repository = new FsHistoryRepository(tasksRoot);
+    await repository.reconcile(SIGNAL);
+    expect(await repository.listRuns()).toEqual([]);
+    expect((await store.loadMetadata(taskId))?.input.kind).toBe("creation-workspace");
+  });
+
+  it("keeps internal style previews out of JSON video history without deleting their media or metadata", async () => {
+    const store = new FsTaskStore(tasksRoot);
+    const taskId = "task_style_preview";
+    await store.saveMetadata(taskId, { task_id: taskId, created_at: "2026-09-12T09:00:00.000Z", status: "completed", input: { kind: "style-preview", admission: { schema_version: 1, task_id: taskId } } });
+    const original = await readFile(join(tasksRoot, taskId, "metadata.json"));
+    const previewPath = join(tasksRoot, taskId, "preview.mp4");
+    const previewBytes = Buffer.from("retained internal preview bytes");
+    await writeFile(previewPath, previewBytes);
+    const repository = new FsHistoryRepository(tasksRoot);
+    expect(await repository.listRuns()).toEqual([]);
+    await repository.reconcile(SIGNAL);
+    expect(await repository.load(taskId)).toBeUndefined();
+    expect(await readFile(join(tasksRoot, taskId, "metadata.json"))).toEqual(original);
+    expect(await readFile(previewPath)).toEqual(previewBytes);
+  });
+
+  it("reconciles only current tasks into one canonical index", async () => {
     const store = new FsTaskStore(tasksRoot);
     await store.saveRun(currentRun());
     await store.saveMetadata(CURRENT_TASK_ID, currentMetadata());
@@ -126,22 +162,19 @@ describe("FsHistoryRepository", () => {
     const repository = new FsHistoryRepository(tasksRoot);
 
     await expect(repository.reconcile(SIGNAL)).resolves.toEqual({
-      indexed: 2,
-      legacy_derived: 1,
+      indexed: 1,
       repaired_index: true,
       schema_version: 1,
-      skipped_invalid: 1,
+      skipped_invalid: 2,
     });
     expect((await repository.listRuns()).map(({ task_id }) => task_id)).toEqual([
       CURRENT_TASK_ID,
-      FIXTURE_TASK_ID,
     ]);
 
     const persisted = JSON.parse(await readFile(join(tasksRoot, ".index.json"), "utf8"));
     expect(persisted).toMatchObject({ version: "1.0" });
     expect(persisted.tasks.map(({ task_id }: { task_id: string }) => task_id)).toEqual([
       CURRENT_TASK_ID,
-      FIXTURE_TASK_ID,
     ]);
     expect(await readFile(join(FIXTURE_DIRECTORY, "metadata.json"), "utf8"))
       .toBe(sourceMetadataBefore);
@@ -149,7 +182,7 @@ describe("FsHistoryRepository", () => {
       .toBe(copiedStoryboardBefore);
   });
 
-  it("loads guarded current and legacy bundles with exact legacy aliases", async () => {
+  it("loads guarded current bundles and ignores obsolete files", async () => {
     const store = new FsTaskStore(tasksRoot);
     await store.saveRun(currentRun());
     await store.saveMetadata(CURRENT_TASK_ID, currentMetadata());
@@ -165,22 +198,7 @@ describe("FsHistoryRepository", () => {
       run: { pipeline_id: "standard", task_id: CURRENT_TASK_ID },
       storyboard: { title: "Current history" },
     });
-    const legacy = await repository.load(FIXTURE_TASK_ID);
-    expect(legacy?.run).toEqual({
-      created_at: "2025-01-02T03:04:05",
-      pipeline_id: "legacy-history",
-      pipeline_version: "1.0.0",
-      provider_invocation_scope: "direct",
-      schema_version: 1,
-      status: "completed",
-      task_id: FIXTURE_TASK_ID,
-      updated_at: "2025-01-02T03:05:06",
-    });
-    expect(legacy?.storyboard?.config).toMatchObject({
-      media_height: 1920,
-      media_width: 1080,
-      media_workflow: "selfhost/image_flux.json",
-    });
+    await expect(repository.load(FIXTURE_TASK_ID)).resolves.toBeUndefined();
     await expect(repository.load("task_missing" as TaskId)).resolves.toBeUndefined();
   });
 
@@ -225,7 +243,6 @@ describe("FsHistoryRepository", () => {
 
     await expect(repository.reconcile(SIGNAL)).resolves.toEqual({
       indexed: 1,
-      legacy_derived: 0,
       repaired_index: true,
       schema_version: 1,
       skipped_invalid: 3,
@@ -235,30 +252,6 @@ describe("FsHistoryRepository", () => {
     ]);
   });
 
-  it("rejects ownership mismatch in legacy single-file reads", async () => {
-    const wrongOwner = "task_wrong_owner" as TaskId;
-    await mkdir(join(tasksRoot, INVALID_TASK_ID));
-    await writeFile(
-      join(tasksRoot, INVALID_TASK_ID, "metadata.json"),
-      JSON.stringify(currentMetadata(wrongOwner)),
-    );
-    await writeFile(
-      join(tasksRoot, INVALID_TASK_ID, "storyboard.json"),
-      JSON.stringify(currentStoryboard(wrongOwner)),
-    );
-    const diagnostics: OnePixErrorRecord[] = [];
-    const reader = new LegacyHistoryReader(
-      tasksRoot,
-      (diagnostic) => diagnostics.push(diagnostic),
-    );
-
-    await expect(reader.loadMetadata(INVALID_TASK_ID)).resolves.toBeUndefined();
-    await expect(reader.loadStoryboard(INVALID_TASK_ID)).resolves.toBeUndefined();
-    expect(diagnostics).toEqual([
-      { code: "STORAGE_FAILED", message: "Storage operation failed", retryable: false },
-      { code: "STORAGE_FAILED", message: "Storage operation failed", retryable: false },
-    ]);
-  });
 
   it("updates the index through sanitized mutation helpers", async () => {
     const store = new FsTaskStore(tasksRoot);
@@ -278,7 +271,51 @@ describe("FsHistoryRepository", () => {
       retryable: false,
     });
     await repository.removeFromIndex(CURRENT_TASK_ID);
-    await expect(repository.listRuns()).resolves.toEqual([]);
+    expect(JSON.parse(await readFile(join(tasksRoot, ".index.json"), "utf8"))).toMatchObject({ tasks: [] });
+    // Removing a derived cache row does not remove its source task.
+    await expect(repository.listRuns()).resolves.toEqual([currentRun()]);
+  });
+
+  it("discovers a current running task absent from a cold derived index without mutating either record", async () => {
+    const store = new FsTaskStore(tasksRoot);
+    await store.saveRun(currentRun());
+    const repository = new FsHistoryRepository(tasksRoot);
+    await repository.reconcile(SIGNAL);
+    const extraId = "task_history_live_other_host";
+    const extra = { ...currentRun(extraId, "2026-08-05T08:00:00.000Z"), status: "running" as const };
+    await store.saveRun(extra);
+    const indexBefore = await readFile(join(tasksRoot, ".index.json"));
+    const runPath = join(tasksRoot, extraId, "run.json");
+    const runBefore = await readFile(runPath);
+    await expect(new FsHistoryRepository(tasksRoot).listRuns()).resolves.toEqual([extra, currentRun()]);
+    expect(await readFile(runPath)).toEqual(runBefore);
+    expect(await readFile(join(tasksRoot, ".index.json"))).toEqual(indexBefore);
+    const completed = { ...extra, status: "completed" as const, updated_at: "2026-08-05T08:01:00.000Z" };
+    await store.saveRun(completed);
+    await expect(repository.listRuns()).resolves.toEqual([completed, currentRun()]);
+    expect(await readFile(join(tasksRoot, ".index.json"))).toEqual(indexBefore);
+  });
+
+  it.each([undefined, "{ broken index"])("lists JSON tasks when the derived cache is %s without repairing it on read", async cache => {
+    const store = new FsTaskStore(tasksRoot);
+    await store.saveRun(currentRun());
+    if (cache !== undefined) await writeFile(join(tasksRoot, ".index.json"), cache);
+    await expect(new FsHistoryRepository(tasksRoot).listRuns()).resolves.toEqual([currentRun()]);
+    if (cache === undefined) await expect(readFile(join(tasksRoot, ".index.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    else expect(await readFile(join(tasksRoot, ".index.json"), "utf8")).toBe(cache);
+  });
+
+  it("applies directory discovery limits and cancellation to read-only listing", async () => {
+    const overLimit: HistoryDirectoryPort = {
+      async *entries() {
+        for (let index = 0; index <= 100_000; index++) yield { kind: "other", name: `entry_${index}` } as const;
+      },
+    };
+    await expect(new FsHistoryRepository(tasksRoot, { directory: overLimit }).listRuns(SIGNAL))
+      .rejects.toMatchObject({ code: "STORAGE_FAILED" });
+    const controller = new AbortController();
+    controller.abort(new DOMException("Cancelled", "AbortError"));
+    await expect(new FsHistoryRepository(tasksRoot).listRuns(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("enforces the discovery cap and observes cancellation between entries", async () => {

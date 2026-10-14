@@ -10,6 +10,7 @@ import {
   type PlanValidationContext,
 } from "@onepix/agent-planning";
 import { describe, expect, test } from "vitest";
+import { projectAgentExecutionCapabilities } from "../src/execution-capability-projection.js";
 
 const selection = {
   model_id: "fixture-model",
@@ -132,6 +133,28 @@ function resource(index: number) {
     task_id: "task_agent_normalizer",
   };
 }
+
+test("normalizes silent authored shots without voice or template category effects and projects each exact model", async () => {
+  const video = { ...selection, model_id: "video-model" };
+  const owner = new DeterministicAgentExecutionRequestNormalizer({
+    async resolveDefaultTemplate() { return defaultTemplate; },
+    async resolveTemplateCategory() { throw Error("Template category must not select shot media"); },
+    async resolveSpeechVoiceId() { throw Error("Silent creation must not require a voice"); },
+  });
+  const candidate = await owner.normalize(candidateWith({ kind: "standard", input: {
+    schema_version: 2, mode: "generate", text: "Two silent shots", text_selection: selection, visual: selection,
+    authoring: { schema_version: 1, narration: false, visual_kind: "image", shots: [
+      { id: "first", visual_kind: "image", selection },
+      { id: "second", visual_kind: "video", selection: video },
+      { id: "local", visual_kind: "image", source: resource(3) },
+    ] }, n_scenes: 3,
+  } }), validationFor("standard"));
+  const execution = parseAgentExecutionRequest(candidate.execution_request);
+  expect(execution.input).toMatchObject({ speech: null, authoring: { narration: false } });
+  expect(projectAgentExecutionCapabilities(execution).map(item => [item.purpose, item.candidate_capabilities, item.selection.model_id])).toEqual([
+    ["text", ["text"], selection.model_id], ["visual", ["image"], selection.model_id], ["visual", ["video"], video.model_id],
+  ]);
+});
 
 const otherExecutionDrafts = [
   {
@@ -267,19 +290,21 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
         visual: { max_prompt_words: 60, min_prompt_words: 30 },
       },
     });
+    expect(normalized.execution_request).not.toHaveProperty("input.authoring.recipe");
   });
 
-  test("refreshes a stale model-authored default template identity", async () => {
+  test("preserves an explicit recipe identity for exact preparation instead of substituting a default", async () => {
+    const recipe = {
+      bundle: { ...defaultTemplate, digest: "0".repeat(64), version: "0.9.0" },
+      parameters: { title: "Exact approved layout" },
+    };
     const draft = candidateWith({
       input: {
         mode: "generate",
         schema_version: 2,
         speech: { mode: "direct", selection },
-        template: {
-          ...defaultTemplate,
-          digest: "0".repeat(64),
-          version: "0.9.0",
-        },
+        template: recipe.bundle,
+        authoring: { schema_version: 1, narration: true, visual_kind: "image", recipe },
         text: "Create five concise scenes.",
         text_selection: selection,
         visual: selection,
@@ -293,12 +318,13 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
     );
 
     expect(normalized.execution_request).toMatchObject({
-      input: { template: defaultTemplate },
+      input: { template: recipe.bundle, authoring: { recipe } },
       kind: "standard",
     });
+    expect(normalized.execution_request).toHaveProperty("input.authoring.recipe", recipe);
   });
 
-  test("replaces an automatic visual selection that cannot satisfy the resolved template", async () => {
+  test("preserves the selected visual model independently of template category", async () => {
     const videoSelection = {
       model_id: "video-only-model",
       profile_id: "provider_profile_01j00000000000000000000001",
@@ -352,7 +378,7 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
     expect(normalized.execution_request).toMatchObject({
       input: {
         visual: {
-          ...imageSelection,
+          ...videoSelection,
           max_prompt_words: 80,
           min_prompt_words: 20,
         },
@@ -361,7 +387,7 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
     });
   });
 
-  test("disables provider-backed visuals for a static template", async () => {
+  test("keeps selected visual generation when the optional template is static", async () => {
     const draft = candidateWith({
       input: {
         mode: "generate",
@@ -382,7 +408,7 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
     expect(normalized.execution_request).toMatchObject({
       input: {
         visual: {
-          mode: "none",
+          ...selection,
           max_prompt_words: 80,
           min_prompt_words: 20,
         },
@@ -391,7 +417,7 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
     });
   });
 
-  test("rejects an explicit visual selection that cannot satisfy the resolved template", async () => {
+  test("retains an explicit video model without letting the template select an image model", async () => {
     const videoSelection = {
       model_id: "video-only-model",
       profile_id: "provider_profile_01j00000000000000000000001",
@@ -431,12 +457,8 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
       },
     } as unknown as PlanValidationContext;
 
-    const failure = await captureFailure(normalizer().normalize(draft, validation));
-
-    expect(failure).toMatchObject({
-      code: "invalid_model_output",
-      diagnostic: { reason: "model_output_schema_mismatch", stage: "plan_validation" },
-    });
+    const normalized = await normalizer().normalize(draft, validation);
+    expect(normalized.execution_request).toMatchObject({ kind: "standard", input: { visual: videoSelection } });
   });
 
   test("rejects a direct Speech voice outside the selected model catalog", async () => {
@@ -613,4 +635,10 @@ describe("DeterministicAgentExecutionRequestNormalizer", () => {
     expect(JSON.stringify(failure)).not.toContain(secret);
     expect(failure.message).not.toContain(secret);
   });
+});
+
+test("pins the exact batch default template into the approved normalized input",async()=>{
+ const batch=otherExecutionDrafts.find(value=>value.kind==="batch")!;
+ const result=await normalizer().normalize(candidateWith({kind:"batch",input:batch.draft}),validationFor("standard",["batch"]));
+ expect(result.execution_request).toMatchObject({kind:"batch",input:{configuration:{template:defaultTemplate}}});
 });

@@ -8,16 +8,33 @@ import { loadCompiledAgentSkills } from "../../src/utility/agent/compiled-skills
 
 const temporaryRoots: string[] = [];
 
-afterEach(async () => {
-  await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+afterEach(async context => {
+  const roots = temporaryRoots.splice(0);
+  if (context.task.result?.state !== "pass") {
+    console.error("Retained failed compiled-skill fixtures", roots);
+    return;
+  }
+  await Promise.all(roots.map(root => rm(root, { force: true, recursive: true })));
 });
 
 describe("compiled built-in Agent Skills", () => {
+  it("loads primary planning policy directly from the current skill package", async () => {
+    const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
+    const primary = loaded.bundles.find(bundle => bundle.manifest.id === "script-to-video");
+    expect(primary?.manifest).toMatchObject({
+      planning: {
+        pipeline: { id: "standard", version: "1.0.0" },
+        allowed_tools: expect.arrayContaining([{ id: "media.render", version: "1.0.0" }]),
+        input_schema: { type: "object" },
+        output_schema: { type: "object" },
+      },
+    });
+  });
   it("restores V1 compatibility manifests and verified V2 runtime bundles", async () => {
     const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
 
-    expect(loaded.manifests).toHaveLength(9);
-    expect(loaded.bundles).toHaveLength(17);
+    expect(loaded.manifests).toHaveLength(7);
+    expect(loaded.bundles).toHaveLength(15);
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "web-research"))
       .toMatchObject({ manifest: { schema_version: 2, version: "1.0.0" } });
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "browser-research"))

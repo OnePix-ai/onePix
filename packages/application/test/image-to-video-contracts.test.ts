@@ -2,9 +2,9 @@ import {
   createImageToVideoInput,
   imageToVideoDraftInputSchema,
   imageToVideoInputSchema,
-  recoverImageToVideoInputV1,
+
 } from "@onepix/application";
-import { providerProfileIdSchema, resourceRefSchema } from "@onepix/domain";
+import {  resourceRefSchema } from "@onepix/domain";
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
 
@@ -179,76 +179,5 @@ describe("Image-to-Video application contracts", () => {
     expect(Object.isFrozen(input.parameters)).toBe(true);
     expect(Object.isFrozen(input.parameters.nested)).toBe(true);
     expect(Object.isFrozen(input.selection)).toBe(true);
-  });
-});
-
-describe("Image-to-Video V1 retained-snapshot recovery", () => {
-  const legacyInput = {
-    height: 720 as const,
-    images: [firstImage, ignoredImage],
-    parameters: { duration_seconds: 5 },
-    prompt: "Move",
-    schema_version: 1 as const,
-    selection: {
-      model_id: selection.model_id,
-      provider_id: selection.provider_id,
-    },
-    width: 1_280 as const,
-  };
-
-  function retainedProfile(profileId: string) {
-    return {
-      enabled: true,
-      models: [{
-        capabilities: ["video"],
-        model_id: selection.model_id,
-        verified: true,
-      }],
-      profile_id: providerProfileIdSchema.parse(profileId),
-      provider_id: selection.provider_id,
-    };
-  }
-
-  it("recovers one exact retained profile without changing the caller's V1 value", () => {
-    const source = structuredClone(legacyInput);
-    const before = structuredClone(source);
-    const recovered = recoverImageToVideoInputV1(source, {
-      profiles: [retainedProfile(selection.profile_id)],
-    });
-
-    expect(recovered).toMatchObject({ schema_version: 2, selection });
-    expect(source).toEqual(before);
-    expect(Object.isFrozen(source)).toBe(false);
-    expect(Object.isFrozen(source.images)).toBe(false);
-    expect(Object.isFrozen(recovered)).toBe(true);
-    expect(Object.isFrozen(recovered.selection)).toBe(true);
-  });
-
-  it("fails safely for zero or multiple retained matches instead of choosing by order", () => {
-    expect(() => recoverImageToVideoInputV1(legacyInput, { profiles: [] }))
-      .toThrow("UNRESOLVED_LEGACY_SELECTION");
-    expect(() => recoverImageToVideoInputV1(legacyInput, {
-      profiles: [
-        retainedProfile(selection.profile_id),
-        retainedProfile("provider_profile_01j00000000000000000000001"),
-      ],
-    })).toThrow("AMBIGUOUS_LEGACY_SELECTION");
-  });
-
-  it("keeps the V1 reader strict and separate from current V2 creation", () => {
-    const snapshot = { profiles: [retainedProfile(selection.profile_id)] };
-    expect(() => recoverImageToVideoInputV1(
-      { ...legacyInput, unexpected: true },
-      snapshot,
-    )).toThrow(ZodError);
-    expect(() => recoverImageToVideoInputV1(
-      createImageToVideoInput({
-        images: [firstImage],
-        prompt: "Move",
-        schema_version: 2,
-        selection,
-      }),
-      snapshot,
-    )).toThrow(ZodError);
   });
 });

@@ -1,12 +1,21 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
   createStandardInput,
-  recoverStandardInputV1,
-  standardSafeJsonRecordSchema,
+  buildProductionPlan,
+  canonicalCreationValue,
+  productionPhaseDraftSchema,
+  productionPhasePolicySchema,
+  productionPhaseResultSchema,
+  productionPhaseTargets,
+  type ProductionPhaseDraft,
+  type ProductionPhasePort,
 } from "@onepix/application";
 import {
   artifactRefSchema,
+  creationDocumentSchema,
+  resourceRefSchema,
   pipelineStages,
   templateBundleRefSchema,
 } from "@onepix/domain";
@@ -24,6 +33,9 @@ import {
   type PipelineCheckpointV1,
   type StandardServices,
 } from "../src/index.js";
+
+import { pipelineProductionDraft } from "../src/production-phase.js";
+import { standardContextSchema } from "../src/standard/contracts.js";
 
 const TASK_ID = "task_standard";
 const template = templateBundleRefSchema.parse({
@@ -51,14 +63,9 @@ const SPEECH_SELECTION = {
   profile_id: "provider_profile_01k00000000000000000000002",
   provider_id: "shared-provider",
 } as const;
-const VISUAL_SELECTION = {
-  model_id: "visual-shared",
-  profile_id: "provider_profile_01k00000000000000000000003",
-  provider_id: "shared-provider",
-} as const;
-
 function currentStandardDraft(text: string) {
   return {
+    authoring: { schema_version: 1 as const, narration: true, visual_kind: "graphic" as const, output: { schema_version: 1 as const, width: 1080, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: 30, duration_tolerance_frames: 0 } },
     mode: "fixed" as const,
     schema_version: 2 as const,
     speech: { mode: "direct" as const, selection: SPEECH_SELECTION },
@@ -88,7 +95,7 @@ function videoProbe(duration: number): NormalizedProbe {
     },
     streams: [
       {
-        channels: 1,
+        channels: 2,
         codec_name: canonicalVideo.audioCodec,
         codec_type: "audio",
         sample_rate: canonicalVideo.audioRate,
@@ -118,6 +125,129 @@ function artifact(
   });
 }
 
+// This port models only the logical unit phase. Its placeholders and digests do
+// not claim a produced proxy, native receipt, or live owner authorization.
+const UNIT_PHASE_ID = "standard_definition_unit_phase";
+const phaseDigest = (value: unknown) => createHash("sha256")
+  .update(canonicalCreationValue(value)).digest("hex");
+
+function canonicalPhaseContext(raw: unknown) {
+  const context = standardContextSchema.parse(raw);
+  const {
+    production_preparation: _preparation,
+    production_plan: _plan,
+    production_source_context: _source,
+    ...original
+  } = context;
+  return productionPhaseDraftSchema.parse(pipelineProductionDraft(
+    "standard", standardContextSchema.parse(original),
+  ));
+}
+
+function unitPhaseDraft(canonical: ProductionPhaseDraft) {
+  let start = 0;
+  const artifacts = canonical.shots.map((shot, index) => {
+    const digest = phaseDigest({ kind: "unit-storyboard-placeholder", task_id: canonical.task_id, shot_id: shot.id });
+    return {
+      id: `placeholder_${index}`, revision: 0, kind: "image", digest,
+      dependencies: [],
+      content: artifactRefSchema.parse({ schema_version: 1, task_id: canonical.task_id,
+        id: `art_${String(index).padStart(26, "0")}`, kind: "image", digest }),
+      placeholder: { schema_version: 1, kind: "storyboard", phase_id: UNIT_PHASE_ID },
+    };
+  });
+  return creationDocumentSchema.parse({
+    schema_version: 1, id: `work_${canonical.task_id}`, revision: 0,
+    brief: { title: canonical.title, objective: canonical.objective,
+      language: "zh-CN", output: canonical.output },
+    artifacts,
+    shots: canonical.shots.map((shot, index) => {
+      const visual = { id: artifacts[index]!.id, revision: 0 };
+      return { id: shot.id, intent: shot.text, caption: shot.text,
+        ...(shot.narration ? { narration: shot.narration } : {}),
+        duration_frames: shot.duration_frames, candidates: [visual], selected_visual: visual,
+        visual_motion: shot.visual_motion ?? { kind: "still" },
+        locked: { visual: false, duration: false, caption: false } };
+    }),
+    timeline: { clips: canonical.shots.map((shot, index) => {
+      const start_frame = start; start += shot.duration_frames;
+      return { id: `clip_${index}`, shot_id: shot.id,
+        artifact: { id: artifacts[index]!.id, revision: 0 }, start_frame,
+        duration_frames: shot.duration_frames, source_in_frame: shot.source_in_frame ?? 0 };
+    }) },
+    audio_tracks: [], resource_bindings: [],
+  });
+}
+
+function storedUnitPhase(raw: unknown) {
+  const context = standardContextSchema.parse(raw);
+  const canonical = canonicalPhaseContext(context);
+  const prepared = productionPhaseResultSchema.parse(context.production_preparation);
+  if (prepared.phase_id !== UNIT_PHASE_ID || prepared.status !== "unavailable" ||
+      prepared.request_digest !== phaseDigest(canonical) ||
+      prepared.draft_ref.task_id !== canonical.task_id ||
+      prepared.assessment_ref.task_id !== canonical.task_id ||
+      phaseDigest(prepared.draft) !== phaseDigest(unitPhaseDraft(canonical))) {
+    throw Error("unit_production_original_preparation_mismatch");
+  }
+  return { context, canonical, prepared };
+}
+
+function unitProductionPhase(): ProductionPhasePort {
+  return {
+    async prepare(raw, signal) {
+      signal.throwIfAborted();
+      const canonical = productionPhaseDraftSchema.parse(raw);
+      if (canonical.pipeline_id !== "standard" || canonical.shots.some(shot => shot.source) ||
+          phaseDigest(canonical) !== phaseDigest(canonicalPhaseContext(canonical.context))) {
+        throw Error("unit_production_canonical_context_mismatch");
+      }
+      const draft = unitPhaseDraft(canonical);
+      const ref = (id: string, digest: string) => resourceRefSchema.parse({
+        schema_version: 1, task_id: canonical.task_id, id, digest,
+      });
+      const prepared = productionPhaseResultSchema.parse({
+        schema_version: 1, phase_id: UNIT_PHASE_ID, request_digest: phaseDigest(canonical),
+        status: "unavailable", reason: "Controlled unit phase has no native proxy effects",
+        draft, draft_ref: ref(`res_${"d".repeat(26)}`, phaseDigest(draft)),
+        assessment_ref: ref(`res_${"a".repeat(26)}`, phaseDigest({ status: "unavailable" })),
+        ...(canonical.narration_requested ? { missing_audio: "Unit preparation precedes speech synthesis" } : {}),
+      });
+      signal.throwIfAborted();
+      return prepared;
+    },
+    async reconcile(checkpoint, signal) {
+      signal.throwIfAborted();
+      if (checkpoint.completed_stage !== "prepare_production" || checkpoint.next_stage !== "produce_assets") {
+        throw Error("unit_production_committed_barrier_required");
+      }
+      storedUnitPhase(checkpoint.context);
+      signal.throwIfAborted();
+      return undefined;
+    },
+    async resolveProduction(input, signal) {
+      signal.throwIfAborted();
+      const { context, canonical, prepared } = storedUnitPhase(input.context);
+      if (input.pipeline_id !== "standard" || input.task_id !== canonical.task_id) {
+        throw Error("unit_production_task_identity_mismatch");
+      }
+      const policy = productionPhasePolicySchema.parse(context.input.production_phase);
+      const plan = buildProductionPlan({
+        phase_id: prepared.phase_id, request_digest: prepared.request_digest,
+        checkpoint_digest: phaseDigest(context), canonical,
+        prepared: prepared.draft, current: prepared.draft, policy,
+        target_seal: { schema_version: 1, selector: policy.automatic_repair.target_selector,
+          request_digest: prepared.request_digest, policy_digest: phaseDigest(policy),
+          draft_digest: phaseDigest(prepared.draft), targets: productionPhaseTargets(prepared.draft) },
+        parent_allowance_digest: phaseDigest({ kind: "controlled-unit-allowance", host_authority: false }),
+        feedback_event_ids: [],
+      }, phaseDigest);
+      signal.throwIfAborted();
+      return plan;
+    },
+  };
+}
+
 function definitionHarness(workspaceFailures = 0) {
   const calls: string[] = [];
   const checkpoints: PipelineCheckpointV1[] = [];
@@ -138,7 +268,9 @@ function definitionHarness(workspaceFailures = 0) {
     size: job.kind === "concat" ? 900 : 1_200,
   });
   const services: StandardServices = {
+    productionPhase: unitProductionPhase(),
     assets: {
+      publishStatic: async () => { throw Error("Obsolete template render"); },
       cancelWorkflow: async () => {
         throw new Error("Unexpected workflow cancellation");
       },
@@ -151,17 +283,11 @@ function definitionHarness(workspaceFailures = 0) {
       generateVideo: async () => {
         throw new Error("Unexpected video generation");
       },
-      async publishStatic() {
-        calls.push("assets.publishStatic");
+      async publishGraphic() {
+        calls.push("assets.publishGraphic");
         const composed = artifact("co", "image");
         return {
           artifact: composed,
-          image_summary: {
-            has_alpha: false,
-            height: 1920,
-            sha256: composed.digest,
-            width: 1080,
-          },
           path: "frames/0/composed.png",
           size: 200,
         };
@@ -180,6 +306,13 @@ function definitionHarness(workspaceFailures = 0) {
           probe: audioProbe(1),
           size: 100,
         };
+      },
+    },
+    composition: {
+      verifyPublication: async () => { calls.push("composition.verifyPublication"); },
+      compose: async request => {
+        calls.push("composition.compose"); const output = request.document.brief.output;
+        return { artifact: artifact("fn", "video"), path: `media/${artifact("fn", "video").id}.mp4`, size: 1200, probe: videoProbe(output.duration_frames * output.fps.denominator / output.fps.numerator), owner_id: "fixture_run_owner", receipt_ref: resourceRefSchema.parse({ schema_version: 1, id: `res_${"r".repeat(26)}`, task_id: TASK_ID, digest: "a".repeat(64) }), work_ref: resourceRefSchema.parse({ schema_version: 1, id: `res_${"w".repeat(26)}`, task_id: TASK_ID, digest: "b".repeat(64) }) };
       },
     },
     capabilities: {
@@ -320,130 +453,24 @@ function definitionHarness(workspaceFailures = 0) {
 }
 
 describe("Standard definition", () => {
-  it("resumes through a V2 view without writing recovered identities into the V1 checkpoint input", async () => {
-    const profile = (
-      profile_id: string,
-      model_id: string,
-      capability: "image" | "speech" | "text",
-    ) => ({
-      enabled: true,
-      models: [{ capabilities: [capability], model_id, verified: true }],
-      profile_id,
-      provider_id: "shared-provider",
-    });
-    const snapshot = {
-      defaults: {
-        image: VISUAL_SELECTION,
-        speech: SPEECH_SELECTION,
-        text: TEXT_SELECTION,
-      },
-      profiles: [
-        profile(TEXT_SELECTION.profile_id, TEXT_SELECTION.model_id, "text"),
-        profile(SPEECH_SELECTION.profile_id, SPEECH_SELECTION.model_id, "speech"),
-        profile(VISUAL_SELECTION.profile_id, VISUAL_SELECTION.model_id, "image"),
-      ],
-    };
-    const definition = createStandardDefinition({
-      provider_snapshot: PROVIDER_TRACE,
-      recover_legacy_input: (value) => recoverStandardInputV1(value, snapshot, {
-        category: "static",
-        media_workflow: null,
-        workflow_catalog: [],
-      }),
-    });
-    const current = createStandardInput({
-      mode: "fixed",
-      schema_version: 2,
-      speech: { mode: "direct", selection: SPEECH_SELECTION },
-      text: "Current input.",
-      text_selection: TEXT_SELECTION,
-      title: "Legacy checkpoint",
-      visual: { mode: "none" },
-    }, { defaultTemplate: template });
-    const context = await definition.createContext(current, {
-      emitProgress: async () => undefined,
-      taskId: TASK_ID,
-    });
-    const legacyInput = {
-      ...current,
-      schema_version: 1 as const,
-      speech: {
-        mode: "local" as const,
-        reference_audio: null,
-        speed: 1.2,
-        voice_id: "voice-a",
-      },
-      visual: {
-        max_prompt_words: current.visual.max_prompt_words,
-        min_prompt_words: current.visual.min_prompt_words,
-      },
-    } as Record<string, unknown>;
-    delete legacyInput.text_selection;
-    const checkpointContext = standardSafeJsonRecordSchema.parse({
-      ...context,
-      input: legacyInput,
-    });
-    const before = structuredClone(checkpointContext);
-
-    const recovered = definition.contextSchema.parse(checkpointContext);
-
-    expect(recovered.input).toMatchObject({
-      schema_version: 2,
-      speech: { mode: "direct", selection: SPEECH_SELECTION },
-      text_selection: TEXT_SELECTION,
-      visual: { mode: "none" },
-    });
-    expect(checkpointContext).toEqual(before);
-    expect(Object.isFrozen(checkpointContext)).toBe(false);
-
-    const harness = definitionHarness();
-    let runtimeSpeechSelection: unknown;
-    const synthesizeSpeech = harness.services.assets.synthesizeSpeech;
-    harness.services.assets.synthesizeSpeech = async (request, signal) => {
-      runtimeSpeechSelection = request.selection;
-      return synthesizeSpeech(request, signal);
-    };
-    harness.setResumeCheckpoint({
-      completed_stage: null,
-      context: checkpointContext,
-      external_task_refs: {},
-      next_stage: "setup_environment",
-      pipeline_id: "standard",
-      pipeline_version: "1.0.0",
-      request_sha256: "a".repeat(64),
-      schema_version: 1,
-      task_id: TASK_ID,
-      updated_at: NOW,
-    });
-
-    await harness.runner.resume({
-      definition,
-      services: harness.services,
-      signal: new AbortController().signal,
-      taskId: TASK_ID,
-    });
-
-    expect(runtimeSpeechSelection).toEqual(SPEECH_SELECTION);
-    expect(harness.checkpoints.length).toBeGreaterThan(0);
-    for (const saved of harness.checkpoints) {
-      expect(saved.context.input).toEqual(legacyInput);
-      expect(JSON.stringify(saved.context.input)).not.toContain("profile_id");
-      expect(saved.context.input).toMatchObject({ schema_version: 1 });
+  it("resumes the original authored source checkpoint without rewriting request or model pins", async () => {
+    const source = definitionHarness(), definition = createStandardDefinition({ provider_snapshot: PROVIDER_TRACE });
+    await source.runner.run({ definition, input: source.input, services: source.services, signal: new AbortController().signal, taskId: TASK_ID });
+    const original = source.checkpoints.find(checkpoint => checkpoint.completed_stage === "produce_assets")!;
+    const before = structuredClone(original), resumed = definitionHarness();
+    resumed.setResumeCheckpoint(original);
+    await resumed.runner.resume({ definition, services: resumed.services, signal: new AbortController().signal, taskId: TASK_ID });
+    expect(original).toEqual(before);
+    expect(resumed.calls).not.toContain("assets.synthesizeSpeech");
+    expect(resumed.calls).not.toContain("assets.publishGraphic");
+    expect(resumed.calls).not.toContain("capabilities.resolve");
+    for (const saved of resumed.checkpoints) {
+      expect(saved.context.input).toEqual(source.input);
+      expect(saved.context.provider_snapshot).toEqual(PROVIDER_TRACE);
+      expect(saved.original_request).toEqual(original.original_request);
+      expect(saved.request_sha256).toEqual(original.request_sha256);
     }
-    const firstResumeSaveCount = harness.checkpoints.length;
-    harness.setResumeCheckpoint(harness.checkpoints[0]!);
-    await harness.runner.resume({
-      definition,
-      services: harness.services,
-      signal: new AbortController().signal,
-      taskId: TASK_ID,
-    });
-    for (const saved of harness.checkpoints.slice(firstResumeSaveCount)) {
-      expect(saved.context.input).toEqual(legacyInput);
-      expect(JSON.stringify(saved.context.input)).not.toContain("profile_id");
-    }
-    expect(checkpointContext).toEqual(before);
-    expect(Object.isFrozen(checkpointContext)).toBe(false);
+    expect(resumed.checkpoints.length).toBeGreaterThan(0);
   });
 
   it("keeps a new V2 input exact across checkpoint resume publications", async () => {
@@ -643,6 +670,7 @@ describe("Standard definition", () => {
       signal: new AbortController().signal,
       taskId: TASK_ID,
     });
+    if (result.status !== "completed") throw Error("Expected completed pipeline");
     const output = standardOutputSchema.parse(result.output);
 
     expect(result.completed_stages).toEqual(pipelineStages);
@@ -671,12 +699,9 @@ describe("Standard definition", () => {
       "templates.describe",
       "capabilities.resolve",
       "assets.synthesizeSpeech",
-      "assets.publishStatic",
-      "media.segment",
-      `media.probe:art_${"0".repeat(24)}sg`,
-      "media.concat",
-      "media.mixBgm",
-      `media.probe:${output.final_video.id}`,
+      "assets.publishGraphic",
+      "composition.compose",
+      "composition.verifyPublication",
       "persistence.saveMetadata",
       "persistence.saveStoryboard",
       "checkpoint.remove",
@@ -708,4 +733,23 @@ describe("Standard definition", () => {
       harness.traces.filter(({ name }) => name === "stage.retry.scheduled"),
     ).toHaveLength(1);
   });
+});
+
+it("runs the actual standard final step through original-owner composition with independent original media and sound", async () => {
+  const h = definitionHarness(), requests: import("../src/full-pipeline-composition.js").FullPipelineCompositionRequest[] = [];
+  const services = { ...h.services, media: { ...h.services.media,
+    concat: async () => { throw Error("Obsolete concat route"); }, mixBgm: async () => { throw Error("Obsolete BGM route"); },
+  }, composition: { ...h.services.composition!, compose: async (request: import("../src/full-pipeline-composition.js").FullPipelineCompositionRequest) => {
+    requests.push(request);
+    return { artifact: artifact("fn", "video"), path: `media/${artifact("fn", "video").id}.mp4`, size: 1200, probe: videoProbe(1), owner_id: "real_run_owner", receipt_ref: resourceRefSchema.parse({ schema_version: 1, id: `res_${"r".repeat(26)}`, task_id: TASK_ID, digest: "a".repeat(64) }), work_ref: resourceRefSchema.parse({ schema_version: 1, id: `res_${"w".repeat(26)}`, task_id: TASK_ID, digest: "b".repeat(64) }) } as const;
+  } } };
+  const result = await h.runner.run({ taskId: TASK_ID, definition: createStandardDefinition(), input: h.input, services, signal: new AbortController().signal });
+  expect(result.completed_stages).toEqual(pipelineStages);
+  expect(requests).toHaveLength(1);
+  const work = requests[0]!.document;
+  expect(work.brief.title).toBe("Definition");
+  expect(work.timeline.clips[0]?.artifact.id).toBe(work.shots[0]?.selected_visual?.id);
+  expect(work.audio_tracks).toEqual([expect.objectContaining({ role: "narration", locked: true, clips: [expect.objectContaining({ source_in_frame: 0, gain: 1 })] })]);
+  expect(work.artifacts.every(source => source.kind === "text" || source.content.id !== artifact("sg", "video").id)).toBe(true);
+  expect(h.calls).not.toContain("media.concat"); expect(h.calls).not.toContain("media.mixBgm");
 });

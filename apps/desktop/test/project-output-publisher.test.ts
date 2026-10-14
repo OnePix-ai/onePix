@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -25,6 +25,8 @@ import {
 import {
   FsProjectOutputIntentStore,
   MAX_ARTIFACT_BYTES,
+  MAX_PUBLICATION_OBSERVATIONS,
+  type OriginalPublicationObservation,
   type ProjectOutputIntentPreparation,
   type ProjectOutputIntentRecordV1,
   type ProjectOutputIntentStore,
@@ -52,7 +54,8 @@ const NOW = "2026-08-14T01:00:00.000Z";
 const LATER = "2026-08-14T01:01:00.000Z";
 const TASK_ID = `task_${"b".repeat(26)}` as TaskId;
 const PROJECT_ID = `project_${"a".repeat(26)}` as ProjectId;
-const PROJECT_ROOT = "/trusted/project-root";
+let PROJECT_ROOT = "/trusted/project-root";
+const ROOT_IDENTITY = "nfi1:windows:ffffffffffffffff:fedcba98765432100123456789abcdef";
 const ATTEMPT_ID = "attempt_0123456789abcdef0123456789abcdef";
 
 type NativeClientPort = ProjectOutputPublisherDependencies["nativeClient"];
@@ -79,13 +82,26 @@ class MemoryIntentStore implements ProjectOutputIntentStore {
     return this.record;
   }
 
+  async beginObservation(intent: ProjectOutputIntentPreparation): Promise<OriginalPublicationObservation> {
+    this.events.push("intent-started");
+    this.record = transition(this.record, intent, "retained");
+    return Object.freeze({}) as OriginalPublicationObservation;
+  }
+
   async markCommitted(
     intent: ProjectOutputIntentPreparation,
   ): Promise<ProjectOutputIntentRecordV1> {
     this.events.push("intent-committed");
     if (this.failCommitted) throw new Error("durable commit mark failed");
-    this.record = transition(this.record, intent, "committed");
+    this.record = Object.freeze({...intent, prepared_at: this.record!.prepared_at, updated_at:LATER, state:"committed"});
     return this.record;
+  }
+
+  async markReconciled(intent:ProjectOutputIntentPreparation):Promise<ProjectOutputIntentRecordV1>{
+    this.events.push("intent-reconciled");
+    if(!this.record || this.failCommitted)throw Error("original completion failed");
+    for(const key of Object.keys(intent) as Array<keyof ProjectOutputIntentPreparation>)if(this.record[key]!==intent[key])throw Error("intent mismatch");
+    this.record=Object.freeze({...this.record,state:"committed",updated_at:LATER});return this.record;
   }
 
   async markRetained(
@@ -135,6 +151,7 @@ function project(revision = 7, rootPath = PROJECT_ROOT) {
     project_id: PROJECT_ID,
     revision,
     root_path: rootPath,
+    root_identity: ROOT_IDENTITY,
     schema_version: 1 as const,
     updated_at: NOW,
   });
@@ -176,10 +193,12 @@ function preparedIntent(
     artifact_count: records.length,
     attempt_id: ATTEMPT_ID,
     expected_project_revision: 7,
+    expected_root_identity: ROOT_IDENTITY,
+    output_owner_task_id: TASK_ID,
     manifest_sha256: manifest(records),
     prepared_at: NOW,
     project_id: PROJECT_ID,
-    protocol_version: "1.1",
+    protocol_version: "2.0",
     schema_version: 1,
     slot: 11,
     state,
@@ -241,9 +260,13 @@ function createPublisher(input: {
   readonly projects?: ProjectRepository;
   readonly warnings?: ProjectOutputWarning[];
   readonly workspace?: TaskWorkspaceRecordV1;
+  readonly outputOwner?: ProjectOutputPublisherDependencies["outputOwner"];
 }): ProjectOutputPublisher {
   return new ProjectOutputPublisher({
     artifacts: input.artifacts,
+    globalWorkspaceRoot: PROJECT_ROOT,
+    globalRootIdentity: async()=>ROOT_IDENTITY,
+    outputOwner: input.outputOwner ?? { resolve: async () => ({ output_owner_task_id: TASK_ID, workspace: input.workspace ?? workspace() }) },
     intents: input.intents ?? new MemoryIntentStore(),
     nativeClient: input.nativeClient,
     projects: input.projects ?? repository(async () => project()),
@@ -255,7 +278,7 @@ function createPublisher(input: {
 async function committed(
   request: NativeFsGuardPublishRequest,
   acknowledge: (outcome: NativeFsGuardOutcome) => Promise<void> | void,
-  status: "already-committed-exact" | "committed" = "committed",
+  status: "exact-publication-proof" | "committed" = "committed",
 ): Promise<NativeFsGuardOutcome> {
   const outcome = Object.freeze({
     attemptId: request.attemptId,
@@ -271,23 +294,65 @@ describe("ProjectOutputPublisher", () => {
 
   beforeEach(async () => {
     temporaryRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-publisher-intent-")));
+    PROJECT_ROOT = temporaryRoot;
+
   });
 
   afterEach(async () => {
-    await rm(temporaryRoot, { force: true, recursive: true });
+    // Preserve original scoped fixtures for this unit.
   });
 
-  it("returns global output before touching native, project, artifact, or intent dependencies", async () => {
-    const untouched = () => { throw new Error("global path touched project publication"); };
-    const target = new ProjectOutputPublisher({
-      get artifacts() { return { get: untouched, list: untouched, put: untouched } as never; },
-      get intents() { untouched(); return undefined as never; },
-      get nativeClient() { untouched(); return undefined as never; },
-      get projects() { untouched(); return undefined as never; },
-      workspaces: { load: async () => workspace("global") },
+  it("publishes configured global workspace instead of skipping kernel output", async () => {
+    let observed: NativeFsGuardPublishRequest | undefined;
+    const target = createPublisher({
+      artifacts: artifactStore([artifact("manifest.json", JSON.stringify({ task_id: TASK_ID }))]),
+      workspace: workspace("global"),
+      nativeClient: nativeClient(async (request, _artifacts, acknowledge) => {
+        observed = request;
+        return committed(request, acknowledge);
+      }),
     });
-
     await expect(target.complete(TASK_ID)).resolves.toBeUndefined();
+    expect(observed).toMatchObject({ taskId: TASK_ID, outputOwnerTaskId: TASK_ID,
+      projectId: "project_00000000000000000000000000", projectRoot: PROJECT_ROOT });
+  });
+
+  it("binds a stable owner without changing the kernel manifest's task identity", async () => {
+    const ownerTaskId = `task_${"c".repeat(26)}` as TaskId;
+    const entries = [artifact("manifest.json", JSON.stringify({ task_id: TASK_ID }))];
+    const intents = new MemoryIntentStore();
+    const target = createPublisher({ artifacts: artifactStore(entries), intents,
+      outputOwner: { resolve: async () => ({ output_owner_task_id: ownerTaskId,
+        workspace: { ...workspace(), task_id: ownerTaskId }, expected_root_identity: ROOT_IDENTITY, expected_root_revision: 7 }) },
+      nativeClient: nativeClient(async (request, artifacts, acknowledge) => {
+        expect(request).toMatchObject({ taskId: TASK_ID, outputOwnerTaskId: ownerTaskId, expectedRootIdentity: ROOT_IDENTITY });
+        await request.afterLeaseAcquired?.();
+        expect(JSON.parse(new TextDecoder().decode(await artifacts[0]!.read()))).toEqual({ task_id: TASK_ID });
+        return committed(request, acknowledge);
+      }) });
+    await target.complete(TASK_ID);
+    expect(intents.record).toMatchObject({ task_id: TASK_ID, output_owner_task_id: ownerTaskId, expected_root_identity: ROOT_IDENTITY });
+  });
+
+  it.each(["owner", "scope", "identity", "revision", "admission"] as const)("rejects changed %s evidence after the native lease", async (changed) => {
+    let reads = 0;
+    const entries = [artifact("manifest.json", JSON.stringify({ task_id: TASK_ID }))];
+    const store = artifactStore(entries);
+    const target = createPublisher({ artifacts: store,
+      outputOwner: { resolve: async () => {
+        reads += 1;
+        if (reads > 1 && changed === "admission") throw new Error("original admission corrupt");
+        return { output_owner_task_id: reads > 1 && changed === "owner" ? `task_${"c".repeat(26)}` : TASK_ID,
+          workspace: reads > 1 && changed === "scope" ? workspace("global") : workspace(),
+          expected_root_identity: reads > 1 && changed === "identity" ? "1:3" : ROOT_IDENTITY,
+          expected_root_revision: reads > 1 && changed === "revision" ? 8 : 7 };
+      } },
+      nativeClient: nativeClient(async (request, _artifacts, acknowledge) => {
+        await request.afterLeaseAcquired?.();
+        return committed(request, acknowledge);
+      }) });
+    await expect(target.complete(TASK_ID)).rejects.toMatchObject({ code: "PROJECT_OUTPUT_FAILED" });
+    expect(store.getCounts.size).toBe(0);
   });
 
   it("prepares before launch, rechecks only after lease, and streams ordered artifacts once", async () => {
@@ -323,6 +388,7 @@ describe("ProjectOutputPublisher", () => {
       "artifact-list",
       "intent-load",
       "intent-prepare",
+      "intent-started",
       "native-launch",
       "lease-acquired",
       "project-after-lease",
@@ -350,7 +416,7 @@ describe("ProjectOutputPublisher", () => {
   });
 
   it.each(["prepared", "committed"] as const)(
-    "probes an exact durable %s intent without reading artifact bytes",
+    "uses the original %s intent for explicit durable recovery",
     async (state) => {
       const entries = [artifact("final.mp4", "video")];
       const artifacts = artifactStore(entries);
@@ -361,12 +427,12 @@ describe("ProjectOutputPublisher", () => {
         operation = request.operation;
         expect(nativeArtifacts).toHaveLength(1);
         await request.afterLeaseAcquired?.();
-        return committed(request, acknowledge, "already-committed-exact");
+        return committed(request, acknowledge, request.operation==="probe"?"exact-publication-proof":"committed");
       });
 
       await createPublisher({ artifacts, intents, nativeClient: native }).complete(TASK_ID);
 
-      expect(operation).toBe("probe");
+      expect(operation).toBe("reconcile");
       expect(artifacts.getCounts.size).toBe(0);
       expect(intents.record).toMatchObject({ attempt_id: ATTEMPT_ID, state: "committed" });
     },
@@ -375,12 +441,12 @@ describe("ProjectOutputPublisher", () => {
   it.each([
     { code: "TARGET_EXISTS" as const, status: "failed" as const },
     { code: "TIMEOUT" as const, status: "retained" as const },
-  ])("changes a committed probe to durable retained on native $status", async (terminal) => {
+  ])("changes a committed recovery to durable retained on native $status", async (terminal) => {
     const entries = [artifact("final.mp4", "video")];
     const intents = new MemoryIntentStore();
     intents.record = preparedIntent(entries.map(({ record }) => record), "committed");
     const native = nativeClient(async (request, _nativeArtifacts, acknowledge) => {
-      expect(request.operation).toBe("probe");
+      expect(request.operation).toBe("reconcile");
       await acknowledge(terminal);
       return terminal;
     });
@@ -393,7 +459,7 @@ describe("ProjectOutputPublisher", () => {
   });
 
   it.each(["protocol error", "missing terminal"])(
-    "changes a committed probe to durable retained after %s",
+    "changes a committed recovery to durable retained after %s",
     async () => {
       const entries = [artifact("final.mp4", "video")];
       const intents = new MemoryIntentStore();
@@ -403,7 +469,7 @@ describe("ProjectOutputPublisher", () => {
         artifacts: artifactStore(entries),
         intents,
         nativeClient: nativeClient(async (request) => {
-          expect(request.operation).toBe("probe");
+          expect(request.operation).toBe("reconcile");
           throw new NativeFsGuardClientError("NATIVE_FS_GUARD_FAILED");
         }),
       }).complete(TASK_ID)).rejects.toMatchObject({ code: "PROJECT_OUTPUT_FAILED" });
@@ -412,7 +478,7 @@ describe("ProjectOutputPublisher", () => {
     },
   );
 
-  it("fails closed without native work for a retained intent", async () => {
+  it("retains the original intent when explicit original recovery is unavailable", async () => {
     const entries = [artifact("final.mp4", "video")];
     const intents = new MemoryIntentStore();
     intents.record = preparedIntent(entries.map(({ record }) => record), "retained");
@@ -421,13 +487,15 @@ describe("ProjectOutputPublisher", () => {
     await expect(createPublisher({
       artifacts: artifactStore(entries),
       intents,
-      nativeClient: nativeClient(async () => {
+      nativeClient: nativeClient(async request => {
+        expect(request.operation).toBe("reconcile");
+        expect(request.attemptId).toBe(ATTEMPT_ID);
         launched = true;
         throw new Error("must not launch");
       }),
     }).complete(TASK_ID)).rejects.toMatchObject({ code: "PROJECT_OUTPUT_FAILED" });
 
-    expect(launched).toBe(false);
+    expect(launched).toBe(true);
     expect(intents.record.state).toBe("retained");
   });
 
@@ -491,7 +559,7 @@ describe("ProjectOutputPublisher", () => {
     expect(intents.events.filter((event) => event === "intent-retained")).toHaveLength(1);
   });
 
-  it("keeps prepared recovery authority when success acknowledgment fails, then probes on restart", async () => {
+  it("keeps reserved retained recovery authority when success acknowledgment fails, then explicitly reconciles on restart", async () => {
     const entries = [artifact("final.mp4", "video")];
     const artifacts = artifactStore(entries);
     const intents = new MemoryIntentStore();
@@ -512,14 +580,14 @@ describe("ProjectOutputPublisher", () => {
     await expect(createPublisher({
       artifacts, intents, nativeClient: firstNative,
     }).complete(TASK_ID)).rejects.toMatchObject({ code: "PROJECT_OUTPUT_FAILED" });
-    expect(intents.record?.state).toBe("prepared");
+    expect(intents.record?.state).toBe("retained");
     expect(intents.events.filter((event) => event === "intent-retained")).toHaveLength(0);
 
     intents.failCommitted = false;
     const restartedNative = nativeClient(async (request, _nativeArtifacts, acknowledge) => {
       launches += 1;
-      expect(request.operation).toBe("probe");
-      return committed(request, acknowledge, "already-committed-exact");
+      expect(request.operation).toBe("reconcile");
+      return committed(request, acknowledge, request.operation==="probe"?"exact-publication-proof":"committed");
     });
     await createPublisher({ artifacts, intents, nativeClient: restartedNative }).complete(TASK_ID);
 
@@ -621,7 +689,9 @@ describe("ProjectOutputPublisher", () => {
     let launched = false;
     const intents: ProjectOutputIntentStore = {
       async load() { throw new Error("/private/project/secret-intent.json"); },
+      async beginObservation() { throw new Error("not used"); },
       async markCommitted() { throw new Error("not used"); },
+      async markReconciled() { throw new Error("not used"); },
       async markRetained() { throw new Error("not used"); },
       async prepare() { throw new Error("not used"); },
     };
@@ -672,14 +742,16 @@ describe("ProjectOutputPublisher", () => {
     let first = true;
     const failingStore: ProjectOutputIntentStore = {
       load: store.load.bind(store),
-      markCommitted: async (intent) => {
+      beginObservation: store.beginObservation.bind(store),
+      markCommitted: async (intent, observation) => {
         if (first) {
           first = false;
           throw new Error("injected durable mark failure");
         }
-        return store.markCommitted(intent);
+        return store.markCommitted(intent, observation);
       },
       markRetained: store.markRetained.bind(store),
+      markReconciled:store.markReconciled.bind(store),
       prepare: store.prepare.bind(store),
     };
     const publishNative = nativeClient(async (request, nativeArtifacts, acknowledge) => {
@@ -694,15 +766,15 @@ describe("ProjectOutputPublisher", () => {
     await expect(createPublisher({
       artifacts: artifactStore(entries), intents: failingStore, nativeClient: publishNative,
     }).complete(TASK_ID)).rejects.toMatchObject({ code: "PROJECT_OUTPUT_FAILED" });
-    await expect(store.load(TASK_ID)).resolves.toMatchObject({ state: "prepared" });
+    await expect(store.load(TASK_ID)).resolves.toMatchObject({ state: "retained" });
 
     const restarted = new FsProjectOutputIntentStore(
       temporaryRoot,
       { now: () => new Date(LATER) },
     );
     const probeNative = nativeClient(async (request, _nativeArtifacts, acknowledge) => {
-      expect(request.operation).toBe("probe");
-      return committed(request, acknowledge, "already-committed-exact");
+      expect(request.operation).toBe("reconcile");
+      return committed(request, acknowledge, request.operation==="probe"?"exact-publication-proof":"committed");
     });
     await createPublisher({
       artifacts: artifactStore(entries), intents: restarted, nativeClient: probeNative,
@@ -710,6 +782,30 @@ describe("ProjectOutputPublisher", () => {
 
     await expect(restarted.load(TASK_ID)).resolves.toMatchObject({ state: "committed" });
   });
+
+  it("real journal preserves later publisher failure after reconciliation and recovers the same attempt", async () => {
+    const entries=[artifact("final.mp4","video")],store=new FsProjectOutputIntentStore(temporaryRoot,{now:()=>new Date(NOW)});
+    const binding=preparedIntent(entries.map(({record})=>record),"prepared");
+    const {prepared_at:_,updated_at:__,state:___,...original}=binding;
+    await store.prepare(original);await store.markRetained(original);await store.markReconciled(original);
+    let dispatched=0;
+    const fail=nativeClient(async request=>{dispatched++;expect(request.operation).toBe("reconcile");expect(request.attemptId).toBe(original.attempt_id);throw new NativeFsGuardClientError("NATIVE_FS_GUARD_RETAINED");});
+    await expect(createPublisher({artifacts:artifactStore(entries),intents:store,nativeClient:fail}).complete(TASK_ID)).rejects.toMatchObject({code:"PROJECT_OUTPUT_FAILED"});
+    expect(dispatched).toBe(1);expect((await store.load(TASK_ID))?.state).toBe("retained");
+    const recover=nativeClient(async(request,_artifacts,ack)=>{expect(request.operation).toBe("reconcile");expect(request.attemptId).toBe(original.attempt_id);return committed(request,ack);});
+    await createPublisher({artifacts:artifactStore(entries),intents:store,nativeClient:recover}).complete(TASK_ID);
+    expect((await store.load(TASK_ID))?.state).toBe("committed");
+  });
+
+  it("refuses a new native dispatch when the exact bounded original journal is exhausted", async () => {
+    const entries=[artifact("final.mp4","video")],store=new FsProjectOutputIntentStore(temporaryRoot,{now:()=>new Date(NOW)});
+    const {prepared_at:_,updated_at:__,state:___,...binding}=preparedIntent(entries.map(({record})=>record),"prepared");
+    await store.prepare(binding);
+    for(let index=0;index<MAX_PUBLICATION_OBSERVATIONS/2;index++){const observation=await store.beginObservation(binding);await store.markReconciled(binding,observation);}
+    expect((await store.load(TASK_ID))?.state).toBe("committed");let dispatched=0;
+    await expect(createPublisher({artifacts:artifactStore(entries),intents:store,nativeClient:nativeClient(async()=>{dispatched++;throw Error("unreserved execution");})}).complete(TASK_ID)).rejects.toMatchObject({code:"PROJECT_OUTPUT_FAILED"});
+    expect(dispatched).toBe(0);expect((await store.load(TASK_ID))?.state).toBe("committed");
+  },120000);
 
   it("lets TaskCoordinator persist only one failed terminal when native completion is retained", async () => {
     const entries = [artifact("final.mp4", "video")];
@@ -724,7 +820,7 @@ describe("ProjectOutputPublisher", () => {
     const taskStore: TaskStore = {
       async listInterrupted() { return []; },
       async loadMetadata() { return undefined; },
-      async loadRun() { return undefined; },
+      async loadRun() { return saved.at(-1); },
       async loadStoryboard() { return undefined; },
       async markUnfinishedInterrupted() { return []; },
       async saveConfigSnapshot() { throw new Error("not used"); },
@@ -737,7 +833,7 @@ describe("ProjectOutputPublisher", () => {
       async publish(record) { published.push(record); },
     };
     const execution = {
-      async cancel() {},
+      async cancel() {}, async interrupt() { throw Error("Unexpected targeted interruption"); },
       async resume(): Promise<PipelineExecutionOutcome> { throw new Error("not used"); },
       async start(
         _taskId: TaskId,
@@ -787,6 +883,7 @@ describe("ProjectOutputPublisher", () => {
     await coordinator.start(TASK_ID, request);
 
     expect(saved.map(({ status }) => status)).toEqual(["running", "failed"]);
+    expect(saved.map(({ origin }) => origin)).toEqual([{ kind: "standalone" }, { kind: "standalone" }]);
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({ event: { type: "pipeline.failed" } });
   });

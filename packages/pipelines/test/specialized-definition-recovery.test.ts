@@ -3,19 +3,17 @@ import {
   createAssetBasedInput,
   createDigitalHumanInput,
   createImageToVideoInput,
-  recoverActionTransferInputV1,
-  recoverAssetBasedInputV1,
-  recoverDigitalHumanInputV1,
-  recoverImageToVideoInputV1,
+
+
   standardSafeJsonRecordSchema,
-  type JsonObject,
+
 } from "@onepix/application";
 import { resourceRefSchema, templateBundleRefSchema } from "@onepix/domain";
 import {
-  createActionTransferDefinition,
+
   createAssetBasedDefinition,
-  createDigitalHumanDefinition,
-  createImageToVideoDefinition,
+
+
 } from "@onepix/pipelines";
 import { describe, expect, it } from "vitest";
 
@@ -92,242 +90,46 @@ const CURRENT_INPUTS = {
   }),
 } as const;
 
-interface RecoveryDefinition<Input extends object> {
-  readonly contextSchema: { readonly parse: (value: unknown) => JsonObject };
-  readonly createContext: (
-    input: Input,
-    runtime: {
-      readonly emitProgress: () => Promise<void>;
-      readonly taskId: string;
-    },
-  ) => Promise<JsonObject>;
-  readonly projectCheckpointContext?: (
-    context: JsonObject,
-    sourceContext: JsonObject | undefined,
-  ) => JsonObject;
-}
-
-async function verifyRecovery<Input extends object>(
-  currentInput: Input,
-  legacyInput: JsonObject,
-  createDefinition: () => RecoveryDefinition<Input>,
-): Promise<void> {
-  const definition = createDefinition();
-  const currentContext = await definition.createContext(currentInput, {
-    emitProgress: async () => undefined,
-    taskId: TASK_ID,
-  });
-  const sourceContext = standardSafeJsonRecordSchema.parse({
-    ...currentContext,
-    input: legacyInput,
-  });
-  const before = structuredClone(sourceContext);
-
-  const recovered = definition.contextSchema.parse(sourceContext);
-
-  expect(recovered.input).toEqual(currentInput);
-  expect(sourceContext).toEqual(before);
-  expect(Object.isFrozen(sourceContext)).toBe(false);
-
-  const projected = definition.projectCheckpointContext?.(
-    recovered,
-    sourceContext,
-  );
-  expect(projected?.input).toEqual(legacyInput);
-  expect(JSON.stringify(projected?.input)).not.toContain("profile_id");
-}
-
-function legacySelection(selection: {
-  readonly model_id: string;
-  readonly provider_id: string;
-  readonly workflow_id?: string | undefined;
-}) {
-  return {
-    model_id: selection.model_id,
-    provider_id: selection.provider_id,
-    ...(selection.workflow_id === undefined
-      ? {}
-      : { workflow_id: selection.workflow_id }),
-  };
-}
-
-function retainedProfile(
-  selection: {
-    readonly model_id: string;
-    readonly profile_id: (typeof CURRENT_INPUTS)["image-to-video"]["selection"]["profile_id"];
-    readonly provider_id: string;
-  },
-  capability: "speech" | "text" | "video" | "vision",
-) {
-  return {
-    enabled: true,
-    models: [{
-      capabilities: [capability],
-      model_id: selection.model_id,
-      verified: true,
-    }],
-    profile_id: selection.profile_id,
-    provider_id: selection.provider_id,
-  };
-}
 
 describe("specialized definition V1 checkpoint recovery", () => {
-  it("Digital Human recovers only through a retained callback and preserves V1 checkpoint input", async () => {
-    await verifyRecovery(
-      CURRENT_INPUTS["digital-human"],
-      standardSafeJsonRecordSchema.parse({
-        character: CURRENT_INPUTS["digital-human"].character,
-        mode: "custom",
-        schema_version: 1,
-        script: CURRENT_INPUTS["digital-human"].script,
-        speech: {
-          mode: "local",
-          reference_audio: null,
-          speed: CURRENT_INPUTS["digital-human"].speech.speed,
-          voice_id: CURRENT_INPUTS["digital-human"].speech.voice_id,
-        },
-        user_direction: CURRENT_INPUTS["digital-human"].user_direction,
-        video: {
-          parameters: CURRENT_INPUTS["digital-human"].video.parameters,
-          selection: legacySelection(
-            CURRENT_INPUTS["digital-human"].video.selection,
-          ),
-        },
-      }),
-      () => createDigitalHumanDefinition({
-        provider_snapshot: PROVIDER_TRACE,
-        recover_legacy_input: (value) =>
-          recoverDigitalHumanInputV1(value, {
-            defaults: {
-              speech: CURRENT_INPUTS["digital-human"].speech.selection,
-              text: CURRENT_INPUTS["digital-human"].text_selection,
-            },
-            profiles: [
-              retainedProfile(
-                CURRENT_INPUTS["digital-human"].speech.selection,
-                "speech",
-              ),
-              retainedProfile(
-                CURRENT_INPUTS["digital-human"].text_selection,
-                "text",
-              ),
-              retainedProfile(
-                CURRENT_INPUTS["digital-human"].video.selection,
-                "video",
-              ),
-            ],
-          }),
-      }),
-    );
-  });
 
-  it("AssetBased recovers only through a retained callback and preserves V1 checkpoint input", async () => {
-    await verifyRecovery(
-      CURRENT_INPUTS["asset-based"],
-      standardSafeJsonRecordSchema.parse({
-        analysis: legacySelection(
-          CURRENT_INPUTS["asset-based"].analysis_selection,
-        ),
+
+  it("AssetBased preserves current authoring and phase checkpoints and refuses unadmitted V1 input", async () => {
+    const definition = createAssetBasedDefinition({ provider_snapshot: PROVIDER_TRACE });
+    const currentInput = CURRENT_INPUTS["asset-based"];
+    const sourceContext = standardSafeJsonRecordSchema.parse(await definition.createContext(currentInput, {
+      emitProgress: async () => undefined,
+      taskId: TASK_ID,
+    }));
+    const original = structuredClone(sourceContext);
+    const recovered = definition.contextSchema.parse(sourceContext);
+    expect(recovered.input).toEqual(currentInput);
+    expect(sourceContext).toEqual(original);
+    expect(Object.isFrozen(sourceContext)).toBe(false);
+    expect(recovered.input.authoring).toEqual(currentInput.authoring);
+    expect(recovered.input.production_phase).toEqual(currentInput.production_phase);
+    const unadmitted = standardSafeJsonRecordSchema.parse({
+      ...sourceContext,
+      input: {
+        analysis: { model_id: currentInput.analysis_selection.model_id, provider_id: currentInput.analysis_selection.provider_id },
         animation: { mode: "none" },
-        assets: CURRENT_INPUTS["asset-based"].assets,
-        bgm: CURRENT_INPUTS["asset-based"].bgm,
-        execution: CURRENT_INPUTS["asset-based"].execution,
-        intent: CURRENT_INPUTS["asset-based"].intent,
+        assets: currentInput.assets,
+        bgm: currentInput.bgm,
+        execution: currentInput.execution,
+        intent: currentInput.intent,
         schema_version: 1,
-        speech: {
-          mode: "local",
-          reference_audio: null,
-          speed: CURRENT_INPUTS["asset-based"].speech.speed,
-          voice_id: CURRENT_INPUTS["asset-based"].speech.voice_id,
-        },
-        target_duration_seconds:
-          CURRENT_INPUTS["asset-based"].target_duration_seconds,
-        template: CURRENT_INPUTS["asset-based"].template,
-        template_params: CURRENT_INPUTS["asset-based"].template_params,
-        title: CURRENT_INPUTS["asset-based"].title,
-        video_fps: CURRENT_INPUTS["asset-based"].video_fps,
-      }),
-      () => createAssetBasedDefinition({
-        provider_snapshot: PROVIDER_TRACE,
-        recover_legacy_input: (value) =>
-          recoverAssetBasedInputV1(value, {
-            defaults: {
-              speech: CURRENT_INPUTS["asset-based"].speech.selection,
-              text: CURRENT_INPUTS["asset-based"].text_selection,
-            },
-            profiles: [
-              retainedProfile(
-                CURRENT_INPUTS["asset-based"].analysis_selection,
-                "vision",
-              ),
-              retainedProfile(
-                CURRENT_INPUTS["asset-based"].speech.selection,
-                "speech",
-              ),
-              retainedProfile(
-                CURRENT_INPUTS["asset-based"].text_selection,
-                "text",
-              ),
-            ],
-          }),
-      }),
-    );
+        speech: { mode: "local", reference_audio: null, speed: currentInput.speech!.speed, voice_id: currentInput.speech!.voice_id },
+        target_duration_seconds: currentInput.target_duration_seconds,
+        template: currentInput.template,
+        template_params: currentInput.template_params,
+        title: currentInput.title,
+        video_fps: currentInput.video_fps,
+      },
+    });
+    const retained = structuredClone(unadmitted);
+    expect(() => definition.contextSchema.parse(unadmitted)).toThrow();
+    expect(unadmitted).toEqual(retained);
   });
 
-  it("Image-to-Video recovers only through a retained callback and preserves V1 checkpoint input", async () => {
-    await verifyRecovery(
-      CURRENT_INPUTS["image-to-video"],
-      standardSafeJsonRecordSchema.parse({
-        ...CURRENT_INPUTS["image-to-video"],
-        schema_version: 1,
-        selection: legacySelection(CURRENT_INPUTS["image-to-video"].selection),
-      }),
-      () => createImageToVideoDefinition({
-        provider_snapshot: PROVIDER_TRACE,
-        recover_legacy_input: (value) =>
-          recoverImageToVideoInputV1(value, {
-            profiles: [retainedProfile(
-              CURRENT_INPUTS["image-to-video"].selection,
-              "video",
-            )],
-          }),
-      }),
-    );
-  });
 
-  it("Action Transfer recovers only through a retained callback and preserves V1 checkpoint input", async () => {
-    await verifyRecovery(
-      CURRENT_INPUTS["action-transfer"],
-      standardSafeJsonRecordSchema.parse({
-        ...CURRENT_INPUTS["action-transfer"],
-        schema_version: 1,
-        selection: legacySelection(CURRENT_INPUTS["action-transfer"].selection),
-      }),
-      () => createActionTransferDefinition({
-        provider_snapshot: PROVIDER_TRACE,
-        recover_legacy_input: (value) =>
-          recoverActionTransferInputV1(value, {
-            profiles: [retainedProfile(
-              CURRENT_INPUTS["action-transfer"].selection,
-              "video",
-            )],
-          }),
-      }),
-    );
-  });
-
-  it("requires a retained Provider snapshot whenever V1 recovery is enabled", () => {
-    expect(() => createDigitalHumanDefinition({
-      recover_legacy_input: () => CURRENT_INPUTS["digital-human"],
-    } as never)).toThrow(/retained Provider snapshot/i);
-    expect(() => createAssetBasedDefinition({
-      recover_legacy_input: () => CURRENT_INPUTS["asset-based"],
-    } as never)).toThrow(/retained Provider snapshot/i);
-    expect(() => createImageToVideoDefinition({
-      recover_legacy_input: () => CURRENT_INPUTS["image-to-video"],
-    } as never)).toThrow(/retained Provider snapshot/i);
-    expect(() => createActionTransferDefinition({
-      recover_legacy_input: () => CURRENT_INPUTS["action-transfer"],
-    } as never)).toThrow(/retained Provider snapshot/i);
-  });
 });

@@ -145,8 +145,8 @@ export const taskCreationDefaultsSchema = z.object({
 
 const scriptConfigurationSchema = z.object({
   kind: z.literal("script"),
-  speech: speechConfigurationSchema,
-  template: templateBundleRefSchema,
+  speech: speechConfigurationSchema.nullable(),
+  template: templateBundleRefSchema.optional(),
   template_params: safeParameterRecordSchema,
   text_selection: directSelectionSchema,
   visual: visualConfigurationSchema,
@@ -163,7 +163,7 @@ const assetsConfigurationSchema = z.object({
     }).strict(),
   ]),
   kind: z.literal("assets"),
-  speech: speechConfigurationSchema,
+  speech: speechConfigurationSchema.nullable(),
   template: templateBundleRefSchema,
   template_params: safeParameterRecordSchema,
   text_selection: directSelectionSchema,

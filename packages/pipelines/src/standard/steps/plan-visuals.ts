@@ -1,3 +1,4 @@
+import { standardAuthoringPlan } from "../authoring-plan.js";
 import { standardContextSchema, type StandardContextV1 } from "../contracts.js";
 import { standardVisualPromptArraySchema } from "../safety.js";
 import type { StandardServices } from "../services.js";
@@ -75,37 +76,23 @@ export async function planVisuals(
   signal: AbortSignal,
 ): Promise<StandardContextV1> {
   const context = parseStandardSetupContext(contextValue);
-  if (context.template_category === "static") {
-    return standardContextSchema.parse({ ...context, visual_prompts: context.narrations.map(() => null) });
+  const plan = standardAuthoringPlan(context);
+  const prompts: (string | null)[] = context.narrations.map(() => null);
+  for (const category of ["image", "video"] as const) {
+    const indices = plan.shots.flatMap((shot, index) => shot.visual_kind === category && !shot.source && !shot.source_artifact && !shot.source_work ? [index] : []);
+    if (!indices.length) continue;
+    const generated = standardVisualPromptArraySchema.safeParse(await services.content.visualPrompts({
+      task_id: context.task_id,
+      category, max_words: context.input.visual.max_prompt_words ?? 0, min_words: context.input.visual.min_prompt_words ?? 0,
+      narrations: indices.map(index => context.narrations[index]!), source_text: context.input.text, selection: context.input.text_selection,
+    }, signal));
+    if (!generated.success || generated.data.length !== indices.length) throw visualFailure;
+    for (const [position, prompt] of generated.data.entries()) {
+      const minimum = context.input.visual.min_prompt_words ?? 0, maximum = context.input.visual.max_prompt_words ?? 0;
+      const count = lexicalUnitCount(prompt);
+      if (count < minimum) throw visualFailure;
+      prompts[indices[position]!] = count > maximum ? clipLexicalUnits(prompt, maximum) : prompt;
+    }
   }
-  const generated = standardVisualPromptArraySchema.safeParse(
-    await services.content.visualPrompts({
-      category: context.template_category,
-      max_words: context.input.visual.max_prompt_words ?? 0,
-      min_words: context.input.visual.min_prompt_words ?? 0,
-      narrations: context.narrations,
-      source_text: context.input.text,
-      selection: context.input.text_selection,
-    }, signal),
-  );
-  if (!generated.success) throw visualFailure;
-  const prompts = generated.data;
-  const minimum = context.input.visual.min_prompt_words ?? 0;
-  const maximum = context.input.visual.max_prompt_words ?? 0;
-  if (prompts.length !== context.narrations.length) {
-    throw visualFailure;
-  }
-  const boundedPrompts = prompts.map((prompt) => {
-    const count = lexicalUnitCount(prompt);
-    if (count < minimum) throw visualFailure;
-    return count > maximum ? clipLexicalUnits(prompt, maximum) : prompt;
-  });
-  const parsed = standardContextSchema.safeParse({
-    ...context,
-    visual_prompts: boundedPrompts.map(
-      (prompt) => `${context.template.visual_prompt_prefix}${prompt}`,
-    ),
-  });
-  if (!parsed.success) throw visualFailure;
-  return parsed.data;
+  return standardContextSchema.parse({ ...context, visual_prompts: prompts });
 }

@@ -16,6 +16,7 @@ import type {
 } from "./contracts.js";
 
 export interface ProductScriptRequest {
+  readonly task_id: TaskId;
   readonly max_output_tokens: 8_192;
   readonly prompt: string;
   readonly response_format: "text";

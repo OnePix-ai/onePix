@@ -1,3 +1,4 @@
+import { workspaceFilesChangedSchema, type WorkspaceGrantViewV1 } from "@onepix/contracts";
 import {
   ipcChannels,
   ipcContract,
@@ -10,17 +11,10 @@ import {
   type ProviderModelCatalogRefresh,
   providerVoiceCatalogResultSchema,
   type ProviderVoiceCatalogResult,
-  type LibraryMutationResultV1,
   type ProjectFilePageV1,
   type ProjectFilePreviewV1,
   type ProjectFolderSelectionV1,
   type RendererProjectSummaryV1,
-  type RendererLibraryAuditV1,
-  type RendererLibraryDetailV1,
-  type RendererLibraryListQueryV1,
-  type RendererLibraryMutationRequestV1,
-  type RendererLibraryPageV1,
-  type RendererPendingLibraryApprovalV1,
   type TaskWorkspaceSelectionV1,
   type TaskActivity,
   type WorkspaceFileScopeV1,
@@ -103,18 +97,17 @@ export interface OnePixApi {
   health: {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.healthGet>>;
   };
-  library: {
-    approve(approvalId: string): Promise<LibraryMutationResultV1>;
-    deny(approvalId: string): Promise<{ readonly denied: true }>;
-    get(recordId: string): Promise<RendererLibraryDetailV1>;
-    history(recordId: string): Promise<readonly RendererLibraryAuditV1[]>;
-    list(query: RendererLibraryListQueryV1): Promise<RendererLibraryPageV1>;
-    mutate(
-      request: RendererLibraryMutationRequestV1,
-    ): Promise<LibraryMutationResultV1>;
-    pending(): Promise<readonly RendererPendingLibraryApprovalV1[]>;
+  taskResources: {
+    settings(request:IpcRequest<typeof ipcChannels.taskResourcesSettings>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesSettings>>;
+    list(request:IpcRequest<typeof ipcChannels.taskResourcesList>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesList>>;
+    resolve(request:IpcRequest<typeof ipcChannels.taskResourcesResolve>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesResolve>>;
+    read(request:IpcRequest<typeof ipcChannels.taskResourcesRead>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesRead>>;
+    importKnowledge(request:IpcRequest<typeof ipcChannels.taskResourcesImport>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesImport>>;
   };
   project: {
+    getWorkspaceGrant?(taskSessionId: string): Promise<WorkspaceGrantViewV1>;
+    updateWorkspaceGrant?(taskSessionId: string, expectedRevision: number, writablePrefixes: string[], revoked: boolean, sourceReadRevoked?: boolean): Promise<WorkspaceGrantViewV1>;
+    onFilesChanged?(scope: WorkspaceFileScopeV1, listener: (paths?: readonly string[]) => void): () => void;
     pickFolder(): Promise<ProjectFolderSelectionV1 | undefined>;
     create(selectionId: string, displayName: string): Promise<RendererProjectSummaryV1>;
     list(): Promise<readonly RendererProjectSummaryV1[]>;
@@ -148,6 +141,7 @@ export interface OnePixApi {
     referenceFileForAgent(
       scope: WorkspaceFileScopeV1,
       nodeId: string,
+      planning: Omit<IpcRequest<typeof ipcChannels.projectFileAgentReference>, "scope" | "node_id">,
     ): Promise<AgentDocumentViewV1>;
     openFolder(scope: WorkspaceFileScopeV1): Promise<void>;
     renameTask(
@@ -260,6 +254,7 @@ export interface OnePixApi {
       taskId: IpcRequest<typeof ipcChannels.taskStart>["task_id"],
       input: IpcRequest<typeof ipcChannels.taskStart>["input"],
       workspace: TaskWorkspaceSelectionV1,
+      taskSessionId?: IpcRequest<typeof ipcChannels.taskStart>["task_session_id"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.taskStart>>;
     cancel(
       taskId: IpcRequest<typeof ipcChannels.taskCancel>["task_id"],
@@ -313,23 +308,6 @@ export interface OnePixApi {
   storage: {
     cacheStatus(): Promise<IpcSuccessValue<typeof ipcChannels.storageCacheStatus>>;
     clearCache(): Promise<IpcSuccessValue<typeof ipcChannels.storageCacheClear>>;
-  };
-  renderStyles: {
-    create(
-      input: IpcRequest<typeof ipcChannels.renderStyleCreate>,
-    ): Promise<IpcSuccessValue<typeof ipcChannels.renderStyleCreate>>;
-    list(): Promise<IpcSuccessValue<typeof ipcChannels.renderStyleList>>;
-    propose(
-      instruction: IpcRequest<
-        typeof ipcChannels.renderStyleAgentPropose
-      >["instruction"],
-    ): Promise<IpcSuccessValue<typeof ipcChannels.renderStyleAgentPropose>>;
-    remove(
-      input: IpcRequest<typeof ipcChannels.renderStyleRemove>,
-    ): Promise<IpcSuccessValue<typeof ipcChannels.renderStyleRemove>>;
-    update(
-      input: IpcRequest<typeof ipcChannels.renderStyleUpdate>,
-    ): Promise<IpcSuccessValue<typeof ipcChannels.renderStyleUpdate>>;
   };
   templates: {
     list(): Promise<
@@ -394,24 +372,6 @@ const desktopFoundationFailureMessages = new Map<string, string>([
   ["TASK_INTERRUPTED", "History service unavailable"],
 ]);
 
-const libraryFailureMessages = new Map<string, string>([
-  ["APPROVAL_FAILED", "Library approval unavailable"],
-  ["INPUT_INVALID", "Invalid request"],
-  ["NOT_FOUND", "Library record unavailable"],
-  ["STORAGE_FAILED", "Library operation failed"],
-  ["TASK_CANCELLED", "Library request cancelled"],
-  ["TASK_INTERRUPTED", "Library service unavailable"],
-]);
-const libraryChannels = new Set<IpcChannel>([
-  ipcChannels.libraryApprove,
-  ipcChannels.libraryDeny,
-  ipcChannels.libraryGet,
-  ipcChannels.libraryHistory,
-  ipcChannels.libraryList,
-  ipcChannels.libraryMutate,
-  ipcChannels.libraryPending,
-]);
-
 function invalidRequest(): OnePixApiError {
   return new OnePixApiError("DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
 }
@@ -425,12 +385,10 @@ function unavailable(): OnePixApiError {
 }
 
 function desktopFoundationFailure(
-  channel: IpcChannel,
+  _channel: IpcChannel,
   code: string,
 ): OnePixApiError {
-  const message = libraryChannels.has(channel)
-    ? libraryFailureMessages.get(code)
-    : desktopFoundationFailureMessages.get(code);
+  const message = desktopFoundationFailureMessages.get(code);
   return message === undefined
     ? new OnePixApiError("DESKTOP_FOUNDATION_PRELOAD_FAILURE", "Request failed")
     : new OnePixApiError(code, message);
@@ -766,22 +724,20 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         taskId: IpcRequest<typeof ipcChannels.historySaveVideo>["task_id"],
       ) => invoke(ipcChannels.historySaveVideo, { task_id: taskId }),
     }),
-    library: Object.freeze({
-      approve: (approvalId: string) =>
-        invoke(ipcChannels.libraryApprove, { approval_id: approvalId }),
-      deny: (approvalId: string) =>
-        invoke(ipcChannels.libraryDeny, { approval_id: approvalId }),
-      get: (recordId: string) =>
-        invoke(ipcChannels.libraryGet, { record_id: recordId }),
-      history: (recordId: string) =>
-        invoke(ipcChannels.libraryHistory, { record_id: recordId }),
-      list: (query: RendererLibraryListQueryV1) =>
-        invoke(ipcChannels.libraryList, query),
-      mutate: (request: RendererLibraryMutationRequestV1) =>
-        invoke(ipcChannels.libraryMutate, request),
-      pending: () => invoke(ipcChannels.libraryPending, {}),
+    taskResources:Object.freeze({
+      settings:(request:IpcRequest<typeof ipcChannels.taskResourcesSettings>)=>invoke(ipcChannels.taskResourcesSettings,request),
+      list:(request:IpcRequest<typeof ipcChannels.taskResourcesList>)=>invoke(ipcChannels.taskResourcesList,request),
+      resolve:(request:IpcRequest<typeof ipcChannels.taskResourcesResolve>)=>invoke(ipcChannels.taskResourcesResolve,request),
+      read:(request:IpcRequest<typeof ipcChannels.taskResourcesRead>)=>invoke(ipcChannels.taskResourcesRead,request),
+      importKnowledge:(request:IpcRequest<typeof ipcChannels.taskResourcesImport>)=>invoke(ipcChannels.taskResourcesImport,request),
     }),
     project: Object.freeze({
+      getWorkspaceGrant: (taskSessionId: string) => invoke(ipcChannels.workspaceGrantGet, { task_session_id: taskSessionId }),
+      updateWorkspaceGrant: (taskSessionId: string, expectedRevision: number, writablePrefixes: string[], revoked: boolean, sourceReadRevoked?: boolean) => invoke(ipcChannels.workspaceGrantUpdate, { task_session_id: taskSessionId, expected_revision: expectedRevision, writable_prefixes: writablePrefixes, revoked, ...(sourceReadRevoked === undefined ? {} : {source_read_revoked: sourceReadRevoked}) }),
+      onFilesChanged: (scope: WorkspaceFileScopeV1, listener: (paths?: readonly string[]) => void) => port.subscribe(ipcChannels.workspaceFilesChanged, value => {
+        const parsed = workspaceFilesChangedSchema.safeParse(value);
+        if (parsed.success && parsed.data.scope.kind === scope.kind && (scope.kind === "global" || parsed.data.scope.kind === "project" && parsed.data.scope.project_id === scope.project_id)) listener(parsed.data.paths);
+      }),
       pickFolder: async () => {
         const value = await invoke(ipcChannels.projectPickFolder, {});
         return Object.keys(value).length === 0
@@ -849,7 +805,9 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       referenceFileForAgent: (
         scope: WorkspaceFileScopeV1,
         nodeId: string,
+        planning: Omit<IpcRequest<typeof ipcChannels.projectFileAgentReference>, "scope" | "node_id">,
       ) => invoke(ipcChannels.projectFileAgentReference, {
+        ...planning,
         node_id: nodeId,
         scope,
       }),
@@ -1050,24 +1008,15 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       cacheStatus: () => invoke(ipcChannels.storageCacheStatus, {}),
       clearCache: () => invoke(ipcChannels.storageCacheClear, {}),
     }),
-    renderStyles: Object.freeze({
-      create: (input: IpcRequest<typeof ipcChannels.renderStyleCreate>) =>
-        invoke(ipcChannels.renderStyleCreate, input),
-      list: () => invoke(ipcChannels.renderStyleList, {}),
-      propose: (instruction: string) =>
-        invoke(ipcChannels.renderStyleAgentPropose, { instruction }),
-      remove: (input: IpcRequest<typeof ipcChannels.renderStyleRemove>) =>
-        invoke(ipcChannels.renderStyleRemove, input),
-      update: (input: IpcRequest<typeof ipcChannels.renderStyleUpdate>) =>
-        invoke(ipcChannels.renderStyleUpdate, input),
-    }),
     task: Object.freeze({
       prepare: () => invoke(ipcChannels.taskPrepare, {}),
       start: async (
         taskId: IpcRequest<typeof ipcChannels.taskStart>["task_id"],
         input: IpcRequest<typeof ipcChannels.taskStart>["input"],
         workspace: TaskWorkspaceSelectionV1,
+        taskSessionId?: IpcRequest<typeof ipcChannels.taskStart>["task_session_id"],
       ) => invoke(ipcChannels.taskStart, {
+        ...(taskSessionId === undefined ? {} : { task_session_id: taskSessionId }),
         input,
         task_id: taskId,
         workspace: requiredWorkspace(workspace),

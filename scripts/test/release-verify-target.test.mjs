@@ -25,7 +25,7 @@ function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-async function linuxRecord() {
+async function linuxRecord(protocolVersion = "2.0") {
   const releaseRoot = await mkdtemp(join(tmpdir(), "onepix-linux-release-"));
   roots.push(releaseRoot);
   const artifactPath = "onePix-0.1.0-rc.1-linux-x64.AppImage";
@@ -40,7 +40,7 @@ async function linuxRecord() {
       binary_version: "0.1.0",
       byte_size: helperBytes.byteLength,
       path: "native/onepix-fs-guard/onepix-fs-guard",
-      protocol_version: "1.1",
+      protocol_version: protocolVersion,
       sha256: sha256(helperBytes),
       target: "linux-x64",
     }],
@@ -55,7 +55,7 @@ async function linuxRecord() {
       helper_file: helperPath,
       manifest_file: manifestPath,
       manifest_sha256: sha256(`${JSON.stringify(helperManifest)}\n`),
-      protocol_version: "1.1",
+      protocol_version: protocolVersion,
       sha256: sha256(helperBytes),
       state: "verified",
       target: "linux-x64",
@@ -102,6 +102,15 @@ test("Linux target verification binds package, helper, and helper manifest bytes
   await assert.rejects(
     validateReleaseTargetVerification(fixture.record, { releaseRoot: fixture.releaseRoot }),
     /native filesystem guard|digest|size/iu,
+  );
+});
+
+test("rejects previous native protocol 1.1 in release target observation", async () => {
+  const fixture = await linuxRecord();
+  fixture.record.native_fs_guard.protocol_version = "1.1";
+  await assert.rejects(
+    validateReleaseTargetVerification(fixture.record, { releaseRoot: fixture.releaseRoot }),
+    /native filesystem guard verification observation is invalid/iu,
   );
 });
 
@@ -163,7 +172,7 @@ test("native release evidence rejects linked, duplicated, decoy, and oversized h
         binary_version: "0.1.0",
         byte_size: helperBytes.byteLength,
         path: "native/onepix-fs-guard/onepix-fs-guard",
-        protocol_version: "1.1",
+        protocol_version: "2.0",
         sha256: sha256(helperBytes),
         target: "linux-x64",
       }],

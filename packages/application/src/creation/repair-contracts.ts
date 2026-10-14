@@ -1,0 +1,7 @@
+import {z} from "zod";
+import {creationQualityFindingSchema,creationQualityTargetSchema,creationQualityRemedySchema,sha256Schema,taskSessionIdSchema} from "@onepix/domain";
+const id=z.string().min(1).max(128),revision=z.number().int().safe().nonnegative();
+export const creationRepairRequestSchema=z.object({task_session_id:taskSessionIdSchema,expected_revision:revision,operation_id:id,action_id:id,report_id:id,finding_id:id,target:creationQualityTargetSchema,remedy:creationQualityRemedySchema.shape.kind,mode:z.enum(["automatic","explicit"]),explicit_authorization_id:id.optional()}).strict().superRefine((value,ctx)=>{if((value.mode==="explicit")!==(value.explicit_authorization_id!==undefined))ctx.addIssue({code:"custom",path:["explicit_authorization_id"],message:"Explicit mode requires original human intent; automatic mode forbids it"});});
+export const creationRepairAttemptSchema=z.object({schema_version:z.literal(1),id:sha256Schema,stable_input_key:sha256Schema,request:creationRepairRequestSchema,request_digest:sha256Schema,category:creationQualityFindingSchema.shape.category,relevant_input_digest:sha256Schema,policy_digest:sha256Schema,parent_allowance_id:id,document_revision:revision,report_digest:sha256Schema,status:z.enum(["reserved","succeeded","failed","unknown","cancelled"]),created_at:z.iso.datetime(),updated_at:z.iso.datetime(),receipt_revision:revision.optional()}).strict();
+export type CreationRepairAttempt=z.infer<typeof creationRepairAttemptSchema>;
+export type CreationRepairRequest=z.infer<typeof creationRepairRequestSchema>;

@@ -7,6 +7,7 @@ import {
   historyUtilityDetailSchema,
   historyVideoSaveResultSchema,
   utilityEventSchema,
+  utilityCommandSchema,
   type HistoryListQueryV1,
   type PreparedProviderWorkflowRefresh,
   type UtilityEvent,
@@ -266,6 +267,7 @@ async function unusedVoiceCatalog(): Promise<never> {
 }
 
 class FakeCoordinator implements TaskCoordinator {
+  async interrupt(taskId: TaskId): Promise<void> { this.calls.push(`interrupt:${taskId}`); }
   readonly calls: string[] = [];
   interrupted: readonly TaskId[] = [];
   startOperation: () => Promise<void> = async () => undefined;
@@ -385,6 +387,30 @@ class FakeUtilityPort implements UtilityPort {
 }
 
 describe("createUtilityRuntime", () => {
+  it("keeps only an original correlated render bridge reply live while accepted work drains", async()=>{
+    const {UtilityRenderBridgeClient}=await import("../src/utility/media/preview-service.js");
+    const {PNG}=await import("pngjs"),{createHash}=await import("node:crypto");
+    const port=new FakeUtilityPort(),coordinator=new FakeCoordinator(),entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+    const request={schema_version:1 as const,request_id:`render_${"a".repeat(26)}`,correlation_id:`correlation_${"a".repeat(26)}`,task_id:"task_shutdown_original",bundle:{id:"onepix.320x180.test-card",version:"1.0.0",digest:"a".repeat(64)},expected_canvas:{width:320,height:180},parameters:{title:"Original"},resource_grants:{},purpose:"preview" as const,timeout_ms:15000,max_png_bytes:24*1024*1024};
+    const bridge=new UtilityRenderBridgeClient({clock,publish:event=>port.postMessage(utilityEventSchema.parse(event)),timer:{setTimeout:(callback,ms)=>setTimeout(callback,ms),clearTimeout:handle=>clearTimeout(handle as NodeJS.Timeout)}});
+    let rendered=false,drain:Promise<PromiseSettledResult<void>[]>|undefined;
+    coordinator.startOperation=async()=>{entered.resolve();await release.promise;await bridge.render({request:request as never,grant_scope:{bundle:request.bundle as never,purpose:"preview",task_id:request.task_id,media:[],resources:[]}},new AbortController().signal);rendered=true;};
+    const runtime=createUtilityRuntime(port,clock,{coordinator,renderBridge:bridge,onShutdown(original){drain=original;}});await settleBackground();
+    port.emit({schema_version:1,request_id:"start_original_render",timestamp:HISTORY_TIMESTAMP,type:"task.start",task_id:request.task_id,input:PIPELINE_REQUEST});await entered.promise;
+    const listeners=new Map<string,Set<(...args:unknown[])=>void>>();let started=0,closed=0;
+    const reply={on(event:string,listener:(...args:unknown[])=>void){const set=listeners.get(event)??new Set();set.add(listener);listeners.set(event,set);},off(event:string,listener:(...args:unknown[])=>void){listeners.get(event)?.delete(listener);},start(){started++;},close(){closed++;}};
+    try{
+      port.emit({schema_version:1,request_id:"shutdown_render_owner",timestamp:HISTORY_TIMESTAMP,type:"utility.shutdown"});
+      expect(port.listenerCount()).toBe(1);expect(drain).toBeDefined();
+      port.emit({schema_version:1,request_id:"refused_new_render_task",timestamp:HISTORY_TIMESTAMP,type:"task.start",task_id:"task_new",input:PIPELINE_REQUEST});
+      expect(coordinator.calls).toEqual(["start:task_shutdown_original:asset-based@1.0.0"]);
+      release.resolve();await settleBackground();expect(port.posted.at(-1)).toMatchObject({type:"render.requested",request_id:request.request_id});
+      port.emit({schema_version:1,type:"render.bridge",timestamp:HISTORY_TIMESTAMP,request_id:request.request_id,correlation_id:request.correlation_id,task_id:request.task_id},[reply]);expect(started).toBe(1);
+      const png=PNG.sync.write(new PNG({width:320,height:180})),bytes=new Uint8Array(png);
+      for(const listener of [...listeners.get("message")??[]])listener({data:{schema_version:1,type:"render.completed",request_id:request.request_id,result:{schema_version:1,correlation_id:request.correlation_id,task_id:request.task_id,png:bytes.buffer,png_sha256:createHash("sha256").update(bytes).digest("hex"),width:320,height:180,has_alpha:true,render_duration_ms:1,diagnostics:[]}}});
+      expect(await drain).toEqual([{status:"fulfilled",value:undefined}]);expect(rendered).toBe(true);expect(closed).toBe(1);expect(port.listenerCount()).toBe(0);
+    }finally{release.resolve();bridge.dispose();await drain;runtime.dispose();}
+  });
   const clock = { now: () => new Date("2026-07-11T12:34:56.000Z") };
   const shutdownCommand = {
     request_id: "request_shutdown",
@@ -1158,6 +1184,41 @@ describe("createUtilityRuntime", () => {
     expect(disposed).toBe(1);
   });
 
+  it("attaches exactly one workspace port and disposes its client with runtime ownership", () => {
+    const port = new FakeUtilityPort();
+    const attached: Array<{ command: unknown; port: UtilityBridgeMessagePort }> = [];
+    let disposed = 0;
+    const runtime = createUtilityRuntime(port, clock, {
+      workspace: {
+        attach(command, bridgePort) {
+          attached.push({ command, port: bridgePort });
+        },
+        dispose() {
+          disposed += 1;
+        },
+      },
+    });
+    const browserPort: UtilityBridgeMessagePort = {
+      close() {},
+      off() {},
+      on() {},
+      start() {},
+    };
+    port.emit({
+      request_id: `workspace_bridge_${"a".repeat(26)}`,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "workspace.bridge",
+    }, [browserPort]);
+    expect(attached).toEqual([{
+      command: expect.objectContaining({ type: "workspace.bridge" }),
+      port: browserPort,
+    }]);
+    runtime.dispose();
+    runtime.dispose();
+    expect(disposed).toBe(1);
+  });
+
   it("attaches exactly one browser research port and disposes its client with runtime ownership", () => {
     const port = new FakeUtilityPort();
     const attached: Array<{ command: unknown; port: UtilityBridgeMessagePort }> = [];
@@ -1402,13 +1463,9 @@ describe("createUtilityRuntime", () => {
     );
   });
 
-  it("reconciles history before readiness and routes strict list/get responses", async () => {
+  it("hydrates readiness without reconciling history and routes strict list/get responses", async () => {
     const port = new FakeUtilityPort();
     const calls: string[] = [];
-    let finishReconcile!: () => void;
-    const reconciliation = new Promise<void>((resolve) => {
-      finishReconcile = resolve;
-    });
     createUtilityRuntime(port, clock, {
       historyService: {
         async get(taskId, signal) {
@@ -1423,7 +1480,6 @@ describe("createUtilityRuntime", () => {
         },
         async reconcile(signal) {
           calls.push("reconcile:start");
-          await reconciliation;
           signal.throwIfAborted();
           calls.push("reconcile:done");
           return {
@@ -1452,9 +1508,8 @@ describe("createUtilityRuntime", () => {
     });
     expect(port.posted.some(({ type }) => type === "health.ready")).toBe(false);
 
-    finishReconcile();
     await settleBackground();
-    expect(calls).toEqual(["reconcile:start", "reconcile:done"]);
+    expect(calls).toEqual([]);
     expect(port.posted.at(-1)).toMatchObject({ type: "health.ready" });
 
     port.emit({
@@ -1474,8 +1529,6 @@ describe("createUtilityRuntime", () => {
     await settleBackground();
 
     expect(calls).toEqual([
-      "reconcile:start",
-      "reconcile:done",
       "list:created_desc",
       `get:${HISTORY_TASK_ID}`,
     ]);
@@ -1761,9 +1814,14 @@ describe("createUtilityRuntime", () => {
     expect(JSON.stringify(port.posted.at(-1))).not.toMatch(/path|\/Users/iu);
   });
 
-  it("fails startup without readiness when history reconciliation fails", async () => {
+  it("fails closed without readiness when current task-session hydration fails", async () => {
     const port = new FakeUtilityPort();
+    let reconciliationCalls = 0;
     createUtilityRuntime(port, clock, {
+      taskSessionService: {
+        dispose() {}, async handle() {},
+        async initialize() { throw new Error("/Users/example/private hydration failed"); },
+      },
       historyService: {
         async get() {
           return HISTORY_DETAIL;
@@ -1772,7 +1830,8 @@ describe("createUtilityRuntime", () => {
           return HISTORY_PAGE;
         },
         async reconcile() {
-          throw new Error("/Users/example/private history index failed");
+          reconciliationCalls += 1;
+          throw new Error("unused history reconciliation");
         },
       },
     });
@@ -1789,6 +1848,7 @@ describe("createUtilityRuntime", () => {
       }),
     ]);
     expect(port.listenerCount()).toBe(0);
+    expect(reconciliationCalls).toBe(0);
     expect(JSON.stringify(port.posted)).not.toContain("/Users/example");
   });
 
@@ -1838,6 +1898,62 @@ describe("createUtilityRuntime", () => {
     runtime.dispose();
     runtime.dispose();
     expect(port.listenerCount()).toBe(0);
+  });
+
+  it("joins original task-session handles with live adapters after closing ingress", async () => {
+    const port = new FakeUtilityPort();
+    const pending: Array<{ resolve(): void; reject(error: Error): void }> = [];
+    const outcomes: string[] = [];
+    let disposed = 0;
+    let exitReady = false;
+    let drainedOutcomes: unknown;
+    let callbacks = 0;
+    createUtilityRuntime(port, clock, {
+      taskSessionService: {
+        initialize: async () => undefined,
+        dispose() { disposed += 1; },
+        handle() {
+          const original = new Promise<void>((resolve, reject) => pending.push({ resolve, reject }));
+          void original.then(() => outcomes.push("fulfilled"), () => outcomes.push("rejected"));
+          return original;
+        },
+      },
+      onShutdown: (...args: unknown[]) => {
+        callbacks += 1;
+        expect(disposed).toBe(0);
+        expect(port.listenerCount()).toBe(1);
+        void Promise.resolve(args[0]).then(outcomes => { drainedOutcomes = outcomes; exitReady = true; });
+      },
+    });
+    await settleBackground();
+    const get = { schema_version: 1, timestamp: clock.now().toISOString(), type: "task-session.get", request: { schema_version: 1, task_session_id: `task_session_${"a".repeat(26)}` } };
+    port.emit({ ...get, request_id: "shutdown_get_1" });
+    port.emit({ ...get, request_id: "shutdown_get_2" });
+    await settleBackground();
+    expect(pending).toHaveLength(2);
+    port.emit(shutdownCommand);
+    port.emit({ ...get, request_id: "refused_after_shutdown" });
+    port.emit(shutdownCommand);
+    await settleBackground();
+    try {
+      expect(callbacks).toBe(1);
+      expect(exitReady).toBe(false);
+      expect(disposed).toBe(0);
+      pending[0]!.resolve();
+      await settleBackground();
+      expect(exitReady).toBe(false);
+      pending[1]!.reject(new Error("literal original service rejection"));
+      await settleBackground();
+      expect(outcomes).toEqual(["fulfilled", "rejected"]);
+      expect(drainedOutcomes).toEqual([{ status: "fulfilled", value: undefined }, { status: "rejected", reason: new Error("literal original service rejection") }]);
+      expect(exitReady).toBe(true);
+      expect(disposed).toBe(1);
+      expect(port.listenerCount()).toBe(0);
+      expect(pending).toHaveLength(2);
+    } finally {
+      for (const original of pending) original.resolve();
+      await settleBackground();
+    }
   });
 
   it("disposes transport ownership before invoking shutdown exactly once", () => {
@@ -1946,7 +2062,7 @@ describe("createUtilityRuntime", () => {
     expect(posted.map(({ type }) => type)).toEqual(["health.ready"]);
   });
 
-  it("recovers interrupted runs before readiness and dispatches exact typed task commands", async () => {
+  it("hydrates readiness without global interruption or Batch recovery and dispatches exact typed task commands", async () => {
     const port = new FakeUtilityPort();
     const coordinator = new FakeCoordinator();
     let batchRecoveryCalls = 0;
@@ -1970,13 +2086,10 @@ describe("createUtilityRuntime", () => {
     });
     expect(port.posted).toEqual([]);
     await settleBackground();
-    expect(coordinator.calls).toEqual(["interruptAll"]);
-    expect(batchRecoveryCalls).toBe(1);
-    expect(port.posted.map(({ type }) => type)).toEqual(["task.interrupted", "health.ready"]);
-    expect(port.posted.at(-1)).toMatchObject({
-      recovered_batch_ids: ["task_recovered_agent_batch"],
-      type: "health.ready",
-    });
+    expect(coordinator.calls).toEqual([]);
+    expect(batchRecoveryCalls).toBe(0);
+    expect(port.posted.map(({ type }) => type)).toEqual(["health.ready"]);
+    expect(port.posted.at(-1)).not.toHaveProperty("recovered_batch_ids");
 
     port.emit({
       input: PIPELINE_REQUEST,
@@ -2002,7 +2115,6 @@ describe("createUtilityRuntime", () => {
     });
     await settleBackground();
     expect(coordinator.calls).toEqual([
-      "interruptAll",
       "start:task_one:asset-based@1.0.0",
       "cancel:task_one",
       "resume:task_two",
@@ -2038,20 +2150,18 @@ describe("createUtilityRuntime", () => {
     await settleBackground();
 
     expect(coordinator.calls).toEqual([
-      "interruptAll",
       "start:task_resume_race:asset-based@1.0.0",
     ]);
 
     settleStart?.();
     await settleBackground();
     expect(coordinator.calls).toEqual([
-      "interruptAll",
       "start:task_resume_race:asset-based@1.0.0",
       "resume:task_resume_race",
     ]);
   });
 
-  it("uses media recovery as the single persisted startup interruption scan", async () => {
+  it("hydrates task sessions without starting media recovery or global interruption", async () => {
     const port = new FakeUtilityPort();
     const coordinator = new FakeCoordinator();
     const order: string[] = [];
@@ -2078,21 +2188,22 @@ describe("createUtilityRuntime", () => {
     });
 
     await settleBackground();
-    expect(order).toEqual(["media", "task-session"]);
+    expect(order).toEqual(["task-session"]);
     expect(coordinator.calls).toEqual([]);
     expect(port.posted).toMatchObject([
-      { task_id: "task_media", type: "task.interrupted" },
       { type: "health.ready" },
     ]);
   });
 
-  it("fails closed without readiness when media recovery rejects", async () => {
+  it("does not invoke startup media recovery even when that operation would fail", async () => {
     const port = new FakeUtilityPort();
     const coordinator = new FakeCoordinator();
+    let recoveryCalls = 0;
     createUtilityRuntime(port, clock, {
       coordinator,
       mediaRecovery: {
         async recover() {
+          recoveryCalls += 1;
           throw new Error("raw media recovery secret");
         },
       },
@@ -2100,17 +2211,10 @@ describe("createUtilityRuntime", () => {
 
     await settleBackground();
     expect(coordinator.calls).toEqual([]);
-    expect(port.posted).toEqual([
-      expect.objectContaining({
-        error: {
-          code: "UTILITY_INITIALIZATION_FAILED",
-          message: "Utility initialization failed",
-        },
-        type: "utility.error",
-      }),
-    ]);
+    expect(recoveryCalls).toBe(0);
+    expect(port.posted).toMatchObject([{ type: "health.ready" }]);
     expect(JSON.stringify(port.posted)).not.toContain("raw media recovery secret");
-    expect(port.listenerCount()).toBe(0);
+    expect(port.listenerCount()).toBe(1);
   });
 
   it("never calls the coordinator for malformed or nested task requests", async () => {
@@ -2128,7 +2232,7 @@ describe("createUtilityRuntime", () => {
       type: "task.start",
     });
     await settleBackground();
-    expect(coordinator.calls).toEqual(["interruptAll"]);
+    expect(coordinator.calls).toEqual([]);
     expect(port.posted.at(-1)).toMatchObject({
       request_id: "invalid_command",
       type: "utility.error",
@@ -2163,14 +2267,18 @@ describe("createUtilityRuntime", () => {
     expect(JSON.stringify(port.posted.at(-1))).not.toContain("secret-upstream-body");
   });
 
-  it("cancels active work and releases its listener on dispose", async () => {
+  it("joins accepted active work and releases its listener on shutdown without cancelling", async () => {
     const port = new FakeUtilityPort();
     const coordinator = new FakeCoordinator();
     let settleStart!: () => void;
     coordinator.startOperation = () => new Promise<void>((resolve) => {
       settleStart = resolve;
     });
-    const runtime = createUtilityRuntime(port, clock, { coordinator });
+    let drain: Promise<PromiseSettledResult<void>[]> | undefined;
+    let settled = false;
+    const runtime = createUtilityRuntime(port, clock, { coordinator, onShutdown(original) {
+      drain = original; void original?.then(() => { settled = true; });
+    } });
     await settleBackground();
     port.emit({
       input: PIPELINE_REQUEST,
@@ -2182,17 +2290,24 @@ describe("createUtilityRuntime", () => {
     });
     await Promise.resolve();
 
+    port.emit({ schema_version: 1, request_id: "shutdown_owned", timestamp: HISTORY_TIMESTAMP, type: "utility.shutdown" });
     runtime.dispose();
     await settleBackground();
-    expect(port.listenerCount()).toBe(0);
-    expect(coordinator.calls).toContain("cancel:task_active");
+    expect(port.listenerCount()).toBe(1);
+    expect(coordinator.calls).toEqual(["start:task_active:asset-based@1.0.0"]);
+    expect(settled).toBe(false);
+    expect(drain).toBeDefined();
     settleStart();
+    expect(await drain).toEqual([{ status: "fulfilled", value: undefined }]);
+    expect(settled).toBe(true);
+    expect(port.listenerCount()).toBe(0);
   });
 
-  it("publishes ordered path-free Batch snapshots and completes after an item failure", async () => {
+  it.each(["ok", "sync-throw", "async-reject"] as const)("publishes ordered path-free Batch snapshots with activity projection %s and completes after an item failure", async projection => {
     const port = new FakeUtilityPort();
     const batchService = new FakeBatchService();
     const observedOutcomes: string[] = [];
+    const observedActivities: unknown[] = [];
     const result = batchResult(["succeeded", "failed", "succeeded"]);
     batchService.executeOperation = async (_signal, observer) => {
       for (const item of result.items) {
@@ -2209,6 +2324,12 @@ describe("createUtilityRuntime", () => {
         dispose() {},
         async handle() {},
         async initialize() {},
+        observeBatchActivity(activity) {
+          expect(port.posted.at(-1)).toMatchObject({ activity });
+          observedActivities.push(activity);
+          if (projection === "sync-throw") throw Error("Projection unavailable");
+          return projection === "async-reject" ? Promise.reject(Error("Projection unavailable")) : Promise.resolve();
+        },
         async observeRunOutcome(taskId, outcome) {
           observedOutcomes.push(`${taskId}:${outcome}`);
         },
@@ -2232,6 +2353,7 @@ describe("createUtilityRuntime", () => {
       "execute:task_batch:task_child_0,task_child_1,task_child_2",
     ]);
     const events = port.posted.filter((event) => event.type === "batch.event");
+    expect(observedActivities).toEqual(events.map(event => event.activity));
     expect(events.map((event) => event.activity.phase)).toEqual([
       "running",
       "running",
@@ -2261,8 +2383,12 @@ describe("createUtilityRuntime", () => {
     const port = new FakeUtilityPort();
     const batchService = new FakeBatchService();
     const pending = Promise.withResolvers<BatchCreateOutputV1>();
+    const observedActivities: unknown[] = [];
     batchService.executeOperation = () => pending.promise;
-    const runtime = createUtilityRuntime(port, clock, { batchService });
+    const runtime = createUtilityRuntime(port, clock, { batchService, taskSessionService: {
+      dispose() {}, async handle() {}, async initialize() {},
+      async observeBatchActivity(activity) { observedActivities.push(activity); },
+    } });
     await settleBackground();
     port.posted.length = 0;
 
@@ -2287,6 +2413,7 @@ describe("createUtilityRuntime", () => {
     await settleBackground();
 
     expect(batchService.calls).toHaveLength(1);
+    expect(observedActivities).toEqual(port.posted.flatMap(event => event.type === "batch.event" || event.type === "batch.failed" ? [event.activity] : []));
     expect(port.posted.at(-1)).toMatchObject({
       activity: {
         batch_id: "task_other_batch",
@@ -2301,9 +2428,10 @@ describe("createUtilityRuntime", () => {
     pending.resolve(batchResult(["succeeded", "succeeded", "succeeded"]));
   });
 
-  it("makes repeated Batch cancellation idempotent and aborts on dispose", async () => {
+  it("keeps explicit Batch cancellation idempotent and joins Batch work on shutdown", async () => {
     const port = new FakeUtilityPort();
     const batchService = new FakeBatchService();
+    const observedActivities: unknown[] = [];
     let disposedSignal: AbortSignal | undefined;
     batchService.executeOperation = (signal, observer) =>
       new Promise<BatchCreateOutputV1>((resolve) => {
@@ -2316,7 +2444,10 @@ describe("createUtilityRuntime", () => {
           resolve(result);
         }, { once: true });
       });
-    const runtime = createUtilityRuntime(port, clock, { batchService });
+    const runtime = createUtilityRuntime(port, clock, { batchService, taskSessionService: {
+      dispose() {}, async handle() {}, async initialize() {},
+      async observeBatchActivity(activity) { observedActivities.push(activity); },
+    } });
     await settleBackground();
     port.posted.length = 0;
     port.emit({
@@ -2346,6 +2477,7 @@ describe("createUtilityRuntime", () => {
         : []
     );
     expect(cancelling.map((activity) => activity.active_index)).toEqual([0, null]);
+    expect(observedActivities).toEqual(port.posted.flatMap(event => event.type === "batch.event" || event.type === "batch.failed" ? [event.activity] : []));
     expect(port.posted.at(-1)).toMatchObject({
       activity: {
         items: [
@@ -2360,13 +2492,17 @@ describe("createUtilityRuntime", () => {
 
     const second = new FakeBatchService();
     let secondSignal: AbortSignal | undefined;
+    const originalBatch = Promise.withResolvers<BatchCreateOutputV1>();
     second.executeOperation = async (signal) => {
       secondSignal = signal;
-      return new Promise<BatchCreateOutputV1>(() => undefined);
+      return originalBatch.promise;
     };
     const secondPort = new FakeUtilityPort();
+    let batchDrain: Promise<PromiseSettledResult<void>[]> | undefined;
+    let drained = false;
     const secondRuntime = createUtilityRuntime(secondPort, clock, {
       batchService: second,
+      onShutdown(original) { batchDrain = original; void original?.then(() => { drained = true; }); },
     });
     await settleBackground();
     secondPort.emit({
@@ -2379,9 +2515,15 @@ describe("createUtilityRuntime", () => {
       type: "batch.start",
     });
     await Promise.resolve();
+    secondPort.emit({ schema_version: 1, request_id: "shutdown_batch", timestamp: HISTORY_TIMESTAMP, type: "utility.shutdown" });
     secondRuntime.dispose();
     expect(disposedSignal?.aborted).toBe(true);
-    expect(secondSignal?.aborted).toBe(true);
+    expect(secondSignal?.aborted).toBe(false);
+    expect(drained).toBe(false);
+    expect(batchDrain).toBeDefined();
+    originalBatch.resolve(batchResult(["succeeded", "succeeded", "succeeded"]));
+    expect(await batchDrain).toEqual([{ status: "fulfilled", value: undefined }]);
+    expect(drained).toBe(true);
     runtime.dispose();
   });
 
@@ -2486,6 +2628,19 @@ describe("createUtilityRuntime", () => {
 });
 
 describe("UtilityPipelineExecutionAdapter", () => {
+  it("joins a targeted interrupted original without releasing unknown bindings, snapshots or terminal resource usage", async()=>{
+    const started=Promise.withResolvers<void>(),release=Promise.withResolvers<void>(),aborted=Promise.withResolvers<void>();
+    const clock={now:()=>new Date("2026-10-04T00:00:00.000Z")};
+    const lifecycle:string[]=[],events:unknown[]=[];const snapshot=providerTaskSnapshot(88),lease=providerTaskLease(snapshot,lifecycle);
+    const adapter=new UtilityPipelineExecutionAdapter({clock,services:{},registry:{get:()=>undefined},taskRuns:{loadRun:async()=>undefined},
+      resourceUsage:{observePipelineEvent:async()=>{lifecycle.push("usage");}},
+      providerTasks:{providers:{retainCurrent:()=>lease,restore:async()=>lease},bindings:{completeTask:async()=>{lifecycle.push("complete-bindings");}},snapshots:{loadForTask:async()=>snapshot,saveForTask:async()=>{lifecycle.push("save-pin");},removeForTask:async()=>{lifecycle.push("remove-pin");}},standardTaskServices:{create:candidate=>({definition:{},lease:candidate,snapshot:candidate.snapshot,services:{}} as never)}},
+      createRunner:observer=>({resume:async()=>{throw Error("unexpected resume");},run:async request=>{started.resolve();request.signal.addEventListener("abort",()=>aborted.resolve(),{once:true});await aborted.promise;await release.promise;await observer.onEvent({kind:"pipeline",event:{schema_version:1,sequence:0,timestamp:clock.now().toISOString(),type:"pipeline.cancelled",error:{code:"TASK_CANCELLED",message:"Runner aborted",retryable:false}}});throw Error("aborted worker");}})});
+    const original=adapter.start("task_interruption",STANDARD_REQUEST,{onEvent:async event=>{events.push(event);}});await started.promise;
+    let drained=false;const stop=adapter.interrupt("task_interruption").then(()=>{drained=true;});await aborted.promise;expect(drained).toBe(false);
+    release.resolve();await stop;expect(await original).toMatchObject({status:"interrupted",error:{code:"TASK_INTERRUPTED"}});
+    expect(events).toEqual([]);expect(lifecycle).toEqual(["save-pin","release"]);
+  });
   const failedRun: TaskRunV1 = {
     created_at: "2026-07-11T12:00:00.000Z",
     error: { code: "WORKFLOW_FAILED", message: "Pipeline execution failed", retryable: false },
@@ -2602,7 +2757,7 @@ describe("UtilityPipelineExecutionAdapter", () => {
     ]);
   });
 
-  it("pairs exact local definitions and services for start and resume", async () => {
+  it("pairs exact local definitions and services with configured providers without accessing any provider dependency", async () => {
     const definition = Object.freeze({ pipeline: "asset fixture" });
     const services = Object.freeze({ services: "asset fixture" });
     const localLookups: Array<[string, string]> = [];
@@ -2628,6 +2783,7 @@ describe("UtilityPipelineExecutionAdapter", () => {
             : undefined;
         },
       },
+      providerTasks: new Proxy({} as NonNullable<ConstructorParameters<typeof UtilityPipelineExecutionAdapter>[0]["providerTasks"]>, { get() { throw new Error("local accessed provider dependency"); } }),
       registry: { get: () => undefined },
       services: Object.freeze({ services: "fallback" }),
       taskRuns: { loadRun: async () => failedRun },
@@ -4250,7 +4406,7 @@ function providerExecutionAdapter(options: {
   readonly bindings?: {
     completeTask(taskId: TaskId): Promise<void>;
   };
-  readonly execute?: () => Promise<{ readonly output: null }>;
+  readonly execute?: () => Promise<import("../src/utility/runtime.js").UtilityPipelineRunnerResult>;
   readonly failureAt?: "factory" | "runner" | "save";
   readonly hasRecoverableTask?: (
     taskId: TaskId,
@@ -4362,3 +4518,74 @@ function providerExecutionAdapter(options: {
     taskRuns: { loadRun: async () => options.run },
   });
 }
+it("routes task.start and its explicit session binding through the trusted creation entry", async () => {
+  const port=new FakeUtilityPort(); const coordinator=new FakeCoordinator();
+  const calls:unknown[]=[];
+  const clock={now:()=>new Date("2026-09-07T00:00:00Z")};
+  createUtilityRuntime(port,clock,{coordinator,creation:{async start(...args){calls.push(args);}}});
+  await settleBackground();
+  port.emit({input:PIPELINE_REQUEST,request_id:"entry_start",schema_version:1,task_id:"task_entry",task_session_id:`task_session_${"a".repeat(26)}`,timestamp:clock.now().toISOString(),type:"task.start"});
+  await settleBackground();
+  expect(calls).toEqual([["task_entry",PIPELINE_REQUEST,`task_session_${"a".repeat(26)}`]]);
+  expect(coordinator.calls.some(call=>call.startsWith("start:"))).toBe(false);
+});
+it("routes direct cancellation and restart recovery through creation ownership",async()=>{
+ const port=new FakeUtilityPort();const coordinator=new FakeCoordinator();const calls:string[]=[];
+ const clock={now:()=>new Date("2026-09-07T00:00:00Z")};
+ createUtilityRuntime(port,clock,{coordinator,creation:{async start(){},async cancel(id:string){calls.push(`cancel:${id}`);},async resume(id:string){calls.push(`recover:${id}`);}}});
+ await settleBackground();
+ for(const type of ["task.cancel","task.resume"])port.emit({type,request_id:type,schema_version:1,task_id:"task_entry",timestamp:clock.now().toISOString()});
+ await settleBackground();expect(calls).toEqual(["cancel:task_entry","recover:task_entry"]);expect(coordinator.calls.filter(call=>call.includes("task_entry"))).toEqual([]);
+});
+it("keeps local failures and cancellation isolated from configured provider recovery state",async()=>{
+ for(const mode of ["failure","cancel"] as const){let runnerCount=0;const started=Promise.withResolvers<void>();
+ const adapter=new UtilityPipelineExecutionAdapter({clock:{now:()=>new Date("2026-09-08T00:00:00Z")},services:{},taskRuns:{loadRun:async()=>undefined},registry:{get:()=>undefined},localTasks:{create:(id,version)=>id==="creation.compose"&&version==="1.0.0"?{definition:{id,version},services:{local:true}}:undefined},providerTasks:new Proxy({} as NonNullable<ConstructorParameters<typeof UtilityPipelineExecutionAdapter>[0]["providerTasks"]>,{get(){throw Error("local touched provider cleanup");}}),createRunner:()=>{runnerCount++;return{run:async request=>{started.resolve();if(mode==="failure")throw Error("local original failure");await new Promise((_resolve,reject)=>request.signal.addEventListener("abort",()=>reject(request.signal.reason),{once:true}));return{output:null};},resume:async()=>{throw Error("unexpected");}};}});
+ const observer={onEvent:async()=>{}},request={schema_version:1 as const,pipeline_id:"creation.compose",pipeline_version:"1.0.0",input:{}};
+ const execution=adapter.start("task_local_failure",request,observer);await started.promise;if(mode==="cancel")await adapter.cancel("task_local_failure");expect((await execution).status).toBe(mode==="cancel"?"cancelled":"failed");expect(runnerCount).toBe(1);
+ expect((await adapter.start("task_wrong_version",{...request,pipeline_version:"2.0.0"},observer)).status).toBe("failed");expect(runnerCount).toBe(1);
+ }
+});
+
+
+it("dispatches all seven creation commands through the production Utility entry", async () => {
+  const clock = { now: () => new Date("2026-09-19T00:00:00Z") };
+  const port = new FakeUtilityPort();
+  const received: unknown[] = [];
+  const runtime = createUtilityRuntime(port, clock, {
+    taskSessionService: {
+      dispose() {},
+      async initialize() {},
+      async handle(command) { received.push(command); },
+    },
+  });
+  await settleBackground();
+  const base = { schema_version: 1, task_session_id: `task_session_${"a".repeat(26)}`, operation_id: `task_session_operation_${"b".repeat(26)}`, expected_revision: 0 };
+  const document = { ...base, document_revision: 0 };
+  const commands = [
+    { type: "task-session.creation-policy", request: { ...base, requested_policy: { mode: "interactive" } } },
+    { type: "task-session.creation-continue", request: document },
+    { type: "task-session.creation-edit", request: { ...document, edit: { type: "set_caption", expected_revision: 0, shot_id: "shot_1", caption: "Edited" } } },
+    { type: "task-session.creation-undo", request: document },
+    { type: "task-session.creation-redo", request: document },
+    { type: "task-session.creation-confirm-review", request: { ...document, review_id: "review_1", stage: "brief" } },
+    { type: "task-session.creation-new-intent", request: { ...document, expected_metadata_revision: 0, message: "Continue the completed work", agent_composition: { schema_version: 2, source_selections: { knowledge: [], skills: [] } }, creation_authorization: { schema_version: 1, execution_policy: { mode: "interactive" }, capabilities: ["creation.compose"], budget: { max_calls: 8, cost_policy: { kind: "bounded", max_cost_microunits: 0 } } } } },
+  ].map((command, index) => ({ ...command, schema_version: 1, request_id: `request_creation_${index}`, timestamp: clock.now().toISOString() }));
+  for (const command of commands) port.emit(utilityCommandSchema.parse(command));
+  await settleBackground();
+  expect(received).toEqual(commands);
+  runtime.dispose();
+});
+
+
+it("keeps original provider snapshot and bindings while a pipeline waits for review", async () => {
+  const lifecycle: string[] = [];
+  const review = { schema_version: 1 as const, phase_id: "phase_original", stage: "rough_cut" as const, work: { id: "work_original", revision: 1 }, request_digest: "a".repeat(64), checkpoint_digest: "b".repeat(64), artifacts: [] };
+  const adapter = providerExecutionAdapter({ lifecycle,
+    execute: async () => ({ status: "awaiting_review", review }),
+    bindings: { completeTask: async () => { lifecycle.push("complete-bindings"); } },
+  });
+  expect(await adapter.start("task_phase_wait", STANDARD_REQUEST, { onEvent: async () => undefined })).toEqual({ status: "awaiting_review", review });
+  expect(lifecycle).toContain("release");
+  expect(lifecycle).not.toContain("complete-bindings");
+  expect(lifecycle).not.toContain("remove");
+});

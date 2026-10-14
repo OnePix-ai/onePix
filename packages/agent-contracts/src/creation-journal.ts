@@ -1,0 +1,301 @@
+import {creationExecutionTimePolicySchema} from "./creation-local-tools.js";
+import { phaseFeedbackPayloadSchemas,phaseFeedbackSlotSchema } from "./creation-phase-feedback.js";
+import { creationAppliedResourceProofsSchema, creationResourceContextIssuesSchema } from "./creation-port.js";
+import { creationAuxiliaryModelCallSchema } from "./creation-auxiliary-model.js";
+import { resourceChangesPageSchema, artifactRefSchema, creationStageSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
+import { z } from "zod";
+import { creationDecisionSchema } from "./creation.js";
+import { preflightJsonValue, type JsonValue } from "./safety.js";
+
+/** Leaves ample room for the guarded JSON record and its digest envelope. */
+export const MAX_CREATION_JOURNAL_EVENT_BYTES = 1_000_000;
+const integer = z.number().int().safe().nonnegative();
+const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u);
+const text = z.string().max(256 * 1024);
+const run = { continuation_id: id };
+const conversational = { ...run, conversation_id: id.optional() };
+const conversationBinding = z.object({outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["awaiting_review","completed"])}).strict();
+const eventBinding = { document_revision: integer, stage: creationStageSchema };
+const json = z.unknown().transform((value, context): JsonValue => {
+  const result = preflightJsonValue(value, {
+    maxSerializedBytes: 256 * 1024, maxStringBytes: 256 * 1024,
+    maxDepth: 64, maxNodes: 65_536, maxObjectKeys: 2048, maxArrayItems: 4096,
+  });
+  if (result.ok) return result.value;
+  context.addIssue({ code: "custom", message: "Invalid bounded observation" });
+  return z.NEVER;
+});
+const payload = z.discriminatedUnion("type", [
+  ...phaseFeedbackPayloadSchemas,
+  z.object({type:z.literal("conversation.start"),...run,conversation_id:id,binding:conversationBinding}).strict(),
+  z.object({type:z.literal("conversation.finish"),...run,conversation_id:id,reason:text,resume_work:z.literal(true).optional()}).strict(),
+  z.object({ type: z.literal("user.message"), text, invalidated_review_id: id.optional() }).strict(),
+  // These control events are trusted host inputs, never CreationDecision variants.
+  z.object({type:z.literal("direct.submission"),task_id:taskIdSchema,request_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
+  z.object({
+    type: z.literal("continuation.start"), ...run, active_time_policy:creationExecutionTimePolicySchema.optional(),
+    model_call_limit: integer.min(1).max(1000), tool_call_limit: integer.max(1000),
+  }).strict(),
+  z.object({type:z.literal("continuation.resume"),...run,reason:text}).strict(),
+  z.object({type:z.literal("execution.time.reserve"),...conversational,call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1).max(300_000)}).strict(),
+  z.object({type:z.literal("execution.time.settle"),...conversational,call_event_id:id,elapsed_ms:integer.max(300_000)}).strict(),
+  ...(["continuation.yield", "continuation.finish", "continuation.cancel"] as const).map(
+    (type) => z.object({ type: z.literal(type), ...run, reason: text }).strict(),
+  ),
+  z.object({ type: z.literal("control.notice"), text }).strict(),
+  z.object({ type: z.literal("model.request"), ...conversational, resource_catalog: resourceChangesPageSchema, resource_context_issues: creationResourceContextIssuesSchema.default([]), applied_resources: creationAppliedResourceProofsSchema(32) }).strict(),
+  z.object({ type:z.literal("auxiliary.model.reserve"), ...conversational, action_event_id:id, operation_id:id, call:creationAuxiliaryModelCallSchema }).strict(),
+  z.object({ type: z.literal("model.decision"), ...conversational, request_event_id: id, decision: creationDecisionSchema }).strict(),
+  ...(["model.failure", "model.unknown"] as const).map(
+    (type) => z.object({ type: z.literal(type), ...conversational, request_event_id: id, message: text }).strict(),
+  ),
+  z.object({ type: z.literal("model.retry"), ...conversational, request_event_id: id, reason: text }).strict(),
+  z.object({ type: z.literal("action.intent"), ...conversational, decision_event_id: id, operation_id: id }).strict(),
+  z.object({ type: z.literal("action.observation"), ...conversational, action_event_id: id, operation_id: id, status: z.enum(["running", "unknown", "succeeded", "failed"]), output: json }).strict(),
+  z.object({ type: z.literal("application.receipt"), ...conversational, action_event_id: id, operation_id: id, receipt_revision: integer }).strict(),
+  z.object({
+    type: z.literal("assistant.response"), ...conversational, decision_event_id: id, text,
+    // The host resolves and verifies these; persistence never grants artifact access.
+    verified_previews: z.array(artifactRefSchema).max(32),
+  }).strict(),
+]);
+const eventObject = z.object({
+  schema_version: z.literal(1), task_session_id: taskSessionIdSchema,
+  event_id: id, sequence: integer, timestamp: z.iso.datetime({ offset: true }),
+  ...eventBinding, payload,
+}).strict();
+export type CreationJournalErrorCode =
+  | "journal_invalid"
+  | "journal_transition_invalid"
+  | "journal_conflict"
+  | "journal_id_conflict"
+  | "journal_event_too_large"
+  | "journal_committed_event_missing"
+  | "journal_committed_history_invalid";
+export class CreationJournalError extends Error {
+  readonly code: CreationJournalErrorCode;
+  constructor(code: CreationJournalErrorCode) {
+    super(code);
+    this.code = code;
+    this.name = "CreationJournalError";
+  }
+}
+/** Structural preflight detaches before any asynchronous publication and rejects accessors/cycles. */
+export const creationJournalEventSchema = z.preprocess((value, context): unknown => {
+  const result = preflightJsonValue(value, {
+    maxSerializedBytes: MAX_CREATION_JOURNAL_EVENT_BYTES,
+    maxStringBytes: MAX_CREATION_JOURNAL_EVENT_BYTES,
+    maxDepth: 80, maxNodes: 100_000, maxObjectKeys: 4096, maxArrayItems: 8192,
+  });
+  if (!result.ok) {
+    const tooLarge = result.issues.some((issue) => issue.message.includes("byte limit"));
+    context.addIssue({ code: "custom", message: tooLarge ? "journal_event_too_large" : "journal_invalid" });
+    return z.NEVER;
+  }
+  return result.value;
+}, eventObject);
+const decisionRef = z.object({
+  event_id: id, action_status: z.enum(["pending", "completed"]),
+  type: z.enum(["reply", "command", "revise_document", "submit_review"]),
+  ...eventBinding,
+}).strict();
+const conversationCursor = z.object({
+  conversation_id:id,binding:conversationBinding,revision_receipt:integer.optional(),
+  response:z.object({event_id:id,decision_event_id:id,type:z.enum(["reply","command","revise_document","submit_review"])}).strict().optional(),
+  active_request:z.object({event_id:id,status:z.literal("unknown"),...eventBinding}).strict().optional(),
+  active_decision:decisionRef.optional(),
+  active_action:z.object({event_id:id,operation_id:id,decision_event_id:id,...eventBinding}).strict().optional(),
+}).strict();
+export const creationContinuationSchema = z.object({
+  conversation:conversationCursor.optional(),
+  execution_time:z.object({policy:creationExecutionTimePolicySchema,charged_ms:integer,reservations:z.array(z.object({call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1),reserved_at:z.string().datetime(),elapsed_ms:integer.optional(),retained:z.literal(true).optional()}).strict()).max(256)}).strict().optional(),
+  consumed_conversations:z.array(id).max(1000).default([]),
+  continuation_id: id, model_call_limit: integer.min(1).max(1000), tool_call_limit: integer.max(1000), model_calls: integer, tool_calls: integer,
+  status: z.enum(["active", "yielded", "finished", "cancelled"]),
+  phase_feedback:phaseFeedbackSlotSchema.optional(),
+  consumed_phase_feedback:z.array(id).max(1000).optional(),
+  active_request: z.object({ event_id: id, status: z.literal("unknown"), document_revision: integer, stage: creationStageSchema }).strict().optional(),
+  active_decision: decisionRef.optional(),
+  active_action: z.object({ event_id: id, operation_id: id, decision_event_id: id, document_revision: integer, stage: creationStageSchema }).strict().optional(),
+}).strict().superRefine((value, context) => {
+  const time=value.execution_time;
+  if(time&&(time.charged_ms>time.policy.max_active_ms||time.charged_ms!==time.reservations.reduce((sum,item)=>sum+(item.elapsed_ms??item.reserved_ms),0)||new Set(time.reservations.map(item=>item.call_event_id)).size!==time.reservations.length||time.reservations.some(item=>item.reserved_ms>time.policy.max_dispatch_ms||(item.elapsed_ms??0)>item.reserved_ms)))context.addIssue({code:"custom",message:"Invalid active-time accounting"});
+  if (
+    value.model_calls > value.model_call_limit || value.tool_calls > value.tool_call_limit ||
+    (value.active_request && value.active_decision) ||
+    (value.conversation && (value.active_request || value.phase_feedback || (value.conversation.active_request && value.conversation.active_decision) || (value.conversation.active_action && !value.conversation.active_decision))) ||
+    new Set(value.consumed_conversations).size !== value.consumed_conversations.length ||
+    (value.active_action && !value.active_decision) ||
+    (value.phase_feedback&&value.status==="active"&&(!value.active_action||value.phase_feedback.binding.action_event_id!==value.active_action.event_id||value.phase_feedback.binding.operation_id!==value.active_action.operation_id))||
+    new Set(value.consumed_phase_feedback??[]).size!==(value.consumed_phase_feedback??[]).length||
+    (value.status !== "active" && !(value.status==="cancelled"&&value.conversation) && (value.active_request || value.active_action || value.active_decision))
+  ) context.addIssue({ code: "custom", message: "Invalid continuation cursor or counters" });
+});
+export const creationJournalHeadSchema = z.object({ schema_version: z.literal(1), task_session_id: taskSessionIdSchema, revision: integer.min(1), event_count: integer.min(1), continuation: creationContinuationSchema.optional() }).strict().refine((value) => value.revision === value.event_count);
+export type CreationJournalEventV1 = z.infer<typeof creationJournalEventSchema>;
+export type CreationContinuationV1 = z.infer<typeof creationContinuationSchema>;
+export type CreationJournalHeadV1 = z.infer<typeof creationJournalHeadSchema>;
+export interface CreationJournalPageQuery { readonly after_sequence?: number; readonly limit?: number }
+export interface CreationJournalPage { readonly items: readonly CreationJournalEventV1[]; readonly next_cursor?: number }
+export interface CreationJournalAppendResult { readonly appended: boolean; readonly event: CreationJournalEventV1; /** Head at this event's original commit. */ readonly head: CreationJournalHeadV1 }
+export interface CreationJournalStore {
+  readHead(taskSessionId: string): Promise<CreationJournalHeadV1 | undefined>;
+  append(event: CreationJournalEventV1, expectedRevision: number | null): Promise<CreationJournalAppendResult>;
+  page(taskSessionId: string, query?: CreationJournalPageQuery): Promise<CreationJournalPage>;
+  /** Optional one-pass stream. Visitor is synchronous and observational; use collected results
+   * only after fulfillment validates the complete committed head. Never dispatch in a visitor. */
+  visit?(taskSessionId: string, visitor: (event: Readonly<CreationJournalEventV1>) => void): Promise<void>;
+}
+function requireTransition(condition: unknown): asserts condition { if (!condition) throw new CreationJournalError("journal_transition_invalid"); }
+/** Pure admission. It owns no document, policy, review grant, or operation outcome. */
+export function reduceCreationJournal(previous: CreationJournalHeadV1 | undefined, rawEvent: CreationJournalEventV1): CreationJournalHeadV1 {
+  const event = creationJournalEventSchema.parse(rawEvent);
+  const head = previous === undefined ? undefined : creationJournalHeadSchema.parse(previous);
+  requireTransition(event.sequence === (head?.event_count ?? 0) && (!head || head.task_session_id === event.task_session_id));
+  let continuation = head?.continuation;
+  const p = event.payload;
+  if (p.type === "continuation.start") {
+    requireTransition(!continuation || (continuation.status !== "active" && !continuation.phase_feedback && !continuation.conversation && continuation.continuation_id !== p.continuation_id));
+    continuation = { continuation_id: p.continuation_id, model_call_limit: p.model_call_limit, tool_call_limit: p.tool_call_limit, model_calls: 0, tool_calls: 0, status: "active", consumed_conversations: [], ...(p.active_time_policy?{execution_time:{policy:p.active_time_policy,charged_ms:0,reservations:[]}}:{}) };
+  } else if ("continuation_id" in p) {
+    requireTransition(continuation !== undefined);
+    requireTransition(continuation.continuation_id === p.continuation_id && (continuation.status === "active" || p.type === "continuation.cancel" || p.type === "continuation.resume" || p.type === "conversation.start" || "conversation_id" in p && p.conversation_id !== undefined));
+    const c = continuation;
+    const nested = "conversation_id" in p && p.conversation_id !== undefined;
+    if(nested && p.type !== "conversation.start") requireTransition(c.conversation?.conversation_id === p.conversation_id);
+    const lane = nested && p.type !== "conversation.start" ? c.conversation! : c;
+    const idle = !lane.active_request && !lane.active_decision && !lane.active_action;
+    switch (p.type) {
+      case "continuation.resume":
+        requireTransition(c.status==="yielded"&&idle&&!c.conversation&&!c.phase_feedback);c.status="active";break;
+      case "execution.time.reserve": {
+        const time=c.execution_time;requireTransition(time&&c.status!=="cancelled"&&!time.reservations.some(item=>item.call_event_id===p.call_event_id));
+        requireTransition((p.kind==="model"?lane.active_request?.event_id??(!nested?c.phase_feedback?.request_event_id:undefined):!nested&&c.phase_feedback?c.phase_feedback.application?.event_id:lane.active_action?.event_id)===p.call_event_id&&p.reserved_ms<=time.policy.max_dispatch_ms&&time.charged_ms+p.reserved_ms<=time.policy.max_active_ms);
+        time.charged_ms+=p.reserved_ms;time.reservations.push({call_event_id:p.call_event_id,kind:p.kind,reserved_ms:p.reserved_ms,reserved_at:event.timestamp});break;
+      }
+      case "execution.time.settle": {
+        const time=c.execution_time,reservation=time?.reservations.find(item=>item.call_event_id===p.call_event_id);
+        requireTransition(time&&reservation&&reservation.elapsed_ms===undefined&&!reservation.retained&&p.elapsed_ms<=reservation.reserved_ms&&(reservation.kind==="model"?lane.active_request?.event_id??(!nested?c.phase_feedback?.request_event_id:undefined):!nested&&c.phase_feedback?c.phase_feedback.application?.event_id:lane.active_action?.event_id)===p.call_event_id);
+        time.charged_ms-=reservation.reserved_ms-p.elapsed_ms;reservation.elapsed_ms=p.elapsed_ms;break;
+      }
+      case "conversation.start":
+        requireTransition(!c.conversation && !c.phase_feedback && !c.active_request && (!c.active_decision || c.active_action) && !c.consumed_conversations.includes(p.binding.message_event_id) && p.binding.message_sequence < event.sequence);
+        requireTransition(c.active_action ? p.binding.outer_action?.event_id===c.active_action.event_id&&p.binding.outer_action.operation_id===c.active_action.operation_id : p.binding.outer_action===undefined);
+        c.conversation={conversation_id:p.conversation_id,binding:p.binding}; break;
+      case "conversation.finish":
+        requireTransition(idle && c.conversation && c.conversation.response && ["reply","revise_document"].includes(c.conversation.response.type));
+        if(p.resume_work){requireTransition(c.conversation.binding.phase==="awaiting_review"&&c.conversation.revision_receipt!==undefined&&!c.active_action&&!c.active_decision&&!c.active_request);c.status="active";}
+        c.consumed_conversations.push(c.conversation.binding.message_event_id);delete c.conversation;break;
+      case "continuation.yield": case "continuation.finish": case "continuation.cancel":
+        if(p.type==="continuation.cancel" && c.conversation){c.status="cancelled";break;}
+        requireTransition(!c.conversation && (p.type === "continuation.cancel" || idle));
+        delete c.active_request;
+        delete c.active_decision;
+        delete c.active_action;
+        c.status = p.type === "continuation.yield" ? "yielded" : p.type === "continuation.finish" ? "finished" : "cancelled";
+        break;
+      case "phase.feedback.request": {
+        const action=c.active_action;
+        requireTransition(!c.phase_feedback&&!c.active_request&&action&&c.active_decision?.type==="command"&&action.event_id===p.binding.action_event_id&&action.operation_id===p.binding.operation_id&&event.stage==="rough_cut"&&event.document_revision===p.binding.work.revision&&p.binding.feedback.sequence<event.sequence&&!c.consumed_phase_feedback?.includes(p.binding.feedback.event_id)&&(p.adopted_decision_event_id!==undefined||c.model_calls<c.model_call_limit));
+        if(p.adopted_decision_event_id!==undefined){
+          const nested=c.conversation;
+          requireTransition(nested&&nested.conversation_id===p.adopted_conversation_id&&nested.active_decision?.event_id===p.adopted_decision_event_id&&["revise_document","submit_review"].includes(nested.active_decision.type)&&!nested.active_action&&!nested.active_request&&nested.binding.message_event_id===p.binding.feedback.event_id&&nested.binding.work_digest===p.binding.work.digest&&nested.binding.model_digest===p.binding.model_digest);
+          c.consumed_conversations.push(nested.binding.message_event_id);delete c.conversation;
+        }else{requireTransition(!c.conversation&&p.adopted_conversation_id===undefined);c.model_calls++;}
+        c.phase_feedback={request_event_id:event.event_id,binding:p.binding,status:"unknown"};break;
+      }
+      case "phase.feedback.decision": {
+        const slot=c.phase_feedback;
+        requireTransition(slot&&slot.request_event_id===p.request_event_id&&slot.status==="unknown"&&!slot.decision&&event.document_revision===slot.binding.work.revision&&event.stage==="rough_cut");
+        slot.decision={event_id:event.event_id,type:p.decision.type};slot.status="decided";break;
+      }
+      case "phase.feedback.application": {
+        const slot=c.phase_feedback;
+        requireTransition(slot&&slot.request_event_id===p.request_event_id&&slot.status==="decided"&&slot.decision?.event_id===p.decision_event_id&&slot.decision.type!=="reply"&&!slot.application&&c.tool_calls<c.tool_call_limit&&event.document_revision===slot.binding.work.revision&&event.stage==="rough_cut");
+        c.tool_calls++;slot.application={event_id:event.event_id,operation_id:p.operation_id};slot.status="applying";break;
+      }
+      case "phase.feedback.observation": {
+        const slot=c.phase_feedback;
+        requireTransition(slot&&slot.request_event_id===p.request_event_id&&slot.application?.operation_id===p.operation_id&&["applying","unknown"].includes(slot.status));
+        slot.status=p.status==="succeeded"?"applied":p.status;
+        if(p.status==="succeeded"){slot.application.receipt_revision=p.receipt_revision!;slot.result_document_revision=event.document_revision;}
+        if(p.status==="failed")slot.result_document_revision=event.document_revision;
+        break;
+      }
+      case "phase.feedback.unknown": {
+        const slot=c.phase_feedback;requireTransition(slot&&slot.request_event_id===p.request_event_id&&["unknown","applying"].includes(slot.status));slot.status="unknown";const reservation=c.execution_time?.reservations.find(item=>item.call_event_id===(slot.application?.event_id??slot.request_event_id));if(reservation)reservation.retained=true;break;
+      }
+      case "phase.feedback.failure": {
+        const slot=c.phase_feedback;requireTransition(slot&&slot.request_event_id===p.request_event_id&&!slot.application);
+        c.consumed_phase_feedback=[...(c.consumed_phase_feedback??[]),slot.binding.feedback.event_id];delete c.phase_feedback;break;
+      }
+      case "phase.feedback.response": {
+        const slot=c.phase_feedback;
+        requireTransition(slot&&slot.request_event_id===p.request_event_id&&slot.decision?.event_id===p.decision_event_id&&(slot.decision.type==="reply"&&slot.status==="decided"||["applied","failed"].includes(slot.status))&&event.document_revision===(slot.result_document_revision??slot.binding.work.revision));
+        c.consumed_phase_feedback=[...(c.consumed_phase_feedback??[]),slot.binding.feedback.event_id];delete c.phase_feedback;break;
+      }
+      case "auxiliary.model.reserve": {
+        const action=lane.active_action;
+        requireTransition((!c.conversation||nested)&&action !== undefined && lane.active_decision?.type === "command" &&
+          action.event_id === p.action_event_id && action.operation_id === p.operation_id &&
+          action.document_revision === event.document_revision && action.stage === event.stage &&
+          c.model_calls < c.model_call_limit);
+        c.model_calls++;
+        break;
+      }
+      case "model.request":
+        requireTransition(idle && (!c.conversation || nested) && c.model_calls < c.model_call_limit);
+        c.model_calls++;
+        if(nested)delete c.conversation!.response;
+        lane.active_request = { event_id: event.event_id, status: "unknown", document_revision: event.document_revision, stage: event.stage };
+        break;
+      case "model.decision": case "model.failure": case "model.unknown": case "model.retry": {
+        const request = lane.active_request;
+        requireTransition(request !== undefined && request.event_id === p.request_event_id);
+        if (p.type === "model.decision") {
+          requireTransition(event.document_revision === request.document_revision && event.stage === request.stage);
+          lane.active_decision = { event_id: event.event_id, action_status: "pending", type: p.decision.type, document_revision: event.document_revision, stage: event.stage };
+        }
+        if(p.type==="model.unknown"){const reservation=c.execution_time?.reservations.find(item=>item.call_event_id===p.request_event_id);if(reservation)reservation.retained=true;}
+        if (p.type !== "model.unknown") delete lane.active_request;
+        break;
+      }
+      case "action.intent": {
+        const decision = lane.active_decision;
+        requireTransition(
+          !lane.active_action && decision !== undefined && decision.event_id === p.decision_event_id &&
+          decision.type !== "reply" && decision.action_status === "pending" &&
+          c.tool_calls < c.tool_call_limit &&
+          decision.document_revision === event.document_revision && decision.stage === event.stage,
+        );
+        c.tool_calls++;
+        lane.active_action = { event_id: event.event_id, operation_id: p.operation_id, decision_event_id: p.decision_event_id, document_revision: event.document_revision, stage: event.stage };
+        break;
+      }
+      case "application.receipt": case "action.observation":
+        if(p.type==="application.receipt"&&nested&&lane.active_decision?.type==="revise_document")c.conversation!.revision_receipt=p.receipt_revision;
+        requireTransition(lane.active_action !== undefined && lane.active_action.event_id === p.action_event_id && lane.active_action.operation_id === p.operation_id);
+        if(p.type==="action.observation"&&["unknown","running"].includes(p.status)){const reservation=c.execution_time?.reservations.find(item=>item.call_event_id===p.action_event_id);if(reservation)reservation.retained=true;}
+        if (p.type === "action.observation" && (p.status === "succeeded" || p.status === "failed")) {
+          requireTransition(lane.active_decision !== undefined&&!c.phase_feedback&&(!c.conversation||nested));
+          delete lane.active_action;
+          lane.active_decision.action_status = "completed";
+        }
+        break;
+      case "assistant.response":
+        requireTransition(
+          lane.active_decision !== undefined && lane.active_decision.event_id === p.decision_event_id &&
+          (lane.active_decision.type === "reply" || lane.active_decision.action_status === "completed") &&
+          !lane.active_action,
+        );
+        if(nested)c.conversation!.response={event_id:event.event_id,decision_event_id:p.decision_event_id,type:lane.active_decision!.type};
+        delete lane.active_decision;
+        break;
+    }
+  }
+  return creationJournalHeadSchema.parse({
+    schema_version: 1, task_session_id: event.task_session_id,
+    revision: (head?.revision ?? 0) + 1, event_count: event.sequence + 1,
+    ...(continuation ? { continuation } : {}),
+  });
+}

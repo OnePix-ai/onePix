@@ -10,7 +10,7 @@ import {
 } from "@onepix/pipelines";
 import { describe, expect, it, vi } from "vitest";
 
-const TASK_ID = "task_digital_human_planning";
+const TASK_ID = "task_digital_human_product_entry";
 const TEXT_SELECTION = {
   model_id: "text-model",
   profile_id: "provider_profile_01j00000000000000000000001",
@@ -176,6 +176,7 @@ describe("Digital Human script resolution", () => {
 
     expect(result.resolved_script).toBe("Generated product narration.");
     expect(productScript).toHaveBeenCalledWith({
+      task_id: TASK_ID,
       max_output_tokens: 8_192,
       prompt: digitalHumanProductScriptPrompt({
         product_name: "OnePix Camera",

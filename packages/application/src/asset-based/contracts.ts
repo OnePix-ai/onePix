@@ -1,3 +1,5 @@
+import { productionPhasePolicySchema } from "../creation/production-phase-policy.js";
+import { pipelineAuthoringSchema } from "../creation/pipeline-authoring.js";
 import {
   resourceRefSchema,
   templateBundleRefSchema,
@@ -145,7 +147,9 @@ export const assetBasedDraftInputSchema = z.object({
   execution: draftExecutionSchema.optional(),
   intent: boundedText(maxIntentCodePoints).optional(),
   schema_version: z.literal(2),
-  speech: draftSpeechSchema,
+  authoring: pipelineAuthoringSchema.optional(),
+  production_phase: productionPhasePolicySchema.optional(),
+  speech: draftSpeechSchema.nullable().optional(),
   target_duration_seconds: z.number().int().min(15).max(120).optional(),
   template: templateBundleRefSchema.optional(),
   template_params: standardSafeJsonRecordSchema.optional(),
@@ -162,7 +166,9 @@ const rawAssetBasedInputSchema = z.object({
   execution: normalizedExecutionSchema,
   intent: boundedText(maxIntentCodePoints),
   schema_version: z.literal(2),
-  speech: normalizedSpeechSchema,
+  authoring: pipelineAuthoringSchema.optional(),
+  production_phase: productionPhasePolicySchema.optional(),
+  speech: normalizedSpeechSchema.nullable(),
   target_duration_seconds: z.number().int().min(15).max(120),
   template: templateBundleRefSchema,
   template_params: standardSafeJsonRecordSchema.nullable(),
@@ -170,11 +176,13 @@ const rawAssetBasedInputSchema = z.object({
   title: boundedText(maxTitleCodePoints),
   video_fps: z.literal(30),
 }).strict().superRefine((value, context) => {
+  if ((value.authoring?.narration !== false) !== (value.speech !== null) || value.animation.mode === "provider" && value.animation.parameters.use_narration_audio_as_driving_audio === true && !value.speech) context.addIssue({ code: "custom", message: "Narration and animation driving audio require an exact speech selection" });
   const owner = value.assets[0]?.resource.task_id;
   const references = [
     ...value.assets.map((asset) => asset.resource),
+    ...(value.authoring?.effect_tracks ?? []).flatMap(track => track.clips.map(clip => clip.source)),
     value.bgm.music,
-    value.speech.reference_audio,
+    value.speech?.reference_audio ?? null,
   ].filter((reference) => reference !== null);
   for (const reference of references) {
     if (reference.task_id !== owner) {
