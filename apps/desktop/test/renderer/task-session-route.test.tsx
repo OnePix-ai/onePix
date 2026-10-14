@@ -545,6 +545,37 @@ describe("TaskSessionRoute", () => {
     expect(settings.querySelector(".collapsible-settings__panel")).toBeNull();
   });
 
+  it("renders the selected project name instead of its internal id", async () => {
+    const projectId = `project_${"p".repeat(26)}` as const;
+    const projectDetail: TaskSessionDetailViewV1 = {
+      ...detail(),
+      output_policy: "project",
+      project_id: projectId,
+    };
+    const api = {
+      agent: availableAgentApi(),
+      taskResources: taskResourceApi(),
+      project: {
+        list: vi.fn(async () => [{
+          availability: "available" as const,
+          display_name: "一素",
+          project_id: projectId,
+          revision: 1,
+          schema_version: 1 as const,
+        }]),
+      },
+      taskSession: {
+        get: vi.fn(async () => projectDetail),
+        subscribe: vi.fn(() => () => undefined),
+      },
+    } as unknown as OnePixApi;
+    renderTaskRoute(api);
+
+    const settings = await screen.findByRole("group", { name: "任务设置" });
+    expect(await within(settings).findByText("一素")).toBeDefined();
+    expect(within(settings).queryByText(projectId)).toBeNull();
+  });
+
   it("restores persisted turns, folds process details in the reply, and uses one Start control", async () => {
     const { generate, onChanged, send } = renderRoute();
     expect(await screen.findByText("你希望画风偏卡通还是写实？")).toBeDefined();

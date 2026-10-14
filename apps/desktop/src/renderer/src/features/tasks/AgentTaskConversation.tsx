@@ -264,7 +264,7 @@ export function AgentTaskConversation({
       )}
       <div className="agent-composer task-session-composer" role="group" aria-label={t("agent.composer.label")}>
         <div className="agent-composer__body">
-          <TaskSettingsSummary detail={detail} />
+          <TaskSettingsSummary detail={detail} projectApi={api.project} />
           {revisePlanAfterMessage ? <p role="status">{t("taskSession.planRevisionRequested")}</p> : null}
           <label className="field-label" htmlFor="task-session-message">
             <span>{t("taskSession.message.label")}</span>
@@ -354,13 +354,44 @@ function TurnFailure({ failure }: { readonly failure: TaskConversationFailure })
   );
 }
 
-function TaskSettingsSummary({ detail }: { readonly detail: TaskSessionDetailViewV1 }): React.JSX.Element {
+function TaskSettingsSummary({
+  detail,
+  projectApi,
+}: {
+  readonly detail: TaskSessionDetailViewV1;
+  readonly projectApi: Pick<OnePixApi["project"], "list">;
+}): React.JSX.Element {
   const { t } = useI18n();
+  const projectId = detail.project_id;
+  const [resolvedProject, setResolvedProject] = useState<{
+    readonly displayName: string;
+    readonly projectId: string;
+  }>();
+  useEffect(() => {
+    if (projectId === undefined) return;
+    let active = true;
+    void projectApi.list().then(
+      (projects) => {
+        if (!active) return;
+        const project = projects.find(({ project_id }) => project_id === projectId);
+        if (project !== undefined) {
+          setResolvedProject({ displayName: project.display_name, projectId });
+        }
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [projectApi, projectId]);
+  const projectLabel = projectId === undefined
+    ? t("workspace.newTask.summaryNoProject")
+    : resolvedProject?.projectId === projectId ? resolvedProject.displayName : projectId;
   return (
     <TaskSettingsStatus
       displayTitle={detail.display_title}
       outputPolicy={detail.output_policy}
-      projectLabel={detail.project_id ?? t("workspace.newTask.summaryNoProject")}
+      projectLabel={projectLabel}
     />
   );
 }

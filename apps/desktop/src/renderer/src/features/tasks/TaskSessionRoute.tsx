@@ -67,7 +67,10 @@ export function TaskSessionRoute({
   const failureOwnedByConversation = detail.kind === "agent" &&
     latestConversationEvent?.payload.type === "assistant.failure";
   return (
-    <section className="task-session-route" data-task-session-id={taskSessionId}>
+    <section
+      className={`task-session-route task-session-route--${detail.kind}`}
+      data-task-session-id={taskSessionId}
+    >
       <header className="task-session-header">
         <div>
           <p className="section-kicker">{t(detail.kind === "agent" ? "taskSession.kind.agent" : "taskSession.kind.manual")}</p>

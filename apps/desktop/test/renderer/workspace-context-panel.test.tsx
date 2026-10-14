@@ -355,6 +355,30 @@ describe("WorkspaceContextPanel", () => {
     expect(receive).not.toHaveBeenCalled();
   });
 
+  it("does not offer an Agent context reference for unsupported video files", async () => {
+    const receive = vi.fn<(document: AgentDocumentViewV1) => void>();
+    const target: TaskFileReferenceTarget = { kind: "agent", receive, planning: { workspace: { display_title: "Video source", output_policy: "project", project_id: PROJECT_ID } } };
+    const api = apiHarness().project;
+    const videoNode = node("v", "参考视频.mp4", "video/mp4");
+    render(localized(
+      <WorkspaceContextPanel
+        api={api}
+        available
+        initialSelection={videoNode}
+        onCollapse={() => undefined}
+        referenceTarget={target}
+        scope={SCOPE}
+        scopeRevision={7}
+      />,
+    ));
+
+    const reference = await screen.findByRole("button", { name: "引用到 Agent 上下文" });
+    expect((reference as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(reference);
+    expect(api.referenceFileForAgent).not.toHaveBeenCalled();
+    expect(receive).not.toHaveBeenCalled();
+  });
+
   it("discards a reference completion after the active task target changes", async () => {
     const pending = deferred<Awaited<ReturnType<OnePixApi["project"]["referenceFile"]>>>();
     const api = apiHarness().project;
@@ -478,18 +502,30 @@ it("keeps two real paginated branches usable while Main creates the first owner 
       authenticate: async request => ({ scope, operation_id: hash(request.action_id), lease_id: "project_00000000000000000000000000", grant: { schema_version: 1, grant_id: "grant_tree", root_id: "root_global", root_identity: identity.root_identity, root_revision: identity.revision, task_id: ownerId, session_id: "creation_tree", readable_prefixes: [""], writable_prefixes: ["A", `onepix-output/${ownerId}`], operations: ["write"], expires_at: "2050-01-01T00:00:00.000Z", revision: 0, max_operations: 8, max_bytes: 1024 } }),
       changed: (_scope, paths) => { for (const listener of listeners) listener(paths); },
       native: { lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => ({ schema_version: 1, operation_id: input.operation_id, binding_sha256: input.binding_sha256, status: "missing", sha256: null, byte_count: 0 }), mutate: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceMutation, admit: () => Promise<void>) => { await admit(); if (input.operation === "mkdir") await mkdir(join(root, input.path)); else await writeFile(join(root, input.path), input.text!); return { schema_version: 1, operation_id: input.operation_id, binding_sha256: input.binding_sha256, status: "committed", sha256: input.text ? hash(input.text) : null, byte_count: input.text?.length ?? 0 }; } } as never });
-    const api = { ...apiHarness().project, listFiles: (value: WorkspaceFileScopeV1, parent: string | null, cursor: string | null) => files.list({ scope: value, parent_node_id: parent, cursor }), onFilesChanged: (_scope: WorkspaceFileScopeV1, listener: (paths?: readonly string[]) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
+    const listings: Promise<unknown>[] = [];
+    const settleListings = () => act(async () => { await Promise.all(listings); });
+    const api = { ...apiHarness().project, listFiles: (value: WorkspaceFileScopeV1, parent: string | null, cursor: string | null) => {
+      const request = files.list({ scope: value, parent_node_id: parent, cursor });
+      listings.push(request);
+      return request;
+    }, onFilesChanged: (_scope: WorkspaceFileScopeV1, listener: (paths?: readonly string[]) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
     render(localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={scope} />));
     for (const folder of ["A", "B", "onepix-output"]) await userEvent.click(await screen.findByRole("button", { name: folder }));
+    // Native reads have their own deadline; inspect the DOM after those exact requests settle.
+    await settleListings();
     await waitFor(() => expect(screen.getAllByRole("button", { name: "加载更多" })).toHaveLength(2));
     const before = await files.statRelative({ scope, relative_path: "onepix-output" });
     await act(async () => { await host.execute({ session_id: "creation_tree", action_id: "change_a", command: { schema_version: 1, root_id: "root_global", operation: "write", path: "A/000.txt", text: "changed", expected_sha256: hash("text") } }, new AbortController().signal); });
+    await settleListings();
     await waitFor(() => expect(screen.getAllByRole("button", { name: "加载更多" })).toHaveLength(2));
     await userEvent.click(screen.getAllByRole("button", { name: "加载更多" })[1]!);
+    await settleListings();
     expect(await screen.findByRole("button", { name: "200.txt" })).toBeDefined();
     await act(async () => { await host.execute({ session_id: "creation_tree", action_id: "first_owner", command: { schema_version: 1, root_id: "root_global", operation: "write", path: `onepix-output/${ownerId}/notes.txt`, text: "notes", expected_sha256: null } }, new AbortController().signal); });
+    await settleListings();
     expect((await files.statRelative({ scope, relative_path: "onepix-output" })).node.node_id).toBe(before.node.node_id);
     await userEvent.click(await screen.findByRole("button", { name: ownerId }));
+    await settleListings();
     expect(await screen.findByRole("button", { name: "notes.txt" })).toBeDefined();
     expect(screen.getByRole("button", { name: "B" }).getAttribute("aria-expanded")).toBe("true");
   } finally { cleanup(); await rm(root, { recursive: true, force: true }); }
