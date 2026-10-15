@@ -1,13 +1,33 @@
 import { ChevronDown, KeyRound, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import type { SearchConnectorId, SearchConnectorSettingsViewV1 } from "@onepix/contracts";
+import type {
+  SearchConnectorFailureCode,
+  SearchConnectorId,
+  SearchConnectorSettingsViewV1,
+  SearchConnectorTestResultV1,
+} from "@onepix/contracts";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey } from "../../localization/core.js";
 import { CREDENTIAL_MASK } from "./credential-mask.js";
 
 type SearchApi = NonNullable<OnePixApi["searchConnectors"]>;
-type ConnectorStatus = "connected" | "failed" | undefined;
+type ConnectorStatus = SearchConnectorTestResultV1 | undefined;
+
+const failureMessages: Readonly<Record<SearchConnectorFailureCode, MessageKey>> = {
+  billing: "settings.search.billingOrQuota",
+  forbidden: "settings.search.forbidden",
+  invalid_credential: "settings.search.invalidCredential",
+  invalid_response: "settings.search.invalidResponse",
+  network: "settings.search.networkOrTimeout",
+  quota: "settings.search.billingOrQuota",
+  rate_limited: "settings.search.rateLimited",
+  timeout: "settings.search.networkOrTimeout",
+  unavailable: "settings.search.connectionFailed",
+  unsafe_url: "settings.search.invalidResponse",
+  upstream: "settings.search.upstreamUnavailable",
+};
 
 function connectorName(id: SearchConnectorId): string {
   return id === "exa" ? "Exa" : "Tavily";
@@ -87,9 +107,12 @@ export function SearchConnectorSettings({ api }: { readonly api: SearchApi }): R
     setBusy(id);
     try {
       const result = await api.test(id);
-      setStatus((current) => ({ ...current, [id]: result.status }));
+      setStatus((current) => ({ ...current, [id]: result }));
     } catch {
-      setStatus((current) => ({ ...current, [id]: "failed" }));
+      setStatus((current) => ({
+        ...current,
+        [id]: { connector_id: id, error_code: "unavailable", schema_version: 1, status: "failed" },
+      }));
     } finally {
       setBusy(undefined);
     }
@@ -190,6 +213,7 @@ export function SearchConnectorSettings({ api }: { readonly api: SearchApi }): R
               {configured.map((connector) => {
                 const displayName = connectorName(connector.id);
                 const expanded = expandedId === connector.id;
+                const connectionStatus = status[connector.id];
                 return (
                   <li
                     className="search-connector-row provider-row"
@@ -279,10 +303,10 @@ export function SearchConnectorSettings({ api }: { readonly api: SearchApi }): R
                             onClick={() => void remove(connector.id)}
                             type="button"
                           >{t("settings.search.remove")}</button>
-                          {status[connector.id] === "connected"
+                          {connectionStatus?.status === "connected"
                             ? <span className="success-text" role="status">{t("settings.search.connected")}</span>
-                            : status[connector.id] === "failed"
-                            ? <span className="error-text" role="alert">{t("settings.search.connectionFailed")}</span>
+                            : connectionStatus?.status === "failed"
+                            ? <span className="error-text" role="alert">{t(failureMessages[connectionStatus.error_code])}</span>
                             : null}
                         </div>
                       </div>

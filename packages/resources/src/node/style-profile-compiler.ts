@@ -114,6 +114,10 @@ function layoutRegions(profile: StyleProfileBody, scene: StyleSceneInput, rules:
     const id = scene.layout.id;
     recipe = profile.layout_recipes.find(candidate => candidate.id === id);
     if (!recipe) throw new TypeError("Requested style recipe is unavailable");
+  } else {
+    // The new source body explicitly opts in. Existing optional recipes retain
+    // their original automatic behavior and cached projection identity.
+    recipe = profile.layout_recipes.find(candidate => candidate.id === "onepix.authored-layout-v1");
   }
   const { width, height } = scene.output;
   if (!recipe) {

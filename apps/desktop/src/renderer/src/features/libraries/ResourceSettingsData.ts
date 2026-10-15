@@ -20,6 +20,8 @@ export type SettingsRecord = {
   skill_trial_issues?:readonly string[];
   body: MemoryResourceBody | KnowledgeResourceBody | SkillResourceBody | StyleProfileBody;
 };
+type SettingsCatalogPage = { scopeIndex: number; cursor?: ResourceCatalogCursor };
+type SettingsPagination = { api: OnePixApi["taskResources"]; identity: string; pages: SettingsCatalogPage[]; index: number };
 export const resourceIdentityKey = (ref: ResourceIdentity) => JSON.stringify([ref.kind, ref.scope, ref.id]);
 export const settingsTarget = (scope: ResourceScope): SettingsResourceRequest["target"] => scope.kind === "project" ? {
   kind: "workspace",
@@ -64,7 +66,7 @@ export async function readSettingsBody(api: OnePixApi["taskResources"], ref: Res
   }
   throw Error("recovery_required");
 }
-export function useSettingsResources(props: ResourceSettingsProps, kind: "knowledge" | "memory" | "skill" | "style", scopeFilter: SettingsScopeFilter, query: string, lifecycle: "live" | "trashed" | "all") {
+export function useSettingsResources(props: ResourceSettingsProps, kind: "knowledge" | "memory" | "skill" | "style", scopeFilter: SettingsScopeFilter, query: string, lifecycle: "live" | "trashed" | "all", filterIdentity = "") {
   const {
     api,
     utilityReady,
@@ -82,6 +84,8 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     project_id: scopeFilter.slice(8)
   }]);
   const scopes = useMemo<ResourceScope[]>(() => JSON.parse(scopesKey), [scopesKey]);
+  const currentIdentity = `${scopesKey}:${kind}:${query}:${lifecycle}:${filterIdentity}`;
+  const firstPage = useMemo<SettingsCatalogPage>(() => ({ scopeIndex: 0 }), [currentIdentity]);
   const [records, setRecords] = useState<SettingsRow[]>([]);
   const [detail, setDetail] = useState<SettingsRecord>();
   const [recoveredEffect, setRecoveredEffect] = useState<Extract<SettingsResourceValue, {kind:"effect_status"}>>();
@@ -91,14 +95,14 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
   const selectedRef=useRef(selected);selectedRef.current=selected;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
+  const [catalogError, setCatalogError] = useState<string>();
   const [refreshCount, setRefreshCount] = useState(0);
-  const [page, setPage] = useState<{
-    scopeIndex: number;
-    cursor?: ResourceCatalogCursor;
-  }>({
-    scopeIndex: 0
-  });
-  const [nextPage, setNextPage] = useState<typeof page>();
+  const [pagination, setPagination] = useState<SettingsPagination>(() => ({ api, identity: currentIdentity, pages: [firstPage], index: 0 }));
+  // Resolve changed filters to page one during render, before any request can reuse an old cursor.
+  const currentPagination = pagination.api === api && pagination.identity === currentIdentity ? pagination : { api, identity: currentIdentity, pages: [firstPage], index: 0 };
+  const page = currentPagination.pages[currentPagination.index]!;
+  const [nextPage, setNextPage] = useState<{ api: OnePixApi["taskResources"]; identity: string; from: SettingsCatalogPage; page: SettingsCatalogPage }>();
+  const catalogBusy = useRef(false);
   const [pending, setPending] = useState<{
     scope: ResourceScope;
     action: SettingsResourceAction;
@@ -114,7 +118,6 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
   const readGeneration = useRef(0),
     contextEpoch = useRef(0),
     activeRequest = useRef<symbol | undefined>(undefined);
-  const currentIdentity = `${scopesKey}:${kind}:${query}:${lifecycle}`;
   const identityRef = useRef({
     api,
     currentIdentity
@@ -126,12 +129,19 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
       currentIdentity
     };
   }
+  const resetScopePage = useCallback(() => {
+    setNextPage(undefined);
+    setPagination(current => {
+      if (current.api !== api || current.identity !== currentIdentity) return { api, identity: currentIdentity, pages: [firstPage], index: 0 };
+      const scopeIndex = current.pages[current.index]!.scopeIndex;
+      const earlierScopes = current.pages.slice(0, current.index + 1).filter(location => location.scopeIndex < scopeIndex);
+      return { api, identity: currentIdentity, pages: [...earlierScopes, { scopeIndex }], index: earlierScopes.length };
+    });
+  }, [api, currentIdentity, firstPage]);
   const refresh = useCallback(() => {
-    setPage(current => current.cursor ? {
-      scopeIndex: current.scopeIndex
-    } : current);
+    resetScopePage();
     setRefreshCount(value => value + 1);
-  }, []);
+  }, [resetScopePage]);
   const initialMount = useRef(true);
   useEffect(() => {
     if (initialMount.current) {
@@ -142,16 +152,16 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     setDetail(undefined);
     setRecoveredEffect(undefined);
     setSelected(undefined);
-    setPage({
-      scopeIndex: 0
-    });
+    setPagination({ api, identity: currentIdentity, pages: [firstPage], index: 0 });
+    setNextPage(undefined);
     setPending([]);
     setImports([]);
     setAwaitingReceipt(undefined);
     setError(undefined);
+    setCatalogError(undefined);
     activeRequest.current = undefined;
     setSubmitting(false);
-  }, [api, currentIdentity]);
+  }, [api, currentIdentity, firstPage]);
   useEffect(() => {
     const generation = ++readGeneration.current,
       epoch = contextEpoch.current;
@@ -161,12 +171,16 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
       if (stopped || generation !== readGeneration.current || epoch !== contextEpoch.current) throw Error("stale_settings_request");
     };
     if (!utilityReady) {
+      catalogBusy.current = false;
       setLoading(false);
       return;
     }
+    catalogBusy.current = true;
+    setNextPage(undefined);
     setLoading(true);
     const scope = scopes[page.scopeIndex];
     if (!scope) {
+      catalogBusy.current = false;
       setLoading(false);
       return;
     }
@@ -184,6 +198,14 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
       });
       check();
       if (value.kind !== "list") throw Error("recovery_required");
+      const continuation = value.page.next_cursor;
+      if (continuation && (
+        JSON.stringify(continuation.scope) !== JSON.stringify(scope) ||
+        continuation.offset <= value.page.offset ||
+        continuation.query_digest !== value.page.query_digest ||
+        continuation.system_inventory_digest !== value.page.system_inventory_digest ||
+        continuation.catalog_revision !== value.page.catalog_revision
+      )) throw Error("cursor_invalid");
       revision = value.page.catalog_revision;
       systemDigest = value.page.system_inventory_digest;
       if (value.page.items.length > 32) throw Error("recovery_required");
@@ -224,24 +246,27 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
         running: operation.running,
         ...(operation.effect_operation_id ? { effectOperationId: operation.effect_operation_id } : {})
       }] : []);
+      setCatalogError(undefined);
       setRecords(rows);
-      setNextPage(value.page.next_cursor ? {
+      const followingPage = continuation ? {
         scopeIndex: page.scopeIndex,
-        cursor: value.page.next_cursor
+        cursor: continuation
       } : page.scopeIndex + 1 < scopes.length ? {
         scopeIndex: page.scopeIndex + 1
-      } : undefined);
+      } : undefined;
+      setNextPage(followingPage ? { api, identity: currentIdentity, from: page, page: followingPage } : undefined);
       setSelected(previous => previous ?? (rows[0] ? resourceIdentityKey(rows[0].descriptor.ref) : undefined));
     };
     void load().catch(failure => {
       if (!stopped && generation === readGeneration.current && epoch === contextEpoch.current) {
-        setError(String(failure));
-        if (page.cursor && /cursor_(invalid|expired)/u.test(String(failure))) setPage({
-          scopeIndex: page.scopeIndex
-        });
+        setCatalogError(String(failure));
+        if (page.cursor && /cursor_(invalid|expired)/u.test(String(failure))) resetScopePage();
       }
     }).finally(() => {
-      if (!stopped && generation === readGeneration.current && epoch === contextEpoch.current) setLoading(false);
+      if (!stopped && generation === readGeneration.current && epoch === contextEpoch.current) {
+        catalogBusy.current = false;
+        setLoading(false);
+      }
     });
     const timer = setInterval(() => {
       if (polling || revision === undefined || stopped) return;
@@ -253,9 +278,6 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
         check();
         if (value.kind !== "changes") throw Error("recovery_required");
         if (value.page.catalog_revision > revision! || value.page.system_inventory_digest !== systemDigest) {
-          setPage(current => ({
-            scopeIndex: current.scopeIndex
-          }));
           refresh();
         }
       }).then(async () => {
@@ -272,10 +294,8 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
         }] : []);
       }).catch(failure => {
         if (!stopped && epoch === contextEpoch.current) {
-          setError(String(failure));
-          if (/cursor_(invalid|expired)/u.test(String(failure))) setPage(current => ({
-            scopeIndex: current.scopeIndex
-          }));
+          setCatalogError(String(failure));
+          if (/cursor_(invalid|expired)/u.test(String(failure))) resetScopePage();
         }
       }).finally(() => {
         polling = false;
@@ -285,7 +305,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
       stopped = true;
       clearInterval(timer);
     };
-  }, [api, currentIdentity, utilityReady, refreshCount, scopes, kind, query, lifecycle, page, refresh]);
+  }, [api, currentIdentity, utilityReady, refreshCount, scopes, kind, query, lifecycle, page, refresh, resetScopePage]);
   const [detailRefresh, setDetailRefresh] = useState(0);
   useEffect(() => {
     if (!selected || !utilityReady) return;
@@ -460,7 +480,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     selected,
     select: setSelected,
     loading,
-    error: selected && recoveryUnsafe[selected] ? recoveryUnsafe[selected] : error,
+    error: selected && recoveryUnsafe[selected] ? recoveryUnsafe[selected] : error ?? catalogError,
     setError,
     refresh,
     pending,
@@ -469,12 +489,25 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     settling: awaitingReceipt !== undefined,
     mutate,
     identity: currentIdentity,
-    next: nextPage ? () => setPage(nextPage) : undefined,
+    pageNumber: currentPagination.index + 1,
+    previous: currentPagination.index > 0 ? () => {
+      if (catalogBusy.current || submitting || awaitingReceipt) return;
+      catalogBusy.current = true;
+      setLoading(true);
+      setNextPage(undefined);
+      setPagination(current => ({ ...current, index: current.index - 1 }));
+    } : undefined,
+    next: nextPage?.api === api && nextPage.identity === currentIdentity && nextPage.from === page ? () => {
+      if (catalogBusy.current || submitting || awaitingReceipt) return;
+      catalogBusy.current = true;
+      setLoading(true);
+      setNextPage(undefined);
+      setPagination({ api, identity: currentIdentity, pages: [...currentPagination.pages.slice(0, currentPagination.index + 1), nextPage.page], index: currentPagination.index + 1 });
+    } : undefined,
     restart: () => {
-      setPage({
-        scopeIndex: 0
-      });
-      refresh();
+      setPagination({ api, identity: currentIdentity, pages: [firstPage], index: 0 });
+      setNextPage(undefined);
+      setRefreshCount(value => value + 1);
     }
   };
 }

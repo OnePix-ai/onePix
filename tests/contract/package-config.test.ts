@@ -1299,6 +1299,14 @@ describe("desktop package configuration", () => {
         to: "compiled-skills",
       },
       {
+        from: "../../resources/knowledge",
+        to: "knowledge",
+      },
+      {
+        from: "../../resources/agent-resource-examples.v1.json",
+        to: "agent-resource-examples.v1.json",
+      },
+      {
         filter: ["THIRD_PARTY_NOTICES.md", "third-party.cdx.json"],
         from: "../../resources/third-party/release",
         to: "licenses",

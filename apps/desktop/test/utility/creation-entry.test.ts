@@ -782,7 +782,7 @@ it("refuses authentic admission against standalone completion without artifact o
 });
 
 it("prepares fresh direct admission through production Access only after immutable original publication",async()=>{
- const {packagedCreationFixture}=await import("./packaged-creation-fixture.js"),f=await packagedCreationFixture();let passed=false;
+ const {packagedCreationFixture}=await import("./packaged-creation-fixture.js"),f=await packagedCreationFixture({realRender:true});let passed=false;
  try{
   const task_id=`task_${"d".repeat(26)}`;await f.workspace(task_id);
   const style=(await f.sources.inventory.headers()).find(item=>item.metadata.ref.id==="onepix.1080x1920.image-default")!.metadata.ref;
@@ -790,10 +790,10 @@ it("prepares fresh direct admission through production Access only after immutab
   await f.entry.start(task_id,request);
   const admission=(await f.entry.originalAdmission(task_id))!,state=(await f.entry.sessions.get(admission.task_session_id))!;
   expect(admission.source.kind).toBe("direct");expect(admission.document.resource_bindings).toEqual([{ref:style}]);expect(state.operations[0]!.resource_versions).toEqual(admission.document.resource_bindings);expect(state.session.confirmations).toEqual([]);
-  expect(f.stats().renders).toBeGreaterThan(0);expect(f.stats().calls).toBe(1);const count=f.stats();
+  expect(f.stats().renders).toBeGreaterThan(0);expect(f.nativeCaptures()).toBe(2);expect(f.stats().calls).toBe(1);const count=f.stats();
   await f.entry.start(task_id,request);expect(f.stats()).toEqual(count);expect(await f.entry.admissions.get(admission.operation_id)).toEqual(admission);passed=true;
  }finally{await f.close(passed);}
-},60000);
+},150000);
 
 it("prepares genuine fresh batch child delegation through production Access and retains original unknown retry",async()=>{
  const {packagedCreationFixture}=await import("./packaged-creation-fixture.js"),f=await packagedCreationFixture();let passed=false;

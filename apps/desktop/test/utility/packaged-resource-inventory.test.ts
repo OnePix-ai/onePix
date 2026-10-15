@@ -10,6 +10,8 @@ import { type ResourceCatalogCursor, type ResourceIdentity } from "@onepix/domai
 import { loadCompiledAgentSkills } from "../../src/utility/agent/compiled-skills.js";
 import { loadPackagedCreationResources } from "../../src/utility/resources/packaged-inventory.js";
 import { canonicalAgentJson } from "../../../../packages/persistence/src/agent-record-file.js";
+import { prepareStyleScene, StyleFontLoader } from "@onepix/resources/node";
+import { styleProfileBodySchema } from "@onepix/domain";
 
 let fixtureRoot: string | undefined;
 function it(name: string, body: () => Promise<void>): void {
@@ -254,6 +256,68 @@ it("registers a visible neutral semantic style with exact system identity and no
   expect(source?.content.body).toMatchObject({ schema_version: 1, layout_recipes: [], guidance: { motion: { amount: "unspecified", transition: "unspecified" } } });
   expect(f.inventory.isSystemId("style", "onepix-neutral")).toBe(true);
   expect(source?.state.status.effective_ref).toBeNull();
+});
+
+it("renders the shipped film and wellness profiles with their authored colors and typography", async () => {
+  const { inventory } = await setup();
+  const headers = await inventory.headers();
+  const fonts = new StyleFontLoader({ packagedRoot: resolve("resources"), files: inventory.files });
+  const compiled: Awaited<ReturnType<typeof prepareStyleScene>>[] = [];
+  for (const id of ["onepix.1920x1080.image-film", "onepix.1080x1920.image-healing"]) {
+    const ref = headers.find(item => item.metadata.ref.id === id)!.metadata.ref;
+    const source = (await inventory.read(ref))!.content;
+    compiled.push(await prepareStyleScene(access, { metadata: source.metadata, body: styleProfileBodySchema.parse(source.body) }, {
+      schema_version: 1, task_id: `task_${"s".repeat(26)}`, shot_id: "preview",
+      output: { width: 1080, height: 1920 },
+      media: { schema_version: 1, id: `art_${"s".repeat(26)}`, task_id: `task_${"s".repeat(26)}`, kind: "image", digest: "a".repeat(64) },
+      title: "山河 · 一素", caption: "光影之间，看见故事。", layout: { kind: "automatic" },
+    }, fonts));
+  }
+  const css = (index: number, role: "title" | "caption") => new TextDecoder().decode(compiled[index]!.text_planes.find(plane => plane.role === role)!.files.find(file => file.record.path === "styles/text.css")!.bytes);
+  expect(compiled[0]!.background).toBe("#111716");
+  expect(css(0, "title")).toContain("color:#F8F9F7");
+  expect(css(0, "title")).toContain("font-size:68px");
+  expect(compiled[1]!.background).toBe("#F7F8F5");
+  expect(css(1, "title")).toContain("text-align:center");
+  expect(css(1, "title")).toContain("font-size:70px");
+  expect(css(0, "title")).not.toBe(css(1, "title"));
+});
+
+it("keeps the original named style source readable when its corrected current profile is selected", async () => {
+  const { inventory } = await setup();
+  const oldRef = { id: "onepix.1920x1080.image-film", kind: "style", scope, revision: 0,
+    digest: "cb0becf697670c2cf93c3946c6d118ec5026ef930025992a396f2cbc4310bcc3" } as const;
+  const current = (await inventory.headers()).find(item => item.metadata.ref.id === oldRef.id)!;
+  expect(current.metadata.ref.revision).toBe(1);
+  expect(current.metadata.ref.digest).not.toBe(oldRef.digest);
+  const original = await inventory.read(oldRef);
+  expect(original?.content.metadata.ref).toEqual(oldRef);
+  expect(styleProfileBodySchema.parse(original?.content.body).rules.colors.surface).toBe("#FFFFFF");
+  expect(original?.state.status.effective_ref).toBeNull();
+  expect(await inventory.read({ ...oldRef, digest: "f".repeat(64) })).toBeUndefined();
+});
+
+it("compiles every named packaged style to a usable and visually distinct scene", async () => {
+  const { inventory } = await setup();
+  const headers = (await inventory.headers()).filter(item => item.metadata.ref.kind === "style" && item.metadata.ref.id !== "onepix-neutral");
+  const fonts = new StyleFontLoader({ packagedRoot: resolve("resources"), files: inventory.files });
+  const signatures = new Set<string>();
+  for (const header of headers) {
+    const source = (await inventory.read(header.metadata.ref))!.content;
+    const prepared = await prepareStyleScene(access, { metadata: source.metadata, body: styleProfileBodySchema.parse(source.body) }, {
+      schema_version: 1, task_id: `task_${"s".repeat(26)}`, shot_id: "preview",
+      output: { width: 1080, height: 1920 },
+      media: { schema_version: 1, id: `art_${"s".repeat(26)}`, task_id: `task_${"s".repeat(26)}`, kind: "image", digest: "a".repeat(64) },
+      title: "山河 · 一素", caption: "光影之间，看见故事。", layout: { kind: "automatic" },
+    }, fonts);
+    expect(prepared.text_planes.map(plane => plane.role)).toEqual(["title", "caption"]);
+    const signature = hash({ background: prepared.background, media: prepared.media.rect,
+      text: prepared.text_planes.map(plane => new TextDecoder().decode(plane.files.find(file => file.record.path === "styles/text.css")!.bytes)),
+    });
+    expect(signatures.has(signature), header.metadata.name).toBe(false);
+    signatures.add(signature);
+  }
+  expect(signatures.size).toBe(31);
 });
 it("ships readable neutral captions for portrait video without changing custom typography",async()=>{
  const {inventory}=await setup();

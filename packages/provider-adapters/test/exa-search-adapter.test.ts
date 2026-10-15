@@ -49,8 +49,55 @@ describe("ExaSearchAdapter", () => {
     });
     expect(page).toMatchObject({
       provider_id: "exa",
-      results: [{ canonical_url: "https://example.com/a" }],
+      results: [{ canonical_url: "https://example.com/a", title: "Verified source" }],
     });
+  });
+
+  it.each([
+    ["empty", ""],
+    ["whitespace", " \t\n "],
+    ["null", null],
+    ["missing", undefined],
+  ])("uses the validated hostname for an Exa result with a %s title", async (_kind, title) => {
+    const adapter = resultAdapter({
+      text: "Verified source snippet",
+      ...(title === undefined ? {} : { title }),
+      url: "https://EXAMPLE.com/report#section",
+    });
+
+    const page = await adapter.search(searchRequest, new AbortController().signal);
+
+    expect(page.results).toEqual([{
+      canonical_url: "https://example.com/report",
+      published_at: null,
+      result_id: expect.stringMatching(/^source_[a-f0-9]{16}$/u),
+      snippet: "Verified source snippet",
+      title: "example.com",
+    }]);
+    expect(page.page_digest).toMatch(/^[a-f0-9]{64}$/u);
+  });
+
+  it.each([
+    { text: "snippet", title: 42, url: "https://example.com/report" },
+    { text: "snippet", title: false, url: "https://example.com/report" },
+    { text: "snippet", title: { title: "source" }, url: "https://example.com/report" },
+    { text: 42, title: "", url: "https://example.com/report" },
+    { text: "snippet", title: "", url: 42 },
+  ])("rejects malformed result field types: %j", async (result) => {
+    await expect(resultAdapter(result).search(searchRequest, new AbortController().signal))
+      .rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  it.each([
+    "http://example.com/report",
+    "https://user:password@example.com/report",
+    "https://example.com:8443/report",
+    "javascript:alert(1)",
+    "not a URL",
+  ])("rejects unsafe URLs even when the result title is empty: %s", async (url) => {
+    await expect(resultAdapter({ text: "snippet", title: "", url })
+      .search(searchRequest, new AbortController().signal))
+      .rejects.toMatchObject({ code: "unsafe_url" });
   });
 
   it("classifies the documented 429 response as rate limited", async () => {
@@ -77,3 +124,22 @@ describe("ExaSearchAdapter", () => {
     );
   });
 });
+
+const searchRequest = {
+  max_results: 1,
+  query: "onePix research",
+  safe_search: "strict" as const,
+  schema_version: 1 as const,
+};
+
+function resultAdapter(result: Readonly<Record<string, unknown>>): ExaSearchAdapter {
+  return new ExaSearchAdapter({
+    clock: { now: () => new Date("2026-09-01T00:00:00.000Z") },
+    credential: async () => "exa-fixture",
+    transport: {
+      async request() {
+        return { body: { results: [result] }, status: 200 };
+      },
+    },
+  });
+}

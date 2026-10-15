@@ -3850,6 +3850,7 @@ h3 {
 .search-connector-settings__heading {
   align-items: flex-start;
   display: flex;
+  flex-wrap: wrap;
   gap: 16px;
   justify-content: space-between;
   margin-bottom: 14px;
@@ -3894,7 +3895,7 @@ h3 {
 
 .search-connector-row__key .field-label {
   flex: 1 1 260px;
-  min-width: 160px;
+  min-width: 0;
 }
 
 .search-connector-row__editor {
@@ -3913,6 +3914,8 @@ h3 {
 
 .provider-settings__toolbar {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: flex-end;
   margin-bottom: 10px;
 }
@@ -3929,6 +3932,7 @@ h3 {
 .global-model-settings__heading {
   align-items: flex-start;
   display: flex;
+  flex-wrap: wrap;
   gap: 16px;
   justify-content: space-between;
 }
@@ -4198,6 +4202,7 @@ h3 {
 
 .provider-actions button {
   flex: 0 0 auto;
+  max-width: 100%;
 }
 
 .provider-managed-tools {
@@ -4232,15 +4237,15 @@ h3 {
 }
 
 .provider-test-button {
-  min-width: 104px;
+  min-width: 0;
 }
 
 .provider-refresh-button {
-  min-width: 164px;
+  min-width: 0;
 }
 
 .provider-save-button {
-  min-width: 136px;
+  min-width: 0;
 }
 
 .provider-status {
@@ -4591,8 +4596,32 @@ h3 {
 .library-detail-form .secondary-button.library-control,
 .library-detail-form .danger-button.library-control,
 .library-approvals .secondary-button.library-control {
-  height: 32px;
-  min-height: 32px;
+  height: 38px;
+  min-height: 38px;
+}
+
+.library-toolbar-refresh {
+  flex: 0 0 38px;
+  padding: 0;
+  width: 38px;
+}
+
+.library-pagination {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-self: start;
+  margin-top: 14px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.library-pagination-current {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .library-search {
@@ -4619,16 +4648,18 @@ h3 {
 }
 
 .library-filters select,
-.library-detail-form input,
+.library-detail-form input:not([type="checkbox"]),
 .library-detail-form select {
+  background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: 6px;
-  min-width: 112px;
+  color: var(--color-text);
+  min-width: 0;
   padding: 0 8px;
 }
 
 .library-filters select {
-  flex: 1 1 112px;
+  flex: 0 1 auto;
   max-width: 100%;
 }
 
@@ -4754,6 +4785,42 @@ h3 {
   font-size: 12px;
   font-weight: 650;
   gap: 5px;
+  min-width: 0;
+}
+
+.library-detail-form input:not([type="checkbox"]),
+.library-detail-form select {
+  height: 38px;
+  min-height: 38px;
+  width: 100%;
+}
+
+.library-detail-form input[type="color"] {
+  padding: 3px;
+  width: 64px;
+}
+
+.library-detail-form button {
+  justify-self: start;
+  max-width: 100%;
+  width: fit-content;
+}
+
+.library-dialog-actions {
+  flex-wrap: wrap;
+}
+
+.library-clone-actions {
+  align-items: flex-end;
+}
+
+.library-clone-actions > label {
+  flex: 1 1 180px;
+  max-width: 320px;
+}
+
+.library-clone-actions > button {
+  flex: 0 0 auto;
 }
 
 .library-detail-form .typed-resource-stages {
@@ -5233,24 +5300,13 @@ h3 {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .provider-row button,
-  .provider-actions button,
-  .provider-editor .field-label input,
-  .provider-editor .field-label textarea {
-    min-height: 44px;
-  }
-
-  .provider-editor .field-label select {
-    min-height: 44px;
-  }
-
   .global-model-settings__heading {
-    align-items: stretch;
+    align-items: flex-start;
     flex-direction: column;
   }
 
   .global-model-settings__heading button {
-    width: 100%;
+    max-width: 100%;
   }
 
   .global-model-settings__grid {
@@ -5258,15 +5314,15 @@ h3 {
   }
 
   .provider-editor .secret-field {
-    height: 44px;
+    height: 38px;
   }
 
   .provider-editor .secret-field input {
-    height: 42px;
+    height: 36px;
   }
 
   .provider-checkbox {
-    min-height: 44px;
+    min-height: 38px;
   }
 
   .provider-status {

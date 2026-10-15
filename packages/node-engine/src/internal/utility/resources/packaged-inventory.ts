@@ -10,6 +10,8 @@ import { resourceContentDigest } from "../../../../../persistence/src/resource-o
 import { canonicalAgentJson } from "../../../../../persistence/src/agent-record-file.js";
 import { productionTemplateDefinitions } from "../../../../../../resources/template-sources/catalog.js";
 import { packagedStyleHistory } from "./packaged-style-history.js";
+import { previousPackagedTemplateStyles } from "./packaged-style-history-v0.js";
+import { packagedStyleProfile } from "./packaged-style-profile.js";
 import { loadCompiledAgentSkills } from "../agent/compiled-skills.js";
 
 const scope = { kind: "global" } as const;
@@ -104,16 +106,14 @@ export async function loadPackagedCreationResources(options: { readonly root: st
     }}, fonts: [{ kind: "packaged", id: "noto-sans", digest: "086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add" }, { kind: "packaged", id: "noto-sans-sc", digest: "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547" }], caption: { safe_area: { top: 0.05, right: 0.06, bottom: 0.08, left: 0.06 }, max_lines: 3, background: "#171717", text_color: "#FFFFFF" } }, locked_rules: [], layout_recipes: [],
   }, [], 1);
   for (const definition of productionTemplateDefinitions) {
-    add("style", definition.id, definition.displayNames["zh-CN"], definition.summary, {
-      schema_version: 1, description: `${definition.summary}\nVisual guidance: ${definition.visualTraits.join("; ")}\nSemantic profile from packaged definition ${definition.id}; source sha256:${hash(definition)}`,
-      guidance: { intent: defaultRenderStyleIntent, reference_images: [], motion: { amount: "unspecified", transition: "unspecified", rationale: "Select movement for the actual shot and its approved plan" } },
-      rules: { ...structuredClone(defaultRenderStyleSpec), colors: { ...defaultRenderStyleSpec.colors, accent: definition.accent.toUpperCase() }, fonts: [{ kind: "packaged", id: "noto-sans", digest: "086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add" }, { kind: "packaged", id: "noto-sans-sc", digest: "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547" }], caption: { safe_area: { top: 0.05, right: 0.06, bottom: 0.08, left: 0.06 }, max_lines: 3, background: "#171717", text_color: "#FFFFFF" } }, locked_rules: [], layout_recipes: [],
-    });
+    const description = `${definition.summary}\nVisual guidance: ${definition.visualTraits.join("; ")}\nSemantic profile from packaged definition ${definition.id}; source sha256:${hash(definition)}`;
+    add("style", definition.id, definition.displayNames["zh-CN"], definition.summary,
+      packagedStyleProfile(definition, description), [], 1);
   }
   // Bundled immutable data is the only historical system-source authority.
   // It cannot be supplied by a caller or a user-selected filesystem path.
   const historicalStyles = new Map<string, ResourceOwnedCurrent<unknown>>();
-  for (const raw of packagedStyleHistory) {
+  for (const raw of [...packagedStyleHistory, ...previousPackagedTemplateStyles]) {
     const content = createResourceOwnerSchemas(styleProfileBodySchema).revision.parse(raw);
     const ref = content.metadata.ref;
     if (ref.kind !== "style" || ref.scope.kind !== "global" || content.metadata.origin !== "system"

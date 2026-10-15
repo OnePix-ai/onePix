@@ -20,6 +20,49 @@ async function fonts() {
 }
 
 describe("semantic style scene preparation", () => {
+  it("uses an authored default local recipe while allowing an explicit scene layout override", async () => {
+    const original = source();
+    const body = styleProfileBodySchema.parse({ ...original.body, layout_recipes: [{
+      id: "onepix.authored-layout-v1", description: "Media on the left, paired text on the right",
+      regions: {
+        media: { x: 0, y: 0, width: 0.5, height: 1 },
+        title: { x: 0.55, y: 0.05, width: 0.38, height: 0.45 },
+        caption: { x: 0.55, y: 0.6, width: 0.38, height: 0.25 },
+      }, layers: ["media", "title", "caption"],
+    }] });
+    const profile = { metadata: { ...original.metadata, ref: { ...original.metadata.ref,
+      digest: resourceContentDigest({ metadata: original.metadata, body }) } }, body };
+    const loader = await fonts();
+    const prepared = await prepareStyleScene(context, profile, scene(), loader);
+    expect(prepared.media.rect).toEqual({ x: 0, y: 0, width: 320, height: 360 });
+    expect(prepared.text_planes.find(plane => plane.role === "title")!.region.x).toBe(352);
+    const explicit = await prepareStyleScene(context, profile, { ...scene(), title: null, caption: null,
+      layout: { kind: "regions", recipe: { id: "full", description: "Full media", regions: {
+        media: { x: 0, y: 0, width: 1, height: 1 },
+      }, layers: ["media"] } },
+    }, loader);
+    expect(explicit.media.rect).toEqual({ x: 0, y: 0, width: 640, height: 360 });
+  });
+
+  it("preserves automatic rendering for an existing custom recipe named default", async () => {
+    const original = source();
+    const body = styleProfileBodySchema.parse({ ...original.body, layout_recipes: [{
+      id: "default", description: "An existing optional recipe",
+      regions: {
+        media: { x: 0, y: 0, width: 0.5, height: 1 },
+        title: { x: 0.55, y: 0.05, width: 0.38, height: 0.45 },
+        caption: { x: 0.55, y: 0.6, width: 0.38, height: 0.25 },
+      }, layers: ["media", "title", "caption"],
+    }] });
+    const profile = { metadata: { ...original.metadata, ref: { ...original.metadata.ref,
+      digest: resourceContentDigest({ metadata: original.metadata, body }) } }, body };
+    const loader = await fonts();
+    const automatic = await prepareStyleScene(context, profile, scene(), loader);
+    expect(automatic.media.rect).toEqual({ x: 0, y: 0, width: 640, height: 360 });
+    const explicit = await prepareStyleScene(context, profile, { ...scene(), layout: { kind: "recipe", id: "default" } }, loader);
+    expect(explicit.media.rect).toEqual({ x: 0, y: 0, width: 320, height: 360 });
+  });
+
   it("prepares independent media and pinned text planes from the same profile for image and video outputs", async () => {
     const loader = await fonts();
     const profile = source();

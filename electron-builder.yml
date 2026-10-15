@@ -22,6 +22,10 @@ extraResources:
     to: document-runtime
   - from: ../../resources/compiled-skills
     to: compiled-skills
+  - from: ../../resources/knowledge
+    to: knowledge
+  - from: ../../resources/agent-resource-examples.v1.json
+    to: agent-resource-examples.v1.json
   - from: ../../resources/third-party/release
     to: licenses
     filter:

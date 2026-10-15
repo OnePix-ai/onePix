@@ -99,7 +99,10 @@ export function normalizeExternalSearchPage(input: {
     const canonicalUrl = canonicalExternalUrl(candidate.url);
     if (seen.has(canonicalUrl)) continue;
     seen.add(canonicalUrl);
-    const title = truncateUtf8(candidate.title.trim(), 512);
+    const title = truncateUtf8(
+      candidate.title.trim() || (input.providerId === "exa" ? new URL(canonicalUrl).hostname : ""),
+      512,
+    );
     if (title === "") throw new ExternalSearchError("invalid_response");
     results.push({
       canonical_url: canonicalUrl,

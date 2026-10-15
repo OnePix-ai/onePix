@@ -83,4 +83,26 @@ describe("TavilySearchAdapter", () => {
       expect.objectContaining<Partial<ExternalSearchError>>({ code }),
     );
   });
+
+  it("continues to reject untitled Tavily results", async () => {
+    const adapter = new TavilySearchAdapter({
+      clock: { now: () => new Date("2026-09-01T00:00:00.000Z") },
+      credential: async () => "tvly-fixture",
+      transport: {
+        async request() {
+          return {
+            body: { results: [{ content: "snippet", title: " \t ", url: "https://example.com/report" }] },
+            status: 200,
+          };
+        },
+      },
+    });
+
+    await expect(adapter.search({
+      max_results: 1,
+      query: "public evidence",
+      safe_search: "strict",
+      schema_version: 1,
+    }, new AbortController().signal)).rejects.toMatchObject({ code: "invalid_response" });
+  });
 });

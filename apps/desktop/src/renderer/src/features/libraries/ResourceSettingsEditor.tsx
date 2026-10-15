@@ -249,16 +249,16 @@ export function ResourceSettingsEditor({
       }))}><option value="global">{t("library.scope.global")}</option>{projects.map(project => <option key={project.project_id} value={`project:${project.project_id}`}>{project.display_name}</option>)}</select></label>
     {kind === "document" ? <label>{t("knowledge.collections")}<select className="library-control" disabled={locked || busy} value={collection ? JSON.stringify(collection) : ""} onChange={event => changed(() => setCollection(event.currentTarget.value ? JSON.parse(event.currentTarget.value) : undefined))}><option value="">{t("resourceSettings.chooseCollection")}</option>{collection && !collections.some(item => JSON.stringify(item.descriptor.ref) === JSON.stringify(collection)) ? <option value={JSON.stringify(collection)}>{collection.id} @{collection.revision}</option> : null}{collections.map(item => <option key={JSON.stringify(item.descriptor.ref)} value={JSON.stringify(item.descriptor.ref)}>{item.descriptor.name} @{item.descriptor.ref.revision}</option>)}</select></label> : null}
     {error ? <p role="alert">{error}</p> : null}
-    {dirty && record && base && (base.ref.digest !== record.descriptor.ref.digest || base.state_revision !== record.descriptor.state_revision) ? <div className="library-conflict" role="alert"><p>{t("resourceSettings.changed")}</p><button type="button" onClick={() => setBase(record.descriptor)}>{t("memory.keepDraft")}</button><button type="button" onClick={() => {
+    {dirty && record && base && (base.ref.digest !== record.descriptor.ref.digest || base.state_revision !== record.descriptor.state_revision) ? <div className="library-conflict" role="alert"><p>{t("resourceSettings.changed")}</p><button className="secondary-button library-control" type="button" onClick={() => setBase(record.descriptor)}>{t("memory.keepDraft")}</button><button className="secondary-button library-control" type="button" onClick={() => {
         setDirty(false);
         loadValues();
       }}>{t("memory.useCurrent")}</button></div> : null}
     <div className="library-dialog-actions">
       {!locked ? <button className="action-button library-control" disabled={busy || loadingText} type="submit">{t(kind === "memory" ? "memory.save" : kind === "document" ? "knowledge.saveDocument" : "common.save")}</button> : null}
-      {base?.system_protected && base.ref.kind==="knowledge" && !base.status.effective_ref ? <button type="button" disabled={busy||dirty} onClick={()=>void mutate(scope,{kind:"prepare_system",ref:{...base.ref,kind:"knowledge"}})}>{t("resourceSettings.validate")}</button> : null}
-      {operation("validate") ? <button type="button" disabled={busy || dirty} onClick={() => void lifecycle("validate")}>{t("resourceSettings.validate")}</button> : null}
-      {operation("rebuild_projection") ? <button type="button" disabled={busy || dirty} onClick={() => void lifecycle("rebuild_projection")}>{t("resourceSettings.reindex")}</button> : null}
-      {operation("set_enabled") && base ? <button type="button" disabled={busy || dirty} onClick={() => void mutate(scope, {
+      {base?.system_protected && base.ref.kind==="knowledge" && !base.status.effective_ref ? <button className="secondary-button library-control" type="button" disabled={busy||dirty} onClick={()=>void mutate(scope,{kind:"prepare_system",ref:{...base.ref,kind:"knowledge"}})}>{t("resourceSettings.validate")}</button> : null}
+      {operation("validate") ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void lifecycle("validate")}>{t("resourceSettings.validate")}</button> : null}
+      {operation("rebuild_projection") ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void lifecycle("rebuild_projection")}>{t("resourceSettings.reindex")}</button> : null}
+      {operation("set_enabled") && base ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void mutate(scope, {
         kind: "set_enabled",
         resource_kind: resourceKind,
         id,
@@ -266,13 +266,13 @@ export function ResourceSettingsEditor({
         expected_state_revision: base.state_revision,
         enabled: !base.status.requested_enabled
       })}>{t(base.status.requested_enabled ? "resourceSettings.disable" : "resourceSettings.enable")}</button> : null}
-      {operation("trash") && base?.status.lifecycle === "live" ? <button type="button" disabled={busy || dirty} onClick={() => void lifecycle("trash")}>{t("resourceSettings.trash")}</button> : null}
-      {operation("restore") ? <button type="button" disabled={busy} onClick={() => void lifecycle("restore")}>{t("resourceSettings.restore")}</button> : null}
-      {base ? <button type="button" disabled={busy} onClick={() => void readHistory()}>{t("resourceSettings.history")}</button> : null}
-      {operation("set_default") && base?.status.effective_ref ? <button type="button" disabled={busy || dirty} onClick={() => void changeDefault(base.status.effective_ref!)}>{t("resourceSettings.default")}</button> : null}
-      {base?.default_bindings.length ? <button type="button" disabled={busy || dirty} onClick={() => void changeDefault(null)}>{t("resourceSettings.clearDefault")}</button> : null}
+      {operation("trash") && base?.status.lifecycle === "live" ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void lifecycle("trash")}>{t("resourceSettings.trash")}</button> : null}
+      {operation("restore") ? <button className="secondary-button library-control" type="button" disabled={busy} onClick={() => void lifecycle("restore")}>{t("resourceSettings.restore")}</button> : null}
+      {base ? <button className="secondary-button library-control" type="button" disabled={busy} onClick={() => void readHistory()}>{t("resourceSettings.history")}</button> : null}
+      {operation("set_default") && base?.status.effective_ref ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void changeDefault(base.status.effective_ref!)}>{t("resourceSettings.default")}</button> : null}
+      {base?.default_bindings.length ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void changeDefault(null)}>{t("resourceSettings.clearDefault")}</button> : null}
     </div>
-    {operation("clone") && base ? <div className="library-dialog-actions"><label>{t("resourceSettings.cloneId")}<input className="library-control" value={cloneId} onChange={event => setCloneId(event.currentTarget.value)} /></label><button type="button" disabled={busy || !cloneId.trim()} onClick={() => void mutate(scope, {
+    {operation("clone") && base ? <div className="library-dialog-actions library-clone-actions"><label>{t("resourceSettings.cloneId")}<input className="library-control" value={cloneId} onChange={event => setCloneId(event.currentTarget.value)} /></label><button className="secondary-button library-control" type="button" disabled={busy || !cloneId.trim()} onClick={() => void mutate(scope, {
         kind: "clone",
         id: cloneId,
         source: {
@@ -280,10 +280,10 @@ export function ResourceSettingsEditor({
           kind: resourceKind
         }
       })}>{t("resourceSettings.clone")}</button></div> : null}
-    {history ? <div><h3>{t("resourceSettings.history")}</h3>{history.map(ref => <button key={ref.digest} type="button" onClick={() => void readSettingsBody(api, ref).then(body => {
+    {history ? <div><h3>{t("resourceSettings.history")}</h3>{history.map(ref => <button className="secondary-button library-control" key={ref.digest} type="button" onClick={() => void readSettingsBody(api, ref).then(body => {
         setHistoryRef(ref);
         setHistoryText(JSON.stringify(body, null, 2));
-      }).catch(failure => setError(String(failure)))}>{ref.revision} · {ref.digest.slice(0, 12)}</button>)}{historyText ? <pre>{historyText}</pre> : null}{historyRef && base && !locked ? <button type="button" disabled={busy || dirty} onClick={() => void mutate(scope, {
+      }).catch(failure => setError(String(failure)))}>{ref.revision} · {ref.digest.slice(0, 12)}</button>)}{historyText ? <pre>{historyText}</pre> : null}{historyRef && base && !locked ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void mutate(scope, {
         kind: "restore_version",
         resource_kind: resourceKind,
         id,

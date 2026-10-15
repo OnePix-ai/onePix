@@ -162,7 +162,7 @@ it("refreshes a selected global detail after paging to B without replacing its d
   await user.clear(content);
   await user.type(content, "Retained draft");
   await user.click(screen.getByRole("button", {
-    name: "下一页资源"
+    name: "下一页"
   }));
   await waitFor(() => expect(f.settings.mock.calls.some(([request]) => request.target.project_id === project_id && request.action.kind === "list")).toBe(true));
   f.records[0] = {

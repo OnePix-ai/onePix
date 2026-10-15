@@ -1405,6 +1405,8 @@ describe("onePix renderer Electron layout fixture", () => {
               rect.width > 0 && rect.height > 0;
           });
           return {
+            ordinaryControlHeights: controls.filter(control => control.matches(".library-control")).map(control => control.getBoundingClientRect().height),
+            paginationButtonsCompact: [...workbench.querySelectorAll<HTMLElement>(".library-pagination button")].every(control => control.getBoundingClientRect().width < owner.width / 2),
             outside: controls.flatMap((control) => {
               const rect = control.getBoundingClientRect();
               return rect.left >= owner.left - 0.5 && rect.right <= owner.right + 0.5
@@ -1422,10 +1424,11 @@ describe("onePix renderer Electron layout fixture", () => {
               document.documentElement.scrollWidth > document.documentElement.clientWidth,
           };
         });
-      expect(libraryGeometry).toEqual({
-        documentOverflow: false,
-        outside: [],
-      });
+      expect(libraryGeometry.documentOverflow).toBe(false);
+      expect(libraryGeometry.outside).toEqual([]);
+      expect(libraryGeometry.ordinaryControlHeights.length).toBeGreaterThan(5);
+      expect(libraryGeometry.ordinaryControlHeights.every(height => Math.abs(height - 38) < 0.5)).toBe(true);
+      expect(libraryGeometry.paginationButtonsCompact).toBe(true);
 
       await page.getByRole("button", { name: "Open projects" }).click();
       await page.getByRole("button", { exact: true, name: "Skill library" }).click();
@@ -1480,14 +1483,17 @@ describe("onePix renderer Electron layout fixture", () => {
             surface.querySelector<HTMLElement>(".render-style-catalog")!,
           ).gridTemplateColumns.split(" ").length,
           centerDetails: surface.querySelectorAll(".typed-resource-editor").length,
+          toolbarControlHeights: [...surface.querySelectorAll<HTMLElement>(".render-style-toolbar input, .render-style-toolbar select, .render-style-toolbar button")].map(control => control.getBoundingClientRect().height),
+          paginationButtonsCompact: [...surface.querySelectorAll<HTMLElement>(".library-pagination button")].every(control => control.getBoundingClientRect().width < owner.width / 2),
         };
       });
-      expect(workbenchGeometry).toEqual({
-        controlsContained: true,
-        documentOverflow: false,
-        cardColumns: 1,
-        centerDetails: 0,
-      });
+      expect(workbenchGeometry.controlsContained).toBe(true);
+      expect(workbenchGeometry.documentOverflow).toBe(false);
+      expect(workbenchGeometry.cardColumns).toBe(1);
+      expect(workbenchGeometry.centerDetails).toBe(0);
+      expect(workbenchGeometry.toolbarControlHeights).toHaveLength(5);
+      expect(workbenchGeometry.toolbarControlHeights.every(height => Math.abs(height - 38) < 0.5)).toBe(true);
+      expect(workbenchGeometry.paginationButtonsCompact).toBe(true);
 
       await workbench.getByRole("button", { name: "Select Editorial" }).click();
       await expect.poll(() => workbench.getByRole("button", { name: "Create style" }).isEnabled()).toBe(true);
@@ -1523,7 +1529,7 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(editorGeometry.ordinaryControlHeights.length).toBe(3);
       expect(
         editorGeometry.ordinaryControlHeights.every((height) =>
-          height >= 30 && height <= 40
+          Math.abs(height - 38) < 0.5
         ),
         JSON.stringify(editorGeometry.ordinaryControlHeights),
       ).toBe(true);
@@ -1537,6 +1543,9 @@ describe("onePix renderer Electron layout fixture", () => {
           contained: controls.every(control => { const box = control.getBoundingClientRect(); return box.width > 0 && box.height > 0 && box.left >= owner.left - 0.5 && box.right <= owner.right + 0.5; }),
           stageControlHeights: [...form.querySelectorAll<HTMLElement>(".typed-resource-stages-options label")].map(control => control.getBoundingClientRect().height),
           stageCheckboxHeights: [...form.querySelectorAll<HTMLElement>(".typed-resource-stages-options input")].map(control => control.getBoundingClientRect().height),
+          ordinaryControlHeights: controls.filter(control => control.matches("button, select, input:not([type=checkbox])")).map(control => control.getBoundingClientRect().height),
+          ordinaryControls: controls.filter(control => control.matches("button, select, input:not([type=checkbox])")).map(control => ({ label: control.closest("label")?.textContent ?? control.textContent, height: control.getBoundingClientRect().height })),
+          actionButtonsCompact: [...form.querySelectorAll<HTMLElement>(".library-dialog-actions button")].every(control => control.getBoundingClientRect().width < owner.width - 8),
           documentOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
         };
       });
@@ -1546,6 +1555,8 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(typedGeometry.stageControlHeights.length).toBeGreaterThan(0);
       expect(typedGeometry.stageControlHeights.every(height => height >= 14 && height <= 40)).toBe(true);
       expect(typedGeometry.stageCheckboxHeights).toEqual(Array(typedGeometry.stageControlHeights.length).fill(14));
+      expect(typedGeometry.ordinaryControlHeights.every(height => Math.abs(height - 38) < 0.5), JSON.stringify(typedGeometry.ordinaryControls)).toBe(true);
+      expect(typedGeometry.actionButtonsCompact).toBe(true);
       expect(await editor.locator(".typed-resource-editor button[type=submit]").count()).toBe(0);
       expect(await workbench.getByRole("button", { name: "Agent manage" }).count()).toBe(0);
     } finally {

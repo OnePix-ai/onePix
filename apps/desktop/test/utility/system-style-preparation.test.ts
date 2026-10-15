@@ -5,17 +5,17 @@ import { expect, it, vi } from "vitest";
 import { createStandardInput } from "@onepix/application";
 import { templateBundleRefSchema, pipelineCheckpointSchema, resourceDefaultBindingSchema } from "@onepix/domain";
 import { FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, FsArtifactStore, TaskResourceStore, FileSystemStylePreparationStore } from "@onepix/persistence";
-import { renderTextMeasurementsSchema } from "@onepix/media";
 import { harness, taskId } from "../../../../packages/media/test/composition-fixture.js";
 import { createDesktopCreationResourceSources } from "../../src/utility/resources/sources.js";
 import { compositionDigest } from "../../src/utility/media/creation-composition-authority.js";
 import * as preparation from "../../src/utility/resources/system-style-preparation.js";
+import { nativeStyleRenderBridge } from "./native-style-render-bridge.js";
 it("prepares the visible default through the actual system style owner and retains its first operation", async () => {
  const h = await harness();
- let host: preparation.DesktopSystemStylePreparation | undefined, release: (() => void) | undefined, passed = false;
+ let host: preparation.DesktopSystemStylePreparation | undefined, native: Awaited<ReturnType<typeof nativeStyleRenderBridge>> | undefined, release: (() => void) | undefined, passed = false;
  const pending: Promise<unknown>[] = [];
  const consumer = new AbortController();
- const deadline = setTimeout(() => { consumer.abort(Error("test_original_deadline")); release?.(); }, 55000);
+ const deadline = setTimeout(() => { consumer.abort(Error("test_original_deadline")); release?.(); }, 120000);
  const timingStarted = performance.now(), timings: { phase: string; elapsed_ms: number; outcome?: string }[] = [];
  const mark = (phase: string, outcome?: string) => timings.push({ phase, elapsed_ms: Math.round(performance.now() - timingStarted), ...(outcome ? { outcome } : {}) });
  const track = <T>(work: Promise<T>, phase = "tracked") => {
@@ -34,17 +34,14 @@ it("prepares the visible default through the actual system style owner and retai
   const request = { schema_version: 1, pipeline_id: run.pipeline_id, pipeline_version: run.pipeline_version, input };
   await checkpoints.save(pipelineCheckpointSchema.parse({ schema_version: 1, task_id: taskId, pipeline_id: run.pipeline_id, pipeline_version: run.pipeline_version, original_request: request, request_sha256: compositionDigest(request), completed_stage: null, next_stage: "setup_environment", context: { input }, external_task_refs: {}, updated_at: run.created_at }));
   await mkdir(join(h.root, "planes")); const managedPlaneRoot = await realpath(join(h.root, "planes"));
+  native = await nativeStyleRenderBridge({ managedPlaneRoot, artifacts, resources });
   let renders = 0, previewTasks = 0;
   let started!: () => void;
   const rendered = new Promise<void>(resolve => { started = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
   host = new preparation.DesktopSystemStylePreparation({ root, tasksRoot, sources, tasks, workspaces, checkpoints, resourcesRoot: resolve("resources"), managedPlaneRoot, artifacts, resources, projects: { get: async () => undefined }, runtime: h.runtime, utilityRoot: h.root, clock,
-    ids: { nextTaskId: () => `task_${String(++previewTasks).padStart(26, "p")}`, nextRenderRequestId: () => `render_${String(++renders).padStart(26, "0")}`, nextCorrelationId: () => `correlation_${String(renders).padStart(26, "0")}` }, bridge: { render: async payload => {
+    ids: { nextTaskId: () => `task_${String(++previewTasks).padStart(26, "p")}`, nextRenderRequestId: () => `render_${String(++renders).padStart(26, "0")}`, nextCorrelationId: () => `correlation_${String(renders).padStart(26, "0")}` }, bridge: { render: async (payload, signal) => {
       mark(`render:${payload.request.measure_text?.[0] ?? "unknown"}`); started(); await gate;
-      const fixtureRoot = resolve("packages/media/test/fixtures/composition-style");
-      const captures = JSON.parse(await readFile(join(fixtureRoot, "representative-captures.json"), "utf8")) as { captures: { file: string; original_capture: { text_measurements: unknown[]; host: { png_sha256: string } } }[] };
-      const capture = captures.captures.find(item => item.file === `representative-${payload.request.measure_text?.[0]}.png`)!;
-      const png = new Uint8Array(await readFile(join(fixtureRoot, capture.file)));
-      return { schema_version: 1, task_id: payload.request.task_id, correlation_id: payload.request.correlation_id, width: 1080, height: 1920, has_alpha: true, png: png.buffer, png_sha256: capture.original_capture.host.png_sha256, text_measurements: renderTextMeasurementsSchema.parse(capture.original_capture.text_measurements), diagnostics: [], render_duration_ms: 30 };
+      return native!.bridge.render(payload, signal);
     } } });
   const waitingTask = `task_${"w".repeat(26)}`;
   await tasks.saveRun({ ...run, task_id: waitingTask });
@@ -76,6 +73,7 @@ it("prepares the visible default through the actual system style owner and retai
   defaultRead.mockResolvedValue({status:"ok",value:originalDefault});
   const otherChoice = await track(host.prepare(secondTask, consumer.signal), "restored-default.prepare");
   expect(otherChoice.style).toEqual(other);
+  expect(native.captures()).toBe(4);
   expect((await sources.inventory.read(other))?.state.status.projection.state).toBe("ready");
   expect(defaultRead).toHaveBeenCalled(); expect(renders).toBeGreaterThan(count); defaultRead.mockRestore();
   const preparedCount = renders;
@@ -101,12 +99,12 @@ it("prepares the visible default through the actual system style owner and retai
   await host.close(); passed = true;
  } finally {
   clearTimeout(deadline); consumer.abort(Error("test_owner_drain")); release?.();
-  await host?.close(); await Promise.allSettled(pending);
+  try { await host?.close(); await Promise.allSettled(pending); } finally { await native?.close(); }
   console.info("system-style-original-timings", JSON.stringify({ passed, timings }));
   if (!passed) { const retained = resolve("test-results/native-evidence", `system-style-failed-${Date.now()}-${randomUUID()}`); await mkdir(resolve(retained, ".."), {recursive:true}); await cp(h.root, retained, {recursive:true}); }
   await rm(h.root, { recursive: true, force: true });
  }
-}, 60000);
+}, 150000);
 
 it("settles authentic terminal Style failure through Utility and Main without replacing original evidence",async()=>{
  const h=await harness();let owner:preparation.DesktopSystemStylePreparation|undefined,service:import("../../src/utility/resources/task-selection-service.js").DesktopTaskResourceService|undefined,client:import("../../src/main/task-resource-utility-client.js").TaskResourceUtilityClient|undefined,passed=false;const pending:Promise<unknown>[]=[],consumer=new AbortController(),deadline=setTimeout(()=>consumer.abort(Error("style_terminal_test_deadline")),55000);let renders=0,now=Date.parse("2026-09-30T00:00:00Z");

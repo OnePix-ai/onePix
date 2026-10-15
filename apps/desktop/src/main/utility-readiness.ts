@@ -1,4 +1,4 @@
-const PACKAGED_UTILITY_READINESS_TIMEOUT_MS = 5_000;
+const PACKAGED_UTILITY_READINESS_TIMEOUT_MS = 20_000;
 const DEVELOPMENT_UTILITY_READINESS_TIMEOUT_MS = 20_000;
 
 export function utilityReadinessTimeoutMs(isPackaged: boolean): number {

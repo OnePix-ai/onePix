@@ -65,6 +65,30 @@ describe("ExternalSearchService", () => {
     expect(calls).toEqual(["https://api.exa.ai/search"]);
   });
 
+  it("accepts a successful Exa test response containing an untitled result", async () => {
+    const service = new ExternalSearchService({
+      clock: { now: () => new Date("2026-09-01T00:00:00.000Z") },
+      settings: {
+        get: async () => view,
+        resolveCredential: async () => "exa-fixture",
+      },
+      transport: {
+        async request() {
+          return {
+            body: { results: [{ title: "", text: "source content", url: "https://example.com/report" }] },
+            status: 200,
+          };
+        },
+      },
+    });
+
+    await expect(service.test("exa")).resolves.toEqual({
+      connector_id: "exa",
+      schema_version: 1,
+      status: "connected",
+    });
+  });
+
   it("does not broaden a planning run to a newly available connector", async () => {
     const calls: string[] = [];
     const service = new ExternalSearchService({

@@ -92,11 +92,23 @@ describe("SearchConnectorSettings", () => {
     expect(api.test).toHaveBeenCalledWith("exa");
   });
 
-  it("announces a failed connector test as an alert", async () => {
+  it.each([
+    ["invalid_credential", "Connection failed. Check the API key."],
+    ["forbidden", "The service denied access. Check account permissions."],
+    ["billing", "The service billing or quota limit was reached. Check the account."],
+    ["quota", "The service billing or quota limit was reached. Check the account."],
+    ["rate_limited", "Too many requests. Wait a moment and try again."],
+    ["network", "The service could not be reached or timed out. Check the network and try again."],
+    ["timeout", "The service could not be reached or timed out. Check the network and try again."],
+    ["invalid_response", "The service returned an invalid response. Try again later."],
+    ["unsafe_url", "The service returned an invalid response. Try again later."],
+    ["upstream", "The service is temporarily unavailable. Try again later."],
+    ["unavailable", "Connection failed. Try again."],
+  ] as const)("announces sanitized %s failures with relevant recovery guidance", async (errorCode, message) => {
     const api = searchApi();
     api.test = vi.fn(async (connectorId: SearchConnectorId) => ({
       connector_id: connectorId,
-      error_code: "invalid_credential" as const,
+      error_code: errorCode,
       schema_version: 1 as const,
       status: "failed" as const,
     }));
@@ -105,9 +117,42 @@ describe("SearchConnectorSettings", () => {
     await userEvent.click(within(exa).getByRole("button", { name: "Exa" }));
     await userEvent.click(within(exa).getByRole("button", { name: "Test connection" }));
 
+    expect((await within(exa).findByRole("alert")).textContent).toBe(message);
+  });
+
+  it("shows a generic failure when the test call rejects without exposing its error", async () => {
+    const api = searchApi();
+    api.test = vi.fn(async () => { throw new Error("provider echo: fixture-secret"); });
+    renderSettings(api);
+    const exa = await screen.findByTestId("search-connector-exa");
+    await userEvent.click(within(exa).getByRole("button", { name: "Exa" }));
+    await userEvent.click(within(exa).getByRole("button", { name: "Test connection" }));
+
+    expect((await within(exa).findByRole("alert")).textContent).toBe("Connection failed. Try again.");
+    expect(document.body.textContent).not.toContain("fixture-secret");
+  });
+
+  it("replaces previous failure guidance after a successful retry", async () => {
+    const api = searchApi();
+    const success = api.test;
+    api.test = vi.fn(async (connectorId: SearchConnectorId) => ({
+      connector_id: connectorId,
+      error_code: "invalid_response" as const,
+      schema_version: 1 as const,
+      status: "failed" as const,
+    }));
+    renderSettings(api);
+    const exa = await screen.findByTestId("search-connector-exa");
+    await userEvent.click(within(exa).getByRole("button", { name: "Exa" }));
+    await userEvent.click(within(exa).getByRole("button", { name: "Test connection" }));
     expect((await within(exa).findByRole("alert")).textContent).toBe(
-      "Connection failed. Check the key and service quota.",
+      "The service returned an invalid response. Try again later.",
     );
+
+    api.test = success;
+    await userEvent.click(within(exa).getByRole("button", { name: "Test connection" }));
+    expect((await within(exa).findByRole("status")).textContent).toBe("Connection succeeded");
+    expect(within(exa).queryByRole("alert")).toBeNull();
   });
 
   it("makes a service primary, disables it, and removes it through explicit actions", async () => {

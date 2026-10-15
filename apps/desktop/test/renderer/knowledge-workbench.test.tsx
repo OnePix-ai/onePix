@@ -31,6 +31,6 @@ it("retains an explicitly selected project collection across pages when importin
  });
  const imports:unknown[]=[];f.api.importKnowledge=async request=>{imports.push(request);return {kind:"import",descriptor:null};};
  renderSettings(KnowledgeWorkbench,f.api,[{project_id,display_name:"项目甲"}]);const user=userEvent.setup();await user.selectOptions(screen.getByRole("combobox",{name:"范围"}),`project:${project_id}`);
- await user.click(await screen.findByRole("button",{name:"选择资料集合"}));await user.click(screen.getByRole("button",{name:"下一页资源"}));await screen.findByRole("button",{name:"选择其他集合"});
+ await user.click(await screen.findByRole("button",{name:"选择资料集合"}));await user.click(screen.getByRole("button",{name:"下一页"}));await screen.findByRole("button",{name:"选择其他集合"});
  await user.click(screen.getByRole("button",{name:"导入源文件"}));await waitFor(()=>expect(imports).toHaveLength(1));expect(imports[0]).toMatchObject({target:{kind:"workspace",project_id},collection_ref:f.descriptor.ref});
 });

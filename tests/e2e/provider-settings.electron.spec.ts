@@ -501,7 +501,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expectScreenshot(desktopScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
     await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
-    await assertProviderLayout(page, 44, { actionCount: 4, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
     const mobileScreenshot = testInfo.outputPath("provider-settings-390x844.png");
     await page.screenshot({ path: mobileScreenshot, scale: "css" });
     await expectScreenshot(mobileScreenshot, 390, 844);

@@ -15,6 +15,7 @@ export interface LibraryWorkbenchProps {
   readonly filters: React.ReactNode;
   readonly heading: string;
   readonly list: React.ReactNode;
+  readonly pagination?: React.ReactNode;
   readonly loading: boolean;
   readonly onDetailChange?: (detail: React.ReactNode | undefined) => void;
   readonly onSearchChange: (value: string) => void;
@@ -40,6 +41,7 @@ export function LibraryWorkbench({
   loading,
   onDetailChange,
   onSearchChange,
+  pagination,
   search,
   usageLabel,
 }: LibraryWorkbenchProps): React.JSX.Element {
@@ -98,6 +100,7 @@ export function LibraryWorkbench({
           : list === null
           ? <p className="library-state">{t("library.empty")}</p>
           : list}
+        {pagination}
       </div>
     </section>
   );
