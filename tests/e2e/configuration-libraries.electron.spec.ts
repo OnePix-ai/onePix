@@ -13,7 +13,7 @@ async function settings(page: Page, action: SettingsResourceAction): Promise<Set
   }, JSON.stringify(action));
 }
 async function list(page: Page, resource_kind: ResourceDescriptor["ref"]["kind"]) {
-  const value = await settings(page, { kind: "list", resource_kind, query: "", lifecycle: "live" });
+  const value = await settings(page, { kind: "list", resource_kind, query: "", lifecycle: "live", ...(resource_kind === "style" ? { style_type: "preset" as const } : {}) });
   if (value.kind !== "list") throw Error("Expected current resource catalog");
   return value.page.items;
 }
@@ -44,6 +44,10 @@ test("current shared sources appear on the four existing pages and protected clo
       if (kind === "skill" || kind === "style") {
         const protectedSource = records.find(record => record.system_protected)!;
         expect(protectedSource).toBeDefined();
+        if (kind === "style") {
+          await expect(page.getByLabel("Asset type", { exact: true })).toHaveValue("preset");
+          expect(protectedSource.style_type).toBe("preset");
+        }
         const select = kind === "style" ? page.locator(".render-style-card-main") : page.locator(".library-row-select");
         await select.filter({ hasText: protectedSource.name }).first().click();
         await expect(page.locator(".typed-resource-editor").getByLabel("Name", { exact: true })).toBeDisabled();

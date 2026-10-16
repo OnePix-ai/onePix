@@ -112,11 +112,12 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await page.locator(".new-task-button").click();
     await page.getByRole("switch", { exact: true, name: "手动参数" }).click();
     await page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "样式" }).click();
+    await expect(page.getByLabel("资产类型", { exact: true })).toHaveValue("preset");
     const template = await page.evaluate(async () => {
-      const reply = await window.onePix.taskResources.settings({ target: { kind: "workspace" }, action: { kind: "list", resource_kind: "style", query: "", lifecycle: "live" } });
+      const reply = await window.onePix.taskResources.settings({ target: { kind: "workspace" }, action: { kind: "list", resource_kind: "style", query: "", lifecycle: "live", style_type: "preset" } });
       if (reply.kind !== "settings" || reply.value.kind !== "list") throw Error("Current Style catalog unavailable");
       const selected = reply.value.page.items.find(item => item.system_protected);
-      if (!selected || selected.ref.kind !== "style") throw Error("Protected current Style unavailable");
+      if (!selected || selected.ref.kind !== "style" || selected.style_type !== "preset") throw Error("Protected current preset unavailable");
       return { name: selected.name, ref: { ...selected.ref, kind: "style" as const } };
     });
     await page.locator(".render-style-card-main").filter({ hasText: template.name }).first().click();
