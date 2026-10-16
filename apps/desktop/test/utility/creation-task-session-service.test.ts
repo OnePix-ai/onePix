@@ -818,19 +818,29 @@ it("isolates stale recovery while restoring unpublished work and reconciling unr
   expect((await f.entry.sessions.get(restored.task_session_id))?.operations).toHaveLength(1);
   expect(f.starts.filter(id => id === "task_unpublished")).toHaveLength(1);
 });
-it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "replaced", "edited", "running", "foreign", "proof-refusal", "busy", "cancelled", "owner-expired"] as const)("opens a restarted current run with original completion reconciliation (%s)", async mode => {
+it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginated", "replaced", "edited", "running", "foreign", "proof-refusal", "busy", "cancelled", "owner-expired"] as const)("opens a restarted current run with original completion reconciliation (%s)", async mode => {
   const f = await desktopFixture(), taskId = "task_completed_before_creation_adoption";
   f.dependencies.kernel.startWithAcceptance = (id, request, options) => {
     f.starts.push(id);
     f.runs.set(id, { schema_version: 1, task_id: id, pipeline_id: request.pipeline_id, pipeline_version: request.pipeline_version, status: "running", created_at: f.now, updated_at: f.now, provider_invocation_scope: "direct", origin: options!.origin! });
     return { accepted: Promise.resolve(), completion: Promise.resolve() };
   };
+  if (mode === "paginated") {
+    // Existing user history precedes this original admission; no newer intent is added.
+    const id = `task_session_${createHash("sha256").update(JSON.stringify(taskId)).digest("hex").slice(0, 26)}` as const;
+    for (const index of [1, 2]) {
+      const head = await f.entry.journal.readHead(id);
+      await f.entry.journal.append({ schema_version: 1, task_session_id: id, event_id: `completion_message_${index}`, sequence: head?.event_count ?? 0, timestamp: f.now, document_revision: 0, stage: "brief", payload: { type: "user.message", text: `Original message ${index}` } }, head?.revision ?? null);
+    }
+  }
   await f.entry.start(taskId, { schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input: { topic: "Original completed film" } });
   const admission = (await f.entry.originalAdmission(taskId))!, before = (await f.entry.sessions.get(admission.task_session_id))!;
   expect(before.operations[0]?.status).toBe("running");
   const run = f.runs.get(taskId)!;
   f.runs.set(taskId, { ...run, status: mode === "running" ? "running" : "completed", ...(mode === "foreign" ? { origin: { kind: "standalone" } } : {}) });
   const service = f.service(), entry = service.dependencies.entry;
+  const changes: import("@onepix/contracts").TaskSessionSubscriptionEventV1[] = [];
+  service.subscribe(event => changes.push(event));
   const video = artifactRefSchema.parse({ schema_version: 1, task_id: taskId, id: `art_${"a".repeat(26)}`, kind: "video", digest: "b".repeat(64) });
   const controller = new AbortController();
   let expired = false;
@@ -893,7 +903,7 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "replace
     await entered.promise;
     }
   }
-  const request = { schema_version: 1 as const, task_session_id: admission.task_session_id };
+  const request = { schema_version: 1 as const, task_session_id: admission.task_session_id, ...(mode === "paginated" ? { conversation_page_size: 1 } : {}) };
   try { if (mode === "foreign" || mode === "cancelled" || mode === "owner-expired") {
     await expect(service.get(request, controller.signal)).rejects.toThrow(mode === "foreign" ? "creation_original_origin_mismatch" : mode === "cancelled" ? "completion read cancelled" : "execution_owner_expired");
     expect((await entry.sessions.get(admission.task_session_id))?.operations[0]?.status).toBe("running");
@@ -920,10 +930,16 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "replace
       try { expect((await service.get(request)).phase).toBe("running"); }
       finally { continueLookup.resolve(); detail = await first; }
     } else detail = await service.get(request);
-    const completed = ["completed", "succeeded", "adopted", "concurrent", "two-gets"].includes(mode);
+    const completed = ["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginated"].includes(mode);
     expect(detail.phase).toBe(completed ? "idle" : "running");
     expect((await entry.sessions.get(admission.task_session_id))?.operations[0]?.status).toBe(completed ? "succeeded" : mode === "proof-refusal" ? "unknown" : "running");
     if (completed) {
+      expect(changes).toHaveLength(1);
+      expect(changes[0] && "detail" in changes[0] ? changes[0].detail.creation_document?.artifacts : []).toEqual(expect.arrayContaining([expect.objectContaining({ content: video })]));
+      if (mode === "paginated") {
+        expect(detail.conversation).toHaveLength(1);
+        expect(changes[0] && "detail" in changes[0] ? changes[0].detail.conversation : []).toHaveLength(2);
+      }
       const settled = (await entry.sessions.get(admission.task_session_id))!;
       expect(settled.document.artifacts.some(artifact => artifact.digest === video.digest)).toBe(true);
       expect(settled.document.revision).toBe(admission.document.revision + 1);
@@ -935,7 +951,7 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "replace
     }
     if (mode === "proof-refusal") expect(detail.creation?.recoverable_status.code).toBe("execution_result_unknown");
     else await service.get(request);
-    expect(lookup).toHaveBeenCalledTimes(mode === "completed" || mode === "succeeded" || mode === "adopted" || mode === "concurrent" || mode === "two-gets" || mode === "proof-refusal" ? 1 : 0);
+    expect(lookup).toHaveBeenCalledTimes(mode === "completed" || mode === "succeeded" || mode === "adopted" || mode === "concurrent" || mode === "two-gets" || mode === "paginated" || mode === "proof-refusal" ? 1 : 0);
   }
   expect(f.starts).toEqual([taskId]);
   } finally { releaseForeign?.(); await foreignOwner; }

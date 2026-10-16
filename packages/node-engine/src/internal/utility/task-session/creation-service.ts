@@ -105,12 +105,12 @@ export class CreationTaskSessionService {
     if (!(await this.dependencies.metadata.save(next, current.revision))) throw conflict();
     return next;
   }
-  private async publish(id: TaskSessionId, isCurrent?: () => boolean) {
+  private async publish(id: TaskSessionId, isCurrent?: () => boolean, reconcile = true) {
     const recovery=this.dependencies.ownership?.currentSignal()?this.dependencies.entry.recoveryAdmission():undefined;
-    const detail = await this.get({
+    const detail = await this.readDetail({
       schema_version: 1,
       task_session_id: id
-    });
+    }, undefined, reconcile ? "publish" : "snapshot");
     await recovery?.verify();recovery?.signal.throwIfAborted();recovery?.assertActive?.();
     if (isCurrent && !isCurrent()) return detail;
     const sequence = (this.#sequences.get(id) ?? -1) + 1;
@@ -976,11 +976,16 @@ export class CreationTaskSessionService {
     }
   }
   async get(raw: ipc.TaskSessionGetRequestV1, signal?: AbortSignal): Promise<ipc.TaskSessionDetailViewV1> {
+    return this.readDetail(raw, signal, "read");
+  }
+  private async readDetail(raw: ipc.TaskSessionGetRequestV1, signal: AbortSignal | undefined, mode: "read" | "publish" | "snapshot"): Promise<ipc.TaskSessionDetailViewV1> {
     const request = ipc.taskSessionGetRequestSchema.parse(raw);
     signal?.throwIfAborted();
     let metadata = await this.required(request.task_session_id);
     let state = await this.dependencies.entry.sessions.get(request.task_session_id);
-    if (await this.reconcileCompleted(metadata, state, signal)) {
+    const observedRevision = state?.revision;
+    const reconciled = mode !== "snapshot" && await this.reconcileCompleted(metadata, state, signal);
+    if (reconciled) {
       metadata = await this.required(request.task_session_id);
       state = await this.dependencies.entry.sessions.get(request.task_session_id);
     }
@@ -1087,7 +1092,7 @@ export class CreationTaskSessionService {
     const styleObservation=originalSelection?.choices.find(choice=>choice.request.kind==="exact"?choice.request.ref.kind==="style":choice.request.resource_kind==="style")?.observation;
     const styleRef=styleObservation?.selection?.ref??originalSelection?.rendering_fallback;
     const styleProvenance=styleRef&&state?.document.resource_bindings.some(binding=>canonicalJson(binding.ref)===canonicalJson(styleRef))?{ref:styleRef,source:styleObservation?.selection?(styleObservation.selection.from.kind==="exact"?"explicit" as const:"default" as const):"product_fallback" as const,automatic_context_suppressed:styleObservation?.automatic_context_suppressed??false}:undefined;
-    return ipc.taskSessionDetailViewSchema.parse({
+    const detail = ipc.taskSessionDetailViewSchema.parse({
       ...display,
       creation_readiness,
       ...(sourceViews?{creation_source_links:sourceViews.links,creation_source_links_truncated:sourceViews.truncated}:{}),
@@ -1127,6 +1132,13 @@ export class CreationTaskSessionService {
         })
       } : {})
     });
+    if (mode === "read" && reconciled && state?.revision !== observedRevision) {
+      signal?.throwIfAborted();
+      // Original completion recovery can adopt a film after its live publisher
+      // has stopped. Notify through the same full projection, never a read page.
+      await this.publish(request.task_session_id, undefined, false);
+    }
+    return detail;
   }
   async list(raw: ipc.TaskSessionListRequestV1, signal?: AbortSignal): Promise<ipc.TaskSessionPageViewV1> {
     const request = ipc.taskSessionListRequestSchema.parse(raw);
