@@ -82,7 +82,7 @@ export async function resolveCreationStylePins(host:Awaited<ReturnType<typeof cr
     for(const leaf of await readStyleDependencies(access,parsed,host.repositories.style))if(!sources.some(value=>sameResourceRevision(value.metadata.ref,leaf.metadata.ref)))sources.push(leaf);
     return parsed;
   };
-  const source=await read(root),choice=selection??{schema_version:1 as const,preset:{...root,kind:"style" as const}};
+  const source=await read(root),requested=selection??{schema_version:1 as const},choice=requested.preset===undefined&&(source.body.schema_version===1||source.body.style_type==="preset")?{...requested,preset:{...root,kind:"style" as const}}:requested;
   for(const ref of styleSelectionReferences(choice))await read(ref);
   if(source.body.schema_version===1)return {styleSelection:choice,stylePins:sources.map(value=>value.metadata.ref)};
   const neutral=(await host.inventory.headers()).find(value=>value.metadata.ref.id==="onepix-neutral.layout")?.metadata.ref;
@@ -197,8 +197,13 @@ export async function loadCreationResourceGuidance(input: {
     if(!input.prepareResource)throw Error("creation_rendering_fallback_requires_admission");
     await input.prepareResource(readiness.rendering_fallback);stylePins.push(readiness.rendering_fallback);
   }
+  const neutralStyle=explicit.style?.preset===null?(await host.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral")?.metadata.ref:undefined;
   const requests = readiness ? readiness.choices.flatMap<import("@onepix/library-management").ResourceSelectionRequest>(choice=>choice.observation.selection?[{kind:"exact",ref:choice.observation.selection.ref}]:[]) : (["memory", "style", "skill", "knowledge"] as const).flatMap<import("@onepix/library-management").ResourceSelectionRequest>(kind => {
     const refs = kind === "knowledge" ? explicit.knowledge : kind === "skill" ? explicit.skills : kind === "style" ? explicit.style ? styleSelectionReferences(explicit.style) : [] : [];
+    if(kind==="style"){
+      const neutral=neutralStyle;
+      return [...(explicit.style?.preset?[{kind:"exact" as const,ref:explicit.style.preset}]:neutral?[{kind:"exact" as const,ref:neutral}]:[{kind:"default" as const,resource_kind:kind,purpose:CREATION_RESOURCE_DEFAULT_PURPOSE}]),...refs.filter(ref=>!explicit.style?.preset||!sameResourceRevision(ref,explicit.style.preset)).map(ref=>({kind:"exact" as const,ref}))];
+    }
     return refs.length ? refs.map(ref => ({kind:"exact" as const,ref})) : [{kind:"default" as const,resource_kind:kind,purpose:CREATION_RESOURCE_DEFAULT_PURPOSE}];
   });
   for (const request of requests) {
@@ -217,7 +222,7 @@ export async function loadCreationResourceGuidance(input: {
     }
     if (!choice.value) continue;
     const ref = choice.value.ref;
-    if(kind==="style"&&!resolvedRoot)resolvedRoot=ref;
+    if(kind==="style"&&!resolvedRoot&&(request.kind==="default"||request.kind==="exact"&&(explicit.style?.preset&&sameResourceRevision(ref,explicit.style.preset)||neutralStyle&&sameResourceRevision(ref,neutralStyle))))resolvedRoot=ref;
     if(kind==="skill"){
       const structural=new SkillResourceOwner({...host.ownerDependencies.skill,files:host.files,bytesDigest:host.bytesDigest,runtime:{snapshot:async()=>{throw Error("Structural Skill read cannot resolve invocation authority");}}});
       if(input.purpose==="selection"){
@@ -285,7 +290,7 @@ export async function loadCreationResourceGuidance(input: {
   await check();
   // Also exercise the shared text-free contract here; journal/admission use precisely this conversion.
   pages.forEach(creationAppliedResourceProof);
-  const root=readiness?.style_root??resolvedRoot;
+  const root=readiness?.style_root??resolvedRoot??(explicit.style?(await host.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral")?.metadata.ref:undefined);
   const pinned=root&&!omittedStyles.has(canonicalCreationValue(root))?await resolveCreationStylePins(host,access,root,readiness?.style_selection??explicit.style):undefined;
   await check();
   return { pages: parseCreationAppliedResources(pages), diagnostics:[...new Set(diagnostics)], stylePins:pinned?.stylePins??stylePins, ...(root?{styleRoot:root}:{}), ...(pinned?{styleSelection:pinned.styleSelection}:{} ) };

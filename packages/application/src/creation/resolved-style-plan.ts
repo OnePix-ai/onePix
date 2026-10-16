@@ -53,7 +53,7 @@ export function buildResolvedStylePlan(raw: z.input<typeof inputSchema>, digest:
   if (!root) throw Error("Style plan has no exact root source");
   if (root.body.schema_version === 1 && (input.selection.components || input.selection.shots?.length)) throw Error("Upgrade the preserved V1 source before composing new style components");
   const assets = sources.map(source => ({ ref: source.metadata.ref, body: source.body }));
-  let selection = input.selection;
+  let selection = input.selection.preset===undefined&&root.body.schema_version===2&&root.body.style_type==="preset"?{...input.selection,preset:{...root.metadata.ref,kind:"style" as const}}:input.selection;
   if (root.body.schema_version === 2 && root.body.style_type !== "preset" && selection.preset && sameResourceRevision(selection.preset, root.metadata.ref)) {
     const { preset: _preset, ...rest } = selection;
     selection = { ...rest, components: { [root.body.style_type]: { ...root.metadata.ref, kind: "style" }, ...selection.components } };

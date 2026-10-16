@@ -142,6 +142,20 @@ export function materializeStyleSource(raw: StyleSourceBody, sources: readonly S
 
 export type StyleResolutionOrigin = "shot" | "task" | "preset" | "project-default" | "global-default" | "neutral";
 export type ResolvedStyleSlots = Record<StyleComponentType, { ref: ResourceRevisionRef | null; origin: StyleResolutionOrigin }>;
+/** Locks survive replacement and explicit clearing at each still-active selection layer. */
+export function assertStyleComponentLocks(before:Partial<Record<StyleComponentType,ResourceRevisionRef|null|undefined>>,after:Partial<Record<StyleComponentType,ResourceRevisionRef|null|undefined>>,sources:readonly StyleSourceSnapshot[]):void {
+ const canonical=(value:unknown):string=>JSON.stringify(value&&typeof value==="object"?Array.isArray(value)?value.map(item=>JSON.parse(canonical(item))):Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([key,item])=>[key,JSON.parse(canonical(item))])):value);
+ for(const slot of ["layout","brand"] as const){
+  const original=before[slot],replacement=after[slot];if(!original||replacement&&sameResourceRevision(original,replacement))continue;
+  if(slot==="brand"){
+   const prior=findStyleComponent(original,"brand",sources).spec,next=replacement?findStyleComponent(replacement,"brand",sources).spec:defaultStyleBrand;
+   if(prior.locked.some(group=>!next.locked.includes(group)||canonical(prior[group])!==canonical(next[group])))throw Error("Brand override conflicts with a locked brand rule");
+  }else{
+   const prior=findStyleComponent(original,"layout",sources).spec,next=replacement?findStyleComponent(replacement,"layout",sources).spec:defaultStyleLayout;
+   if(prior.locked?.some(group=>!next.locked?.includes(group)||canonical(prior[group])!==canonical(next[group])))throw Error("Layout override conflicts with a locked layout rule");
+  }
+ }
+}
 export function resolveStyleSelection(input: { selection: StyleSelection; project_default?: StyleSelection; global_default?: StyleSelection; neutral: ResourceRevisionRef; assets: readonly StyleSourceSnapshot[] }): { task: ResolvedStyleSlots; shots: { shot_id: string; slots: ResolvedStyleSlots }[] } {
   const selection = styleSelectionSchema.parse(input.selection);
   type SlotValues = Partial<Record<StyleComponentType, ResourceRevisionRef | null | undefined>>;
@@ -157,13 +171,18 @@ export function resolveStyleSelection(input: { selection: StyleSelection; projec
     ...(input.project_default ? [{ slots: { ...fromPreset(input.project_default), ...input.project_default.components }, origin: "project-default" as const }] : []),
     ...(input.global_default ? [{ slots: { ...fromPreset(input.global_default), ...input.global_default.components }, origin: "global-default" as const }] : []),
   ];
-  const resolve = (shot?: z.infer<typeof styleSlotsSchema>): ResolvedStyleSlots => Object.fromEntries(styleComponentTypes.map(slot => {
-    const found = [...(shot ? [{ slots: shot, origin: "shot" as const }] : []), ...layers].find(layer => layer.slots[slot] !== undefined);
+  const resolve = (shot?: z.infer<typeof styleSlotsSchema>,inherited=false): ResolvedStyleSlots => Object.fromEntries(styleComponentTypes.map(slot => {
+    const found = [...(shot ? [{ slots: shot, origin: "shot" as const }] : []), ...(inherited?layers.slice(1):layers)].find(layer => layer.slots[slot] !== undefined);
     const ref = found?.slots[slot] ?? (slot === "layout" ? input.neutral : null);
     if (ref && !sameResourceRevision(ref, input.neutral)) findStyleComponent(ref, slot, input.assets);
     return [slot, { ref, origin: found?.origin ?? "neutral" }];
   })) as ResolvedStyleSlots;
   const result = { task: resolve(), shots: (selection.shots ?? []).map(shot => ({ shot_id: shot.shot_id, slots: resolve(shot.components) })) };
+  const neutralHasSource=input.assets.some(source=>sameResourceRevision(source.ref,input.neutral));
+  const pins=(slots:ResolvedStyleSlots)=>Object.fromEntries(styleComponentTypes.map(slot=>[slot,slot==="layout"&&!neutralHasSource&&slots[slot].ref&&sameResourceRevision(slots[slot].ref,input.neutral)?null:slots[slot].ref]));
+  const inherited=pins(resolve(undefined,true)),task=pins(result.task);
+  assertStyleComponentLocks(inherited,task,input.assets);
+  for(const shot of result.shots){assertStyleComponentLocks(inherited,pins(shot.slots),input.assets);assertStyleComponentLocks(task,pins(shot.slots),input.assets);}
   const refs = [result.task, ...result.shots.map(shot => shot.slots)].flatMap(slots => Object.values(slots).flatMap(value => value.ref ? [value.ref] : []));
   if (new Set(refs.map(ref => JSON.stringify(ref))).size > 64) throw new Error("Resolved styles exceed 64 unique revisions");
   return result;

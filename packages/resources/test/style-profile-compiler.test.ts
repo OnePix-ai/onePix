@@ -42,6 +42,13 @@ it("renders an exact task brand override without changing the pinned preset sour
   expect(preset).toEqual(before);
 });
 
+it.each(["brand","layout"] as const)("refuses a locked %s clear before preparing text planes",async slot=>{
+ const owned=(id:string,body:StyleSourceBody)=>{const metadata={...source().metadata,ref:{...source().metadata.ref,id}};metadata.ref.digest=resourceContentDigest({metadata,body});return {metadata,body};};
+ const layout=owned("layout",{schema_version:2,style_type:"layout",description:"",spec:{...defaultStyleLayout,locked:["typography"]}}),brand=owned("brand",{schema_version:2,style_type:"brand",description:"",spec:{...defaultStyleBrand,locked:["colors"]}});
+ const preset=owned("preset",{schema_version:2,style_type:"preset",description:"",spec:{schema_version:1,layout:{...layout.metadata.ref,kind:"style"},brand:{...brand.metadata.ref,kind:"style"},art:null,camera:null}});
+ await expect(prepareStyleScene(context,preset,{...scene(),style_sources:[layout,brand],components:{[slot]:null}},await fonts())).rejects.toThrow(/locked/u);
+});
+
 describe("semantic style scene preparation", () => {
   it("uses an authored default local recipe while allowing an explicit scene layout override", async () => {
     const original = source();

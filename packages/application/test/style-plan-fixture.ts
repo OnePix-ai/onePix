@@ -15,4 +15,3 @@ export function stylePlanInputFixture(required = false) {
   const preset = source("preset", { schema_version: 2, style_type: "preset", description: "", spec: { schema_version: 1, layout: { ...layout.metadata.ref, kind: "style" }, brand: null, art: { ...art.metadata.ref, kind: "style" }, camera: null } });
   return { task_id: "task_01k00000000000000000000000", request_digest: "b".repeat(64), scope: { kind: "global" as const }, root: preset.metadata.ref, selection: { schema_version: 1 as const, preset: { ...preset.metadata.ref, kind: "style" as const } }, neutral: layout.metadata.ref, sources: [preset, layout, art], shots: [{ id: "shot-1", kind: "image" as const, existing: false, locked: false }] };
 }
-

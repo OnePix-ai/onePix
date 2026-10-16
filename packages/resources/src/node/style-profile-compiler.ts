@@ -3,7 +3,7 @@ import { z } from "zod";
 import {
   artifactRefSchema, resourceIdSchema,
   sameResourceIdentity, styleLayoutRecipeSchema, styleSourceRevisionSchema,
-  defaultStyleBrand,styleBrandColor,materializeStyleSource, styleAssetDependencies, sameResourceRevision, findStyleComponent, defaultStyleLayout,
+  assertStyleComponentLocks,defaultStyleBrand,styleBrandColor,materializeStyleSource, styleAssetDependencies, sameResourceRevision, findStyleComponent, defaultStyleLayout,
   styleSlotsSchema, styleAssetBodySchema,
   styleRuleOverridesSchema, resolveStyleRules, taskIdSchema,
   type ResourceAttachmentRef, type ArtifactRef, type ResourceRevisionRef, type StyleLayoutRecipe,
@@ -93,10 +93,7 @@ export async function prepareStyleScene(
     if (original.body.schema_version !== 2) throw new TypeError("Upgrade the preserved V1 source before composing new style components");
     const defaults = original.body.style_type === "preset" ? original.body.spec : { schema_version: 1 as const, layout: original.body.style_type === "layout" ? original.metadata.ref : undefined, brand: original.body.style_type === "brand" ? original.metadata.ref : null, art: original.body.style_type === "art" ? original.metadata.ref : null, camera: original.body.style_type === "camera" ? original.metadata.ref : null };
     const spec = { ...defaults, ...scene.components };
-    if (spec.brand && defaults.brand && !sameResourceRevision(spec.brand, defaults.brand)) {
-      const before = findStyleComponent(defaults.brand, "brand", snapshots).spec, after = findStyleComponent(spec.brand, "brand", snapshots).spec;
-      if (before.locked.some(group => canonicalJson(before[group]) !== canonicalJson(after[group]))) throw new TypeError("Brand override conflicts with a locked brand rule");
-    }
+    assertStyleComponentLocks(defaults,spec,snapshots);
     effectiveBody = styleAssetBodySchema.parse({ schema_version: 2, style_type: "preset", description: original.body.description, spec });
   }
   // Original preset scope was checked above; task overrides use this task's separately checked scope.

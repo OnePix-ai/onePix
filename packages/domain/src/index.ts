@@ -303,3 +303,4 @@ export {
   type StyleSelection, type StyleComponentType, type StyleLayoutSpecV1,
   type StyleBrandSpecV1, type ResolvedStyleSlots, type StyleResolutionOrigin,
 } from "./style-assets.js";
+export {assertStyleComponentLocks} from "./style-assets.js";

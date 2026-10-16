@@ -1,6 +1,6 @@
 # Style System Redesign Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Make style parameters visibly effective, compose four typed style assets, and carry art/camera intent into verifiable generation requests without changing the creation workflow.
 
@@ -37,9 +37,9 @@
 
 **Interfaces:** Produces `styleAssetBodySchema`, `StyleAssetBodyV2`, `styleSourceBodySchema`, `StyleSourceBody`, `styleSelectionSchema`, `StyleSelection`, `resolveStyleSelection`, `styleAssetDependencies`, `materializeStyleSource` and the effect/parameter contracts. V1 is a source decoder into one kernel, not a second runtime.
 
-- [ ] Write tests for all five types, bounds, leaf typing, exact dependencies, project scope, explicit clear, precedence, duplicate/unknown shots and 64 unique revisions; observe failure with `pnpm exec vitest run packages/domain/test/style-assets.test.ts`.
-- [ ] Implement bounded schemas, source normalization, origin tracking and parameter applicability. Separate brand family/color from layout size/geometry and art/camera from subject identity.
-- [ ] Run the new tests plus `packages/domain/test/style-profile.test.ts` and `packages/domain/test/render-style.test.ts`; expect all passing, then commit.
+- [x] Write tests for all five types, bounds, leaf typing, exact dependencies, project scope, explicit clear, precedence, duplicate/unknown shots and 64 unique revisions; observe failure with `pnpm exec vitest run packages/domain/test/style-assets.test.ts`.
+- [x] Implement bounded schemas, source normalization, origin tracking and parameter applicability. Separate brand family/color from layout size/geometry and art/camera from subject identity.
+- [x] Run the new tests plus `packages/domain/test/style-profile.test.ts` and `packages/domain/test/render-style.test.ts`; expect all passing, then commit.
 
 ### Task 2: V2 resource ownership and packaged assets
 
@@ -47,9 +47,9 @@
 
 **Interfaces:** Consumes Task 1. Produces V2 source repositories and `readStyleDependencies(context, source, repository)` for exact verified components; preserved V1 revisions remain readable. Owners publish leaf dependencies through the common catalog.
 
-- [ ] Add failing tests for preset dependencies, scope/type/digest mismatch, controlled attachment cloning and preserved source revision reads; run the smallest case.
-- [ ] Extend shared owners/validators to V2; resolve exact leaves rather than trusting metadata. Generate distinct packaged layout/brand leaves and presets, preserve historical V1 sources and truthful names.
-- [ ] Run style-owner, source-validation and packaged-inventory regressions; expect passing, then commit.
+- [x] Add failing tests for preset dependencies, scope/type/digest mismatch, controlled attachment cloning and preserved source revision reads; run the smallest case.
+- [x] Extend shared owners/validators to V2; resolve exact leaves rather than trusting metadata. Generate distinct packaged layout/brand leaves and presets, preserve historical V1 sources and truthful names.
+- [x] Run style-owner, source-validation and packaged-inventory regressions; expect passing, then commit.
 
 ### Task 3: Effective local rendering and parameter evidence
 
@@ -57,9 +57,9 @@
 
 **Interfaces:** Consumes exact source snapshots from Task 2. `prepareStyleScene` compiles verified components into the existing text planes and bounded deterministic decoration layers. `styleParameterEffects` reports applicable consumers and invalidation.
 
-- [ ] Add failing tests proving accent paints a decoration, muted paints caption, fixed layout density is inapplicable, 1080-based scaling and bounded layer order; test three aspects and long text constraints.
-- [ ] Implement finite rect/line/panel/border/image primitives using existing controlled media resources; keep actual render receipt verification and locked typography.
-- [ ] Run compiler, style render/scene and composition graph direct regressions; expect passing, then commit.
+- [x] Add failing tests proving accent paints a decoration, muted paints caption, fixed layout density is inapplicable, 1080-based scaling and bounded layer order; test three aspects and long text constraints.
+- [x] Implement finite rect/line/panel/border/image primitives using existing controlled media resources; keep actual render receipt verification and locked typography.
+- [x] Run compiler, style render/scene and composition graph direct regressions; expect passing, then commit.
 
 ### Task 4: Canonical task/shot selections and pinned plans
 
@@ -67,9 +67,9 @@
 
 **Interfaces:** Consumes Tasks 1–3. Produces `ResolvedStylePlanV1` and one canonical preset/slot/shot selection; resource bindings are derived exact dependencies. Source arrays are decoded for preservation and no longer separately editable authority.
 
-- [ ] Add failing tests for slot replacement, null inheritance, per stable-shot overrides, exact default pinning, immutable digest and cross-project rejection.
-- [ ] Upgrade current selection and work contracts; pin resolved components through existing admission and execution owners. Preserve all three workflow approval policies.
-- [ ] Run task/source/authoring/composition authority direct regressions; expect passing, then commit.
+- [x] Add failing tests for slot replacement, null inheritance, per stable-shot overrides, exact default pinning, immutable digest and cross-project rejection.
+- [x] Upgrade current selection and work contracts; pin resolved components through existing admission and execution owners. Preserve all three workflow approval policies.
+- [x] Run task/source/authoring/composition authority direct regressions; expect passing, then commit.
 
 ### Task 5: Actual generation request projection and effect receipts
 
@@ -77,9 +77,9 @@
 
 **Interfaces:** Consumes Task 4. Compile art/camera effects with `local-render`, `local-motion`, `prompt-guidance`, `reference-conditioning` or registered `native-parameter`. Request digests and capability mapping versions bind the plan to actual inputs.
 
-- [ ] Add failing tests showing changed art/camera changes submitted prompts; required unsupported fails before a provider call; existing media is inapplicable; locked references/shot duration remain intact; applied execution leaves visual assessment unassessed.
-- [ ] Resolve before `plan_visuals`, include per-shot guidance in the planning request and append deterministic exact guidance to final media requests. Admit reference/native routes only for registered semantic capabilities; report unsupported routes. Preserve original retry/UNKNOWN records.
-- [ ] Run affected pipeline and produced-input/output authority regressions; expect passing, then commit.
+- [x] Add failing tests showing changed art/camera changes submitted prompts; required unsupported fails before a provider call; existing media is inapplicable; locked references/shot duration remain intact; applied execution leaves visual assessment unassessed.
+- [x] Resolve before `plan_visuals`, include per-shot guidance in the planning request and append deterministic exact guidance to final media requests. Admit reference/native routes only for registered semantic capabilities; report unsupported routes. Preserve original retry/UNKNOWN records.
+- [x] Run affected pipeline and produced-input/output authority regressions; expect passing, then commit.
 
 ### Task 6: Production previews and restrained editor changes
 
@@ -87,9 +87,9 @@
 
 **Interfaces:** Consumes Tasks 1–5. Preview case identity includes component refs, compiler/font/source/mapping versions. Existing preview box separates local layout, saved generated specimen and current-task result with truthful freshness/mechanism status.
 
-- [ ] Add failing tests for deterministic test cases (human/short, scene/long Chinese, English/numeric), three aspects, free cached browsing and stale/unavailable generated specimen labels.
-- [ ] Add compact type metadata, type-specific fields, inactive-control reasons and case/aspect selectors within existing surfaces. Keep one preset selection and one-click action. Do not show generation effects as selectable unless their chain exists.
-- [ ] Run representative owner/projection, resource editor and task picker direct regressions; expect passing, then commit.
+- [x] Add failing tests for deterministic test cases (human/short, scene/long Chinese, English/numeric), three aspects, free cached browsing and stale/unavailable generated specimen labels.
+- [x] Add compact type metadata, type-specific fields, inactive-control reasons and case/aspect selectors within existing surfaces. Keep one preset selection and one-click action. Do not show generation effects as selectable unless their chain exists.
+- [x] Run representative owner/projection, resource editor and task picker direct regressions; expect passing, then commit.
 
 ### Task 7: Integrated simple-scene acceptance and documentation
 
@@ -97,14 +97,14 @@
 
 **Interfaces:** Exercises all preceding tasks through Desktop/CLI shared services without paid model calls. Actual visual assessment remains explicitly unavailable until an authorized sample is generated.
 
-- [ ] Prove request/receipt and local pixel/effect cases A1–A14 at the appropriate contract boundary, including local-only re-render with zero model calls, locked identities, preview no-spend and workflow policies; observe new test failures before filling gaps.
-- [ ] Document implemented mechanisms, truthful unsupported paths, how to author styles and evaluate samples with an explicit bounded budget.
-- [ ] Run only affected direct regressions; expect passing, then commit.
+- [x] Prove request/receipt and local pixel/effect cases A1–A14 at the appropriate contract boundary, including local-only re-render with zero model calls, locked identities, preview no-spend and workflow policies; observe new test failures before filling gaps.
+- [x] Document implemented mechanisms, truthful unsupported paths, how to author styles and evaluate samples with an explicit bounded budget.
+- [x] Run only affected direct regressions; expect passing, then commit.
 
 ### Task 8: Independent review and task verification
 
 **Files:** Review entire branch against plan/spec; fix concrete findings with focused RED→GREEN regressions.
 
-- [ ] Request one fresh whole-branch reviewer using `superpowers:requesting-code-review`; resolve correctness/scope findings.
+- [x] Request one fresh whole-branch reviewer using `superpowers:requesting-code-review`; resolve correctness/scope findings.
 - [ ] After the last code change run `pnpm verify:task` once, inspect its result and follow only verifier-requested escalation. Expect PASS; if a code repair is required, explain invalidation and rerun the required verification for the repaired code.
 - [ ] Record executed/omitted checks, unavailable paid visual evidence and final branch/commit. Leave the concrete changes reviewable; do not merge, push or publish without authorization.

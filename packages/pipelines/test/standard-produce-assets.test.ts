@@ -45,6 +45,16 @@ it("submits resolved art guidance in actual image requests and keeps local refer
  expect(requests[0]?.inputs).toEqual([]);
 });
 
+it("rejects a locked brand replacement before visual planning or media provider calls",async()=>{
+ const {defaultStyleBrand}=await import("@onepix/domain"),h=createHarness(),raw=stylePlanInputFixture();raw.task_id=taskId;raw.shots[0]!.id="shot_0";
+ const source=raw.sources[2]!;source.body={schema_version:2,style_type:"brand",description:"",spec:{...defaultStyleBrand,colors:{...defaultStyleBrand.colors,accent:"#123456"},locked:["colors"]}};
+ const seal=(entry:typeof source)=>{const {digest:_,...ref}=entry.metadata.ref;entry.metadata.ref.digest=stylePlanDigest({metadata:{...entry.metadata,ref},body:entry.body});};seal(source);
+ const preset=raw.sources[0]!;if(preset.body.schema_version!==2||preset.body.style_type!=="preset")throw Error("preset");preset.body.spec.art=null;preset.body.spec.brand={...source.metadata.ref,kind:"style"};seal(preset);raw.root=preset.metadata.ref;
+ const content=vi.fn(h.services.content.visualPrompts),generate=vi.fn(h.services.assets.generateImage);
+ const services={...h.services,composition:{...h.services.composition!,resolveStylePlan:async()=>buildResolvedStylePlan({...raw,selection:{schema_version:1,preset:{...preset.metadata.ref,kind:"style"},components:{brand:null}}},stylePlanDigest)},content:{...h.services.content,visualPrompts:content},assets:{...h.services.assets,generateImage:generate}};
+ await expect(planVisuals(contextFixture({frameCount:1}),services,new AbortController().signal)).rejects.toThrow(/locked/u);expect(content).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
+});
+
 it("produces mixed original visuals on an authored clock without speech or legacy segments", async () => {
   const harness = createHarness();
   const context = contextFixture();

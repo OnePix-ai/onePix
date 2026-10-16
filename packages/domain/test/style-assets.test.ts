@@ -7,6 +7,17 @@ const brand = { schema_version: 2 as const, style_type: "brand" as const, descri
 const preset = (id = "layout") => ({ schema_version: 2 as const, style_type: "preset" as const, description: "Preset", spec: { schema_version: 1 as const, layout: ref(id), brand: ref("brand"), art: null, camera: null } });
 
 describe("typed style assets", () => {
+  it.each(["brand-replace","brand-clear","brand-unlock","layout-replace","layout-clear","layout-unlock","shot-brand","shot-layout"])("rejects inherited component lock violations: %s",mode=>{
+    const lockedBrand={...brand,spec:{...brand.spec,colors:{...brand.spec.colors,accent:"#123456"},locked:["colors" as const]}};
+    const lockedLayout={...layout,spec:{...layout.spec,typography:{...layout.spec.typography,title_size_px:99},locked:["typography" as const]}};
+    const otherBrand={...brand,spec:{...brand.spec,colors:mode==="brand-unlock"?lockedBrand.spec.colors:{...brand.spec.colors,accent:"#654321"}}};
+    const otherLayout={...layout,spec:{...layout.spec,typography:mode==="layout-unlock"?lockedLayout.spec.typography:{...layout.spec.typography,title_size_px:120}}};
+    const root={...preset(),spec:{...preset().spec,brand:ref("locked-brand"),layout:ref("locked-layout")}};
+    const assets=[{ref:ref("preset"),body:root},{ref:ref("locked-brand"),body:lockedBrand},{ref:ref("locked-layout"),body:lockedLayout},{ref:ref("other-brand"),body:otherBrand},{ref:ref("other-layout"),body:otherLayout}];
+    const slot=mode.includes("brand")?"brand":"layout",value=mode.endsWith("clear")?null:ref(`other-${slot}`);
+    const selection=mode.startsWith("shot")?{schema_version:1 as const,components:{brand:ref("locked-brand"),layout:ref("locked-layout")},shots:[{shot_id:"s",components:{[slot]:value}}]}:{schema_version:1 as const,preset:ref("preset"),components:{[slot]:value}};
+    expect(()=>resolveStyleSelection({selection,neutral:ref("neutral"),assets})).toThrow(/locked/u);
+  });
   it("keeps layout geometry and brand tokens independently reusable", () => {
     expect(styleAssetBodySchema.parse(layout).style_type).toBe("layout");
     expect(styleAssetBodySchema.safeParse({ ...layout, spec: { ...layout.spec, colors: defaultStyleBrand.colors } }).success).toBe(false);

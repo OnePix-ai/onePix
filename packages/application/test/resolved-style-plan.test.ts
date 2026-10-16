@@ -15,6 +15,12 @@ it("pins exact sources and compiles art into the actual media prompt without cla
   input.sources[2]!.body.description = "changed later";
   expect(compileStylePrompt("Two people in a cafe.", plan, "shot-1")).toBe(prompt);
 });
+it("inherits the already resolved root for component-only selections and preserves explicit clearing",()=>{
+ const input=fixture(),plan=buildResolvedStylePlan({...input,selection:{schema_version:1,components:{brand:null}}},digest);
+ expect(plan.task_slots.layout.ref).toEqual(input.neutral);expect(plan.task_slots.art.ref).toEqual(input.sources[2]!.metadata.ref);
+ const cleared=buildResolvedStylePlan({...input,selection:{schema_version:1,preset:null,components:{brand:null}}},digest);
+ expect(cleared.task_slots.art.ref).toBeNull();
+});
 it("rejects required unsupported effects before any generation service is entered", () => {
   expect(() => buildResolvedStylePlan(fixture(true), digest)).toThrow(/required.*native-parameter/u);
 });
