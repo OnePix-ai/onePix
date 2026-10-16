@@ -106,5 +106,7 @@
 **Files:** Review entire branch against plan/spec; fix concrete findings with focused RED→GREEN regressions.
 
 - [x] Request one fresh whole-branch reviewer using `superpowers:requesting-code-review`; resolve correctness/scope findings.
-- [ ] After the last code change run `pnpm verify:task` once, inspect its result and follow only verifier-requested escalation. Expect PASS; if a code repair is required, explain invalidation and rerun the required verification for the repaired code.
-- [ ] Record executed/omitted checks, unavailable paid visual evidence and final branch/commit. Leave the concrete changes reviewable; do not merge, push or publish without authorization.
+- [x] After the last code change run `pnpm verify:task` once, inspect its result and follow only verifier-requested escalation. Expect PASS; if a code repair is required, explain invalidation and rerun the required verification for the repaired code.
+- [x] Record executed/omitted checks, unavailable paid visual evidence and final branch/commit. Leave the concrete changes reviewable; do not merge, push or publish without authorization.
+
+Final verification (2026-10-17): `LOCAL_PASS`, all 11 selected INTEGRATION commands passed at clean code/test commit `564c6a9bee9faf64d426b190a3b26f594be50cce`. Full Vitest: 12,313 passed / 24 conditional skips; native layout: 29 passed; full Electron E2E: 50 passed / 5 explicit diagnostic skips. No Candidate requirements were selected. The current native style manifest has 21 cases / 42 captures / zero model calls. Final reports, historical failure records, all three execution rulings with their costs, and the unassessed paid visual evidence are recorded in [implementation status](../../superpowers/specs/2026-10-16-style-system-implementation-status.md). Only documentation was updated after this verified commit. Keep local branch `codex/style-system-redesign` unmerged and unpushed; no deferred minor findings.
