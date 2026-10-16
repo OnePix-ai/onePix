@@ -75,7 +75,7 @@ export function StyleAssetFields({ body, disabled, api, scope, onChange }: Props
     {body.style_type === "brand" ? <>
       {(["accent", "ink", "muted", "surface"] as const).map(role => field(role, <input type="color" value={body.spec.colors[role]} disabled={disabled} onChange={event => onChange({ ...body, spec: { ...body.spec, colors: { ...body.spec.colors, [role]: event.target.value.toUpperCase() } } })} />))}
       <label><input type="checkbox" checked={body.spec.generation_palette} disabled={disabled} onChange={event => onChange({ ...body, spec: { ...body.spec, generation_palette: event.target.checked } })} />{t("styleAssets.paletteForGeneration")}</label>
-      <p>{t("styleAssets.brandConsumers")}</p><p>{t("renderStyles.field.font")}: {body.spec.fonts.length} · Logo: {body.spec.logo ? body.spec.logo.id : t("styleAssets.none")}</p>
+      <p>{t("styleAssets.brandConsumers")}</p><p>{t("renderStyles.field.font")}: {body.spec.fonts.length} · {t("styleAssets.logo")}: {body.spec.logo ? body.spec.logo.id : t("styleAssets.none")}</p>
       <details><summary>{t("styleAssets.locks")}</summary>{(["colors", "fonts", "logo"] as const).map(value => <label key={value}><input type="checkbox" checked={body.spec.locked.includes(value)} disabled={disabled} onChange={event => onChange({ ...body, spec: { ...body.spec, locked: event.target.checked ? [...body.spec.locked, value] : body.spec.locked.filter(item => item !== value) } })} />{value}</label>)}</details>
     </> : null}
     {body.style_type === "art" ? <>
