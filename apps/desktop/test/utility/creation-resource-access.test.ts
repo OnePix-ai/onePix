@@ -63,10 +63,11 @@ it("retries a failed real initialization on the next request", async () => {
 it("observes exact packaged intent before owner publication with a separately pinned neutral rendering fallback for deliberate null",async()=>{
  const app=await setup(),host=await app.access.sources();
  const task=(await app.options.metadata.get(id))!;
- const exact=(await host.inventory.headers()).find(item=>item.metadata.ref.kind==="style"&&item.metadata.ref.id!=="onepix-neutral")!.metadata.ref;
+ const exact=(await host.inventory.headers()).find(item=>item.metadata.ref.kind==="style"&&item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
  const observation=await app.access.observe({...task,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[],styles:[{...exact,kind:"style"}]}}});
  expect(observation.choices.find(choice=>choice.request.kind==="exact")?.observation.selection?.ref).toEqual(exact);
  expect(observation.rendering_fallback).toBeNull();expect((await host.inventory.read(exact))?.state.state_revision).toBe(0);
+ expect(observation).toMatchObject({style_pins:expect.arrayContaining([exact,expect.objectContaining({id:"onepix-neutral.layout"}),expect.objectContaining({id:"onepix-neutral.brand"})])});
  const {StyleResourceOwner}=await import("@onepix/library-management");
  const owner=new StyleResourceOwner({...host.ownerDependencies.style,files:host.files,bytesDigest:host.bytesDigest,validation:{validate:async()=>{throw Error("Observation must not validate");}}});
  unwrapResource(await owner.mutate({actor:"user",task_scope:{kind:"project",project_id:project},allow_global:true,operation_id:"resource_operation_style_null",timestamp:now()},{schema_version:1,action:"set_default",change:{slot:{kind:"style",scope:{kind:"project",project_id:project},purpose:"creation"},expected_revision:null,target:null},reason:"Suppress automatic Style guidance"}));

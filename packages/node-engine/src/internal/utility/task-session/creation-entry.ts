@@ -5,7 +5,7 @@ import {assertCreationAdmissionNotCancelled} from "./creation-cancellation.js";
 import { ONE_CLICK_PROVIDER_CALL_LIMIT } from "./creation-one-click-budget.js";
 import { creationAdmissionIdentity, creationAdmissionAuthorization, creationJournalEventSchema } from "@onepix/agent-contracts";
 import { FileWorkspaceOwnerStore } from "@onepix/persistence";
-import { creationStyleBindings, requireResolvedCreationSelections, type CreationResourceBoundary, type CreationResolvedResources } from "./creation-resources.js";
+import { creationStyleBindings, creationStyleBindingsFromIntent, requireResolvedCreationSelections, type CreationResourceBoundary, type CreationResolvedResources } from "./creation-resources.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import type { DesktopCompletedCompositionPublication } from "../composition/completed-publication.js";
 import { creationCompositionOutputSchema, isCreationCompositionPipeline } from "@onepix/pipelines/creation-composition";
@@ -527,7 +527,7 @@ export class DesktopCreationEntry {
     };
   }
   private observedStyles(intent:import("@onepix/agent-contracts").CreationResourceSelectionIntent){
-    return creationStyleBindings([],intent.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]).concat(intent.rendering_fallback?[intent.rendering_fallback]:[]),intent.style_root);
+    return creationStyleBindingsFromIntent(intent);
   }
   private observeOriginal(metadata:TaskSessionV1,request:CreationPlanInput["request"],document?:import("@onepix/domain").CreationDocumentV1){
     const authoring=request.input.authoring,selected=authoring&&typeof authoring==="object"&&!Array.isArray(authoring)?authoring.style:undefined;

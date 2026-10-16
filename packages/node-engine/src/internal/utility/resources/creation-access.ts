@@ -1,7 +1,7 @@
 import {ResourceSelectionResolver} from "@onepix/library-management";
 import {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
 import {currentTaskComposition,taskSessionSchema,styleSelectionReferences,type ResourceRevisionRef} from "@onepix/domain";
-import { loadCreationResources, type CreationResourceBoundary } from "../task-session/creation-resources.js";
+import { loadCreationResources, resolveCreationStylePins, type CreationResourceBoundary } from "../task-session/creation-resources.js";
 import type { TaskSessionV1 } from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionService, type CreationSessionV1, type TaskSessionStore } from "@onepix/application";
@@ -64,7 +64,9 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
       const style=rootChoice;
       const rendering_fallback=style?.observation.selection?null:(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;
       if(rendering_fallback===undefined)throw Error("creation_neutral_fallback_missing");
-      signal.throwIfAborted();return creationResourceSelectionIntentSchema.parse({schema_version:1,choices,rendering_fallback,style_root:style?.observation.selection?.ref??rendering_fallback,...(styleSelection?{style_selection:styleSelection}:{} )});
+      const styleRoot=style?.observation.selection?.ref??rendering_fallback;
+      const pinned=styleRoot?await resolveCreationStylePins(host,access,styleRoot,styleSelection):undefined;
+      signal.throwIfAborted();return creationResourceSelectionIntentSchema.parse({schema_version:1,choices,rendering_fallback,style_root:styleRoot,...(pinned?{style_pins:pinned.stylePins}:{}),...(styleSelection?{style_selection:styleSelection}:{} )});
     },
     async resolve(taskSession: TaskSessionV1, boundary: CreationResourceBoundary = {}) {
       const task=snapshotResourceOwnerInput(taskSession,taskSessionSchema),signal=boundary.signal??new AbortController().signal;

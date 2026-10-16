@@ -658,6 +658,10 @@ it("prepares fresh approved work through actual Access only after the original a
   const plans=new planEntry.DesktopCreationPlanEntry({entry:f.entry,sessions,revalidate:async session=>session.bundle!,workspace,delegate,batch:{lookup:async()=>undefined,cancel:async()=>undefined}});
   const bundle=reviewed.bundle!,decision={schema_version:1 as const,decision:"approved" as const,agent_session_id:reviewed.agent_session_id,approval_id:"approval_actual_access",budget:bundle.plan.budget,bundle_digest:bundle.bundle_digest,context_digest:bundle.context_digest,plan_id:bundle.plan_id};
   await plans.approve(decision);const id=planEntry.approvedTaskId(bundle.bundle_digest),admission=(await f.entry.originalAdmission(id))!,state=(await f.entry.sessions.get(admission.task_session_id))!;
+  expect(admission.document.resource_bindings).toHaveLength(1);
+  const style=admission.document.resource_bindings[0]!;
+  expect(style.dependencies).toEqual(expect.arrayContaining([expect.objectContaining({id:"onepix-neutral.layout"}),expect.objectContaining({id:"onepix-neutral.brand"})]));
+  expect(admission.resource_selection_intent?.style_pins).toEqual([style.ref,...(style.dependencies??[])]);
   expect(admission.source).toMatchObject({kind:"approved_plan",approval_id:decision.approval_id,bundle});expect(admission.resource_selection_intent).toBeDefined();expect(state.operations[0]!.resource_versions).toEqual(admission.document.resource_bindings);expect(state.session.confirmations).toEqual([]);expect(f.submissions[0]!.options).toMatchObject({provider_invocation_scope:"agent-interactive"});
   const counts=f.stats();await plans.approve(decision);expect(f.stats()).toEqual(counts);expect(await f.entry.admissions.get(admission.operation_id)).toEqual(admission);passed=true;
  }finally{await f.close(passed);}

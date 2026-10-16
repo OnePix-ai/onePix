@@ -9,7 +9,7 @@ import { currentCreationIntent, intentDigest, intentNotice } from "./creation-in
 import { FileWorkspaceOwnerStore, FileCreationIntentStore } from "@onepix/persistence";
 import { creationIntentGrantSchema } from "@onepix/agent-contracts";
 import {currentTaskComposition} from "@onepix/domain";
-import { creationStyleBindingsCoverIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
+import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@onepix/agent-planning";
@@ -1072,7 +1072,7 @@ export class CreationTaskSessionService {
     }
     const analysisAuthority=activeIntent?.grant??initialization;
     const originalSelection=analysisAuthority?.resource_selection_intent;
-    const expectedStyleBindings=originalSelection?creationStyleBindings([],originalSelection.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]).concat(originalSelection.rendering_fallback?[originalSelection.rendering_fallback]:[]),originalSelection.style_root):[];
+    const expectedStyleBindings=originalSelection?creationStyleBindingsFromIntent(originalSelection):[];
     let initializationReady=expectedStyleBindings.length===0;
     if(!initializationReady&&state&&analysisAuthority){
       const operation=activeIntent?`intent_readiness_${intentDigest(activeIntent.grant.operation_id).slice(0,40)}`:`readiness_bind_${intentDigest(request.task_session_id).slice(0,40)}`;

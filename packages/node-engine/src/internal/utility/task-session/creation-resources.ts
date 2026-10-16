@@ -49,10 +49,13 @@ export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[]
     return [{ref}];
   });
 }
-/** The original readiness receipt pins the derived closure; intent pins its root and explicit inputs. */
+/** The original read-only observation freezes the exact closure before preparation. */
+export function creationStyleBindingsFromIntent(intent:CreationResourceSelectionIntent):CreationDocumentV1["resource_bindings"] {
+ const refs=[...(intent.style_pins??[]),...intent.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]),...(intent.rendering_fallback?[intent.rendering_fallback]:[])];
+ return creationStyleBindings([],refs,intent.style_root);
+}
 export function creationStyleBindingsCoverIntent(actual:CreationDocumentV1["resource_bindings"],intent:CreationResourceSelectionIntent):boolean {
- const refs=intent.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]).concat(intent.rendering_fallback?[intent.rendering_fallback]:[]);
- const expected=creationStyleBindings([],refs,intent.style_root);
+ const expected=creationStyleBindingsFromIntent(intent);
  return actual.length===expected.length&&expected.every(binding=>actual.some(value=>!value.target_shot_id&&sameResourceRevision(value.ref,binding.ref)&&(binding.dependencies??[]).every(ref=>value.dependencies?.some(pin=>sameResourceRevision(pin,ref)))));
 }
 /** A fresh style choice replaces the previous resolved components atomically with its root. */

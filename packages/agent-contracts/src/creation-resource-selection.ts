@@ -3,12 +3,15 @@ import {resourceDefaultBindingSchema,resourceDefaultSlotSchema,resourceKindSchem
 const request=z.discriminatedUnion("kind",[z.object({kind:z.literal("exact"),ref:resourceRevisionRefSchema}).strict(),z.object({kind:z.literal("default"),resource_kind:resourceKindSchema,purpose:resourceIdSchema}).strict()]);
 const selection=z.object({ref:resourceRevisionRefSchema,from:z.discriminatedUnion("kind",[z.object({kind:z.literal("exact")}).strict(),z.object({kind:z.literal("default"),binding:resourceDefaultBindingSchema}).strict()])}).strict().refine(value=>value.from.kind==="exact"||value.from.binding.target!==null&&sameResourceRevision(value.ref,value.from.binding.target));
 /** Original desired references and observed slots; preparing does not select new defaults. */
-export const creationResourceSelectionIntentSchema=z.object({schema_version:z.literal(1),choices:z.array(z.object({request,observation:z.object({selection:selection.optional(),observations:z.array(z.object({slot:resourceDefaultSlotSchema,binding:resourceDefaultBindingSchema.optional()}).strict()).max(2),automatic_context_suppressed:z.boolean()}).strict()}).strict()).max(64),style_selection:styleSelectionSchema.optional(),style_root:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").optional(),rendering_fallback:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").nullable()}).strict();
+export const creationResourceSelectionIntentSchema=z.object({schema_version:z.literal(1),choices:z.array(z.object({request,observation:z.object({selection:selection.optional(),observations:z.array(z.object({slot:resourceDefaultSlotSchema,binding:resourceDefaultBindingSchema.optional()}).strict()).max(2),automatic_context_suppressed:z.boolean()}).strict()}).strict()).max(64),style_selection:styleSelectionSchema.optional(),style_root:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").optional(),style_pins:z.array(resourceRevisionRefSchema.refine(ref=>ref.kind==="style")).min(1).max(64).refine(refs=>refs.every((ref,index)=>!refs.slice(0,index).some(previous=>sameResourceRevision(previous,ref)))).optional(),rendering_fallback:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").nullable()}).strict().superRefine((value,context)=>{
+ if(value.style_pins&&(!value.style_root||!value.style_pins.some(ref=>sameResourceRevision(ref,value.style_root!))))context.addIssue({code:"custom",path:["style_pins"],message:"Style closure must contain its original root"});
+});
 export type CreationResourceSelectionIntent=z.infer<typeof creationResourceSelectionIntentSchema>;
 
 
 /** Read-only original planner selection proof. It grants no resource adoption or invocation. */
 export const planningSkillSelectionSchema = creationResourceSelectionIntentSchema.superRefine((value, context) => {
+  if(value.style_root||value.style_selection||value.style_pins)context.addIssue({code:"custom",message:"Planning Skill selection cannot contain Style bindings"});
   if (value.rendering_fallback !== null) {
     context.addIssue({ code: "custom", message: "Planning Skill selection cannot contain a rendering fallback" });
   }
