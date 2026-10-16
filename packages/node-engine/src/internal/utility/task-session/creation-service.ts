@@ -14,7 +14,7 @@ import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@onepix/agent-planning";
 import * as ipc from "@onepix/contracts";
-import { creationDocumentSchema, taskSessionSchema, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
+import { artifactRefSchema, creationDocumentSchema, taskSessionSchema, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
 import { batchCreateOutputSchema, type BatchCreateOutputV1, type CreationStateV1, type TaskSessionStore } from "@onepix/application";
 import { projectCreationCurrentWork } from "@onepix/agent-execution";
 import { creationJournalEventSchema, defaultCreationLocalToolPolicy, type CreationContinuationV1, type CreationPlanningAttemptV1, type CreationPlanningBindingV1, type CreationJournalEventV1 } from "@onepix/agent-contracts";
@@ -23,6 +23,18 @@ import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
 import { isCreationConversationEvent, projectCreationConversationEvent } from "./creation-conversation.js";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const completedPublication = (detail: ipc.TaskSessionDetailViewV1) => {
+  const run = detail.runs.find(row => row.selected && row.status === "completed" && row.artifact_available);
+  const document = detail.creation_document;
+  if (!run || !document) return undefined;
+  for (const artifact of document.artifacts) {
+    const parsed = artifactRefSchema.safeParse(artifact.content);
+    if (parsed.success && parsed.data.kind === "video" && parsed.data.task_id === run.task_id) {
+      return { ref: parsed.data, key: hash({ work: document.id, revision: document.revision, output: parsed.data }) };
+    }
+  }
+  return undefined;
+};
 const conflict = () => Object.assign(Error("task_session_conflict"), {
   code: "REVISION_CONFLICT"
 });
@@ -70,6 +82,7 @@ export interface CreationTaskSessionServiceDependencies {
 export class CreationTaskSessionService {
   readonly #listeners = new Set<(event: ipc.TaskSessionSubscriptionEventV1) => void>();
   readonly #sequences = new Map<string, number>();
+  readonly #publishedCompletions = new Map<string, string>();
   readonly #continuations = new Map<TaskSessionId, Promise<unknown>>();
   readonly #batchActivities = new Map<TaskId, ipc.BatchActivityV1>();
   readonly dependencies: CreationTaskSessionServiceDependencies;
@@ -105,14 +118,16 @@ export class CreationTaskSessionService {
     if (!(await this.dependencies.metadata.save(next, current.revision))) throw conflict();
     return next;
   }
-  private async publish(id: TaskSessionId, isCurrent?: () => boolean, reconcile = true) {
+  private async publish(id: TaskSessionId, isCurrent?: () => boolean, options: { reconcile?: boolean; skipDeliveredCompletion?: boolean } = {}) {
     const recovery=this.dependencies.ownership?.currentSignal()?this.dependencies.entry.recoveryAdmission():undefined;
     const detail = await this.readDetail({
       schema_version: 1,
       task_session_id: id
-    }, undefined, reconcile ? "publish" : "snapshot");
+    }, undefined, options.reconcile === false ? "snapshot" : "publish");
     await recovery?.verify();recovery?.signal.throwIfAborted();recovery?.assertActive?.();
     if (isCurrent && !isCurrent()) return detail;
+    const completion = completedPublication(detail);
+    if (options.skipDeliveredCompletion && completion && this.#publishedCompletions.get(id) === completion.key) return detail;
     const sequence = (this.#sequences.get(id) ?? -1) + 1;
     this.#sequences.set(id, sequence);
     const event = ipc.taskSessionSubscriptionEventSchema.parse({
@@ -123,6 +138,7 @@ export class CreationTaskSessionService {
       detail
     });
     for (const listener of this.#listeners) listener(event);
+    if (completion) this.#publishedCompletions.set(id, completion.key);
     return detail;
   }
   async createAgent(raw: ipc.TaskSessionCreateAgentRequestV1, signal?:AbortSignal) {
@@ -983,7 +999,6 @@ export class CreationTaskSessionService {
     signal?.throwIfAborted();
     let metadata = await this.required(request.task_session_id);
     let state = await this.dependencies.entry.sessions.get(request.task_session_id);
-    const observedRevision = state?.revision;
     const reconciled = mode !== "snapshot" && await this.reconcileCompleted(metadata, state, signal);
     if (reconciled) {
       metadata = await this.required(request.task_session_id);
@@ -1132,11 +1147,15 @@ export class CreationTaskSessionService {
         })
       } : {})
     });
-    if (mode === "read" && reconciled && state?.revision !== observedRevision) {
+    const completion = completedPublication(detail);
+    const adopted = completion && state?.operations.some(operation => operation.status === "succeeded" && operation.outcome?.status === "succeeded" &&
+      operation.outcome.artifacts.some(ref => canonicalJson(ref) === canonicalJson(completion.ref)) &&
+      state.receipts.some(receipt => receipt.operation_id === `adopt_${hash(operation.id)}` && receipt.document_revision === state.document.revision));
+    if (mode === "read" && adopted && this.#publishedCompletions.get(request.task_session_id) !== completion.key) {
       signal?.throwIfAborted();
-      // Original completion recovery can adopt a film after its live publisher
-      // has stopped. Notify through the same full projection, never a read page.
-      await this.publish(request.task_session_id, undefined, false);
+      // A verified film may already be adopted when its original notification is
+      // lost. Repair only the full derived view; never recover or execute again.
+      await this.publish(request.task_session_id, undefined, { reconcile: false, skipDeliveredCompletion: true });
     }
     return detail;
   }

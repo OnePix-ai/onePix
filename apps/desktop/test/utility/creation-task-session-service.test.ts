@@ -818,7 +818,7 @@ it("isolates stale recovery while restoring unpublished work and reconciling unr
   expect((await f.entry.sessions.get(restored.task_session_id))?.operations).toHaveLength(1);
   expect(f.starts.filter(id => id === "task_unpublished")).toHaveLength(1);
 });
-it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginated", "replaced", "edited", "running", "foreign", "proof-refusal", "busy", "cancelled", "owner-expired"] as const)("opens a restarted current run with original completion reconciliation (%s)", async mode => {
+it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginated", "retained", "retained-two-gets", "published", "replaced", "edited", "running", "foreign", "proof-refusal", "busy", "cancelled", "owner-expired"] as const)("opens a restarted current run with original completion reconciliation (%s)", async mode => {
   const f = await desktopFixture(), taskId = "task_completed_before_creation_adoption";
   f.dependencies.kernel.startWithAcceptance = (id, request, options) => {
     f.starts.push(id);
@@ -887,6 +887,8 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginat
     };
     service.dependencies.ownership = { withSession: winner, withSessionControl: winner, currentSignal: () => undefined, joinSession:async()=>{throw Error("unexpected completion join");}, untilAccepted: async () => { throw Error("unexpected execution acceptance"); } };
   }
+  if (mode === "retained" || mode === "retained-two-gets") await entry.controller.recover(admission.task_session_id, admission.operation_id);
+  if (mode === "published") await service.observeRunOutcome(taskId, "completed");
   if (mode === "owner-expired") vi.spyOn(entry, "recoveryAdmission").mockReturnValue({ signal: controller.signal, verify: async () => { if (expired) throw Error("execution_owner_expired"); }, assertActive: () => { if (expired) throw Error("execution_owner_expired"); } });
   let foreignOwner: Promise<void> | undefined, releaseForeign: (() => void) | undefined;
   if (mode === "busy" || mode === "two-gets") {
@@ -915,6 +917,7 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginat
     expect((await entry.sessions.get(admission.task_session_id))!).toEqual(edited);
     expect(resolveCompleted).toHaveBeenCalledTimes(1);
     expect(published).not.toHaveBeenCalled();
+    expect(changes).toHaveLength(0);
     expect(lookup).toHaveBeenCalledTimes(1);
   } else if (mode === "replaced") {
     const detail = await service.get(request);
@@ -925,12 +928,16 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginat
     expect(lookup).not.toHaveBeenCalled();
   } else {
     let detail: Awaited<ReturnType<typeof service.get>>;
-    if (mode === "two-gets") {
+    if (mode === "retained-two-gets") {
+      const details = await Promise.all([service.get(request), service.get(request)]);
+      detail = details[0]!;
+      expect(details[1]?.phase).toBe("idle");
+    } else if (mode === "two-gets") {
       const first = service.get(request); void first.catch(observing.reject); await observing.promise;
       try { expect((await service.get(request)).phase).toBe("running"); }
       finally { continueLookup.resolve(); detail = await first; }
     } else detail = await service.get(request);
-    const completed = ["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginated"].includes(mode);
+    const completed = ["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginated", "retained", "retained-two-gets", "published"].includes(mode);
     expect(detail.phase).toBe(completed ? "idle" : "running");
     expect((await entry.sessions.get(admission.task_session_id))?.operations[0]?.status).toBe(completed ? "succeeded" : mode === "proof-refusal" ? "unknown" : "running");
     if (completed) {
@@ -948,10 +955,11 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginat
       expect((await entry.sessions.get(admission.task_session_id))!.revision).toBe(settled.revision);
       expect(resolveCompleted).toHaveBeenCalledTimes(1);
       expect(published).toHaveBeenCalledTimes(1);
+      expect(changes).toHaveLength(1);
     }
     if (mode === "proof-refusal") expect(detail.creation?.recoverable_status.code).toBe("execution_result_unknown");
     else await service.get(request);
-    expect(lookup).toHaveBeenCalledTimes(mode === "completed" || mode === "succeeded" || mode === "adopted" || mode === "concurrent" || mode === "two-gets" || mode === "paginated" || mode === "proof-refusal" ? 1 : 0);
+    expect(lookup).toHaveBeenCalledTimes(mode === "completed" || mode === "succeeded" || mode === "adopted" || mode === "concurrent" || mode === "two-gets" || mode === "paginated" || mode === "retained" || mode === "retained-two-gets" || mode === "published" || mode === "proof-refusal" ? 1 : 0);
   }
   expect(f.starts).toEqual([taskId]);
   } finally { releaseForeign?.(); await foreignOwner; }
