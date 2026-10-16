@@ -4568,7 +4568,7 @@ it("dispatches all seven creation commands through the production Utility entry"
     { type: "task-session.creation-undo", request: document },
     { type: "task-session.creation-redo", request: document },
     { type: "task-session.creation-confirm-review", request: { ...document, review_id: "review_1", stage: "brief" } },
-    { type: "task-session.creation-new-intent", request: { ...document, expected_metadata_revision: 0, message: "Continue the completed work", agent_composition: { schema_version: 2, source_selections: { knowledge: [], skills: [] } }, creation_authorization: { schema_version: 1, execution_policy: { mode: "interactive" }, capabilities: ["creation.compose"], budget: { max_calls: 8, cost_policy: { kind: "bounded", max_cost_microunits: 0 } } } } },
+    { type: "task-session.creation-new-intent", request: { ...document, expected_metadata_revision: 0, message: "Continue the completed work", agent_composition: { schema_version: 3, source_selections: { knowledge: [], skills: [] } }, creation_authorization: { schema_version: 1, execution_policy: { mode: "interactive" }, capabilities: ["creation.compose"], budget: { max_calls: 8, cost_policy: { kind: "bounded", max_cost_microunits: 0 } } } } },
   ].map((command, index) => ({ ...command, schema_version: 1, request_id: `request_creation_${index}`, timestamp: clock.now().toISOString() }));
   for (const command of commands) port.emit(utilityCommandSchema.parse(command));
   await settleBackground();

@@ -1848,8 +1848,8 @@ describe("Standard Quick Create", () => {
       revision: style.ref.revision, digest: style.ref.digest,
     };
     expect(request.agent_composition).toEqual({
-      schema_version: 2,
-      source_selections: { knowledge: [], skills: [], styles: [exactRef] },
+      schema_version: 3,
+      source_selections: { knowledge: [], skills: [], style: {schema_version:1,preset:exactRef} },
     });
     expect(request.creation_authorization?.execution_policy).toEqual({ mode: "direct" });
     expect(persisted?.agent_composition).toEqual(request.agent_composition);
