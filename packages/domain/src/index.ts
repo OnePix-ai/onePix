@@ -290,3 +290,15 @@ export {creationShotNarrationSchema,lockedNarrationShotIds} from "./creation.js"
 export {NativeRootAcquisitionUnavailable} from "./native-file-identity.js";
 
 export {memoryMessageEvidenceSchema,type MemoryMessageEvidence} from "./memory-message-evidence.js";
+
+export {
+  styleAssetBodySchema, styleSourceBodySchema, styleLayoutSpecSchema, styleBrandSpecSchema,
+  styleArtSpecSchema, styleCameraSpecSchema, stylePresetSpecSchema, styleDecorationSchema,
+  styleSelectionSchema, styleSlotsSchema, styleRevisionRefSchema, styleEffectPolicySchema,
+  styleMechanismSchema, styleComponentTypes, defaultStyleLayout, defaultStyleBrand,
+  styleAssetDependencies, styleSelectionReferences, assertStyleDependencyScope,
+  findStyleComponent, materializeStyleSource, resolveStyleSelection, styleParameterEffects,
+  type StyleAssetBodyV2, type StyleSourceBody, type StyleSourceSnapshot,
+  type StyleSelection, type StyleComponentType, type StyleLayoutSpecV1,
+  type StyleBrandSpecV1, type ResolvedStyleSlots, type StyleResolutionOrigin,
+} from "./style-assets.js";
