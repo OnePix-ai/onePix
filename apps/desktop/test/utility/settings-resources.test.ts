@@ -17,6 +17,7 @@ async function retainRoot(root: string) {
 
 import { resourceDescriptor } from "../task-resource-fixtures.js";
 import * as contracts from "@onepix/contracts";
+import { styleAssetBodySchema } from "@onepix/domain";
 
 it("accepts scoped human settings intents without renderer authority or fabricated evidence", () => {
   const schema = (contracts as any).settingsResourceRequestSchema;
@@ -54,14 +55,16 @@ it("reads exact packaged Style and Skill revisions from creator sources", async 
     const context = { actor: "user" as const, task_scope: { kind: "global" as const }, allow_global: true, operation_id: "resource_operation_settings_exact_read", timestamp: "2026-09-12T00:00:00Z" };
     const headers = await host.inventory.headers();
     for (const kind of ["style", "skill"] as const) {
-      const ref = headers.find(item => item.metadata.ref.kind === kind)?.metadata.ref;
+      const ref = headers.find(item => item.metadata.ref.kind === kind && (kind !== "style" || item.metadata.ref.id === "onepix-neutral"))?.metadata.ref;
       expect(ref).toBeDefined();
       const get = await executeSettingsResource({ host, memory, context, action: { kind: "get", identity: { kind, id: ref!.id, scope: ref!.scope } }, check: async () => {} });
       expect(get).toMatchObject({ kind: "get", descriptor: { ref }, body_summary: { subtype: kind } });
       const read = await executeSettingsResource({ host, memory, context, action: { kind: "read", page: { ref: ref!, offset: 0, limit: 65536 } }, check: async () => {} });
       expect(read).toMatchObject({ kind: "read", page: { ref } });
       if (read.kind !== "read") throw Error("read");
-      expect(JSON.parse(read.page.text)).toHaveProperty(kind === "skill" ? "manifest" : "rules");
+      const body = JSON.parse(read.page.text);
+      if (kind === "skill") expect(body).toHaveProperty("manifest");
+      else expect(styleAssetBodySchema.parse(body)).toMatchObject({ schema_version: 2, style_type: "preset", spec: { layout: { kind: "style" }, brand: { kind: "style" } } });
     }
   } finally { await retainRoot(root); }
 }, 60000);

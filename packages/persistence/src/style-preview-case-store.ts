@@ -13,7 +13,8 @@ const identity=(value:Input)=>createHash("sha256").update(canonicalAgentJson({po
 const key=(record:StylePreviewCaseCacheRecord)=>`case-cache:${record.id}`;
 /** Derived cache only; original task/render/media journals retain authority and finite budgets. */
 export class FileStylePreviewCaseStore {
- constructor(readonly root:string){}
+ readonly root:string;
+ constructor(root:string){this.root=root;}
  read(raw:Input){const id=identity(raw);return readAgentRecord(this.root,namespace,`case-cache:${id}`,value=>recordSchema.parse(value),key);}
  async admit(raw:Input,context:ResourceMutationContext){
   const input=inputSchema.parse(raw),original=contextSchema.parse(context),id=identity(input);

@@ -5,7 +5,8 @@ import {readStyleAttachment} from "./style-font-loader.js";
 
 /** Reads controlled bytes only. The media kernel freshly decodes the single still image. */
 export class StyleImageLoader {
- constructor(readonly files:ResourceAttachmentStore){}
+ readonly files:ResourceAttachmentStore;
+ constructor(files:ResourceAttachmentStore){this.files=files;}
  async load(raw:ResourceAccessContext,owner:ResourceIdentity,file:unknown,signal:AbortSignal){
   const context=snapshotResourceAccessContext(raw),ref=resourceAttachmentRefSchema.parse(file);
   signal.throwIfAborted();requireOwnerScope(context,owner.scope);
