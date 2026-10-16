@@ -237,7 +237,7 @@ describe("TaskSessionRoute", () => {
   });
 
   it("uses the one existing model control and sends its saved choice as a new creation intent",async()=>{
-    const current={...detail(),agent_composition:{schema_version:2 as const,source_selections:{knowledge:[],skills:[]}},creation:{schema_version:1 as const,task_session_id:ID,creation_id:"work_current",aggregate_revision:7,document_revision:1,current_stage:"brief" as const,current_mode:"interactive" as const,phase:"working" as const,recoverable_status:{code:"ready_to_continue" as const,label:"Ready to continue" as const},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}};
+    const current={...detail(),agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation:{schema_version:1 as const,task_session_id:ID,creation_id:"work_current",aggregate_revision:7,document_revision:1,current_stage:"brief" as const,current_mode:"interactive" as const,phase:"working" as const,recoverable_status:{code:"ready_to_continue" as const,label:"Ready to continue" as const},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}};
     const h=renderRoute(vi.fn(),current);
     await userEvent.click(await screen.findByRole("button",{name:"模型设置"}));
     const planning=screen.getByRole("combobox",{name:"规划"}) as HTMLSelectElement;
@@ -263,7 +263,7 @@ describe("TaskSessionRoute", () => {
     await waitFor(()=>expect(h.api.taskSession.update).toHaveBeenCalledTimes(1));
     expect(start).toHaveProperty("disabled",true);expect(h.send).not.toHaveBeenCalled();
     const saved=vi.mocked(h.api.taskSession.update).mock.calls[0]![0].agent_composition!;
-    expect(saved).toEqual({schema_version:2,source_selections:{knowledge:[],skills:[resourceDescriptor().ref]}});
+    expect(saved).toEqual({schema_version:3,source_selections:{knowledge:[],skills:[resourceDescriptor().ref]}});
     complete({...original,agent_composition:saved,revision:2});
     await waitFor(()=>expect(start).toHaveProperty("disabled",false));
     vi.mocked(h.api.taskSession.update).mockRejectedValueOnce(Error("save failed"));
