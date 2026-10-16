@@ -2,6 +2,7 @@ import { z } from "zod";
 import { creationStageSchema } from "./creation-policy.js";
 import { artifactRefSchema } from "./media-ref.js";
 import { resourceRevisionRefSchema, sameResourceRevision } from "./resources.js";
+import { styleSelectionSchema, styleSelectionReferences } from "./style-assets.js";
 
 import {
   isoDateTimeSchema,
@@ -111,7 +112,7 @@ const preservedTaskAgentCompositionSchema = z.object({
   }
 });
 
-export const taskSourceSelectionsSchema = z.object({
+const preservedTaskSourceSelectionsV2Schema = z.object({
   knowledge: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("knowledge") }).strict()).max(32),
   skills: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("skill") }).strict()).max(64),
   styles: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("style") }).strict()).max(1).optional(),
@@ -123,19 +124,33 @@ export const taskSourceSelectionsSchema = z.object({
     });
   }
 });
+export const taskSourceSelectionsSchema = z.object({
+  knowledge: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("knowledge") }).strict()).max(32),
+  skills: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("skill") }).strict()).max(64),
+  style: styleSelectionSchema.optional(),
+}).strict().superRefine((value, context) => {
+  for (const key of ["knowledge", "skills"] as const) value[key].forEach((ref, index) => {
+    if (value[key].slice(0, index).some(previous => sameResourceRevision(previous, ref))) context.addIssue({ code: "custom", path: [key, index], message: "Duplicate exact source selection" });
+  });
+});
 export const currentTaskAgentCompositionSchema = z.object({
-  schema_version: z.literal(2),
+  schema_version: z.literal(3),
   source_selections: taskSourceSelectionsSchema,
   model_overrides: taskAgentModelOverridesSchema.optional(),
 }).strict();
 /** Old selections are decoded only for preservation and explicit reselection. */
-export const taskAgentCompositionSchema = z.union([currentTaskAgentCompositionSchema, preservedTaskAgentCompositionSchema]);
+const preservedTaskAgentCompositionV2Schema = z.object({ schema_version: z.literal(2), source_selections: preservedTaskSourceSelectionsV2Schema, model_overrides: taskAgentModelOverridesSchema.optional() }).strict();
+export const taskAgentCompositionSchema = z.union([currentTaskAgentCompositionSchema, preservedTaskAgentCompositionV2Schema, preservedTaskAgentCompositionSchema]);
 export type TaskSourceSelections = z.infer<typeof taskSourceSelectionsSchema>;
 export type CurrentTaskAgentComposition = z.infer<typeof currentTaskAgentCompositionSchema>;
 export function currentTaskComposition(value?: TaskAgentCompositionV1): CurrentTaskAgentComposition | undefined {
-  if (value && "schema_version" in value) return value;
+  if (value && "schema_version" in value) {
+    if (value.schema_version === 3) return value;
+    const { knowledge, skills, styles } = value.source_selections;
+    return { schema_version: 3, source_selections: { knowledge, skills, ...(styles?.[0] ? { style: { schema_version: 1, preset: styles[0] } } : {}) }, ...(value.model_overrides ? { model_overrides: value.model_overrides } : {}) };
+  }
   if (value && (value.context_documents.length || value.selected_skills.length)) return undefined;
-  return {schema_version:2, source_selections:{knowledge:[],skills:[]}, ...(value?.model_overrides ? {model_overrides:value.model_overrides} : {})};
+  return {schema_version:3, source_selections:{knowledge:[],skills:[]}, ...(value?.model_overrides ? {model_overrides:value.model_overrides} : {})};
 }
 
 export const taskSessionIdSchema = z.string()
@@ -203,7 +218,8 @@ const taskSessionBaseSchema = z.object({
 
 export const taskSessionSchema = taskSessionBaseSchema.superRefine((task, context) => {
   if(task.agent_composition && "schema_version" in task.agent_composition){
-    for(const ref of [...task.agent_composition.source_selections.knowledge,...task.agent_composition.source_selections.skills,...(task.agent_composition.source_selections.styles??[])])if(ref.scope.kind==="project"&&ref.scope.project_id!==task.project_id)context.addIssue({code:"custom",path:["agent_composition","source_selections"],message:"Selected source belongs to another task scope"});
+    const selected = currentTaskComposition(task.agent_composition)!.source_selections;
+    for(const ref of [...selected.knowledge,...selected.skills,...(selected.style ? styleSelectionReferences(selected.style) : [])])if(ref.scope.kind==="project"&&ref.scope.project_id!==task.project_id)context.addIssue({code:"custom",path:["agent_composition","source_selections"],message:"Selected source belongs to another task scope"});
   }
   if (task.kind === "agent" && task.manual_draft !== undefined) {
     context.addIssue({

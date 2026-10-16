@@ -72,7 +72,7 @@ export function AgentSkillPicker({
         found.push(...result.page.items);cursor=result.page.next_cursor;
         if(found.length>4096)throw Error("Resource catalog exceeds this picker limit");
       }while(cursor);
-      const effective=found.filter(record=>!selected.some(ref=>sameResourceRevision(ref,record.ref))&&record.status.lifecycle==="live"&&record.status.requested_enabled&&record.status.effective_ref&&sameResourceRevision(record.ref,record.status.effective_ref));
+      const effective=found.filter(record=>(kind!=="style"||!record.style_type||record.style_type==="preset")&&!selected.some(ref=>sameResourceRevision(ref,record.ref))&&record.status.lifecycle==="live"&&record.status.requested_enabled&&record.status.effective_ref&&sameResourceRevision(record.ref,record.status.effective_ref));
       const checked=await Promise.all(selected.map(async ref=>{try{const result=await resourceApi.resolve({target,ref});return result.kind==="resolve"?result.descriptor:undefined;}catch{return undefined;}}));
       if(token!==generation.current)return;
       for(const record of checked)if(record&&record.status.lifecycle==="live"&&record.status.requested_enabled&&record.status.effective_ref&&sameResourceRevision(record.ref,record.status.effective_ref)&&!effective.some(item=>sameResourceRevision(item.ref,record.ref)))effective.push(record);

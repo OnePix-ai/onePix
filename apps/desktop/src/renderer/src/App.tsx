@@ -7,7 +7,6 @@ import type {
   WorkspaceFileScopeV1,
 } from "@onepix/contracts";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { TaskSourceSelections } from "@onepix/domain";
 import type { TemplateEntryRequest } from "./features/templates/template-entry.js";
 
 import type { OnePixApi } from "../../preload/api.js";
@@ -73,7 +72,7 @@ function Workbench(): React.JSX.Element {
     { viewportWidth: window.innerWidth },
     initialWorkspaceState,
   );
-  const [styleEntry, setStyleEntry] = useState<NonNullable<TaskSourceSelections["styles"]>[number]>();
+  const [styleEntry, setStyleEntry] = useState<import("@onepix/domain").StyleRevisionRef>();
   const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
   const [creationPreset, setCreationPreset] = useState<TaskCreationPresetV1>();
   const [editingManualSession, setEditingManualSession] =
@@ -189,7 +188,7 @@ function Workbench(): React.JSX.Element {
     setTaskSessionDetailState({ detail, taskSessionId });
   }, []);
 
-  const useStyle = useCallback((ref: NonNullable<TaskSourceSelections["styles"]>[number]) => {
+  const useStyle = useCallback((ref: import("@onepix/domain").StyleRevisionRef) => {
     if (workflowActive || workspace.newTask.locked) return;
     setEditingManualSession(undefined);
     setCreationPreset(undefined);

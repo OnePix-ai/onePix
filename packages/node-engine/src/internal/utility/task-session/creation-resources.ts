@@ -1,7 +1,7 @@
 import { skillInvocationSources } from "../resources/skill-invocation-sources.js";
 import { creationAppliedResourceProof, parseCreationAppliedResources, creationResourceSelectionIntentSchema, type CreationResourceSelectionIntent, type CreationAppliedResourceV1, type CreationResourceContextIssue } from "@onepix/agent-contracts";
 import { ResourceOwnerError, canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionV1, type ResourceOwnedRevision, type TaskSessionStore, type ResourceAccessContext } from "@onepix/application";
-import { currentTaskComposition, type TaskSourceSelections, type ResourceScope, type ResourceRevisionRef, sameResourceRevision, taskSessionSchema, type TaskSessionV1, type CreationStage, type CreationResourceSource } from "@onepix/domain";
+import { currentTaskComposition, styleSelectionReferences, type StyleSelection, type TaskSourceSelections, type ResourceScope, type ResourceRevisionRef, sameResourceRevision, taskSessionSchema, type TaskSessionV1, type CreationStage, type CreationResourceSource } from "@onepix/domain";
 import { TaskBoundSkillRuntime, SkillResourceOwner, ResourceSelectionResolver, type SkillRuntimeGrants, CreationResourceSourceReader, CREATION_RESOURCE_DEFAULT_PURPOSE, knowledgeResourceBodySchema } from "@onepix/library-management";
 import type { createDesktopCreationResourceSources } from "../resources/sources.js";
 import { z } from "zod";
@@ -34,9 +34,12 @@ export interface CreationResolvedResources {
   readonly pages: readonly CreationAppliedResourceV1[];
   readonly diagnostics: readonly CreationResourceContextIssue[];
   readonly stylePins?: readonly ResourceRevisionRef[];
+  readonly styleRoot?: ResourceRevisionRef;
+  readonly styleSelection?: StyleSelection;
 }
 /** Pins only exact Style revisions already resolved by the trusted creation source reader. */
-export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[], exactPins:readonly ResourceRevisionRef[]=[]){
+export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[], exactPins:readonly ResourceRevisionRef[]=[], root?:ResourceRevisionRef){
+  if(root){const dependencies=[...exactPins,...pages.filter(page=>page.ref.kind==="style").map(page=>page.ref)].filter(ref=>!sameResourceRevision(root,ref));return [{ref:root,...(dependencies.length?{dependencies:dependencies.filter((ref,i)=>dependencies.findIndex(other=>sameResourceRevision(other,ref))===i)}:{})}];}
   const seen=new Set<string>();
   return [...exactPins,...pages.filter(page=>page.ref.kind==="style").map(page=>page.ref)].flatMap(ref=>{
     const key=JSON.stringify(ref);
@@ -140,7 +143,7 @@ export async function loadCreationResourceGuidance(input: {
     if(!current||!sameResourceRevision(current.state.ref,ref)||current.state.status.lifecycle!=="live")throw Error("creation_resource_selection_unavailable");
     const neverPreparedSystem=host.inventory.isSystemId(ref.kind,ref.id)&&current.state.state_revision===0&&current.state.status.validation.state==="unverified"&&current.state.status.effective_ref===null;
     if(!current.state.status.requested_enabled&&!neverPreparedSystem)throw Error("creation_resource_selection_unavailable");
-    if(current.state.status.effective_ref&&sameResourceRevision(current.state.status.effective_ref,ref)&&current.state.status.validation.state==="passed"&&current.state.status.projection.state==="ready")return false;
+    if(current.state.status.effective_ref&&sameResourceRevision(current.state.status.effective_ref,ref)&&current.state.status.validation.state==="passed"&&["ready","not_required"].includes(current.state.status.projection.state))return false;
     diagnostics.push("style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue");
     omittedStyles.add(canonicalCreationValue(ref));return true;
   };
@@ -149,7 +152,7 @@ export async function loadCreationResourceGuidance(input: {
     await input.prepareResource(readiness.rendering_fallback);stylePins.push(readiness.rendering_fallback);
   }
   const requests = readiness ? readiness.choices.flatMap<import("@onepix/library-management").ResourceSelectionRequest>(choice=>choice.observation.selection?[{kind:"exact",ref:choice.observation.selection.ref}]:[]) : (["memory", "style", "skill", "knowledge"] as const).flatMap<import("@onepix/library-management").ResourceSelectionRequest>(kind => {
-    const refs = kind === "knowledge" ? explicit.knowledge : kind === "skill" ? explicit.skills : kind === "style" ? explicit.styles ?? [] : [];
+    const refs = kind === "knowledge" ? explicit.knowledge : kind === "skill" ? explicit.skills : kind === "style" ? explicit.style ? styleSelectionReferences(explicit.style) : [] : [];
     return refs.length ? refs.map(ref => ({kind:"exact" as const,ref})) : [{kind:"default" as const,resource_kind:kind,purpose:CREATION_RESOURCE_DEFAULT_PURPOSE}];
   });
   for (const request of requests) {
@@ -235,5 +238,5 @@ export async function loadCreationResourceGuidance(input: {
   await check();
   // Also exercise the shared text-free contract here; journal/admission use precisely this conversion.
   pages.forEach(creationAppliedResourceProof);
-  return { pages: parseCreationAppliedResources(pages), diagnostics:[...new Set(diagnostics)], stylePins };
+  return { pages: parseCreationAppliedResources(pages), diagnostics:[...new Set(diagnostics)], stylePins, ...(readiness?.style_root ? {styleRoot:readiness.style_root}:{}), ...(readiness?.style_selection ? {styleSelection:readiness.style_selection}:{} ) };
 }

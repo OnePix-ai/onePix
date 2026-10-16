@@ -1,4 +1,6 @@
 import { resourceRefSchema } from "@onepix/domain";
+import { assetBasedAuthoringPlan } from "../authoring-plan.js";
+import type { AssetBasedServices } from "../services.js";
 
 import {
   assetBasedContextSchema,
@@ -13,6 +15,8 @@ import {
 
 export async function planAssetBasedVisuals(
   contextValue: unknown,
+  services?: AssetBasedServices,
+  signal: AbortSignal = new AbortController().signal,
 ): Promise<AssetBasedContextV1> {
   const context = parseAssetBasedScriptedContext(contextValue);
   const scenes = context.script.map((scene) => {
@@ -47,5 +51,10 @@ export async function planAssetBasedVisuals(
     scenes,
   });
   if (!parsed.success) throw assetBasedPlanningStateFailure;
-  return deepFreezeAssetBased(parsed.data);
+  const planned = parsed.data;
+  const plan = assetBasedAuthoringPlan(planned);
+  const styles = planned.resolved_style_plan ?? await services?.composition?.resolveStylePlan?.({ task_id: planned.task_id, pipeline_id: "asset-based", context,
+    shots: plan.shots.map(shot => ({ id: shot.id, kind: shot.visual_kind, existing: true, locked: false, ...(shot.visual_motion ? { visual_motion: shot.visual_motion } : {}) })),
+  }, signal);
+  return deepFreezeAssetBased(assetBasedContextSchema.parse({ ...planned, ...(styles ? { resolved_style_plan: styles } : {}) }));
 }

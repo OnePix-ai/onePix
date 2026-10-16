@@ -1,6 +1,6 @@
 import {ResourceSelectionResolver} from "@onepix/library-management";
 import {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
-import {currentTaskComposition,taskSessionSchema,type ResourceRevisionRef} from "@onepix/domain";
+import {currentTaskComposition,taskSessionSchema,styleSelectionReferences,type ResourceRevisionRef} from "@onepix/domain";
 import { loadCreationResources, type CreationResourceBoundary } from "../task-session/creation-resources.js";
 import type { TaskSessionV1 } from "@onepix/domain";
 import { createHash } from "node:crypto";
@@ -51,15 +51,20 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
       const access={actor:"agent" as const,task_scope:scope,allow_global:true};
       const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
       const choices:CreationResourceSelectionIntent["choices"]=[];
+      let rootChoice:CreationResourceSelectionIntent["choices"][number]|undefined;
+      const styleSelection=selected.source_selections.style;
+      const neutral=(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;
       for(const kind of ["memory","style","skill","knowledge"] as const){
-        const refs=kind==="style"?requestedStyle?[requestedStyle]:selected.source_selections.styles??[]:kind==="knowledge"?selected.source_selections.knowledge:kind==="skill"?selected.source_selections.skills:[];
-        const requests:import("@onepix/library-management").ResourceSelectionRequest[]=refs.length?refs.map(ref=>({kind:"exact",ref})):[{kind:"default",resource_kind:kind,purpose:"creation"}];
-        for(const request of requests){signal.throwIfAborted();const observation=unwrapResource(await resolver.observe(access,request));choices.push({request,observation});}
+        const refs=kind==="knowledge"?selected.source_selections.knowledge:kind==="skill"?selected.source_selections.skills:[];
+        const root=requestedStyle??(styleSelection?.preset===null?neutral:styleSelection?.preset);
+        const rootRequest:import("@onepix/library-management").ResourceSelectionRequest=root?{kind:"exact",ref:root}:{kind:"default",resource_kind:kind,purpose:"creation"};
+        const requests:import("@onepix/library-management").ResourceSelectionRequest[]=kind==="style"?[rootRequest,...(styleSelection?styleSelectionReferences(styleSelection).filter(ref=>!root||JSON.stringify(ref)!==JSON.stringify(root)).map(ref=>({kind:"exact" as const,ref})):[])]:refs.length?refs.map(ref=>({kind:"exact",ref})):[{kind:"default",resource_kind:kind,purpose:"creation"}];
+        for(const request of requests){signal.throwIfAborted();const observation=unwrapResource(await resolver.observe(access,request));const choice={request,observation};choices.push(choice);if(kind==="style"&&request===rootRequest)rootChoice=choice;}
       }
-      const style=choices.find(choice=>choice.request.kind==="exact"?choice.request.ref.kind==="style":choice.request.resource_kind==="style");
+      const style=rootChoice;
       const rendering_fallback=style?.observation.selection?null:(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;
       if(rendering_fallback===undefined)throw Error("creation_neutral_fallback_missing");
-      signal.throwIfAborted();return creationResourceSelectionIntentSchema.parse({schema_version:1,choices,rendering_fallback});
+      signal.throwIfAborted();return creationResourceSelectionIntentSchema.parse({schema_version:1,choices,rendering_fallback,...(styleSelection?{style_selection:styleSelection,style_root:style?.observation.selection?.ref??rendering_fallback}:{} )});
     },
     async resolve(taskSession: TaskSessionV1, boundary: CreationResourceBoundary = {}) {
       const task=snapshotResourceOwnerInput(taskSession,taskSessionSchema),signal=boundary.signal??new AbortController().signal;

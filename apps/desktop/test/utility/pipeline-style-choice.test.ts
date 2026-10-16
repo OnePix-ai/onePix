@@ -14,6 +14,10 @@ function fixture(){
 it("authenticates the retained exact choice and immutable custom revision without preparation",async()=>{
  const h=fixture();await expect(h.host.verifyChoice(h.run as never,h.request as never,h.style,new AbortController().signal)).resolves.toBeUndefined();expect(h.source.readRevision).toHaveBeenCalledTimes(1);
 });
+it("keeps a pinned source readable when a newer candidate is saved",async()=>{
+ const h=fixture();h.current.content={metadata:{ref:{...h.style,revision:2,digest:"b".repeat(64)}}};h.current.state.status.projection.state="pending";
+ await expect(h.host.verifyChoice(h.run as never,h.request as never,h.style,new AbortController().signal)).resolves.toBeUndefined();
+});
 it.each(["missing","run","request","style","readiness","system-receipt"])("refuses %s choice proof",async mode=>{
  const h=fixture();if(mode==="missing")h.read.mockResolvedValue(undefined);if(mode==="run")h.choice.run={...h.choice.run,task_id:"task_foreign"};if(mode==="request")h.choice.request_digest="b".repeat(64);if(mode==="style")h.choice.style={...h.style,digest:"c".repeat(64)};if(mode==="readiness")h.current.state.status.projection.state="failed";
  if(mode==="system-receipt"){h.inventory.isSystemId.mockReturnValue(true);vi.spyOn(FileSystemStylePreparationStore.prototype,"get").mockResolvedValue(undefined);}

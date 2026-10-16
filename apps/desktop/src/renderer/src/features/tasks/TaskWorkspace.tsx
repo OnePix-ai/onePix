@@ -9,7 +9,7 @@ import type {
 } from "@onepix/contracts";
 import type { AgentDocumentViewV1 } from "@onepix/contracts";
 import type { AgentPlanSummaryV1 } from "@onepix/contracts";
-import type { TaskId, TaskSourceSelections } from "@onepix/domain";
+import type { TaskId } from "@onepix/domain";
 import type { ManualTaskCreationDraftV1 } from "@onepix/domain";
 import {
   Blend,
@@ -62,7 +62,7 @@ interface TaskWorkspaceProps {
   readonly durableAgentActive?: boolean;
   readonly initialCreationSurface?: "agent" | "direct";
   readonly initialManualDraft?: ManualTaskCreationDraftV1;
-  readonly initialStyleRef?: NonNullable<TaskSourceSelections["styles"]>[number];
+  readonly initialStyleRef?: import("@onepix/domain").StyleRevisionRef;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onDirectStartFailed?: () => void;
   readonly onDirectStarted?: () => void;

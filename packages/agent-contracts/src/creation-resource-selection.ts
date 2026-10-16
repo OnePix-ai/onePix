@@ -1,9 +1,9 @@
 import {z} from "zod";
-import {resourceDefaultBindingSchema,resourceDefaultSlotSchema,resourceKindSchema,resourceRevisionRefSchema,resourceIdSchema,sameResourceRevision} from "@onepix/domain";
+import {resourceDefaultBindingSchema,resourceDefaultSlotSchema,resourceKindSchema,resourceRevisionRefSchema,resourceIdSchema,sameResourceRevision,styleSelectionSchema} from "@onepix/domain";
 const request=z.discriminatedUnion("kind",[z.object({kind:z.literal("exact"),ref:resourceRevisionRefSchema}).strict(),z.object({kind:z.literal("default"),resource_kind:resourceKindSchema,purpose:resourceIdSchema}).strict()]);
 const selection=z.object({ref:resourceRevisionRefSchema,from:z.discriminatedUnion("kind",[z.object({kind:z.literal("exact")}).strict(),z.object({kind:z.literal("default"),binding:resourceDefaultBindingSchema}).strict()])}).strict().refine(value=>value.from.kind==="exact"||value.from.binding.target!==null&&sameResourceRevision(value.ref,value.from.binding.target));
 /** Original desired references and observed slots; preparing does not select new defaults. */
-export const creationResourceSelectionIntentSchema=z.object({schema_version:z.literal(1),choices:z.array(z.object({request,observation:z.object({selection:selection.optional(),observations:z.array(z.object({slot:resourceDefaultSlotSchema,binding:resourceDefaultBindingSchema.optional()}).strict()).max(2),automatic_context_suppressed:z.boolean()}).strict()}).strict()).max(64),rendering_fallback:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").nullable()}).strict();
+export const creationResourceSelectionIntentSchema=z.object({schema_version:z.literal(1),choices:z.array(z.object({request,observation:z.object({selection:selection.optional(),observations:z.array(z.object({slot:resourceDefaultSlotSchema,binding:resourceDefaultBindingSchema.optional()}).strict()).max(2),automatic_context_suppressed:z.boolean()}).strict()}).strict()).max(64),style_selection:styleSelectionSchema.optional(),style_root:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").optional(),rendering_fallback:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").nullable()}).strict();
 export type CreationResourceSelectionIntent=z.infer<typeof creationResourceSelectionIntentSchema>;
 
 

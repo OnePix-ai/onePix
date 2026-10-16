@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { styleSelectionSchema } from "./style-assets.js";
 import { styleLayoutRecipeSchema, styleRuleOverridesSchema } from "./style-profile.js";
 import { templateBundleRefSchema } from "./media-ref.js";
 
@@ -123,7 +124,9 @@ const documentShape = z.object({
   resource_bindings: z.array(z.object({
     ref: resourceRevisionRefSchema,
     target_shot_id: identity.optional(),
+    dependencies: z.array(resourceRevisionRefSchema).max(64).optional(),
   }).strict()),
+  style_selection: styleSelectionSchema.optional(),
 }).strict();
 
 function refKey(ref: CreationArtifactRevisionRef): string {

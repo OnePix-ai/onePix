@@ -50,7 +50,7 @@ export function NewAgentTaskComposer({
 }: {
   readonly api: ComposerApi;
   readonly contextControls?: React.ReactNode;
-  readonly initialStyleRef?: NonNullable<TaskSourceSelections["styles"]>[number];
+  readonly initialStyleRef?: import("@onepix/domain").StyleRevisionRef;
   readonly onCreated: (taskSessionId: TaskSessionId) => void;
   readonly utilityReady: boolean;
   readonly workspace: TaskWorkspaceSelectionV1;
@@ -68,8 +68,8 @@ export function NewAgentTaskComposer({
   const [pendingAttempt, setPendingAttempt] = useState<PendingAttempt>();
   const [activeAttempt, setActiveAttempt] = useState<ActiveAttempt>();
   const [modelOverrides, setModelOverrides] = useState<AgentModelOverrides>();
-  const [sourceSelections, setSourceSelections] = useState<TaskSourceSelections>({knowledge:[],skills:[],...(initialStyleRef?{styles:[initialStyleRef]}:{})});
-  useEffect(() => { if (initialStyleRef) setSourceSelections(current => ({...current,styles:[initialStyleRef]})); }, [initialStyleRef]);
+  const [sourceSelections, setSourceSelections] = useState<TaskSourceSelections>({knowledge:[],skills:[],...(initialStyleRef?{style:{schema_version:1,preset:initialStyleRef}}:{})});
+  useEffect(() => { if (initialStyleRef) setSourceSelections(current => ({...current,style:{schema_version:1,preset:initialStyleRef}})); }, [initialStyleRef]);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
   const agent = useAgentSession(api.agent, utilityReady, { recoverExistingSession: false });
   const busy = creating || activeAttempt !== undefined;

@@ -266,7 +266,8 @@ export {
 export { createResourceIntentAdmissionSchema, type ResourceMutationContext, type ResourceIntentAdmission, type ResourceIntentAdmissionInput, type ResourceIntentAdmissionStore } from "./resources/admissions.js";
 export { TypedResourceOwner, ResourceOwnerError, requireOwnerScope, unwrapResource, type ResourceDigestPort, type ResourceMutationOutcome, type ResourceValidationOutcome, type ResourceProjectionOutcome, type TypedResourceOwnerPolicy, type TypedResourceOwnerDependencies } from "./resources/owner-service.js";
 export { snapshotResourceOwnerInput, snapshotResourceAccessContext, resourceOwnerResult } from "./resources/owner-service.js";
-export { readStyleDependencies } from "./resources/style-resolution.js";
+export { readStyleDependencies, readStyleSceneSources } from "./resources/style-resolution.js";
+export { resolvedStylePlanSchema, styleEffectSchema, buildResolvedStylePlan, compileStylePrompt, stylePlanComponents, applyResolvedStylePlan, pinnedStyleSelection, resolvedStyleResourceBindings, StyleEffectUnavailable, type ResolvedStylePlanV1 } from "./creation/resolved-style-plan.js";
 
 export { compositionRequestSchema, compositionAdmissionSchema, compositionSourcePinSchema, compositionPublicationSchema, compositionProbeReceiptSchema, compositionStylePinSchema, compositionVariantSchema, selectedCompositionArtifacts, CreationCompositionService, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionSourcePin, type CompositionPublication, type CompositionProbeReceipt, type CompositionProbeValue, type CreationCompositionStore, type CreationCompositionAuthority, type CreationCompositionSourcePort } from "./creation/index.js";
 export { canonicalCreationValue } from "./creation/index.js";

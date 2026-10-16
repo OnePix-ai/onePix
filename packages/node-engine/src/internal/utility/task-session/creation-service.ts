@@ -211,7 +211,7 @@ export class CreationTaskSessionService {
         clips: []
       },
       audio_tracks: [],
-      resource_bindings: original?.document.resource_bindings ?? creationStyleBindings(resources,resolved?.stylePins)
+      resource_bindings: original?.document.resource_bindings ?? creationStyleBindings(resources,resolved?.stylePins,resolved?.styleRoot)
     });
     const requested = "creation_authorization" in request ? request.creation_authorization?.execution_policy : undefined;
     const execution_policy = requested?.mode === "interactive" ? {schema_version:1 as const,...requested} : requested?.mode === "direct" ? {schema_version:1 as const,mode:"direct" as const,submitted_input_revision:document.revision} : {schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null};
@@ -255,7 +255,7 @@ export class CreationTaskSessionService {
       const admittedMetadata=await this.required(request.task_session_id),state=await this.dependencies.entry.sessions.get(request.task_session_id);
       if(!state)throw Error("creation_initialization_owner_missing");
       const ready=await this.dependencies.entry.dependencies.resources?.resolve(admittedMetadata,{purpose:"selection",original:state.session,stage:"brief",...(signal?{signal}:{})});
-      const styles=creationStyleBindings(ready?.pages??[],ready?.stylePins);
+      const styles=creationStyleBindings(ready?.pages??[],ready?.stylePins,ready?.styleRoot);
       if(state.document.resource_bindings.length===0&&styles.length){
         await this.dependencies.entry.sessions.reviseDocument({task_session_id:request.task_session_id,expected_revision:state.revision,operation_id:`readiness_bind_${intentDigest(request.task_session_id).slice(0,40)}`,document:{...state.document,revision:state.document.revision+1,resource_bindings:styles}});
       }
@@ -817,7 +817,7 @@ export class CreationTaskSessionService {
     const entry=this.dependencies.entry,task=await this.required(grant.task_session_id),state=await entry.sessions.get(grant.task_session_id);
     if(!state)throw Error("creation_intent_owner_missing");
     const ready=await entry.dependencies.resources?.resolve(task,{purpose:"selection",original:state.session,stage:state.session.current_stage,...(signal?{signal}:{})});
-    const styles=creationStyleBindings(ready?.pages??[],ready?.stylePins);
+    const styles=creationStyleBindings(ready?.pages??[],ready?.stylePins,ready?.styleRoot);
     const current=await entry.sessions.get(grant.task_session_id);
     if(!current||current.revision!==state.revision||canonicalJson(await this.required(grant.task_session_id))!==canonicalJson(task))throw conflict();
     if(current.receipts.some(receipt=>receipt.operation_id===`intent_readiness_${intentDigest(grant.operation_id).slice(0,40)}`))return;
@@ -1072,7 +1072,7 @@ export class CreationTaskSessionService {
     }
     const analysisAuthority=activeIntent?.grant??initialization;
     const originalSelection=analysisAuthority?.resource_selection_intent;
-    const expectedStyleBindings=originalSelection?creationStyleBindings([],originalSelection.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]).concat(originalSelection.rendering_fallback?[originalSelection.rendering_fallback]:[])):[];
+    const expectedStyleBindings=originalSelection?creationStyleBindings([],originalSelection.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]).concat(originalSelection.rendering_fallback?[originalSelection.rendering_fallback]:[]),originalSelection.style_root):[];
     let initializationReady=expectedStyleBindings.length===0;
     if(!initializationReady&&state&&analysisAuthority){
       const operation=activeIntent?`intent_readiness_${intentDigest(activeIntent.grant.operation_id).slice(0,40)}`:`readiness_bind_${intentDigest(request.task_session_id).slice(0,40)}`;

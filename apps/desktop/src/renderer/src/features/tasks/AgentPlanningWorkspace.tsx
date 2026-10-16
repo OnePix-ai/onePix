@@ -78,7 +78,7 @@ interface AgentPlanningWorkspaceProps {
   readonly executionActive?: boolean;
   readonly executionStopping?: boolean;
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "agent" }>;
-  readonly initialStyleRef?: NonNullable<TaskSourceSelections["styles"]>[number];
+  readonly initialStyleRef?: import("@onepix/domain").StyleRevisionRef;
   readonly resourceApi: OnePixApi["taskResources"];
   readonly onActiveChange?: (active: boolean) => void;
   readonly onInitializationChange?: (initializing: boolean) => void;
@@ -132,8 +132,8 @@ export function AgentPlanningWorkspace({
   const [turns, setTurns] = useState<readonly AgentConversationTurn[]>([]);
   const [modelOverrides, setModelOverrides] = useState<AgentModelOverrides>();
   const [unresolvedSources,setUnresolvedSources]=useState(false);
-  const [sourceSelections,setSourceSelections]=useState<TaskSourceSelections>({knowledge:[],skills:[],...(initialStyleRef ? {styles:[initialStyleRef]} : {})});
-  useEffect(() => { if (initialStyleRef) setSourceSelections(current => ({...current,styles:[initialStyleRef]})); }, [initialStyleRef]);
+  const [sourceSelections,setSourceSelections]=useState<TaskSourceSelections>({knowledge:[],skills:[],...(initialStyleRef ? {style:{schema_version:1,preset:initialStyleRef}} : {})});
+  useEffect(() => { if (initialStyleRef) setSourceSelections(current => ({...current,style:{schema_version:1,preset:initialStyleRef}})); }, [initialStyleRef]);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
   const editedSession = useRef<string | undefined>(undefined);
   const restoredSkillSession = useRef<string | undefined>(undefined);

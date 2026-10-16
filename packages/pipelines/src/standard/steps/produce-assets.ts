@@ -1,6 +1,6 @@
 import {selectImageGenerationSize} from "@onepix/model-ports";
 import {productionNarrationEnabled} from "../../production-plan.js";
-import {canonicalCreationValue} from "@onepix/application";
+import {canonicalCreationValue, compileStylePrompt} from "@onepix/application";
 import {continuityWorkflowProjection,continuityVisualProjection,continuityVoicePin,continuitySpeechProjection} from "../../continuity-inputs.js";
 import { materializePipelineEffects, selectedEffectSources } from "../../pipeline-effects.js";
 import { materializePipelineMusic } from "../../pipeline-music.js";
@@ -155,6 +155,7 @@ function inventoryItem(
     operation,
     path: published.path,
     size_bytes: published.size,
+    ...(published.style_receipt ? { style_receipt: published.style_receipt } : {}),
     ...("probe" in published && published.probe ? { probe: published.probe } : {}),
   });
 }
@@ -362,6 +363,14 @@ async function visualForFrame(
     throw standardPlanningStateFailure;
   }
   const shot=standardAuthoringPlan(context).shots[frame.index]!;
+  const stylePlan = context.resolved_style_plan;
+  const mediaPrompt = compileStylePrompt(frame.image_prompt, stylePlan, shot.id);
+  const finish = async <T extends StandardPublishedArtifact>(published: T, request_kind: "image" | "video" | "workflow", request: unknown): Promise<T> => {
+    if (!stylePlan?.shots.find(row => row.shot_id === shot.id)?.guidance) return published;
+    if (!services.composition?.recordStyleExecution) throw Error("Style generation execution evidence owner is missing");
+    const style_receipt = await services.composition.recordStyleExecution({ task_id: context.task_id, shot_id: shot.id, plan_digest: stylePlan.digest, request_kind, request, artifact: published.artifact }, signal);
+    return { ...published, style_receipt };
+  };
   const workflowContinuity=descriptor.execution==="workflow"?continuityWorkflowProjection(context,shot.id,descriptor.reference_inputs):undefined;
   const continuity=descriptor.execution==="workflow"?{inputs:[],outcomes:workflowContinuity!.outcomes}:continuityVisualProjection(context,shot.id,descriptor.media_kind==="image"?(descriptor.input_roles??[]).filter(role=>role==="reference_image"):descriptor.input_roles??[]);
   const parameters: JsonObject = {
@@ -378,21 +387,21 @@ async function visualForFrame(
         ...parameters,
         height: standardAuthoringPlan(context).output.height,
         operation: kind,
-        prompt: frame.image_prompt,
+        prompt: mediaPrompt,
         width: standardAuthoringPlan(context).output.width,
       },
       resources: workflowContinuity!.resources,
       selection: descriptor.selection,
       task_id: context.task_id,
     });
-    return collectWorkflow(
+    return finish(await collectWorkflow(
       `frame.${frame.index}.${kind}`,
       request,
       descriptor,
       services,
       signal,
       runtime,
-    );
+    ), "workflow", request);
   }
 
   if (descriptor.selection === null) throw frameProductionFailure;
@@ -401,7 +410,7 @@ async function visualForFrame(
     height: standardAuthoringPlan(context).output.height,
     inputs: continuity.inputs,
     parameters: {},
-    prompt: frame.image_prompt,
+    prompt: mediaPrompt,
     selection: descriptor.selection,
     task_id: context.task_id,
     width: standardAuthoringPlan(context).output.width,
@@ -409,19 +418,19 @@ async function visualForFrame(
   if (kind === "image") {
     const request: Parameters<StandardAssetPort["generateImage"]>[0] =
       Object.freeze({...requestValue,...selectImageGenerationSize({width:requestValue.width,height:requestValue.height},descriptor.image_configuration,shot.image_size),inputs:continuity.inputs.filter((input):input is {kind:"reference_image";resource:import("@onepix/domain").ResourceRef}=>input.kind==="reference_image")});
-    return parsePublished(
+    return finish(parsePublished(
       await services.assets.generateImage(request, signal),
       context.task_id,
       ["image"],
-    );
+    ), "image", request);
   }
   const request: Parameters<StandardAssetPort["generateVideo"]>[0] =
     Object.freeze(requestValue);
-  return parseMeasured(
+  return finish(parseMeasured(
     await services.assets.generateVideo(request, signal),
     context.task_id,
     ["video"],
-  );
+  ), "video", request);
 }
 
 async function completeUnit(

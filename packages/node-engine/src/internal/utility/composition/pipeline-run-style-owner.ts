@@ -1,4 +1,4 @@
-import { canonicalCreationValue, standardInputSchema, assetBasedInputSchema, readStyleDependencies, snapshotResourceOwnerInput, unwrapResource, type PipelineRunCompositionRecord, type ResourceOwnerRepository } from "@onepix/application";
+import { canonicalCreationValue, standardInputSchema, assetBasedInputSchema, readStyleSceneSources, snapshotResourceOwnerInput, unwrapResource, type PipelineRunCompositionRecord, type ResourceOwnerRepository } from "@onepix/application";
 import { resourceRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, styleSourceBodySchema, type ArtifactRef, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
 import { compositionSceneSchema, mediaLimits, type CompositionScene } from "@onepix/media";
@@ -45,10 +45,11 @@ export class PipelineRunStyleScenes {
         if (!same(expected, shot.recipe)) throw Error("pipeline_original_recipe_binding_mismatch");
         await this.options.recipes.verify(shot.recipe, active);
       }
-      const components = await readStyleDependencies(context, profile, this.options.styles);
+      const slots = profile.body.schema_version === 2 ? owner.document.style_selection?.shots?.find(value => value.shot_id === shot.id)?.components ?? owner.document.style_selection?.components : undefined;
+      const components = await readStyleSceneSources(context, profile, slots, this.options.styles);
       const title = (shot.recipe?.title ?? (first === shot.id ? owner.document.brief.title : "")) || null, caption = shot.caption || null;
       return { budget, context, profile,
-        scene: styleSceneInputSchema.parse({ schema_version: 1, task_id: owner.run.task_id, shot_id: shot.id, output: { width: owner.document.brief.output.width, height: owner.document.brief.output.height }, media: selected.artifact, title, caption, ...(components.length ? { style_sources: components } : {}), layout: shot.recipe ? { kind: "regions", recipe: shot.recipe.layout } : { kind: "automatic" }, ...(shot.recipe ? { overrides: shot.recipe.overrides } : {}) }),
+        scene: styleSceneInputSchema.parse({ schema_version: 1, task_id: owner.run.task_id, shot_id: shot.id, output: { width: owner.document.brief.output.width, height: owner.document.brief.output.height }, media: selected.artifact, title, caption, ...(slots ? { components: slots } : {}), ...(components.length ? { style_sources: components } : {}), layout: shot.recipe ? { kind: "regions", recipe: shot.recipe.layout } : { kind: "automatic" }, ...(shot.recipe ? { overrides: shot.recipe.overrides } : {}) }),
         work: { id: owner.document.id, revision: owner.document.revision, digest: owner.document_digest },
         timings: { ...(title ? { title: { start_frame: 0, duration_frames: shot.duration_frames } } : {}), ...(caption ? { caption: shot.caption_timing ?? { start_frame: 0, duration_frames: shot.duration_frames } } : {}) },
       };

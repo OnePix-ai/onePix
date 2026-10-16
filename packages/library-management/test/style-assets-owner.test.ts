@@ -5,10 +5,11 @@ import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { defaultStyleBrand, defaultStyleLayout, styleSourceBodySchema, type StyleSourceBody } from "@onepix/domain";
 import { unwrapResource } from "@onepix/application";
-import { FileResourceOwnerRepository, FileResourceIntentAdmissionStore, FileResourceAttachmentStore } from "@onepix/persistence";
+import { FileResourceOwnerRepository, FileResourceIntentAdmissionStore, FileResourceAttachmentStore, FileResourceCatalog } from "@onepix/persistence";
 import { canonicalAgentJson } from "../../persistence/src/agent-record-file.js";
 import { StyleFontLoader, StyleSourceValidator } from "@onepix/resources/node";
 import { StyleResourceOwner } from "../src/style-owner.js";
+import { describeResource } from "../src/resource-descriptor.js";
 
 it("publishes exact leaf dependencies and validates the actual preset fonts", async () => {
   const root = await mkdtemp(join(tmpdir(), "onepix-style-v2-"));
@@ -27,6 +28,9 @@ it("publishes exact leaf dependencies and validates the actual preset fonts", as
     const brand = await save("brand", { schema_version: 2, style_type: "brand", description: "", spec: defaultStyleBrand });
     const preset = await save("preset", { schema_version: 2, style_type: "preset", description: "", spec: { schema_version: 1, layout: { ...layout.metadata.ref, kind: "style" }, brand: { ...brand.metadata.ref, kind: "style" }, art: null, camera: null } });
     expect(preset.metadata.dependencies).toEqual([layout.metadata.ref, brand.metadata.ref]);
+    const catalog = new FileResourceCatalog({ root, describe: describeResource });
+    const page = unwrapResource(await catalog.list(context, { scope: context.task_scope, kinds: ["style"], query: "", lifecycle: "live", defaults_only: false, limit: 32, style_type: "preset" }));
+    expect(page.items.map(item => [item.ref.id, item.style_type])).toEqual([["preset", "preset"]]);
     expect(await validator.validate(context, preset)).toEqual({ state: "passed", issues: [] });
     const broken = structuredClone(preset);
     if (broken.body.schema_version !== 2 || broken.body.style_type !== "preset") throw Error("missing preset");

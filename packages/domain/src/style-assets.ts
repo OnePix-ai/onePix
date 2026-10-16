@@ -9,6 +9,7 @@ export const styleComponentTypes = ["layout", "brand", "art", "camera"] as const
 export type StyleComponentType = typeof styleComponentTypes[number];
 export const styleColorRoleSchema = z.enum(["surface", "ink", "muted", "accent"]);
 export const styleRevisionRefSchema = resourceRevisionRefSchema.extend({ kind: z.literal("style") }).strict();
+export type StyleRevisionRef = z.infer<typeof styleRevisionRefSchema>;
 const image = resourceAttachmentRefSchema.refine(ref => ref.owner.kind === "style" && ["image/png", "image/jpeg", "image/webp"].includes(ref.media_type) && ref.byte_length > 0, "Style images require controlled image bytes");
 export const styleMechanismSchema = z.enum(["local-render", "local-motion", "prompt-guidance", "reference-conditioning", "native-parameter"]);
 export const styleEffectPolicySchema = z.object({ importance: z.enum(["required", "preferred"]), mechanisms: z.array(styleMechanismSchema).min(1).max(5).refine(values => new Set(values).size === values.length) }).strict();

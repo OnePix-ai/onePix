@@ -116,7 +116,7 @@ export class DesktopCreationEntry {
         const metadata=await d.metadata.get(admission.task_session_id),state=await this.sessions.get(admission.task_session_id);
         if(!metadata||!state)throw Error("creation_preparation_original_missing");
         const resolved=await d.resources?.resolve(metadata,{purpose:"selection",original:state.session,stage:state.session.current_stage,admissionOperationId:admission.operation_id,signal});
-        if(originalDigest(creationStyleBindings(resolved?.pages??[],resolved?.stylePins))!==originalDigest(admission.document.resource_bindings))throw Error("creation_preparation_binding_mismatch");
+        if(originalDigest(creationStyleBindings(resolved?.pages??[],resolved?.stylePins,resolved?.styleRoot))!==originalDigest(admission.document.resource_bindings))throw Error("creation_preparation_binding_mismatch");
         const check=async()=>{signal.throwIfAborted();if(await this.cancelled(admission))throw Error("creation_cancelled_before_dispatch");await d.resources?.recheck?.(metadata,{admissionOperationId:admission.operation_id,signal});signal.throwIfAborted();if(await this.cancelled(admission))throw Error("creation_cancelled_before_dispatch");};
         await check();return check;
       }},
@@ -470,7 +470,7 @@ export class DesktopCreationEntry {
     const observed=await this.observeOriginal(metadata,input.request,state.document);
     const resolved = observed?undefined:await this.dependencies.resources?.resolve(metadata, { purpose:"selection",original: state.session, stage: state.session.current_stage });
     const resources = resolved?.pages ?? [];
-    const initialStyles=observed?this.observedStyles(observed):creationStyleBindings(resources,resolved?.stylePins);
+    const initialStyles=observed?this.observedStyles(observed):creationStyleBindings(resources,resolved?.stylePins,resolved?.styleRoot);
     if(state.document.revision===0&&state.document.resource_bindings.length===0&&initialStyles.length){
       await this.sessions.reviseDocument({task_session_id:id,expected_revision:state.revision,operation_id:`style_bind_${hash(id).slice(0,40)}`,document:{...state.document,revision:1,resource_bindings:initialStyles}});
       state=(await this.sessions.get(id))!;
@@ -527,7 +527,7 @@ export class DesktopCreationEntry {
     };
   }
   private observedStyles(intent:import("@onepix/agent-contracts").CreationResourceSelectionIntent){
-    return creationStyleBindings([],intent.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]).concat(intent.rendering_fallback?[intent.rendering_fallback]:[]));
+    return creationStyleBindings([],intent.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]).concat(intent.rendering_fallback?[intent.rendering_fallback]:[]),intent.style_root);
   }
   private observeOriginal(metadata:TaskSessionV1,request:CreationPlanInput["request"],document?:import("@onepix/domain").CreationDocumentV1){
     const authoring=request.input.authoring,selected=authoring&&typeof authoring==="object"&&!Array.isArray(authoring)?authoring.style:undefined;
@@ -787,7 +787,7 @@ export class DesktopCreationEntry {
     const observed=await this.observeOriginal(metadata,request,existing?.document);
     const resolved = observed?undefined:await this.dependencies.resources?.resolve(metadata, { purpose:"selection",stage: existing?.session.current_stage ?? "brief", ...(existing ? { original: existing.session } : {}) });
     const resources = resolved?.pages ?? [];
-    if(!existing)document=creationDocumentSchema.parse({...document,resource_bindings:observed?this.observedStyles(observed):creationStyleBindings(resources,resolved?.stylePins)});
+    if(!existing)document=creationDocumentSchema.parse({...document,resource_bindings:observed?this.observedStyles(observed):creationStyleBindings(resources,resolved?.stylePins,resolved?.styleRoot)});
     const manualGeneration = binding !== undefined && metadata.kind === "manual" && !!existing?.operations.length &&
       ["standard", "asset-based"].includes(request.pipeline_id) && !pin?.batch_parent && this.#dispatchScopes.get(taskId) !== "agent-interactive";
     if (manualGeneration && existing) {

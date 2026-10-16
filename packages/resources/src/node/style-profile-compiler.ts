@@ -4,6 +4,7 @@ import {
   artifactRefSchema, resourceIdSchema,
   sameResourceIdentity, styleLayoutRecipeSchema, styleSourceRevisionSchema,
   materializeStyleSource, styleAssetDependencies, sameResourceRevision, findStyleComponent, defaultStyleLayout,
+  styleSlotsSchema, styleAssetBodySchema,
   styleRuleOverridesSchema, resolveStyleRules, taskIdSchema,
   type ArtifactRef, type ResourceRevisionRef, type StyleLayoutRecipe,
   type StyleProfileBody, type StyleSourceBody, type StyleRules, type StyleLayoutSpecV1,
@@ -34,7 +35,8 @@ export const styleSceneInputSchema = z.object({
     z.object({ kind: z.literal("regions"), recipe: styleLayoutRecipeSchema }).strict(),
   ]),
   overrides: styleRuleOverridesSchema.optional(),
-  style_sources: z.array(styleSourceRevisionSchema).max(4).optional(),
+  style_sources: z.array(styleSourceRevisionSchema).max(64).optional(),
+  components: styleSlotsSchema.optional(),
 }).strict().refine(value => value.media.task_id === value.task_id, "Scene media must belong to the render task");
 export type StyleSceneInput = z.infer<typeof styleSceneInputSchema>;
 export interface StylePixelRect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
@@ -74,7 +76,7 @@ export async function prepareStyleScene(
   const context = snapshotResourceAccessContext(rawContext);
   const original = snapshotResourceOwnerInput(rawProfile, styleSourceRevisionSchema);
   const scene = snapshotResourceOwnerInput(rawScene, styleSceneInputSchema);
-  const dependencies = styleAssetDependencies(original.body);
+  const dependencies = [...styleAssetDependencies(original.body), ...Object.values(scene.components ?? {}).filter((ref): ref is NonNullable<typeof ref> => Boolean(ref))].filter(ref => !sameResourceRevision(ref, original.metadata.ref)).filter((ref, index, all) => all.findIndex(other => sameResourceRevision(other, ref)) === index);
   const sources = scene.style_sources ?? [];
   if (sources.length !== dependencies.length || sources.some(source => !dependencies.some(ref => sameResourceRevision(ref, source.metadata.ref))) || new Set(sources.map(source => canonicalJson(source.metadata.ref))).size !== sources.length) throw new TypeError("Style scene requires exactly its pinned component sources");
   for (const source of [original, ...sources]) {
@@ -82,8 +84,21 @@ export async function prepareStyleScene(
     const { digest, ...ref } = source.metadata.ref;
     if (hash(canonicalJson({ metadata: { ...source.metadata, ref }, body: source.body })) !== digest) throw new TypeError("Style profile digest does not match the exact source content");
   }
-  const snapshots = sources.map(value => ({ ref: value.metadata.ref, body: value.body }));
-  const profile = { metadata: original.metadata, body: materializeStyleSource(original.body, snapshots, original.metadata.ref) };
+  const snapshots = [original, ...sources].map(value => ({ ref: value.metadata.ref, body: value.body }));
+  const base = materializeStyleSource(original.body, snapshots, original.metadata.ref);
+  let effectiveBody = original.body;
+  if (scene.components && Object.keys(scene.components).length) {
+    if (original.body.schema_version !== 2) throw new TypeError("Upgrade the preserved V1 source before composing new style components");
+    const defaults = original.body.style_type === "preset" ? original.body.spec : { schema_version: 1 as const, layout: original.body.style_type === "layout" ? original.metadata.ref : undefined, brand: original.body.style_type === "brand" ? original.metadata.ref : null, art: original.body.style_type === "art" ? original.metadata.ref : null, camera: original.body.style_type === "camera" ? original.metadata.ref : null };
+    const spec = { ...defaults, ...scene.components };
+    if (spec.brand && defaults.brand && !sameResourceRevision(spec.brand, defaults.brand)) {
+      const before = findStyleComponent(defaults.brand, "brand", snapshots).spec, after = findStyleComponent(spec.brand, "brand", snapshots).spec;
+      if (before.locked.some(group => canonicalJson(before[group]) !== canonicalJson(after[group]))) throw new TypeError("Brand override conflicts with a locked brand rule");
+    }
+    effectiveBody = styleAssetBodySchema.parse({ schema_version: 2, style_type: "preset", description: original.body.description, spec });
+  }
+  // Original preset scope was checked above; task overrides use this task's separately checked scope.
+  const profile = { metadata: original.metadata, body: effectiveBody === original.body ? base : materializeStyleSource(effectiveBody, snapshots) };
   if (profile.metadata.ref.kind !== "style") throw new TypeError("Style compilation requires a style owner");
   requireOwnerScope(context, profile.metadata.ref.scope);
   const { digest: _digest, ...ref } = profile.metadata.ref;
@@ -96,8 +111,8 @@ export async function prepareStyleScene(
   const px = (value: number) => Math.max(1, Math.round(value * scale));
   const rules: StyleRules = v2 ? { ...designRules, typography: { ...designRules.typography, title_size_px: px(designRules.typography.title_size_px), body_size_px: px(designRules.typography.body_size_px) }, media: { ...designRules.media, corner_radius_px: Math.round(designRules.media.corner_radius_px * scale) } } : designRules;
   let layout: StyleLayoutSpecV1 | undefined;
-  if (original.body.schema_version === 2) {
-    layout = original.body.style_type === "layout" ? original.body.spec : original.body.style_type === "preset" ? findStyleComponent(original.body.spec.layout, "layout", snapshots, original.metadata.ref).spec : defaultStyleLayout;
+  if (effectiveBody.schema_version === 2) {
+    layout = effectiveBody.style_type === "layout" ? effectiveBody.spec : effectiveBody.style_type === "preset" ? findStyleComponent(effectiveBody.spec.layout, "layout", snapshots).spec : defaultStyleLayout;
   }
   const regions = layoutRegions(profile.body, scene, rules, layout?.mode === "fixed");
   const safeArea = captionSafeArea(scene, rules);

@@ -147,7 +147,7 @@ const generateContentStep = step({
 });
 
 const planVisualsStep = step({
-  execute: async (context) => jsonContext(await planAssetBasedVisuals(context)),
+  execute: async (context, services, signal) => jsonContext(await planAssetBasedVisuals(context, services, signal)),
   id: "plan_visuals",
   retryPolicy: defaultRetryPolicy,
   version: "1.0.0",

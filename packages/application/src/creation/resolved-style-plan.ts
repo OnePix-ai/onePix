@@ -1,0 +1,135 @@
+import { z } from "zod";
+import { creationVisualMotionSchema, creationDocumentSchema, findStyleComponent, resolveStyleSelection, resourceRevisionRefSchema, resourceScopeSchema, sameResourceRevision, sha256Schema, styleSelectionSchema, styleSourceRevisionSchema, type StyleAssetBodyV2, type StyleSelection, type ResolvedStyleSlots, type CreationDocumentV1 } from "@onepix/domain";
+import { requireOwnerScope } from "../resources/owner-service.js";
+
+export const styleEffectSchema = z.object({
+  path: z.string().min(1).max(128), importance: z.enum(["required", "preferred"]),
+  execution: z.enum(["pending", "applied", "unsupported", "not-applicable", "skipped"]),
+  mechanism: z.enum(["local-render", "local-motion", "prompt-guidance", "reference-conditioning", "native-parameter"]).nullable(),
+  reason: z.string().max(512), visual_assessment: z.enum(["not-assessed", "matches", "concern", "unavailable"]),
+}).strict();
+const shotInput = z.object({ id: z.string().min(1).max(128), kind: z.enum(["image", "video", "graphic"]), existing: z.boolean(), locked: z.boolean(), visual_motion: creationVisualMotionSchema.optional() }).strict();
+const slot = z.object({ ref: resourceRevisionRefSchema.nullable(), origin: z.enum(["shot", "task", "preset", "project-default", "global-default", "neutral"]) }).strict();
+const slots = z.object({ layout: slot, brand: slot, art: slot, camera: slot }).strict();
+export const resolvedStylePlanSchema = z.object({
+  schema_version: z.literal(1), compiler_version: z.literal("onepix-style-2"), mapping_version: z.literal("style-mechanisms-1"),
+  task_id: z.string().min(1).max(128), request_digest: sha256Schema, scope: resourceScopeSchema,
+  provider_snapshot: z.object({ provider_snapshot_id: z.string().regex(/^provider_snapshot_[a-f0-9]{64}$/u), provider_snapshot_sha256: sha256Schema }).strict().refine(value => value.provider_snapshot_id === `provider_snapshot_${value.provider_snapshot_sha256}`).optional(),
+  root: resourceRevisionRefSchema, selection: styleSelectionSchema, sources: z.array(styleSourceRevisionSchema).min(1).max(64),
+  task_slots: slots,
+  shots: z.array(z.object({ shot_id: z.string().min(1).max(128), slots,
+    guidance: z.string().max(12000), effects: z.array(styleEffectSchema).max(24), visual_motion: creationVisualMotionSchema.optional(),
+  }).strict()).max(64), digest: sha256Schema,
+}).strict();
+export type ResolvedStylePlanV1 = z.infer<typeof resolvedStylePlanSchema>;
+const inputSchema = resolvedStylePlanSchema.pick({ task_id: true, request_digest: true, scope: true, root: true, selection: true, sources: true, provider_snapshot: true }).extend({ neutral: resourceRevisionRefSchema, shots: z.array(shotInput).max(64) }).strict();
+
+export class StyleEffectUnavailable extends Error {
+  readonly code = "INPUT_INVALID";
+  readonly retryable = false;
+  constructor(path: string, mechanisms: readonly string[]) { super(`Style required effect ${path} has no supported mechanism: ${mechanisms.join(", ")}`); this.name = "StyleEffectUnavailable"; }
+}
+
+/** Pure plan compilation after exact owner reads. No model selection, extra calls, or added budget. */
+export function buildResolvedStylePlan(raw: z.input<typeof inputSchema>, digest: (value: unknown) => string): ResolvedStylePlanV1 {
+  const input = inputSchema.parse(raw), sources = input.sources;
+  const access = { actor: "system" as const, task_scope: input.scope, allow_global: true };
+  for (const source of sources) {
+    requireOwnerScope(access, source.metadata.ref.scope);
+    const { digest: expected, ...ref } = source.metadata.ref;
+    if (digest({ metadata: { ...source.metadata, ref }, body: source.body }) !== expected) throw Error("Style source differs from its exact content digest");
+  }
+  if (new Set(sources.map(source => digest(source.metadata.ref))).size !== sources.length || new Set(input.shots.map(shot => shot.id)).size !== input.shots.length) throw Error("Style plan sources and stable shots must be unique");
+  if (input.selection.shots?.some(override => !input.shots.some(shot => shot.id === override.shot_id))) throw Error("Style override references an unknown stable shot");
+  const root = sources.find(source => sameResourceRevision(source.metadata.ref, input.root));
+  if (!root) throw Error("Style plan has no exact root source");
+  if (root.body.schema_version === 1 && (input.selection.components || input.selection.shots?.length)) throw Error("Upgrade the preserved V1 source before composing new style components");
+  const assets = sources.map(source => ({ ref: source.metadata.ref, body: source.body }));
+  let selection = input.selection;
+  if (root.body.schema_version === 2 && root.body.style_type !== "preset" && selection.preset && sameResourceRevision(selection.preset, root.metadata.ref)) {
+    const { preset: _preset, ...rest } = selection;
+    selection = { ...rest, components: { [root.body.style_type]: { ...root.metadata.ref, kind: "style" }, ...selection.components } };
+  }
+  const resolved = root.body.schema_version === 1 ? undefined : resolveStyleSelection({ selection, neutral: input.neutral, assets });
+  const legacySlots = Object.fromEntries(["layout", "brand", "art", "camera"].map(name => [name, { ref: name === "layout" ? root.metadata.ref : null, origin: "preset" }])) as ResolvedStyleSlots;
+  const shots = input.shots.map(shot => {
+    const slots = resolved?.shots.find(row => row.shot_id === shot.id)?.slots ?? resolved?.task ?? legacySlots;
+    const effects: ResolvedStylePlanV1["shots"][number]["effects"] = [], guidance: string[] = [];
+    let visualMotion: z.infer<typeof creationVisualMotionSchema> | undefined;
+    const add = (path: string, policy: { importance: "required" | "preferred"; mechanisms: readonly string[] }, supported: "prompt-guidance" | "local-motion" | null, text: string, reason = "") => {
+      const applicable = !shot.locked && (!shot.existing || supported === "local-motion");
+      const mechanism = applicable && supported && policy.mechanisms.includes(supported) ? supported : null;
+      if (applicable && mechanism === null && policy.importance === "required") throw new StyleEffectUnavailable(path, policy.mechanisms);
+      effects.push({ path, importance: policy.importance, execution: !applicable ? "not-applicable" : mechanism ? "pending" : "skipped", mechanism,
+        reason: !applicable ? shot.locked ? "The original shot treatment is locked" : "Existing media has no authorized redraw" : mechanism ? reason : reason || "No registered semantic mapping supports an accepted mechanism", visual_assessment: "not-assessed" });
+      if (mechanism === "prompt-guidance" && text) guidance.push(text);
+      return mechanism;
+    };
+    if (slots.art.ref) {
+      const art = findStyleComponent(slots.art.ref, "art", assets).spec;
+      for (const [field, value] of [["medium", art.medium === "unspecified" ? "" : art.medium], ["palette", art.palette], ["texture", art.texture], ["lighting", art.lighting], ["details", art.details]] as const) if (value) add(`art.${field}`, art.policy, "prompt-guidance", `${field}: ${value}`);
+      for (const [index] of art.reference_images.entries()) add(`art.reference_images.${index}`, art.policy, null, "", "The selected adapters have no registered independent style-reference mapping");
+      if (art.native_preset) add("art.native_preset", art.policy, null, "", "The semantic native preset is not registered for the selected adapter");
+    }
+    if (slots.brand.ref) {
+      const brand = findStyleComponent(slots.brand.ref, "brand", assets).spec;
+      if (brand.generation_palette) add("brand.generation_palette", { importance: "preferred", mechanisms: ["prompt-guidance"] }, "prompt-guidance", `color palette (preserve subject, clothing and product identity): ${Object.values(brand.colors).join(", ")}`);
+    }
+    if (slots.camera.ref) {
+      const camera = findStyleComponent(slots.camera.ref, "camera", assets).spec;
+      const applies = camera.applies_to.includes(shot.existing ? "existing" : shot.kind === "graphic" ? "image" : shot.kind);
+      const cameraAdd = (path: string, value: string) => {
+        if (!value || value === "unspecified") return;
+        if (applies) add(path, camera.policy, "prompt-guidance", `${path.slice(7)}: ${value}`);
+        else effects.push({ path, importance: camera.policy.importance, execution: "not-applicable", mechanism: null, reason: "Camera intent does not apply to this media kind", visual_assessment: "not-assessed" });
+      };
+      cameraAdd("camera.framing", camera.framing); cameraAdd("camera.angle", camera.angle); cameraAdd("camera.focal_intent", camera.focal_intent);
+      if (camera.motion !== "unspecified" && applies) {
+        const local = shot.kind === "image" && camera.policy.mechanisms.includes("local-motion") && !shot.visual_motion;
+        const mechanism = add("camera.motion", camera.policy, local ? "local-motion" : "prompt-guidance", `camera movement: ${camera.motion}, strength ${camera.strength}`);
+        if (mechanism === "local-motion") visualMotion = imageCameraMotion(camera);
+      }
+      cameraAdd("camera.pacing", camera.pacing);
+      if (camera.transition !== "unspecified") add("camera.transition", camera.policy, null, "", "Transitions retain the approved timeline; this shot has no admitted transition mapping");
+    }
+    return { shot_id: shot.id, slots, guidance: guidance.length ? `Art and camera guidance (preserve the specified subjects, action and scene):\n${guidance.join("\n")}` : "", effects, ...(visualMotion ? { visual_motion: visualMotion } : {}) };
+  });
+  const body = { schema_version: 1, compiler_version: "onepix-style-2", mapping_version: "style-mechanisms-1", task_id: input.task_id, request_digest: input.request_digest, scope: input.scope, root: input.root, selection, sources, task_slots: resolved?.task ?? legacySlots, shots, ...(input.provider_snapshot ? {provider_snapshot:input.provider_snapshot}:{}) };
+  return freeze(resolvedStylePlanSchema.parse({ ...body, digest: digest(body) }));
+}
+
+function imageCameraMotion(camera: Extract<StyleAssetBodyV2, { style_type: "camera" }>["spec"]): z.infer<typeof creationVisualMotionSchema> {
+  if (camera.motion === "still" || camera.strength === 0) return { kind: "still" };
+  const zoom = 1 + camera.strength * 0.15;
+  const center = { zoom: camera.motion === "pull-out" ? zoom : 1, center_x: 0.5, center_y: 0.5 };
+  return creationVisualMotionSchema.parse({ kind: "image_pan_zoom", interpolation: "linear", from: center, to: { zoom: camera.motion === "pull-out" ? 1 : zoom, center_x: camera.motion === "pan" || camera.motion === "tracking" ? 0.5 + camera.strength * 0.04 : 0.5, center_y: camera.motion === "tilt" ? 0.5 + camera.strength * 0.04 : 0.5 } });
+}
+/** Required guidance is appended after lexical clipping of the content prompt; never silently truncated. */
+export function compileStylePrompt(base: string, plan: ResolvedStylePlanV1 | undefined, shotId: string): string {
+  const guidance = plan?.shots.find(shot => shot.shot_id === shotId)?.guidance;
+  if (!guidance) return base;
+  const marker = `\n\n[onePix style ${plan!.digest}]\n`;
+  const prompt = base.includes(marker) ? base : `${base}${marker}${guidance}`;
+  if (prompt.length > 20_000 || new TextEncoder().encode(prompt).byteLength > 80_000) throw Error("Style guidance exceeds the model prompt capacity");
+  return prompt;
+}
+export function stylePlanComponents(plan: ResolvedStylePlanV1, shotId: string): StyleSelection["components"] {
+  const shot = plan.shots.find(shot => shot.shot_id === shotId);
+  if (!shot) throw Error("Style plan has no original stable shot");
+  return Object.fromEntries(Object.entries(shot.slots).map(([slot, value]) => [slot, value.ref ? { ...value.ref, kind: "style" } : null]));
+}
+export function applyResolvedStylePlan(document: CreationDocumentV1, plan: ResolvedStylePlanV1 | undefined): CreationDocumentV1 {
+  if (!plan) return document;
+  return creationDocumentSchema.parse({ ...document, style_selection: pinnedStyleSelection(plan), resource_bindings: resolvedStyleResourceBindings(document.resource_bindings, plan) });
+}
+export function pinnedStyleSelection(plan: ResolvedStylePlanV1): StyleSelection {
+  const pins = Object.fromEntries(Object.entries(plan.task_slots).map(([key, value]) => [key, value.ref ? { ...value.ref, kind: "style" } : null]));
+  return styleSelectionSchema.parse({ ...plan.selection, components: pins, shots: plan.shots.map(shot => ({ shot_id: shot.shot_id, components: stylePlanComponents(plan, shot.shot_id) })) });
+}
+export function resolvedStyleResourceBindings(bindings: CreationDocumentV1["resource_bindings"], plan: ResolvedStylePlanV1): CreationDocumentV1["resource_bindings"] {
+  const binding = bindings.find(value => value.ref.kind === "style" && value.target_shot_id === undefined);
+  if (binding && !sameResourceRevision(binding.ref, plan.root)) throw Error("Style plan differs from the original rendering binding");
+  const resolved = { ref: plan.root, dependencies: plan.sources.map(source => source.metadata.ref).filter(ref => !sameResourceRevision(ref, plan.root)) };
+  return binding ? bindings.map(value => value === binding ? resolved : value) : [...bindings, resolved];
+}
+function freeze<T>(value: T): T { if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); } return value; }

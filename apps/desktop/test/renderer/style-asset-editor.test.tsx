@@ -1,0 +1,35 @@
+// @vitest-environment happy-dom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { defaultStyleLayout, type StyleAssetBodyV2 } from "@onepix/domain";
+import { resourceDescriptor } from "../task-resource-fixtures.js";
+import { TypedResourceEditor } from "../../src/renderer/src/features/libraries/TypedResourceEditor.js";
+import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
+import type { OnePixApi } from "../../src/preload/api.js";
+
+afterEach(cleanup);
+function fixture(body: StyleAssetBodyV2) {
+  const descriptor = { ...resourceDescriptor("style.editable", "style", "Editable", 0), style_type: body.style_type };
+  const mutate = vi.fn(async (_scope: import("@onepix/domain").ResourceScope, _action: import("@onepix/contracts").SettingsResourceAction) => true), settings = vi.fn(async () => { throw Error("Browsing this local asset must not start generation"); });
+  render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async value => value }} systemLanguages={["zh-CN"]}><TypedResourceEditor kind="style" api={{ settings } as unknown as OnePixApi["taskResources"]} projects={[]} record={{ descriptor, body }} scope={descriptor.ref.scope} busy={false} mutate={mutate} onSaved={() => {}} /></LocaleProvider>);
+  return { mutate, settings };
+}
+it("keeps fixed-layout density disabled and edits real typography in the existing form", async () => {
+  const f = fixture({ schema_version: 2, style_type: "layout", description: "Fixed geometry", spec: { ...defaultStyleLayout, mode: "fixed", layout_recipes: [{ id: "fixed", description: "", regions: { media: { x: 0, y: 0, width: 1, height: 0.6 }, title: { x: 0.06, y: 0.65, width: 0.88, height: 0.1 }, caption: { x: 0.06, y: 0.78, width: 0.88, height: 0.1 } }, layers: ["media", "title", "caption"] }] } });
+  expect((await screen.findByLabelText("布局疏密") as HTMLSelectElement).disabled).toBe(true);
+  expect(screen.getByText("固定区域已定义间距，此参数不适用。" )).toBeDefined();
+  fireEvent.change(screen.getByLabelText("标题字号"), { target: { value: "88" } });
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(f.mutate).toHaveBeenCalled());
+  expect(f.mutate.mock.calls[0]?.[1]).toMatchObject({ kind: "save_style", body: { schema_version: 2, style_type: "layout", spec: { typography: { title_size_px: 88 } } } });
+  expect(f.settings).not.toHaveBeenCalled();
+});
+it("saves art guidance without showing local layout as a generated style specimen", async () => {
+  const f = fixture({ schema_version: 2, style_type: "art", description: "", spec: { schema_version: 1, medium: "watercolor", palette: "", texture: "", lighting: "soft light", details: "", reference_images: [], native_preset: null, policy: { importance: "preferred", mechanisms: ["prompt-guidance"] } } });
+  fireEvent.change(await screen.findByLabelText("布光"), { target: { value: "warm side light" } });
+  expect(screen.getByText("暂无当前修订的生成样片；本地排版预览不能证明美术或镜头效果。" )).toBeDefined();
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(f.mutate).toHaveBeenCalled());
+  expect(f.mutate.mock.calls[0]?.[1]).toMatchObject({ kind: "save_style", body: { style_type: "art", spec: { lighting: "warm side light" } } });
+  expect(f.settings).not.toHaveBeenCalled();
+});

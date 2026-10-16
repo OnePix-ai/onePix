@@ -1,5 +1,5 @@
 import { knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema, type KnowledgeResourceBody, type MemoryResourceBody, type SkillResourceBody } from "@onepix/library-management";
-import { styleProfileBodySchema, type StyleProfileBody } from "@onepix/domain";
+import { styleSourceBodySchema, type StyleSourceBody } from "@onepix/domain";
 import type { ResourceCatalogCursor, ResourceDescriptor, ResourceIdentity, ResourceRevisionRef, ResourceScope } from "@onepix/domain";
 import type { SettingsResourceAction, SettingsResourceRequest, SettingsResourceValue } from "@onepix/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -18,7 +18,7 @@ export type SettingsRecord = {
   descriptor: ResourceDescriptor;
   skill_trials?:Extract<SettingsResourceValue,{kind:"get"}>["skill_trials"];
   skill_trial_issues?:readonly string[];
-  body: MemoryResourceBody | KnowledgeResourceBody | SkillResourceBody | StyleProfileBody;
+  body: MemoryResourceBody | KnowledgeResourceBody | SkillResourceBody | StyleSourceBody;
 };
 type SettingsCatalogPage = { scopeIndex: number; cursor?: ResourceCatalogCursor };
 type SettingsPagination = { api: OnePixApi["taskResources"]; identity: string; pages: SettingsCatalogPage[]; index: number };
@@ -59,14 +59,14 @@ export async function readSettingsBody(api: OnePixApi["taskResources"], ref: Res
     text += result.page.text;
     if (result.page.next_offset === undefined) {
       const body: unknown = JSON.parse(text);
-      return ref.kind === "memory" ? memoryResourceBodySchema.parse(body) : ref.kind === "knowledge" ? knowledgeResourceBodySchema.parse(body) : ref.kind === "skill" ? skillResourceBodySchema.parse(body) : styleProfileBodySchema.parse(body);
+      return ref.kind === "memory" ? memoryResourceBodySchema.parse(body) : ref.kind === "knowledge" ? knowledgeResourceBodySchema.parse(body) : ref.kind === "skill" ? skillResourceBodySchema.parse(body) : styleSourceBodySchema.parse(body);
     }
     if (result.page.next_offset <= offset) throw Error("cursor_invalid");
     offset = result.page.next_offset;
   }
   throw Error("recovery_required");
 }
-export function useSettingsResources(props: ResourceSettingsProps, kind: "knowledge" | "memory" | "skill" | "style", scopeFilter: SettingsScopeFilter, query: string, lifecycle: "live" | "trashed" | "all", filterIdentity = "") {
+export function useSettingsResources(props: ResourceSettingsProps, kind: "knowledge" | "memory" | "skill" | "style", scopeFilter: SettingsScopeFilter, query: string, lifecycle: "live" | "trashed" | "all", filterIdentity = "", styleType?: "layout" | "brand" | "art" | "camera" | "preset") {
   const {
     api,
     utilityReady,
@@ -84,7 +84,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     project_id: scopeFilter.slice(8)
   }]);
   const scopes = useMemo<ResourceScope[]>(() => JSON.parse(scopesKey), [scopesKey]);
-  const currentIdentity = `${scopesKey}:${kind}:${query}:${lifecycle}:${filterIdentity}`;
+  const currentIdentity = `${scopesKey}:${kind}:${query}:${lifecycle}:${filterIdentity}:${styleType ?? "all"}`;
   const firstPage = useMemo<SettingsCatalogPage>(() => ({ scopeIndex: 0 }), [currentIdentity]);
   const [records, setRecords] = useState<SettingsRow[]>([]);
   const [detail, setDetail] = useState<SettingsRecord>();
@@ -195,6 +195,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
         resource_kind: kind,
         query,
         lifecycle,
+        ...(styleType ? { style_type: styleType } : {}),
         ...(location.cursor ? {
           cursor: location.cursor
         } : {})

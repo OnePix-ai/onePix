@@ -1,4 +1,5 @@
 import {retainedAudioSource,retainedAudioTargets} from "./retained-audio-sources.js";
+import { recordPipelineStyleExecution } from "./style-execution.js";
 import {readSealedProductionPlan} from "./production-plan-owner.js";
 import {verifyFeedbackStoryboardSources} from "./phase-feedback-storyboard.js";
 import {feedbackStoryboardOwnerId} from "./phase-feedback-authority.js";
@@ -57,7 +58,7 @@ export interface DesktopPipelineRunCompositionPortOptions extends Omit<Compositi
   readonly resources:CompositionExecutionServiceOptions["resources"] & Partial<Pick<import("@onepix/persistence").TaskResourceStore,"putDerivedMedia">>;
   readonly recipes?: import("./pipeline-recipe-owner.js").PipelineRecipeOwner;
   readonly styleScenes?: PipelineRunStyleScenes;
-  readonly stylePreparation?: Pick<import("../resources/system-style-preparation.js").DesktopSystemStylePreparation, "prepare"> & Partial<Pick<import("../resources/system-style-preparation.js").DesktopSystemStylePreparation,"verifyChoice">>;
+  readonly stylePreparation?: Pick<import("../resources/system-style-preparation.js").DesktopSystemStylePreparation, "prepare"> & Partial<Pick<import("../resources/system-style-preparation.js").DesktopSystemStylePreparation,"verifyChoice" | "resolvePlan">>;
   readonly root: string;
   readonly tasksRoot: string;
   readonly tasks: Pick<TaskStore, "loadRun">;
@@ -93,6 +94,13 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     return { ...style, ...(recipes ? { recipes } : {}) };
   }
   materialize(request: FullPipelineMaterializeRequest, signal: AbortSignal) { return new DesktopPipelineSourceOwner(this.options).materialize(request, signal); }
+  resolveStylePlan(request: Parameters<NonNullable<FullPipelineCompositionPort["resolveStylePlan"]>>[0], signal: AbortSignal) {
+    if (!this.options.stylePreparation?.resolvePlan) throw Error("pipeline_style_plan_resolver_required");
+    return this.options.stylePreparation.resolvePlan(request, signal);
+  }
+  recordStyleExecution(request: Parameters<NonNullable<FullPipelineCompositionPort["recordStyleExecution"]>>[0], signal: AbortSignal) {
+    return recordPipelineStyleExecution(this.options, request, signal);
+  }
   async #workspace(taskId: string) {
     const path = join(await realpath(this.options.tasksRoot), taskId);
     const [pathRead, statRead, workspaceRead] = await Promise.allSettled([realpath(path), lstat(path), this.options.workspaces.load(taskId)]);

@@ -1,4 +1,4 @@
-import {continuityGenerationOutcomeSchema} from "@onepix/application";
+import {continuityGenerationOutcomeSchema, resolvedStylePlanSchema} from "@onepix/application";
 import {productionPlanSchema} from "@onepix/application";
 import { productionPhaseResultSchema } from "@onepix/application";
 import {
@@ -88,6 +88,7 @@ const inventoryOperationSchema = z.enum([
 ]);
 
 export const standardArtifactInventoryItemSchema = z.object({
+  style_receipt: resourceRefSchema.optional(),
   artifact: artifactRefSchema,
   frame_index: z.number().int().min(0).nullable(),
   operation: inventoryOperationSchema,
@@ -213,6 +214,7 @@ export const standardProviderSnapshotTraceSchema = z.object({
 );
 
 export const standardContextSchema = z.object({
+  resolved_style_plan: resolvedStylePlanSchema.optional(),
   continuity_results:z.array(continuityGenerationOutcomeSchema).max(1088).optional(),
   production_plan:productionPlanSchema.optional(),
   production_source_context:z.record(z.string(),z.json()).optional(),

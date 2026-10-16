@@ -3,6 +3,7 @@ import type { FullPipelineCompositionPort } from "../full-pipeline-composition.j
 import type { Clock, RenderUseCaseRequest } from "@onepix/application";
 import {
   artifactRefSchema,
+  resourceRefSchema,
   relativeArtifactPathSchema,
   type ArtifactRef,
   type RelativeArtifactPath,
@@ -70,6 +71,7 @@ export interface StandardTitlePlanRequest {
 }
 
 export interface StandardVisualPromptPlanRequest {
+  readonly style_guidance?: readonly { readonly shot_id: string; readonly guidance: string }[];
   readonly task_id: TaskId;
   readonly category: "image" | "video";
   readonly max_words: number;
@@ -113,6 +115,7 @@ export interface StandardCapabilityPort {
 }
 
 export interface StandardPublishedArtifact {
+  readonly style_receipt?: ResourceRef | undefined;
   readonly artifact: ArtifactRef;
   readonly path: RelativeArtifactPath;
   readonly size: number;
@@ -238,6 +241,7 @@ export interface StandardPlanningRuntime {
 }
 
 export const standardPublishedArtifactSchema = z.object({
+  style_receipt: resourceRefSchema.optional(),
   artifact: artifactRefSchema,
   path: relativeArtifactPathSchema,
   size: z.number().int().min(0),

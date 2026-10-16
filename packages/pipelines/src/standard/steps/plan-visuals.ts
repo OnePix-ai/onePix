@@ -3,6 +3,7 @@ import { standardContextSchema, type StandardContextV1 } from "../contracts.js";
 import { standardVisualPromptArraySchema } from "../safety.js";
 import type { StandardServices } from "../services.js";
 import { parseStandardSetupContext } from "./state.js";
+import { compileStylePrompt } from "@onepix/application";
 
 const visualFailure = Object.freeze({
   code: "WORKFLOW_FAILED" as const,
@@ -77,6 +78,10 @@ export async function planVisuals(
 ): Promise<StandardContextV1> {
   const context = parseStandardSetupContext(contextValue);
   const plan = standardAuthoringPlan(context);
+  const stylePlan = context.resolved_style_plan ?? await services.composition?.resolveStylePlan?.({ task_id: context.task_id, pipeline_id: "standard", context,
+    shots: plan.shots.map(shot => ({ id: shot.id, kind: shot.visual_kind, existing: Boolean(shot.source || shot.source_artifact || shot.source_work), locked: false, ...(shot.visual_motion ? { visual_motion: shot.visual_motion } : {}) })),
+  }, signal);
+  if (stylePlan?.shots.some(shot => shot.guidance) && !services.composition?.recordStyleExecution) throw Error("Style generation requires its original execution evidence owner");
   const prompts: (string | null)[] = context.narrations.map(() => null);
   for (const category of ["image", "video"] as const) {
     const indices = plan.shots.flatMap((shot, index) => shot.visual_kind === category && !shot.source && !shot.source_artifact && !shot.source_work ? [index] : []);
@@ -85,14 +90,15 @@ export async function planVisuals(
       task_id: context.task_id,
       category, max_words: context.input.visual.max_prompt_words ?? 0, min_words: context.input.visual.min_prompt_words ?? 0,
       narrations: indices.map(index => context.narrations[index]!), source_text: context.input.text, selection: context.input.text_selection,
+      ...(stylePlan ? { style_guidance: indices.map(index => ({ shot_id: plan.shots[index]!.id, guidance: stylePlan.shots.find(shot => shot.shot_id === plan.shots[index]!.id)?.guidance ?? "" })) } : {}),
     }, signal));
     if (!generated.success || generated.data.length !== indices.length) throw visualFailure;
     for (const [position, prompt] of generated.data.entries()) {
       const minimum = context.input.visual.min_prompt_words ?? 0, maximum = context.input.visual.max_prompt_words ?? 0;
       const count = lexicalUnitCount(prompt);
       if (count < minimum) throw visualFailure;
-      prompts[indices[position]!] = count > maximum ? clipLexicalUnits(prompt, maximum) : prompt;
+      prompts[indices[position]!] = compileStylePrompt(count > maximum ? clipLexicalUnits(prompt, maximum) : prompt, stylePlan, plan.shots[indices[position]!]!.id);
     }
   }
-  return standardContextSchema.parse({ ...context, visual_prompts: prompts });
+  return standardContextSchema.parse({ ...context, visual_prompts: prompts, ...(stylePlan ? { resolved_style_plan: stylePlan } : {}) });
 }

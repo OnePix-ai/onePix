@@ -26,7 +26,24 @@ import {
   type StandardServices,
 } from "../src/index.js";
 
+import { buildResolvedStylePlan } from "@onepix/application";
+import { stylePlanInputFixture, stylePlanDigest } from "../../application/test/style-plan-fixture.js";
 const taskId = "task_standard";
+
+it("submits resolved art guidance in actual image requests and keeps local references intact",async()=>{
+ const h=createHarness(),input=stylePlanInputFixture();input.task_id=taskId;input.shots[0]!.id="shot_0";
+ const plan=buildResolvedStylePlan(input,stylePlanDigest),requests:Parameters<StandardServices["assets"]["generateImage"]>[0][]=[];
+ const services={...h.services,content:{...h.services.content,visualPrompts:async()=>["visual ".repeat(31)+"0"]},composition:{...h.services.composition!,resolveStylePlan:async()=>plan,recordStyleExecution:async()=>resourceRefSchema.parse({schema_version:1,id:`res_${"r".repeat(26)}`,task_id:taskId,digest:"c".repeat(64)})},assets:{...h.services.assets,generateImage:async(request:Parameters<StandardServices["assets"]["generateImage"]>[0])=>{requests.push(request);return {artifact:artifact(20,"image"),path:"frames/0/visual.png" as const,size:200};}}};
+ const context=contextFixture({frameCount:1});
+ const planned=await planVisuals(context,services,new AbortController().signal);
+ expect(planned.visual_prompts[0]).toContain("watercolor");
+ const initialized=await initializeStoryboard(planned,{clock:h.services.clock,taskId});
+ const produced=await produceAssets(initialized,services,new AbortController().signal,h.runtime);
+ expect(produced.inventory.find(item=>item.operation==="visual")?.style_receipt).toMatchObject({digest:"c".repeat(64)});
+ expect(requests[0]?.prompt).toContain("watercolor");
+ expect(requests[0]?.prompt).toContain("soft side light");
+ expect(requests[0]?.inputs).toEqual([]);
+});
 
 it("produces mixed original visuals on an authored clock without speech or legacy segments", async () => {
   const harness = createHarness();

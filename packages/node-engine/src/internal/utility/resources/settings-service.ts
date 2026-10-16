@@ -64,6 +64,7 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
           scope,
           kinds: [action.resource_kind],
           query: action.query,
+          ...(action.style_type ? { style_type: action.style_type } : {}),
           lifecycle: action.lifecycle,
           defaults_only: false,
           limit: 32,

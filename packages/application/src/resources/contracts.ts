@@ -165,6 +165,7 @@ export const resourceCatalogQuerySchema = z.object({
   kinds: z.array(resourceIdentitySchema.shape.kind).max(4),
   query: z.string().max(2_048), lifecycle: z.enum(["live", "trashed", "all"]),
   enabled: z.boolean().optional(), defaults_only: z.boolean(), limit: z.number().int().min(1).max(64),
+  style_type: z.enum(["layout", "brand", "art", "camera", "preset"]).optional(),
   cursor: resourceCatalogCursorSchema.optional(),
 }).strict();
 export type ResourceCatalogQuery = z.infer<typeof resourceCatalogQuerySchema>;

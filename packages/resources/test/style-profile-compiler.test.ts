@@ -29,6 +29,18 @@ it("compiles V2 brand roles into visible decorations and scales typography from 
   expect(css).toContain("font-size:36px");
   expect(defaultStyleBrand.colors.accent).toBe("#FF5A36");
 });
+it("renders an exact task brand override without changing the pinned preset source", async () => {
+  const owned = (id: string, body: StyleSourceBody) => { const metadata = { ...source().metadata, ref: { ...source().metadata.ref, id } }; metadata.ref.digest = resourceContentDigest({ metadata, body }); return { metadata, body }; };
+  const layout = owned("layout", { schema_version: 2, style_type: "layout", description: "", spec: { ...defaultStyleLayout, decorations: [{ id: "rule", kind: "rect", region: { x: 0.1, y: 0.1, width: 0.2, height: 0.01 }, color: "accent", opacity: 1, border_color: "accent", border_width_px: 0, corner_radius_px: 0, placement: "above-media" }] } });
+  const oldBrand = owned("brand", { schema_version: 2, style_type: "brand", description: "", spec: defaultStyleBrand });
+  const newBrand = owned("blue-brand", { schema_version: 2, style_type: "brand", description: "", spec: { ...defaultStyleBrand, colors: { ...defaultStyleBrand.colors, accent: "#163CFF" } } });
+  const preset = owned("preset", { schema_version: 2, style_type: "preset", description: "", spec: { schema_version: 1, layout: { ...layout.metadata.ref, kind: "style" }, brand: { ...oldBrand.metadata.ref, kind: "style" }, art: null, camera: null } });
+  const before = structuredClone(preset);
+  const output = await prepareStyleScene(context, preset, { ...scene(), style_sources: [layout, oldBrand, newBrand], components: { brand: newBrand.metadata.ref } }, await fonts());
+  expect(output.layers.find(layer => layer.kind === "shape")).toMatchObject({ color: "#163CFF" });
+  expect(output.profile).toEqual(preset.metadata.ref);
+  expect(preset).toEqual(before);
+});
 
 describe("semantic style scene preparation", () => {
   it("uses an authored default local recipe while allowing an explicit scene layout override", async () => {

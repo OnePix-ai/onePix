@@ -1,6 +1,6 @@
-import { canonicalCreationValue, pipelineRunCompositionIdentitySchema, pipelineStyleChoiceSchema, resourceOwnerResult, ResourceOwnerError, systemStylePreparationSchema, unwrapResource, type CheckpointStore, type ResourceMutationContext, type SystemStylePreparation, type TaskStore } from "@onepix/application";
+import { canonicalCreationValue, resolvedStylePlanSchema, buildResolvedStylePlan, readStyleDependencies, pipelineAuthoringSchema, pipelineRunCompositionIdentitySchema, pipelineStyleChoiceSchema, resourceOwnerResult, ResourceOwnerError, systemStylePreparationSchema, unwrapResource, type CheckpointStore, type ResourceMutationContext, type SystemStylePreparation, type TaskStore } from "@onepix/application";
 import { ResourceSelectionResolver } from "@onepix/library-management";
-import { pipelineRequestSchema, resourceRevisionRefSchema, type ResourceRevisionRef } from "@onepix/domain";
+import { pipelineRequestSchema, resourceRevisionRefSchema, styleSelectionReferences, styleSourceRevisionSchema, type StyleSourceRevision, type ResourceRevisionRef } from "@onepix/domain";
 import { FileStylePreviewTaskOwner, FileSystemResourceAvailabilityStore, FileSystemStylePreparationStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import { compositionDigest, type DesktopCreationCompositionAuthority } from "../media/creation-composition-authority.js";
 import { createDesktopStyleResourceServices, type DesktopStyleResourceOwnerOptions } from "./host.js";
@@ -78,7 +78,8 @@ export class DesktopSystemStylePreparation {
     const access={actor:"system" as const,task_scope:workspace.project_id?{kind:"project" as const,project_id:workspace.project_id}:{kind:"global" as const},allow_global:true};
     if(choice.policy.kind==="system-default"&&(!same(choice.policy.binding.ref,style)||choice.policy.binding.policy_key!==this.options.sources.policies.style)||choice.policy.kind==="catalog-default"&&!same(choice.policy.binding.target,style))throw Error("pipeline_style_original_choice_policy");
     const revision=unwrapResource(await this.options.sources.repositories.style.readRevision(access,style)),current=unwrapResource(await this.options.sources.repositories.style.get(access,{kind:"style",id:style.id,scope:style.scope}));
-    if(!revision||!same(revision.metadata.ref,style)||!current||!same(current.content.metadata.ref,style)||current.state.status.lifecycle!=="live"||!current.state.status.requested_enabled||!same(current.state.status.effective_ref,style)||current.state.status.validation.state!=="passed"||current.state.status.projection.state!=="ready")throw Error("pipeline_style_original_choice_unavailable");
+    if(!revision||!same(revision.metadata.ref,style)||!current||current.state.status.lifecycle!=="live"||!current.state.status.requested_enabled)throw Error("pipeline_style_original_choice_unavailable");
+    if(same(current.content.metadata.ref,style)&&(!same(current.state.status.effective_ref,style)||current.state.status.validation.state!=="passed"||current.state.status.projection.state!=="ready"))throw Error("pipeline_style_original_choice_unavailable");
     if(this.options.sources.inventory.isSystemId("style",style.id))await this.#verifyOriginal(`resource_operation_${compositionDigest({ref:style,policy_key:this.options.sources.policies.style})}`,signal);
     signal.throwIfAborted();
     if(!same(await this.#controls.getChoice(id),choice)||!same(await this.options.workspaces.load(run.task_id),workspace))throw Error("pipeline_style_original_choice_changed");
@@ -97,18 +98,26 @@ export class DesktopSystemStylePreparation {
       creationSelection=original.parent.resource_selection_intent;
     }
     const authoring = request.input.authoring;
-    const rawSelected = authoring && typeof authoring === "object" && !Array.isArray(authoring) ? authoring.style : undefined;
+    const authored = authoring ? pipelineAuthoringSchema.parse(authoring) : undefined;
+    const rawSelected = authored?.style_selection?.preset ?? authored?.style;
     const explicit = rawSelected ? resourceRevisionRefSchema.parse(rawSelected) : undefined;
     const id = `pipeline_style_${compositionDigest(run)}`, existing = await this.#controls.getChoice(id);
+    if (existing) {
+      await this.verifyChoice(run, request, existing.style, consumer);
+      return { style: existing.style, choice_id: existing.id, automatic_context_suppressed: existing.policy.kind === "system-default" && existing.policy.automatic_context_suppressed === true, product_fallback: existing.policy.kind === "system-default" };
+    }
     const scope = workspace.project_id ? { kind: "project" as const, project_id: workspace.project_id } : { kind: "global" as const };
     const access = { actor: "system" as const, task_scope: scope, allow_global: true };
     const resolver = new ResourceSelectionResolver({catalog:this.options.sources.catalog,owners:this.options.sources.repositories});
-    const pinnedObservation=creationSelection?.choices.find(choice=>choice.request.kind==="exact"?choice.request.ref.kind==="style":choice.request.resource_kind==="style")?.observation;
+    const namedRoot = explicit ?? creationSelection?.style_root;
+    const candidates = creationSelection?.choices.filter(choice=>namedRoot ? choice.observation.selection && same(choice.observation.selection.ref,namedRoot) : choice.request.kind==="default" ? choice.request.resource_kind==="style" : choice.request.ref.kind==="style" && !creationSelection?.style_selection);
+    if ((candidates?.length ?? 0) > 1) throw Error("pipeline_style_ambiguous_root_selection");
+    const pinnedObservation=candidates?.[0]?.observation;
     const observed = existing||creationSelection ? undefined : unwrapResource(await resolver.observe(access, explicit ? {kind:"exact",ref:explicit} : {kind:"default",resource_kind:"style",purpose:"creation"}));
     const selected = pinnedObservation?.selection??observed?.selection;
-    const style = existing?.style ?? selected?.ref ?? creationSelection?.rendering_fallback ?? (await this.options.sources.inventory.headers()).find(item => item.metadata.ref.kind === "style" && item.metadata.ref.id === "onepix-neutral")?.metadata.ref;
+    const style = selected?.ref ?? creationSelection?.rendering_fallback ?? (await this.options.sources.inventory.headers()).find(item => item.metadata.ref.kind === "style" && item.metadata.ref.id === "onepix-neutral")?.metadata.ref;
     if (!style || style.kind !== "style" || style.scope.kind === "project" && style.scope.project_id !== workspace.project_id) throw Error("pipeline_style_source_unavailable");
-    const policy = existing?.policy ?? (selected?.from.kind === "exact" ? {kind:"explicit" as const} : selected?.from.kind === "default" ? {kind:"catalog-default" as const,binding:selected.from.binding} : {kind:"system-default" as const,binding:{ref:style,policy_key:this.options.sources.policies.style},preparation_policy:"system-style-representative-v1" as const,automatic_context_suppressed:pinnedObservation?.automatic_context_suppressed??observed?.automatic_context_suppressed ?? false});
+    const policy = (selected?.from.kind === "exact" ? {kind:"explicit" as const} : selected?.from.kind === "default" ? {kind:"catalog-default" as const,binding:selected.from.binding} : {kind:"system-default" as const,binding:{ref:style,policy_key:this.options.sources.policies.style},preparation_policy:"system-style-representative-v1" as const,automatic_context_suppressed:pinnedObservation?.automatic_context_suppressed??observed?.automatic_context_suppressed ?? false});
     const operation_id=creationSelection&&this.options.sources.inventory.isSystemId("style",style.id)?`resource_operation_${compositionDigest({ref:style,policy_key:this.options.sources.policies.style})}`:await this.#prepareExact(style, {run,request,request_digest:checkpoint.request_sha256}, access, consumer);
     if(creationSelection&&operation_id)await this.#verifyOriginal(operation_id,consumer);
     if (observed) unwrapResource(await resolver.recheck(access,observed));
@@ -123,6 +132,41 @@ export class DesktopSystemStylePreparation {
     // Pin only after demanded readiness and exact default CAS; existing work never follows later defaults.
     const choice = await this.#controls.choose(pipelineStyleChoiceSchema.parse({schema_version:1,id,run,request,request_digest:checkpoint.request_sha256,style,policy}));
     return {style,choice_id:choice.id,...(operation_id?{operation_id}:{}),automatic_context_suppressed:choice.policy.kind === "system-default" && choice.policy.automatic_context_suppressed === true,product_fallback:choice.policy.kind === "system-default"};
+  }
+  /** Compile against the original checkpoint and its already pinned rendering choice. */
+  async resolvePlan(input: Parameters<NonNullable<import("@onepix/pipelines").FullPipelineCompositionPort["resolveStylePlan"]>>[0], signal: AbortSignal) {
+    signal.throwIfAborted();
+    const checkpoint = await this.options.checkpoints.load(input.task_id), runValue = await this.options.tasks.loadRun(input.task_id), workspace = await this.options.workspaces.load(input.task_id);
+    if (!checkpoint?.original_request || !runValue || !workspace || !same(checkpoint.context, input.context) || checkpoint.next_stage !== "plan_visuals") throw Error("style_plan_original_checkpoint_required");
+    const request = pipelineRequestSchema.parse(checkpoint.original_request);
+    if (compositionDigest(request) !== checkpoint.request_sha256 || request.pipeline_id !== input.pipeline_id) throw Error("style_plan_original_request_mismatch");
+    const run = pipelineRunCompositionIdentitySchema.parse({ task_id: runValue.task_id, created_at: runValue.created_at, pipeline_id: runValue.pipeline_id, pipeline_version: runValue.pipeline_version, origin: runValue.origin, provider_invocation_scope: runValue.provider_invocation_scope });
+    const root = resourceRevisionRefSchema.parse(checkpoint.context.prepared_style);
+    await this.verifyChoice(run, request, root, signal);
+    const scope = workspace.project_id ? { kind: "project" as const, project_id: workspace.project_id } : { kind: "global" as const }, access = { actor: "system" as const, task_scope: scope, allow_global: true };
+    const authoring = request.input.authoring ? pipelineAuthoringSchema.parse(request.input.authoring) : undefined;
+    const parent = run.origin.kind === "creation" ? await this.options.creationAuthority?.resolveProducerOwner(run.origin.operation_id, signal) : undefined;
+    const selection = authoring?.style_selection ?? parent?.parent.document.style_selection ?? parent?.parent.resource_selection_intent?.style_selection ?? { schema_version: 1 as const, preset: { ...root, kind: "style" as const } };
+    const sources: StyleSourceRevision[] = [];
+    const read = async (ref: ResourceRevisionRef) => {
+      const prior = sources.find(source => same(source.metadata.ref, ref)); if (prior) return prior;
+      const source = unwrapResource(await this.options.sources.repositories.style.readRevision(access, ref));
+      if (!source || !same(source.metadata.ref, ref)) throw Error("style_plan_exact_source_missing");
+      const value = styleSourceRevisionSchema.parse(source); sources.push(value); return value;
+    };
+    for (const ref of [root, ...styleSelectionReferences(selection)]) {
+      const source = await read(ref);
+      for (const leaf of await readStyleDependencies(access, source, this.options.sources.repositories.style)) if (!sources.some(value => same(value.metadata.ref, leaf.metadata.ref))) sources.push(leaf);
+    }
+    const neutral = (await this.options.sources.inventory.headers()).find(header => header.metadata.ref.id === "onepix-neutral.layout")?.metadata.ref;
+    if (!neutral) throw Error("style_plan_neutral_layout_missing");
+    await read(neutral);
+    const shots = input.shots.map(shot => ({ ...shot, locked: shot.locked || Boolean(parent?.parent.document.shots.find(original => original.id === shot.id)?.locked.visual) }));
+    const snapshot = resolvedStylePlanSchema.shape.provider_snapshot.parse(checkpoint.context.provider_snapshot);
+    const plan = buildResolvedStylePlan({ task_id: input.task_id, request_digest: checkpoint.request_sha256, scope, root, selection, neutral, sources, shots, ...(snapshot ? {provider_snapshot:snapshot}:{}) }, compositionDigest);
+    signal.throwIfAborted();
+    if (!same(await this.options.checkpoints.load(input.task_id), checkpoint) || !same(await this.options.workspaces.load(input.task_id), workspace)) throw Error("style_plan_original_owner_changed");
+    return plan;
   }
   async prepareSettings(rawTrigger: Extract<SystemStylePreparation["first_trigger"],{kind:"settings"}>, consumer:AbortSignal, check:()=>Promise<void>) {
     const trigger=structuredClone(rawTrigger);
@@ -155,9 +199,9 @@ export class DesktopSystemStylePreparation {
     if (!pin || pin.control_digest !== compositionDigest(control)) throw Error("system_style_original_task_missing");
     const original = unwrapResource(await this.#taskOwner.verify(control.availability.context,pin.directory_digest));
     if (pin.task_id !== original.admission.task_id || pin.admission_digest !== compositionDigest(original.admission)) throw Error("system_style_original_task_mismatch");
-    const current=unwrapResource(await this.options.sources.repositories.style.get(control.availability.context,{kind:"style",id:control.availability.binding.ref.id,scope:control.availability.binding.ref.scope}));
-    if(!current||!same(current.content.metadata.ref,control.availability.binding.ref)||current.state.status.lifecycle!=="live"||current.state.status.projection.state!=="ready"||!current.state.status.projection.manifest_ref)throw Error("system_style_original_projection_missing");
-    const admission=await this.#projections.verify(control.availability.context,current.content,current.state.status.projection.manifest_ref,signal);
+    const source=unwrapResource(await this.options.sources.repositories.style.readRevision(control.availability.context,control.availability.binding.ref));
+    if(!source||!same(source.metadata.ref,control.availability.binding.ref)||receipt.projection?.state!=="ready"||!receipt.projection.manifest_ref)throw Error("system_style_original_projection_missing");
+    const admission=await this.#projections.verify(control.availability.context,source,receipt.projection.manifest_ref,signal);
     if(!same(admission,original.admission))throw Error("system_style_original_manifest_admission_mismatch");
   }
   async #terminalFailure(style:ResourceRevisionRef){

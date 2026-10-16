@@ -1,7 +1,7 @@
 import { creationSceneBudget, creationSceneText } from "./creation-scene-policy.js";
 import type { PipelineRecipeOwner } from "../composition/pipeline-recipe-owner.js";
 import { z } from "zod";
-import { canonicalCreationValue, compositionAdmissionSchema, compositionProbeReceiptSchema, compositionPublicationSchema, readStyleDependencies, snapshotResourceOwnerInput, unwrapResource, type CreationCompositionAuthority, type CreationCompositionStore, type ResourceOwnerRepository } from "@onepix/application";
+import { canonicalCreationValue, compositionAdmissionSchema, compositionProbeReceiptSchema, compositionPublicationSchema, readStyleSceneSources, snapshotResourceOwnerInput, unwrapResource, type CreationCompositionAuthority, type CreationCompositionStore, type ResourceOwnerRepository } from "@onepix/application";
 import { resourceRevisionMetadataSchema, sameResourceRevision, styleSourceBodySchema, type StyleSourceBody } from "@onepix/domain";
 import { compositionSourceEvidenceSchema } from "@onepix/media";
 import type { TaskResourceStore } from "@onepix/persistence";
@@ -84,13 +84,15 @@ export class CreationStyleSceneOwner {
       const publication = clip && prepared.sources.find(source => same(source.publication.source, clip.artifact))?.publication;
       if (!publication || !["image", "video"].includes(publication.artifact.kind)) throw new Error("Creation scene has no original selected visual publication");
       const { title, caption } = creationSceneText(admission.document, shot);
-      const components = await readStyleDependencies(context, profile, this.#options.styles);
+      const slots = profile.body.schema_version === 2 ? admission.document.style_selection?.shots?.find(value => value.shot_id === shot.id)?.components ?? admission.document.style_selection?.components : undefined;
+      const components = await readStyleSceneSources(context, profile, slots, this.#options.styles);
       const scene = styleSceneInputSchema.parse({
         schema_version: 1, task_id: admission.task_id, shot_id: shot.id,
         output: { width: admission.output.width, height: admission.output.height }, media: publication.artifact,
         title, caption, layout: shot.recipe ? { kind: "regions", recipe: shot.recipe.layout } : { kind: "automatic" },
         ...(shot.recipe ? { overrides: shot.recipe.overrides } : {}),
         ...(components.length ? { style_sources: components } : {}),
+        ...(slots ? { components: slots } : {}),
       });
       const timings = {
         ...(title ? { title: { start_frame: 0, duration_frames: shot.duration_frames } } : {}),

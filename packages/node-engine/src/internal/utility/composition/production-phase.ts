@@ -3,7 +3,7 @@ import {allocateAutomaticAssetClock,continuitySourceSelectors,validateContinuity
 import { realpath,lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { canonicalCreationValue, deriveProductionDocument, productionPhaseTargets, productionPhaseDraftSchema, productionPhasePolicySchema, productionPhaseResultSchema, productionPhaseTargetSealSchema, pipelineRunCompositionIdentitySchema, pipelineRunCompositionRecordSchema, type ProductionPlan, type ProductionPhaseDraft, type ProductionPhaseResult, type ProductionPhasePort, type PipelineRunCompositionRecord } from "@onepix/application";
+import { canonicalCreationValue, applyResolvedStylePlan, deriveProductionDocument, productionPhaseTargets, productionPhaseDraftSchema, productionPhasePolicySchema, productionPhaseResultSchema, productionPhaseTargetSealSchema, pipelineRunCompositionIdentitySchema, pipelineRunCompositionRecordSchema, type ProductionPlan, type ProductionPhaseDraft, type ProductionPhaseResult, type ProductionPhasePort, type PipelineRunCompositionRecord } from "@onepix/application";
 import { artifactRefSchema, historyJsonValueSchema, pipelineRequestSchema, type ArtifactRef, type ArtifactRecord, type PipelineCheckpointV1, type PipelineReviewV1 } from "@onepix/domain";
 import { buildAuthoredWork, pipelineProductionDraft, standardContextSchema, assetBasedContextSchema } from "@onepix/pipelines";
 import { videoCoverage,compositionSourceEvidenceSchema } from "@onepix/media";
@@ -100,7 +100,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
    const canAllocate=input.pipeline_id==="asset-based"&&(!original||original.parent.source.kind!=="approved_plan"&&original.parent.document.shots.length===0&&original.parent.document.audio_tracks.length===0);
    const preparedShots=canAllocate?allocateAutomaticAssetClock(input,measuredClockSources(input.shots,frames.map(frame=>frame.visual.artifact),sources))??input.shots:input.shots;
    const plan={output:input.output,narration:false,shots:preparedShots.map((shot,index)=>({id:shot.id,duration_frames:shot.duration_frames,visual_kind:frames[index]!.visual.artifact.kind as "image"|"video",source_in_frame:shot.source?shot.source_in_frame??0:0,...(shot.source_audio&&frames[index]!.visual.artifact.kind==="video"?{source_audio:shot.source_audio}:{}),visual_motion:shot.source&&shot.visual_motion?shot.visual_motion:{kind:frames[index]!.visual.artifact.kind==="video"?"native_video" as const:"still" as const}}))};
-   let draft=buildAuthoredWork({taskId:run.task_id,title:input.title,objective:input.objective,plan,frames,sources:facts,recipes:context.prepared_recipes,style:context.prepared_style??context.input.authoring?.style,bgm:{mode:"none",music:null,volume:0},inventory:[]});
+   let draft=applyResolvedStylePlan(buildAuthoredWork({taskId:run.task_id,title:input.title,objective:input.objective,plan,frames,sources:facts,recipes:context.prepared_recipes,style:context.prepared_style??context.input.authoring?.style,bgm:{mode:"none",music:null,volume:0},inventory:[]}),context.resolved_style_plan);
 
    for(const [index,shot] of draft.shots.entries()){
     if(input.shots[index]!.narration)shot.narration=input.shots[index]!.narration;
@@ -110,7 +110,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
    }
    if(original){
     const copies=draft.artifacts.flatMap(artifact=>{const ref=artifact.kind!=="text"?logicalCopies.get(canonicalCreationValue(artifact.content)):undefined;return ref?[{generated:{id:artifact.id,revision:artifact.revision},original:ref}]:[];});
-    draft=deriveProductionDocument(original.parent.document,draft,phase_id,copies);
+    draft=deriveProductionDocument(original.parent.document,draft,phase_id,copies,undefined,context.resolved_style_plan);
    }
    for(const [index,shot] of draft.shots.entries())maps.push({shot_id:shot.id,source:shot.selected_visual!,treatment:input.shots[index]!.source?"selected-source":"labelled-placeholder"});
    for(const source of sources){const originalRef=logicalCopies.get(canonicalCreationValue(source.artifact));const authored=draft.artifacts.find(artifact=>originalRef?artifact.id===originalRef.id&&artifact.revision===originalRef.revision:artifact.kind!=="text"&&same(artifact.content,source.artifact));if(!authored)throw Error("production_phase_source_map_missing");source.original={id:authored.id,revision:authored.revision,digest:authored.digest};}

@@ -103,8 +103,8 @@ describe("NewAgentTaskComposer", () => {
     await userEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(createAgent.mock.calls[0]![0].agent_composition).toMatchObject({
-      schema_version: 2,
-      source_selections: { knowledge: [], skills: [], styles: [exactRef] },
+      schema_version:3,
+      source_selections: { knowledge: [], skills: [], style: {schema_version:1,preset:exactRef} },
     });
   });
 
@@ -133,7 +133,7 @@ describe("NewAgentTaskComposer", () => {
     await user.click(screen.getByRole("button",{name:"Add skill"}));await user.click(await screen.findByRole("checkbox",{name:/Brand tone/}));await user.keyboard("{Escape}");
     await user.type(screen.getByRole("textbox"),"Use these sources");await user.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledTimes(1));
-    expect(createAgent.mock.calls[0]![0].agent_composition).toEqual({schema_version:2,source_selections:{knowledge:[resource.ref],skills:[resourceDescriptor().ref]}});
+    expect(createAgent.mock.calls[0]![0].agent_composition).toEqual({schema_version:3,source_selections:{knowledge:[resource.ref],skills:[resourceDescriptor().ref]}});
     expect(api.taskResources.importKnowledge).toHaveBeenCalledWith({target:{kind:"workspace"}});
   });
 
@@ -173,7 +173,7 @@ describe("NewAgentTaskComposer", () => {
     expect(onCreated).toHaveBeenCalledWith(createAgent.mock.calls[0]![0].task_session_id);
     expect(createAgent.mock.calls[0]![0]).not.toHaveProperty("initial_message");
     expect(createAgent.mock.calls[0]![0]).toMatchObject({
-      agent_composition: { schema_version:2 as const,source_selections:{knowledge:[],skills:[]} },
+      agent_composition: { schema_version:3 as const,source_selections:{knowledge:[],skills:[]} },
     });
     expect(send).toHaveBeenCalledWith(expect.objectContaining({
       message: "Create a rabbit video",
@@ -258,7 +258,7 @@ function renderComposer(
   api: Pick<OnePixApi, "agent" | "taskResources" | "taskSession">,
   onCreated: (id: Parameters<OnePixApi["taskSession"]["get"]>[0]["task_session_id"]) => void,
   contextControls?: React.ReactNode,
-  initialStyleRef?: NonNullable<import("@onepix/domain").TaskSourceSelections["styles"]>[number],
+  initialStyleRef?: import("@onepix/domain").StyleRevisionRef,
 ): void {
   render(
     <LocaleProvider
@@ -317,7 +317,7 @@ function composerApi(
 function createdDetail(taskSessionId: string, revision = 0) {
   return {
     agent_attempt_ids: [],
-    agent_composition: { schema_version:2 as const,source_selections:{knowledge:[],skills:[]} },
+    agent_composition: { schema_version:3 as const,source_selections:{knowledge:[],skills:[]} },
     conversation: [],
     created_at: "2026-09-03T00:00:00.000Z",
     display_title: "New task",

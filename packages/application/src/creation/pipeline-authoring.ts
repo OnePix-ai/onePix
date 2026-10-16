@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { creationArtifactRevisionRefSchema, artifactRefSchema, creationVisualMotionSchema, outputSpecSchema, resourceRefSchema, resourceRevisionRefSchema, templateBundleRefSchema } from "@onepix/domain";
+import { creationArtifactRevisionRefSchema, artifactRefSchema, creationVisualMotionSchema, outputSpecSchema, resourceRefSchema, resourceRevisionRefSchema, templateBundleRefSchema, styleSelectionSchema } from "@onepix/domain";
 import { capabilitySelectionSchema } from "../capability.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
 export const pipelineShotRecipeSchema = z.object({ bundle: templateBundleRefSchema, parameters: standardSafeJsonRecordSchema }).strict();
@@ -30,7 +30,9 @@ export const pipelineAuthoringSchema = z.object({
   output: outputSpecSchema.optional(), shots: z.array(pipelineAuthoredShotSchema).min(1).max(64).optional(),
   effect_tracks: z.array(effectTrackSchema).max(8).optional(),
   style: resourceRevisionRefSchema.refine(ref => ref.kind === "style").optional(), recipe: pipelineShotRecipeSchema.optional(),
+  style_selection: styleSelectionSchema.optional(),
 }).strict().superRefine((value, ctx) => {
+  if (value.style && value.style_selection) ctx.addIssue({ code: "custom", path: ["style_selection"], message: "A work has one canonical style selection" });
   const effects = value.effect_tracks ?? [];
   if (new Set(effects.map(track => track.id)).size !== effects.length || new Set(effects.flatMap(track => track.clips.map(clip => clip.id))).size !== effects.flatMap(track => track.clips).length) ctx.addIssue({ code: "custom", message: "Effect track and clip identities must be unique" });
   if (value.output && effects.some(track => track.clips.some(clip => clip.start_frame + clip.duration_frames > value.output!.duration_frames))) ctx.addIssue({ code: "custom", message: "Effect clip exceeds authored output" });

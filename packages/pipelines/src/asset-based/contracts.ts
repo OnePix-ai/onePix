@@ -1,5 +1,5 @@
 import {pipelineProducedInputEvidenceSchema} from "@onepix/application";
-import {continuityGenerationOutcomeSchema} from "@onepix/application";
+import {continuityGenerationOutcomeSchema, resolvedStylePlanSchema} from "@onepix/application";
 import {productionPlanSchema} from "@onepix/application";
 import { productionPhaseResultSchema } from "@onepix/application";
 import {
@@ -185,6 +185,7 @@ const scriptScenesSchema = immutableAssetBasedSchema(
 const immutableStoryboardSchema = immutableAssetBasedSchema(storyboardSchema);
 
 const rawAssetBasedContextSchema = z.object({
+  resolved_style_plan: resolvedStylePlanSchema.optional(),
   continuity_results:z.array(continuityGenerationOutcomeSchema).max(1088).optional(),
   production_plan:productionPlanSchema.optional(),
   production_source_context:z.record(z.string(),z.json()).optional(),

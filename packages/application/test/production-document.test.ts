@@ -1,6 +1,16 @@
 import { expect,it } from "vitest";
 import * as app from "../src/creation/index.js";
 import { creationFixture } from "./creation-fixture.js";
+import { applyResolvedStylePlan, buildResolvedStylePlan } from "../src/creation/resolved-style-plan.js";
+import { stylePlanInputFixture, stylePlanDigest } from "./style-plan-fixture.js";
+it("adds only the pinned plan's exact component closure under an unchanged style root",()=>{
+ const before=creationFixture(),input=stylePlanInputFixture();input.shots=before.shots.map(shot=>({id:shot.id,kind:"image",existing:false,locked:false}));
+ const plan=buildResolvedStylePlan(input,stylePlanDigest);before.resource_bindings=[{ref:plan.root}];
+ const generated=applyResolvedStylePlan(structuredClone(before),plan);
+ const result=app.deriveProductionDocument(before,generated,"phase_style",[],undefined,plan);
+ expect(result.resource_bindings).toEqual(generated.resource_bindings);
+ expect(()=>app.deriveProductionDocument(before,generated,"unproven_style")).toThrow("resource_pin");
+});
 it("derives one canonical work while retaining old artifacts and unrelated locked audio",()=>{
  const original=creationFixture(),generated=creationFixture();generated.id="pipeline_work";generated.artifacts[0]!.digest="b".repeat(64);if(typeof generated.artifacts[0]!.content==="object")generated.artifacts[0]!.content.digest="b".repeat(64);
  original.audio_tracks=[{id:"locked_source",role:"source",locked:true,clips:[{id:"audio_original",artifact:{id:"local_video",revision:0},start_frame:400,duration_frames:100,source_in_frame:0,gain:0.6}]}];

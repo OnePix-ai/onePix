@@ -5,7 +5,7 @@ import type {
   TaskSessionDetailViewV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
-import type { ManualTaskCreationDraftV1, TaskSessionId, TaskSourceSelections } from "@onepix/domain";
+import type { ManualTaskCreationDraftV1, TaskSessionId } from "@onepix/domain";
 import { ChevronDown, Folder, Globe2, Settings2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -28,7 +28,7 @@ interface NewTaskWorkspaceProps {
   readonly creationPreset?: TaskCreationPresetV1;
   readonly existingManualSession?: TaskSessionDetailViewV1;
   readonly initialCreationSurface?: "agent" | "direct";
-  readonly initialStyleRef?: NonNullable<TaskSourceSelections["styles"]>[number];
+  readonly initialStyleRef?: import("@onepix/domain").StyleRevisionRef;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onFileReferenceTargetChange?: ((
     target: TaskFileReferenceTarget | undefined,

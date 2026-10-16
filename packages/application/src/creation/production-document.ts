@@ -2,9 +2,10 @@ import {mergeFinalNarration,type FinalNarrationJoin} from "./final-narration.js"
 import { creationDocumentSchema, type CreationArtifactRevisionRef, type CreationDocumentV1 } from "@onepix/domain";
 import { canonicalCreationValue } from "./contracts.js";
 import { assertCreationProposal } from "./session-service.js";
+import { resolvedStyleResourceBindings, type ResolvedStylePlanV1 } from "./resolved-style-plan.js";
 const key=(ref:CreationArtifactRevisionRef)=>`${ref.id}:${ref.revision}`;
 /** Keep one work identity and immutable alternatives across actual kernel phases. */
-export function deriveProductionDocument(before:CreationDocumentV1,raw:CreationDocumentV1,namespace:string,copies:readonly {generated:CreationArtifactRevisionRef;original:CreationArtifactRevisionRef}[]=[],finalNarration?:FinalNarrationJoin):CreationDocumentV1{
+export function deriveProductionDocument(before:CreationDocumentV1,raw:CreationDocumentV1,namespace:string,copies:readonly {generated:CreationArtifactRevisionRef;original:CreationArtifactRevisionRef}[]=[],finalNarration?:FinalNarrationJoin,stylePlan?:ResolvedStylePlanV1):CreationDocumentV1{
  const generated=creationDocumentSchema.parse(raw),refs=new Map<string,CreationArtifactRevisionRef>();
  if(new Set(copies.map(value=>key(value.generated))).size!==copies.length)throw Error("production_document_copy_mapping_conflict");
  const semantics=({id:_id,revision:_revision,...value}:CreationDocumentV1["artifacts"][number])=>canonicalCreationValue(value);
@@ -25,8 +26,11 @@ export function deriveProductionDocument(before:CreationDocumentV1,raw:CreationD
  const additions=generated.artifacts.map(artifact=>({...artifact,...map(artifact),dependencies:artifact.dependencies.map(map)})).filter(artifact=>!before.artifacts.some(value=>key(value)===key(artifact)));
  const audio=generated.audio_tracks.map(track=>({...track,clips:track.clips.map(clip=>({...clip,artifact:map(clip.artifact)}))}));
  const bindings=[...before.resource_bindings];
+ const approved=stylePlan?resolvedStyleResourceBindings(before.resource_bindings,stylePlan):[];
  for(const binding of generated.resource_bindings){
   if(bindings.some(value=>canonicalCreationValue(value)===canonicalCreationValue(binding)))continue;
+  const replacement=approved.find(value=>canonicalCreationValue(value)===canonicalCreationValue(binding)),index=bindings.findIndex(value=>canonicalCreationValue(value.ref)===canonicalCreationValue(binding.ref)&&value.target_shot_id===binding.target_shot_id);
+  if(replacement&&index>=0){bindings[index]=replacement;continue;}
   if(binding.ref.kind!=="style"||binding.target_shot_id!==undefined||bindings.some(value=>value.ref.kind==="style"&&value.target_shot_id===binding.target_shot_id))throw Error("production_document_resource_pin_conflict");
   bindings.push(binding);
  }

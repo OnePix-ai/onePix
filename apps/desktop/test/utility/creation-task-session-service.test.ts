@@ -118,7 +118,7 @@ it("projects create/send from the durable shared journal and preserves exact ini
     display_title: "Film",
     output_policy: "global" as const,
     initial_message: "Make a film",
-    agent_composition:{schema_version:2 as const,source_selections:{knowledge:[],skills:[],styles:[{...sourcePage('{"description":"Exact style"}',"style").ref,kind:"style" as const}]}}
+    agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[],styles:[{...sourcePage('{"description":"Exact style"}',"style").ref,kind:"style" as const}]}}
   };
   const created = await service.createAgent(request);
   expect((await entry.initializations.get(request.task_session_id))?.resources).toEqual([creationAppliedResourceProof(sourcePage("Initial method"))]);
@@ -269,7 +269,7 @@ it.each(["direct", "interactive", "plan_review"] as const)("acknowledges durable
   const id = `task_session_${"w".repeat(26)}`;
   const created = await service.createAgent({ schema_version: 1, task_session_id: id,
     idempotency_key: `task_session_operation_${"x".repeat(26)}`, display_title: "Durable message",
-    output_policy: "global", agent_composition: { schema_version: 2, source_selections: { knowledge: [], skills: [] } },
+    output_policy: "global", agent_composition: { schema_version:3, source_selections: { knowledge: [], skills: [] } },
     creation_authorization: { schema_version: 1, execution_policy: { mode }, capabilities: ["creation.compose"], budget: { max_calls: 8, cost_policy: { kind: "unknown_allowed" } } } });
   const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
   const lifetimes: Promise<unknown>[] = [];
@@ -312,7 +312,7 @@ it("accepts new feedback under the original live native session and serializes i
   const f = await desktopFixture(), service = f.service(), id = `task_session_${"v".repeat(26)}`;
   const created = await service.createAgent({ schema_version: 1, task_session_id: id,
     idempotency_key: `task_session_operation_${"u".repeat(26)}`, display_title: "Feedback while working",
-    output_policy: "global", agent_composition: { schema_version: 2, source_selections: { knowledge: [], skills: [] } },
+    output_policy: "global", agent_composition: { schema_version:3, source_selections: { knowledge: [], skills: [] } },
     creation_authorization: { schema_version: 1, execution_policy: { mode: "interactive" }, capabilities: ["creation.compose"], budget: { max_calls: 8, cost_policy: { kind: "unknown_allowed" } } } });
   const { NativeExecutionOwnership } = await import("../../../../packages/node-engine/src/execution-ownership.js");
   const onePixRoot = join(f.root, ".onepix");
@@ -417,7 +417,7 @@ it.each(["interactive", "plan_review"] as const)("accepts durable new intent at 
   let settled = false;
   const pending = service.creationNewIntent({ schema_version: 1, task_session_id: id, operation_id,
     expected_revision: state.revision, document_revision: state.document.revision, expected_metadata_revision: 0,
-    message: "Refine this work", agent_composition: { schema_version: 2, source_selections: { knowledge: [], skills: [] } },
+    message: "Refine this work", agent_composition: { schema_version:3, source_selections: { knowledge: [], skills: [] } },
     creation_authorization: { schema_version: 1, execution_policy: { mode }, capabilities: ["creation.compose"],
       budget: { max_calls: 3, cost_policy: { kind: "unknown_allowed" } } } });
   void pending.then(() => { settled = true; }, () => { settled = true; });
@@ -1465,7 +1465,7 @@ it("persists a separately scoped explicit continuation grant without rewriting i
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"n".repeat(26)}`;
  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"n".repeat(26)}`,display_title:"New intent",output_policy:"global"});
  const original=await f.entry.initializations.get(id),state=(await f.entry.sessions.get(id))!;
- const result=await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"o".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:0,message:"继续修改",agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});
+ const result=await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"o".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:0,message:"继续修改",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});
  expect(await f.entry.initializations.get(id)).toEqual(original);
  expect(result.creation_budget?.max_calls).toBe(3);
  expect(result.creation_capabilities).toEqual(["creation.compose"]);
@@ -1502,7 +1502,7 @@ it("opens a completed work revision under a new explicit intent and replays that
  const old=(await f.entry.sessions.get(id))!;
  await f.entry.sessions.store.save({...old,revision:old.revision+1,session:{...old.session,phase:"completed",current_stage:"final"}},old.revision);
  const state=(await f.entry.sessions.get(id))!;
- const request={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"l".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:0,message:"修改完成作品",agent_composition:{schema_version:2 as const,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1 as const,execution_policy:{mode:"interactive" as const},capabilities:["creation.compose" as const],budget:{max_calls:3,cost_policy:{kind:"unknown_allowed" as const}}}};
+ const request={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"l".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:0,message:"修改完成作品",agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1 as const,execution_policy:{mode:"interactive" as const},capabilities:["creation.compose" as const],budget:{max_calls:3,cost_policy:{kind:"unknown_allowed" as const}}}};
  const next=await service.creationNewIntent(request);
  expect(next.creation?.phase).toBe("working");
  expect(next.creation_document?.revision).toBe(old.document.revision+1);
@@ -1515,7 +1515,7 @@ it("rejects metadata drift after grant persistence and on exact request recovery
   const f = await desktopFixture(), service = f.service(), id = `task_session_${"j".repeat(26)}`;
   await service.createAgent({ schema_version: 1, task_session_id: id, idempotency_key: `task_session_operation_${"j".repeat(26)}`, display_title: "Original", output_policy: "global" });
   const state = (await f.entry.sessions.get(id))!;
-  const request = { schema_version: 1 as const, task_session_id: id, operation_id: `task_session_operation_${"i".repeat(26)}`, expected_revision: state.revision, document_revision: state.document.revision, expected_metadata_revision: 0, message: "Continue", agent_composition: { schema_version: 2 as const, source_selections: { knowledge: [], skills: [] } }, creation_authorization: { schema_version: 1 as const, execution_policy: { mode: "interactive" as const }, capabilities: ["creation.compose" as const], budget: { max_calls: 3, cost_policy: { kind: "unknown_allowed" as const } } } };
+  const request = { schema_version: 1 as const, task_session_id: id, operation_id: `task_session_operation_${"i".repeat(26)}`, expected_revision: state.revision, document_revision: state.document.revision, expected_metadata_revision: 0, message: "Continue", agent_composition: { schema_version:3 as const, source_selections: { knowledge: [], skills: [] } }, creation_authorization: { schema_version: 1 as const, execution_policy: { mode: "interactive" as const }, capabilities: ["creation.compose" as const], budget: { max_calls: 3, cost_policy: { kind: "unknown_allowed" as const } } } };
   const save = FileCreationIntentStore.prototype.save;
   const interception = vi.spyOn(FileCreationIntentStore.prototype, "save").mockImplementationOnce(async function(this: FileCreationIntentStore, grant) {
     const result = await save.call(this, grant);
@@ -1554,7 +1554,7 @@ async function workingIntentFixture(unchangedComposition = false) {
   await service.createAgent({ schema_version: 1, task_session_id: id,
     idempotency_key: `task_session_operation_${"x".repeat(26)}`,
     display_title: "Working authored work", output_policy: "global",
-    ...(unchangedComposition ? { agent_composition: { schema_version: 2 as const,
+    ...(unchangedComposition ? { agent_composition: { schema_version:3 as const,
       source_selections: { knowledge: [], skills: [] }, model_overrides: { schema_version: 2 as const, planning: null } } } : {}),
   });
   const initial = (await f.entry.sessions.get(id))!;
@@ -1568,7 +1568,7 @@ async function workingIntentFixture(unchangedComposition = false) {
     operation_id: `task_session_operation_${"y".repeat(26)}`,
     expected_revision: state.revision, document_revision: state.document.revision,
     expected_metadata_revision: 0, message: "Continue with explicit settings",
-    agent_composition: { schema_version: 2 as const, source_selections: { knowledge: [], skills: [] },
+    agent_composition: { schema_version:3 as const, source_selections: { knowledge: [], skills: [] },
       model_overrides: { schema_version: 2 as const, planning: null } },
     creation_authorization: { schema_version: 1 as const, execution_policy: { mode: "interactive" as const },
       capabilities: ["creation.compose" as const], budget: { max_calls: 3, cost_policy: { kind: "unknown_allowed" as const } } } };
@@ -1942,7 +1942,7 @@ it("prepares selected packaged resources through the actual creation Access call
   knowledge=new DesktopSystemKnowledgePreparation({root:f.root,sources,clock:f.clock});
   f.dependencies.resources={observe:access.observe,resolve:access.resolve};
   const ref=(await sources.inventory.headers()).find(item=>item.metadata.ref.id==="brief.outcome")!.metadata.ref;
-  const request={schema_version:1 as const,task_session_id:`task_session_${"c".repeat(26)}`,idempotency_key:`task_session_operation_${"c".repeat(26)}`,display_title:"Actual Access",output_policy:"global" as const,initial_message:"Create",agent_composition:{schema_version:2 as const,source_selections:{knowledge:[{...ref,kind:"knowledge" as const}],skills:[]}}};
+  const request={schema_version:1 as const,task_session_id:`task_session_${"c".repeat(26)}`,idempotency_key:`task_session_operation_${"c".repeat(26)}`,display_title:"Actual Access",output_policy:"global" as const,initial_message:"Create",agent_composition:{schema_version:3 as const,source_selections:{knowledge:[{...ref,kind:"knowledge" as const}],skills:[]}}};
   await f.service().createAgent(request,signal.signal);
   const original=await f.entry.initializations.get(request.task_session_id),state=await f.entry.sessions.get(request.task_session_id);
   expect(original!.document.resource_bindings).toEqual([]);expect(state!.document.resource_bindings[0]!.ref.id).toBe("onepix-neutral");
@@ -2018,7 +2018,7 @@ it.each(["absent","v1"] as const)("preserves original %s local authority through
  const original=(await f.entry.initializations.get(id))!,state=(await f.entry.sessions.get(id))!;
  expect(original.local_tool_policy).toEqual(legacy);
  const operation_id=`task_session_operation_${"c".repeat(26)}`;
- await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:0,message:"Update the current work under the separate media grant",agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});
+ await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:0,message:"Update the current work under the separate media grant",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});
  expect((await new FileCreationIntentStore(f.root).get(operation_id))!.local_tool_policy).toEqual(legacy);
  expect(await f.entry.initializations.get(id)).toEqual(original);
 });
@@ -2029,7 +2029,7 @@ it("publishes the current interactive form after the exact neutral fallback read
  const observation={schema_version:1 as const,choices:[{request:{kind:"default" as const,resource_kind:"style" as const,purpose:"creation"},observation:{observations:[],automatic_context_suppressed:false}}],rendering_fallback:ref};
  f.dependencies.resources={observe:async()=>observation,resolve:async()=>({pages:[],stylePins:[ref],diagnostics:[]})};
  const request={schema_version:1 as const,task_session_id:`task_session_${"f".repeat(26)}`,idempotency_key:`task_session_operation_${"f".repeat(26)}`,display_title:"新任务",output_policy:"global" as const,
-  agent_composition:{schema_version:2 as const,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1 as const,execution_policy:{mode:"interactive" as const},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose"] as const,budget:{max_calls:8,cost_policy:{kind:"unknown_allowed" as const}}}};
+  agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1 as const,execution_policy:{mode:"interactive" as const},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose"] as const,budget:{max_calls:8,cost_policy:{kind:"unknown_allowed" as const}}}};
  const result=await f.service().createAgent(taskSessionCreateAgentRequestSchema.parse(request));
  expect(result.creation_readiness).toEqual({schema_version:1,status:"ready",issues:[]});
  expect(result.creation?.current_mode).toBe("interactive");expect(result.creation_document?.resource_bindings).toEqual([{ref}]);expect(f.starts).toEqual([]);

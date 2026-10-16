@@ -29,6 +29,7 @@ export const settingsResourceActionSchema = z.discriminatedUnion("kind", [z.obje
   kind: z.literal("list"),
   resource_kind: resourceKind,
   query: z.string().max(2048),
+  style_type: z.enum(["layout", "brand", "art", "camera", "preset"]).optional(),
   lifecycle: z.enum(["live", "trashed", "all"]),
   cursor: resourceCatalogCursorSchema.optional()
 }).strict(), z.object({
