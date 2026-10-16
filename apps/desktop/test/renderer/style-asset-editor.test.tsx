@@ -8,12 +8,18 @@ import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvid
 import type { OnePixApi } from "../../src/preload/api.js";
 
 afterEach(cleanup);
-function fixture(body: StyleAssetBodyV2) {
-  const descriptor = { ...resourceDescriptor("style.editable", "style", "Editable", 0), style_type: body.style_type };
+function fixture(body: StyleAssetBodyV2,protectedSource=false) {
+  const descriptor = { ...resourceDescriptor("style.editable", "style", "Editable", 0), style_type: body.style_type,system_protected:protectedSource };
   const mutate = vi.fn(async (_scope: import("@onepix/domain").ResourceScope, _action: import("@onepix/contracts").SettingsResourceAction) => true), settings = vi.fn(async () => { throw Error("Browsing this local asset must not start generation"); });
   render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async value => value }} systemLanguages={["zh-CN"]}><TypedResourceEditor kind="style" api={{ settings } as unknown as OnePixApi["taskResources"]} projects={[]} record={{ descriptor, body }} scope={descriptor.ref.scope} busy={false} mutate={mutate} onSaved={() => {}} /></LocaleProvider>);
   return { mutate, settings };
 }
+it("offers source-only readiness for a protected art intent without a misleading local-layout preview",async()=>{
+ const f=fixture({schema_version:2,style_type:"art",description:"",spec:{schema_version:1,medium:"watercolor",palette:"",texture:"",lighting:"",details:"",reference_images:[],native_preset:null,policy:{importance:"preferred",mechanisms:["prompt-guidance"]}}},true);
+ fireEvent.click(await screen.findByRole("button",{name:"验证生成意图"}));
+ expect(screen.queryByTestId("style-preview-media")).toBeNull();
+ await waitFor(()=>expect(f.mutate).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({kind:"prepare_system"})));
+});
 it("keeps fixed-layout density disabled and edits real typography in the existing form", async () => {
   const f = fixture({ schema_version: 2, style_type: "layout", description: "Fixed geometry", spec: { ...defaultStyleLayout, mode: "fixed", layout_recipes: [{ id: "fixed", description: "", regions: { media: { x: 0, y: 0, width: 1, height: 0.6 }, title: { x: 0.06, y: 0.65, width: 0.88, height: 0.1 }, caption: { x: 0.06, y: 0.78, width: 0.88, height: 0.1 } }, layers: ["media", "title", "caption"] }] } });
   expect((await screen.findByLabelText("布局疏密") as HTMLSelectElement).disabled).toBe(true);

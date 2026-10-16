@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sameResourceIdentity, styleSourceBodySchema, styleAssetDependencies, type ResourceAttachmentRef, type StyleSourceBody } from "@onepix/domain";
+import { styleRequiresLocalProjection,sameResourceIdentity, styleSourceBodySchema, styleAssetDependencies, type ResourceAttachmentRef, type StyleSourceBody } from "@onepix/domain";
 import {
   ResourceOwnerError, TypedResourceOwner, unwrapResource, readStyleDependencies,
   type ResourceAttachmentStore, type ResourceMutationContext,
@@ -26,7 +26,7 @@ export interface StyleResourceOwnerDependencies<T extends StyleSourceBody = Styl
 export class StyleResourceOwner<T extends StyleSourceBody = StyleSourceBody> extends TypedResourceOwner<T> {
   constructor(dependencies: StyleResourceOwnerDependencies<T>) {
     super(dependencies, {
-      kind: "style", body: styleSourceBodySchema as unknown as z.ZodType<T>, projectionRequired: body => body.schema_version === 1 || body.style_type === "layout" || body.style_type === "brand" || body.style_type === "preset",
+      kind: "style", body: styleSourceBodySchema as unknown as z.ZodType<T>, projectionRequired: styleRequiresLocalProjection,
       prepare: async (context, identity, body, source) => {
         const copied = new Map<string, ResourceAttachmentRef>();
         const own = async (ref: ResourceAttachmentRef): Promise<ResourceAttachmentRef> => {

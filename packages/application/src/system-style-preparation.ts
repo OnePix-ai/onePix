@@ -10,10 +10,10 @@ export const systemStylePreparationSchema = z.object({
   availability: z.object({ binding: systemResourceBindingSchema, context: systemResourceContextSchema, admission_digest: sha256Schema }).strict(),
   // Original pipeline records retain their exact bytes/digest. New human and creator triggers are discriminated.
   first_trigger: z.union([z.object({ run: pipelineRunCompositionIdentitySchema, request: pipelineRequestSchema, request_digest: sha256Schema }).strict(),z.discriminatedUnion("kind",[settingsTrigger,creatorTrigger])]),
-  policy: z.enum(["system-style-representative-v1","system-knowledge-index-v1"]), lifetime_ms: z.literal(240000),
+  policy: z.enum(["system-style-representative-v1","system-style-source-v1","system-knowledge-index-v1"]), lifetime_ms: z.literal(240000),
 }).strict().superRefine((value, context) => {
   const trigger=value.first_trigger;
-  if (value.availability.binding.ref.kind !== (value.policy==="system-style-representative-v1"?"style":"knowledge") || "run" in trigger && (trigger.run.pipeline_id !== trigger.request.pipeline_id || trigger.run.pipeline_version !== trigger.request.pipeline_version) || "kind" in trigger && !sameResourceRevision(trigger.kind==="settings"?trigger.action.ref:trigger.ref,value.availability.binding.ref) && !(value.availability.binding.ref.kind==="knowledge" && (trigger.kind==="settings"?trigger.action.ref:trigger.ref).kind==="knowledge")) context.addIssue({ code: "custom", message: "System preparation must reference its exact original resource and trigger" });
+  if (value.availability.binding.ref.kind !== (value.policy==="system-knowledge-index-v1"?"knowledge":"style") || "run" in trigger && (trigger.run.pipeline_id !== trigger.request.pipeline_id || trigger.run.pipeline_version !== trigger.request.pipeline_version) || "kind" in trigger && !sameResourceRevision(trigger.kind==="settings"?trigger.action.ref:trigger.ref,value.availability.binding.ref) && !(value.availability.binding.ref.kind==="knowledge" && (trigger.kind==="settings"?trigger.action.ref:trigger.ref).kind==="knowledge")) context.addIssue({ code: "custom", message: "System preparation must reference its exact original resource and trigger" });
 });
 export type SystemStylePreparation = z.infer<typeof systemStylePreparationSchema>;
 export const systemStylePreparationTaskSchema = z.object({ schema_version: z.literal(1), operation_id: z.string().min(1), control_digest: sha256Schema, task_id: taskIdSchema, admission_digest: sha256Schema, directory_digest: sha256Schema }).strict();

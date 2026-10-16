@@ -73,6 +73,7 @@ export type StyleAssetBodyV2 = z.infer<typeof styleAssetBodySchema>;
 /** V1 is preserved source data. All sources compile through the same scene kernel. */
 export const styleSourceBodySchema = z.union([styleAssetBodySchema, styleProfileBodySchema]);
 export type StyleSourceBody = z.infer<typeof styleSourceBodySchema>;
+export function styleRequiresLocalProjection(body:StyleSourceBody):boolean{return body.schema_version===1||body.style_type==="layout"||body.style_type==="brand"||body.style_type==="preset";}
 export const styleSourceRevisionSchema = z.object({ metadata: resourceRevisionMetadataSchema, body: styleSourceBodySchema }).strict();
 export type StyleSourceRevision = z.infer<typeof styleSourceRevisionSchema>;
 export interface StyleSourceSnapshot { readonly ref: ResourceRevisionRef; readonly body: StyleSourceBody }

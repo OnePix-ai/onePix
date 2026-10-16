@@ -1,7 +1,7 @@
 import {DesktopStylePreviewCases} from "./style-preview-cases.js";
 import { canonicalCreationValue, resolvedStylePlanSchema, buildResolvedStylePlan, readStyleDependencies, pipelineAuthoringSchema, pipelineRunCompositionIdentitySchema, pipelineStyleChoiceSchema, resourceOwnerResult, ResourceOwnerError, systemStylePreparationSchema, unwrapResource, type CheckpointStore, type ResourceMutationContext, type SystemStylePreparation, type TaskStore } from "@onepix/application";
 import { ResourceSelectionResolver } from "@onepix/library-management";
-import { pipelineRequestSchema, resourceRevisionRefSchema, styleSelectionReferences, styleSourceRevisionSchema, type StyleSourceRevision, type ResourceRevisionRef } from "@onepix/domain";
+import { styleRequiresLocalProjection,pipelineRequestSchema, resourceRevisionRefSchema, styleSelectionReferences, styleSourceRevisionSchema, type StyleSourceRevision, type ResourceRevisionRef } from "@onepix/domain";
 import { FileStylePreviewTaskOwner, FileSystemResourceAvailabilityStore, FileSystemStylePreparationStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import { compositionDigest, type DesktopCreationCompositionAuthority } from "../media/creation-composition-authority.js";
 import { createDesktopStyleResourceServices, type DesktopStyleResourceOwnerOptions } from "./host.js";
@@ -82,7 +82,7 @@ export class DesktopSystemStylePreparation {
     if(choice.policy.kind==="system-default"&&(!same(choice.policy.binding.ref,style)||choice.policy.binding.policy_key!==this.options.sources.policies.style)||choice.policy.kind==="catalog-default"&&!same(choice.policy.binding.target,style))throw Error("pipeline_style_original_choice_policy");
     const revision=unwrapResource(await this.options.sources.repositories.style.readRevision(access,style)),current=unwrapResource(await this.options.sources.repositories.style.get(access,{kind:"style",id:style.id,scope:style.scope}));
     if(!revision||!same(revision.metadata.ref,style)||!current||current.state.status.lifecycle!=="live"||!current.state.status.requested_enabled)throw Error("pipeline_style_original_choice_unavailable");
-    if(same(current.content.metadata.ref,style)&&(!same(current.state.status.effective_ref,style)||current.state.status.validation.state!=="passed"||current.state.status.projection.state!=="ready"))throw Error("pipeline_style_original_choice_unavailable");
+    if(same(current.content.metadata.ref,style)&&(!same(current.state.status.effective_ref,style)||current.state.status.validation.state!=="passed"||current.state.status.projection.state!==(styleRequiresLocalProjection(revision.body)?"ready":"not_required")))throw Error("pipeline_style_original_choice_unavailable");
     if(this.options.sources.inventory.isSystemId("style",style.id))await this.#verifyOriginal(`resource_operation_${compositionDigest({ref:style,policy_key:this.options.sources.policies.style})}`,signal);
     signal.throwIfAborted();
     if(!same(await this.#controls.getChoice(id),choice)||!same(await this.options.workspaces.load(run.task_id),workspace))throw Error("pipeline_style_original_choice_changed");
@@ -196,7 +196,7 @@ export class DesktopSystemStylePreparation {
   async verifyCreator(trigger: Extract<SystemStylePreparation["first_trigger"],{kind:"creator"}>,access:import("@onepix/application").ResourceAccessContext,signal:AbortSignal,check:()=>Promise<void>){
     await check();signal.throwIfAborted();
     const current=unwrapResource(await this.options.sources.repositories.style.get(access,{kind:"style",id:trigger.ref.id,scope:trigger.ref.scope}));
-    if(!current||!same(current.content.metadata.ref,trigger.ref)||!current.state.status.requested_enabled||!same(current.state.status.effective_ref,trigger.ref)||current.state.status.validation.state!=="passed"||current.state.status.projection.state!=="ready")throw Error("system_style_adopted_readiness_missing");
+    if(!current||!same(current.content.metadata.ref,trigger.ref)||!current.state.status.requested_enabled||!same(current.state.status.effective_ref,trigger.ref)||current.state.status.validation.state!=="passed"||current.state.status.projection.state!==(styleRequiresLocalProjection(current.content.body)?"ready":"not_required"))throw Error("system_style_adopted_readiness_missing");
     await this.#verifyOriginal(`resource_operation_${compositionDigest({ref:trigger.ref,policy_key:this.options.sources.policies.style})}`,signal);
     await check();signal.throwIfAborted();
   }
@@ -204,12 +204,18 @@ export class DesktopSystemStylePreparation {
     const control = await this.#controls.get(operation_id);
     if (!control) throw Error("system_style_original_admission_missing");
     const receipt = unwrapResource(await this.#availabilityStore.get(control.availability.binding));
-    if (!control || !receipt || !same(receipt.context,control.availability.context) || compositionDigest({binding:receipt.binding,context:receipt.context})!==control.availability.admission_digest) throw Error("system_style_original_admission_missing");
+    if (!control || !receipt || !same(receipt.binding,control.availability.binding) || !same(receipt.context,control.availability.context) || compositionDigest({binding:receipt.binding,context:receipt.context})!==control.availability.admission_digest) throw Error("system_style_original_admission_missing");
+    const source=unwrapResource(await this.options.sources.repositories.style.readRevision(control.availability.context,control.availability.binding.ref));
+    if(!source||!same(source.metadata.ref,control.availability.binding.ref))throw Error("system_style_original_source_missing");
+    if(!styleRequiresLocalProjection(source.body)){
+      if(receipt.validation?.projection_required!==false||receipt.validation.validation.state!=="passed"||!["system-style-source-v1","system-style-representative-v1"].includes(control.policy))throw Error("system_style_original_source_validation_missing");
+      return;
+    }
+    if(control.policy!=="system-style-representative-v1")throw Error("system_style_original_projection_policy_mismatch");
     const pin = await this.#controls.getTask(operation_id);
     if (!pin || pin.control_digest !== compositionDigest(control)) throw Error("system_style_original_task_missing");
     const original = unwrapResource(await this.#taskOwner.verify(control.availability.context,pin.directory_digest));
     if (pin.task_id !== original.admission.task_id || pin.admission_digest !== compositionDigest(original.admission)) throw Error("system_style_original_task_mismatch");
-    const source=unwrapResource(await this.options.sources.repositories.style.readRevision(control.availability.context,control.availability.binding.ref));
     if(!source||!same(source.metadata.ref,control.availability.binding.ref)||receipt.projection?.state!=="ready"||!receipt.projection.manifest_ref)throw Error("system_style_original_projection_missing");
     const admission=await this.#projections.verify(control.availability.context,source,receipt.projection.manifest_ref,signal);
     if(!same(admission,original.admission))throw Error("system_style_original_manifest_admission_mismatch");
@@ -230,8 +236,9 @@ export class DesktopSystemStylePreparation {
     const terminal=system?await this.#terminalFailure(style):undefined;
     if(terminal){if("kind" in trigger&&trigger.kind==="settings")return terminal.id;throw new ResourceOwnerError("dependency_conflict",terminal.issues.join("; ")||"Original Style preparation failed");}
     const binding = {ref:style,policy_key:this.options.sources.policies.style};
+    const projectionRequired=styleRequiresLocalProjection(current.content.body);
     const operation_id = system ? `resource_operation_${compositionDigest(binding)}` : undefined;
-    if (current.state.status.requested_enabled && same(current.state.status.effective_ref,style) && current.state.status.validation.state === "passed" && current.state.status.projection.state === "ready") {
+    if (current.state.status.requested_enabled && same(current.state.status.effective_ref,style) && current.state.status.validation.state === "passed" && current.state.status.projection.state === (projectionRequired?"ready":"not_required")) {
       if (operation_id) await this.#verifyOriginal(operation_id,consumer);
       return operation_id;
     }
@@ -242,10 +249,10 @@ export class DesktopSystemStylePreparation {
       pending = (async () => {
         const result = unwrapResource(await this.#availability.ensure(access,style,{beforeEffects:async original => {
           if(original.revision>0&&!await this.#controls.get(original.context.operation_id))throw Error("system_style_original_admission_missing");
-          const control = await this.#controls.admit(systemStylePreparationSchema.parse({schema_version:1,availability:{binding:original.binding,context:original.context,admission_digest:compositionDigest({binding:original.binding,context:original.context})},first_trigger:trigger,policy:"system-style-representative-v1",lifetime_ms:240000}));
+          const control = await this.#controls.admit(systemStylePreparationSchema.parse({schema_version:1,availability:{binding:original.binding,context:original.context,admission_digest:compositionDigest({binding:original.binding,context:original.context})},first_trigger:trigger,policy:projectionRequired?"system-style-representative-v1":"system-style-source-v1",lifetime_ms:240000}));
           await this.#execution(control.availability.context);
         }}));
-        if (result.validation?.validation.state !== "passed" || result.projection?.state !== "ready") throw Error(`system_style_preparation_unavailable:${[...(result.validation?.validation.issues??[]),...(result.projection?.issues??[])].join("; ")}`);
+        if (result.validation?.validation.state !== "passed" || result.validation.projection_required!==projectionRequired || projectionRequired&&result.projection?.state !== "ready") throw Error(`system_style_preparation_unavailable:${[...(result.validation?.validation.issues??[]),...(result.projection?.issues??[])].join("; ")}`);
         await this.#verifyOriginal(operation_id!,(await this.#execution((await this.#controls.get(operation_id!))!.availability.context)).signal);
       })();
       this.#pending.set(operation_id!,pending);
