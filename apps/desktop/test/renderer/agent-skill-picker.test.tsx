@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OnePixApi } from "../../src/preload/api.js";
 import { AgentSkillPicker } from
   "../../src/renderer/src/features/tasks/AgentSkillPicker.js";
+import {TaskSourceControls} from "../../src/renderer/src/features/tasks/TaskSourceControls.js";
 import { LocaleProvider } from
   "../../src/renderer/src/localization/LocaleProvider.js";
 
@@ -18,6 +19,20 @@ const DESCRIPTORS=[resourceDescriptor(),resourceDescriptor("shot-rhythm","skill"
 const ACTIVE_SKILLS:Extract<TaskResourceResult,{kind:"list"}>={kind:"list",page:{schema_version:1,scope:{kind:"global"},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:2,items:DESCRIPTORS}};
 
 afterEach(cleanup);
+
+it("edits optional exact style slots inside the existing popup without changing the preset or other sources",async()=>{
+ const preset={...resourceDescriptor("preset","style","Preset"),style_type:"preset" as const};
+ const art={...resourceDescriptor("art","style","Ink study"),style_type:"art" as const};
+ const changed=vi.fn(),user=userEvent.setup();
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async value=>value}} systemLanguages={["en-US"]}><TaskSourceControls api={taskResourceApi([preset,art])} target={{kind:"workspace"}} selected={{knowledge:[],skills:[],style:{schema_version:1,preset:{...preset.ref,kind:"style"}}}} onChange={changed} onValidityChange={()=>{}}/></LocaleProvider>);
+ await user.click(await screen.findByRole("button",{name:"Render styles"}));
+ await user.click(await screen.findByText("Advanced components"));
+ await user.selectOptions(await screen.findByRole("combobox",{name:"Art"}),JSON.stringify(art.ref));
+ expect(changed).toHaveBeenLastCalledWith({knowledge:[],skills:[],style:{schema_version:1,preset:{...preset.ref,kind:"style"},components:{art:{...art.ref,kind:"style"}}}});
+ await user.selectOptions(screen.getByRole("combobox",{name:"Brand"}),"clear");
+ expect(changed.mock.calls.at(-1)?.[0].style.components.brand).toBeNull();
+ expect(screen.getAllByRole("dialog")).toHaveLength(1);
+});
 
 function renderPicker(
   list: OnePixApi["taskResources"]["list"],

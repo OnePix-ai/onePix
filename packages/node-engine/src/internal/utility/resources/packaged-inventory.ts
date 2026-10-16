@@ -1,3 +1,4 @@
+import {curatedGenerationStyles,curatedStyleExamples} from "./curated-style-examples.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
@@ -53,9 +54,9 @@ export async function loadPackagedCreationResources(options: { readonly root: st
     ...(options.onAttachmentStorageFailure ? { hooks: { onStorageFailure: options.onAttachmentStorageFailure } } : {}) });
   const custom = new FileResourceAttachmentStore({ root: options.root, isSystemId });
   const attachment = async (owner: ResourceIdentity, media_type: string, source: Uint8Array) => unwrapResource(await cache.put(access, owner, { media_type, bytes: source }));
-  const add = (kind: ResourceIdentity["kind"], id: string, name: string, summary: string, rawBody: unknown, dependencies: ResourceRevisionRef[] = [], revision = 0) => {
+  const add = (kind: ResourceIdentity["kind"], id: string, name: string, summary: string, rawBody: unknown, dependencies: ResourceRevisionRef[] = [], revision = 0,tags:string[]=[]) => {
     const body = schemas[kind].parse(rawBody);
-    const content: ResourceOwnedRevision<unknown> = { metadata: resourceRevisionMetadataSchema.parse({ schema_version: 1, ref: { kind, id, scope, revision, digest: "0".repeat(64) }, name, summary, origin: "system", ...(kind === "style" && "style_type" in body ? { style_type: body.style_type } : {}), dependencies, created_at: timestamp, updated_at: timestamp, applicability: { stages: [], tags: [], languages: [], condition: "" } }), body };
+    const content: ResourceOwnedRevision<unknown> = { metadata: resourceRevisionMetadataSchema.parse({ schema_version: 1, ref: { kind, id, scope, revision, digest: "0".repeat(64) }, name, summary, origin: "system", ...(kind === "style" && "style_type" in body ? { style_type: body.style_type } : {}), dependencies, created_at: timestamp, updated_at: timestamp, applicability: { stages: [], tags, languages: [], condition: "" } }), body };
     content.metadata.ref.digest = resourceContentDigest(content);
     if (owned.has(key(content.metadata.ref))) throw new TypeError("Duplicate packaged resource identity");
     const ref = content.metadata.ref;
@@ -121,6 +122,12 @@ export async function loadPackagedCreationResources(options: { readonly root: st
     const brand = add("style", `${id}.brand`, `${name} · 品牌`, "颜色角色与字体；不对原素材调色", split.brand);
     add("style", id, name, old.metadata.summary.replace(/毛玻璃/gu, "半透明卡片"), { schema_version: 2, style_type: "preset", description: profile.description,
       spec: { schema_version: 1, layout, brand, art: null, camera: null } }, [layout, brand], 2);
+  }
+  for(const example of curatedGenerationStyles())add("style",example.id,example.name,"可组合的生成意图；样片未评估",example.body);
+  for(const example of curatedStyleExamples()){
+    const layout=add("style",`${example.id}.layout`,`${example.name} · 排版`,example.summary,example.layout);
+    const brand=add("style",`${example.id}.brand`,`${example.name} · 品牌`,"颜色与字体角色",example.brand);
+    add("style",example.id,example.name,example.summary,{schema_version:2,style_type:"preset",description:example.summary,spec:{schema_version:1,layout,brand,art:null,camera:null}},[layout,brand],0,["recommended","layout-example"]);
   }
   // Bundled immutable data is the only historical system-source authority.
   // It cannot be supplied by a caller or a user-selected filesystem path.

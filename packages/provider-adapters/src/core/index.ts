@@ -29,3 +29,4 @@ export {
   type ProviderAdapterRegistration,
   type ProviderConnectionCapability,
 } from "./registry.js";
+export {promptStyleExecutionCapabilities} from "./style-execution.js";

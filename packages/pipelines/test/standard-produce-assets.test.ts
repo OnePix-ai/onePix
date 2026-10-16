@@ -1279,3 +1279,39 @@ it.each([false,true])("keeps portrait output while binding legal declared materi
  expect(generate).toHaveBeenCalledWith(expect.objectContaining({width:1088,height:1920,dimension_constraints:dimensions}),expect.anything());
  expect(standardAuthoredWork(result).brief.output).toMatchObject({width:1080,height:1920});
 });
+
+it.each(["photographic","watercolor","ink"] as const)("accepts a two-person three-shot scene with %s guidance, exact identities and retained audio",async medium=>{
+ const {creationFixture}=await import("../../application/test/creation-fixture.js");
+ const {buildProductionPlan,defaultProductionPhasePolicy,productionPhaseTargets,applyResolvedStylePlan}=await import("@onepix/application");
+ const document=creationFixture(),h=createHarness(),hash=stylePlanDigest,request_digest=hash("scene-request");
+ document.resource_bindings=[];document.brief.output.duration_frames=270;
+ document.artifacts[2]={...document.artifacts[2]!,kind:"image",digest:artifact(22,"image").digest,content:artifact(22,"image")};
+ document.shots.forEach((shot,index)=>{shot.intent=`Two people at one table ${index}`;shot.duration_frames=90;shot.locked.duration=true;shot.continuity={visuals:[{pin_id:"person-a",role:"reference_image"},{pin_id:"person-b",role:"reference_image"}]};});
+ document.timeline.clips.forEach((clip,index)=>{clip.start_frame=index*90;clip.duration_frames=90;});
+ document.artifacts.push({id:"dialogue",revision:0,kind:"audio",digest:artifact(70,"audio").digest,dependencies:[],content:artifact(70,"audio")});
+ document.audio_tracks=[{id:"locked-dialogue",role:"narration",locked:true,clips:[{id:"dialogue-clip",artifact:{id:"dialogue",revision:0},start_frame:0,duration_frames:270,source_in_frame:0,gain:1}]}];
+ document.continuity={schema_version:1,visual_pins:[{id:"person-a",kind:"character",artifact:{id:"image_a",revision:0},locked:true},{id:"person-b",kind:"character",artifact:{id:"image_b",revision:0},locked:true}],voice_pins:[]};
+ const styleInput=stylePlanInputFixture();styleInput.task_id=taskId;const artSource=styleInput.sources.find(source=>source.body.schema_version===2&&source.body.style_type==="art")!;
+ if(artSource.body.schema_version!==2||artSource.body.style_type!=="art")throw Error("Art fixture");
+ artSource.body.spec.medium=medium;const {digest:oldDigest,...artRef}=artSource.metadata.ref;void oldDigest;artSource.metadata.ref.digest=hash({metadata:{...artSource.metadata,ref:artRef},body:artSource.body});
+ const root=styleInput.sources[0]!;if(root.body.schema_version!==2||root.body.style_type!=="preset")throw Error("Preset fixture");root.body.spec.art={...artSource.metadata.ref,kind:"style"};
+ const camera={metadata:{...artSource.metadata,ref:{...artSource.metadata.ref,id:"camera"}},body:{schema_version:2 as const,style_type:"camera" as const,description:"Camera intent",spec:{schema_version:1 as const,framing:"medium" as const,angle:"eye-level" as const,focal_intent:"preserve both faces",motion:"push-in" as const,strength:0.2,pacing:"unspecified" as const,transition:"unspecified" as const,applies_to:["image" as const,"video" as const],policy:{importance:"preferred" as const,mechanisms:["prompt-guidance" as const,"local-motion" as const]}}}};
+ const {digest:cameraOld,...cameraRef}=camera.metadata.ref;void cameraOld;camera.metadata.ref.digest=hash({metadata:{...camera.metadata,ref:cameraRef},body:camera.body});root.body.spec.camera={...camera.metadata.ref,kind:"style"};styleInput.sources.push(camera);
+ const {digest:rootOld,...rootRef}=root.metadata.ref;void rootOld;root.metadata.ref.digest=hash({metadata:{...root.metadata,ref:rootRef},body:root.body});styleInput.root=root.metadata.ref;styleInput.selection.preset={...root.metadata.ref,kind:"style"};
+ const style=buildResolvedStylePlan({...styleInput,shots:document.shots.map(shot=>({id:shot.id,kind:"image",existing:false,locked:false}))},hash);
+ const policy=defaultProductionPhasePolicy(),ref=resourceRefSchema.parse({schema_version:1,id:`res_${"a".repeat(26)}`,task_id:taskId,digest:"a".repeat(64)});
+ const sources=document.shots.flatMap(shot=>["person-a","person-b"].map((pin,index)=>({selection:{kind:"creation-work",original:{id:index===0?"image_a":"image_b",revision:0},target:{role:"continuity",shot_id:shot.id,pin_id:pin,input_role:"reference_image"}},artifact:{...artifact(80+index,"image"),digest:document.artifacts[index]!.digest},resource:resourceRefSchema.parse({...ref,id:`res_${String(index).repeat(26)}`,digest:document.artifacts[index]!.digest}),source_receipt:ref})));
+ const canonical={schema_version:1 as const,task_id:taskId,pipeline_id:"standard" as const,context:{},title:document.brief.title,objective:document.brief.objective,output:document.brief.output,narration_requested:true,shots:document.shots.map(shot=>({id:shot.id,text:shot.intent,visual_prompt:shot.intent,duration_frames:90}))};
+ const production=buildProductionPlan({phase_id:"scene",request_digest,checkpoint_digest:hash("checkpoint"),canonical,prepared:document,current:document,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest,policy_digest:hash(policy),draft_digest:hash(document),targets:productionPhaseTargets(document)},parent_allowance_digest:hash("allowance"),feedback_event_ids:[]},hash);
+ const base=contextFixture({frameCount:3}),context=standardContextSchema.parse({...base,resolved_style_plan:style,input:{...base.input,authoring:{schema_version:1,narration:true,visual_kind:"image",output:document.brief.output,shots:document.shots.map(shot=>({id:shot.id,visual_kind:"image",duration_frames:90}))}},production_plan:production,production_preparation:{schema_version:1,phase_id:"scene",request_digest,status:"unavailable",reason:"fixture",draft:document,draft_ref:ref,assessment_ref:ref,continuity_sources:sources}});
+ const generate=vi.fn(async()=>({artifact:artifact(30+generate.mock.calls.length,"image"),path:`frames/${generate.mock.calls.length}/visual.png` as const,size:200})),speech=vi.fn(h.services.assets.synthesizeSpeech),record=vi.fn(async()=>ref);
+ const services={...h.services,composition:{...h.services.composition!,recordStyleExecution:record},content:{...h.services.content,visualPrompts:async request=>request.narrations.map((_,index)=>"Two people at the same table. ".repeat(6)+index)},capabilities:{resolve:async()=>({...directVisualDescriptor("image"),input_roles:["reference_image"]})},assets:{...h.services.assets,generateImage:generate,synthesizeSpeech:speech}} as StandardServices;
+ const planned=await planVisuals(context,services,new AbortController().signal),initialized=(await import("../src/production-plan.js")).applyProductionPlan("standard",await initializeStoryboard(planned,{clock:h.services.clock,taskId}),production),output=await produceAssets(initialized,services,new AbortController().signal,h.runtime);
+ expect(generate).toHaveBeenCalledTimes(3);expect(record).toHaveBeenCalledTimes(3);expect(speech).not.toHaveBeenCalled();
+ for(const [index,call] of generate.mock.calls.entries()){
+  const request=(call as unknown as [Parameters<StandardServices["assets"]["generateImage"]>[0]])[0];
+  expect(request.prompt).toContain(`medium: ${medium}`);expect(request.prompt).toContain("framing: medium");expect(request.inputs).toEqual(sources.filter(source=>source.selection.target.shot_id===document.shots[index]!.id).map(source=>({kind:"reference_image",resource:source.resource})));
+ }
+ const work=standardAuthoredWork(output);expect(work.shots.map(shot=>shot.duration_frames)).toEqual([90,90,90]);expect(work.audio_tracks).toEqual(document.audio_tracks);expect(work.brief.output).toEqual(document.brief.output);expect(work.shots.every(shot=>shot.visual_motion?.kind==="image_pan_zoom")).toBe(true);
+ expect(applyResolvedStylePlan(document,style).audio_tracks).toEqual(document.audio_tracks);
+});

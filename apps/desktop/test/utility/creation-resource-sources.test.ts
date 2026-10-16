@@ -14,7 +14,7 @@ it("opens actual packaged and custom resource sources without media or evaluatio
   const root = await mkdtemp(join(tmpdir(), "onepix-source-host-")); roots.push(root);
   const host = await sources.createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), policyKeys: policies });
   const page = unwrapResource(await host.catalog.list(access, { scope: access.task_scope, kinds: [], query: "", lifecycle: "live", defaults_only: false, limit: 64 }));
-  expect(page.total_count).toBe(55);
+  expect(page.total_count).toBe((await host.inventory.headers()).length);
   expect(page.items.every(item => item.status.effective_ref === null)).toBe(true);
   expect(host.toolkit.operations.every(operation => operation.effect === "read")).toBe(true);
   const ref = page.items.find(item => item.ref.id === "brief.outcome")!.ref;

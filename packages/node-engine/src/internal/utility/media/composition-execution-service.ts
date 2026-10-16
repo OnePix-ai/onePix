@@ -72,7 +72,7 @@ export class CompositionExecutionService{
   if(authorized.document_digest!==digest(job.document)||!same(await this.#json(authorized.work_ref,signal),job.document))throw Error("Composition immutable work differs");
   for(const ref of [...authorized.source_receipts,...authorized.scene_receipts])await this.#json(ref,signal);
   const inputs:(ArtifactRef|ResourceRef)[]=job.sources.map(s=>s.artifact);
-  for(const scene of job.scenes)for(const plane of scene.layers)if(plane.kind==="raster"){inputs.push(plane.artifact);if(plane.text)inputs.push(plane.text.measurement_ref);}
+  for(const scene of job.scenes)for(const plane of scene.layers)if(plane.kind==="raster"||plane.kind==="image"){inputs.push(plane.artifact);if(plane.kind==="raster"&&plane.text)inputs.push(plane.text.measurement_ref);}
   const unique=[...new Map(inputs.map(ref=>[canonical(ref),ref])).values()];
   const job_ref=original?.job_ref??await this.#options.resources.putJson(authorized.task_id,job,signal);
   const binding=compositionExecutionBindingSchema.parse({schema_version:1,intent,owner_digest:authorized.owner.digest,task_id:authorized.task_id,scope:authorized.scope,document:job.document,document_digest:authorized.document_digest,work_ref:authorized.work_ref,variant:authorized.variant,sources:job.sources,source_receipts:authorized.source_receipts,scenes:job.scenes,scene_receipts:authorized.scene_receipts,styles:authorized.styles,inputs:unique,output_path:`media/${job.output.id}.mp4`,thumbnail_path:`media/${authorized.thumbnail.output.id}.png`,output:job.output,thumbnail:authorized.thumbnail,job_ref,job_digest:digest(job),budget:authorized.budget});

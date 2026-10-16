@@ -46,7 +46,7 @@ export function RenderStyleWorkbench({ active, api, projects, onDetailChange, on
   const [assetType,setAssetType]=useState<"all"|"preset"|StyleComponentType>("preset");
   const [creating, setCreating] = useState(false);
   const data = useSettingsResources({ api: api.taskResources, projects, onDetailChange, utilityReady }, "style", scope, search, lifecycle, origin, assetType==="all"?undefined:assetType);
-  const rows = data.records.filter(row => origin === "all" || row.descriptor.origin === origin);
+  const rows = data.records.filter(row => origin === "all" || row.descriptor.origin === origin).sort((a,b)=>Number(b.descriptor.applicability.tags.includes("recommended"))-Number(a.descriptor.applicability.tags.includes("recommended")));
   const selected = data.detail?.descriptor.ref.kind === "style" ? data.detail : undefined;
   const detail = creating ? <CreateStyleForm {...selected?{selected:selected.descriptor}:{}} busy={data.submitting || Boolean(data.recoveryUnsafe)} mutate={data.mutate} onDone={()=>setCreating(false)} onCancel={()=>setCreating(false)}/> : selected ? <TypedResourceEditor key={`${data.identity}:${resourceIdentityKey(selected.descriptor.ref)}`} api={api.taskResources} projects={projects} kind="style" record={selected} scope={selected.descriptor.ref.scope} busy={data.submitting || data.settling || data.pending.length > 0 || Boolean(data.recoveryUnsafe) || Boolean(data.recoveredEffect && !data.recoveredEffect.cancelled && data.recoveredEffect.phase!=="completed")} mutate={data.mutate} onSaved={() => {}} {...active || useDisabled ? {} : { onUseStyle }} /> : <p className="library-detail-state">{t("library.detail.empty")}</p>;
   const publishedDetail = useRef<React.ReactNode>(detail); publishedDetail.current = detail;

@@ -23,6 +23,7 @@ it("records the verified returned publication and actual request separately from
   await recordPipelineStyleExecution(h.options, h.call, new AbortController().signal);
   expect(h.reports[0]).toMatchObject({ kind: "style-execution", request_digest: stylePlanDigest(h.request), artifact: h.call.artifact, visual_assessment: "not-assessed" });
   expect(h.reports[0]?.effects).toEqual(expect.arrayContaining([expect.objectContaining({ path: "art.medium", execution: "applied", mechanism: "prompt-guidance", visual_assessment: "not-assessed" })]));
+  expect(h.reports[0]?.capabilities).toMatchObject({schema_version:1,mapping_version:"style-prompt-guidance-1",media_kind:"image",selection:h.request.selection,mechanisms:["prompt-guidance"],style_reference_capacity:0,native_parameters:[]});
 });
 it.each(["prompt", "artifact", "plan", "snapshot"])("does not publish an applied report for changed %s evidence", async mode => {
   const h = fixture();

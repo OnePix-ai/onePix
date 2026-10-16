@@ -1,4 +1,4 @@
-import {sameResourceRevision,type ResourceDescriptor,type ResourceRevisionRef} from "@onepix/domain";
+import {styleSelectionReferences,sameResourceRevision,type StyleSelection,type ResourceDescriptor,type ResourceRevisionRef} from "@onepix/domain";
 import type {TaskResourceTarget} from "@onepix/contracts";
 import {sourceIdentity as skillIdentity} from "./task-source-composition.js";
 import { BookOpen, Palette, Puzzle, X } from "lucide-react";
@@ -19,6 +19,8 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 type AgentSkillLibraryApi = OnePixApi["taskResources"];
 
 export interface AgentSkillPickerProps {
+  readonly styleSelection?: StyleSelection;
+  readonly onStyleSelectionChange?: (selection:StyleSelection)=>void;
   readonly disabled?: boolean;
   readonly resourceApi: AgentSkillLibraryApi;
   readonly target:TaskResourceTarget;
@@ -42,7 +44,7 @@ export function AgentSkillPicker({
   resourceApi, target, kind="skill",
   onChange,
   onValidityChange,
-  selected,
+  selected, styleSelection, onStyleSelectionChange,
 }: AgentSkillPickerProps): React.JSX.Element {
   const { t } = useI18n();
   const copyPrefix = kind === "knowledge" ? "agent.knowledgePicker" : kind === "style" ? "agent.stylePicker" : "agent.skillPicker";
@@ -50,6 +52,8 @@ export function AgentSkillPicker({
   const popupId = useId();
   const [open, setOpen] = useState(false);
   const [popupLayout, setPopupLayout] = useState<PopupLayout>();
+  const [leafRecords,setLeafRecords]=useState<readonly ResourceDescriptor[]>([]);
+  const allSelected=kind==="style"&&styleSelection?styleSelectionReferences(styleSelection):selected;
   const [records, setRecords] = useState<readonly SelectableSkillSummary[]>([]);
   const [state, setState] = useState<LoadState>("idle");
   const popupRef = useRef<HTMLDivElement>(null);
@@ -58,7 +62,7 @@ export function AgentSkillPicker({
   const generation=useRef(0);
   const targetKey=JSON.stringify(target);
   const MAX_AGENT_SKILLS=kind==="skill"?64:kind==="style"?1:32;
-  useLayoutEffect(()=>{generation.current++;setRecords([]);setState("idle");return()=>{generation.current++;};},[resourceApi,targetKey,kind]);
+  useLayoutEffect(()=>{generation.current++;setRecords([]);setLeafRecords([]);setState("idle");return()=>{generation.current++;};},[resourceApi,targetKey,kind]);
   const load = useCallback(async (): Promise<void> => {
     const token=++generation.current;
     setState("loading");
@@ -73,18 +77,21 @@ export function AgentSkillPicker({
         if(found.length>4096)throw Error("Resource catalog exceeds this picker limit");
       }while(cursor);
       const effective=found.filter(record=>(kind!=="style"||!record.style_type||record.style_type==="preset")&&!selected.some(ref=>sameResourceRevision(ref,record.ref))&&record.status.lifecycle==="live"&&record.status.requested_enabled&&record.status.effective_ref&&sameResourceRevision(record.ref,record.status.effective_ref));
-      const checked=await Promise.all(selected.map(async ref=>{try{const result=await resourceApi.resolve({target,ref});return result.kind==="resolve"?result.descriptor:undefined;}catch{return undefined;}}));
+      const checked=await Promise.all(allSelected.map(async ref=>{try{const result=await resourceApi.resolve({target,ref});return result.kind==="resolve"?result.descriptor:undefined;}catch{return undefined;}}));
       if(token!==generation.current)return;
-      for(const record of checked)if(record&&record.status.lifecycle==="live"&&record.status.requested_enabled&&record.status.effective_ref&&sameResourceRevision(record.ref,record.status.effective_ref)&&!effective.some(item=>sameResourceRevision(item.ref,record.ref)))effective.push(record);
+      const leaves=found.filter(record=>record.style_type&&record.style_type!=="preset"&&record.status.lifecycle==="live"&&record.status.requested_enabled&&record.status.effective_ref&&sameResourceRevision(record.ref,record.status.effective_ref));
+      for(const record of checked)if(record&&record.status.lifecycle==="live"&&record.status.requested_enabled&&record.status.effective_ref&&sameResourceRevision(record.ref,record.status.effective_ref)&&!effective.some(item=>sameResourceRevision(item.ref,record.ref))){if(!record.style_type||record.style_type==="preset"||kind!=="style")effective.push(record);else if(!leaves.some(item=>sameResourceRevision(item.ref,record.ref)))leaves.push(record);}
+      setLeafRecords(leaves);
+      if(kind==="style")effective.sort((a,b)=>Number(b.applicability.tags.includes("recommended"))-Number(a.applicability.tags.includes("recommended")));
       setRecords(effective);setState("ready");
     } catch {
       if(token!==generation.current)return;
       setRecords([]);setState("error");
     }
-  }, [resourceApi,targetKey,kind,selected]);
+  }, [resourceApi,targetKey,kind,selected,styleSelection]);
 
-  const selectedKey=JSON.stringify(selected);
-  useEffect(() => { if(selected.length>0)void load(); }, [selectedKey,resourceApi,targetKey,kind]);
+  const selectedKey=JSON.stringify(allSelected);
+  useEffect(() => { if(allSelected.length>0)void load(); }, [selectedKey,resourceApi,targetKey,kind]);
 
   const close = useCallback((restoreFocus: boolean): void => {
     setOpen(false);
@@ -152,9 +159,9 @@ export function AgentSkillPicker({
     () => new Map(records.map((record) => [skillIdentity(record.ref), record])),
     [records],
   );
-  const selectionValid = selected.length === 0 || (
-    state === "ready" && selected.every((reference) =>
-      available.has(skillIdentity(reference))
+  const selectionValid = allSelected.length === 0 || (
+    state === "ready" && allSelected.every((reference) =>
+      available.has(skillIdentity(reference))||leafRecords.some(record=>sameResourceRevision(record.ref,reference))
     )
   );
 
@@ -282,6 +289,21 @@ export function AgentSkillPicker({
                 })}
               </div>
             )}
+            {kind==="style"&&styleSelection&&onStyleSelectionChange&&state==="ready"?<details>
+              <summary>{t("styleAssets.advancedComponents")}</summary>
+              {(["layout","brand","art","camera"] as const).map(slot=><label className="settings-field" key={slot}>
+                {t(`styleAssets.type.${slot}`)}
+                <select aria-label={t(`styleAssets.type.${slot}`)} disabled={disabled} value={styleSelection.components?.[slot]===null?"clear":styleSelection.components?.[slot]?JSON.stringify(styleSelection.components[slot]):"inherit"} onChange={event=>{
+                  const components={...styleSelection.components};
+                  if(event.target.value==="inherit")delete components[slot];
+                  else components[slot]=event.target.value==="clear"?null:{...leafRecords.find(record=>JSON.stringify(record.ref)===event.target.value)!.ref,kind:"style"};
+                  onStyleSelectionChange({...styleSelection,components});
+                }}>
+                  <option value="inherit">{t("styleAssets.inherit")}</option><option value="clear">{t(slot==="layout"?"styleAssets.neutralLayout":"styleAssets.none")}</option>
+                  {leafRecords.filter(record=>record.style_type===slot).map(record=><option key={skillIdentity(record.ref)} value={JSON.stringify(record.ref)}>{record.name} · {record.ref.revision}</option>)}
+                </select>
+              </label>)}
+            </details>:null}
           </div>
         </div>,
         document.body,

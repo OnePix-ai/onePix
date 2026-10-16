@@ -60,7 +60,7 @@ it("constructs the four actual owners and toolkit without eagerly evaluating or 
   expect(f.host.repositories).toBe(f.sources.repositories);
   expect(f.host.owners.knowledge).toBe(f.sources.knowledge);
   const page = unwrapResource(await f.host.catalog.list(access, { scope: access.task_scope, kinds: [], query: "", lifecycle: "live", defaults_only: false, limit: 64 }));
-  expect(page.total_count).toBe(55); expect(f.calls).toEqual({ renders: 0, evaluation: 0, skills: 0 });
+  expect(page.total_count).toBe((await f.sources.inventory.headers()).length); expect(f.calls).toEqual({ renders: 0, evaluation: 0, skills: 0 });
   for (const kind of ["style", "knowledge", "memory", "skill"] as const) expect(f.host.toolkit.operations.some(operation => operation.id === `resources.${kind}.mutate`)).toBe(true);
   const ref = page.items.find(value => value.ref.id === "brief.outcome")!.ref;
   unwrapResource(await f.host.availability.ensure(access, ref));

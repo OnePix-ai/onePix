@@ -100,3 +100,4 @@ export {
   type WorkflowSubmission,
   type WorkflowSubmitRequest,
 } from "./workflow.js";
+export {styleExecutionCapabilitiesSchema,type StyleExecutionCapabilitiesV1} from "./style-execution.js";
