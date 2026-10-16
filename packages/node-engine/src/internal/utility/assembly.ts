@@ -1,3 +1,4 @@
+import {createDeferredFullPipelineCompositionPort} from "./composition/deferred-full-pipeline-port.js";
 import {PipelineRecipeOwner} from "./composition/pipeline-recipe-owner.js";
 import {createProductEntryAssemblyDiagnostic} from "./product-entry-assembly-diagnostic.js";
 import {readNativeWorkspaceRegistration} from "@onepix/persistence";
@@ -750,23 +751,7 @@ let productionPhasePort: import("@onepix/application").ProductionPhasePort | und
 let fullPipelineCompositionPort: import("@onepix/pipelines").FullPipelineCompositionPort | undefined;
 const standard = createUtilityStandardServices({
   productionPhase:{resolveProduction(input,signal){if(!productionPhasePort?.resolveProduction)throw Error("Production phase host is not initialized");return productionPhasePort.resolveProduction(input,signal);},prepare(input,signal){if(!productionPhasePort)throw Error("Production phase host is not initialized");return productionPhasePort.prepare(input,signal);},reconcile(checkpoint,signal){if(!productionPhasePort)throw Error("Production phase host is not initialized");return productionPhasePort.reconcile(checkpoint,signal);}},
-  composition: {
-    prepare(taskId, signal) {
-      if (!fullPipelineCompositionPort?.prepare) throw Error("Original-run style preparation is not initialized");
-      return fullPipelineCompositionPort.prepare(taskId, signal);
-    },
-    materialize(request, signal) {
-      if (!fullPipelineCompositionPort?.materialize) throw Error("Original-run materialization is not initialized");
-      return fullPipelineCompositionPort.materialize(request, signal);
-    },
-    verifyPublication(request, signal) {
-      if (!fullPipelineCompositionPort?.verifyPublication) throw Error("Original-run publication verifier is not initialized");
-      return fullPipelineCompositionPort.verifyPublication(request, signal);
-    },
-    compose(request, signal) {
-    if (!fullPipelineCompositionPort) throw Error("Original-run composition host is not initialized");
-    return fullPipelineCompositionPort.compose(request, signal);
-  } },
+  composition:createDeferredFullPipelineCompositionPort(()=>fullPipelineCompositionPort),
   artifactManifest,
   artifactStore,
   bundleLoader,
