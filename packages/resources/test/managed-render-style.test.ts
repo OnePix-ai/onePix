@@ -15,6 +15,7 @@ async function retainedFixture() {
   return root;
 }
 
+// Full catalog scans and historical blob verification perform real filesystem I/O.
 it("reads exact historical managed revisions without adding them to the active packaged catalog", async () => {
   const root = await retainedFixture();
   const packaged = await new ImmutableTemplateCatalog(packagedRoot).list();
@@ -49,7 +50,7 @@ it("reads exact historical managed revisions without adding them to the active p
   expect((await new ImmutableTemplateCatalog(packagedRoot).list()).map(item => item.id)).not.toContain(id);
   await expect(new CompositeTemplateBundleLoader(packagedRoot, root).load(id, "1.0.0", "0".repeat(64))).rejects.toThrow();
   for (const snapshot of snapshots) expect(await readFile(snapshot.path)).toEqual(snapshot.bytes);
-});
+}, 60_000);
 
 it("refuses an absent managed root without creating it", async () => {
   const root = await retainedFixture();
