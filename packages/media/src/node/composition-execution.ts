@@ -34,10 +34,15 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
   if (canonical(freshSources) !== canonical(job.sources)) throw new CompositionError("SOURCE_TIMING", job.sources.map(source => source.original.id), "Source evidence differs from fresh decoded snapshots");
   const rasters = new Map<string, string>(); const rasterEvidence: CompositionEvidence["rasters"][number][] = [];
   for (const scene of job.scenes) for (const plane of scene.layers) {
-    if (plane.kind !== "raster") continue;
+    if (plane.kind !== "raster" && plane.kind!=="image") continue;
     const snapshot = await io.snapshot(plane.artifact);
     sourceBytes += snapshot.bytes.byteLength;
     if (sourceBytes > compositionLimits.maxAggregateInputBytes) throw new CompositionError("LIMIT", [plane.id], "Aggregate input bytes exceed 256 MiB");
+    if(plane.kind==="image"){
+      const decoded=await inspectCompositionMedia(io,snapshot.path,snapshot.bytes);
+      if(decoded.evidence.kind!=="image")throw new CompositionError("MISSING_CONTENT",[plane.id],"Image layer must decode to a single still image");
+      rasters.set(plane.id,decoded.visual_path??snapshot.path);rasterEvidence.push({id:plane.id,artifact:plane.artifact,revision:0});continue;
+    }
     const png = inspectPng(snapshot.bytes, { ...job.output_spec, maxBytes: mediaLimits.maxPngBytes });
     if (!png.hasAlpha) throw new CompositionError("TEXT_EVIDENCE", [plane.id], "Raster plane must contain actual transparency");
     if (plane.text) {

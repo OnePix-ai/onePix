@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, snapshotResourceAccessContext, snapshotResourceOwnerInput } from "@onepix/application";
-import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceRevisionRefSchema, sha256Schema, styleSourceBodySchema, type ResourceRef } from "@onepix/domain";
+import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceRevisionRefSchema, sha256Schema, styleSourceBodySchema, resourceAttachmentRefSchema, type ResourceRef } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
 import { compositionSceneSchema, type CompositionScene } from "@onepix/media";
-import { prepareStyleScene, styleSceneInputSchema } from "@onepix/resources/node";
+import { type StyleImageLoader, prepareStyleScene, styleSceneInputSchema } from "@onepix/resources/node";
 import { StylePlaneRenderService, type AuthorizedStylePlane, type StylePlaneRenderServiceOptions, type StylePlaneRenderResult } from "./style-render-service.js";
 
 const intentSchema = z.object({ budget_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u), shot_id: z.string().min(1).max(128) }).strict();
@@ -12,19 +12,21 @@ const workSchema = z.object({ id: z.string().min(1).max(128), revision: z.number
 const timingSchema = z.object({ start_frame: z.number().int().nonnegative(), duration_frames: z.number().int().min(1).max(3600) }).strict();
 const timingsSchema = z.object({ title: timingSchema.optional(), caption: timingSchema.optional() }).strict();
 const manifestSchema = z.object({
-  schema_version: z.literal(1), budget_id: intentSchema.shape.budget_id, work: workSchema, style: resourceRevisionRefSchema,
+  schema_version: z.literal(1),companion_policy:z.literal("brand-layout-companion-1").optional(), budget_id: intentSchema.shape.budget_id, work: workSchema, style: resourceRevisionRefSchema,
   media_source: artifactRefSchema, output: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }).strict(),
   scene: compositionSceneSchema,
+  images:z.array(z.object({file:resourceAttachmentRefSchema,record:artifactRecordSchema}).strict()).max(1).optional(),
   planes: z.array(z.object({ id: z.string().min(1).max(128), record: artifactRecordSchema, host_receipt_ref: resourceRefSchema, request_ref: resourceRefSchema }).strict()).max(2),
 }).strict();
 export type StyleSceneIntent = z.infer<typeof intentSchema>;
 export interface AuthorizedStyleScene extends Omit<AuthorizedStylePlane, "role" | "timing"> { readonly timings: z.infer<typeof timingsSchema> }
 export interface StyleSceneRenderServiceOptions extends Omit<StylePlaneRenderServiceOptions, "authority"> {
+  readonly images?:StyleImageLoader;
   readonly authority: { resolve(intent: StyleSceneIntent, signal: AbortSignal): Promise<AuthorizedStyleScene> };
 }
 export type StyleSceneRenderResult =
   | Extract<StylePlaneRenderResult, { status: "pending" }>
-  | { readonly status: "ready"; readonly scene: CompositionScene; readonly manifest_ref: ResourceRef; readonly render_receipts: z.infer<typeof manifestSchema>["planes"] };
+  | { readonly status: "ready"; readonly scene: CompositionScene; readonly manifest_ref: ResourceRef; readonly image_receipts?:readonly {id:string;record:z.infer<typeof artifactRecordSchema>}[]; readonly render_receipts: z.infer<typeof manifestSchema>["planes"] };
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
 
 /** A scene manifest proves source/ordered text-plane bindings; the media kernel still composes its pixels. */
@@ -61,6 +63,24 @@ export class StyleSceneRenderService {
       if (resource.mediaType !== "application/json") throw new Error("Style manifest must be original JSON");
       claimed = manifestSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(resource.bytes)));
     }
+    const imageLayers=new Map<string,unknown>(),imageProofs:NonNullable<z.infer<typeof manifestSchema>["images"]>=[];
+    for(const layer of prepared.layers){
+      if(layer.kind!=="logo")continue;
+      if(!this.#options.images)throw new Error("Style image byte loader is unavailable");
+      const loaded=await this.#options.images.load(value.context,layer.file.owner,layer.file,signal);
+      const path=`style-images/${layer.file.digest}.${layer.file.media_type==="image/png"?"png":layer.file.media_type==="image/jpeg"?"jpg":"webp"}`;
+      let record:z.infer<typeof artifactRecordSchema>|undefined;
+      if(claimed){
+        record=claimed.images?.find(image=>same(image.file,layer.file))?.record;
+        const expectedRecord=record;
+        const bytes=record&&await this.#options.artifacts.get(value.budget.task_id,record.path);
+        if(!record||record.path!==path||record.kind!=="image"||record.size!==loaded.bytes.length||record.sha256!==layer.file.digest||!bytes||createHash("sha256").update(bytes).digest("hex")!==layer.file.digest||!(await this.#options.artifacts.list(value.budget.task_id)).some(actual=>same(actual,expectedRecord)))throw Error("Original style image publication is unavailable");
+      }else record=await this.#options.artifacts.put({task_id:value.budget.task_id,kind:"image",path,bytes:loaded.bytes});
+      if(record.sha256!==layer.file.digest||record.size!==layer.file.byte_length)throw Error("Style image publication differs from the pinned attachment");
+      imageProofs.push({file:layer.file,record});
+      const {file:_file,kind:_kind,...geometry}=layer;
+      imageLayers.set(layer.id,{...geometry,kind:"image",artifact:{schema_version:1,id:`art_${layer.file.digest.slice(0,26)}`,task_id:value.budget.task_id,kind:"image",digest:layer.file.digest}});
+    }
     const rendered = new Map<string, Extract<StylePlaneRenderResult, { status: "ready" }>>();
     const planes = prepared.text_planes.map(plane => {
       const id = `style_plane_${createHash("sha256").update(canonicalCreationValue({ intent, role: plane.role })).digest("hex")}`;
@@ -92,15 +112,15 @@ export class StyleSceneRenderService {
     const scene = compositionSceneSchema.parse({
       shot_id: value.scene.shot_id, background: prepared.background,
       media: { rect: prepared.media.rect, fit: prepared.media.fit, position: prepared.media.position, corner_radius_px: prepared.media.corner_radius_px },
-      layers: prepared.layers.map(layer => layer.kind === "text" ? rendered.get(layer.role)!.plane : layer),
+      layers: prepared.layers.map(layer => layer.kind === "text" ? rendered.get(layer.role)!.plane : layer.kind==="logo"?imageLayers.get(layer.id):layer),
     });
     const manifest = manifestSchema.parse({
-      schema_version: 1, budget_id: intent.budget_id, work: value.work, style: value.profile.metadata.ref, media_source: value.scene.media, output: value.scene.output, scene,
+      schema_version: 1, budget_id: intent.budget_id, work: value.work, style: value.profile.metadata.ref, media_source: value.scene.media, output: value.scene.output, scene,...(prepared.companion_policy?{companion_policy:prepared.companion_policy}:{}),...(imageProofs.length?{images:imageProofs}:{}),
       planes: prepared.text_planes.map(plane => { const result = rendered.get(plane.role)!; return { id: result.plane.id, record: result.record, host_receipt_ref: result.host_receipt_ref, request_ref: result.request_ref }; }),
     });
     if (claimed && !same(claimed, manifest)) throw new Error("Style scene manifest differs from its original source or host receipts");
     const reference = expected ?? await this.#options.resources.putJson(value.budget.task_id, manifest, signal);
     signal.throwIfAborted();
-    return { status: "ready", scene, manifest_ref: reference, render_receipts: manifest.planes };
+    return { status: "ready", scene, manifest_ref: reference, render_receipts: manifest.planes,...(imageProofs.length?{image_receipts:scene.layers.flatMap(layer=>layer.kind==="image"?[{id:layer.id,record:imageProofs.find(proof=>proof.file.digest===layer.artifact.digest)!.record}]:[])}:{}) };
   }
 }

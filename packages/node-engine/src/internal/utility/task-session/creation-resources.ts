@@ -1,11 +1,12 @@
 import { skillInvocationSources } from "../resources/skill-invocation-sources.js";
 import { creationAppliedResourceProof, parseCreationAppliedResources, creationResourceSelectionIntentSchema, type CreationResourceSelectionIntent, type CreationAppliedResourceV1, type CreationResourceContextIssue } from "@onepix/agent-contracts";
-import { ResourceOwnerError, canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionV1, type ResourceOwnedRevision, type TaskSessionStore, type ResourceAccessContext } from "@onepix/application";
+import { ResourceOwnerError, readStyleDependencies, canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionV1, type ResourceOwnedRevision, type TaskSessionStore, type ResourceAccessContext } from "@onepix/application";
 import { currentTaskComposition, styleSelectionReferences, type StyleSelection, type TaskSourceSelections, type ResourceScope, type ResourceRevisionRef, sameResourceRevision, taskSessionSchema, type TaskSessionV1, type CreationStage, type CreationResourceSource } from "@onepix/domain";
 import { TaskBoundSkillRuntime, SkillResourceOwner, ResourceSelectionResolver, type SkillRuntimeGrants, CreationResourceSourceReader, CREATION_RESOURCE_DEFAULT_PURPOSE, knowledgeResourceBodySchema } from "@onepix/library-management";
 import type { createDesktopCreationResourceSources } from "../resources/sources.js";
 import { z } from "zod";
 import { resourceRevisionRefSchema, sha256Schema, sameResourceScope } from "@onepix/domain";
+import { resolveStyleSelection, styleComponentTypes, styleSourceRevisionSchema, type StyleSourceRevision, type CreationDocumentV1 } from "@onepix/domain";
 const trialSourceSchema=z.object({trial_id:z.string().min(1).max(128).regex(/^trial_[a-zA-Z0-9_-]+$/u),candidate_ref:resourceRevisionRefSchema.refine(ref=>ref.kind==="skill"),state_revision:z.number().int().nonnegative(),page_digest:sha256Schema}).strict();
 export interface CreationResourceBoundary {
   /** Trusted pre-runtime pinning never adopts executable method pages. */
@@ -38,7 +39,7 @@ export interface CreationResolvedResources {
   readonly styleSelection?: StyleSelection;
 }
 /** Pins only exact Style revisions already resolved by the trusted creation source reader. */
-export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[], exactPins:readonly ResourceRevisionRef[]=[], root?:ResourceRevisionRef){
+export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[], exactPins:readonly ResourceRevisionRef[]=[], root?:ResourceRevisionRef):CreationDocumentV1["resource_bindings"]{
   if(root){const dependencies=[...exactPins,...pages.filter(page=>page.ref.kind==="style").map(page=>page.ref)].filter(ref=>!sameResourceRevision(root,ref));return [{ref:root,...(dependencies.length?{dependencies:dependencies.filter((ref,i)=>dependencies.findIndex(other=>sameResourceRevision(other,ref))===i)}:{})}];}
   const seen=new Set<string>();
   return [...exactPins,...pages.filter(page=>page.ref.kind==="style").map(page=>page.ref)].flatMap(ref=>{
@@ -47,6 +48,50 @@ export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[]
     seen.add(key);
     return [{ref}];
   });
+}
+/** The original readiness receipt pins the derived closure; intent pins its root and explicit inputs. */
+export function creationStyleBindingsCoverIntent(actual:CreationDocumentV1["resource_bindings"],intent:CreationResourceSelectionIntent):boolean {
+ const refs=intent.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]).concat(intent.rendering_fallback?[intent.rendering_fallback]:[]);
+ const expected=creationStyleBindings([],refs,intent.style_root);
+ return actual.length===expected.length&&expected.every(binding=>actual.some(value=>!value.target_shot_id&&sameResourceRevision(value.ref,binding.ref)&&(binding.dependencies??[]).every(ref=>value.dependencies?.some(pin=>sameResourceRevision(pin,ref)))));
+}
+/** A fresh style choice replaces the previous resolved components atomically with its root. */
+export function rebindCreationStyles(document:CreationDocumentV1, ready:CreationResolvedResources):CreationDocumentV1 {
+  const bindings=creationStyleBindings(ready.pages,ready.stylePins,ready.styleRoot);
+  const previous=document.resource_bindings.filter(binding=>!binding.target_shot_id&&binding.ref.kind==="style");
+  const unchanged=previous.length===1&&bindings.length===1&&sameResourceRevision(previous[0]!.ref,bindings[0]!.ref);
+  const {style_selection:oldSelection,...rest}=document;
+  const selection=ready.styleSelection??(unchanged?oldSelection:undefined);
+  return {...rest,resource_bindings:bindings,...(selection?{style_selection:selection}:{})};
+}
+export function retainedCreationStyleRoot(previous:TaskSessionV1,next:TaskSessionV1,document:CreationDocumentV1):ResourceRevisionRef|undefined {
+  const before=currentTaskComposition(previous.agent_composition)?.source_selections.style;
+  const after=currentTaskComposition(next.agent_composition)?.source_selections.style;
+  if(canonicalCreationValue(before??null)!==canonicalCreationValue(after??null))return;
+  const roots=document.resource_bindings.filter(binding=>binding.ref.kind==="style"&&!binding.target_shot_id);
+  return roots.length===1?roots[0]!.ref:undefined;
+}
+/** Exact read-only closure. No preview dispatch, current-default lookup or source mutation. */
+export async function resolveCreationStylePins(host:Awaited<ReturnType<typeof createDesktopCreationResourceSources>>,access:ResourceAccessContext,root:ResourceRevisionRef,selection?:StyleSelection) {
+  const sources:StyleSourceRevision[]=[];
+  const read=async(ref:ResourceRevisionRef)=>{
+    const prior=sources.find(value=>sameResourceRevision(value.metadata.ref,ref));if(prior)return prior;
+    const source=unwrapResource(await host.repositories.style.readRevision(access,ref));
+    if(!source||!sameResourceRevision(source.metadata.ref,ref))throw Error("creation_style_exact_source_missing");
+    const parsed=styleSourceRevisionSchema.parse(source);sources.push(parsed);
+    for(const leaf of await readStyleDependencies(access,parsed,host.repositories.style))if(!sources.some(value=>sameResourceRevision(value.metadata.ref,leaf.metadata.ref)))sources.push(leaf);
+    return parsed;
+  };
+  const source=await read(root),choice=selection??{schema_version:1 as const,preset:{...root,kind:"style" as const}};
+  for(const ref of styleSelectionReferences(choice))await read(ref);
+  if(source.body.schema_version===1)return {styleSelection:choice,stylePins:sources.map(value=>value.metadata.ref)};
+  const neutral=(await host.inventory.headers()).find(value=>value.metadata.ref.id==="onepix-neutral.layout")?.metadata.ref;
+  if(!neutral)throw Error("creation_style_neutral_missing");
+  const resolved=resolveStyleSelection({selection:choice,neutral,assets:sources.map(value=>({ref:value.metadata.ref,body:value.body}))});
+  const components=(slots:typeof resolved.task)=>Object.fromEntries(styleComponentTypes.map(slot=>[slot,slots[slot].ref?{...slots[slot].ref,kind:"style" as const}:null]));
+  const pinned:StyleSelection={...choice,components:components(resolved.task),...(choice.shots?{shots:resolved.shots.map(shot=>({shot_id:shot.shot_id,components:components(shot.slots)}))}:{})};
+  for(const ref of styleSelectionReferences(pinned))await read(ref);
+  return {styleSelection:pinned,stylePins:sources.map(value=>value.metadata.ref)};
 }
 /** Old document/Skill V1 names cannot prove a typed owner identity. Preserve them for reselection. */
 export function requireResolvedCreationSelections(task: TaskSessionV1): void {
@@ -131,6 +176,7 @@ export async function loadCreationResourceGuidance(input: {
   const reader = new CreationResourceSourceReader({ toolkit: host.toolkit, bytesDigest: host.bytesDigest });
   const pages: CreationAppliedResourceV1[] = [], diagnostics: CreationResourceContextIssue[] = [];
   const stylePins: ResourceRevisionRef[] = [];
+  let resolvedRoot:ResourceRevisionRef|undefined;
   const selections: { request: import("@onepix/library-management").ResourceSelectionRequest; ref: CreationAppliedResourceV1["ref"] }[] = [];
   const readiness=input.readiness?creationResourceSelectionIntentSchema.parse(input.readiness):undefined;
   const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
@@ -171,6 +217,7 @@ export async function loadCreationResourceGuidance(input: {
     }
     if (!choice.value) continue;
     const ref = choice.value.ref;
+    if(kind==="style"&&!resolvedRoot)resolvedRoot=ref;
     if(kind==="skill"){
       const structural=new SkillResourceOwner({...host.ownerDependencies.skill,files:host.files,bytesDigest:host.bytesDigest,runtime:{snapshot:async()=>{throw Error("Structural Skill read cannot resolve invocation authority");}}});
       if(input.purpose==="selection"){
@@ -238,5 +285,8 @@ export async function loadCreationResourceGuidance(input: {
   await check();
   // Also exercise the shared text-free contract here; journal/admission use precisely this conversion.
   pages.forEach(creationAppliedResourceProof);
-  return { pages: parseCreationAppliedResources(pages), diagnostics:[...new Set(diagnostics)], stylePins, ...(readiness?.style_root ? {styleRoot:readiness.style_root}:{}), ...(readiness?.style_selection ? {styleSelection:readiness.style_selection}:{} ) };
+  const root=readiness?.style_root??resolvedRoot;
+  const pinned=root&&!omittedStyles.has(canonicalCreationValue(root))?await resolveCreationStylePins(host,access,root,readiness?.style_selection??explicit.style):undefined;
+  await check();
+  return { pages: parseCreationAppliedResources(pages), diagnostics:[...new Set(diagnostics)], stylePins:pinned?.stylePins??stylePins, ...(root?{styleRoot:root}:{}), ...(pinned?{styleSelection:pinned.styleSelection}:{} ) };
 }

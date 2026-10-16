@@ -56,3 +56,10 @@ describe("typed style assets", () => {
     expect(styleParameterEffects({ ...defaultStyleLayout, mode: "fixed" }).find(effect => effect.path === "layout.composition.density")?.state).toBe("not-applicable");
   });
 });
+
+it("describes every editable parameter family with units, consumer and local invalidation",()=>{
+ const effects=styleParameterEffects(defaultStyleLayout);
+ for(const path of ["layout.composition.text_align","layout.media.fit","layout.typography.title_size_px","layout.typography.panel.height","layout.decorations.*.opacity","layout.logo.region","brand.fonts","brand.logo","art.lighting","art.reference_images","camera.motion","camera.transition"]){
+  expect(effects.find(effect=>effect.path===path),path).toMatchObject({consumer:expect.any(String),unit:expect.any(String),invalidation:expect.any(String),evidence:expect.any(String)});
+ }
+});

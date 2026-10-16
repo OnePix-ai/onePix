@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { canonicalCreationValue, resourceOwnerResult, snapshotResourceOwnerInput, unwrapResource, type ArtifactStore, type ResourceMutationContext, type ResourceOwnedRevision, type ResourceProjectionOutcome, type ResourceResult } from "@onepix/application";
-import { isoDateTimeSchema, resourceOperationIdSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceScopeSchema, styleSourceBodySchema, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
+import { isoDateTimeSchema, resourceOperationIdSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceScopeSchema, styleSourceBodySchema, type StylePreviewCase,type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRepresentativeManifestSchema, type StyleRepresentativeProjectionPort } from "@onepix/library-management";
 import type { FileStylePreviewTaskOwner, TaskResourceStore } from "@onepix/persistence";
 import type { VerifiedFfmpegRuntime } from "@onepix/media/node";
@@ -63,6 +63,9 @@ export class StyleRepresentativeProjectionService implements StyleRepresentative
     if(!same(manifest.video,{artifact:publication.video.artifact,record:publication.video.record})||!same(manifest.thumbnail,{artifact:publication.thumbnail.artifact,record:publication.thumbnail.record,width:publication.thumbnail.image.width,height:publication.thumbnail.image.height}))throw Error("style_original_media_manifest_mismatch");
     signal.throwIfAborted();
     return prepared.admission;
+  }
+  forCase(sample:StylePreviewCase,taskOwner:Pick<FileStylePreviewTaskOwner,"ensure"|"complete">){
+    return new StyleRepresentativeProjectionService({...this.#options,owner:this.#options.owner.forCase(sample,taskOwner),taskOwner});
   }
   reconcile(context: ResourceMutationContext, source: ResourceOwnedRevision<StyleSourceBody>, signal = new AbortController().signal): Promise<ResourceResult<ResourceProjectionOutcome>> {
     return resourceOwnerResult(async () => {

@@ -1,5 +1,5 @@
 import {pipelineProducedInputEvidenceSchema} from "@onepix/application";
-import {continuityGenerationOutcomeSchema, resolvedStylePlanSchema} from "@onepix/application";
+import {styleLocalEffectsReportSchema,continuityGenerationOutcomeSchema, resolvedStylePlanSchema} from "@onepix/application";
 import {productionPlanSchema} from "@onepix/application";
 import { productionPhaseResultSchema } from "@onepix/application";
 import {
@@ -138,6 +138,7 @@ const rawAssetBasedArtifactInventoryItemSchema = z.object({
   probe: normalizedProbeSchema.optional(),
   source_receipt: resourceRefSchema.optional(),
   generation_proof:pipelineProducedInputEvidenceSchema.shape.proof.optional(),
+  style_receipt:resourceRefSchema.optional(),
   effect_source: resourceRefSchema.optional(),
   generation_inputs: z.array(artifactRefSchema).max(8).optional(),
 }).strict().superRefine((value, context) => {
@@ -192,7 +193,7 @@ const rawAssetBasedContextSchema = z.object({
   prepared_recipes: z.array(z.object({ target_shot_id: z.string().nullable(), recipe: creationShotRecipeSchema }).strict()).optional(),
   prepared_style: resourceRevisionRefSchema.refine(ref => ref.kind === "style").optional(),
   production_preparation: productionPhaseResultSchema.optional(),
-  composition: z.object({ document: creationDocumentSchema, owner_id: z.string().min(1), receipt_ref: resourceRefSchema, work_ref: resourceRefSchema }).strict().optional(),
+  composition: z.object({style_effects:styleLocalEffectsReportSchema.optional(), document: creationDocumentSchema, owner_id: z.string().min(1), receipt_ref: resourceRefSchema, work_ref: resourceRefSchema }).strict().optional(),
   analyzed_assets: analyzedAssetsSchema,
   final_probe: normalizedProbeSchema.nullable(),
   final_video: videoArtifactSchema.nullable(),

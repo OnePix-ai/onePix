@@ -91,6 +91,7 @@ export interface AssetBasedPlanningRuntime {
 
 export interface AssetBasedPublishedArtifact {
   readonly artifact: ArtifactRef;
+  readonly style_receipt?:ResourceRef|undefined;
   readonly generation_proof?: import("@onepix/application").PipelineProducedInputEvidence["proof"] | undefined;
   readonly path: RelativeArtifactPath;
   readonly size: number;

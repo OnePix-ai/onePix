@@ -2,7 +2,7 @@ import { skillInvocationSources } from "./skill-invocation-sources.js";
 import { type ArtifactStore, type ResourceAccessContext, type ResourceMutationContext } from "@onepix/application";
 import { MemoryResourceOwner, SkillResourceOwner, TaskBoundSkillRuntime, StyleResourceOwner, createResourceToolkit, type SkillEvaluationPort, type SkillRuntimeGrants } from "@onepix/library-management";
 import { FileCompositionExecutionStore, FileCreationJournalStore, FileTaskSessionStore, FileStylePreviewTaskOwner, FileStyleRenderAttemptStore, FileSystemResourceAvailabilityStore, type ProjectRepository, type TaskResourceStore } from "@onepix/persistence";
-import { ContentAddressedBlobStore, ImmutableTemplateBundleLoader, StyleFontLoader, StylePlanePublisher, StyleSourceValidator } from "@onepix/resources/node";
+import { ContentAddressedBlobStore, ImmutableTemplateBundleLoader, StyleImageLoader, StyleFontLoader, StylePlanePublisher, StyleSourceValidator } from "@onepix/resources/node";
 import type { VerifiedFfmpegRuntime } from "@onepix/media/node";
 import { StyleRepresentativeSceneOwner } from "../media/style-representative-owner.js";
 import { StyleRepresentativeProjectionService } from "../media/style-representative-projection.js";
@@ -80,7 +80,7 @@ export function createDesktopStyleResourceServices(options: DesktopStyleResource
   const render = new TemplateRenderService({ bridge: options.bridge, ids: options.ids, bundleLoader: new ImmutableTemplateBundleLoader(options.managedPlaneRoot) });
   const projections = new StyleRepresentativeProjectionService({
     owner: sceneOwner, taskOwner, artifacts: options.artifacts, resources: options.resources, clock: options.clock,
-    scene: { fonts, publisher: new StylePlanePublisher(options.managedPlaneRoot), render, attempts: new FileStyleRenderAttemptStore(options.root) },
+    scene: { images:new StyleImageLoader(inventory.files), fonts, publisher: new StylePlanePublisher(options.managedPlaneRoot), render, attempts: new FileStyleRenderAttemptStore(options.root) },
     execution: { store: new FileCompositionExecutionStore(options.root), runtime: options.runtime, utilityRoot: options.utilityRoot },
   });
   const owner = new StyleResourceOwner({ ...style, files: inventory.files, bytesDigest, validation: new StyleSourceValidator({ files: inventory.files, fonts, styles: style.repository }), projections: {

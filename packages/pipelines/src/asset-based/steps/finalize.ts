@@ -43,7 +43,7 @@ export async function finalizeAssetBased(
     await services.composition.verifyPublication({
       task_id: context.task_id, pipeline_id: "asset-based", document: context.composition!.document,
       publication: { artifact: context.final_video!, path: finalItem.path, size: finalItem.size_bytes, probe: context.final_probe!,
-        owner_id: context.composition!.owner_id, receipt_ref: context.composition!.receipt_ref, work_ref: context.composition!.work_ref },
+        ...(context.composition!.style_effects?{style_effects:context.composition!.style_effects}:{}),owner_id: context.composition!.owner_id, receipt_ref: context.composition!.receipt_ref, work_ref: context.composition!.work_ref },
     }, signal);
   } catch (error) {
     if (isCancellation(error, signal)) throw cancellationError();
@@ -63,6 +63,7 @@ export async function finalizeAssetBased(
       final_video: context.final_video,
       frame_count: context.storyboard!.frames.length,
       media_summary: context.final_probe,
+      ...(context.composition?.style_effects?{style_effects:context.composition.style_effects}:{}),
       size_bytes: finalItem.size_bytes,
     },
     status: "completed",

@@ -9,6 +9,8 @@ import { textSkillPreDemandIssues } from "./text-skill-evaluator.js";
 import type { createDesktopCreationResourceSources } from "./sources.js";
 type Sources = Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
 interface Input {
+  readonly previewCases?:import("./style-preview-cases.js").DesktopStylePreviewCases;
+  readonly previewSignal?:AbortSignal;
   readonly host: Sources;
   readonly prepareSystem?: (ref: import("@onepix/domain").ResourceRevisionRef) => Promise<void>;
 
@@ -48,6 +50,11 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
   };
   const scope = context.task_scope;
   switch (action.kind) {
+    case "prepare_style_preview":{
+      if(!input.previewCases)throw new ResourceOwnerError("unsupported_capability","Local preview case owner is unavailable");
+      const prepared=await input.previewCases.prepare(context,action.ref,action.sample,input.previewSignal??new AbortController().signal,check);
+      return result({kind:"style_preview_preparation",ref:action.ref,sample:action.sample,...prepared});
+    }
     case "prepare_system": {
       requireOwnerScope(context,action.ref.scope);
       if(!host.inventory.isSystemId(action.ref.kind,action.ref.id)||!input.prepareSystem)throw new ResourceOwnerError("unsupported_capability","Protected preparation admission is unavailable");
@@ -192,6 +199,13 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
     }
     case "style_preview_media": {
       requireOwnerScope(context, action.ref.scope);
+      let manifest:import("zod").infer<typeof styleRepresentativeManifestSchema>;
+      if(action.sample){
+        if(!input.previewCases)throw new ResourceOwnerError("unsupported_capability","Local preview case reader is unavailable");
+        const cached=await input.previewCases.read(context,action.ref,action.sample,input.previewSignal??new AbortController().signal,check);
+        if(!cached)return result({kind:"style_preview_unavailable",state:"missing",issues:[]});
+        manifest=cached;
+      }else{
       const current = unwrapResource(await host.repositories.style.get(context, {kind:"style",id:action.ref.id,scope:action.ref.scope}));
       await check();
       const status = current?.state.status;
@@ -199,8 +213,9 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
       const resolved = await input.previewResources.resolve(status.projection.manifest_ref);
       await check();
       if (resolved.bytes.byteLength > 4 * 1024 * 1024) throw new ResourceOwnerError("validation_failed", "Style preview manifest exceeds its read limit");
-      const manifest = styleRepresentativeManifestSchema.parse(JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(resolved.bytes)));
+      manifest = styleRepresentativeManifestSchema.parse(JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(resolved.bytes)));
       if (!sameResourceRevision(manifest.admission.request.style, action.ref) || !sameResourceScope(manifest.admission.scope, action.ref.scope) || manifest.admission.task_id !== status.projection.manifest_ref.task_id) throw new ResourceOwnerError("dependency_conflict", "Style preview manifest belongs to another source");
+      }
       const media = (record: typeof manifest.video.record, purpose: "final_playback" | "frame_preview") => {
         const mediaType = record.path.endsWith(".mp4") ? "video/mp4" : record.path.endsWith(".png") ? "image/png" : record.path.endsWith(".webp") ? "image/webp" : record.path.endsWith(".jpg") || record.path.endsWith(".jpeg") ? "image/jpeg" : undefined;
         return historyMediaDescriptorSchema.parse({schema_version:1,task_id:record.task_id,path:record.path,digest:record.sha256,size:record.size,media_type:mediaType,purpose});

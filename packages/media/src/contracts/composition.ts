@@ -32,10 +32,14 @@ export const compositionShapePlaneSchema = z.object({
   border_color: z.string().regex(/^#[0-9A-F]{6}$/u), border_width_px: integer.max(61),
   corner_radius_px: integer.max(243),
 }).strict();
+export const compositionImagePlaneSchema = z.object({
+ kind:z.literal("image"),id,artifact:artifactRefSchema.refine(ref=>ref.kind==="image"),rect:compositionRectSchema,
+ fit:z.enum(["contain","cover"]),opacity:z.number().finite().min(0).max(1),corner_radius_px:integer.max(243),
+}).strict();
 export const compositionSceneSchema = z.object({
   shot_id: id, background: z.string().regex(/^#[0-9A-F]{6}$/u),
   media: z.object({ rect: compositionRectSchema, fit: z.enum(["cover", "contain"]), position: z.enum(["center", "top", "bottom"]), corner_radius_px: integer.max(243) }).strict(),
-  layers: z.array(z.union([z.object({ kind: z.literal("media") }).strict(), compositionRasterPlaneSchema, compositionShapePlaneSchema])).min(1).max(16),
+  layers: z.array(z.union([z.object({ kind: z.literal("media") }).strict(), compositionRasterPlaneSchema, compositionShapePlaneSchema, compositionImagePlaneSchema])).min(1).max(16),
 }).strict().refine(scene => scene.layers.filter(layer => layer.kind === "media").length === 1, "A scene needs exactly one media plane");
 export type CompositionScene = z.infer<typeof compositionSceneSchema>;
 const tick = z.string().regex(/^-?(?:0|[1-9][0-9]{0,18})$/u);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, readStyleDependencies, requireOwnerScope, snapshotResourceOwnerInput, unwrapResource, type ArtifactStore, type ResourceMutationContext, type ResourceOwnerRepository } from "@onepix/application";
-import { artifactRefSchema, creationDocumentSchema, isoDateTimeSchema, resourceOperationIdSchema, resourceRevisionRefSchema, resourceScopeSchema, type ArtifactRecord, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
+import { stylePreviewCaseSchema,type StylePreviewCase,artifactRefSchema, creationDocumentSchema, isoDateTimeSchema, resourceOperationIdSchema, resourceRevisionRefSchema, resourceScopeSchema, type ArtifactRecord, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRenderBudgetSchema, type StylePreviewTaskAdmission } from "@onepix/library-management";
 import { mediaLimits } from "@onepix/media";
 import type { FileStylePreviewTaskOwner, TaskResourceStore } from "@onepix/persistence";
@@ -21,6 +21,13 @@ const sourcePolicy = Object.freeze({
   },
   thumbnail: { frame: 0, width: 360, height: 640, fit: "contain" as const },
 });
+export function stylePreviewSourcePolicy(sample?:StylePreviewCase){
+ if(!sample)return structuredClone(sourcePolicy);
+ const selected=stylePreviewCaseSchema.parse(sample),output=selected.aspect==="9:16"?{width:1080,height:1920}:selected.aspect==="16:9"?{width:1920,height:1080}:{width:1080,height:1080};
+ const content=selected.id==="human-short"?{title:"山河 · 一素",caption:"光影之间，看见故事。",source:{digest:"000e1652c59a7e18d26b57c2c3150913e2aedc14513d3770b5565b0e1c0648f3",bytes:71304,media_type:"image/webp",expectation:{kind:"image",width:960,height:1200,orientation:1,pixel_digest:"0a9b2090bf999309dfbb225281013ac243f83d554bdc1cf176bb1fb9a8611dce"}}}:selected.id==="scene-long-zh"?{title:"桌边的一个决定",caption:"两个人在同一间房里交谈，窗外的光缓缓移动。镜头保持人物、服装与空间关系，较长的中文字幕用来检查断行、安全区和实际溢出。",source:{digest:"542672ea26a75fb82fad3808b471007c25114aa624a8e980199cf5a0b5469265",bytes:108170,media_type:"image/webp",expectation:{kind:"image",width:1280,height:720,orientation:1,pixel_digest:"76e74ce309fba7ef2acf288da146e4fc0de83b706c34a2659f18035a16f13667"}}}:{title:"SCENE 03 · 24 FPS",caption:"Two people. One room. 2026 / 10 / 16 — A quiet decision changes the story. Check wrapping, numbers, punctuation and the original safe area.",source:sourcePolicy.source};
+ const scale=Math.min(1,640/Math.max(output.width,output.height));
+ return {...structuredClone(sourcePolicy),...content,...output,id:`style-case-1:${selected.id}:${selected.aspect}`,duration_frames:180,thumbnail:{frame:0,width:Math.max(1,Math.round(output.width*scale)),height:Math.max(1,Math.round(output.height*scale)),fit:"contain" as const}};
+}
 const same = (a: unknown,b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
 const hashBytes = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -37,10 +44,12 @@ export interface StyleRepresentativeSceneOwnerOptions {
 /** Owns only the fixed representative scene; current project scenes use their creation admission. */
 export class StyleRepresentativeSceneOwner {
   readonly #options: StyleRepresentativeSceneOwnerOptions;
-  constructor(options: StyleRepresentativeSceneOwnerOptions) { this.#options = { ...options }; }
+  constructor(options: StyleRepresentativeSceneOwnerOptions,readonly sample?:StylePreviewCase) { this.#options = { ...options }; }
+  forCase(sample:StylePreviewCase,taskOwner:StyleRepresentativeSceneOwnerOptions["taskOwner"]){return new StyleRepresentativeSceneOwner({...this.#options,taskOwner},stylePreviewCaseSchema.parse(sample));}
 
   async ensure(rawContext: ResourceMutationContext, rawRef: unknown, signal: AbortSignal) {
     signal.throwIfAborted();
+    const sourcePolicy=stylePreviewSourcePolicy(this.sample);
     const context = snapshotResourceOwnerInput(rawContext, contextSchema);
     const ref = snapshotResourceOwnerInput(rawRef, resourceRevisionRefSchema);
     if (ref.kind !== "style") throw new Error("Representative scenes require a style source");
@@ -49,7 +58,7 @@ export class StyleRepresentativeSceneOwner {
     if (!profile) throw new Error("The exact saved style source is unavailable");
     const components = await readStyleDependencies(context, profile, this.#options.styles);
     const admission = unwrapResource(await this.#options.taskOwner.ensure(context, {
-      schema_version: 1, purpose: "representative", style: ref,
+      schema_version: 1, purpose: "representative", style: ref,...(this.sample?{sample:this.sample}:{}),
       scene_digest: hash({ policy: sourcePolicy, style: ref }),
       budget: { max_render_attempts: 4, max_duration_ms: 60_000 },
       media_budget: {
@@ -115,7 +124,7 @@ export class StyleRepresentativeSceneOwner {
         if (!same(value,document)) throw Error("style_original_work_mismatch");
         return documentRef;
       } },
-    });
+    },admission.request.sample);
     return reader.ensure(context,ref,signal);
   }
 

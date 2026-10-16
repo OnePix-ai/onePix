@@ -33,3 +33,30 @@ it.each(["prompt", "artifact", "plan", "snapshot"])("does not publish an applied
   await expect(recordPipelineStyleExecution(h.options, h.call, new AbortController().signal)).rejects.toThrow();
   expect(h.reports).toEqual([]);
 });
+
+it("records animation guidance using the original asset strategy and narration fallback",async()=>{
+ const h=fixture(),selection=h.request.selection;
+ const original_request={...h.checkpoint.original_request,pipeline_id:"asset-based",input:{}};
+ const bytes=Buffer.from("verified provider image bytes"),digest=createHash("sha256").update(bytes).digest("hex");
+ const artifact=artifactRefSchema.parse({...h.call.artifact,kind:"video",digest});
+ const raw=stylePlanInputFixture();raw.request_digest=stylePlanDigest(original_request);
+ const plan=buildResolvedStylePlan({...raw,shots:[{id:"shot-1",kind:"video",existing:false,locked:false}]},stylePlanDigest);
+ const checkpoint={...h.checkpoint,original_request,request_sha256:raw.request_digest,context:{...h.checkpoint.context,resolved_style_plan:plan,storyboard:null,scenes:[{narrations:["First.","Second."]}],input:{animation:{mode:"provider",selection},authoring:undefined}}};
+ const options={...h.options,checkpoints:{load:async()=>checkpoint},artifacts:{list:async()=>[{schema_version:1,task_id:h.call.task_id,kind:"video",path:"frames/video.mp4",sha256:digest,size:bytes.length,created_at:"2026-10-16T00:00:00Z"}],get:async()=>bytes}} as unknown as DesktopPipelineRunCompositionPortOptions;
+ await recordPipelineStyleExecution(options,{...h.call,artifact,plan_digest:plan.digest,request_kind:"video",request:{...h.request,prompt:compileStylePrompt("First. Second.",plan,"shot-1"),parameters:{duration_seconds:2}}},new AbortController().signal);
+ expect(h.reports[0]).toMatchObject({artifact,visual_assessment:"not-assessed"});
+});
+
+it("reports local execution only from a verified composition and leaves visual quality unassessed",async()=>{
+ const {localStyleExecutionReport}=await import("../../../../packages/node-engine/src/internal/utility/composition/style-local-effects.js");
+ const {creationFixture}=await import("../../../../packages/application/test/creation-fixture.js"),{applyResolvedStylePlan}=await import("@onepix/application");
+ const input=stylePlanInputFixture();const doc=creationFixture();doc.resource_bindings=[];
+ const plan=buildResolvedStylePlan({...input,shots:doc.shots.map(shot=>({id:shot.id,kind:"image",existing:false,locked:false}))},stylePlanDigest),document=applyResolvedStylePlan(doc,plan);
+ const h=fixture(),receipt=resourceRefSchema.parse({schema_version:1,id:`res_${"z".repeat(26)}`,task_id:input.task_id,digest:"e".repeat(64)});
+ const result={binding:{document,task_id:input.task_id,scenes:doc.shots.map(shot=>({shot_id:shot.id,background:"#000000",media:{rect:{x:0,y:0,width:1080,height:1920},fit:"cover",position:"center",corner_radius_px:0},layers:[{kind:"media"}]}))},receipt_ref:receipt,video:{artifact:{...h.call.artifact,kind:"video"},evidence:{work:{id:doc.id,revision:doc.revision}}}};
+ const report=localStyleExecutionReport(plan,document,result as unknown as Parameters<typeof localStyleExecutionReport>[2]);
+ expect(report).toMatchObject({plan_digest:plan.digest,composition_receipt:receipt,visual_assessment:"not-assessed"});
+ expect(report.shots[0]?.effects).toContainEqual(expect.objectContaining({path:"layout",execution:"applied",mechanism:"local-render"}));
+ expect(report.shots[0]?.effects).toContainEqual(expect.objectContaining({path:"art.medium",execution:"pending"}));
+ expect(()=>localStyleExecutionReport(plan,{...document,style_selection:{schema_version:1}},result as unknown as Parameters<typeof localStyleExecutionReport>[2])).toThrow();
+});

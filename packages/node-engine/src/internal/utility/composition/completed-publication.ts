@@ -4,12 +4,12 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, compositionAdmissionSchema, compositionOriginSchema, compositionPreparedScenesSchema, compositionRequestSchema, type CreationCompositionAdmission, type CompositionExecutionBinding } from "@onepix/application";
 import { creationAdmissionSchema, type CreationAdmissionV1 } from "@onepix/agent-contracts";
-import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionRefSchema, sha256Schema, templateBundleRefSchema, type ResourceRef } from "@onepix/domain";
+import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionRefSchema,resourceAttachmentRefSchema, sha256Schema, templateBundleRefSchema, type ResourceRef } from "@onepix/domain";
 import { compositionSceneSchema, compositionSourceEvidenceSchema, compositionTextMeasurementSchema, renderRequestSchema, renderTextMeasurementsSchema } from "@onepix/media";
 import { FsArtifactStore, FileCreationSessionStore, FileCreationResearchStore, FileCompositionExecutionStore, FileCompositionPreparationStore, FileCreationCompositionStore, FileStyleRenderAttemptStore, FsTaskStore, type TaskResourceStore } from "@onepix/persistence";
 import { creationCompositionInputSchema, creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
 import { standardArtifactInventoryItemSchema, assetBasedArtifactInventoryItemSchema } from "@onepix/pipelines/composition-sources";
-import { assertInventoryArtifactIdentity, compositionDigest } from "../media/creation-composition-authority.js";
+import { verifiedCompositionBytes, assertInventoryArtifactIdentity, compositionDigest } from "../media/creation-composition-authority.js";
 import type { CompositionExecutionService } from "../media/composition-execution-service.js";
 import { DesktopCreationTaskInitializer } from "../task-session/creation-task-initializer.js";
 import { DesktopCompositionPreparation } from "./preparation.js";
@@ -18,7 +18,8 @@ const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonical
 const requireSame = (a: unknown, b: unknown, name: string) => { if (!same(a, b)) throw Error(`Completed composition ${name} differs`); };
 const hashBytes = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const workSchema = z.object({ id: z.string(), revision: z.number().int().nonnegative(), digest: sha256Schema }).strict();
-const manifestSchema = z.object({ schema_version: z.literal(1), budget_id: z.string(), work: workSchema, style: resourceRevisionRefSchema, media_source: artifactRefSchema, output: z.object({ width: z.number(), height: z.number() }).strict(), scene: compositionSceneSchema,
+const manifestSchema = z.object({ schema_version: z.literal(1),companion_policy:z.literal("brand-layout-companion-1").optional(), budget_id: z.string(), work: workSchema, style: resourceRevisionRefSchema, media_source: artifactRefSchema, output: z.object({ width: z.number(), height: z.number() }).strict(), scene: compositionSceneSchema,
+  images:z.array(z.object({file:resourceAttachmentRefSchema,record:artifactRecordSchema}).strict()).max(1).optional(),
   planes: z.array(z.object({ id: z.string(), record: artifactRecordSchema, host_receipt_ref: resourceRefSchema, request_ref: resourceRefSchema }).strict()).max(2) }).strict();
 const captureSchema = z.object({ schema_version: z.literal(1), binding_digest: sha256Schema, request_ref: resourceRefSchema,
   host: z.object({ request_id: z.string(), correlation_id: z.string(), task_id: z.string(), bundle: templateBundleRefSchema, png_sha256: sha256Schema, renderer_id: z.literal("onepix.render-window"), renderer_version: z.literal("1") }).strict(),
@@ -91,7 +92,7 @@ export class DesktopCompletedCompositionPublication {
     const index = compositionPreparedScenesSchema.parse(await this.#preparation.store.getScenes(child.id));
     requireSame([index.id, index.preparation_digest, index.admission_digest], [child.id, compositionDigest(preparation), childDigest], "scene index parent");
     await this.#scenes(child, binding, index.manifests, signal);
-    const inputs = [...binding.sources.map(value => z.object({ artifact: artifactRefSchema }).parse(value).artifact), ...binding.scenes.flatMap(value => compositionSceneSchema.parse(value).layers.flatMap(plane => plane.kind === "raster" ? [plane.artifact, ...(plane.text ? [plane.text.measurement_ref] : [])] : []))];
+    const inputs = [...binding.sources.map(value => z.object({ artifact: artifactRefSchema }).parse(value).artifact), ...binding.scenes.flatMap(value => compositionSceneSchema.parse(value).layers.flatMap(plane => plane.kind === "raster" ? [plane.artifact, ...(plane.text ? [plane.text.measurement_ref] : [])] : plane.kind==="image"?[plane.artifact]:[]))];
     requireSame(binding.inputs, [...new Map(inputs.map(ref => [canonicalCreationValue(ref), ref])).values()], "original granted refs");
     const metadata = await this.#tasks.loadMetadata(parent.task_id);
     if (!metadata || metadata.status !== "completed" || metadata.task_id !== parent.task_id || metadata.created_at !== original.run.created_at) throw Error("Completed composition original metadata missing");
@@ -167,6 +168,13 @@ export class DesktopCompletedCompositionPublication {
       if (!source) throw Error("Completed composition scene source missing");
       const { path: _path, ...media } = source.intended;
       requireSame([manifest.budget_id, manifest.work, manifest.style, manifest.media_source, manifest.output, manifest.scene], [budget.id, { id: child.document.id, revision: child.document.revision, digest: binding.work_ref.digest }, pin.ref, media, { width: child.output.width, height: child.output.height }, scene], "historical scene binding");
+      const images=scene.layers.filter(layer=>layer.kind==="image");
+      if(images.length!==(manifest.images?.length??0))throw Error("Completed composition image proof count differs");
+      for(const image of images){
+        const proof=manifest.images?.find(value=>value.file.digest===image.artifact.digest);
+        if(!proof||proof.record.sha256!==image.artifact.digest||proof.file.byte_length!==proof.record.size)throw Error("Completed composition image source differs");
+        await verifiedCompositionBytes(new FsArtifactStore(this.#options.tasksRoot,{now:()=>new Date()}),image.artifact,proof.record,signal);
+      }
       const rasters = scene.layers.filter(layer => layer.kind === "raster");
       const roles = text.roles;
       if (manifest.planes.length !== rasters.length || rasters.length !== roles.length || !same(rasters.map(plane => plane.text?.measurement.role ?? "").sort(), [...roles].sort())) throw Error("Completed composition original text planes differ");

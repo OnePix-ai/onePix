@@ -868,9 +868,9 @@ function validateJobTask(job: MediaJob, taskId: TaskId): void {
     case "detectSceneCuts":references.push(job.video);break;
     case "composition":
       references.push(...job.sources.map(source => source.artifact));
-      for (const scene of job.scenes) for (const plane of scene.layers) if (plane.kind === "raster") {
+      for (const scene of job.scenes) for (const plane of scene.layers) if (plane.kind === "raster"||plane.kind==="image") {
         references.push(plane.artifact);
-        if (plane.text) references.push(plane.text.measurement_ref);
+        if (plane.kind==="raster"&&plane.text) references.push(plane.text.measurement_ref);
       }
       if (job.output.task_id !== taskId) throw new Error("task");
       break;

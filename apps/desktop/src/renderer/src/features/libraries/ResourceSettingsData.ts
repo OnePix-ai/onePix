@@ -472,7 +472,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     try {
       const value = await settingsCall(api, scope, action);
       if (epoch !== contextEpoch.current) return false;
-      if(value.kind === "system_preparation"){if(value.state!=="ready")throw Error(value.issues.join("; ")||"recovery_required");refresh();return true;}
+      if(value.kind === "system_preparation"||value.kind==="style_preview_preparation"){if(value.state!=="ready")throw Error(value.issues.join("; ")||"recovery_required");refresh();return true;}
       if (value.kind !== "mutation" || value.outcome.settlement === "pending") throw Error("recovery_required");
       const receipt = value.outcome.completion_receipt ?? value.outcome.receipt;
       if (receipt.resource_ref) {

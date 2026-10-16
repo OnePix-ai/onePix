@@ -1,3 +1,5 @@
+import {recordPipelineStyleExecution} from "./style-execution.js";
+import {compileStylePrompt,resolvedStylePlanSchema} from "@onepix/application";
 import {projectWorkflowReferences} from "./workflow-reference-projection.js";
 import {produceWorkflowOutput,readWorkflowCollectionOutput,retainedWorkflowDescriptor,type PerformWorkflow} from "./pipeline-workflow-output.js";
 import {workflowSubmitRequestSchema,type WorkflowSubmitRequest} from "@onepix/model-ports";
@@ -9,7 +11,7 @@ import {z} from "zod";
 import {assetBasedInputSchema,resolveAssetShotStrategy,capabilitySelectionSchema,pipelineNativeSourceSchema} from "@onepix/application";
 import {executeNativeInput} from "./pipeline-native-input-execution.js";
 import {type CapabilitySelection,canonicalCreationValue,pipelineObservedProviderSchema,pipelineObservedProviderTerminalSchema,type PipelineProducedInputEvidence} from "@onepix/application";
-import {artifactRecordSchema,artifactRefSchema,historyJsonValueSchema,type ArtifactRef,type RelativeArtifactPath} from "@onepix/domain";
+import {artifactRecordSchema,artifactRefSchema,historyJsonValueSchema,type ResourceRef,type ArtifactRef,type RelativeArtifactPath} from "@onepix/domain";
 import {planExtractFrame,normalizedProbeSchema,type NormalizedProbe,type MediaJob} from "@onepix/media";
 import {videoGenerationRequestSchema,type VideoGenerationRequest,type ProviderRegistryLease,type SpeechSynthesisRequest} from "@onepix/model-ports";
 import {FilePipelineSourceStore} from "@onepix/persistence";
@@ -65,14 +67,15 @@ export class DesktopPipelineProducedOutput {
   }
   return {artifact:terminal.artifact,path:terminal.record.path,size:terminal.record.size,...(terminal.probe===null?{}:{probe:normalizedProbeSchema.parse(terminal.probe)}),generation_proof:{kind:"provider-observation",id:owner.id,terminal_digest:hash(terminal)}};
  }
- async animation(input:AssetBasedAnimationRequest,dispatch:(request:VideoGenerationRequest)=>Promise<Published>,signal:AbortSignal,performWorkflow?:PerformWorkflow):Promise<Published&{generation_proof:PipelineProducedInputEvidence["proof"]}>{
+ async animation(input:AssetBasedAnimationRequest,dispatch:(request:VideoGenerationRequest)=>Promise<Published>,signal:AbortSignal,performWorkflow?:PerformWorkflow):Promise<Published&{generation_proof:PipelineProducedInputEvidence["proof"];style_receipt?:ResourceRef}>{
   const scope=await readProducedInputAuthority(this.options,input.task_id,this.lease.snapshot,signal),original=assetBasedInputSchema.parse(scope.owner.request.input),shot=scope.plan.document.shots[input.frame_index],effective=scope.plan.effective.shots[input.frame_index];
   const scenes=z.array(z.object({asset:z.object({kind:z.enum(["image","video"]),resource:z.unknown()}).passthrough(),narrations:z.array(z.string())}).passthrough()).parse(scope.checkpoint.context.scenes),scene=scenes[input.frame_index];
   if(!shot||!effective||!scene||shot.id!==effective.id)throw Error("pipeline_produced_animation_target_mismatch");
   const strategy=resolveAssetShotStrategy(scene.asset as Parameters<typeof resolveAssetShotStrategy>[0],original.authoring?.shots?.[input.frame_index],original.animation);
   if(strategy.kind!=="animate")throw Error("pipeline_produced_animation_strategy_mismatch");
   const {use_narration_audio_as_driving_audio,...parameters}=strategy.parameters,driving=use_narration_audio_as_driving_audio===true,output=scope.plan.effective.output;
-  const storyboard=z.object({frames:z.array(z.object({image_prompt:z.string().nullable().optional()}).passthrough())}).passthrough().safeParse(scope.checkpoint.context.storyboard),prompt=effective.visual_prompt??(storyboard.success?storyboard.data.frames[input.frame_index]?.image_prompt:undefined)??scene.narrations.join(" ");
+  const style=scope.checkpoint.context.resolved_style_plan?resolvedStylePlanSchema.parse(scope.checkpoint.context.resolved_style_plan):undefined;
+  const storyboard=z.object({frames:z.array(z.object({image_prompt:z.string().nullable().optional()}).passthrough())}).passthrough().safeParse(scope.checkpoint.context.storyboard),prompt=compileStylePrompt(effective.visual_prompt??(storyboard.success?storyboard.data.frames[input.frame_index]?.image_prompt:undefined)??scene.narrations.join(" "),style,shot.id);
   if(!same(input.selection,strategy.selection)||!same(input.parameters,parameters)||input.prompt!==prompt||input.width!==output.width||input.height!==output.height||input.duration_seconds!==effective.duration_frames*output.fps.denominator/output.fps.numerator||Boolean(input.driving_audio)!==driving||input.output.task_id!==input.task_id||input.output.kind!=="video")throw Error("pipeline_produced_animation_request_mismatch");
   const workflow=input.selection.workflow_id?retainedWorkflowDescriptor(this.lease,input.selection,"animation"):undefined;
   if(workflow&&!performWorkflow)throw Error("pipeline_workflow_animation_executor_missing");
@@ -89,6 +92,11 @@ export class DesktopPipelineProducedOutput {
   const selected=[{kind:"current-produced" as const,artifact:input.reference,proof:reference,target:{frame_index:input.frame_index,shot_id:shot.id,input_role:"first_frame" as const}},...(input.driving_audio&&input.driving_audio_proof?[{kind:"current-produced" as const,artifact:input.driving_audio,proof:input.driving_audio_proof,target:{frame_index:input.frame_index,shot_id:shot.id,input_role:"driving_audio" as const}}]:[])];
   const copies:Awaited<ReturnType<DesktopPipelineSourceOwner["materializeProduced"]>>[]=[];for(const selection of selected)copies.push(await sources.materializeProduced(selection,signal));
   const request=videoGenerationRequestSchema.parse({correlation_id:`correlation_${input.frame_index.toString(36).padStart(24,"0")}av`,height:input.height,width:input.width,inputs:copies.map((copy,index)=>({kind:index===0?"first_frame":"driving_audio",resource:copy.generation_resource})),parameters:{...parameters,duration_seconds:input.duration_seconds},prompt,selection:input.selection,task_id:input.task_id});
+  const finish=async<T extends Published>(result:T,actual:VideoGenerationRequest|WorkflowSubmitRequest,kind:"video"|"workflow")=>{
+    if(!style?.shots.find(value=>value.shot_id===shot.id)?.guidance)return result;
+    const style_receipt=await recordPipelineStyleExecution(this.options,{task_id:input.task_id,shot_id:shot.id,plan_digest:style.digest,request_kind:kind,request:actual,artifact:result.artifact},signal);
+    return {...result,style_receipt};
+  };
   const admit=async()=>{
    const current=await readProducedInputAuthority(this.options,input.task_id,this.lease.snapshot,signal);if(!same(current.owner,scope.owner)||!same(current.plan,scope.plan)||!same(current.checkpoint,scope.checkpoint))throw Error("pipeline_produced_original_changed");
    for(const [index,selection] of selected.entries()){const copy=await sources.materializeProduced(selection,signal,true);if(!same(copy,copies[index]))throw Error("pipeline_produced_animation_copy_changed");}return current;
@@ -97,20 +105,20 @@ export class DesktopPipelineProducedOutput {
   if(workflow&&performWorkflow){
    const refs=projectWorkflowReferences(workflow.reference_inputs,copies.map((copy,index)=>({parameter:index===0?"first_frame":"driving_audio",kind:index===0?"image" as const:"audio" as const,artifact:copy.artifact,resource:copy.generation_resource})),input.task_id);
    const actual=workflowSubmitRequestSchema.parse({...refs,correlation_id:request.correlation_id,task_id:input.task_id,selection:input.selection,parameters:{...parameters,duration_seconds:input.duration_seconds,height:input.height,width:input.width,operation:"video",prompt}});
-   return produceWorkflowOutput({options:this.options,lease:this.lease,scope,frame:input.frame_index,part:0,role:"animation",request:actual,descriptor:workflow,admit,perform:performWorkflow},signal);
+   return finish(await produceWorkflowOutput({options:this.options,lease:this.lease,scope,frame:input.frame_index,part:0,role:"animation",request:actual,descriptor:workflow,admit,perform:performWorkflow},signal),actual,"workflow");
   }
   if(scope.run.origin?.kind==="creation"){
    const target={frame:input.frame_index,part:0,role:"animation" as const},known=await findCreationProviderPublication(this.options,await admit(),request,target,signal);
-   if(known){await admit();return {artifact:known.evidence.artifact,path:known.record.path,size:known.record.size,probe:normalizedProbeSchema.parse(known.probe),generation_proof:known.evidence.proof};}
+   if(known){await admit();return finish({artifact:known.evidence.artifact,path:known.record.path,size:known.record.size,probe:normalizedProbeSchema.parse(known.probe),generation_proof:known.evidence.proof},request,"video");}
    const result=await dispatch(request),current=await admit();if(!current.creationOwner||!current.creation)throw Error("pipeline_produced_creation_result_missing");const record=await this.#record(result,input.task_id,signal,"video");
    const generation_proof=await readCreationProducedProviderResult({parent:current.creationOwner.parent,state:current.creation.state,request,capability:"video",artifact:result.artifact,resources:this.options.resources},signal);
-   await publishCreationProviderPublication(this.options,current,{artifact:result.artifact,proof:generation_proof},record,result.probe,target,signal);await admit();return {...result,generation_proof};
+   await publishCreationProviderPublication(this.options,current,{artifact:result.artifact,proof:generation_proof},record,result.probe,target,signal);await admit();return finish({...result,generation_proof},request,"video");
   }
   const owner=pipelineObservedProviderSchema.parse({schema_version:1,id:`observed_${hash([scope.owner.run,scope.owner.request_digest,shot.id,"animation",0])}`,run:scope.owner.run,request:scope.owner.request,request_digest:scope.owner.request_digest,checkpoint:scope.checkpoint,checkpoint_digest:hash(scope.checkpoint),plan:scope.plan,plan_digest:hash(scope.plan),storyboard_owner:{id:scope.owner.id,digest:hash(scope.owner)},shot_id:shot.id,frame_index:input.frame_index,part_index:0,role:"animation",provider_request:request,provider_request_digest:hash(request),provider_snapshot:this.lease.snapshot,provider_snapshot_digest:hash(this.lease.snapshot),selection:input.selection});
   const reserved=await this.#store.reserveObservedProvider(owner);let terminal;
   if(!reserved.created){terminal=await this.#store.observedProviderTerminal(owner.id);if(!terminal)throw Error("pipeline_produced_original_unknown");if(terminal.owner_digest!==hash(owner)||terminal.artifact.task_id!==input.task_id||terminal.artifact.kind!=="video"||terminal.provider_output_digest!==hash(terminal.provider_output))throw Error("pipeline_produced_terminal_mismatch");await verifiedCompositionBytes(this.options.artifacts,terminal.artifact,terminal.record,signal);await admit();}
   else{await admit();const result=await dispatch(request);await admit();const record=await this.#record(result,input.task_id,signal,"video");terminal=pipelineObservedProviderTerminalSchema.parse({schema_version:1,id:owner.id,owner_digest:hash(owner),artifact:result.artifact,record,probe:normalizedProbeSchema.parse(result.probe),provider_output:historyJsonValueSchema.parse(result),provider_output_digest:hash(result)});await admit();terminal=await this.#store.publishObservedProvider(terminal);}
-  return {artifact:terminal.artifact,path:terminal.record.path,size:terminal.record.size,probe:normalizedProbeSchema.parse(terminal.probe),generation_proof:{kind:"provider-observation",id:owner.id,terminal_digest:hash(terminal)}};
+  return finish({artifact:terminal.artifact,path:terminal.record.path,size:terminal.record.size,probe:normalizedProbeSchema.parse(terminal.probe),generation_proof:{kind:"provider-observation" as const,id:owner.id,terminal_digest:hash(terminal)}},request,"video");
  }
  async tail(input:AssetBasedTailFrameRequest,execute:Parameters<typeof executeNativeInput>[0]["execute"],signal:AbortSignal){
   const scope=await readProducedInputAuthority(this.options,input.task_id,this.lease.snapshot,signal),original=assetBasedInputSchema.parse(scope.owner.request.input),shot=scope.plan.document.shots[input.frame_index],sources=new DesktopPipelineSourceOwner(this.options);

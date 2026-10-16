@@ -517,3 +517,14 @@ it("admits whole Asset narration only for the original automatic clock and prese
     expect(() => assetBasedAuthoredWork(assetBasedContextSchema.parse(changed)), mode).toThrow("Narration exceeds authored output");
   }
 });
+
+it("submits pinned art guidance during animation while retaining the original first-frame and driving audio",async()=>{
+ const {buildResolvedStylePlan}=await import("@onepix/application");
+ const {stylePlanInputFixture,stylePlanDigest}=await import("../../application/test/style-plan-fixture.js");
+ const fixture=productionFixture(),base=initializedContext(),input=stylePlanInputFixture();
+ const style=buildResolvedStylePlan({...input,task_id:taskId,shots:[{id:"shot_0",kind:"video",existing:false,locked:false},{id:"shot_1",kind:"video",existing:false,locked:false}]},stylePlanDigest);
+ const context=assetBasedContextSchema.parse({...base,resolved_style_plan:style});
+ await produceAssetBasedAssets(context,{...fixture.services,composition:{compose:async()=>{throw Error("unused");},materialize:async()=>({artifact:artifact(`art_${"a".repeat(26)}`,"image","a"),path:"media/source.png",size:90,probe:null,source_receipt:resource(1)})}},signal);
+ expect(fixture.calls.animate[0]).toMatchObject({prompt:expect.stringContaining("watercolor"),driving_audio:expect.any(Object),reference:expect.any(Object)});
+ expect(fixture.calls.animate[1]).toMatchObject({prompt:expect.stringContaining("soft side light")});
+});

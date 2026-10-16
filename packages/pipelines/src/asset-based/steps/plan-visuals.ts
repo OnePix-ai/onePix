@@ -54,7 +54,7 @@ export async function planAssetBasedVisuals(
   const planned = parsed.data;
   const plan = assetBasedAuthoringPlan(planned);
   const styles = planned.resolved_style_plan ?? await services?.composition?.resolveStylePlan?.({ task_id: planned.task_id, pipeline_id: "asset-based", context,
-    shots: plan.shots.map(shot => ({ id: shot.id, kind: shot.visual_kind, existing: true, locked: false, ...(shot.visual_motion ? { visual_motion: shot.visual_motion } : {}) })),
+    shots: plan.shots.map((shot,index) => ({ id: shot.id, kind: shot.visual_kind, existing: plan.strategies[index]?.kind!=="animate", locked: false, ...(shot.visual_motion ? { visual_motion: shot.visual_motion } : {}) })),
   }, signal);
   return deepFreezeAssetBased(assetBasedContextSchema.parse({ ...planned, ...(styles ? { resolved_style_plan: styles } : {}) }));
 }

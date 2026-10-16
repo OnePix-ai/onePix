@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { artifactRecordSchema, artifactRefSchema, isoDateTimeSchema, resourceOperationIdSchema, resourceRefSchema, resourceRevisionRefSchema, resourceScopeSchema, sameResourceScope, sha256Schema, taskIdSchema } from "@onepix/domain";
+import { stylePreviewCaseSchema, artifactRecordSchema, artifactRefSchema, isoDateTimeSchema, resourceOperationIdSchema, resourceRefSchema, resourceRevisionRefSchema, resourceScopeSchema, sameResourceScope, sha256Schema, taskIdSchema } from "@onepix/domain";
 
 /** Host-owned representative scene identity; parameterized project previews use their original task owner. */
 export const stylePreviewTaskRequestSchema = z.object({
   schema_version: z.literal(1), purpose: z.literal("representative"),
   style: resourceRevisionRefSchema.refine(ref => ref.kind === "style"),
-  scene_digest: sha256Schema,
+  scene_digest: sha256Schema, sample:stylePreviewCaseSchema.optional(),
   budget: z.object({ max_render_attempts: z.number().int().min(1).max(8), max_duration_ms: z.number().int().min(1).max(120_000) }).strict(),
   media_budget: z.object({
     policy_version: z.literal(1),

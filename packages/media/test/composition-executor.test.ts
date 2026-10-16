@@ -24,6 +24,19 @@ it("paints bounded style shapes with real accent pixels and rounded transparent 
   expect(pixel(20, 20)[0]).toBeLessThan(50);
   expect(pixel(50, 20)[1]).toBeGreaterThan(170);
 }, 60_000);
+it("fits a controlled logo image into bounded geometry and paints real pixels",async()=>{
+ const h=await harness();roots.push(h.root);const source=imageBytes([15,25,35]),raw=imagePlan([source]),logo=imageBytes([20,240,40]);
+ h.values.set(raw.sources[0]!.artifact.digest,source);
+ const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"l".repeat(26)}`,task_id:taskId,kind:"image",digest:digest(logo)});h.values.set(artifact.digest,logo);
+ const scenes=[{...raw.job.scenes[0]!,layers:[{kind:"media"},{kind:"image",id:"logo",artifact,rect:{x:100,y:10,width:40,height:30},fit:"contain",opacity:1,corner_radius_px:0}]}];
+ const result=await h.executor.execute(planComposition({document:raw.document,sources:raw.sources,output:raw.output,scenes}),context);
+ if(result.kind!=="composition-artifact")throw Error("Expected logo composition");
+ const path=join(h.workspace.inputs,"logo.mp4");await writeFile(path,h.published.get(result.artifact.digest)!);
+ const decoded=await h.run(["-i",path,"-frames:v","1","-an","-c:v","rawvideo","-pix_fmt","rgb24","-f","rawvideo"],"rgb");
+ const pixel=(x:number,y:number)=>[...decoded.bytes.subarray((y*160+x)*3,(y*160+x)*3+3)];
+ expect(pixel(120,25)[1]).toBeGreaterThan(210);expect(pixel(90,25)[1]).toBeLessThan(70);
+ expect(result.evidence.rasters[0]?.artifact).toEqual(artifact);
+},60000);
 it("respects ordered transparent planes, actual rounded media and output visibility", async () => {
   const h = await harness(); roots.push(h.root);
   const source = imageBytes([240, 0, 0]); const raw = imagePlan([source]);

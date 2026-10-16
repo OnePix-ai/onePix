@@ -103,9 +103,13 @@ export function planComposition(raw: unknown): CompositionJob {
     let recipeTitleMeasured = !shot!.recipe?.title;
     for (const plane of scene.layers) {
       if (plane.kind === "media") continue;
-      if (plane.kind === "shape") {
+      if (plane.kind === "shape" || plane.kind === "image") {
         const rect = plane.rect;
-        if (rect.x + rect.width > width || rect.y + rect.height > height || plane.corner_radius_px > Math.min(rect.width, rect.height) / 2 || plane.border_width_px > Math.ceil(16 * width / 1080) || plane.corner_radius_px > Math.ceil(64 * width / 1080)) fail("LIMIT", [plane.id], "Decoration geometry exceeds the bounded output canvas");
+        if (rect.x + rect.width > width || rect.y + rect.height > height || plane.corner_radius_px > Math.min(rect.width, rect.height) / 2 || plane.kind === "shape" && plane.border_width_px > Math.ceil(16 * width / 1080) || plane.corner_radius_px > Math.ceil(64 * width / 1080)) fail("LIMIT", [plane.id], "Decoration geometry exceeds the bounded output canvas");
+        if(plane.kind==="image"){
+          if(plane.artifact.task_id!==output.task_id||planeIds.has(plane.id))fail("INVALID",[plane.id],"Image layer ownership or identity is invalid");
+          planeIds.add(plane.id);
+        }
         continue;
       }
       if (planeIds.has(plane.id)) fail("INVALID", [plane.id], "Raster identity must be unique");

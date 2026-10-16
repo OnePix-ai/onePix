@@ -4,6 +4,8 @@ import { resourceAttachmentRefSchema } from "./resource-attachment.js";
 import { resourceRevisionRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, type ResourceRevisionRef } from "./resources.js";
 import { styleCaptionRulesSchema, styleLayoutRecipeSchema, styleProfileBodySchema, styleRegionSchema, styleRulesSchema, type StyleProfileBody } from "./style-profile.js";
 
+export const stylePreviewCaseSchema=z.object({schema_version:z.literal(1),id:z.enum(["human-short","scene-long-zh","english-numeric"]),aspect:z.enum(["9:16","16:9","1:1"])}).strict();
+export type StylePreviewCase=z.infer<typeof stylePreviewCaseSchema>;
 const text = (max: number) => z.string().max(max).refine(value => new TextEncoder().encode(value).byteLength <= max);
 export const styleComponentTypes = ["layout", "brand", "art", "camera"] as const;
 export type StyleComponentType = typeof styleComponentTypes[number];
@@ -28,6 +30,7 @@ export const styleLayoutSpecSchema = z.object({
   title_color: styleColorRoleSchema, title_background: styleColorRoleSchema.nullable(),
   layout_recipes: z.array(styleLayoutRecipeSchema).max(16),
   decorations: z.array(styleDecorationSchema).max(8),
+  logo:z.object({region:styleRegionSchema,fit:z.enum(["contain","cover"]),opacity:z.number().min(0).max(1),corner_radius_px:z.number().int().min(0).max(64)}).strict().nullable().optional(),
 }).strict().superRefine((value, ctx) => {
   if (value.mode === "fixed" && !value.layout_recipes.length) ctx.addIssue({ code: "custom", path: ["layout_recipes"], message: "Fixed layout requires an explicit recipe" });
   if (new Set(value.decorations.map(item => item.id)).size !== value.decorations.length || new Set(value.layout_recipes.map(item => item.id)).size !== value.layout_recipes.length) ctx.addIssue({ code: "custom", message: "Layout identities must be unique" });
@@ -158,10 +161,38 @@ export function resolveStyleSelection(input: { selection: StyleSelection; projec
   return result;
 }
 
-export function styleParameterEffects(layout: StyleLayoutSpecV1) {
-  const uses = (role: z.infer<typeof styleColorRoleSchema>) => layout.title_color === role || layout.title_background === role || layout.caption.background === role || layout.caption.text_color === role || layout.decorations.some(value => value.color === role && value.opacity > 0 || value.border_color === role && value.border_width_px > 0 && value.opacity > 0);
-  return [
-    ...(["accent", "muted", "ink", "surface"] as const).map(role => ({ path: `brand.colors.${role}`, state: uses(role) || role === "surface" ? "applicable" as const : "not-applicable" as const, consumer: "scene-compiler", mechanism: "local-render", invalidation: "composition", reason: uses(role) || role === "surface" ? "Bound to scene pixels" : "No layer uses this color role" })),
-    { path: "layout.composition.density", state: layout.mode === "flow" ? "applicable" as const : "not-applicable" as const, consumer: "scene-compiler", mechanism: "local-render", invalidation: "composition", reason: layout.mode === "flow" ? "Controls automatic layout spacing" : "Fixed regions define their own spacing" },
-  ];
+export interface StyleParameterEffect {
+ readonly path:string;readonly unit:string;readonly range:string;readonly state:"applicable"|"not-applicable"|"unsupported";
+ readonly consumer:string;readonly mechanism:"local-render"|"local-motion"|"prompt-guidance"|null;
+ readonly invalidation:"composition"|"text-planes"|"generation"|"selection";readonly reason:string;readonly evidence:string;readonly conflict:string;
+}
+/** Static consumers only; source assets cannot register executable mappings. Array paths use *. */
+export function styleParameterEffects(layout:StyleLayoutSpecV1):StyleParameterEffect[] {
+ const uses=(role:z.infer<typeof styleColorRoleSchema>)=>layout.title_color===role||layout.title_background===role||layout.caption.background===role||layout.caption.text_color===role||layout.decorations.some(value=>(value.color===role||value.border_color===role&&value.border_width_px>0)&&value.opacity>0);
+ const local=(path:string,unit:string,range:string,invalidation:StyleParameterEffect["invalidation"]="composition",active=true,reason="Compiled into bounded scene pixels"):StyleParameterEffect=>({path,unit,range,state:active?"applicable":"not-applicable",consumer:"scene-compiler",mechanism:"local-render",invalidation,reason,evidence:invalidation==="text-planes"?"Original render receipt and measured text bounds":"Verified scene manifest, composition receipt and decoded pixels",conflict:"Exact source scope, brand locks, canvas and layer limits remain enforced"});
+ const generation=(path:string,unit:string,range:string,supported=true):StyleParameterEffect=>({path,unit,range,state:supported?"applicable":"unsupported",consumer:"style-request-compiler",mechanism:supported?"prompt-guidance":null,invalidation:"generation",reason:supported?"Only authorized new generation; existing footage is not redrawn":"No registered semantic adapter mapping",evidence:"Pinned plan, actual request digest and returned artifact receipt; visual similarity assessed separately",conflict:"Original model, locked references, request capacity, calls and budget"});
+ return [
+  ...(["accent","muted","ink","surface"] as const).map(role=>local(`brand.colors.${role}`,"sRGB hex","#000000–#FFFFFF","composition",uses(role)||role==="surface",uses(role)||role==="surface"?"Bound to scene pixels":"No layer uses this color role")),
+  local("layout.mode","enum","flow/fixed"),local("layout.composition.density","enum","compact/balanced/spacious","composition",layout.mode==="flow",layout.mode==="flow"?"Controls automatic layout spacing":"Fixed regions define their own spacing"),
+  local("layout.composition.text_align","enum","left/center/right","text-planes"),
+  ...["fit","position","corner_radius_px"].map(key=>local(`layout.media.${key}`,key.endsWith("px")?"1080-width design px":"enum",key.endsWith("px")?"0–64":"cover/contain; center/top/bottom")),
+  ...Object.keys(layout.typography).filter(key=>key!=="panel").map(key=>local(`layout.typography.${key}`,key.endsWith("px")?"1080-width design px":key.endsWith("em")?"em":"ratio/weight","Bounded by the typed typography schema","text-planes")),
+  ...Object.keys(layout.typography.panel??{}).filter(key=>key!=="schema_version").map(key=>local(`layout.typography.panel.${key}`,key.endsWith("em")?"em":"enum","Bounded panel geometry","text-planes")),
+  ...["safe_area","max_lines","background","text_color"].map(key=>local(`layout.caption.${key}`,key==="safe_area"?"normalized region":key==="max_lines"?"lines":"color role",key==="max_lines"?"1–8":"Bounded caption schema","text-planes")),
+  ...["title_color","title_background"].map(key=>local(`layout.${key}`,"color role","surface/ink/muted/accent or clear","text-planes")),
+  local("layout.layout_recipes","normalized regions and ordered roles","0–16; fixed uses the explicit first recipe","composition",layout.mode==="fixed","Explicit geometry; flow uses automatic regions"),
+  ...["region","color","opacity","border_width_px","border_color","corner_radius_px","placement","kind"].map(key=>local(`layout.decorations.*.${key}`,key==="opacity"?"ratio":key.endsWith("px")?"1080-width design px":key==="region"?"normalized region":"enum",key==="opacity"?"0–1":key==="border_width_px"?"0–16":key==="corner_radius_px"?"0–64":"At most 8 bounded decorations")),
+  ...["region","fit","opacity","corner_radius_px"].map(key=>local(`layout.logo.${key}`,key==="region"?"normalized region":key==="opacity"?"ratio":key.endsWith("px")?"1080-width design px":"enum","One bounded Logo; layout null hides it","composition",layout.logo!==null,"Only used when the selected brand has a verified Logo")),
+  local("brand.fonts","controlled WOFF/WOFF2","1–4 exact font refs","text-planes"),local("brand.logo","controlled PNG/JPEG/WebP","At most one owned Logo","composition",layout.logo!==null,"Original attachment copied into task and freshly decoded by media kernel"),
+  {...local("brand.palette","sRGB hex","0–8 reserved palette entries"),state:"not-applicable",mechanism:null,reason:"Only named color roles have local consumers"},
+  generation("brand.generation_palette","boolean","Explicit color-intent opt-in"),local("brand.locked","set","colors/fonts/logo","selection"),
+  ...["medium","palette","texture","lighting","details"].map(key=>generation(`art.${key}`,key==="medium"?"enum":"text","Typed UTF-8 field capacity")),generation("art.reference_images","controlled image refs","0–4",false),generation("art.native_preset","semantic preset ID","Registered adapter IDs only",false),
+  ...["framing","angle","focal_intent","pacing"].map(key=>generation(`camera.${key}`,key==="focal_intent"?"text":"enum","Typed camera schema")),
+  {...generation("camera.motion","enum + strength 0–1","One principal move per shot"),consumer:"style-request-compiler / image-motion-compiler",reason:"Accepted prompt guidance or bounded local image pan/zoom; explicit shot motion takes precedence"},
+  {...generation("camera.strength","ratio","0–1"),reason:"Used only with a selected camera move"},
+  {...local("camera.transition","enum","cut/crossfade within existing clock"),consumer:"style-timeline-compiler",reason:"Only an admitted boundary with available image handles; explicit transitions and locks take precedence"},
+  {...local("camera.applies_to","set","image/video/existing","selection"),consumer:"style-plan-resolver"},
+  ...["art.policy","camera.policy"].map(path=>({...generation(path,"importance and accepted mechanisms","required/preferred; finite mechanisms"),invalidation:"selection" as const,consumer:"style-plan-preflight"})),
+  ...styleComponentTypes.map(slot=>({...local(`preset.${slot}`,"exact style revision ref",slot==="layout"?"Required layout":"Leaf or explicit null","selection"),consumer:"style-selection-resolver",evidence:"Pinned component refs and resolution origins"})),
+ ];
 }

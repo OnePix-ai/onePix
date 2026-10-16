@@ -48,7 +48,7 @@ export class CreationCompositionExecutionAuthority implements CompositionExecuti
       publication: source.publication, probe: source.receipt,
     }, signal));
     const scenes: CompositionScene[] = [], sceneReceipts: ResourceRef[] = [];
-    const rasterGrants: Array<{ plane: Extract<CompositionScene["layers"][number], { kind: "raster" }>; record: Awaited<ReturnType<StyleSceneRenderService["verify"]>>["render_receipts"][number]["record"] }> = [];
+    const rasterGrants: Array<{ plane: Extract<CompositionScene["layers"][number], { kind: "raster"|"image" }>; record: Awaited<ReturnType<StyleSceneRenderService["verify"]>>["render_receipts"][number]["record"] }> = [];
     const usedManifests = new Set<string>();
     for (const shot of admission.document.shots) {
       const styled = admission.styles.some(pin => pin.target_shot_id === undefined || pin.target_shot_id === shot.id);
@@ -57,8 +57,8 @@ export class CreationCompositionExecutionAuthority implements CompositionExecuti
         if (!manifest || !options.scene) throw new Error("Creation styled scene requires its original rendered manifest");
         const verified = await options.scene.verify({ budget_id: prepared.budget.id, shot_id: shot.id }, manifest.ref, signal);
         scenes.push(verified.scene); sceneReceipts.push(verified.manifest_ref); usedManifests.add(shot.id);
-        for (const plane of verified.scene.layers) if (plane.kind === "raster") {
-          const receipt = verified.render_receipts.find(receipt => receipt.id === plane.id);
+        for (const plane of verified.scene.layers) if (plane.kind === "raster"||plane.kind==="image") {
+          const receipt = (plane.kind==="image"?verified.image_receipts??[]:verified.render_receipts).find(receipt => receipt.id === plane.id);
           if (!receipt) throw new Error("Creation raster is missing its original host publication");
           rasterGrants.push({ plane: structuredClone(plane), record: structuredClone(receipt.record) });
         }
@@ -77,7 +77,7 @@ export class CreationCompositionExecutionAuthority implements CompositionExecuti
       if (original) return options.sources.resolveBytes(admission.id, original, readSignal);
       for (const { plane, record } of rasterGrants) {
         if (same(plane.artifact, ref)) return verifiedCompositionBytes(options.artifacts, plane.artifact, record, readSignal);
-        if (plane.text && same(plane.text.measurement_ref, ref)) return (await options.resources.resolve(plane.text.measurement_ref, readSignal)).bytes;
+        if (plane.kind==="raster"&&plane.text && same(plane.text.measurement_ref, ref)) return (await options.resources.resolve(plane.text.measurement_ref, readSignal)).bytes;
       }
       return undefined;
     };

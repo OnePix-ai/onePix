@@ -13,7 +13,7 @@ export async function postProduction(value: StandardContextV1, services: Standar
     const final = await services.composition.compose({ task_id: context.task_id, pipeline_id: "standard", context, document }, signal);
     await runtime.emitProgress(1);
     return parseStandardPostProducedContext(standardContextSchema.parse({ ...context, final_probe: final.probe, final_video: final.artifact,
-      composition: { document, owner_id: final.owner_id, receipt_ref: final.receipt_ref, work_ref: final.work_ref },
+      composition: {...(final.style_effects?{style_effects:final.style_effects}:{}), document, owner_id: final.owner_id, receipt_ref: final.receipt_ref, work_ref: final.work_ref },
       inventory: [...context.inventory, { artifact: final.artifact, frame_index: null, operation: "final", path: final.path, size_bytes: final.size }], progress: { completed_work: 1, total_work: 1 },
     }), runtime, failure);
   } catch (error) { if (isCancellation(error, signal)) throw cancellationError(); throw failure; }

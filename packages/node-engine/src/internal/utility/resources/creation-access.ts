@@ -64,7 +64,7 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
       const style=rootChoice;
       const rendering_fallback=style?.observation.selection?null:(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;
       if(rendering_fallback===undefined)throw Error("creation_neutral_fallback_missing");
-      signal.throwIfAborted();return creationResourceSelectionIntentSchema.parse({schema_version:1,choices,rendering_fallback,...(styleSelection?{style_selection:styleSelection,style_root:style?.observation.selection?.ref??rendering_fallback}:{} )});
+      signal.throwIfAborted();return creationResourceSelectionIntentSchema.parse({schema_version:1,choices,rendering_fallback,style_root:style?.observation.selection?.ref??rendering_fallback,...(styleSelection?{style_selection:styleSelection}:{} )});
     },
     async resolve(taskSession: TaskSessionV1, boundary: CreationResourceBoundary = {}) {
       const task=snapshotResourceOwnerInput(taskSession,taskSessionSchema),signal=boundary.signal??new AbortController().signal;

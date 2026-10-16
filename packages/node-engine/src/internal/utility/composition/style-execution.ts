@@ -22,10 +22,12 @@ export async function recordPipelineStyleExecution(options: DesktopPipelineRunCo
   const prompt = "prompt" in request ? request.prompt : request.parameters.prompt;
   const production = productionPlanSchema.safeParse(checkpoint.context.production_plan);
   const storyboard = checkpoint.context.storyboard as { frames?: { image_prompt?: string | null }[] } | undefined;
-  const base = production.success ? production.data.effective.shots.find(value => value.id === input.shot_id)?.visual_prompt ?? storyboard?.frames?.[index]?.image_prompt : storyboard?.frames?.[index]?.image_prompt;
+  const assetScenes=checkpoint.context.scenes as {narrations?:string[]}[]|undefined;
+  const fallback=checkpoint.original_request.pipeline_id==="asset-based"?assetScenes?.[index]?.narrations?.join(" "):undefined;
+  const base = (production.success ? production.data.effective.shots.find(value => value.id === input.shot_id)?.visual_prompt ?? storyboard?.frames?.[index]?.image_prompt : storyboard?.frames?.[index]?.image_prompt)??fallback;
   if (typeof base !== "string" || request.task_id !== input.task_id || prompt !== compileStylePrompt(base, plan, input.shot_id) || input.artifact.task_id !== input.task_id) throw Error("style_execution_actual_request_mismatch");
-  const inputValue = checkpoint.context.input as { authoring?: { shots?: { selection?: unknown }[] }; visual?: unknown };
-  const selected = inputValue.authoring?.shots?.[index]?.selection ?? inputValue.visual;
+  const inputValue = checkpoint.context.input as { authoring?: { shots?: { selection?: unknown;animation?:{selection?:unknown} }[] }; visual?: unknown;animation?:{selection?:unknown} };
+  const selected = (checkpoint.original_request.pipeline_id==="asset-based"?inputValue.authoring?.shots?.[index]?.animation?.selection??inputValue.animation?.selection:inputValue.authoring?.shots?.[index]?.selection??inputValue.visual);
   const expected = capabilitySelectionSchema.safeParse(selected && typeof selected === "object" ? Object.fromEntries(Object.entries(selected).filter(([key]) => ["model_id", "profile_id", "provider_id", "workflow_id"].includes(key))) : selected);
   if (!expected.success || compositionDigest(expected.data) !== compositionDigest(request.selection)) throw Error("style_execution_original_model_mismatch");
   const records = await options.artifacts.list(input.task_id), matches = records.filter(record => record.task_id === input.task_id && record.kind === input.artifact.kind && record.sha256 === input.artifact.digest);

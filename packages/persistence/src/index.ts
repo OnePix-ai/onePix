@@ -166,3 +166,5 @@ export {FileCreationQualityStore} from "./creation-quality-store.js";
 
 export type {ProviderBindingCommitGuard, ProviderBindingCommitLeasePort, ProviderBindingDocument} from "./provider-binding-commit-lease.js";
 export {readNativeWorkspaceRegistration,registerNativeGlobalWorkspace,initializeNativeGlobalWorkspace,NativeWorkspaceRegistrationUnavailable} from "./native-workspace-registration.js";
+
+export {FileStylePreviewCaseStore,type StylePreviewCaseCacheRecord} from "./style-preview-case-store.js";

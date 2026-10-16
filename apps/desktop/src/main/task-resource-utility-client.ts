@@ -84,9 +84,9 @@ export class TaskResourceUtilityClient {
    await check();
    const response=await this.#request({input:operation.input,scope:operation.scope,operation_id:operation.operation_id,timestamp:operation.timestamp},signal);
    await check();
-   if(response.kind==="settings"&&response.value.kind!=="mutation"&&response.value.kind!=="system_preparation")throw Error("recovery_required");
+   if(response.kind==="settings"&&response.value.kind!=="mutation"&&response.value.kind!=="system_preparation"&&response.value.kind!=="style_preview_preparation")throw Error("recovery_required");
    // Unknown completion and unsettled effects retain the original immutable action.
-   if(this.#settings.get(key)===operation&&(response.kind==="error"?response.code!=="recovery_required":response.kind==="settings"&&(response.value.kind==="mutation"&&response.value.outcome.settlement!=="pending"||response.value.kind==="system_preparation"&&response.value.state!=="pending")))this.#settings.delete(key);
+   if(this.#settings.get(key)===operation&&(response.kind==="error"?response.code!=="recovery_required":response.kind==="settings"&&(response.value.kind==="mutation"&&response.value.outcome.settlement!=="pending"||(response.value.kind==="system_preparation"||response.value.kind==="style_preview_preparation")&&response.value.state!=="pending")))this.#settings.delete(key);
    return response;
   } finally {operation.running=false;}
  }
@@ -99,7 +99,7 @@ export class TaskResourceUtilityClient {
    const cancel=()=>{finish(Error("recovery_required"));try{this.dependencies.supervisor.request({schema_version:1,request_id,timestamp:input.timestamp,type:"task-resources.cancel"});}catch{}};
    const action=input.input.kind==="settings"?input.input.action:undefined;
    const effect=action?.kind==="lifecycle"&&((action.resource_kind==="skill"&&action.action==="validate")||(action.resource_kind==="style"&&action.action==="rebuild_projection"));
-   const timeoutMs=action?.kind==="prepare_system"?240000:effect?action.resource_kind==="skill"?330000:240000:120000;
+   const timeoutMs=(action?.kind==="prepare_system"||action?.kind==="prepare_style_preview")?240000:effect?action.resource_kind==="skill"?330000:240000:120000;
    const timer=setTimeout(cancel,timeoutMs);this.#pending.set(request_id,{finish,kind:input.input.kind});signal.addEventListener("abort",cancel,{once:true});
    try{this.dependencies.supervisor.request(command);}catch{finish(Error("recovery_required"));}if(signal.aborted)cancel();
   });

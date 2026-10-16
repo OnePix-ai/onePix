@@ -33,3 +33,11 @@ it("saves art guidance without showing local layout as a generated style specime
   expect(f.mutate.mock.calls[0]?.[1]).toMatchObject({ kind: "save_style", body: { style_type: "art", spec: { lighting: "warm side light" } } });
   expect(f.settings).not.toHaveBeenCalled();
 });
+
+it("offers case and aspect selectors in the existing preview box and reads the cache without starting a render",async()=>{
+ const f=fixture({schema_version:2,style_type:"layout",description:"",spec:defaultStyleLayout});
+ fireEvent.change(await screen.findByLabelText("预览内容"),{target:{value:"scene-long-zh"}});
+ fireEvent.change(screen.getByLabelText("预览画幅"),{target:{value:"16:9"}});
+ await waitFor(()=>expect(f.settings).toHaveBeenCalledWith(expect.objectContaining({action:expect.objectContaining({kind:"style_preview_media",sample:expect.objectContaining({id:"scene-long-zh",aspect:"16:9"})})})));
+ expect(f.mutate).not.toHaveBeenCalled();expect(screen.getByTestId("style-preview-media")).toBeDefined();
+});

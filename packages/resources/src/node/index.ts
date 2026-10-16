@@ -29,3 +29,5 @@ export {
 export { StylePlanePublisher } from "./style-plane-publisher.js";
 export { StyleSourceValidator } from "./style-source-validator.js";
 export { loadPackagedKnowledgeSources, loadPackagedResourceExamples } from "./packaged-knowledge.js";
+
+export {StyleImageLoader} from "./style-image-loader.js";

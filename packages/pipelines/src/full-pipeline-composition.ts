@@ -10,6 +10,7 @@ export interface FullPipelineCompositionRequest {
   readonly document: CreationDocumentV1;
 }
 export interface FullPipelineCompositionPublication {
+  readonly style_effects?:import("@onepix/application").StyleLocalEffectsReport;
   readonly artifact: ArtifactRef;
   readonly path: RelativeArtifactPath;
   readonly size: number;

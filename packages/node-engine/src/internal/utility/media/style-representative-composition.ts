@@ -57,8 +57,8 @@ export class StyleRepresentativeCompositionAuthority implements CompositionExecu
     });
     const selected = value.document.artifacts[0]!;
     const rasterInputs = scene.scene.layers.flatMap(plane => {
-      if (plane.kind !== "raster") return [];
-      const receipt = scene.render_receipts.find(receipt => receipt.id === plane.id);
+      if (plane.kind !== "raster"&&plane.kind!=="image") return [];
+      const receipt = (plane.kind==="image"?scene.image_receipts??[]:scene.render_receipts).find(receipt => receipt.id === plane.id);
       if (!receipt) throw new Error("Representative raster has no original scene receipt");
       return [{ plane: structuredClone(plane), record: structuredClone(receipt.record) }];
     });
@@ -67,7 +67,7 @@ export class StyleRepresentativeCompositionAuthority implements CompositionExecu
       if (same(rawReference, source)) return verifiedCompositionBytes(options.artifacts, source, value.source_record, readSignal);
       for (const { plane, record } of rasterInputs) {
         if (same(rawReference, plane.artifact)) return verifiedCompositionBytes(options.artifacts, plane.artifact, record, readSignal);
-        if (plane.text && same(rawReference, plane.text.measurement_ref)) return (await options.resources.resolve(plane.text.measurement_ref, readSignal)).bytes;
+        if (plane.kind==="raster"&&plane.text && same(rawReference, plane.text.measurement_ref)) return (await options.resources.resolve(plane.text.measurement_ref, readSignal)).bytes;
       }
       return undefined;
     };

@@ -1,3 +1,4 @@
+import {creationStyleBindingsCoverIntent} from "../task-session/creation-resources.js";
 import {creationAdmissionAuthorization,creationAdmissionIdentity,creationInitializationSchema,creationAdmissionSchema,creationIntentGrantSchema} from "@onepix/agent-contracts";
 import type {TaskSessionV1} from "@onepix/domain";
 import type {TaskSessionStore} from "@onepix/application";
@@ -29,12 +30,11 @@ export async function authenticateCreationPreparationOwner(creationEntry:Desktop
     await validateIdentity(original);
     const pinned=original,bytes=intentDigest(pinned),metadataDigest=intentDigest(task);
     const selection="resource_selection_intent" in pinned?pinned.resource_selection_intent:undefined;
-    const expectedStyles=selection?selection.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[{ref:choice.observation.selection.ref}]:[]):[];
-    if(selection?.rendering_fallback)expectedStyles.push({ref:selection.rendering_fallback});
     const adoptionOperation=kind==="intent"?`intent_readiness_${intentDigest(pinned.operation_id).slice(0,40)}`:`readiness_bind_${intentDigest(task.task_session_id).slice(0,40)}`;
     const receipt=state.receipts.find(item=>item.operation_id===adoptionOperation);
     const adoptedDocument=receipt?await creationEntry.sessions.store.getDocument(task.task_session_id,receipt.document_revision):undefined;
-    const adopted=kind==="admission"?Boolean(selection&&state.operations.some(item=>item.id===pinned.operation_id&&item.document_revision===pinned.document.revision)&&intentDigest(pinned.document.resource_bindings)===intentDigest(expectedStyles)&&intentDigest(state.document.resource_bindings)===intentDigest(expectedStyles)):Boolean(selection&&receipt&&adoptedDocument&&receipt.command_identity===intentDigest({kind:"revise_document",task_session_id:task.task_session_id,operation_id:adoptionOperation,document:adoptedDocument})&&intentDigest(adoptedDocument.resource_bindings)===intentDigest(expectedStyles)&&intentDigest(state.document.resource_bindings)===intentDigest(expectedStyles));
+    const originalBindings=kind==="admission"?pinned.document.resource_bindings:adoptedDocument?.resource_bindings;
+    const adopted=Boolean(selection&&originalBindings&&creationStyleBindingsCoverIntent(originalBindings,selection)&&intentDigest(state.document.resource_bindings)===intentDigest(originalBindings)&&(kind==="admission"?state.operations.some(item=>item.id===pinned.operation_id&&item.document_revision===pinned.document.revision):receipt&&adoptedDocument&&receipt.command_identity===intentDigest({kind:"revise_document",task_session_id:task.task_session_id,operation_id:adoptionOperation,document:adoptedDocument})));
     const stateDocumentDigest=intentDigest(state.document);
     const check=async()=>{
       signal.throwIfAborted();

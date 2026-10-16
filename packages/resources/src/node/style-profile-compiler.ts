@@ -6,7 +6,7 @@ import {
   materializeStyleSource, styleAssetDependencies, sameResourceRevision, findStyleComponent, defaultStyleLayout,
   styleSlotsSchema, styleAssetBodySchema,
   styleRuleOverridesSchema, resolveStyleRules, taskIdSchema,
-  type ArtifactRef, type ResourceRevisionRef, type StyleLayoutRecipe,
+  type ResourceAttachmentRef, type ArtifactRef, type ResourceRevisionRef, type StyleLayoutRecipe,
   type StyleProfileBody, type StyleSourceBody, type StyleRules, type StyleLayoutSpecV1,
 } from "@onepix/domain";
 import {
@@ -51,13 +51,15 @@ export interface PreparedStyleTextPlane {
   readonly files: readonly { readonly record: TemplateFileRecord; readonly bytes: Uint8Array }[];
 }
 export interface PreparedStyleScene {
+  readonly companion_policy?:"brand-layout-companion-1";
   readonly profile: ResourceRevisionRef;
   readonly input: StyleSceneInput;
   readonly background: string;
   readonly media: { readonly source: ArtifactRef; readonly rect: StylePixelRect } & StyleRules["media"];
-  readonly layers: readonly ({ readonly kind: "media" } | { readonly kind: "text"; readonly role: "title" | "caption" } | PreparedStyleShape)[];
+  readonly layers: readonly ({ readonly kind: "media" } | { readonly kind: "text"; readonly role: "title" | "caption" } | PreparedStyleShape | PreparedStyleLogo)[];
   readonly text_planes: readonly PreparedStyleTextPlane[];
 }
+export interface PreparedStyleLogo {readonly kind:"logo";readonly id:string;readonly file:ResourceAttachmentRef;readonly rect:StylePixelRect;readonly fit:"contain"|"cover";readonly opacity:number;readonly corner_radius_px:number;}
 export interface PreparedStyleShape {
   readonly kind: "shape"; readonly id: string; readonly rect: StylePixelRect;
   readonly color: string; readonly opacity: number; readonly border_color: string;
@@ -114,6 +116,9 @@ export async function prepareStyleScene(
   if (effectiveBody.schema_version === 2) {
     layout = effectiveBody.style_type === "layout" ? effectiveBody.spec : effectiveBody.style_type === "preset" ? findStyleComponent(effectiveBody.spec.layout, "layout", snapshots).spec : defaultStyleLayout;
   }
+  if(original.body.schema_version===2&&original.body.style_type==="brand"&&layout){
+    layout={...layout,decorations:[...layout.decorations,{id:"brand-preview-accent",kind:"line",region:{x:0.06,y:0.055,width:0.2,height:0.005},color:"accent",opacity:1,border_color:"accent",border_width_px:0,corner_radius_px:0,placement:"above-text"}]};
+  }
   const regions = layoutRegions(profile.body, scene, rules, layout?.mode === "fixed");
   const safeArea = captionSafeArea(scene, rules);
   if (scene.caption !== null && !contains(safeArea, regions.regions.caption!)) {
@@ -126,7 +131,7 @@ export async function prepareStyleScene(
     loadedFonts.push(await fonts.load(context, owner, font, signal));
   }
   const planes: PreparedStyleTextPlane[] = [];
-  const layers: Array<{ kind: "media" } | { kind: "text"; role: "title" | "caption" } | PreparedStyleShape> = [];
+  const layers: Array<{ kind: "media" } | { kind: "text"; role: "title" | "caption" } | PreparedStyleShape | PreparedStyleLogo> = [];
   const decorations = (placement: "below-media" | "above-media" | "above-text") => {
     for (const item of layout?.decorations ?? []) if (item.placement === placement) {
       const region = item.region, width = scene.output.width, height = scene.output.height;
@@ -148,11 +153,22 @@ export async function prepareStyleScene(
     }
   }
   decorations("above-text");
+  const brand=effectiveBody.schema_version===2?(effectiveBody.style_type==="brand"?effectiveBody.spec:effectiveBody.style_type==="preset"&&effectiveBody.spec.brand?findStyleComponent(effectiveBody.spec.brand,"brand",snapshots).spec:undefined):undefined;
+  if(brand?.logo&&layout?.logo!==null){
+    const file=brand.logo;
+    const owner=effectiveBody.schema_version===2&&effectiveBody.style_type==="preset"?effectiveBody.spec.brand:original.metadata.ref;
+    if(!owner||!sameResourceIdentity(file.owner,owner))throw new TypeError("Logo is outside its exact brand component owner");
+    const spec=layout?.logo??{region:{x:0.82,y:0.03,width:0.12,height:0.08},fit:"contain" as const,opacity:1,corner_radius_px:0};
+    const x=Math.ceil(spec.region.x*scene.output.width),y=Math.ceil(spec.region.y*scene.output.height);
+    const rect={x,y,width:Math.floor((spec.region.x+spec.region.width)*scene.output.width)-x,height:Math.floor((spec.region.y+spec.region.height)*scene.output.height)-y};
+    if(rect.width<1||rect.height<1)throw new TypeError("Logo has no visible pixels at this output size");
+    layers.push({kind:"logo",id:`style_${scene.shot_id}_logo`,file,rect,fit:spec.fit,opacity:spec.opacity,corner_radius_px:Math.min(Math.round(spec.corner_radius_px*scale),Math.floor(Math.min(rect.width,rect.height)/2))});
+  }
   signal?.throwIfAborted();
   return {
     profile: profile.metadata.ref, input: scene, background: rules.colors.surface,
     media: { source: scene.media, rect: regions.regions.media!, ...rules.media },
-    layers, text_planes: planes,
+    layers, text_planes: planes,...(original.body.schema_version===2&&original.body.style_type==="brand"?{companion_policy:"brand-layout-companion-1" as const}:{}),
   };
 }
 

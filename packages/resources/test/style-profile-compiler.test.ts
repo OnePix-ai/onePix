@@ -213,3 +213,21 @@ it("preserves the exact original manifests and files for an already pinned custo
   }
 ]);
 });
+
+it("binds an exact brand logo attachment to layout geometry without treating it as a generation reference",async()=>{
+ const owned=(id:string,body:StyleSourceBody)=>{const metadata={...source().metadata,ref:{...source().metadata.ref,id}};metadata.ref.digest=resourceContentDigest({metadata,body});return {metadata,body};};
+ const file={schema_version:1 as const,owner:{kind:"style" as const,id:"brand",scope:{kind:"global" as const}},id:`resource_file_${"a".repeat(64)}`,manifest_digest:"a".repeat(64),digest:"a".repeat(64),byte_length:100,media_type:"image/png"};
+ const brand=owned("brand",{schema_version:2,style_type:"brand",description:"",spec:{...defaultStyleBrand,logo:file}});
+ const layout=owned("layout",{schema_version:2,style_type:"layout",description:"",spec:{...defaultStyleLayout}});
+ const preset=owned("preset",{schema_version:2,style_type:"preset",description:"",spec:{schema_version:1,layout:{...layout.metadata.ref,kind:"style"},brand:{...brand.metadata.ref,kind:"style"},art:null,camera:null}});
+ const result=await prepareStyleScene(context,preset,{...scene(),style_sources:[layout,brand]},await fonts());
+ expect(result.layers.find(layer=>layer.kind==="logo")).toMatchObject({file,fit:"contain",opacity:1});
+});
+
+it("exercises accent and muted in the declared standalone brand preview companion",async()=>{
+ const body:StyleSourceBody={schema_version:2,style_type:"brand",description:"",spec:{...defaultStyleBrand,colors:{...defaultStyleBrand.colors,accent:"#1234FA",muted:"#336699"}}};
+ const original=source(),profile={metadata:{...original.metadata,ref:{...original.metadata.ref,digest:resourceContentDigest({metadata:original.metadata,body})}},body};
+ const result=await prepareStyleScene(context,profile,scene(),await fonts());
+ expect(result.layers).toContainEqual(expect.objectContaining({kind:"shape",color:"#1234FA"}));
+ expect(result.companion_policy).toBe("brand-layout-companion-1");
+});

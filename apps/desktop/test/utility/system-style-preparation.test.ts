@@ -129,3 +129,28 @@ it("settles authentic terminal Style failure through Utility and Main without re
   expect(unwrapResource(await availability.get(binding))).toEqual(receipt);expect(await controls.get(receipt!.context.operation_id)).toEqual(original);passed=true;
  }finally{clearTimeout(deadline);consumer.abort(Error("style_terminal_test_drain"));client?.dispose();service?.dispose();await owner?.close();await Promise.allSettled(pending);if(!passed){await mkdir(resolve('test-results/native-evidence'),{recursive:true});await cp(h.root,resolve('test-results/native-evidence',`system-style-terminal-failed-${Date.now()}-${randomUUID()}`),{recursive:true});}await rm(h.root,{recursive:true,force:true});}
 },60000);
+
+it("renders one explicit local case through native Chromium, reads its cache after restart and leaves resource availability unchanged",async()=>{
+ const h=await harness();let native:Awaited<ReturnType<typeof nativeStyleRenderBridge>>|undefined,host:preparation.DesktopSystemStylePreparation|undefined,passed=false;
+ const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(Error("case_preview_deadline")),120000);
+ try{
+  const root=join(h.root,"owners"),tasksRoot=join(h.root,"tasks"),clock={now:()=>new Date("2026-10-16T00:00:00Z")},resources=new TaskResourceStore(tasksRoot),artifacts=new FsArtifactStore(tasksRoot,clock);
+  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
+  await mkdir(join(h.root,"case-planes"));const managedPlaneRoot=await realpath(join(h.root,"case-planes"));native=await nativeStyleRenderBridge({managedPlaneRoot,artifacts,resources});
+  let taskIds=0,renders=0;
+  const options={root,tasksRoot,sources,tasks:new FsTaskStore(tasksRoot),workspaces:new FsTaskWorkspaceStore(tasksRoot),checkpoints:new FsCheckpointStore(tasksRoot),resourcesRoot:resolve("resources"),managedPlaneRoot,resources,artifacts,projects:{get:async()=>undefined},runtime:h.runtime,utilityRoot:h.root,clock,ids:{nextTaskId:()=>`task_${String(++taskIds).padStart(26,"c")}`,nextRenderRequestId:()=>`render_${String(++renders).padStart(26,"0")}`,nextCorrelationId:()=>`correlation_${String(renders).padStart(26,"0")}`},bridge:native.bridge};
+  host=new preparation.DesktopSystemStylePreparation(options);
+  const ref=(await sources.inventory.headers()).find(value=>value.metadata.ref.id==="onepix-neutral")!.metadata.ref;
+  const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_case_native",timestamp:clock.now().toISOString()},sample={schema_version:1 as const,id:"human-short" as const,aspect:"9:16" as const};
+  const before=await sources.inventory.read(ref),check=async()=>controller.signal.throwIfAborted();
+  expect(await host.previewCases.read(context,ref,sample,controller.signal,check)).toBeUndefined();expect(renders).toBe(0);expect(taskIds).toBe(0);
+  expect(await host.previewCases.prepare(context,ref,sample,controller.signal,check)).toEqual({state:"ready",issues:[]});const count=renders;expect(count).toBeGreaterThan(0);
+  const media=await host.previewCases.read(context,ref,sample,controller.signal,check);expect(media?.admission.request.sample).toEqual(sample);
+  await host.close();host=new preparation.DesktopSystemStylePreparation({...options,ids:{...options.ids,nextTaskId:()=>{throw Error("Cached browsing cannot create another task");}}});
+  expect(await host.previewCases.prepare({...context,operation_id:"resource_operation_case_native_reopen"},ref,sample,controller.signal,check)).toEqual({state:"ready",issues:[]});expect(renders).toBe(count);expect(taskIds).toBe(1);expect(await sources.inventory.read(ref)).toEqual(before);passed=true;
+ }finally{
+  clearTimeout(deadline);controller.abort();await host?.close();await native?.close();
+  if(!passed){const destination=resolve("test-results/native-evidence",`style-case-failed-${randomUUID()}`);await mkdir(destination,{recursive:true});await cp(h.root,destination,{recursive:true});console.log(`Preserved local style case evidence: ${destination}`);}
+  await rm(h.root,{recursive:true,force:true});
+ }
+},150000);

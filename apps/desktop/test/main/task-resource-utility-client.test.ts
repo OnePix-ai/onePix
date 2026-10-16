@@ -128,3 +128,16 @@ it("retains protected preparation after cancellation or unknown reply and retrie
  f.event({schema_version:1,type:"task-resources.result",timestamp:third.timestamp,request_id:third.request_id,result:{kind:"settings",value:{kind:"system_preparation",ref,state:"ready",issues:[]}}});await final;
  expect(await f.client.invoke({kind:"settings",target,action:{kind:"pending"}},new AbortController().signal)).toMatchObject({value:{action:null,running:false}});expect(f.reader.select).not.toHaveBeenCalled();f.client.dispose();
 });
+
+it("keeps a local preview case on its original action after pending and clears it after verified completion",async()=>{
+ const {settingsResourceActionSchema}=await import("@onepix/contracts");
+ const sample={schema_version:1 as const,id:"scene-long-zh" as const,aspect:"16:9" as const},ref={kind:"style" as const,id:"preset",scope:{kind:"global" as const},revision:1,digest:"a".repeat(64)};
+ const action=settingsResourceActionSchema.parse({kind:"prepare_style_preview",ref,sample});
+ const f=fixture(),first=f.client.invoke({kind:"settings",target,action},new AbortController().signal),command=await pendingCommand(f);
+ f.event({schema_version:1,type:"task-resources.result",timestamp:command.timestamp,request_id:command.request_id,result:{kind:"settings",value:{kind:"style_preview_preparation",ref,sample,state:"pending",issues:["Original renderer outcome unknown"]}}});await first;
+ expect(await f.client.invoke({kind:"settings",target,action:{kind:"pending"}},new AbortController().signal)).toMatchObject({value:{action,running:false}});
+ const retry=f.client.invoke({kind:"settings",target,action:{kind:"retry"}},new AbortController().signal),second=await pendingCommand(f,2);
+ expect(second).toMatchObject({operation_id:(command as any).operation_id,timestamp:command.timestamp,input:(command as any).input});
+ f.event({schema_version:1,type:"task-resources.result",timestamp:second.timestamp,request_id:second.request_id,result:{kind:"settings",value:{kind:"style_preview_preparation",ref,sample,state:"ready",issues:[]}}});await retry;
+ expect(await f.client.invoke({kind:"settings",target,action:{kind:"pending"}},new AbortController().signal)).toMatchObject({value:{action:null}});f.client.dispose();
+});

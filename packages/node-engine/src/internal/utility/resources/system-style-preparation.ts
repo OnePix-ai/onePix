@@ -1,3 +1,4 @@
+import {DesktopStylePreviewCases} from "./style-preview-cases.js";
 import { canonicalCreationValue, resolvedStylePlanSchema, buildResolvedStylePlan, readStyleDependencies, pipelineAuthoringSchema, pipelineRunCompositionIdentitySchema, pipelineStyleChoiceSchema, resourceOwnerResult, ResourceOwnerError, systemStylePreparationSchema, unwrapResource, type CheckpointStore, type ResourceMutationContext, type SystemStylePreparation, type TaskStore } from "@onepix/application";
 import { ResourceSelectionResolver } from "@onepix/library-management";
 import { pipelineRequestSchema, resourceRevisionRefSchema, styleSelectionReferences, styleSourceRevisionSchema, type StyleSourceRevision, type ResourceRevisionRef } from "@onepix/domain";
@@ -14,6 +15,7 @@ export interface DesktopSystemStylePreparationOptions extends Omit<DesktopStyleR
 }
 /** Shared system preparation has its own original lifetime; consumer cancellation only stops waiting. */
 export class DesktopSystemStylePreparation {
+  readonly previewCases:DesktopStylePreviewCases;
   readonly #controls: FileSystemStylePreparationStore;
   readonly #availabilityStore: FileSystemResourceAvailabilityStore;
   readonly #availability: DesktopSystemResourceAvailability;
@@ -48,6 +50,7 @@ export class DesktopSystemStylePreparation {
       }),
     } });
     this.#projections = services.projections;
+    this.previewCases=new DesktopStylePreviewCases({root:options.root,sources:options.sources,taskOwner:this.#taskOwner,projections:this.#projections,resources:options.resources});
     const owner = services.owner;
     this.#availability = new DesktopSystemResourceAvailability({ store: this.#availabilityStore, source: options.sources.inventory, owners: { style: owner }, policyKeys: { style: options.sources.policies.style }, clock: () => options.clock.now().toISOString() });
   }
@@ -104,6 +107,13 @@ export class DesktopSystemStylePreparation {
     const id = `pipeline_style_${compositionDigest(run)}`, existing = await this.#controls.getChoice(id);
     if (existing) {
       await this.verifyChoice(run, request, existing.style, consumer);
+      const actualRun = await this.options.tasks.loadRun(taskId), actualCheckpoint = await this.options.checkpoints.load(taskId), actualWorkspace = await this.options.workspaces.load(taskId);
+      if (!same(actualRun, runValue) || !actualCheckpoint || actualCheckpoint.request_sha256 !== checkpoint.request_sha256 || !same(actualCheckpoint.original_request, request) || !same(actualWorkspace, workspace)) throw Error("pipeline_style_original_owner_changed");
+      if (run.origin.kind === "creation") {
+        const actualOwner = await this.options.creationAuthority?.resolveProducerOwner(run.origin.operation_id, consumer);
+        if (!actualOwner || actualOwner.parent.task_id !== taskId || actualOwner.run.created_at !== run.created_at || !same(actualOwner.parent.request, request)) throw Error("pipeline_style_original_owner_changed");
+      }
+      consumer.throwIfAborted();
       return { style: existing.style, choice_id: existing.id, automatic_context_suppressed: existing.policy.kind === "system-default" && existing.policy.automatic_context_suppressed === true, product_fallback: existing.policy.kind === "system-default" };
     }
     const scope = workspace.project_id ? { kind: "project" as const, project_id: workspace.project_id } : { kind: "global" as const };

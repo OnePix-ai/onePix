@@ -1194,6 +1194,7 @@ class HandlerRegistration implements Registration {
             const previewEpoch=previewEntry?++previewEntry.stylePreviewEpoch:undefined;
             const result=await client.invoke({...input,kind:"settings"},signal);
             if(input.action.kind!=="style_preview_media")return result;
+            if(result.kind==="settings"&&result.value.kind==="style_preview_unavailable")return result;
             if(result.kind!=="settings"||result.value.kind!=="style_preview_media_descriptor")throw new IpcFailure("STORAGE_FAILED","Style preview is unavailable");
             const entry=previewEntry!;
             if(entry.stylePreviewEpoch!==previewEpoch)throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE","Style preview request was superseded");

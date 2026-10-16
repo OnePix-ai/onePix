@@ -1441,7 +1441,7 @@ const taskSessionService = new CreationTaskSessionService({
   },
 });
 taskSessionServiceRef = taskSessionService;
-const taskResources = new DesktopTaskResourceService({
+const taskResources = new DesktopTaskResourceService({previewCases:systemStylePreparation.previewCases,
  prepareSystem:(trigger,signal,check)=>trigger.action.ref.kind==="style"?systemStylePreparation.prepareSettings(trigger,signal,check):systemKnowledgePreparation.prepareSettings(trigger,signal,check),
 
  previewResources:taskResourceStore,

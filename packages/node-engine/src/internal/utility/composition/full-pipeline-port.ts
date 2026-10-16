@@ -1,3 +1,5 @@
+import {localStyleExecutionReport} from "./style-local-effects.js";
+import {resolvedStylePlanSchema} from "@onepix/application";
 import {retainedAudioSource,retainedAudioTargets} from "./retained-audio-sources.js";
 import { recordPipelineStyleExecution } from "./style-execution.js";
 import {readSealedProductionPlan} from "./production-plan-owner.js";
@@ -267,7 +269,8 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     };
   }
   #publication(owner: PipelineRunCompositionRecord, result: VerifiedCompositionPublication): FullPipelineCompositionPublication {
-    return { owner_id: owner.id, artifact: result.video.artifact, path: result.video.record.path, size: result.video.record.size, probe: result.video.probe, receipt_ref: result.receipt_ref, work_ref: result.binding.work_ref };
+    const plan=owner.phase.kind==="final"&&owner.checkpoint.context.resolved_style_plan?resolvedStylePlanSchema.parse(owner.checkpoint.context.resolved_style_plan):undefined;
+    return {...(plan?{style_effects:localStyleExecutionReport(plan,owner.document,result)}:{}), owner_id: owner.id, artifact: result.video.artifact, path: result.video.record.path, size: result.video.record.size, probe: result.video.probe, receipt_ref: result.receipt_ref, work_ref: result.binding.work_ref };
   }
   /** Restore only the authenticated immutable authored work of a completed producer. */
   async readCompletedWork(taskId: string, signal: AbortSignal) {

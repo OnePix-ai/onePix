@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { sameResourceRevision, defaultStyleBrand, defaultStyleLayout, type StyleAssetBodyV2, type StyleComponentType, type ResourceDescriptor, type ResourceRevisionRef, type ResourceCatalogCursor, type ResourceScope } from "@onepix/domain";
+import { styleParameterEffects,sameResourceRevision, defaultStyleBrand, defaultStyleLayout, type StyleAssetBodyV2, type StyleComponentType, type ResourceDescriptor, type ResourceRevisionRef, type ResourceCatalogCursor, type ResourceScope } from "@onepix/domain";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { settingsCall, type ResourceSettingsProps } from "../libraries/ResourceSettingsData.js";
 
@@ -57,6 +57,11 @@ export function StyleAssetFields({ body, disabled, api, scope, onChange }: Props
       {number(t("styleAssets.bodySize"), body.spec.typography.body_size_px, 18, 48, 1, value => onChange({ ...body, spec: { ...body.spec, typography: { ...body.spec.typography, body_size_px: value } } }))}
       {number(t("styleAssets.radius"), body.spec.media.corner_radius_px, 0, 64, 1, value => onChange({ ...body, spec: { ...body.spec, media: { ...body.spec.media, corner_radius_px: value } } }))}
       {select(t("styleAssets.fit"), body.spec.media.fit, ["cover", "contain"], value => onChange({ ...body, spec: { ...body.spec, media: { ...body.spec.media, fit: value as "cover" | "contain" } } }))}
+      <details><summary>{t("styleAssets.logoPlacement")}</summary>
+        <label><input type="checkbox" disabled={disabled} checked={body.spec.logo!==null} onChange={event=>onChange({...body,spec:{...body.spec,logo:event.target.checked?{region:{x:0.82,y:0.03,width:0.12,height:0.08},fit:"contain",opacity:1,corner_radius_px:0}:null}})}/>{t("styleAssets.showLogo")}</label>
+        {body.spec.logo?(["x","y","width","height"] as const).map(key=>number(key,body.spec.logo!.region[key],0,1,0.01,value=>{if(body.spec.logo)onChange({...body,spec:{...body.spec,logo:{...body.spec.logo,region:{...body.spec.logo.region,[key]:value}}}});})):null}
+      </details>
+      <details><summary>{t("styleAssets.parameterEffects")}</summary>{styleParameterEffects(body.spec).filter(effect=>effect.path.startsWith("layout.")||effect.path.startsWith("brand.colors.")).map(effect=><p className="library-detail-state" key={effect.path}>{effect.path} · {effect.state} · {effect.unit} · {effect.reason}</p>)}</details>
       <details><summary>{t("styleAssets.decorations")}</summary>
         {body.spec.decorations.map((decoration, index) => <fieldset disabled={disabled} key={decoration.id}><legend>{decoration.id}</legend>
           {select(t("styleAssets.colorRole"), decoration.color, ["accent", "ink", "muted", "surface"], value => onChange({ ...body, spec: { ...body.spec, decorations: body.spec.decorations.map((item, at) => at === index ? { ...item, color: value as typeof item.color } : item) } }))}
@@ -87,11 +92,12 @@ export function StyleAssetFields({ body, disabled, api, scope, onChange }: Props
       {text(t("styleAssets.focal"), body.spec.focal_intent, value => onChange({ ...body, spec: { ...body.spec, focal_intent: value } }))}
       {select(t("styleAssets.motion"), body.spec.motion, ["still", "pan", "tilt", "push-in", "pull-out", "tracking", "unspecified"], value => onChange({ ...body, spec: { ...body.spec, motion: value as typeof body.spec.motion } }))}
       {number(t("styleAssets.strength"), body.spec.strength, 0, 1, 0.05, value => onChange({ ...body, spec: { ...body.spec, strength: value } }))}
+      {select(t("styleAssets.transition"),body.spec.transition,["unspecified","cut","crossfade"],value=>onChange({...body,spec:{...body.spec,transition:value as typeof body.spec.transition}}))}
       <p>{t("styleAssets.cameraBoundary")}</p>
     </> : null}
     {policy && (body.style_type === "art" || body.style_type === "camera") ? <details><summary>{t("styleAssets.execution")}</summary>
       {select(t("styleAssets.importance"), policy.importance, ["preferred", "required"], value => setPolicy({ ...policy, importance: value as "preferred" | "required" }))}
-      {(["prompt-guidance", ...(body.style_type === "camera" ? ["local-motion" as const] : []), "reference-conditioning", "native-parameter"] as const).map(mechanism => <label key={mechanism}><input type="checkbox" checked={policy.mechanisms.includes(mechanism)} disabled={disabled || policy.mechanisms.length === 1 && policy.mechanisms.includes(mechanism)} onChange={event => setPolicy({ ...policy, mechanisms: event.target.checked ? [...policy.mechanisms, mechanism] : policy.mechanisms.filter(value => value !== mechanism) })} />{mechanism}</label>)}
+      {(["prompt-guidance", ...(body.style_type === "camera" ? ["local-motion" as const,"local-render" as const] : []), "reference-conditioning", "native-parameter"] as const).map(mechanism => <label key={mechanism}><input type="checkbox" checked={policy.mechanisms.includes(mechanism)} disabled={disabled || policy.mechanisms.length === 1 && policy.mechanisms.includes(mechanism)||!policy.mechanisms.includes(mechanism)&&(mechanism==="reference-conditioning"||mechanism==="native-parameter")} onChange={event => setPolicy({ ...policy, mechanisms: event.target.checked ? [...policy.mechanisms, mechanism] : policy.mechanisms.filter(value => value !== mechanism) })} />{mechanism}</label>)}
       <p>{t("styleAssets.mechanisms")}</p>
     </details> : null}
     {(body.style_type === "art" || body.style_type === "camera" || body.style_type === "preset") ? <p className="library-detail-state">{t("styleAssets.noSpecimen")}</p> : null}

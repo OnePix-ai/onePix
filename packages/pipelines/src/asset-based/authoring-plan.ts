@@ -12,5 +12,6 @@ export function assetBasedAuthoringPlan(context: AssetBasedContextV1) {
     return { ...shot, id: shot?.id ?? `shot_${index}`, visual_kind: strategy.kind === "still" ? "image" as const : "video" as const, source: strategy.source };
   }) };
   const total = original?.shots?.every(shot => shot.duration_frames !== undefined) ? undefined : Math.round(context.input.target_duration_seconds * fps.numerator / fps.denominator);
-  return { ...effectiveAuthoringPlan(resolvePipelineAuthoringPlan({ authoring: authored, count: context.scenes.length, fps: context.input.video_fps, title: context.title, duration_frames: total }),context.production_plan), strategies };
+  const result = { ...effectiveAuthoringPlan(resolvePipelineAuthoringPlan({ authoring: authored, count: context.scenes.length, fps: context.input.video_fps, title: context.title, duration_frames: total }),context.production_plan), strategies };
+  return {...result,shots:result.shots.map(shot=>{const style=context.resolved_style_plan?.shots.find(value=>value.shot_id===shot.id);return style?.visual_motion&&!shot.visual_motion?{...shot,visual_motion:style.visual_motion}:shot;})};
 }

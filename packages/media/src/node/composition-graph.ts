@@ -61,7 +61,7 @@ export function compositionGraph(job: CompositionJob, inputs: Map<string, Compos
     const staticScene = staticImage && job.clips.length === 1 && job.scenes.length === 1 && job.transitions.length === 0 &&
       clip.start_frame === 0 && clip.duration_frames === duration_frames && clip.before_frames === 0 && clip.after_frames === 0 &&
       scene.layers.some(plane => plane.kind === "raster" && plane.coordinate_space === "scene") &&
-      scene.layers.every(plane => plane.kind === "media" || plane.kind === "shape" || plane.coordinate_space === "output" ||
+      scene.layers.every(plane => plane.kind === "media" || plane.kind === "shape" || plane.kind==="image" || plane.coordinate_space === "output" ||
         plane.start_frame <= clip.shot_prefix_frames && plane.start_frame + plane.duration_frames >= clip.shot_prefix_frames + clip.duration_frames);
     // Preserve the original scale input SAR while fitting invariant pixels only once.
     const filters = staticScene ? `setsar=1,${fitFilter(job, clip.shot_id)}` : staticImage
@@ -74,6 +74,13 @@ export function compositionGraph(job: CompositionJob, inputs: Map<string, Compos
       if (plane.kind === "raster" && plane.coordinate_space === "output") continue;
       const next = label();
       if (plane.kind === "media") graph.push(`[${current}][${media}]overlay=x=${scene.media.rect.x}:y=${scene.media.rect.y}:format=auto:shortest=1[${next}]`);
+      else if(plane.kind==="image"){
+        const image=label(),{rect,corner_radius_px:r}=plane;
+        const fit=plane.fit==="cover"?`scale=w=${rect.width}:h=${rect.height}:force_original_aspect_ratio=increase,crop=${rect.width}:${rect.height}`:`scale=w=${rect.width}:h=${rect.height}:force_original_aspect_ratio=decrease,pad=${rect.width}:${rect.height}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`;
+        const mask=r?`*lte(pow(max(abs(X-${rect.width}/2)-(${rect.width}/2-${r}),0),2)+pow(max(abs(Y-${rect.height}/2)-(${rect.height}/2-${r}),0),2),${r*r})`:"";
+        graph.push(`[${rasterIndexes.get(plane.id)}:v:0]format=rgba,${fit},geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*${plane.opacity}${mask}',setsar=1[${image}]`);
+        graph.push(`[${current}][${image}]overlay=x=${rect.x}:y=${rect.y}:format=auto[${next}]`);
+      }
       else if (plane.kind === "shape") {
         const shape = label(), { rect, color, border_color, border_width_px: b, corner_radius_px: r } = plane;
         const channel = (value: string, i: number) => Number.parseInt(value.slice(1 + i * 2, 3 + i * 2), 16);

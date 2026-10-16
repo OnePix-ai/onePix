@@ -383,3 +383,11 @@ describe("AssetBased content and visual planning", () => {
     expect(Object.isFrozen(initialized.storyboard)).toBe(true);
   });
 });
+
+it("marks authorized animation as new generation and passthrough footage as existing before style preflight",async()=>{
+ const {context}=await scriptedContext({scenes:[{scene_number:1,asset_path:resource(1).id,narrations:["First"],duration:2},{scene_number:2,asset_path:resource(2).id,narrations:["Second"],duration:2}]});
+ const {stylePlanInputFixture,stylePlanDigest}=await import("../../application/test/style-plan-fixture.js"),{buildResolvedStylePlan}=await import("@onepix/application");
+ const calls:unknown[]=[];
+ await planAssetBasedVisuals(context,{composition:{compose:async()=>{throw Error("unused");},resolveStylePlan:async (request:Parameters<NonNullable<import("../src/full-pipeline-composition.js").FullPipelineCompositionPort["resolveStylePlan"]>>[0])=>{calls.push(request.shots);return buildResolvedStylePlan({...stylePlanInputFixture(),task_id:taskId,shots:request.shots.map(shot=>({...shot}))},stylePlanDigest);}}} as unknown as import("../src/asset-based/services.js").AssetBasedServices,signal);
+ expect(calls[0]).toMatchObject([{kind:"video",existing:false},{kind:"video",existing:true}]);
+});

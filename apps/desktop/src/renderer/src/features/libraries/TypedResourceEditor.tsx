@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { creationStageSchema, sameResourceRevision, styleSourceBodySchema, type ResourceDescriptor, type ResourceRevisionRef, type ResourceScope, type StyleProfileBody, type StyleSourceBody } from "@onepix/domain";
+import { creationStageSchema, sameResourceRevision, styleSourceBodySchema, type StylePreviewCase,type ResourceDescriptor, type ResourceRevisionRef, type ResourceScope, type StyleProfileBody, type StyleSourceBody } from "@onepix/domain";
 import { skillResourceBodySchema, type SkillResourceBody } from "@onepix/library-management";
 import type { SettingsResourceAction, SettingsResourceValue } from "@onepix/contracts";
 import { StyleAssetFields } from "../render-styles/StyleAssetFields.js";
@@ -49,6 +49,10 @@ export function TypedResourceEditor({ api, projects, kind, record, scope: initia
   const [dependencyQuery,setDependencyQuery]=useState("");
   const [dependencyCandidates,setDependencyCandidates]=useState<ResourceDescriptor[]>([]);
   const [preview, setPreview] = useState<Extract<SettingsResourceValue,{kind:"style_preview_media"}>>();
+  const [previewCase,setPreviewCase]=useState<StylePreviewCase["id"]|"representative">("representative");
+  const [previewAspect,setPreviewAspect]=useState<StylePreviewCase["aspect"]>("9:16");
+  const [previewIssues,setPreviewIssues]=useState<string[]>([]);
+  const sample=previewCase==="representative"?undefined:{schema_version:1 as const,id:previewCase,aspect:previewAspect};
   const [previewState, setPreviewState] = useState<"idle"|"loading"|"ready"|"error">("idle");
   const generation = useRef(0);
   const locked = Boolean(base?.system_protected || base && !base.allowed_operations.includes("update"));
@@ -69,12 +73,14 @@ export function TypedResourceEditor({ api, projects, kind, record, scope: initia
   const method = kind === "skill" ? body as SkillResourceBody | undefined : undefined;
   const styleSource = kind === "style" ? body as StyleSourceBody | undefined : undefined;
   const style = styleSource?.schema_version === 1 ? styleSource : undefined;
-  const previewKey = kind === "style" && base?.status.projection.state === "ready" && base.status.projection.manifest_ref && base.status.effective_ref && sameResourceRevision(base.ref,base.status.effective_ref) ? `${base.ref.digest}:${base.status.projection.manifest_ref.digest}` : undefined;
+  const defaultPreviewKey = kind === "style" && base?.status.projection.state === "ready" && base.status.projection.manifest_ref && base.status.effective_ref && sameResourceRevision(base.ref,base.status.effective_ref) ? `${base.ref.digest}:${base.status.projection.manifest_ref.digest}` : undefined;
+  const previewKey=sample&&base?`${base.ref.digest}:${sample.id}:${sample.aspect}`:defaultPreviewKey;
   const loadPreview = async (ref: ResourceRevisionRef, token: number) => {
-    setPreviewState("loading"); setPreview(undefined);
+    setPreviewState("loading"); setPreview(undefined);setPreviewIssues([]);
     try {
-      const result=await settingsCall(api,ref.scope,{kind:"style_preview_media",ref:{...ref,kind:"style"}});
+      const result=await settingsCall(api,ref.scope,{kind:"style_preview_media",ref:{...ref,kind:"style"},...(sample?{sample}:{})});
       if(token!==generation.current)return;
+      if(result.kind==="style_preview_unavailable"){setPreviewState("idle");setPreviewIssues(result.issues);return;}
       if(result.kind!=="style_preview_media")throw Error("Style preview access was not granted");
       setPreview(result);setPreviewState("ready");
     }catch(failure){if(token===generation.current){setPreviewState("error");setError(String(failure));}}
@@ -85,6 +91,10 @@ export function TypedResourceEditor({ api, projects, kind, record, scope: initia
     void loadPreview(base.ref,token);
     return()=>{generation.current++;};
   },[previewKey,api]);
+  const renderPreview=async()=>{
+    if(!sample||!base||dirty)return;
+    try{if(await mutate(scope,{kind:"prepare_style_preview",ref:{...base.ref,kind:"style"},sample})){await loadPreview(base.ref,++generation.current);}}catch(failure){setPreviewIssues([String(failure)]);setPreviewState("error");}
+  };
   const operation = (value: ResourceDescriptor["allowed_operations"][number]) => base?.allowed_operations.includes(value) ?? false;
   const toggleAdvanced = () => {
     if (!advanced) { setAdvancedJson(JSON.stringify(body, null, 2)); setAdvanced(true); setError(undefined); return; }
@@ -215,8 +225,13 @@ export function TypedResourceEditor({ api, projects, kind, record, scope: initia
       {fileText?<pre>{fileText}</pre>:null}
     </> : null}
     {styleSource?.schema_version === 2 ? <><label>{t("renderStyles.field.description")}<textarea rows={4} value={styleSource.description} disabled={busy || locked || advanced} onChange={event => changed(() => setBody({...styleSource,description:event.target.value}))}/></label><StyleAssetFields body={styleSource} disabled={busy || locked || advanced} api={api} scope={scope} onChange={next=>changed(()=>setBody(next))}/></> : null}
-    {style ? <><label>{t("renderStyles.field.description")}<textarea rows={4} value={style.description} disabled={busy || locked || advanced} onChange={event => updateStyle(current => ({ ...current, description: event.target.value }))} /></label><label>{t("renderStyles.field.useCases")}<input className="library-control" value={style.guidance.intent.use_cases.join(", ")} disabled={busy || locked || advanced} onChange={event => updateStyle(current => ({ ...current, guidance: { ...current.guidance, intent: { ...current.guidance.intent, use_cases: event.target.value.split(",").map(value => value.trim()).filter(Boolean) } } }))} /></label>{(["accent", "ink", "muted", "surface"] as const).map(color => <label key={color}>{color}<input type="color" value={style.rules.colors[color]} disabled={busy || locked || advanced} onChange={event => updateStyle(current => ({ ...current, rules: { ...current.rules, colors: { ...current.rules.colors, [color]: event.target.value.toUpperCase() } } }))} /></label>)}<p>{t("skill.files")}: {style.guidance.reference_images.length} · {t("renderStyles.field.font")}: {style.rules.fonts.length}</p></> : null}
-    {styleSource ? <div className="render-style-preview-media" data-testid="style-preview-media">{previewState==="loading"?<p role="status">{t("common.loading")}</p>:null}{preview?<><video controls preload="metadata" poster={preview.thumbnail.url} src={preview.video.url} onError={()=>setPreviewState("error")}/><button className="secondary-button library-control" type="button" onClick={()=>{if(base)void loadPreview(base.ref,++generation.current);}}>{t("resourceSettings.refresh")}</button></>:null}{previewState==="error"?<p role="alert">{t("renderStyles.previewMediaUnavailable")}</p>:null}{!previewKey?<p>{t("renderStyles.previewNotReady")}</p>:null}</div> : null}
+    {style ? <><label>{t("renderStyles.field.description")}<textarea rows={4} value={style.description} disabled={busy || locked || advanced} onChange={event => updateStyle(current => ({ ...current, description: event.target.value }))} /></label><label>{t("renderStyles.field.useCases")}<input className="library-control" value={style.guidance.intent.use_cases.join(", ")} disabled={busy || locked || advanced} onChange={event => updateStyle(current => ({ ...current, guidance: { ...current.guidance, intent: { ...current.guidance.intent, use_cases: event.target.value.split(",").map(value => value.trim()).filter(Boolean) } } }))} /></label>{(["accent", "ink", "muted", "surface"] as const).map(color => <label key={color}>{color}<input type="color" value={style.rules.colors[color]} disabled={busy || locked || advanced||color==="accent"||color==="muted"} title={color==="accent"||color==="muted"?t("styleAssets.legacyUnbound"):undefined} onChange={event => updateStyle(current => ({ ...current, rules: { ...current.rules, colors: { ...current.rules.colors, [color]: event.target.value.toUpperCase() } } }))} /></label>)}<p>{t("styleAssets.legacyUnbound")}</p><p>{t("skill.files")}: {style.guidance.reference_images.length} · {t("renderStyles.field.font")}: {style.rules.fonts.length}</p></> : null}
+    {styleSource ? <div className="render-style-preview-media" data-testid="style-preview-media">
+      <p className="library-detail-state">{t("styleAssets.localPreview")}</p>
+      <label>{t("styleAssets.previewCase")}<select className="library-control" value={previewCase} onChange={event=>setPreviewCase(event.target.value as typeof previewCase)}><option value="representative">{t("styleAssets.case.default")}</option>{(["human-short","scene-long-zh","english-numeric"] as const).map(value=><option key={value} value={value}>{t(`styleAssets.case.${value}`)}</option>)}</select></label>
+      <label>{t("styleAssets.previewAspect")}<select className="library-control" value={previewAspect} disabled={!sample} onChange={event=>setPreviewAspect(event.target.value as typeof previewAspect)}>{["9:16","16:9","1:1"].map(value=><option key={value} value={value}>{value}</option>)}</select></label>
+      {sample?<><button className="secondary-button library-control" type="button" disabled={busy||dirty||!base} onClick={()=>void renderPreview()}>{t("styleAssets.renderLocal")}</button><p>{dirty?t("styleAssets.saveBeforePreview"):t("styleAssets.cachePreview")}</p></>:null}
+      {previewIssues.map((issue,index)=><p key={index} role="status">{issue}</p>)}{previewState==="loading"?<p role="status">{t("common.loading")}</p>:null}{preview?<><video controls preload="metadata" poster={preview.thumbnail.url} src={preview.video.url} onError={()=>setPreviewState("error")}/><button className="secondary-button library-control" type="button" onClick={()=>{if(base)void loadPreview(base.ref,++generation.current);}}>{t("resourceSettings.refresh")}</button></>:null}{previewState==="error"?<p role="alert">{t("renderStyles.previewMediaUnavailable")}</p>:null}{!previewKey?<p>{t("renderStyles.previewNotReady")}</p>:null}</div> : null}
     {body ? <div className="typed-resource-advanced"><button className="secondary-button library-control" type="button" aria-expanded={advanced} onClick={toggleAdvanced}>{t("skill.advancedJson")}</button>{advanced ? <textarea aria-label={t("skill.advancedJson")} rows={12} value={advancedJson} disabled={busy || locked} onChange={event => changed(() => setAdvancedJson(event.target.value))} /> : null}</div> : null}
     {error ? <p className="library-error" role="alert">{error}</p> : null}
     {dirty && record && base && (record.descriptor.ref.digest !== base.ref.digest || record.descriptor.state_revision !== base.state_revision) ? <div className="library-conflict" role="alert"><p>{t("resourceSettings.changed")}</p><button className="secondary-button library-control" type="button" onClick={() => setBase(record.descriptor)}>{t("memory.keepDraft")}</button><button className="secondary-button library-control" type="button" onClick={() => { setDirty(false); loadCurrent(); }}>{t("memory.useCurrent")}</button></div> : null}

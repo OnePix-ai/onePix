@@ -1,4 +1,4 @@
-import {pipelineProducedInputEvidenceSchema} from "@onepix/application";
+import {compileStylePrompt,pipelineProducedInputEvidenceSchema} from "@onepix/application";
 import {productionNarrationEnabled} from "../../production-plan.js";
 import {continuityVoicePin,continuitySpeechProjection} from "../../continuity-inputs.js";
 import {parseStandardCapabilityResolveRequest,parseStandardCapabilityResolution} from "../../standard/descriptors.js";
@@ -7,6 +7,7 @@ import { materializePipelineMusic } from "../../pipeline-music.js";
 import { assetBasedAuthoringPlan } from "../authoring-plan.js";
 import type { JsonObject, PipelineStepRuntime } from "@onepix/application";
 import {
+  resourceRefSchema,
   artifactRefSchema,
   relativeArtifactPathSchema,
   storyboardSchema,
@@ -46,6 +47,7 @@ const publishedSchema = z.object({
   path: relativeArtifactPathSchema,
   size: z.number().int().min(0),
   generation_proof:pipelineProducedInputEvidenceSchema.shape.proof.optional(),
+  style_receipt:resourceRefSchema.optional(),
 }).strict();
 const measuredSchema = publishedSchema.extend({
   probe: normalizedProbeSchema,
@@ -174,6 +176,7 @@ function inventoryItem(
     operation,
     path: published.path,
     size_bytes: published.size,
+    ...(published.style_receipt?{style_receipt:published.style_receipt}:{}),
     ...(published.generation_proof?{generation_proof:published.generation_proof}:{}),
     ...("probe" in published && published.probe ? { probe: published.probe } : {}),
   });
@@ -282,7 +285,7 @@ export async function produceAssetBasedAssets(
             height: plan.output.height,
             output: animationOutput,
             parameters: providerParameters as JsonObject,
-            prompt: storyboard.frames[frameIndex]!.image_prompt ?? (context.production_source_context ? (context.production_source_context as unknown as AssetBasedContextV1).scenes[frameIndex]!.narrations.join(" ") : scene.narrations.join(" ")),
+            prompt: compileStylePrompt(storyboard.frames[frameIndex]!.image_prompt ?? (context.production_source_context ? (context.production_source_context as unknown as AssetBasedContextV1).scenes[frameIndex]!.narrations.join(" ") : scene.narrations.join(" ")),context.resolved_style_plan,plan.shots[frameIndex]!.id),
             reference,
             selection: strategy.selection,
             task_id: context.task_id,

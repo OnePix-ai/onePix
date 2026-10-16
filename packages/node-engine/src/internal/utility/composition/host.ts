@@ -17,7 +17,7 @@ import { CreationCompositionService, type ResourceAttachmentStore, type Resource
 import type { StyleSourceBody } from "@onepix/domain";
 import type { CompositionSourceEvidence } from "@onepix/media";
 import { FileCompositionExecutionStore, FileCompositionPreparationStore, FileCreationCompositionStore, FileProducerCheckpointStore, FileStyleRenderAttemptStore } from "@onepix/persistence";
-import { ImmutableTemplateBundleLoader, StyleFontLoader, StylePlanePublisher } from "@onepix/resources/node";
+import { ImmutableTemplateBundleLoader, StyleImageLoader, StyleFontLoader, StylePlanePublisher } from "@onepix/resources/node";
 import { DesktopCreationCompositionAuthority, compositionDigest, type DesktopCreationCompositionAuthorityOptions } from "../media/creation-composition-authority.js";
 import { CreationCompositionExecutionAuthority } from "../media/creation-composition-execution.js";
 import { DesktopCreationCompositionSources, type DesktopCreationCompositionSourcesOptions } from "../media/creation-composition-service.js";
@@ -108,7 +108,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const attempts = new FileStyleRenderAttemptStore(options.root);
   const scene = (childId: string) => new StyleSceneRenderService({
     authority: owner.sceneAuthority(childId), artifacts: options.artifacts, resources: options.resources,
-    attempts, render, fonts, publisher,
+    attempts, render, images:new StyleImageLoader(options.files), fonts, publisher,
   });
   const execution = { store: new FileCompositionExecutionStore(options.root), artifacts: options.artifacts, resources: options.resources, runtime: options.runtime, utilityRoot: options.utilityRoot };
   const pipeline = new DesktopCreationCompositionPipelinePort({
@@ -130,7 +130,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const fullPipeline = new DesktopPipelineRunCompositionPort({
     feedbackAuthority,
     ...(recipes ? { recipes } : {}), root: options.root, tasksRoot: options.tasksRoot, tasks: options.tasks, workspaces, checkpoints: options.checkpoints,
-    ...execution, ...(options.stylePreparation ? { stylePreparation: options.stylePreparation } : {}), creationAuthority: sourceAuthority, sessions: options.sessions, styleScenes: new PipelineRunStyleScenes({ ...(recipes ? { recipes } : {}), styles: options.styles, artifacts: options.artifacts, resources: options.resources, attempts, render, fonts, publisher }),
+    ...execution, ...(options.stylePreparation ? { stylePreparation: options.stylePreparation } : {}), creationAuthority: sourceAuthority, sessions: options.sessions, styleScenes: new PipelineRunStyleScenes({ ...(recipes ? { recipes } : {}), styles: options.styles, artifacts: options.artifacts, resources: options.resources, attempts, render, images:new StyleImageLoader(options.files), fonts, publisher }),
   });
   const quality=new DesktopCreationQuality({artifacts:options.artifacts,sessions:options.sessions,reports:new FileCreationQualityStore(options.root),clock:options.clock,tasks:options.tasks,readComposition:async(ownerId,signal)=>{const owner=await store.get(ownerId),parent=owner&&await options.admissions.get(owner.parent.operation_id);if(!parent)throw Error("quality_composition_original_missing");return completed.readQualityPublication(parent,signal);},readPublication:fullPipeline.readQualityPublication.bind(fullPipeline)});
   const phaseOptions={publishQuality:quality.publish.bind(quality),...fullPipeline.options,composition:fullPipeline,sessions:options.sessions,clock:options.clock,verifyDerivation:(proof:import("@onepix/application").CreationProductionPhaseDerivation,state:import("@onepix/application").CreationStateV1,signal:AbortSignal)=>phaseFeedback.verifyDerivation(proof,state,signal)};

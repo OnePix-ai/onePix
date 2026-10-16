@@ -84,11 +84,11 @@ export class PipelineRunStyleScenes {
       scenes.push(ready.scene); receipts.push(ready.manifest_ref); rendered.push(ready);
     }
     return { scenes, receipts, resolveBytes: async (ref: ArtifactRef | ResourceRef, active: AbortSignal): Promise<Uint8Array | undefined> => {
-      for (const verified of rendered) for (const plane of verified.scene.layers) if (plane.kind === "raster") {
-        const receipt = verified.render_receipts.find(receipt => receipt.id === plane.id);
+      for (const verified of rendered) for (const plane of verified.scene.layers) if (plane.kind === "raster"||plane.kind==="image") {
+        const receipt = (plane.kind==="image"?verified.image_receipts??[]:verified.render_receipts).find(receipt => receipt.id === plane.id);
         if (!receipt) throw Error("pipeline_style_original_raster_receipt_missing");
         if (same(plane.artifact, ref)) return verifiedCompositionBytes(this.options.artifacts, plane.artifact, receipt.record, active);
-        if (plane.text && same(plane.text.measurement_ref, ref)) return (await this.options.resources.resolve(plane.text.measurement_ref, active)).bytes;
+        if (plane.kind==="raster"&&plane.text && same(plane.text.measurement_ref, ref)) return (await this.options.resources.resolve(plane.text.measurement_ref, active)).bytes;
       }
       return undefined;
     } };

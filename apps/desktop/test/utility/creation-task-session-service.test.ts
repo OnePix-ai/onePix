@@ -118,7 +118,7 @@ it("projects create/send from the durable shared journal and preserves exact ini
     display_title: "Film",
     output_policy: "global" as const,
     initial_message: "Make a film",
-    agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[],styles:[{...sourcePage('{"description":"Exact style"}',"style").ref,kind:"style" as const}]}}
+    agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[],style:{schema_version:1 as const,preset:{...sourcePage('{"description":"Exact style"}',"style").ref,kind:"style" as const}}}}
   };
   const created = await service.createAgent(request);
   expect((await entry.initializations.get(request.task_session_id))?.resources).toEqual([creationAppliedResourceProof(sourcePage("Initial method"))]);
@@ -1952,7 +1952,7 @@ it("prepares selected packaged resources through the actual creation Access call
   const defaults=createDesktopStyleResourceOwner({...style.options,resolveStyleExecution:async()=>{throw Error("default_must_not_prepare");}});
   unwrapResource(await defaults.mutate({actor:"user",task_scope:{kind:"global"},allow_global:true,operation_id:"resource_operation_post_adoption_default",timestamp:f.now},{schema_version:1,action:"set_default",change:{slot:{scope:{kind:"global"},kind:"style",purpose:"creation"},expected_revision:null,target:null},reason:"Close automatic Style context for future work"}));
   const frozen=await access.resolve((await f.metadata.get(request.task_session_id))!,{purpose:"selection",original:state!.session,signal:signal.signal});
-  expect(frozen.stylePins).toEqual(state!.document.resource_bindings.map(binding=>binding.ref));expect(renders).toBe(count);
+  expect(frozen.stylePins).toEqual(state!.document.resource_bindings.flatMap(binding=>[binding.ref,...(binding.dependencies??[])]));expect(renders).toBe(count);
   await f.service().createAgent(request,signal.signal);expect(renders).toBe(count);expect(await f.entry.initializations.get(request.task_session_id)).toEqual(original);
   const {compositionDigest}=await import("../../src/utility/media/creation-composition-authority.js");
   const control=await new FileSystemStylePreparationStore(f.root).get(`resource_operation_${compositionDigest({ref,policy_key:sources.policies.knowledge})}`);
