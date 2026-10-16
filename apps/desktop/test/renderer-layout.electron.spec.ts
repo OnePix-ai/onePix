@@ -1496,7 +1496,8 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(workbenchGeometry.documentOverflow).toBe(false);
       expect(workbenchGeometry.cardColumns).toBe(1);
       expect(workbenchGeometry.centerDetails).toBe(0);
-      expect(workbenchGeometry.toolbarControlHeights).toHaveLength(5);
+      expect(await workbench.getByRole("combobox", {name:"Asset type"}).inputValue()).toBe("preset");
+      expect(workbenchGeometry.toolbarControlHeights).toHaveLength(6);
       expect(workbenchGeometry.toolbarControlHeights.every(height => Math.abs(height - 38) < 0.5)).toBe(true);
       expect(workbenchGeometry.paginationButtonsCompact).toBe(true);
 
@@ -1531,7 +1532,8 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(editorGeometry.contained).toBe(true);
       expect(editorGeometry.controlsContained).toBe(true);
       expect(editorGeometry.documentOverflow).toBe(false);
-      expect(editorGeometry.ordinaryControlHeights.length).toBe(3);
+      expect(await editor.getByRole("combobox", {name:"Create from"}).inputValue()).toBe("clone");
+      expect(editorGeometry.ordinaryControlHeights.length).toBe(4);
       expect(
         editorGeometry.ordinaryControlHeights.every((height) =>
           Math.abs(height - 38) < 0.5
