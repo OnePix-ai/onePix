@@ -9,7 +9,7 @@ function snapshot(planning: string | null = "model-b", revision = 1): ProviderCo
     adapter, alias: "Evaluation", config: {}, credential_kind: "bearer", credential_ref: `credential_${"b".repeat(26)}`,
     display_name: "Evaluation", enabled: true, endpoint: { kind: "https", origin: "https://api.example", proxy: null },
     limits: { concurrency: 1, connect_timeout_ms: 5000, first_byte_timeout_ms: 30000, idle_timeout_ms: 30000, max_attempts: 1, retry_base_delay_ms: 250, retry_max_delay_ms: 250, total_timeout_ms: 60000 },
-    models: ["model-b", "model-a"].map(model_id => ({ adapter, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text"], model_id, provider_id: "openai-compatible", verified: true, version: "1.0.0", parameter_schema: {} })),
+    models: ["model-b", "model-a"].map(model_id => ({ adapter, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"], model_id, provider_id: "openai-compatible", verified: true, version: "1.0.0", parameter_schema: {} })),
     profile_id: selected().profile_id, provider_id: selected().provider_id, result_origins: ["https://api.example"], template_id: "openai-compatible", template_version: 1,
   }] });
 }

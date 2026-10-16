@@ -211,7 +211,7 @@ contextBridge.exposeInMainWorld("onePix", {
       createAgent: async () => { throw new Error("Generation unavailable in layout fixture"); },
       createManual: async () => { throw new Error("Generation unavailable in layout fixture"); },
       generate: async () => { throw new Error("Generation unavailable in layout fixture"); },
-      get: async () => { throw new Error("Task detail unavailable in layout fixture"); },
+      get: async request => ipcRenderer.invoke(workspaceFixtureChannel, { operation: "getTaskSession", request }),
       reject: async () => { throw new Error("Generation unavailable in layout fixture"); },
       send: async () => { throw new Error("Generation unavailable in layout fixture"); },
       subscribe: () => () => undefined,

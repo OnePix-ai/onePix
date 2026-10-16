@@ -16,6 +16,7 @@ import {
   listTokenPlanReviewedModelDescriptors,
   ProviderConcurrencyRegistry,
   TOKEN_PLAN_ORIGIN,
+  TokenPlanTextAdapter,
   type DirectMediaResourceResolver,
   type ProviderSemaphoreClock,
 } from "../src/index.js";
@@ -311,6 +312,33 @@ describe("Token Plan Text adapter", () => {
         enable_thinking: false,
         response_format: { type: "json_object" },
       });
+  });
+
+  it("reports an unsupported JSON selection as a configure failure before dispatch", async () => {
+    const selected = { ...MODEL, model_id: "auto", output_modalities: ["text" as const] };
+    const profile = { ...PROFILE, models: [selected] };
+    const clock = new Clock();
+    const http = new Http(fixture.standard);
+    const adapter = new TokenPlanTextAdapter(profile, selected, {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+
+    await expect(adapter.generate({
+      ...REQUEST,
+      response_format: "json",
+      selection: { ...REQUEST.selection, model_id: "auto" },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: {
+        code: "CONFIG_INVALID",
+        model_id: "auto",
+        phase: "configure",
+        retryable: false,
+      },
+    });
+    expect(http.requests).toHaveLength(0);
   });
 
   it.each([

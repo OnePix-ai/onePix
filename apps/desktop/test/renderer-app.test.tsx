@@ -1100,6 +1100,50 @@ it("lists current task sessions in the existing sidebar without reading prior hi
   workbench.unmount();
 });
 
+it("edits a manual work in the existing conversation surface without creating another task", async () => {
+  const harness = createApiHarness(), id = `task_session_${"m".repeat(26)}`;
+  let current = taskSessionDetailViewSchema.parse({
+    schema_version: 1, task_session_id: id, kind: "manual", phase: "idle", display_title: "Original manual work", output_policy: "global",
+    revision: 4, created_at: "2026-10-05T00:00:00.000Z", updated_at: "2026-10-05T00:00:00.000Z", agent_attempt_ids: [], conversation: [],
+    manual_draft: {kind: "motion", prompt: "Original camera movement"}, runs: [{task_id: "task_original_manual", ordinal: 1, selected: true, status: "completed", artifact_available: true, updated_at: "2026-10-05T00:00:00.000Z"}],
+    creation: {schema_version: 1, task_session_id: id, creation_id: "work_original_manual", aggregate_revision: 2, document_revision: 3, current_stage: "final", current_mode: "direct", phase: "working", recoverable_status: {code: "ready_to_continue", label: "Ready to continue"}, artifact_previews: {items: [], offset: 0, total_count: 0}, confirmations: {items: [], offset: 0, total_count: 0}},
+  });
+  const listeners = new Set<Parameters<OnePixApi["taskSession"]["subscribe"]>[1]>();
+  const creationNewIntent = vi.fn<OnePixApi["taskSession"]["creationNewIntent"]>(async () => { current = {...current, kind: "agent", phase: "conversing", revision: current.revision + 1}; return current; });
+  harness.api.taskSession = {
+    approve: vi.fn(), cancel: vi.fn(), createAgent: vi.fn(), createManual: vi.fn(), delete: vi.fn(), generate: vi.fn(), reject: vi.fn(), send: vi.fn(), update: vi.fn(),
+    creationBudgetExpand: vi.fn(), creationNewIntent, creationPolicy: vi.fn(), creationContinue: vi.fn(), creationEdit: vi.fn(), creationUndo: vi.fn(), creationRedo: vi.fn(), creationConfirmReview: vi.fn(),
+    get: vi.fn(async () => current),
+    list: vi.fn(async () => ({schema_version: 1 as const, items: [taskSessionSummaryViewSchema.parse({schema_version: 1, task_session_id: id, kind: current.kind, phase: current.phase, display_title: current.display_title, output_policy: current.output_policy, revision: current.revision, created_at: current.created_at, updated_at: current.updated_at, run_count: 1})]})),
+    subscribe: (_sessionId, listener) => { listeners.add(listener); return () => {listeners.delete(listener);}; },
+  };
+  harness.api.agent.current = async () => ({availability: {available: true, capability_defaults: {}, planning_default: {model_id: "planning-model", profile_id: "provider_profile_01j00000000000000000000000", provider_id: "planning-provider"}, capability_catalog: [{alias: "Planning", capabilities: ["text"], supports_structured_json: true, model_display_name: "Planning model", model_id: "planning-model", profile_id: "provider_profile_01j00000000000000000000000", provider_display_name: "Planning provider", provider_id: "planning-provider"}]}, session: null});
+  const workbench = renderWorkbench(harness);
+  await userEvent.click(await screen.findByRole("button", {name: "Original manual work"}));
+  await userEvent.click(await screen.findByRole("button", {name: "Edit in conversation"}));
+  const manual = await screen.findByRole("switch", {name: "Manual parameters"});
+  expect(manual.getAttribute("aria-checked")).toBe("false");
+  expect(await screen.findByRole("textbox", {name: "Message"})).toBeDefined();
+  await waitFor(() => expect(screen.getAllByRole("button", {name: "Model settings"})).toHaveLength(1));
+  await userEvent.click(manual);
+  expect((await screen.findByRole("textbox", {name: "Motion prompt"}) as HTMLTextAreaElement).value).toBe("Original camera movement");
+  await userEvent.click(manual);
+  await waitFor(() => expect(listeners.size).toBe(1));
+  current = {...current, revision: 7, creation: {...current.creation!, aggregate_revision: 8, document_revision: 9}};
+  await act(async () => {for (const listener of listeners) listener({schema_version: 1, task_session_id: id, sequence: 1, timestamp: "2026-10-05T00:00:01.000Z", detail: current});});
+  await userEvent.type(screen.getByRole("textbox", {name: "Message"}), "Retain this work and change the camera movement");
+  await userEvent.click(screen.getByRole("button", {name: "Start"}));
+  await waitFor(() => expect(creationNewIntent).toHaveBeenCalledOnce());
+  expect(creationNewIntent.mock.calls[0]![0]).toMatchObject({task_session_id: id, expected_revision: 8, document_revision: 9, expected_metadata_revision: 7, message: "Retain this work and change the camera movement", creation_authorization: {execution_policy: {mode: "direct"}}});
+  expect(current.creation?.creation_id).toBe("work_original_manual");
+  expect(harness.api.taskSession.createAgent).not.toHaveBeenCalled();
+  expect(harness.api.taskSession.createManual).not.toHaveBeenCalled();
+  expect(harness.api.taskSession.send).not.toHaveBeenCalled();
+  await screen.findByRole("heading", {name: "Original manual work"});
+  expect(screen.queryByRole("switch", {name: "Manual parameters"})).toBeNull();
+  workbench.unmount();
+});
+
 it("starts silent quick creation from the existing form without a speech provider", async () => {
   const harness = createApiHarness();
   harness.capabilityCatalog.mockResolvedValue({ ...CAPABILITY_CATALOG, entries: CAPABILITY_CATALOG.entries.filter(entry => entry.capability !== "speech") });

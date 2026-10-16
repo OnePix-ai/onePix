@@ -186,30 +186,65 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     }
     let revision: number | undefined;
     let systemDigest: string | undefined;
-    const load = async () => {
-      const value = await settingsCall(api, scope, {
+    let readingPage = page;
+    const readPage = async (location: SettingsCatalogPage) => {
+      readingPage = location;
+      const requestedScope = scopes[location.scopeIndex]!;
+      const value = await settingsCall(api, requestedScope, {
         kind: "list",
         resource_kind: kind,
         query,
         lifecycle,
-        ...(page.cursor ? {
-          cursor: page.cursor
+        ...(location.cursor ? {
+          cursor: location.cursor
         } : {})
       });
       check();
       if (value.kind !== "list") throw Error("recovery_required");
       const continuation = value.page.next_cursor;
       if (continuation && (
-        JSON.stringify(continuation.scope) !== JSON.stringify(scope) ||
+        JSON.stringify(continuation.scope) !== JSON.stringify(requestedScope) ||
         continuation.offset <= value.page.offset ||
         continuation.query_digest !== value.page.query_digest ||
         continuation.system_inventory_digest !== value.page.system_inventory_digest ||
         continuation.catalog_revision !== value.page.catalog_revision
       )) throw Error("cursor_invalid");
-      revision = value.page.catalog_revision;
-      systemDigest = value.page.system_inventory_digest;
       if (value.page.items.length > 32) throw Error("recovery_required");
-      const visible = value.page.items.filter(item => JSON.stringify(item.ref.scope) === JSON.stringify(scope));
+      if (location === page) {
+        revision = value.page.catalog_revision;
+        systemDigest = value.page.system_inventory_digest;
+      }
+      return { location, catalog: value.page, visible: value.page.items.filter(item => JSON.stringify(item.ref.scope) === JSON.stringify(requestedScope)) };
+    };
+    const findVisiblePage = async (start: SettingsCatalogPage): Promise<Awaited<ReturnType<typeof readPage>> | undefined> => {
+      let location: SettingsCatalogPage | undefined = start;
+      while (location && location.scopeIndex < scopes.length) {
+        const result = await readPage(location);
+        if (result.visible.length) return result;
+        location = result.catalog.next_cursor ? { scopeIndex: location.scopeIndex, cursor: result.catalog.next_cursor } : { scopeIndex: location.scopeIndex + 1 };
+      }
+      return undefined;
+    };
+    const load = async () => {
+      const resolved = await findVisiblePage(page);
+      if (!resolved && currentPagination.index > 0) {
+        // A scope found by the previous probe may have been emptied before navigation.
+        setCatalogError(undefined);
+        setPagination(current => current.api === api && current.identity === currentIdentity && current.pages[current.index] === page ? {
+          ...current, pages: current.pages.slice(0, current.index), index: current.index - 1
+        } : current);
+        return;
+      }
+      if (resolved && resolved.location !== page) {
+        setPagination(current => {
+          if (current.api !== api || current.identity !== currentIdentity) return { api, identity: currentIdentity, pages: [resolved.location], index: 0 };
+          if (current.pages[current.index] !== page) return current;
+          return { ...current, pages: [...current.pages.slice(0, current.index), resolved.location], index: current.index };
+        });
+        return;
+      }
+      const continuation = resolved?.catalog.next_cursor;
+      const visible = resolved?.visible ?? [];
       const rows: SettingsRow[] = [];
       for (const descriptor of visible) {
         if (kind !== "knowledge") {
@@ -235,6 +270,10 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
           ...header.body_summary
         });
       }
+      // Global pages contain only their own resources, so their continuation stays lazy.
+      // Project catalogs may contain inherited globals; probe those pages before offering Next.
+      const candidate = continuation ? { scopeIndex: page.scopeIndex, cursor: continuation } : { scopeIndex: page.scopeIndex + 1 };
+      const followingPage = resolved ? continuation && scope.kind === "global" ? candidate : (await findVisiblePage(candidate))?.location : undefined;
       const operation = await settingsCall(api, scope, {
         kind: "pending"
       });
@@ -248,19 +287,13 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
       }] : []);
       setCatalogError(undefined);
       setRecords(rows);
-      const followingPage = continuation ? {
-        scopeIndex: page.scopeIndex,
-        cursor: continuation
-      } : page.scopeIndex + 1 < scopes.length ? {
-        scopeIndex: page.scopeIndex + 1
-      } : undefined;
       setNextPage(followingPage ? { api, identity: currentIdentity, from: page, page: followingPage } : undefined);
       setSelected(previous => previous ?? (rows[0] ? resourceIdentityKey(rows[0].descriptor.ref) : undefined));
     };
     void load().catch(failure => {
       if (!stopped && generation === readGeneration.current && epoch === contextEpoch.current) {
         setCatalogError(String(failure));
-        if (page.cursor && /cursor_(invalid|expired)/u.test(String(failure))) resetScopePage();
+        if (page.cursor && readingPage === page && /cursor_(invalid|expired)/u.test(String(failure))) resetScopePage();
       }
     }).finally(() => {
       if (!stopped && generation === readGeneration.current && epoch === contextEpoch.current) {

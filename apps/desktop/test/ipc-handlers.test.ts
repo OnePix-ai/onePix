@@ -2567,6 +2567,7 @@ describe("registerIpcHandlers", () => {
           profile_id: PROVIDER_PROFILE_ID,
           provider_display_name: "OpenAI-compatible Text",
           provider_id: "openai-compatible",
+          supports_structured_json: true,
           verified: true,
         }],
       },

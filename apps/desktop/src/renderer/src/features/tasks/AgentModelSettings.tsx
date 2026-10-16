@@ -74,6 +74,9 @@ export function areAgentModelSelectionsValid(
   if (!isEffectivePlanningSelectionValid(availability, modelOverrides)) return false;
   return executionCapabilities.every((capability) => {
     const explicit = modelOverrides?.execution?.[capability];
+    if (capability === "text" && explicit === undefined && availability.capability_defaults.text !== undefined) {
+      return isAgentModelSelectionAvailable(availability.capability_catalog, availability.capability_defaults.text, "text");
+    }
     return explicit === undefined || explicit === null || isAgentModelSelectionAvailable(
       availability.capability_catalog,
       explicit,
@@ -152,10 +155,11 @@ function modelSelectionChips(
   modelOverrides: AgentModelOverrides | undefined,
   t: ReturnType<typeof useI18n>["t"],
 ): readonly string[] {
-  const selections: ReadonlyArray<readonly [string, AgentExactModelSelectionV1 | null]> = [
+  const selections: ReadonlyArray<readonly [string, AgentExactModelSelectionV1 | null, AgentCapability]> = [
     [
       t("agent.modelSettings.planning"),
       selectedModelValue(modelOverrides?.planning, availability.planning_default),
+      "text",
     ],
     ...executionCapabilities.map((capability) => [
       t(`agent.modelSettings.${capability}`),
@@ -163,12 +167,13 @@ function modelSelectionChips(
         modelOverrides?.execution?.[capability],
         availability.capability_defaults[capability],
       ),
+      capability,
     ] as const),
   ];
-  return selections.flatMap(([label, selection]) => {
+  return selections.flatMap(([label, selection, capability]) => {
     if (selection === null) return [`${label} · ${t("agent.modelSettings.automatic")}`];
     const entry = findAgentModelCatalogEntry(availability.capability_catalog, selection);
-    if (entry === undefined) return [`${label} · ${t("agent.modelSettings.unavailable")}`];
+    if (entry === undefined || capability === "text" && entry.supports_structured_json === false) return [`${label} · ${t("agent.modelSettings.unavailable")}`];
     return [`${label} · ${optionLabel(entry)}`];
   });
 }
@@ -222,10 +227,10 @@ function AgentModelSelect({
   );
   const selectionValid = planning
     ? isEffectivePlanningSelectionValid(availability, modelOverrides)
-    : explicitAvailable;
+    : explicitAvailable && (capability !== "text" || explicit !== undefined || fallback === undefined || fallbackAvailable);
   const effective = selectedModelValue(
     explicit,
-    fallbackAvailable ? fallback : undefined,
+    fallback,
   );
   const value = effective === null
     ? AUTOMATIC_MODEL_VALUE
@@ -256,7 +261,7 @@ function AgentModelSelect({
         value={value}
       >
         <option value={AUTOMATIC_MODEL_VALUE}>{t("agent.modelSettings.automatic")}</option>
-        {!explicitAvailable && explicit !== undefined && explicit !== null ? (
+        {effective !== null && !isAgentModelSelectionAvailable(availability.capability_catalog, effective, capability, planning) ? (
           <option disabled value={value}>{t("agent.modelSettings.unavailable")}</option>
         ) : null}
         {groups.map((group) => (

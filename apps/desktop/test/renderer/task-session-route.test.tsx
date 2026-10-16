@@ -80,6 +80,7 @@ function renderRoute(
     current = detail(current.revision + 1);
     return current;
   });
+  const creationNewIntent = vi.fn<OnePixApi["taskSession"]["creationNewIntent"]>(async () => ({...current, revision:current.revision+1}));
   const generate = vi.fn(async () => current);
   const reject = vi.fn(async () => { current={...current,phase:"conversing",revision:current.revision+1};return current; });
   const cancel = vi.fn(async () => ({ ...current, last_outcome: "cancelled" as const }));
@@ -89,12 +90,13 @@ function renderRoute(
       taskResources:resourceApi,
     taskSession: {
       cancel,
+      creationNewIntent,
       generate,
       reject,
       get: vi.fn(async () => current),
       send,
       subscribe: vi.fn(() => () => undefined),
-      update: vi.fn(async () => current),
+      update: vi.fn(async request => {current={...current, ...(request.agent_composition?{agent_composition:request.agent_composition}:{}), revision:current.revision+1};return current;}),
     },
   } as unknown as OnePixApi;
   render(
@@ -113,7 +115,7 @@ function renderRoute(
       />
     </LocaleProvider>,
   );
-  return { api, cancel, generate, reject, onChanged, send };
+  return { api, cancel, creationNewIntent, generate, reject, onChanged, send };
 }
 
 afterEach(() => {
@@ -228,8 +230,25 @@ describe("TaskSessionRoute", () => {
     current.creation = { schema_version: 1, task_session_id: ID, creation_id: "work_completed", aggregate_revision: 7, document_revision: 1, current_stage: "final", current_mode: "plan_review", phase: "completed", recoverable_status: { code: "completed", label: "Creation completed" }, artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } };
     current.creation_document = { id: "work_completed", schema_version: 1, revision: 1, shots: [], audio_tracks: [], artifacts: [], timeline: { clips: [] }, resource_bindings: [], brief: { title: "Completed", objective: "Completed", language: "zh-CN", output: { schema_version: 1, width: 1080, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: 1, duration_tolerance_frames: 0 } } };
     renderRoute(vi.fn(), current);
-    await screen.findByText("继续修改", { exact: true });
+    await screen.findByRole("textbox", {name:"对话消息"});
+    expect(screen.queryByText("继续修改", {exact:true})).toBeNull();
+    expect(await screen.findAllByRole("button", {name:"模型设置"})).toHaveLength(1);
     expect(screen.queryByText("做一条兔子视频")).toBeNull();
+  });
+
+  it("uses the one existing model control and sends its saved choice as a new creation intent",async()=>{
+    const current={...detail(),agent_composition:{schema_version:2 as const,source_selections:{knowledge:[],skills:[]}},creation:{schema_version:1 as const,task_session_id:ID,creation_id:"work_current",aggregate_revision:7,document_revision:1,current_stage:"brief" as const,current_mode:"interactive" as const,phase:"working" as const,recoverable_status:{code:"ready_to_continue" as const,label:"Ready to continue" as const},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}};
+    const h=renderRoute(vi.fn(),current);
+    await userEvent.click(await screen.findByRole("button",{name:"模型设置"}));
+    const planning=screen.getByRole("combobox",{name:"规划"}) as HTMLSelectElement;
+    const explicit=[...planning.options].find(option=>option.value!=="__automatic__"&&!option.disabled)!;
+    await userEvent.selectOptions(planning,explicit.value);
+    await waitFor(()=>expect(h.api.taskSession.update).toHaveBeenCalledOnce());
+    await userEvent.type(screen.getByRole("textbox",{name:"对话消息"}),"用选中的模型继续");
+    await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+    expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({expected_revision:7,document_revision:1,expected_metadata_revision:2,message:"用选中的模型继续",agent_composition:vi.mocked(h.api.taskSession.update).mock.calls[0]![0].agent_composition});
+    expect(h.send).not.toHaveBeenCalled();expect(screen.queryByText("继续修改",{exact:true})).toBeNull();expect(screen.getAllByRole("button",{name:"模型设置"})).toHaveLength(1);
   });
 
   it("recovers preserved old selection with exact refs and waits for persistence before sending; failed saves restore prior selection",async()=>{

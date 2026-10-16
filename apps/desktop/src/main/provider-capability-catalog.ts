@@ -44,6 +44,7 @@ export function projectRendererCapabilityCatalog(
         entries.push({
           alias: profile.alias,
           capability,
+          ...(capability === "text" ? {supports_structured_json: model.output_modalities.includes("json")} : {}),
           enabled: profile.enabled,
           model_display_name: model.model_id,
           model_id: model.model_id,
@@ -141,6 +142,7 @@ export function createE2eRendererCapabilityCatalog(
   ) => ({
     alias,
     capability,
+    ...(capability === "text" ? {supports_structured_json: true} : {}),
     enabled: true,
     model_display_name: model_id,
     model_id,

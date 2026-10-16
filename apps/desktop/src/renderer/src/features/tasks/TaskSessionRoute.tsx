@@ -1,4 +1,3 @@
-import { ContinueCreationIntent } from "./ContinueCreationIntent.js";
 import type { TaskCreationPresetV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { TaskSessionId } from "@onepix/domain";
 import { AlertCircle, RefreshCw } from "lucide-react";
@@ -27,6 +26,7 @@ export function TaskSessionRoute({
   readonly onEditManual?: (
     detail: TaskSessionDetailViewV1,
     preset: TaskCreationPresetV1 | undefined,
+    surface?: "agent" | "direct",
   ) => void;
   readonly taskSessionId: TaskSessionId;
   readonly utilityReady: boolean;
@@ -63,6 +63,18 @@ export function TaskSessionRoute({
     );
   }
   const detail = state.detail;
+  const editManual = async (current: TaskSessionDetailViewV1, surface: "agent" | "direct") => {
+    let preset: TaskCreationPresetV1 | undefined;
+    for (const linked of [...current.runs].reverse()) {
+      try {
+        const history = await api.history.get(linked.task_id);
+        if (history.creation_preset !== undefined) {preset = history.creation_preset; break;}
+      } catch {
+        // The original editable draft remains available when its provider preset cannot be read.
+      }
+    }
+    onEditManual?.(current, preset, surface);
+  };
   const latestConversationEvent = detail.conversation.at(-1);
   const failureOwnedByConversation = detail.kind === "agent" &&
     latestConversationEvent?.payload.type === "assistant.failure";
@@ -109,6 +121,9 @@ export function TaskSessionRoute({
         <ManualTaskEditor
           api={api}
           detail={detail}
+          {...(onEditManual === undefined ? {} : {
+            onEditInConversation: (current: TaskSessionDetailViewV1) => editManual(current, "agent"),
+          })}
           {...(detail.manual_draft?.kind !== "batch" || detail.runs.at(-1) === undefined
             ? {}
             : {
@@ -118,26 +133,11 @@ export function TaskSessionRoute({
               },
             })}
           {...(onEditManual === undefined ? {} : {
-            onEditAndRerun: async (current: TaskSessionDetailViewV1) => {
-              let preset: TaskCreationPresetV1 | undefined;
-              for (const linked of [...current.runs].reverse()) {
-                try {
-                  const history = await api.history.get(linked.task_id);
-                  if (history.creation_preset !== undefined) {
-                    preset = history.creation_preset;
-                    break;
-                  }
-                } catch {
-                  // The saved draft can still reopen using current model defaults.
-                }
-              }
-              onEditManual(current, preset);
-            },
+            onEditAndRerun: (current: TaskSessionDetailViewV1) => editManual(current, "direct"),
           })}
           {...(state.operation === undefined ? {} : { operation: state.operation })}
           run={state.run}
         />
-        {detail.runs.length&&detail.creation?<ContinueCreationIntent api={api} detail={detail} busy={state.operation!==undefined||detail.phase==="running"} run={action=>state.run("sending",action)}/>:null}
         </>
       )}
     </section>

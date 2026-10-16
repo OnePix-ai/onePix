@@ -739,7 +739,7 @@ function providerLease(stagingVisual: boolean): ProviderRegistryLease {
     capabilities: selectedCapabilities,
     input_modalities: ["text"],
     model_id: MODEL_ID,
-    output_modalities: ["text"],
+    output_modalities: ["text", "json"],
     parameter_schema: {
       internal_model_note: RAW_MODEL_TEXT,
       raw_model_setting: { type: "string" },

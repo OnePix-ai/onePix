@@ -6,13 +6,15 @@ export function TaskSettingsStatus({
   displayTitle,
   outputPolicy,
   projectLabel,
+  children,
 }: {
   readonly displayTitle: string;
   readonly outputPolicy: "global" | "project";
   readonly projectLabel: string;
+  readonly children?: React.ReactNode;
 }): React.JSX.Element {
   const { t } = useI18n();
-  return (
+  const summary = (
     <div
       aria-label={t("workspace.newTask.settings")}
       className="new-task-settings collapsible-settings task-settings-status"
@@ -31,4 +33,5 @@ export function TaskSettingsStatus({
       </span>
     </div>
   );
+  return children ? <details className="task-settings-disclosure"><summary>{summary}</summary><div className="task-settings-disclosure__body">{children}</div></details> : summary;
 }

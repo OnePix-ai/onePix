@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import type { ResourceCatalogCursor, ResourceScope } from "@onepix/domain";
+import type { ResourceCatalogCursor, ResourceDescriptor, ResourceScope } from "@onepix/domain";
 import type { RendererProjectSummaryV1 } from "@onepix/contracts";
 import { MemoryWorkbench } from "../../src/renderer/src/features/libraries/MemoryWorkbench.js";
 import { KnowledgeWorkbench } from "../../src/renderer/src/features/libraries/KnowledgeWorkbench.js";
@@ -43,6 +43,132 @@ function pagedSettingsFixture(kind: "memory" | "knowledge" = "memory") {
   return { ...fixture, continuation };
 }
 
+function sparseSettingsFixture(kind: "memory" | "knowledge" = "memory") {
+  const fixture = settingsFixture(kind), original = fixture.settings.getMockImplementation()!;
+  const sparseProjects: readonly RendererProjectSummaryV1[] = ["a", "b", "c"].map((letter, index) => ({
+    schema_version: 1, project_id: `project_${letter.repeat(26)}`, display_name: `Project ${index + 1}`, availability: "available", revision: 0,
+  }));
+  const middleScope = { kind: "project", project_id: sparseProjects[1]!.project_id } as const;
+  const project = resourceDescriptor(`${kind}.sparse`, kind, "Sparse project", 0);
+  const projectRecord = { ...project, ref: { ...project.ref, scope: middleScope } };
+  fixture.records.push(projectRecord);
+  // Project catalogs include inherited global resources; those must not become duplicate pages.
+  const catalogs = new Map<string, ResourceDescriptor[]>([
+    ["global", [fixture.descriptor]],
+    ...sparseProjects.map((project): [string, ResourceDescriptor[]] => [project.project_id, [fixture.descriptor]]),
+  ]);
+  fixture.settings.mockImplementation(async request => {
+    if (request.action.kind !== "list") return original(request);
+    const scope: ResourceScope = request.target.project_id ? { kind: "project", project_id: request.target.project_id } : globalScope;
+    const items = catalogs.get(request.target.project_id ?? "global") ?? [];
+    const offset = request.action.cursor?.offset ?? 0;
+    return { kind: "settings", value: { kind: "list", page: {
+      schema_version: 1, scope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0,
+      offset, total_count: items.length, items: items.slice(offset, offset + 1),
+      ...(offset + 1 < items.length ? { next_cursor: { schema_version: 1, scope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: offset + 1 } } : {}),
+    } } };
+  });
+  return { ...fixture, projects: sparseProjects, middleScope, projectRecord, catalogs };
+}
+
+it.each(["memory", "knowledge"] as const)("does not enable Next for inherited-global-only %s project catalogs", async kind => {
+  const fixture = sparseSettingsFixture(kind);
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: fixture.projects, utilityReady: true, onDetailChange: () => {} }, kind, "all", "", "live"));
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual([`${kind}.first`]);
+  expect(result.current.pageNumber).toBe(1);
+  expect(result.current.previous).toBeUndefined();
+  expect(result.current.next).toBeUndefined();
+  expect(fixture.settings.mock.calls.filter(([request]) => request.target.project_id).every(([request]) => request.action.kind === "list")).toBe(true);
+});
+
+it("skips inherited pages and empty scopes while retaining exact Previous history", async () => {
+  const fixture = sparseSettingsFixture();
+  fixture.catalogs.set(fixture.middleScope.project_id, [fixture.descriptor, fixture.projectRecord]);
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: fixture.projects, utilityReady: true, onDetailChange: () => {} }, "memory", "all", "", "live"));
+  await waitFor(() => expect(result.current.next).toBeTypeOf("function"));
+  const selected = result.current.selected;
+  act(() => result.current.next!());
+  await waitFor(() => expect(result.current.records[0]?.descriptor.ref.id).toBe("memory.sparse"));
+  expect(result.current.pageNumber).toBe(2);
+  expect(result.current.next).toBeUndefined();
+  expect(result.current.selected).toBe(selected);
+  act(() => result.current.previous!());
+  await waitFor(() => expect(result.current.records[0]?.descriptor.ref.id).toBe("memory.first"));
+  expect(result.current.pageNumber).toBe(1);
+  expect(result.current.previous).toBeUndefined();
+});
+
+it("starts at the first nonempty scope without counting leading empty catalogs", async () => {
+  const fixture = sparseSettingsFixture();
+  for (const scope of fixture.catalogs.keys()) fixture.catalogs.set(scope, []);
+  fixture.catalogs.set(fixture.middleScope.project_id, [fixture.projectRecord]);
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: fixture.projects, utilityReady: true, onDetailChange: () => {} }, "memory", "all", "", "live"));
+  await waitFor(() => expect(result.current.records[0]?.descriptor.ref.id).toBe("memory.sparse"));
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current.pageNumber).toBe(1);
+  expect(result.current.previous).toBeUndefined();
+  expect(result.current.next).toBeUndefined();
+});
+
+it("keeps completely empty catalogs on page one with both directions disabled", async () => {
+  const fixture = sparseSettingsFixture();
+  for (const scope of fixture.catalogs.keys()) fixture.catalogs.set(scope, []);
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: fixture.projects, utilityReady: true, onDetailChange: () => {} }, "memory", "all", "", "live"));
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current.records).toEqual([]);
+  expect(result.current.pageNumber).toBe(1);
+  expect(result.current.previous).toBeUndefined();
+  expect(result.current.next).toBeUndefined();
+});
+
+it.each([false, true])("removes a probed page from history if its resources disappear before Next (cursor: %s)", async withCursor => {
+  const fixture = sparseSettingsFixture();
+  fixture.catalogs.set(fixture.middleScope.project_id, withCursor ? [fixture.descriptor, fixture.projectRecord] : [fixture.projectRecord]);
+  const original = fixture.settings.getMockImplementation()!;
+  fixture.settings.mockImplementation(async request => request.action.kind === "list" && request.action.cursor && fixture.catalogs.get(fixture.middleScope.project_id)?.length === 0 ? { kind: "error", code: "cursor_invalid" } : original(request));
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: fixture.projects, utilityReady: true, onDetailChange: () => {} }, "memory", "all", "", "live"));
+  await waitFor(() => expect(result.current.next).toBeTypeOf("function"));
+  fixture.catalogs.set(fixture.middleScope.project_id, []);
+  act(() => result.current.next!());
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current.records[0]?.descriptor.ref.id).toBe("memory.first");
+  expect(result.current.pageNumber).toBe(1);
+  expect(result.current.previous).toBeUndefined();
+  expect(result.current.next).toBeUndefined();
+  expect(result.current.error).toBeUndefined();
+});
+
+it("rejects an invalid continuation encountered while probing inherited project pages", async () => {
+  const fixture = sparseSettingsFixture(), original = fixture.settings.getMockImplementation()!;
+  fixture.catalogs.set(fixture.middleScope.project_id, [fixture.descriptor, fixture.projectRecord]);
+  fixture.settings.mockImplementation(async request => {
+    const response = await original(request);
+    if (request.target.project_id !== fixture.middleScope.project_id || response.kind !== "settings" || response.value.kind !== "list" || !response.value.page.next_cursor) return response;
+    return { ...response, value: { ...response.value, page: { ...response.value.page, next_cursor: { ...response.value.page.next_cursor, offset: 0 } } } };
+  });
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: fixture.projects, utilityReady: true, onDetailChange: () => {} }, "memory", "all", "", "live"));
+  await waitFor(() => expect(result.current.error).toContain("cursor_invalid"));
+  expect(result.current.pageNumber).toBe(1);
+  expect(result.current.next).toBeUndefined();
+});
+
+it("does not discard a valid current cursor when a later scope probe has an invalid cursor", async () => {
+  const fixture = pagedSettingsFixture(), original = fixture.settings.getMockImplementation()!;
+  fixture.settings.mockImplementation(async request => {
+    const response = await original(request);
+    if (!request.target.project_id || response.kind !== "settings" || response.value.kind !== "list") return response;
+    return { ...response, value: { ...response.value, page: { ...response.value.page, next_cursor: { ...fixture.continuation, scope: projectScope, offset: 0 } } } };
+  });
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects, utilityReady: true, onDetailChange: () => {} }, "memory", "all", "", "live"));
+  await waitFor(() => expect(result.current.next).toBeTypeOf("function"));
+  act(() => result.current.next!());
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current.error).toContain("cursor_invalid");
+  expect(result.current.pageNumber).toBe(2);
+  expect(result.current.next).toBeUndefined();
+});
+
 it("returns to the exact cursor page when Previous crosses a resource scope", async () => {
   const fixture = pagedSettingsFixture();
   const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects, utilityReady: true, onDetailChange: () => {} }, "memory", "all", "", "live"));
@@ -59,7 +185,7 @@ it("returns to the exact cursor page when Previous crosses a resource scope", as
   act(() => result.current.previous!());
   await waitFor(() => expect(result.current.records[0]?.descriptor.ref.id).toBe("memory.second"));
   expect(result.current.pageNumber).toBe(2);
-  expect(fixture.settings.mock.calls.filter(([request]) => request.action.kind === "list").at(-1)?.[0].action)
+  expect(fixture.settings.mock.calls.filter(([request]) => request.action.kind === "list" && !request.target.project_id).at(-1)?.[0].action)
     .toMatchObject({ kind: "list", cursor: fixture.continuation });
   act(() => result.current.previous!());
   await waitFor(() => expect(result.current.records[0]?.descriptor.ref.id).toBe("memory.first"));

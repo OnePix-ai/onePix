@@ -78,6 +78,7 @@ function Workbench(): React.JSX.Element {
   const [creationPreset, setCreationPreset] = useState<TaskCreationPresetV1>();
   const [editingManualSession, setEditingManualSession] =
     useState<TaskSessionDetailViewV1>();
+  const [editingCreationSurface, setEditingCreationSurface] = useState<"agent" | "direct">("direct");
   const [projects, setProjects] = useState<readonly RendererProjectSummaryV1[]>([]);
   const [fileReferenceTarget, setFileReferenceTarget] =
     useState<TaskFileReferenceTarget>();
@@ -270,12 +271,14 @@ function Workbench(): React.JSX.Element {
   const editManualTask = useCallback((
     detail: TaskSessionDetailViewV1,
     preset: TaskCreationPresetV1 | undefined,
+    surface: "agent" | "direct" = "direct",
   ): void => {
     if (workflowActive || detail.kind !== "manual" || detail.manual_draft === undefined) return;
     setTemplateEntry(undefined);
     setStyleEntry(undefined);
     setCreationPreset(preset);
     setEditingManualSession(detail);
+    setEditingCreationSurface(surface);
     dispatchWorkspace({
       display_title: detail.display_title,
       output_policy: detail.output_policy,
@@ -395,7 +398,7 @@ function Workbench(): React.JSX.Element {
       {...(creationPreset === undefined ? {} : { creationPreset })}
       {...(styleEntry === undefined ? {} : { initialStyleRef: styleEntry })}
       {...(templateEntry === undefined ? {} : { templateEntry })}
-      {...(editingManualSession === undefined ? {} : { existingManualSession: editingManualSession })}
+      {...(editingManualSession === undefined ? {} : { existingManualSession: editingManualSession, initialCreationSurface: editingCreationSurface })}
       key={workspace.newTask.draftRevision}
       onActiveChange={workflowActiveChanged}
       onFileReferenceTargetChange={setFileReferenceTarget}

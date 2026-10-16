@@ -38,6 +38,7 @@ export const DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/token-plan/registration.ts",
   "packages/provider-adapters/src/token-plan/responses-codec.ts",
   "packages/provider-adapters/src/token-plan/text-adapter.ts",
+  "packages/provider-adapters/src/token-plan/video-response.ts",
   "packages/provider-adapters/src/token-plan/vision-adapter.ts",
   "packages/provider-adapters/src/volcengine-ark/image-adapter.ts",
   "packages/provider-adapters/src/volcengine-ark/index.ts",

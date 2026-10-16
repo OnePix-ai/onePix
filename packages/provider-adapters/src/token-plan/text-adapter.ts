@@ -37,6 +37,7 @@ import {
   assertTokenPlanProfile,
   buildTokenPlanChatRequest,
   validateTokenPlanTextAuthority,
+  type TokenPlanTextAuthority,
 } from "./chat-request.js";
 import { parseTokenPlanChatResponse } from "./chat-response.js";
 import {
@@ -331,12 +332,23 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
         false,
       );
     }
+    let authority: TokenPlanTextAuthority;
     try {
-      const authority = validateTokenPlanTextAuthority(
+      authority = validateTokenPlanTextAuthority(
         this.#profile,
         this.#model,
         request,
       );
+    } catch {
+      throw this.#failure(
+        "CONFIG_INVALID",
+        request.correlation_id,
+        request.selection.model_id,
+        "configure",
+        false,
+      );
+    }
+    try {
       const deadlineAtMs = this.#deadlineAtMs(
         request.correlation_id,
         request.selection.model_id,

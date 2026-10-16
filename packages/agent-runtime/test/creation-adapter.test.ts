@@ -3,7 +3,7 @@ import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixt
 import { describe, expect, it } from "vitest";
 import { artifactRefSchema } from "@onepix/domain";
 import { parseCreationTurn, type CreationTurnV1, type CreationDecisionV1 } from "@onepix/agent-contracts";
-import type { TextGenerationPort, TextGenerationRequest, TextGenerationResult } from "@onepix/model-ports";
+import { ProviderOperationError, type TextGenerationPort, type TextGenerationRequest, type TextGenerationResult } from "@onepix/model-ports";
 import * as runtime from "../src/index.js";
 
 const tool = { id: "workspace.read-text", version: "1.0.0" };
@@ -107,12 +107,12 @@ describe("creation decisions through the real SDK and bridge", () => {
   });
   it.each(["continue", "plan", "approve", "function_call"])("rejects unsupported %s replies", async (type) => {
     const port = new CountingPort([{ schema_version: 1, type, assistant_message: "done" }]);
-    await expect(adapter(port).decide(turn(), options())).rejects.toThrow();
+    await expect(adapter(port).decide(turn(), options())).rejects.toMatchObject({ name: "ProviderOperationError", failure: { code: "OUTPUT_INVALID", phase: "decode", retryable: false } });
     expect(port.calls).toHaveLength(1);
   });
   it("rejects malformed output and model-supplied grants", async () => {
     for (const value of [null, "invalid", { ...reply, scope: "global" }, { ...reply, rolling_summary: undefined }]) {
-      await expect(adapter(new CountingPort([value])).decide(turn(), options())).rejects.toThrow();
+      await expect(adapter(new CountingPort([value])).decide(turn(), options())).rejects.toMatchObject({ name: "ProviderOperationError", failure: { code: "OUTPUT_INVALID", phase: "decode", retryable: false } });
     }
   });
   it("propagates provider failure and cancellation without retry or success", async () => {
@@ -126,6 +126,13 @@ describe("creation decisions through the real SDK and bridge", () => {
     const during = new CountingPort([reply], undefined, () => duringController.abort());
     await expect(adapter(during).decide(turn(), { signal: duringController.signal })).rejects.toThrow();
     expect(during.calls).toHaveLength(1);
+  });
+  it.each(["OUTPUT_INVALID", "TIMEOUT", "NETWORK_UNAVAILABLE", "SUBMISSION_UNKNOWN", "CANCELLED"] as const)("preserves the provider's original %s result classification", async code => {
+    const failure = new ProviderOperationError({ adapter: { id: "fixture-text", version: "1.0.0" }, code,
+      correlation_id: `correlation_${"a".repeat(26)}`, detail: "Controlled original failure", phase: "submit", provider_id: "fixture-provider", retryable: true });
+    const port = new CountingPort([], failure);
+    await expect(adapter(port).decide(turn(), options())).rejects.toBe(failure);
+    expect(port.calls).toHaveLength(1);
   });
   it("fails explicitly on bridge context overflow and invalid resource context before provider work", async () => {
     const current = turn(); current.messages = Array.from({ length: 20 }, () => ({ role: "user", text: "x".repeat(32768), previews: [] }));

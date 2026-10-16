@@ -7,15 +7,17 @@ import type {
 } from "@onepix/contracts";
 import type { ManualTaskCreationDraftV1, TaskSessionId, TaskSourceSelections } from "@onepix/domain";
 import { ChevronDown, Folder, Globe2, Settings2 } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { createAgentSessionRecoveryScope } from "../../hooks/useAgentSession.js";
+import { useTaskSession, type TaskSessionOperation } from "../../hooks/useTaskSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { TemplateEntryRequest } from "../templates/template-entry.js";
 import type { WorkspaceState } from "../workspace/workspace-state.js";
 import { TaskWorkspace } from "./TaskWorkspace.js";
 import { NewAgentTaskComposer } from "./NewAgentTaskComposer.js";
+import { AgentTaskConversation } from "./AgentTaskConversation.js";
 import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import { newTaskSessionId, newTaskSessionOperationId } from "./task-session-identities.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
@@ -25,6 +27,7 @@ interface NewTaskWorkspaceProps {
   readonly api: OnePixApi;
   readonly creationPreset?: TaskCreationPresetV1;
   readonly existingManualSession?: TaskSessionDetailViewV1;
+  readonly initialCreationSurface?: "agent" | "direct";
   readonly initialStyleRef?: NonNullable<TaskSourceSelections["styles"]>[number];
   readonly onActiveChange?: (active: boolean) => void;
   readonly onFileReferenceTargetChange?: ((
@@ -48,6 +51,7 @@ export function NewTaskWorkspace({
   api,
   creationPreset,
   existingManualSession,
+  initialCreationSurface,
   initialStyleRef,
   onActiveChange,
   onFileReferenceTargetChange,
@@ -66,6 +70,7 @@ export function NewTaskWorkspace({
 }: NewTaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [existingAgentActive, setExistingAgentActive] = useState(false);
   const agentSessionRecoveryScope = useMemo(
     () => createAgentSessionRecoveryScope(),
     [selection.draftRevision],
@@ -256,11 +261,19 @@ export function NewTaskWorkspace({
         {...(creationPreset === undefined ? {} : { creationPreset })}
         contextControls={contextControls}
         defaultCreationSurface="agent"
+        durableAgentActive={existingAgentActive}
+        {...(initialCreationSurface === undefined ? {} : {initialCreationSurface})}
         {...(existingManualSession?.manual_draft === undefined
           ? {}
           : { initialManualDraft: existingManualSession.manual_draft })}
         {...(onTaskSessionCreated === undefined ? {} : { durableAgentComposer: (
-          <NewAgentTaskComposer
+          existingManualSession ? <ExistingManualTaskComposer
+            api={api}
+            taskSessionId={existingManualSession.task_session_id}
+            onActiveChange={setExistingAgentActive}
+            onOpened={onTaskSessionCreated}
+            utilityReady={creationReady}
+          /> : <NewAgentTaskComposer
             api={api}
             contextControls={contextControls}
             {...(initialStyleRef ? { initialStyleRef } : {})}
@@ -288,6 +301,34 @@ export function NewTaskWorkspace({
       />
     </section>
   );
+}
+
+function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpened, utilityReady}: {
+  readonly api: OnePixApi;
+  readonly taskSessionId: TaskSessionId;
+  readonly onActiveChange: (active: boolean) => void;
+  readonly onOpened: (taskSessionId: TaskSessionId) => void;
+  readonly utilityReady: boolean;
+}) {
+  const {t} = useI18n();
+  const state = useTaskSession(api.taskSession, taskSessionId, utilityReady);
+  const active = state.operation !== undefined || state.detail?.phase === "running" || state.detail?.phase === "planning";
+  useEffect(() => {onActiveChange(active);}, [active, onActiveChange]);
+  useEffect(() => () => onActiveChange(false), [onActiveChange]);
+  const run = useCallback(async (operation: Exclude<TaskSessionOperation, "loading">, action: (detail: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>) => {
+    const result = await state.run(operation, action);
+    if (result?.kind === "agent") onOpened(result.task_session_id);
+    return result;
+  }, [onOpened, state.run]);
+  const error = state.error ? <p role="alert">{t(state.detail ? "taskSession.error.operation" : "taskSession.error.load")} ({state.error.code})
+    {state.error.retryable ? <button className="secondary-button" type="button" onClick={() => void state.refresh()}>{t("common.retry")}</button> : null}</p> : undefined;
+  if (!state.detail) return error ?? <p role="status">{t("taskSession.loading")}</p>;
+  return <>
+    {error}
+    <AgentTaskConversation api={api} detail={state.detail} utilityReady={utilityReady} run={run}
+      {...(state.operation === undefined ? {} : {operation: state.operation})}
+      {...(state.streamingReply === undefined ? {} : {streamingReply: state.streamingReply})}/>
+  </>;
 }
 
 export function scopedOnePixApi(

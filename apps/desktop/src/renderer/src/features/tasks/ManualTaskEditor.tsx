@@ -12,6 +12,7 @@ export function ManualTaskEditor({
   api,
   detail,
   onCancelLatestRun,
+  onEditInConversation,
   onEditAndRerun,
   operation,
   run,
@@ -22,6 +23,7 @@ export function ManualTaskEditor({
     detail: TaskSessionDetailViewV1,
   ) => Promise<TaskSessionDetailViewV1>;
   readonly onEditAndRerun?: (detail: TaskSessionDetailViewV1) => void | Promise<void>;
+  readonly onEditInConversation?: (detail: TaskSessionDetailViewV1) => void | Promise<void>;
   readonly operation?: TaskSessionOperation;
   readonly run: (
     operation: Exclude<TaskSessionOperation, "loading">,
@@ -33,6 +35,17 @@ export function ManualTaskEditor({
   useEffect(() => setDraft(detail.manual_draft), [detail.manual_draft]);
   if (draft === undefined) return <p role="alert">{t("taskSession.manual.unavailable")}</p>;
   const textField = manualPrimaryText(draft);
+  const saveDraft = () => run("sending", (current) => api.taskSession.update({
+    draft,
+    expected_revision: current.revision,
+    idempotency_key: newTaskSessionOperationId(),
+    schema_version: 1,
+    task_session_id: current.task_session_id,
+  }));
+  const editSavedDraft = async (open: (current: TaskSessionDetailViewV1) => void | Promise<void>) => {
+    const current = JSON.stringify(draft) !== JSON.stringify(detail.manual_draft) ? await saveDraft() : detail;
+    if (current !== undefined) await open(current);
+  };
   return (
     <section className="manual-task-editor" aria-labelledby="manual-task-editor-heading">
       <h3 id="manual-task-editor-heading">{t("taskSession.manual.heading")}</h3>
@@ -48,6 +61,12 @@ export function ManualTaskEditor({
       </label>
       <p className="quiet-text">{t("creation.directCost")}</p>
       <div className="task-session-composer-actions">
+        {onEditInConversation === undefined || detail.creation === undefined ? null : (
+          <button className="secondary-button" disabled={operation !== undefined || detail.phase === "running"}
+            onClick={() => void editSavedDraft(onEditInConversation)} type="button">
+            {t("taskSession.manual.conversationEdit")}
+          </button>
+        )}
         {detail.phase !== "running" ? null : (
           <button
             className="secondary-button secondary-button--danger"
@@ -70,13 +89,7 @@ export function ManualTaskEditor({
         <button
           className="secondary-button"
           disabled={operation !== undefined || JSON.stringify(draft) === JSON.stringify(detail.manual_draft)}
-          onClick={() => void run("sending", (current) => api.taskSession.update({
-            draft,
-            expected_revision: current.revision,
-            idempotency_key: newTaskSessionOperationId(),
-            schema_version: 1,
-            task_session_id: current.task_session_id,
-          }))}
+          onClick={() => void saveDraft()}
           type="button"
         >
           <Save aria-hidden="true" size={16} />
@@ -86,19 +99,7 @@ export function ManualTaskEditor({
           <button
             className="action-button"
             disabled={operation !== undefined || detail.phase === "running"}
-            onClick={() => void (async () => {
-              const changed = JSON.stringify(draft) !== JSON.stringify(detail.manual_draft);
-              const current = changed
-                ? await run("sending", (value) => api.taskSession.update({
-                  draft,
-                  expected_revision: value.revision,
-                  idempotency_key: newTaskSessionOperationId(),
-                  schema_version: 1,
-                  task_session_id: value.task_session_id,
-                }))
-                : detail;
-              if (current !== undefined) await onEditAndRerun(current);
-            })()}
+            onClick={() => void editSavedDraft(onEditAndRerun)}
             type="button"
           >
             <RotateCcw aria-hidden="true" size={16} />

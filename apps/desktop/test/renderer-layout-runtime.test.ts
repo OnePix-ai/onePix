@@ -148,7 +148,8 @@ describe("renderer layout runtime", () => {
     expect(appCss).toMatch(/\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\) auto/s);
     expect(appCss).toMatch(/\.workspace-main:has\(\.task-session-route--agent\)\s*\{[^}]*overflow:\s*hidden/s);
     expect(appCss).toMatch(/\.task-session-route--agent\s*\{[^}]*height:\s*100%[^}]*min-height:\s*0/s);
-    expect(appCss).toMatch(/\.task-session-route--agent \.task-session-conversation\s*\{[^}]*grid-template-rows:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/\.task-session-route--agent \.task-session-conversation\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/s);
+    expect(appCss).toMatch(/\.task-session-route--agent \.task-session-timeline\s*\{[^}]*flex:\s*1 0 min\(24dvh, 180px\)/s);
     expect(appCss).toMatch(/\.task-run-panel > \.history-status\s*\{[^}]*align-self:\s*start/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\)/s);
   });

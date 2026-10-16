@@ -641,6 +641,7 @@ const rendererSpeechSpeedSchema = z.object({
   }
 });
 export const rendererCapabilityCatalogEntrySchema = z.object({
+  supports_structured_json: z.boolean().optional(),
   alias: providerAliasSchema,
   capability: providerCapabilitySchema,
   enabled: z.boolean(),

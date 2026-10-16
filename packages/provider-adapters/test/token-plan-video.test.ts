@@ -353,6 +353,70 @@ function adapterFor(
 }
 
 describe("Token Plan Video adapter", () => {
+  it("accepts the current submit wrapper without requiring unused poll metadata", async () => {
+    const selected = model("happyhorse-1.1-t2v");
+    const http = new Http(reply({
+      code: null,
+      message: "",
+      output: { task_id: "provider-video-task", task_status: "PENDING" },
+      request_id: "request-token-plan-video",
+      status_code: 200,
+      usage: null,
+    }), reply({
+      output: {
+        task_id: "provider-video-task",
+        task_status: "RUNNING",
+        provider_metadata: { queue: 1 },
+      },
+    }), reply({
+      output: {
+        task_id: "provider-video-task",
+        task_status: "SUCCEEDED",
+        video_url: "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/video.mp4",
+      },
+      usage: null,
+    }));
+    const { adapter, store } = adapterFor(selected, http);
+
+    await expect(adapter.generate(request(selected), new AbortController().signal))
+      .resolves.toMatchObject({ duration_seconds: 5, mime_type: "video/mp4" });
+    expect(store.events).toEqual(["bind", "state:polling", "complete"]);
+  });
+
+  it("materializes the current Wan 3 poll envelope with provider usage metadata", async () => {
+    const selected: ModelDescriptor = {
+      ...model("happyhorse-1.1-t2v"),
+      model_id: "wan3.0-video",
+    };
+    // Wan 3 API reference (2026-09-23): fps is provider usage metadata.
+    const terminal = {
+      output: {
+        end_time: "2026-09-23 12:02:10.000",
+        orig_prompt: "motion",
+        scheduled_time: "2026-09-23 12:00:01.000",
+        submit_time: "2026-09-23 12:00:00.000",
+        task_id: "provider-video-task",
+        task_status: "SUCCEEDED",
+        video_url: "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/video.mp4",
+      },
+      request_id: "request-token-plan-video",
+      usage: {
+        duration: 5,
+        fps: 30,
+        input_video_duration: 0,
+        output_video_duration: 5,
+        ratio: "16:9",
+        SR: 720,
+        video_count: 1,
+      },
+    };
+    const http = new Http(accepted(), reply(terminal));
+    const { adapter } = adapterFor(selected, http);
+
+    await expect(adapter.generate(request(selected), new AbortController().signal))
+      .resolves.toMatchObject({ duration_seconds: 5, mime_type: "video/mp4" });
+  });
+
   it("submits, binds, polls, and materializes text-to-video on fixed paths", async () => {
     const selected = model("happyhorse-1.1-t2v");
     const http = new Http(accepted(), succeeded());
@@ -400,6 +464,39 @@ describe("Token Plan Video adapter", () => {
       height: 1080,
       width: 1920,
     });
+  });
+
+  it.each([
+    ["mismatched task", { task_id: "another-task", task_status: "SUCCEEDED", video_url: "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/video.mp4" }],
+    ["missing result URL", { task_id: "provider-video-task", task_status: "SUCCEEDED" }],
+    ["unknown task state", { task_id: "provider-video-task", task_status: "COMPLETED" }],
+    ["invalid task ID", { task_id: 42, task_status: "RUNNING" }],
+    ["insecure result URL", { task_id: "provider-video-task", task_status: "SUCCEEDED", video_url: "http://dashscope-result.oss-cn-hangzhou.aliyuncs.com/video.mp4" }],
+    ["credential-bearing URL", { task_id: "provider-video-task", task_status: "SUCCEEDED", video_url: "https://user:password@dashscope-result.oss-cn-hangzhou.aliyuncs.com/video.mp4" }],
+  ])("rejects %s before materializing", async (_label, output) => {
+    const selected = model("happyhorse-1.1-t2v");
+    const http = new Http(accepted(), reply({ output }));
+    const { adapter, materialize } = adapterFor(selected, http);
+
+    await expect(adapter.generate(request(selected), new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
+    expect(materialize).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["duplicate keys", '{"output":{"task_id":"provider-video-task","task_status":"RUNNING","task_status":"SUCCEEDED","video_url":"https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/video.mp4"}}'],
+    ["oversized metadata", JSON.stringify({ output: { task_id: "provider-video-task", task_status: "RUNNING" }, metadata: "x".repeat(1_048_576) })],
+    ["excessive metadata depth", '{"output":{"task_id":"provider-video-task","task_status":"RUNNING"},"metadata":' + '['.repeat(65) + '0' + ']'.repeat(65) + '}'],
+  ])("rejects %s in the provider envelope", async (_label, body) => {
+    const selected = model("happyhorse-1.1-t2v");
+    const http = new Http(accepted(), {
+      body: new TextEncoder().encode(body), headers: {}, status: 200,
+    });
+    const { adapter, materialize } = adapterFor(selected, http);
+
+    await expect(adapter.generate(request(selected), new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
+    expect(materialize).not.toHaveBeenCalled();
   });
 
   it.each([

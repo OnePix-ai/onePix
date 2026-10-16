@@ -318,6 +318,7 @@ export const taskSessionDetailViewSchema = z.object({
   creation_readiness:z.object({schema_version:z.literal(1),status:z.enum(["ready","resource_preparation_pending"]),issues:creationResourceContextIssuesSchema}).strict().optional(),
   creation_parent_allowance:creationParentAllowanceSchema.optional(),
   creation_budget: creationAuthorizationSchema.shape.budget.optional(),
+  creation_capabilities: creationAuthorizationSchema.shape.capabilities.optional(),
   creation_analysis: creationAuthorizationSchema.shape.analysis,
   creation_document: creationDocumentSchema.optional(),
   creation_source_links:z.array(creationSourceLinkViewSchema).max(128).optional(),

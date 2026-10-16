@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +28,38 @@ const detail = {
 afterEach(() => cleanup());
 
 describe("ManualTaskEditor", () => {
+  it.each(["saved", "failed"] as const)("saves the changed draft before conversation editing and only opens after a %s save", async outcome => {
+    const current: TaskSessionDetailViewV1 = {...detail, revision: 6, creation: {
+      schema_version: 1, task_session_id: detail.task_session_id, creation_id: "work_manual", aggregate_revision: 2, document_revision: 3,
+      current_stage: "final", current_mode: "direct", phase: "completed", recoverable_status: {code: "completed", label: "Creation completed"},
+      artifact_previews: {items: [], offset: 0, total_count: 0}, confirmations: {items: [], offset: 0, total_count: 0},
+    }};
+    const saved: TaskSessionDetailViewV1 = {...current, revision: 7, manual_draft: {kind: "motion", prompt: "保留修改后的草稿"}};
+    let release!: () => void;
+    const update = vi.fn<OnePixApi["taskSession"]["update"]>(async () => {
+      await new Promise<void>(resolve => {release = resolve;});
+      if (outcome === "failed") throw Error("conflict");
+      return saved;
+    });
+    const onEditInConversation = vi.fn();
+    const run: React.ComponentProps<typeof ManualTaskEditor>["run"] = async (_operation, action) => {
+      try {return await action(current);} catch {return undefined;}
+    };
+    render(<LocaleProvider settings={{get: async () => ({ui_language: "zh-CN"}), update: async value => value}} systemLanguages={["zh-CN"]}>
+      <ManualTaskEditor api={{taskSession: {update}} as unknown as Pick<OnePixApi, "taskSession">} detail={{...current, revision: 4}} onEditInConversation={onEditInConversation} run={run}/>
+    </LocaleProvider>);
+    const input = screen.getByRole("textbox");
+    await userEvent.clear(input);
+    await userEvent.type(input, "保留修改后的草稿");
+    await userEvent.click(screen.getByRole("button", {name: "对话编辑"}));
+    await waitFor(() => expect(update).toHaveBeenCalledOnce());
+    expect(update.mock.calls[0]![0]).toMatchObject({schema_version: 1, task_session_id: current.task_session_id, expected_revision: 6, draft: {kind: "motion", prompt: "保留修改后的草稿"}});
+    expect(onEditInConversation).not.toHaveBeenCalled();
+    await act(async () => {release();});
+    if (outcome === "saved") await waitFor(() => expect(onEditInConversation).toHaveBeenCalledWith(saved));
+    else {expect(onEditInConversation).not.toHaveBeenCalled(); expect((input as HTMLTextAreaElement).value).toBe("保留修改后的草稿");}
+  });
+
   it("opens the complete manual form for another run of the same task", async () => {
     const onEditAndRerun = vi.fn();
     render(

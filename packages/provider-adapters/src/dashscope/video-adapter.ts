@@ -52,6 +52,10 @@ import {
 } from "./schemas.js";
 import { tokenPlanVideoParameterValidator } from
   "../token-plan/media-parameters.js";
+import {
+  parseTokenPlanVideoAcceptedResponse,
+  parseTokenPlanVideoPollResponse,
+} from "../token-plan/video-response.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
@@ -235,7 +239,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
           );
           this.#throwForStatus(response, request.correlation_id, "submit");
           try {
-            const parsed = dashScopeVideoAsyncAcceptedResponseSchema.parse(parseDashScopeProviderJson(response.body));
+            const parsed = this.#isTokenPlan()
+              ? parseTokenPlanVideoAcceptedResponse(response.body)
+              : dashScopeVideoAsyncAcceptedResponseSchema.parse(parseDashScopeProviderJson(response.body));
             return { external_task_ref: parsed.output.task_id };
           } catch {
             throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
@@ -297,7 +303,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     );
     this.#throwForStatus(response, correlationId, "poll");
     try {
-      const parsed = dashScopeVideoAsyncPollResponseSchema.parse(parseDashScopeProviderJson(response.body));
+      const parsed = this.#isTokenPlan()
+        ? parseTokenPlanVideoPollResponse(response.body)
+        : dashScopeVideoAsyncPollResponseSchema.parse(parseDashScopeProviderJson(response.body));
       if (parsed.output.task_id !== externalTaskRef) throw new TypeError();
       switch (parsed.output.task_status) {
         case "PENDING": return { kind: "pending", status: "queued" };

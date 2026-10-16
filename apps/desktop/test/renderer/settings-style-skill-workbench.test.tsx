@@ -243,8 +243,12 @@ it.each(["same-scope","selected-other-scope"] as const)("refreshes protected rea
  const sourceText=JSON.stringify(body);
  let ready=false;
  const descriptor=()=>ready?{...base,state_revision:1}:candidate;
- const api={settings:vi.fn(async({action}:{action:import("@onepix/contracts").SettingsResourceAction})=>{
-  if(action.kind==="list")return {kind:"settings",value:{kind:"list",page:{schema_version:1,scope:base.ref.scope,query_digest:"a".repeat(64),system_inventory_digest:(ready?"c":"b").repeat(64),catalog_revision:0,offset:0,total_count:1,items:[descriptor()]}}};
+ const api={settings:vi.fn(async({action,target}:{action:import("@onepix/contracts").SettingsResourceAction;target:import("@onepix/contracts").SettingsResourceRequest["target"]})=>{
+  if(action.kind==="list"){
+   const scope=target.project_id?{kind:"project" as const,project_id:target.project_id}:base.ref.scope;
+   const item=target.project_id?{...resourceDescriptor("project-method","skill","Project method",0),ref:{...base.ref,id:"project-method",scope}}:descriptor();
+   return {kind:"settings",value:{kind:"list",page:{schema_version:1,scope,query_digest:"a".repeat(64),system_inventory_digest:(ready?"c":"b").repeat(64),catalog_revision:0,offset:0,total_count:1,items:[item]}}};
+  }
   if(action.kind==="get")return {kind:"settings",value:{kind:"get",descriptor:descriptor(),body_summary:{subtype:"skill"}}};
   if(action.kind==="read")return {kind:"settings",value:{kind:"read",page:{format:"json",ref:base.ref,metadata:descriptor(),recorded_state:{ref:base.ref,state_revision:descriptor().state_revision,status:descriptor().status},current_state:null,text:sourceText,offset:0,total_bytes:new TextEncoder().encode(sourceText).length}}};
   if(action.kind==="changes")return {kind:"settings",value:{kind:"changes",page:{schema_version:1,scope:base.ref.scope,system_inventory_digest:(ready?"c":"b").repeat(64),after_revision:action.after_revision,through_revision:action.after_revision,catalog_revision:0,items:[]}}};

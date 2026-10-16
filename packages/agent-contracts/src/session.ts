@@ -144,6 +144,7 @@ export type AgentManagedToolsV1 = z.infer<typeof agentManagedToolsSchema>;
 export type AgentCapability = z.infer<typeof agentCapabilitySchema>;
 export interface AgentCapabilityCatalogEntryV1 {
   readonly image_configuration?:ImageGenerationConstraints|undefined;
+  readonly supports_structured_json?: boolean | undefined;
   readonly alias: string;
   readonly capabilities: readonly AgentCapability[];
   readonly model_display_name: string;
@@ -175,6 +176,7 @@ const agentCapabilityWorkflowSchema = z.object({
 }).strict();
 const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogEntryV1> = z.object({
   image_configuration:imageGenerationConstraintsSchema.optional(),
+  supports_structured_json: z.boolean().optional(),
   alias: capabilityCatalogDisplayNameSchema,
   capabilities: agentCapabilityListSchema,
   model_display_name: capabilityCatalogDisplayNameSchema,

@@ -513,12 +513,12 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await expectNonblankScreenshot(wideScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
     await expect(page.locator(".workspace-root")).toHaveAttribute("data-viewport", "compact");
-    const continuation = page.locator("details.creation-intent");
-    const nextIntent = continuation.locator('textarea[aria-label="新一轮修改要求"]');
-    await expect(continuation).toHaveCount(1);
-    await expect(continuation).toHaveJSProperty("open", false);
-    await expect(nextIntent).toBeAttached();
-    await expect(nextIntent).toBeHidden();
+    await expect(page.locator("details.creation-intent")).toHaveCount(0);
+    const edit = page.getByRole("button", { name: "Edit and generate again", exact: true });
+    await expect(edit).toHaveCount(1);
+    await expect(edit).toBeVisible();
+    await expect(page.getByRole("button", { name: "Edit in conversation", exact: true })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Content", exact: true })).toBeVisible();
     expect(await layoutSnapshot(page)).toEqual({
       activityInOutputPanel: false,
       blankMain: false,
@@ -531,9 +531,11 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await page.screenshot({ path: compactScreenshot, scale: "css" });
     await expectNonblankScreenshot(compactScreenshot, 390, 844);
 
-    await continuation.locator(":scope > summary").click();
-    await expect(continuation).toHaveJSProperty("open", true);
-    await expect(nextIntent).toBeVisible();
+    await edit.click();
+    const narration = page.getByRole("textbox", { name: "Narration", exact: true });
+    await expect(narration).toHaveValue("[onepix-fixture-delay-once] Resume avatar.");
+    await expect(page.getByRole("button", { name: "Create", exact: true })).toBeEnabled();
+    await expect(page.locator("details.creation-intent")).toHaveCount(0);
     expect(await layoutSnapshot(page)).toEqual({
       activityInOutputPanel: false,
       blankMain: false,
@@ -541,8 +543,8 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
       overflow: false,
       sourceModeOverlap: false,
     });
-    await nextIntent.scrollIntoViewIfNeeded();
-    const expandedScreenshot = testInfo.outputPath("digital-human-390x844-continued.png");
+    await narration.scrollIntoViewIfNeeded();
+    const expandedScreenshot = testInfo.outputPath("digital-human-390x844-edit.png");
     await page.screenshot({ path: expandedScreenshot, scale: "css" });
     await expectNonblankScreenshot(expandedScreenshot, 390, 844);
 

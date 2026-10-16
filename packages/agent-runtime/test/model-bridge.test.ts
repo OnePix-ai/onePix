@@ -336,4 +336,18 @@ describe("OnePix Agents model bridge", () => {
     expect(() => provider.getModel("different-model-id"))
       .toThrow("agent_model_id_mismatch");
   });
+
+  test.each([
+    { response_format: "json", response: { answer: "secret fixture output" } },
+    { adapter: { id: "fixture-text", version: "1.0.0" }, diagnostics: [], response_format: "text", response: "secret fixture output" },
+    { adapter: { id: "fixture-text", version: "1.0.0" }, diagnostics: [], response_format: "json", response: "secret fixture output" },
+    { adapter: { id: "fixture-text", version: "1.0.0" }, diagnostics: [], response_format: "json", response: { answer: "界".repeat(350000) } },
+  ])("classifies a received invalid JSON result as a known output failure", async result => {
+    const port = new FixtureTextGenerationPort(result as TextGenerationResult);
+    const provider = createOnePixAgentsModelProvider({ max_output_tokens: 2048, model_id: "explicit-model-id", profile_id: PROFILE_ID, provider_id: "fixture-provider", text_generation: port });
+    const error = await provider.getModel().getResponse(request()).catch(error => error);
+    expect(error).toMatchObject({ name: "ProviderOperationError", failure: { code: "OUTPUT_INVALID", phase: "decode", provider_id: "fixture-provider", retryable: false } });
+    expect(JSON.stringify(error)).not.toContain("secret fixture output");
+    expect(port.calls).toHaveLength(1);
+  });
 });

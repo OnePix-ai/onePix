@@ -64,6 +64,32 @@ describe("NewAgentTaskComposer", () => {
     expect(createAgent.mock.calls[0]![0].creation_authorization).toMatchObject({capabilities:expect.arrayContaining(["asset.analysis"]),analysis:{schema_version:1,modes:["vision","transcription","document","video"],limits:{max_source_bytes:20971520,max_provider_calls:12}},budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}});
   });
 
+  it("defaults money to unlimited and only enables amount fields when the user selects a ceiling", async () => {
+    const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
+    renderComposer(composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),vi.fn());
+    const user=userEvent.setup();
+    const limit=await screen.findByRole("checkbox",{name:"Limit generation cost"});
+    expect((limit as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByLabelText("Maximum cost (accounting units)")).toBeNull();
+    await user.click(limit);
+    await user.clear(screen.getByLabelText("Maximum cost (accounting units)"));
+    await user.type(screen.getByLabelText("Maximum cost (accounting units)"),"1.25");
+    await user.click(screen.getByLabelText("Allow research for this task"));
+    const researchLimit=screen.getByLabelText("Limit research cost");
+    expect((researchLimit as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByLabelText("Research cost limit (accounting units)")).toBeNull();
+    await user.click(researchLimit);
+    await user.clear(screen.getByLabelText("Research cost limit (accounting units)"));
+    await user.type(screen.getByLabelText("Research cost limit (accounting units)"),"2.5");
+    await user.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Create within these limits");
+    await user.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]![0]).toMatchObject({
+      creation_authorization:{budget:{max_calls:8,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}},
+      research_authorization:{budget:{max_operations:32,max_time_ms:300000,cost_policy:{kind:"bounded",max_cost_microunits:2500000}}},
+    });
+  });
+
   it("persists the exact StyleProfile revision passed from Style Use before the first conversation", async () => {
     const style = resourceDescriptor("style.documentary", "style", "Documentary", 4);
     const exactRef = { ...style.ref, kind: "style" as const };
@@ -90,7 +116,6 @@ describe("NewAgentTaskComposer", () => {
     await user.clear(screen.getByLabelText("Research operation limit"));
     await user.type(screen.getByLabelText("Research operation limit"),"64");
     await user.click(screen.getByLabelText("Search with Exa"));
-    await user.click(screen.getByLabelText("Allow unknown research costs"));
     await user.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Find references");
     await user.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());

@@ -77,6 +77,16 @@ describe("CapabilityProfileSelect", () => {
       .toBe("model-a · Cinematic");
   });
 
+  it("excludes a text-only model from structured creation without silently selecting another model",async()=>{
+    const changed=vi.fn();
+    render(<CapabilityProfileSelect capability="text" entries={[{...production,supports_structured_json:false},{...staging,supports_structured_json:true}]} defaultSelection={selection(PROFILE_A)} label="Text provider" onChange={changed} value={undefined}/>);
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.queryByRole("group",{name:"Production"})).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+    await userEvent.selectOptions(screen.getByRole("combobox"),providerOptionKey(selection(PROFILE_B)));
+    expect(changed).toHaveBeenLastCalledWith(selection(PROFILE_B));
+  });
+
   it("renders one exact option when the same model supports either requested capability", () => {
     const changed = vi.fn<(value: CapabilitySelection | undefined) => void>();
     render(

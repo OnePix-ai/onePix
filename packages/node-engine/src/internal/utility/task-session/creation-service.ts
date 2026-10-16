@@ -17,7 +17,7 @@ import * as ipc from "@onepix/contracts";
 import { creationDocumentSchema, taskSessionSchema, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
 import { batchCreateOutputSchema, type BatchCreateOutputV1, type CreationStateV1, type TaskSessionStore } from "@onepix/application";
 import { projectCreationCurrentWork } from "@onepix/agent-execution";
-import { defaultCreationLocalToolPolicy, type CreationPlanningAttemptV1, type CreationPlanningBindingV1, type CreationJournalEventV1 } from "@onepix/agent-contracts";
+import { creationJournalEventSchema, defaultCreationLocalToolPolicy, type CreationContinuationV1, type CreationPlanningAttemptV1, type CreationPlanningBindingV1, type CreationJournalEventV1 } from "@onepix/agent-contracts";
 import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
@@ -26,6 +26,28 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 const conflict = () => Object.assign(Error("task_session_conflict"), {
   code: "REVISION_CONFLICT"
 });
+const requiresOperationReconciliation = (state: CreationStateV1) => state.operations.some(operation => {
+  const outcome = operation.late_outcome ?? operation.outcome;
+  return ["prepared", "dispatched", "running", "unknown"].includes(operation.status) ||
+    outcome?.status === "unknown" || outcome?.status === "running" ||
+    operation.status === "cancelled" && operation.dispatched_at !== undefined &&
+      !["succeeded", "failed", "cancelled"].includes(outcome?.status ?? "unknown") ||
+    operation.provider_calls?.some(call => call.status === "unknown" || call.status === "dispatched");
+});
+const requiresContinuationReconciliation = (cursor: CreationContinuationV1 | undefined, events: readonly CreationJournalEventV1[]) => {
+  if(cursor?.active_action !== undefined || cursor?.phase_feedback !== undefined || cursor?.conversation !== undefined ||
+      cursor?.execution_time?.reservations.some(reservation => reservation.kind === "tool" &&
+        (reservation.retained || reservation.elapsed_ms === undefined)))return true;
+  // Cancellation clears the cursor before an action's original receipt may be
+  // available. Journal evidence also covers owners without a time policy.
+  const pending = new Set<string>();
+  for(const event of events){
+    const payload=event.payload;
+    if(payload.type==="action.intent")pending.add(event.event_id);
+    if(payload.type==="action.observation"&&(payload.status==="succeeded"||payload.status==="failed"))pending.delete(payload.action_event_id);
+  }
+  return pending.size>0;
+};
 export interface CreationTaskSessionPlannerPort extends Omit<TaskSessionPlannerPort, "plan"> {
   plan(request: ipc.AgentPlanRequestHostV1, signal?: AbortSignal, origin?: PlanningGenerateOrigin): Promise<Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>>;
   recoverGenerate(request: ipc.TaskSessionGenerateHostRequestV1, signal: AbortSignal | undefined, origin: PlanningGenerateOrigin): Promise<Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>>;
@@ -253,14 +275,32 @@ export class CreationTaskSessionService {
     let cancelled=false;
     await this.dependencies.entry.journal.visit(id,event=>{if(event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."&&event.sequence>(intent?.activation.sequence??-1))cancelled=true;});
     if(cancelled)return {status:"blocked" as const,reason:"creation_cancelled_requires_new_intent"};
-    const head=await this.dependencies.entry.journal.readHead(id),cursor=head?.continuation;
+    let head=await this.dependencies.entry.journal.readHead(id),cursor=head?.continuation;
     const initial=await this.dependencies.entry.initializations.get(id);
     let policy=intent?.grant.local_tool_policy??initial?.local_tool_policy;
     if(!policy){const current=await this.dependencies.entry.sessions.get(id);for(const operation of current?.operations??[]){const original=await this.dependencies.entry.admissions.get(operation.id);if(original){policy=original.local_tool_policy;break;}}}
     const originalIntent=cursor?await currentCreationIntent(this.dependencies.entry,id,cursor.continuation_id):undefined;
     const sameIntent=intent?.grant.identity_digest===originalIntent?.grant.identity_digest;
-    let active=cursor&&sameIntent?cursor:undefined;
     const successorId=`continue_${hash(operation).slice(0, 40)}`;
+    if(cursor&&!sameIntent&&intent){
+      const entry=this.dependencies.entry,state=await entry.sessions.get(id);
+      // Only a separately activated user grant may retire an old model request.
+      // Action receipts and nested review lanes retain their original owner.
+      if(!state||requiresOperationReconciliation(state)||requiresContinuationReconciliation(cursor,await this.events(id)))
+        return {status:"blocked" as const,reason:"creation_operation_reconciliation_required"};
+      const append=async(payload:CreationJournalEventV1["payload"],event_id:string)=>{
+        signal?.throwIfAborted();
+        const result=await entry.journal.append(creationJournalEventSchema.parse({schema_version:1,task_session_id:id,event_id,sequence:head!.event_count,timestamp:this.dependencies.clock.now().toISOString(),stage:state.session.current_stage,document_revision:state.document.revision,payload}),head!.revision);
+        head=result.head;
+      };
+      if(cursor.status==="active")await append({type:"continuation.cancel",continuation_id:cursor.continuation_id,reason:"superseded_by_authorized_intent"},`intent_retire_${intentDigest(intent.grant.operation_id).slice(0,40)}`);
+      // Persist the successor explicitly: a cancelled runner never starts one.
+      // The old request and retained time reservation remain in the journal.
+      const activeTime=policy?.schema_version===2?policy.active_time:cursor.execution_time?.policy;
+      await append({type:"continuation.start",continuation_id:successorId,model_call_limit:policy?.schema_version===2?policy.max_model_calls:8,tool_call_limit:policy?.schema_version===2?policy.max_tool_calls:8,...(activeTime?{active_time_policy:activeTime}:{})},`intent_continue_${intentDigest(intent.grant.operation_id).slice(0,40)}`);
+      cursor=head!.continuation;
+    }
+    let active=cursor&&(sameIntent||intent)?cursor:undefined;
     if(!active || active.status!=="active"&&!active.conversation){
       let userSequence=-1,answered=false,continuationSequence=-1,controlSequence=-1,successorStarted=false;
       const requests=new Map<string,number>(),decisions=new Map<string,number>();
@@ -688,7 +728,8 @@ export class CreationTaskSessionService {
       let metadata=await this.required(request.task_session_id);
       if(!grant){
         const state=await this.creationDocumentCommand(request);
-        if(metadata.revision!==request.expected_metadata_revision||state.operations.some(op=>["prepared","dispatched","running","unknown"].includes(op.status)))throw conflict();
+        if(metadata.revision!==request.expected_metadata_revision||requiresOperationReconciliation(state)||
+            requiresContinuationReconciliation((await entry.journal.readHead(request.task_session_id))?.continuation,await this.events(request.task_session_id)))throw conflict();
         const initial=await entry.initializations.get(request.task_session_id);
         const original=initial??(state.operations[0]?await entry.admissions.get(state.operations[0].id):undefined);
         if(!original||original.task_session_id!==request.task_session_id||original.document.id!==state.document.id)throw Error("creation_intent_owner_missing");
@@ -724,6 +765,8 @@ export class CreationTaskSessionService {
         return this.publish(request.task_session_id);
       }
       const recoveryState=await entry.sessions.get(request.task_session_id);
+      if(!recoveryState||requiresOperationReconciliation(recoveryState)||
+          requiresContinuationReconciliation((await entry.journal.readHead(request.task_session_id))?.continuation,await this.events(request.task_session_id)))throw conflict();
       const reopenOperation=`intent_work_${intentDigest(request.operation_id).slice(0,40)}`;
       const reopened=recoveryState?.receipts.some(receipt=>receipt.operation_id===reopenOperation);
       const metadataChanges = {
@@ -1015,8 +1058,19 @@ export class CreationTaskSessionService {
     const phase = active ? "running" : metadata.phase === "planning" || metadata.phase === "awaiting_approval" && showPlan ? metadata.phase : state?.session.phase === "completed" || terminalOutcome !== undefined || batchRun && ["completed", "cancelled", "failed"].includes(batchRun.status) ? "idle" : metadata.kind === "agent" ? "conversing" : "draft";
     const activeIntent=await currentCreationIntent(this.dependencies.entry,request.task_session_id),initialization=await this.dependencies.entry.initializations.get(request.task_session_id);
     const originalBudget=state?.parent_allowance ?? activeIntent?.grant.budget ?? initialization?.budget ?? (state?.operations.at(-1) ? (await this.dependencies.entry.admissions.get(state.operations.at(-1)!.id))?.budget : undefined);
+    let originalCapabilities=activeIntent?.grant.creation_authorization.capabilities??initialization?.creation_authorization?.capabilities;
+    let originalAnalysis=(activeIntent?.grant??initialization)?.analysis_scope;
+    if(!originalCapabilities&&!activeIntent){
+      for(const operation of state?.operations??[]){
+        const admission=await this.dependencies.entry.admissions.get(operation.id);
+        if(!admission)continue;
+        const capabilities=ipc.taskSessionDetailViewSchema.shape.creation_capabilities.safeParse("kind" in admission.request?undefined:[admission.request.pipeline_id,...(admission.analysis_scope&&admission.request.pipeline_id!=="asset.analysis"?["asset.analysis"]:[])]);
+        originalCapabilities=capabilities.success?capabilities.data:undefined;
+        originalAnalysis=admission.analysis_scope;
+        break;
+      }
+    }
     const analysisAuthority=activeIntent?.grant??initialization;
-    const originalAnalysis=analysisAuthority?.analysis_scope;
     const originalSelection=analysisAuthority?.resource_selection_intent;
     const expectedStyleBindings=originalSelection?creationStyleBindings([],originalSelection.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]).concat(originalSelection.rendering_fallback?[originalSelection.rendering_fallback]:[])):[];
     let initializationReady=expectedStyleBindings.length===0;
@@ -1042,6 +1096,7 @@ export class CreationTaskSessionService {
       ...(state?.parent_allowance?{creation_parent_allowance:state.parent_allowance}:{}),
       ...(originalAnalysis?{creation_analysis:{schema_version:1,modes:originalAnalysis.modes,limits:originalAnalysis.limits}}:{}),
       ...(originalBudget?.cost_policy?{creation_budget:{max_calls:originalBudget.max_calls,cost_policy:originalBudget.cost_policy}}:{}),
+      ...(originalCapabilities?{creation_capabilities:originalCapabilities}:{}),
       phase,
       ...(terminalOutcome !== undefined ? {
         last_outcome: terminalOutcome

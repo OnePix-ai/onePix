@@ -14,7 +14,7 @@ import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { defaultRenderStyleIntent, defaultRenderStyleSpec, styleProfileBodySchema } from "@onepix/domain";
 import { describeResource, skillResourceBodySchema } from "@onepix/library-management";
 import { resourceDescriptor } from "./task-resource-fixtures.js";
-import { taskResourceResultSchema } from "@onepix/contracts";
+import { taskResourceResultSchema, taskSessionDetailViewSchema, taskSessionPageViewSchema } from "@onepix/contracts";
 import { createTranslate } from "../src/renderer/src/localization/core.js";
 
 const projectRequire = createRequire(import.meta.url);
@@ -323,7 +323,8 @@ async function closeRuntime(runtime: LayoutRuntime | undefined): Promise<void> {
   }
 }
 
-async function launchRuntime(width: number, height: number, durableTasks = false): Promise<LayoutRuntime> {
+async function launchRuntime(width: number, height: number, durableTasks = false, conversationDetail?: unknown): Promise<LayoutRuntime> {
+  if (conversationDetail) conversationDetail = taskSessionDetailViewSchema.parse(conversationDetail);
   const userDataDirectory = await mkdtemp(join(tmpdir(), "onepix-renderer-layout-"));
   let application: ElectronApplication | undefined;
   try {
@@ -332,7 +333,7 @@ async function launchRuntime(width: number, height: number, durableTasks = false
       chromiumSandbox: true,
       cwd: desktopRoot,
       executablePath: electronExecutable,
-      env: { ...process.env, ONEPIX_LAYOUT_RESOURCES: JSON.stringify(layoutResources), ONEPIX_LAYOUT_DURABLE_TASKS: String(durableTasks) },
+      env: { ...process.env, ONEPIX_LAYOUT_RESOURCES: JSON.stringify(layoutResources), ONEPIX_LAYOUT_DURABLE_TASKS: String(durableTasks), ...(conversationDetail ? {ONEPIX_LAYOUT_CONVERSATION_DETAIL: JSON.stringify(conversationDetail)} : {}) },
       timeout: electronLaunchTimeout,
     });
     const page = await application.firstWindow({ timeout: electronLaunchTimeout });
@@ -350,6 +351,10 @@ async function launchRuntime(width: number, height: number, durableTasks = false
       ]) {
         taskResourceResultSchema.parse(await page.evaluate(action => window.onePix.taskResources.settings({ target: { kind: "workspace" }, action } as Parameters<typeof window.onePix.taskResources.settings>[0]), action));
       }
+    }
+    if (conversationDetail) {
+      taskSessionPageViewSchema.parse(await page.evaluate(() => window.onePix.taskSession.list({schema_version:1,page_size:100})));
+      taskSessionDetailViewSchema.parse(await page.evaluate(id => window.onePix.taskSession.get({schema_version:1,task_session_id:id}), (conversationDetail as {task_session_id:import("@onepix/domain").TaskSessionId}).task_session_id));
     }
     return { application, page, userDataDirectory };
   } catch (error) {
@@ -629,9 +634,9 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(Math.abs(analysisBox.y - researchBox.y)).toBeLessThanOrEqual(1);
         const mode = (await page.getByRole("combobox", { name: t("creation.mode") }).boundingBox())!;
         const calls = (await page.getByRole("spinbutton", { name: t("creation.maxCalls") }).boundingBox())!;
-        const cost = (await page.getByRole("combobox", { name: t("creation.costPolicy") }).boundingBox())!;
+        const cost = (await page.getByRole("checkbox", { name: t("creation.limitCost") }).locator("..").boundingBox())!;
         expect(Math.abs(mode.y - calls.y)).toBeLessThanOrEqual(1);
-        expect(Math.abs(mode.y - cost.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(mode.y + mode.height / 2 - cost.y - cost.height / 2)).toBeLessThanOrEqual(1);
         expect(calls.width).toBeLessThanOrEqual(200);
       }
       if (process.env.ONEPIX_LAYOUT_SCREENSHOTS === "true") {
@@ -1731,6 +1736,33 @@ describe("onePix renderer Electron layout fixture", () => {
       await closeRuntime(runtime);
     }
   }, 20_000);
+
+  it.each([{width:390,height:500},{width:390,height:600},{width:900,height:800},{width:1280,height:800}])("keeps the real task conversation compact and anchored at $width x $height",async({width,height})=>{
+    let runtime:LayoutRuntime|undefined;
+    const id=`task_session_${"c".repeat(26)}`;
+    const conversation=Array.from({length:40},(_,sequence)=>({schema_version:1,task_session_id:id,event_id:`task_session_event_${String(sequence).padStart(26,"0")}`,sequence,timestamp:"2026-09-02T00:00:00Z",payload:sequence%2===0?{type:"user.message",message:`Feedback ${sequence}`}:{type:"assistant.reply",message:`Reply ${sequence}`,decision:"continue",rolling_summary:"Summary",rolling_summary_revision:sequence}}));
+    const detail={schema_version:1,task_session_id:id,display_title:"Conversation layout fixture",kind:"agent",phase:"conversing",revision:1,output_policy:"global",created_at:"2026-09-02T00:00:00Z",updated_at:"2026-09-02T00:00:00Z",agent_attempt_ids:[],conversation,runs:[],agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},creation:{schema_version:1,task_session_id:id,creation_id:"layout_work",aggregate_revision:1,document_revision:1,current_stage:"brief",current_mode:"interactive",phase:"working",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}};
+    try {
+      runtime=await launchRuntime(Math.max(800,width),height,true,detail);
+      const {page}=runtime;
+      await page.getByRole("button",{exact:true,name:"Conversation layout fixture"}).click();
+      await page.locator(".task-session-route--agent").waitFor();
+      await page.setViewportSize({width,height});
+      const geometry=()=>page.evaluate(()=>{
+        const route=document.querySelector<HTMLElement>(".task-session-route--agent")!;
+        const composer=route.querySelector<HTMLElement>(".task-session-composer")!;
+        const timeline=route.querySelector<HTMLElement>(".task-session-timeline")!;
+        const input=composer.querySelector("textarea")!;
+        const main=route.closest("main")!;
+        return {mainHeight:main.clientHeight,mainScrollHeight:main.scrollHeight,mainPadding:getComputedStyle(main).padding,routeHeight:route.getBoundingClientRect().height,routeTop:route.getBoundingClientRect().top,mainTop:main.getBoundingClientRect().top,children:[...main.children].map(child=>({class:child.className,height:child.getBoundingClientRect().height,top:child.getBoundingClientRect().top})),mainGap:main.getBoundingClientRect().bottom-composer.getBoundingClientRect().bottom,bottomGap:route.getBoundingClientRect().bottom-composer.getBoundingClientRect().bottom,composerHeight:composer.getBoundingClientRect().height,timelineHeight:timeline.clientHeight,timelineScrolls:timeline.scrollHeight>timeline.clientHeight,mainScrolls:main.scrollHeight>main.clientHeight+1,inputHeight:input.getBoundingClientRect().height,inputFont:getComputedStyle(input).fontSize,bodyFont:getComputedStyle(document.body).fontSize,titleFont:getComputedStyle(route.querySelector("h2")!).fontSize,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth,bodyScrolls:composer.querySelector(".agent-composer__body")!.scrollHeight>composer.querySelector(".agent-composer__body")!.clientHeight};
+      });
+      const compact=await geometry();
+      console.log("conversation geometry",width,height,compact);
+      expect(compact.bottomGap).toBe(12);expect(compact.mainGap).toBe(12);expect(compact.inputHeight).toBe(64);expect(compact.composerHeight).toBeLessThan(320);expect(compact.timelineHeight).toBeGreaterThanOrEqual(120);expect(compact.timelineScrolls).toBe(true);expect(compact.mainScrolls).toBe(false);expect(compact.overflow).toBe(false);expect(compact.inputFont).toBe("13px");expect(compact.bodyFont).toBe("13px");expect(compact.titleFont).toBe("15px");
+      await page.locator(".task-settings-disclosure > summary").click();
+      const expanded=await geometry();expect(expanded.bottomGap).toBe(12);expect(expanded.timelineHeight).toBeGreaterThanOrEqual(120);expect(expanded.mainScrolls).toBe(false);expect(expanded.overflow).toBe(false);expect(expanded.bodyScrolls).toBe(true);
+    } finally {await closeRuntime(runtime);}
+  },20000);
 
   it("keeps the project sidebar separator behind the opaque Skill picker shield", async () => {
     let runtime: LayoutRuntime | undefined;

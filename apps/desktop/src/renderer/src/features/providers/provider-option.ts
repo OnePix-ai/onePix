@@ -50,7 +50,8 @@ export function eligibleProviderOptions(
 ): readonly RendererCapabilityCatalogEntry[] {
   const capabilities = Array.isArray(capability) ? capability : [capability];
   const eligible = entries.filter((entry) =>
-    capabilities.includes(entry.capability) && entry.enabled && entry.verified
+    capabilities.includes(entry.capability) && entry.enabled && entry.verified &&
+    (entry.capability !== "text" || entry.supports_structured_json !== false)
   );
   const unique = new Map<string, RendererCapabilityCatalogEntry>();
   for (const entry of eligible) {

@@ -12,6 +12,7 @@ import {
   type AgentManagedToolsV1,
 } from "@onepix/agent-contracts";
 import {
+  ProviderOperationError,
   generationCapabilitySelectionSchema,
   managedTextGenerationRequestSchema,
   managedTextGenerationResultSchema,
@@ -29,6 +30,14 @@ const MAX_OUTPUT_TOKENS = 32_768;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_PROMPT_BYTES = 512 * 1024;
 const textEncoder = new TextEncoder();
+
+function invalidOutputFailure(config: ParsedModelBridgeConfig, correlation_id: string): ProviderOperationError {
+  return new ProviderOperationError({
+    adapter: { id: "onepix.agent-model-bridge", version: "1.0.0" },
+    code: "OUTPUT_INVALID", correlation_id, detail: "The received model response does not satisfy the expected JSON output contract.",
+    phase: "decode", provider_id: config.provider_id, retryable: false,
+  });
+}
 
 export interface ModelBridgeConfig {
   readonly managed_text_generation?: ManagedTextGenerationPort | undefined;
@@ -260,10 +269,14 @@ class OnePixTextGenerationModel implements Model {
     if (this.managedTools === undefined) {
       const generationRequest = textGenerationRequestSchema.safeParse(baseRequest);
       if (!generationRequest.success) throw new Error("agent_model_request_invalid");
-      result = textGenerationResultSchema.parse(await this.config.text_generation.generate(
+      const received = await this.config.text_generation.generate(
         generationRequest.data,
         signal,
-      ));
+      );
+      throwIfAborted(signal);
+      const parsed = textGenerationResultSchema.safeParse(received);
+      if (!parsed.success) throw invalidOutputFailure(this.config, generationRequest.data.correlation_id);
+      result = parsed.data;
     } else {
       const generationRequest = managedTextGenerationRequestSchema.safeParse({
         ...baseRequest,
@@ -274,10 +287,11 @@ class OnePixTextGenerationModel implements Model {
       result = await this.#generateManaged(generationRequest.data, signal);
     }
     throwIfAborted(signal);
-    if (result.response_format !== "json") {
-      throw new Error("agent_model_output_invalid");
-    }
-    const output = this.parseOutputValue(result.response);
+    let output: StrictJsonValue;
+    try {
+      if (result.response_format !== "json") throw new Error("agent_model_output_invalid");
+      output = this.parseOutputValue(result.response);
+    } catch { throw invalidOutputFailure(this.config, baseRequest.correlation_id); }
     const usage = result.usage;
     return {
       output: [{
@@ -466,6 +480,11 @@ export class OnePixAgentsModelProvider {
     const trace = this.#managedToolTrace;
     this.#managedToolTrace = Object.freeze([]);
     return trace;
+  }
+
+  /** Use only after an output was received and failed a local output contract. */
+  invalidOutputFailure(correlation_id: string): ProviderOperationError {
+    return invalidOutputFailure(this.#config, correlation_id);
   }
 
   parseOutput(value: unknown): StrictJsonValue {

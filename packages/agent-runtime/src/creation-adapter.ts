@@ -89,6 +89,10 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
     const runner = new Runner({ modelProvider: this.#config.model_provider, traceIncludeSensitiveData: false, tracingDisabled: true });
     const result = await runner.run(agent, input, { maxTurns: 1, signal: options.signal });
     options.signal.throwIfAborted();
-    return parseCreationDecision(result.finalOutput);
+    try { return parseCreationDecision(result.finalOutput); }
+    catch {
+      // The SDK returned: this is a known invalid output, never a lost request.
+      throw this.#config.model_provider.invalidOutputFailure(`correlation_${turn.task_session_id.slice(-26)}`);
+    }
   }
 }

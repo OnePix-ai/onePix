@@ -59,6 +59,8 @@ interface TaskWorkspaceProps {
   readonly creationPreset?: TaskCreationPresetV1;
   readonly defaultCreationSurface?: "agent" | "direct";
   readonly durableAgentComposer?: React.ReactNode;
+  readonly durableAgentActive?: boolean;
+  readonly initialCreationSurface?: "agent" | "direct";
   readonly initialManualDraft?: ManualTaskCreationDraftV1;
   readonly initialStyleRef?: NonNullable<TaskSourceSelections["styles"]>[number];
   readonly onActiveChange?: (active: boolean) => void;
@@ -103,6 +105,8 @@ export function TaskWorkspace({
   creationPreset,
   defaultCreationSurface = "direct",
   durableAgentComposer,
+  durableAgentActive = false,
+  initialCreationSurface: requestedCreationSurface,
   initialManualDraft,
   initialStyleRef,
   onActiveChange,
@@ -120,9 +124,9 @@ export function TaskWorkspace({
 }: TaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
   const initialTaskDraft = initialManualDraft ?? creationPreset?.draft;
-  const initialCreationSurface = initialTaskDraft === undefined
+  const initialCreationSurface = requestedCreationSurface ?? (initialTaskDraft === undefined
     ? defaultCreationSurface
-    : "direct";
+    : "direct");
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
   const [agentActive, setAgentActive] = useState(false);
@@ -610,7 +614,7 @@ export function TaskWorkspace({
       "failed",
     ].includes(batchActivity.phase)
   );
-  const active = taskActive || batchActive || agentActive;
+  const active = taskActive || batchActive || agentActive || durableAgentActive;
   const agentExecutionActive = (
     ownerRef.current?.kind === "task" && activity !== undefined
   ) || (

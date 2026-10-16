@@ -1,7 +1,7 @@
 import {sameResourceRevision,type ResourceDescriptor,type ResourceRevisionRef} from "@onepix/domain";
 import type {TaskResourceTarget} from "@onepix/contracts";
 import {sourceIdentity as skillIdentity} from "./task-source-composition.js";
-import { Puzzle, X } from "lucide-react";
+import { BookOpen, Palette, Puzzle, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -45,6 +45,8 @@ export function AgentSkillPicker({
   selected,
 }: AgentSkillPickerProps): React.JSX.Element {
   const { t } = useI18n();
+  const copyPrefix = kind === "knowledge" ? "agent.knowledgePicker" : kind === "style" ? "agent.stylePicker" : "agent.skillPicker";
+  const ResourceIcon = kind === "knowledge" ? BookOpen : kind === "style" ? Palette : Puzzle;
   const popupId = useId();
   const [open, setOpen] = useState(false);
   const [popupLayout, setPopupLayout] = useState<PopupLayout>();
@@ -185,15 +187,15 @@ export function AgentSkillPicker({
         disabled={disabled}
         onClick={() => {setOpen((current) => !current);if(!open)void load();}}
         ref={triggerRef}
-        title={kind==="knowledge"?"Knowledge":kind==="style"?t("renderStyles.heading"):t("agent.skillPicker.add")}
+        title={kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)}
         type="button"
       >
-        <Puzzle aria-hidden="true" size={16} />
-        {kind==="knowledge"?"Knowledge":kind==="style"?t("renderStyles.heading"):t("agent.skillPicker.add")}
+        <ResourceIcon aria-hidden="true" size={16} />
+        {kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)}
       </button>
 
       {selected.length > 0 ? (
-        <div aria-label={t("agent.skillPicker.selected")} className="agent-skill-tags">
+        <div aria-label={t(`${copyPrefix}.selected`)} className="agent-skill-tags">
           {selected.map((reference) => {
             const record = available.get(skillIdentity(reference));
             const unavailable = state === "ready" && record === undefined;
@@ -202,10 +204,10 @@ export function AgentSkillPicker({
               <span className="agent-skill-tag" key={skillIdentity(reference)}>
                 <span>
                   {label} · {reference.revision}
-                  {unavailable ? ` · ${t("agent.skillPicker.unavailable")}` : ""}
+                  {unavailable ? ` · ${t(`${copyPrefix}.unavailable`)}` : ""}
                 </span>
                 <button
-                  aria-label={t("agent.skillPicker.remove", { name: label })}
+                  aria-label={t(`${copyPrefix}.remove`, { name: label })}
                   className="icon-button"
                   disabled={disabled}
                   onClick={() => remove(reference)}
@@ -227,7 +229,7 @@ export function AgentSkillPicker({
           }}
         >
           <div
-            aria-label={t("agent.skillPicker.label")}
+            aria-label={t(`${copyPrefix}.label`)}
             className="agent-skill-picker__popup"
             id={popupId}
             ref={popupRef}
@@ -237,7 +239,7 @@ export function AgentSkillPicker({
               : popupLayout}
           >
             <div className="agent-skill-picker__heading">
-              <strong>{t("agent.skillPicker.label")}</strong>
+              <strong>{t(`${copyPrefix}.label`)}</strong>
               <button
                 aria-label={t("common.close")}
                 className="icon-button"
@@ -248,16 +250,16 @@ export function AgentSkillPicker({
               </button>
             </div>
             {state === "loading" || state === "idle" ? (
-              <p className="quiet-text" role="status">{t("agent.skillPicker.loading")}</p>
+              <p className="quiet-text" role="status">{t(`${copyPrefix}.loading`)}</p>
             ) : state === "error" ? (
               <div className="agent-skill-picker__state">
-                <p className="error-text" role="alert">{t("agent.skillPicker.error")}</p>
+                <p className="error-text" role="alert">{t(`${copyPrefix}.error`)}</p>
                 <button className="secondary-button" onClick={() => void load()} type="button">
                   {t("common.retry")}
                 </button>
               </div>
             ) : records.length === 0 ? (
-              <p className="quiet-text">{t("agent.skillPicker.empty")}</p>
+              <p className="quiet-text">{t(`${copyPrefix}.empty`)}</p>
             ) : (
               <div className="agent-skill-picker__choices">
                 {records.map((record) => {

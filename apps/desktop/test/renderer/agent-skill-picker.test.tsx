@@ -24,6 +24,7 @@ function renderPicker(
   initial: readonly ResourceRevisionRef[] = [],
   systemLanguages: readonly string[] = ["en-US"],
   resolve?: OnePixApi["taskResources"]["resolve"],
+  kind: "knowledge" | "skill" | "style" = "skill",
 ) {
   const validity: boolean[] = [];
   const api={...taskResourceApi(DESCRIPTORS),list,...(resolve?{resolve}:{})};
@@ -31,6 +32,7 @@ function renderPicker(
     const [selected, setSelected] = useState(initial);
     return (
       <AgentSkillPicker
+        kind={kind}
         resourceApi={api}
         target={{kind:"workspace"}}
         onChange={setSelected}
@@ -58,6 +60,24 @@ function renderPicker(
 }
 
 describe("AgentSkillPicker", () => {
+  it.each([
+    ["en-US", "knowledge", "Add knowledge", "Knowledge picker", "No active knowledge available"],
+    ["zh-CN", "knowledge", "添加知识", "知识选择", "没有可用的已启用知识"],
+    ["en-US", "style", "Render styles", "Style picker", "No active styles available"],
+    ["zh-CN", "style", "渲染样式", "样式选择", "没有可用的已启用样式"],
+  ] as const)("uses %s %s copy and the matching resource catalog", async (language, kind, trigger, heading, empty) => {
+    const list = vi.fn<OnePixApi["taskResources"]["list"]>(async () => ({
+      ...ACTIVE_SKILLS, page: {...ACTIVE_SKILLS.page, items: [], total_count: 0},
+    }));
+    const user = userEvent.setup();
+    renderPicker(list, [], [language], undefined, kind);
+    await user.click(await screen.findByRole("button", {name: trigger}));
+    const dialog = await screen.findByRole("dialog", {name: heading});
+    expect(await within(dialog).findByText(empty)).toBeDefined();
+    expect(dialog.textContent).not.toMatch(/skill|技能/iu);
+    expect(list).toHaveBeenCalledWith({target: {kind: "workspace"}, kind});
+  });
+
   it("loads one active skill page in a top-level interaction shield and preserves exact multi-selection", async () => {
     const list = vi.fn<OnePixApi["taskResources"]["list"]>(async () => ACTIVE_SKILLS);
     const user = userEvent.setup();

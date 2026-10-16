@@ -5,7 +5,7 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 const browserActions = creationResearchActionSchema.options.filter(action => action !== "web.search");
 function browserChoice(): CreationResearchAuthorizationV1 {
   return {schema_version:1,allowed_actions:[...browserActions],connectors:[],network_policy:"public_only",
-    budget:{max_operations:32,max_network_requests:128,max_bytes:16777216,max_time_ms:300000,cost_policy:{kind:"bounded",max_cost_microunits:0}}};
+    budget:{max_operations:32,max_network_requests:128,max_bytes:16777216,max_time_ms:300000,cost_policy:{kind:"unknown_allowed"}}};
 }
 /** User-owned input; connector availability never turns it on. */
 export function ResearchAuthorizationControls({value,disabled,onChange,children}: {
@@ -34,7 +34,7 @@ export function ResearchAuthorizationControls({value,disabled,onChange,children}
         const connectors=event.target.checked?[...value.connectors,id]:value.connectors.filter(candidate=>candidate!==id);
         onChange({...value,connectors,allowed_actions:connectors.length?["web.search",...browserActions]:[...browserActions]});
       }}/>{t(id==="exa"?"research.exa":"research.tavily")}</label>)}
-      <label className="creation-checkbox"><input type="checkbox" checked={value.budget.cost_policy.kind==="unknown_allowed"} disabled={disabled} onChange={event=>onChange({...value,budget:{...value.budget,cost_policy:event.target.checked?{kind:"unknown_allowed"}:{kind:"bounded",max_cost_microunits:0}}})}/>{t("research.unknownCost")}</label>
+      <label className="creation-checkbox"><input type="checkbox" checked={value.budget.cost_policy.kind==="bounded"} disabled={disabled} onChange={event=>onChange({...value,budget:{...value.budget,cost_policy:event.target.checked?{kind:"bounded",max_cost_microunits:0}:{kind:"unknown_allowed"}}})}/>{t("research.limitCost")}</label>
       </div>
       <p className="quiet-text">{t("research.scope")}</p>
     </> : null}

@@ -67,6 +67,7 @@ const agentExecutionModelCapabilities = [
 const agentExecutionModelCapabilitySet = new Set<string>(agentExecutionModelCapabilities);
 const fixtureCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([{
   alias: "Production",
+  supports_structured_json: true,
   capabilities: ["image", "speech", "text", "video", "vision"],
   model_display_name: "fixture",
   model_id: "fixture",
@@ -76,6 +77,7 @@ const fixtureCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([
 }]));
 const fixtureDriftCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([{
   alias: "Staging",
+  supports_structured_json: true,
   capabilities: ["image", "speech", "text", "video", "vision"],
   model_display_name: "fixture",
   model_id: "fixture",
@@ -499,7 +501,7 @@ export function createAgentRuntimeFactory(
     const identity = retainedIdentity(lease, resolution);
     if (!identity) return undefined;
     const selected = identity.selection;
-    const catalog=capabilityCatalogFromLease(lease);
+    const catalog=structuredExecutionCatalog(lease,capabilityCatalogFromLease(lease));
     const inputs=deepFreeze(creationExecutionInputsSchema.parse({schema_version:1,
       provider_snapshot:{id:identity.snapshot_id,digest:identity.snapshot_id.slice("provider_snapshot_".length)},
       capability_catalog:catalog,capability_defaults:capabilityDefaultsFromLease(lease,catalog)}));
@@ -580,9 +582,7 @@ export function createAgentRuntimeFactory(
       try {
         lease = options.providerHost.retainAgentCurrent();
         const capabilityCatalog = capabilityCatalogFromLease(lease);
-        if (!capabilityCatalog.some((entry) =>
-          entry.capabilities.includes("text") && entry.workflow === undefined
-        )) {
+        if (!capabilityCatalog.some(entry => supportsStructuredPlanning(lease!, entry))) {
           return { available: false, reason: "provider_unavailable" };
         }
         const planningDefault = exactCatalogSelection(
@@ -715,18 +715,17 @@ function resolvePlanningSelectionFromLease(
 ): Omit<AgentRuntimeSelectionV1, "resolved_model_policy"> | undefined {
   const selected = resolution.explicit ??
     (resolution.skip_global ? undefined : lease.snapshot.agent_defaults.planning) ??
-    firstAutomaticPlanningSelection(capabilityCatalog);
+    firstAutomaticPlanningSelection(lease, capabilityCatalog);
   if (selected === undefined || selected.workflow_id !== undefined) return undefined;
   const model = capabilityCatalog.find((candidate) =>
     candidate.profile_id === selected.profile_id &&
     candidate.provider_id === selected.provider_id &&
     candidate.model_id === selected.model_id &&
-    candidate.workflow === undefined &&
-    candidate.capabilities.includes("text")
+    supportsStructuredPlanning(lease, candidate)
   );
   if (model === undefined) return undefined;
   return deepFreeze({
-    capability_catalog: capabilityCatalog,
+    capability_catalog: structuredExecutionCatalog(lease, capabilityCatalog),
     model_digest: digestSelection(
       selected.profile_id,
       selected.provider_id,
@@ -761,7 +760,7 @@ function resolveRuntimeSelectionFromLease(
   );
   if (planning === undefined) return undefined;
   const executionPolicy = resolveExecutionPolicy(
-    capabilityCatalog,
+    planning.capability_catalog,
     lease.defaults,
     overrides?.execution,
   );
@@ -819,7 +818,8 @@ function resolveExecutionPolicy(
       requested ?? defaults[capability],
       capability,
     );
-    if (hasExplicit && requested !== undefined && selected === undefined) return undefined;
+    if (selected === undefined && (hasExplicit && requested !== undefined ||
+        capability === "text" && (requested ?? defaults[capability]) !== undefined)) return undefined;
     if (selected === undefined) automatic.push(capability);
     else resolved[capability] = selected;
   }
@@ -853,11 +853,10 @@ function planningResolutionForRequest(request: AgentPlanRequestV2): PlanningReso
 }
 
 function firstAutomaticPlanningSelection(
+  lease: ProviderRegistryLease,
   capabilityCatalog: AgentCapabilityCatalogV1,
 ): AgentExactModelSelectionV1 | undefined {
-  const entry = capabilityCatalog.find((candidate) =>
-    candidate.workflow === undefined && candidate.capabilities.includes("text")
-  );
+  const entry = capabilityCatalog.find(candidate => supportsStructuredPlanning(lease, candidate));
   return entry === undefined
     ? undefined
     : Object.freeze({
@@ -865,6 +864,20 @@ function firstAutomaticPlanningSelection(
         profile_id: entry.profile_id,
         provider_id: entry.provider_id,
       });
+}
+
+function supportsStructuredPlanning(lease: ProviderRegistryLease, entry: AgentCapabilityCatalogV1[number]): boolean {
+  return entry.workflow === undefined && entry.capabilities.includes("text") && entry.supports_structured_json === true &&
+    lease.snapshot.profiles.some(profile => profile.enabled && profile.profile_id === entry.profile_id &&
+      profile.provider_id === entry.provider_id && profile.models.some(model => model.model_id === entry.model_id &&
+        model.provider_id === entry.provider_id && model.verified && model.capabilities.includes("text") && model.output_modalities.includes("json")));
+}
+
+function structuredExecutionCatalog(lease: ProviderRegistryLease, catalog: AgentCapabilityCatalogV1): AgentCapabilityCatalogV1 {
+  return deepFreeze(catalog.flatMap(entry => {
+    const capabilities = entry.capabilities.filter(capability => capability !== "text" || supportsStructuredPlanning(lease, entry));
+    return capabilities.length ? [{ ...entry, capabilities }] : [];
+  }));
 }
 
 function samePlanningSelection(
@@ -957,6 +970,7 @@ function capabilityCatalogFromLease(
     if (capabilities.length === 0) continue;
     entries.push({
       alias: profile.alias,
+      supports_structured_json: model.output_modalities.includes("json"),
       capabilities,
       ...(model.managed_tools === undefined
         ? {}

@@ -66,6 +66,7 @@ const FIXTURE_SELECTION = {
 } as const;
 const FIXTURE_CAPABILITY_CATALOG = [{
   alias: "Production",
+  supports_structured_json: true,
   capabilities: ["image", "speech", "text", "video", "vision"],
   model_display_name: "fixture",
   model_id: "fixture",
@@ -1284,6 +1285,7 @@ describe("Agent runtime factory", () => {
       },
       capability_catalog: [{
         alias: "Staging",
+        supports_structured_json: true,
         capabilities: ["image", "speech", "text", "video", "vision"],
         model_display_name: "fixture",
         model_id: "fixture",
@@ -1326,6 +1328,7 @@ describe("Agent runtime factory", () => {
         {
           alias: "Production",
           capabilities: ["image", "text"],
+          supports_structured_json: true,
           model_display_name: "shared-model",
           model_id: "shared-model",
           profile_id: "provider_profile_01j00000000000000000000000",
@@ -1348,6 +1351,7 @@ describe("Agent runtime factory", () => {
         {
           alias: "Staging",
           capabilities: ["image", "text"],
+          supports_structured_json: true,
           model_display_name: "shared-model",
           model_id: "shared-model",
           profile_id: "provider_profile_01j00000000000000000000001",
@@ -1410,7 +1414,12 @@ describe("Agent runtime factory", () => {
             provider_id: "fixture-provider",
           } as const;
           const model = {
+            adapter: { id: "fixture-text", version: "1.0.0" },
             capabilities: ["text"],
+            input_modalities: ["text"],
+            output_modalities: ["text", "json"],
+            parameter_schema: {},
+            version: "1.0.0",
             model_id: selection.model_id,
             provider_id: selection.provider_id,
             verified: true,
@@ -1482,7 +1491,12 @@ describe("Agent runtime factory", () => {
       provider_id: "fixture-provider",
     } as const;
     const model = {
+      adapter: { id: "fixture-text", version: "1.0.0" },
       capabilities: ["text"],
+      input_modalities: ["text"],
+      output_modalities: ["text", "json"],
+      parameter_schema: {},
+      version: "1.0.0",
       managed_tools: ["web_search"],
       model_id: selection.model_id,
       provider_id: selection.provider_id,
@@ -4226,7 +4240,7 @@ function providerLeaseFixture(onRelease: () => void) {
     capabilities: ["text", "image", "workflow"],
     input_modalities: ["text"],
     model_id: "shared-model",
-    output_modalities: ["text"],
+    output_modalities: ["text", "json"],
     parameter_schema: { hidden: { type: "string" } },
     provider_id: "reviewed-provider",
     verified: true,
@@ -4366,7 +4380,7 @@ it("creates the real creator decision adapter under a retained provider lease",a
     adapter, alias: "Evaluation", config: {}, credential_kind: "bearer", credential_ref: `credential_${"b".repeat(26)}`,
     display_name: "Evaluation", enabled: true, endpoint: { kind: "https", origin: "https://api.example", proxy: null },
     limits: { concurrency: 1, connect_timeout_ms: 5000, first_byte_timeout_ms: 30000, idle_timeout_ms: 30000, max_attempts: 1, retry_base_delay_ms: 250, retry_max_delay_ms: 250, total_timeout_ms: 60000 },
-    models: ["model-b", "model-a"].map(model_id => ({ adapter, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text"], model_id, provider_id: "openai-compatible", verified: true, version: "1.0.0", parameter_schema: {} })),
+    models: ["model-b", "model-a"].map(model_id => ({ adapter, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"], model_id, provider_id: "openai-compatible", verified: true, version: "1.0.0", parameter_schema: {} })),
     profile_id: selected().profile_id, provider_id: selected().provider_id, result_origins: ["https://api.example"], template_id: "openai-compatible", template_version: 1,
   }] });
  const factory=createAgentRuntimeFactory({executionMode:"packaged",providerHost:{retainAgentCurrent(){const lease=providerLeaseFixture(()=>{releases++;}) as unknown as ProviderRegistryLease;return {...lease,snapshot,snapshot_id:snapshot.snapshot_id,defaults:snapshot.defaults,catalog:snapshot.profiles.flatMap(profile=>profile.models.map(model=>({alias:profile.alias,profile_id:profile.profile_id,model}))),resolveText(){return {async generate(){calls++;return {adapter:{id:"fixture-text",version:"1.0.0"},diagnostics:[],response_format:"json",response:{schema_version:1,type:"reply",assistant_message:"Ready",rolling_summary:""}};}};}} as ProviderRegistryLease;}}});

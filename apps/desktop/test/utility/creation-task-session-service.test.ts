@@ -6,6 +6,9 @@ import { creationDocumentSchema, artifactRefSchema, previewRefSchema, defaultTas
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
+import { AgentCommandRegistry, CreationRunner } from "@onepix/agent-execution";
+import { CreationOperationService } from "@onepix/application";
+import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -665,6 +668,7 @@ it.each(["running","pending"] as const)("routes explicitly requested original %s
  const admission=(await f.entry.originalAdmission(taskId))!,before=await f.entry.sessions.get(admission.task_session_id),run=f.runs.get(taskId)!;
  const resume=vi.fn(async()=>{});f.dependencies.kernel.resume=resume;
  const restarted=new DesktopCreationEntry(f.dependencies),service=f.service();await service.initialize();
+ expect((await service.get({schema_version:1,task_session_id:admission.task_session_id})).creation_capabilities).toEqual(["standard"]);
  expect(f.runs.get(taskId)).toEqual(run);expect(resume).not.toHaveBeenCalled();
  await restarted.resume(taskId,admission.task_session_id);
  expect(resume).toHaveBeenCalledExactlyOnceWith(taskId);expect(f.starts).toEqual([taskId]);expect(await restarted.admissions.get(admission.operation_id)).toEqual(admission);
@@ -1424,7 +1428,7 @@ it.each(["direct","plan_review","interactive"] as const)("derives trusted %s pol
  const state=(await f.entry.sessions.get(id))!;
  expect(state.session.execution_policy).toEqual({schema_version:1,mode,...(mode==="direct"?{submitted_input_revision:state.document.revision}:mode==="plan_review"?{approved_plan_revision:null}:{})});
  expect((await f.entry.initializations.get(id))!.budget).toMatchObject({max_calls:2,cost_policy:{kind:"unknown_allowed"}});
- expect(await f.service().get({schema_version:1,task_session_id:id})).toMatchObject({creation_budget:{max_calls:2,cost_policy:{kind:"unknown_allowed"}}});
+ expect(await f.service().get({schema_version:1,task_session_id:id})).toMatchObject({creation_budget:{max_calls:2,cost_policy:{kind:"unknown_allowed"}},creation_capabilities:["standard"]});
  expect(f.starts).toEqual([]);
 });
 
@@ -1464,8 +1468,33 @@ it("persists a separately scoped explicit continuation grant without rewriting i
  const result=await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"o".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:0,message:"继续修改",agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});
  expect(await f.entry.initializations.get(id)).toEqual(original);
  expect(result.creation_budget?.max_calls).toBe(3);
+ expect(result.creation_capabilities).toEqual(["creation.compose"]);
  expect(result.creation?.current_mode).toBe("interactive");
  expect((await f.service().get({schema_version:1,task_session_id:id})).creation_budget?.max_calls).toBe(3);
+});
+
+it.each([false, true])("projects the first admission's narrow analysis grant with its exact capabilities (initialized=%s)", async initialized => {
+  const f = await desktopFixture(), task_id = "task_original_analysis_projection";
+  const workspace = (await f.dependencies.workspaces.load(task_id))!;
+  const initializedId = `task_session_${"q".repeat(26)}`;
+  if (initialized) await f.service().createManual({ schema_version: 1, task_session_id: initializedId,
+    idempotency_key: `task_session_operation_${"q".repeat(26)}`, display_title: "Manual original", output_policy: "global", draft: { ...defaultTaskCreationDraft("script"), text: "Original film" } });
+  const id = await f.entry.bind(task_id, workspace, initialized ? initializedId : undefined);
+  const document = (await f.entry.sessions.get(id))?.document ?? { ...creationFixture(), resource_bindings: [] };
+  const analysis_scope: import("@onepix/domain").CreationAnalysisScopeV1 = {
+    schema_version: 1, task_session_id: id, work_id: document.id, scope: { kind: "global" },
+    source_policy: "current-work-committed-snapshots", modes: ["document"], selections: {},
+    limits: { max_source_bytes: 1024, max_frames: 1, max_pages: 2, max_text_bytes: 512, max_duration_ms: 1000, max_provider_calls: 1, max_output_tokens: 32 },
+  };
+  await f.entry.controller.startDirect({ operation_id: "original_analysis_projection", task_id, task_session_id: id, scope: "global", document,
+    analysis_scope, input_revision: 0, resource_catalog_revision: 0, resources: [], models: [],
+    request: { schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input: { topic: "Original analysis" } },
+    budget: { max_calls: 3, max_cost_microunits: 0, cost_policy: { kind: "unknown_allowed" } }, estimated_cost: { kind: "unknown" },
+  });
+  expect(!!await f.entry.initializations.get(id)).toBe(initialized);
+  const detail = await f.service().get({ schema_version: 1, task_session_id: id });
+  expect(detail.creation_capabilities).toEqual(["standard", "asset.analysis"]);
+  expect(detail.creation_analysis).toEqual({ schema_version: 1, modes: ["document"], limits: analysis_scope.limits });
 });
 it("opens a completed work revision under a new explicit intent and replays that grant once",async()=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"k".repeat(26)}`;
@@ -1545,6 +1574,173 @@ async function workingIntentFixture(unchangedComposition = false) {
       capabilities: ["creation.compose" as const], budget: { max_calls: 3, cost_policy: { kind: "unknown_allowed" as const } } } };
   return { f, service, id, authored, original, request };
 }
+
+async function unknownIntentFixture(timePolicy = true) {
+  const fixture = await workingIntentFixture();
+  const { service, f, id, request } = fixture, entry = service.dependencies.entry;
+  const turns: import("@onepix/agent-contracts").CreationTurnV1[] = [];
+  const operations = new CreationOperationService({ store: entry.sessions.store, clock: f.clock,
+    authorization: { resolve: async () => undefined },
+    port: { id: "unused_media", supports_idempotency_lookup: true,
+      submit: async () => { throw Error("unexpected_media_dispatch"); },
+      lookup: async () => { throw Error("unexpected_media_lookup"); } },
+  });
+  entry.controller.dependencies.runners = { open: async () => ({ release() {}, runner: new CreationRunner({
+    sessions: entry.sessions, journal: entry.journal, operations, clock: f.clock,
+    registry: new AgentCommandRegistry([]), conversationModelDigest: "a".repeat(64),
+    ...(timePolicy ? { executionTimePolicy: { schema_version: 1 as const, max_active_ms: 60000, max_dispatch_ms: 10000 } } : {}),
+    authorization: { resolve: async (_state, signal) => ({
+      task: { id: `agtask_${"a".repeat(32)}`, allowed_commands: [], allocated_write_paths: [], depends_on: [], goal: "Create", max_retries: 0, max_turns: 10, required_artifact_kinds: [], skill: { id: "test.creator", version: "1.0.0" }, worker_role: "text" },
+      signal, approval: { approval_id: "grant", approved_commands: [], bundle_digest: "a".repeat(64), budget: { max_cost_microunits: 0, max_tool_calls: 8, max_time_ms: 60000, max_approval_points: 0 } } as import("@onepix/agent-execution").AgentCommandRunContext["approval"], autonomy: { allow_safe_local_reads: true, allow_safe_local_writes: true, max_parallel_workers: 1 },
+    }) },
+    decisions: { capabilities: { structured_json: true, native_tool_calls: false, vision: false }, decide: async turn => {
+      turns.push(turn);
+      if (turns.length === 1) throw Error("original_reply_lost");
+      return { schema_version: 1, type: "reply", assistant_message: "New intent replied", rolling_summary: "" };
+    } },
+    resources: { resolve: async (_state, after) => ({ catalog: catalogFixture(after, after), applied_resources: [] }) },
+    context: { fits: () => true }, artifacts: { verify: async () => undefined },
+    generation: { prepare: async () => { throw Error("unexpected_media_preparation"); } },
+  }) }) };
+  await service.send({ schema_version: 1, task_session_id: id, expected_revision: 0,
+    idempotency_key: `task_session_operation_${"v".repeat(26)}`, message: "Original request" });
+  const state = (await entry.sessions.get(id))!;
+  request.expected_revision = state.revision;
+  request.document_revision = state.document.revision;
+  request.expected_metadata_revision = (await f.metadata.get(id))!.revision;
+  const oldHead = (await entry.journal.readHead(id))!;
+  expect(oldHead.continuation?.active_request?.status).toBe("unknown");
+  if (timePolicy) expect(oldHead.continuation?.execution_time?.reservations[0]?.retained).toBe(true);
+  else expect(oldHead.continuation?.execution_time).toBeUndefined();
+  return { ...fixture, turns, oldHead };
+}
+
+it.each([false, true])("runs a separately authorized intent after an unknown model reply (cancelled=%s)", async cancelled => {
+  const { service, f, id, request, turns, oldHead, authored } = await unknownIntentFixture();
+  const entry = service.dependencies.entry;
+  if (cancelled) await entry.controller.cancel({ task_session_id: id, operation_id: "user_cancel_old_intent" });
+  const result = await service.creationNewIntent(request);
+  expect(result.conversation.some(event => event.payload.type === "assistant.reply" && event.payload.message === "New intent replied")).toBe(true);
+  expect(turns).toHaveLength(2);
+  expect(turns[1]?.messages.some(message => message.text === request.message)).toBe(true);
+  expect(result.creation_document).toEqual(authored);
+  const events = (await entry.journal.page(id, { limit: 100 })).items;
+  expect(events.filter(event => event.payload.type === "model.unknown")).toHaveLength(1);
+  expect(events.filter(event => event.payload.type === "model.request")).toHaveLength(2);
+  expect((await entry.journal.readHead(id))?.continuation?.continuation_id).not.toBe(oldHead.continuation!.continuation_id);
+  await service.creationNewIntent(request);
+  expect(turns).toHaveLength(2);
+  expect(f.starts).toEqual([]);
+});
+
+it("keeps the unknown continuation intact until a new intent activates", async () => {
+  const { service, id, request, oldHead, turns } = await unknownIntentFixture();
+  const notice = vi.spyOn(service.dependencies.entry.controller, "recordIntent").mockRejectedValueOnce(Error("activation_interrupted"));
+  await expect(service.creationNewIntent(request)).rejects.toThrow("activation_interrupted");
+  notice.mockRestore();
+  expect((await service.dependencies.entry.journal.readHead(id))?.continuation).toEqual(oldHead.continuation);
+  expect(turns).toHaveLength(1);
+  await service.creationNewIntent(request);
+  expect(turns).toHaveLength(2);
+});
+
+it("recovers an activated intent after interruption between retiring and replacing its old continuation", async () => {
+  const { service, id, request, turns, oldHead } = await unknownIntentFixture();
+  const journal = service.dependencies.entry.journal, append = journal.append.bind(journal);
+  const interruption = vi.spyOn(journal, "append").mockImplementation(async (event, expected) => {
+    if (event.payload.type === "continuation.start") throw Error("successor_commit_interrupted");
+    return append(event, expected);
+  });
+  await expect(service.creationNewIntent(request)).rejects.toThrow("successor_commit_interrupted");
+  interruption.mockRestore();
+  expect((await journal.readHead(id))?.continuation).toMatchObject({ continuation_id: oldHead.continuation!.continuation_id, status: "cancelled" });
+  expect(turns).toHaveLength(1);
+  await service.creationNewIntent(request);
+  await service.creationNewIntent(request);
+  expect(turns).toHaveLength(2);
+  expect((await journal.page(id, { limit: 100 })).items.filter(event => event.payload.type === "continuation.start")).toHaveLength(2);
+});
+
+it("refuses a stale journal retirement CAS before dispatching the new model", async () => {
+  const { service, id, request, turns, oldHead } = await unknownIntentFixture();
+  const journal = service.dependencies.entry.journal, append = journal.append.bind(journal);
+  let race = true;
+  const interception = vi.spyOn(journal, "append").mockImplementation(async (event, expected) => {
+    if (race && event.payload.type === "continuation.cancel") {
+      race = false;
+      await append({ ...event, event_id: "concurrent_host_notice", payload: { type: "control.notice", text: "Concurrent host update" } }, expected);
+    }
+    return append(event, expected);
+  });
+  await expect(service.creationNewIntent(request)).rejects.toThrow();
+  interception.mockRestore();
+  expect((await journal.readHead(id))?.continuation).toEqual(oldHead.continuation);
+  expect(turns).toHaveLength(1);
+  await service.creationNewIntent(request);
+  expect(turns).toHaveLength(2);
+});
+
+it.each(["unknown", "cancelled"] as const)("rejects a new intent while a %s media operation still needs reconciliation", async status => {
+  const { service, f, id, request, oldHead, turns } = await unknownIntentFixture();
+  const state = (await service.dependencies.entry.sessions.get(id))!;
+  const operation: import("@onepix/application").CreationOperationV1 = {
+    id: "uncertain_media", stage: state.session.current_stage, document_revision: state.document.revision,
+    input_revision: 0, input_digest: "a".repeat(64), capability: "standard", resource_versions: state.document.resource_bindings,
+    estimated_cost: { kind: "unknown" }, provider_id: "kernel", status, created_at: f.now, updated_at: f.now, dispatched_at: f.now,
+    authorization: { input_revision: 0, approved_plan_revision: null, max_calls: 3, max_cost_microunits: 0, cost_policy: { kind: "unknown_allowed" } },
+    outcome: { status: "unknown" },
+  };
+  await service.dependencies.entry.sessions.store.save({ ...state, revision: state.revision + 1, operations: [operation] }, state.revision);
+  request.expected_revision++;
+  await expect(service.creationNewIntent(request)).rejects.toThrow("task_session_conflict");
+  expect((await service.dependencies.entry.journal.readHead(id))?.continuation).toEqual(oldHead.continuation);
+  expect(await new FileCreationIntentStore(f.root).get(request.operation_id)).toBeUndefined();
+  expect(turns).toHaveLength(1);
+});
+
+it.each([
+  { cancelled: true, savedGrant: false, observed: true, timePolicy: true },
+  { cancelled: false, savedGrant: false, observed: true, timePolicy: true },
+  { cancelled: false, savedGrant: true, observed: true, timePolicy: true },
+  { cancelled: true, savedGrant: false, observed: false, timePolicy: true },
+  { cancelled: true, savedGrant: true, observed: false, timePolicy: true },
+  { cancelled: true, savedGrant: false, observed: false, timePolicy: false },
+  { cancelled: true, savedGrant: true, observed: false, timePolicy: false },
+])("refuses new intent activation while the old action needs reconciliation ($cancelled, $savedGrant, $observed, $timePolicy)", async ({cancelled, savedGrant, observed, timePolicy}) => {
+  const { service, f, id, request, oldHead, turns, original } = await unknownIntentFixture(timePolicy);
+  const entry = service.dependencies.entry, continuation_id = oldHead.continuation!.continuation_id;
+  const grants = new FileCreationIntentStore(f.root);
+  if (savedGrant) {
+    const save = FileCreationIntentStore.prototype.save;
+    const interruption = vi.spyOn(FileCreationIntentStore.prototype, "save").mockImplementationOnce(async function(this: FileCreationIntentStore, grant) {
+      await save.call(this, grant);
+      throw Error("grant_commit_interrupted");
+    });
+    await expect(service.creationNewIntent(request)).rejects.toThrow("grant_commit_interrupted");
+    interruption.mockRestore();
+  }
+  const state = (await entry.sessions.get(id))!;
+  const append = async (event_id: string, payload: import("@onepix/agent-contracts").CreationJournalEventV1["payload"]) => {
+    const head = (await entry.journal.readHead(id))!;
+    return entry.journal.append({ schema_version: 1, task_session_id: id, event_id, sequence: head.event_count,
+      timestamp: state.session.updated_at, stage: state.session.current_stage, document_revision: state.document.revision, payload }, head.revision);
+  };
+  await append("late_decision", { type: "model.decision", continuation_id, request_event_id: oldHead.continuation!.active_request!.event_id,
+    decision: { schema_version: 1, type: "command", assistant_message: "Writing", tool: { id: "workspace.write", version: "1.0.0" }, input: {} } });
+  await append("unresolved_action", { type: "action.intent", continuation_id, decision_event_id: "late_decision", operation_id: "local_write" });
+  if (timePolicy) await append("action_time", { type: "execution.time.reserve", continuation_id, call_event_id: "unresolved_action", kind: "tool", reserved_ms: 1000 });
+  if (observed) await append("uncertain_action", { type: "action.observation", continuation_id, action_event_id: "unresolved_action", operation_id: "local_write", status: "unknown", output: {} });
+  if (cancelled) await entry.controller.cancel({ task_session_id: id, operation_id: "cancel_local_write" });
+  const before = await entry.journal.readHead(id), metadata = await f.metadata.get(id), grant = await grants.get(request.operation_id);
+  await expect(service.creationNewIntent(request)).rejects.toThrow("task_session_conflict");
+  expect(await entry.journal.readHead(id)).toEqual(before);
+  expect(await f.metadata.get(id)).toEqual(metadata);
+  expect(await grants.get(request.operation_id)).toEqual(grant);
+  expect(await entry.initializations.get(id)).toEqual(original);
+  const {currentCreationIntent} = await import("../../src/utility/task-session/creation-intent.js");
+  expect(await currentCreationIntent(entry, id)).toBeUndefined();
+  expect(turns).toHaveLength(1);
+});
 
 it("recovers the original grant after working-work metadata commits before its activation notice", async () => {
   const { f, service, id, authored, original, request } = await workingIntentFixture();

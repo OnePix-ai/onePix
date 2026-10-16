@@ -31,6 +31,15 @@ function enabledProfile(profile_id: ProviderProfileId, alias: string) {
 }
 
 describe("projectRendererCapabilityCatalog", () => {
+  it("projects structured JSON support from the exact model descriptor",()=>{
+    const original=enabledProfile(PROFILE_A,"JSON capability");
+    const base=original.models[0]!;
+    const snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,defaults:{},agent_defaults:{},profiles:[{...original,models:[{...base,model_id:"text-only",output_modalities:["text"]},{...base,model_id:"structured",output_modalities:["text","json"]}]}]});
+    const catalog=projectRendererCapabilityCatalog(snapshot,[]);
+    expect(catalog.entries.find(entry=>entry.model_id==="text-only")).toMatchObject({supports_structured_json:false});
+    expect(catalog.entries.find(entry=>entry.model_id==="structured")).toMatchObject({supports_structured_json:true});
+  });
+
   it("keeps reviewed offline capabilities exact and renderer-safe", () => {
     const catalog = createE2eRendererCapabilityCatalog();
 
@@ -114,6 +123,7 @@ describe("projectRendererCapabilityCatalog", () => {
       enabled: true,
       model_display_name: "ollama-e2e-model",
       model_id: "ollama-e2e-model",
+      supports_structured_json: true,
       profile_id: PROFILE_A,
       provider_display_name: "Ollama",
       provider_id: "ollama",
@@ -203,6 +213,7 @@ describe("projectRendererCapabilityCatalog", () => {
         enabled: true,
         model_display_name: "gpt-4.1-mini",
         model_id: "gpt-4.1-mini",
+        supports_structured_json: true,
         profile_id: PROFILE_A,
         provider_display_name: "OpenAI-compatible Text",
         provider_id: "openai-compatible",
@@ -213,6 +224,7 @@ describe("projectRendererCapabilityCatalog", () => {
         enabled: true,
         model_display_name: "gpt-4.1-mini",
         model_id: "gpt-4.1-mini",
+        supports_structured_json: true,
         profile_id: PROFILE_B,
         provider_display_name: "OpenAI-compatible Text",
         provider_id: "openai-compatible",

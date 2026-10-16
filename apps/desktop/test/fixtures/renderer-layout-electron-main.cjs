@@ -37,6 +37,7 @@ const updateIdle = Object.freeze({
   state: "idle",
 });
 const layoutResources = JSON.parse(process.env.ONEPIX_LAYOUT_RESOURCES ?? "[]");
+const conversationDetail = process.env.ONEPIX_LAYOUT_CONVERSATION_DETAIL ? JSON.parse(process.env.ONEPIX_LAYOUT_CONVERSATION_DETAIL) : undefined;
 const resourceSettingsActions = [];
 globalThis[Symbol.for("onepix.test.resource-fixture.v1")] = resourceSettingsActions;
 ipcMain.handle(taskResourceFixtureChannel, (_event, { operation, request }) => {
@@ -925,9 +926,13 @@ ipcMain.handle(workspaceFixtureChannel, (_event, request) => {
         task_id: request.taskId,
         updated_at: "2026-08-15T00:00:00.000Z",
       });
+    case "getTaskSession": {
+      if (!conversationDetail || conversationDetail.task_session_id !== request.request.task_session_id) throw Error("Unknown conversation layout fixture");
+      return conversationDetail;
+    }
     case "listTaskSessions": {
       const query = request.request;
-      const items = [currentLayoutTask, ...(state.tasks ?? []).map(fixtureTaskSessionSummary)].filter(item =>
+      const items = [currentLayoutTask, ...(conversationDetail ? [{schema_version:1,task_session_id:conversationDetail.task_session_id,display_title:conversationDetail.display_title,kind:conversationDetail.kind,phase:conversationDetail.phase,revision:conversationDetail.revision,output_policy:conversationDetail.output_policy,created_at:conversationDetail.created_at,updated_at:conversationDetail.updated_at,run_count:0}] : []), ...(state.tasks ?? []).map(fixtureTaskSessionSummary)].filter(item =>
         query.project_id === null ? item.project_id === undefined : query.project_id === undefined || item.project_id === query.project_id);
       return { schema_version: 1, items };
     }

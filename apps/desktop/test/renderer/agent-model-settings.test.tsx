@@ -6,11 +6,12 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AgentModelSettings } from "../../src/renderer/src/features/tasks/AgentModelSettings.js";
+import { AgentModelSettings, areAgentModelSelectionsValid } from "../../src/renderer/src/features/tasks/AgentModelSettings.js";
 import {
   buildAgentModelOptionGroups,
   decodeAgentModelSelection,
   encodeAgentModelSelection,
+  isAgentModelSelectionAvailable,
 } from "../../src/renderer/src/features/tasks/agent-model-options.js";
 
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
@@ -77,6 +78,13 @@ describe("Agent model settings options", () => {
     }]);
   });
 
+  it("excludes models that explicitly lack structured JSON from planning and text execution",()=>{
+    const unsupported={...catalog[0]!,supports_structured_json:false};
+    expect(buildAgentModelOptionGroups([unsupported],"text",true)).toEqual([]);
+    expect(buildAgentModelOptionGroups([unsupported],"text")).toEqual([]);
+    expect(isAgentModelSelectionAvailable([unsupported],{model_id:unsupported.model_id,profile_id:unsupported.profile_id,provider_id:unsupported.provider_id},"text",true)).toBe(false);
+  });
+
   it("round-trips only exact strict model identity values", () => {
     const [option] = buildAgentModelOptionGroups(catalog, "image")[0]!.options;
     expect(decodeAgentModelSelection(option!.value)).toEqual({
@@ -95,6 +103,26 @@ describe("Agent model settings options", () => {
 });
 
 describe("AgentModelSettings", () => {
+  it("requires an explicit compatible choice for an incompatible inherited text model",()=>{
+    const unsupported={...catalog[0]!,model_id:"text-only",supports_structured_json:false};
+    const availability=agentAvailabilitySchema.parse({available:true,capability_catalog:[unsupported,...catalog],capability_defaults:{text:{model_id:unsupported.model_id,profile_id:unsupported.profile_id,provider_id:unsupported.provider_id}},planning_default:{model_id:catalog[0]!.model_id,profile_id:catalog[0]!.profile_id,provider_id:catalog[0]!.provider_id}});
+    if(!availability.available)throw Error("Expected fixture availability");
+    expect(areAgentModelSelectionsValid(availability,undefined)).toBe(false);
+    expect(areAgentModelSelectionsValid(availability,{schema_version:2,execution:{text:null}})).toBe(true);
+  });
+
+  it("shows an incompatible planning default as unavailable so Automatic can be explicitly selected",async()=>{
+    const unsupported={...catalog[0]!,model_id:"auto",model_display_name:"auto",supports_structured_json:false};
+    const changed=vi.fn();
+    render(<AgentModelSettings availability={agentAvailabilitySchema.parse({available:true,capability_catalog:[unsupported,...catalog],capability_defaults:{},planning_default:{model_id:"auto",profile_id:unsupported.profile_id,provider_id:unsupported.provider_id}}) as Extract<import("@onepix/contracts").AgentAvailabilityV1,{available:true}>} onChange={changed}/>);
+    await userEvent.click(screen.getByRole("button",{name:"Model settings"}));
+    const planning=screen.getByRole("combobox",{name:/^Planning/});
+    expect(planning).toHaveProperty("value",encodeAgentModelSelection({model_id:"auto",profile_id:unsupported.profile_id,provider_id:unsupported.provider_id}));
+    expect(planning.getAttribute("aria-invalid")).toBe("true");
+    await userEvent.selectOptions(planning,"__automatic__");
+    expect(changed).toHaveBeenLastCalledWith({schema_version:2,planning:null});
+  });
+
   it("uses a task-style collapsed summary and selects defaults on real grouped options", async () => {
     const availability = agentAvailabilitySchema.parse({
       available: true,
