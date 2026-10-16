@@ -2,7 +2,7 @@
 
 设计依据：[改造设计](2026-10-15-style-system-redesign.md)；实施计划：[八项计划](../plans/2026-10-16-style-system-redesign.md)；使用说明：[样式系统](../../style-system.md)。
 
-主干基线：`d3c9a4bd8fbbfd5723516198c53dc4f6587963f9`。工作分支：`feat/style-system-redesign`。
+主干基线：`d3c9a4bd8fbbfd5723516198c53dc4f6587963f9`。工作分支：`codex/style-system-redesign`。
 
 ## 实施范围
 
