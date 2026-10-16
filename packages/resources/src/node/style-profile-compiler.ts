@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
-  artifactRefSchema, resourceIdSchema, resourceRevisionMetadataSchema,
-  sameResourceIdentity, styleLayoutRecipeSchema, styleProfileBodySchema,
+  artifactRefSchema, resourceIdSchema,
+  sameResourceIdentity, styleLayoutRecipeSchema, styleSourceRevisionSchema,
+  materializeStyleSource, styleAssetDependencies, sameResourceRevision, findStyleComponent, defaultStyleLayout,
   styleRuleOverridesSchema, resolveStyleRules, taskIdSchema,
   type ArtifactRef, type ResourceRevisionRef, type StyleLayoutRecipe,
-  type StyleProfileBody, type StyleRules,
+  type StyleProfileBody, type StyleSourceBody, type StyleRules, type StyleLayoutSpecV1,
 } from "@onepix/domain";
 import {
   requireOwnerScope, snapshotResourceAccessContext, snapshotResourceOwnerInput,
@@ -33,6 +34,7 @@ export const styleSceneInputSchema = z.object({
     z.object({ kind: z.literal("regions"), recipe: styleLayoutRecipeSchema }).strict(),
   ]),
   overrides: styleRuleOverridesSchema.optional(),
+  style_sources: z.array(styleSourceRevisionSchema).max(4).optional(),
 }).strict().refine(value => value.media.task_id === value.task_id, "Scene media must belong to the render task");
 export type StyleSceneInput = z.infer<typeof styleSceneInputSchema>;
 export interface StylePixelRect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
@@ -51,54 +53,86 @@ export interface PreparedStyleScene {
   readonly input: StyleSceneInput;
   readonly background: string;
   readonly media: { readonly source: ArtifactRef; readonly rect: StylePixelRect } & StyleRules["media"];
-  readonly layers: readonly ({ readonly kind: "media" } | { readonly kind: "text"; readonly role: "title" | "caption" })[];
+  readonly layers: readonly ({ readonly kind: "media" } | { readonly kind: "text"; readonly role: "title" | "caption" } | PreparedStyleShape)[];
   readonly text_planes: readonly PreparedStyleTextPlane[];
+}
+export interface PreparedStyleShape {
+  readonly kind: "shape"; readonly id: string; readonly rect: StylePixelRect;
+  readonly color: string; readonly opacity: number; readonly border_color: string;
+  readonly border_width_px: number; readonly corner_radius_px: number;
 }
 
 /** Produces controlled bundle bytes, not a published or validated render receipt. */
 export async function prepareStyleScene(
   rawContext: ResourceAccessContext,
-  rawProfile: ResourceOwnedRevision<StyleProfileBody>,
+  rawProfile: ResourceOwnedRevision<StyleSourceBody>,
   rawScene: unknown,
   fonts: StyleFontLoader,
   signal?: AbortSignal,
 ): Promise<PreparedStyleScene> {
   signal?.throwIfAborted();
   const context = snapshotResourceAccessContext(rawContext);
-  const profile = snapshotResourceOwnerInput(rawProfile, z.object({
-    metadata: resourceRevisionMetadataSchema, body: styleProfileBodySchema,
-  }).strict());
+  const original = snapshotResourceOwnerInput(rawProfile, styleSourceRevisionSchema);
   const scene = snapshotResourceOwnerInput(rawScene, styleSceneInputSchema);
+  const dependencies = styleAssetDependencies(original.body);
+  const sources = scene.style_sources ?? [];
+  if (sources.length !== dependencies.length || sources.some(source => !dependencies.some(ref => sameResourceRevision(ref, source.metadata.ref))) || new Set(sources.map(source => canonicalJson(source.metadata.ref))).size !== sources.length) throw new TypeError("Style scene requires exactly its pinned component sources");
+  for (const source of [original, ...sources]) {
+    requireOwnerScope(context, source.metadata.ref.scope);
+    const { digest, ...ref } = source.metadata.ref;
+    if (hash(canonicalJson({ metadata: { ...source.metadata, ref }, body: source.body })) !== digest) throw new TypeError("Style profile digest does not match the exact source content");
+  }
+  const snapshots = sources.map(value => ({ ref: value.metadata.ref, body: value.body }));
+  const profile = { metadata: original.metadata, body: materializeStyleSource(original.body, snapshots, original.metadata.ref) };
   if (profile.metadata.ref.kind !== "style") throw new TypeError("Style compilation requires a style owner");
   requireOwnerScope(context, profile.metadata.ref.scope);
-  const { digest, ...ref } = profile.metadata.ref;
-  // All object field names in this strict source schema are ASCII, matching owner canonical ordering.
-  if (hash(canonicalJson({ metadata: { ...profile.metadata, ref }, body: profile.body })) !== digest) {
-    throw new TypeError("Style profile digest does not match the exact source content");
-  }
+  const { digest: _digest, ...ref } = profile.metadata.ref;
   if (profile.body.guidance.reference_images.some(image => !sameResourceIdentity(image.file.owner, ref))) {
     throw new TypeError("Style reference images must belong to this source owner");
   }
-  const rules = resolveStyleRules(profile.body, scene.overrides);
-  const regions = layoutRegions(profile.body, scene, rules);
+  const designRules = resolveStyleRules(profile.body, scene.overrides);
+  const v2 = original.body.schema_version === 2;
+  const scale = v2 ? scene.output.width / 1080 : 1;
+  const px = (value: number) => Math.max(1, Math.round(value * scale));
+  const rules: StyleRules = v2 ? { ...designRules, typography: { ...designRules.typography, title_size_px: px(designRules.typography.title_size_px), body_size_px: px(designRules.typography.body_size_px) }, media: { ...designRules.media, corner_radius_px: Math.round(designRules.media.corner_radius_px * scale) } } : designRules;
+  let layout: StyleLayoutSpecV1 | undefined;
+  if (original.body.schema_version === 2) {
+    layout = original.body.style_type === "layout" ? original.body.spec : original.body.style_type === "preset" ? findStyleComponent(original.body.spec.layout, "layout", snapshots, original.metadata.ref).spec : defaultStyleLayout;
+  }
+  const regions = layoutRegions(profile.body, scene, rules, layout?.mode === "fixed");
   const safeArea = captionSafeArea(scene, rules);
   if (scene.caption !== null && !contains(safeArea, regions.regions.caption!)) {
     throw new TypeError("Caption layout must fit the style's safe area");
   }
   const loadedFonts: LoadedStyleFont[] = [];
   for (const font of rules.fonts) {
-    loadedFonts.push(await fonts.load(context, { id: ref.id, kind: ref.kind, scope: ref.scope }, font, signal));
+    const owner = font.kind === "attachment" ? font.file.owner : { id: ref.id, kind: ref.kind, scope: ref.scope };
+    if (font.kind === "attachment" && ![original, ...sources].some(source => sameResourceIdentity(source.metadata.ref, owner))) throw new TypeError("Style font is outside its exact sources");
+    loadedFonts.push(await fonts.load(context, owner, font, signal));
   }
   const planes: PreparedStyleTextPlane[] = [];
-  const layers: Array<{ kind: "media" } | { kind: "text"; role: "title" | "caption" }> = [];
+  const layers: Array<{ kind: "media" } | { kind: "text"; role: "title" | "caption" } | PreparedStyleShape> = [];
+  const decorations = (placement: "below-media" | "above-media" | "above-text") => {
+    for (const item of layout?.decorations ?? []) if (item.placement === placement) {
+      const region = item.region, width = scene.output.width, height = scene.output.height;
+      const x = Math.ceil(region.x * width), y = Math.ceil(region.y * height);
+      const rect = { x, y, width: Math.floor((region.x + region.width) * width) - x, height: Math.floor((region.y + region.height) * height) - y };
+      if (rect.width <= 0 || rect.height <= 0) throw new TypeError("Decoration has no visible pixels at this output size");
+      layers.push({ kind: "shape", id: `style_${scene.shot_id}_${item.id}`, rect, color: rules.colors[item.color], opacity: item.opacity, border_color: rules.colors[item.border_color], border_width_px: Math.round(item.border_width_px * scale), corner_radius_px: Math.min(Math.round(item.corner_radius_px * scale), Math.floor(Math.min(rect.width, rect.height) / 2)) });
+    }
+  };
+  decorations("below-media");
   for (const role of regions.layers) {
     if (role === "media") {
       layers.push({ kind: "media" });
+      decorations("above-media");
     } else if (scene[role] !== null) {
-      planes.push(await prepareTextPlane(profile, scene, rules, loadedFonts, role, regions.regions[role]!, safeArea));
+      const textRules = role === "title" && layout ? { ...rules, colors: { ...rules.colors, ink: rules.colors[layout.title_color] } } : rules;
+      planes.push(await prepareTextPlane(profile, scene, textRules, loadedFonts, role, regions.regions[role]!, safeArea, layout ? layout.title_background === null ? "transparent" : rules.colors[layout.title_background] : undefined));
       layers.push({ kind: "text", role });
     }
   }
+  decorations("above-text");
   signal?.throwIfAborted();
   return {
     profile: profile.metadata.ref, input: scene, background: rules.colors.surface,
@@ -107,7 +141,7 @@ export async function prepareStyleScene(
   };
 }
 
-function layoutRegions(profile: StyleProfileBody, scene: StyleSceneInput, rules: StyleRules) {
+function layoutRegions(profile: StyleProfileBody, scene: StyleSceneInput, rules: StyleRules, fixed = false) {
   let recipe: StyleLayoutRecipe | undefined;
   if (scene.layout.kind === "regions") recipe = scene.layout.recipe;
   else if (scene.layout.kind === "recipe") {
@@ -117,7 +151,7 @@ function layoutRegions(profile: StyleProfileBody, scene: StyleSceneInput, rules:
   } else {
     // The new source body explicitly opts in. Existing optional recipes retain
     // their original automatic behavior and cached projection identity.
-    recipe = profile.layout_recipes.find(candidate => candidate.id === "onepix.authored-layout-v1");
+    recipe = fixed ? profile.layout_recipes[0] : profile.layout_recipes.find(candidate => candidate.id === "onepix.authored-layout-v1");
   }
   const { width, height } = scene.output;
   if (!recipe) {
@@ -169,6 +203,7 @@ function captionSafeArea(scene: StyleSceneInput, rules: StyleRules): StylePixelR
 async function prepareTextPlane(
   profile: ResourceOwnedRevision<StyleProfileBody>, scene: StyleSceneInput, rules: StyleRules,
   fonts: readonly LoadedStyleFont[], role: "title" | "caption", region: StylePixelRect, safeArea: StylePixelRect,
+  titleBackground?: string,
 ): Promise<PreparedStyleTextPlane> {
   const content = scene[role]!;
   const { width, height } = scene.output;
@@ -180,7 +215,7 @@ async function prepareTextPlane(
     `padding:${Math.ceil(size * panel.vertical_padding_em)}px ${Math.ceil(size * panel.horizontal_padding_em)}px;height:auto;max-height:${region.height}px;` +
     (role === "title" ? `top:auto;bottom:${height - region.y - region.height}px;` : "");
   const lineHeight = role === "title" ? rules.typography.title_line_height : rules.typography.body_line_height;
-  const background = role === "title" ? rules.colors.surface : rules.caption.background ?? "transparent";
+  const background = role === "title" ? titleBackground ?? rules.colors.surface : rules.caption.background ?? "transparent";
   const color = role === "title" ? rules.colors.ink : rules.caption.text_color;
   const fontDescriptors = fonts.map((font, index) => ({
     family: `onePixStyle${index}`, path: parseLogicalPath(`fonts/${font.digest}.${font.media_type === "font/woff2" ? "woff2" : "woff"}`), style: "normal" as const, weight,

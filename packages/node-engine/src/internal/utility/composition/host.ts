@@ -14,7 +14,7 @@ import { DesktopPipelineRunCompositionPort } from "./full-pipeline-port.js";
 import { PipelineRunStyleScenes } from "./pipeline-run-style-owner.js";
 import { FileCreationJournalStore } from "@onepix/persistence";
 import { CreationCompositionService, type ResourceAttachmentStore, type ResourceCatalogPort, type ResourceOwnerRepository } from "@onepix/application";
-import type { StyleProfileBody } from "@onepix/domain";
+import type { StyleSourceBody } from "@onepix/domain";
 import type { CompositionSourceEvidence } from "@onepix/media";
 import { FileCompositionExecutionStore, FileCompositionPreparationStore, FileCreationCompositionStore, FileProducerCheckpointStore, FileStyleRenderAttemptStore } from "@onepix/persistence";
 import { ImmutableTemplateBundleLoader, StyleFontLoader, StylePlanePublisher } from "@onepix/resources/node";
@@ -46,7 +46,7 @@ export interface DesktopCompositionHostOptions {
   /** Same typed source/catalog/files used by the resource host; no second style writer. */
   readonly recipeBundles?: ConstructorParameters<typeof PipelineRecipeOwner>[0];
   readonly stylePreparation?: Pick<import("../resources/system-style-preparation.js").DesktopSystemStylePreparation, "prepare"> & Partial<Pick<import("../resources/system-style-preparation.js").DesktopSystemStylePreparation,"verifyChoice">>;
-  readonly styles: Pick<ResourceOwnerRepository<StyleProfileBody>, "readRevision" | "get">;
+  readonly styles: Pick<ResourceOwnerRepository<StyleSourceBody>, "readRevision" | "get">;
   readonly catalog: Pick<ResourceCatalogPort, "getDefault">;
   readonly files: ResourceAttachmentStore;
   readonly packagedResourcesRoot: string;

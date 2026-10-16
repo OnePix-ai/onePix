@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { canonicalCreationValue, resourceOwnerResult, snapshotResourceOwnerInput, unwrapResource, type ArtifactStore, type ResourceMutationContext, type ResourceOwnedRevision, type ResourceProjectionOutcome, type ResourceResult } from "@onepix/application";
-import { isoDateTimeSchema, resourceOperationIdSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceScopeSchema, styleProfileBodySchema, type ResourceRef, type StyleProfileBody } from "@onepix/domain";
+import { isoDateTimeSchema, resourceOperationIdSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceScopeSchema, styleSourceBodySchema, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRepresentativeManifestSchema, type StyleRepresentativeProjectionPort } from "@onepix/library-management";
 import type { FileStylePreviewTaskOwner, TaskResourceStore } from "@onepix/persistence";
 import type { VerifiedFfmpegRuntime } from "@onepix/media/node";
@@ -11,7 +11,7 @@ import { StyleSceneRenderService, type StyleSceneRenderServiceOptions } from "./
 
 const same = (a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
-const sourceSchema = z.object({ metadata: resourceRevisionMetadataSchema, body: styleProfileBodySchema }).strict();
+const sourceSchema = z.object({ metadata: resourceRevisionMetadataSchema, body: styleSourceBodySchema }).strict();
 
 export interface StyleRepresentativeProjectionOptions {
   readonly owner: StyleRepresentativeSceneOwner;
@@ -30,7 +30,7 @@ export class StyleRepresentativeProjectionService implements StyleRepresentative
     this.#options = { ...options, scene: { ...options.scene }, execution: { ...options.execution } };
   }
   /** Authenticate all original scene/media evidence without publishing or retrying an effect. */
-  async verify(context: ResourceMutationContext, source: ResourceOwnedRevision<StyleProfileBody>, rawManifest: ResourceRef, signal: AbortSignal) {
+  async verify(context: ResourceMutationContext, source: ResourceOwnedRevision<StyleSourceBody>, rawManifest: ResourceRef, signal: AbortSignal) {
     const options = this.#options;
     const decode = async (ref:ResourceRef) => { const value=await options.resources.resolve(ref,signal); if(value.mediaType!=="application/json")throw Error("style_original_json_required"); return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(value.bytes)); };
     const manifest = styleRepresentativeManifestSchema.parse(await decode(rawManifest));
@@ -64,7 +64,7 @@ export class StyleRepresentativeProjectionService implements StyleRepresentative
     signal.throwIfAborted();
     return prepared.admission;
   }
-  reconcile(context: ResourceMutationContext, source: ResourceOwnedRevision<StyleProfileBody>, signal = new AbortController().signal): Promise<ResourceResult<ResourceProjectionOutcome>> {
+  reconcile(context: ResourceMutationContext, source: ResourceOwnedRevision<StyleSourceBody>, signal = new AbortController().signal): Promise<ResourceResult<ResourceProjectionOutcome>> {
     return resourceOwnerResult(async () => {
       // Snapshot before asynchronous owner reads; never grant from caller-mutated source data.
       const originalContext = snapshotResourceOwnerInput(context, contextSchema), originalSource = snapshotResourceOwnerInput(source, sourceSchema);

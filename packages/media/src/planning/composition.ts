@@ -103,6 +103,11 @@ export function planComposition(raw: unknown): CompositionJob {
     let recipeTitleMeasured = !shot!.recipe?.title;
     for (const plane of scene.layers) {
       if (plane.kind === "media") continue;
+      if (plane.kind === "shape") {
+        const rect = plane.rect;
+        if (rect.x + rect.width > width || rect.y + rect.height > height || plane.corner_radius_px > Math.min(rect.width, rect.height) / 2 || plane.border_width_px > Math.ceil(16 * width / 1080) || plane.corner_radius_px > Math.ceil(64 * width / 1080)) fail("LIMIT", [plane.id], "Decoration geometry exceeds the bounded output canvas");
+        continue;
+      }
       if (planeIds.has(plane.id)) fail("INVALID", [plane.id], "Raster identity must be unique");
       planeIds.add(plane.id);
       if (plane.artifact.task_id !== output.task_id || plane.start_frame + plane.duration_frames > (plane.coordinate_space === "scene" ? shot!.duration_frames : duration_frames)) fail("INVALID", [plane.id], "Raster ownership or visibility is invalid");

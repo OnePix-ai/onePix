@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
-import { defaultRenderStyleIntent, defaultRenderStyleSpec, resourceIdentitySchema, resourceRevisionRefSchema, resourceRevisionMetadataSchema, resourceStateSchema, styleProfileBodySchema, sameResourceIdentity, sameResourceRevision, type ResourceIdentity, type ResourceRevisionRef, type ResourceState } from "@onepix/domain";
+import { defaultRenderStyleIntent, defaultRenderStyleSpec, resourceIdentitySchema, resourceRevisionRefSchema, resourceRevisionMetadataSchema, resourceStateSchema, styleProfileBodySchema, styleSourceBodySchema, sameResourceIdentity, sameResourceRevision, type ResourceIdentity, type ResourceRevisionRef, type ResourceState } from "@onepix/domain";
 import { createResourceOwnerSchemas, resourceOwnerResult, requireOwnerScope, snapshotResourceOwnerInput, unwrapResource, type ResourceAttachmentStore, type ResourceOwnedCurrent, type ResourceOwnedRevision } from "@onepix/application";
 import { knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
 import { FileResourceAttachmentStore } from "@onepix/persistence";
@@ -12,6 +12,7 @@ import { productionTemplateDefinitions } from "../../../../../../resources/templ
 import { packagedStyleHistory } from "./packaged-style-history.js";
 import { previousPackagedTemplateStyles } from "./packaged-style-history-v0.js";
 import { packagedStyleProfile } from "./packaged-style-profile.js";
+import { packagedStyleAssets } from "./packaged-style-assets.js";
 import { loadCompiledAgentSkills } from "../agent/compiled-skills.js";
 
 const scope = { kind: "global" } as const;
@@ -20,7 +21,7 @@ const access = { actor: "system", task_scope: scope, allow_global: true } as con
 const hash = (value: unknown) => createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
 const bytes = (text: string) => new TextEncoder().encode(text);
 const key = (ref: ResourceIdentity) => `${ref.kind}:${ref.id}`;
-const schemas = { knowledge: knowledgeResourceBodySchema, memory: memoryResourceBodySchema, skill: skillResourceBodySchema, style: styleProfileBodySchema };
+const schemas = { knowledge: knowledgeResourceBodySchema, memory: memoryResourceBodySchema, skill: skillResourceBodySchema, style: styleSourceBodySchema };
 
 /** Start only the current pair; join every started publication before advancing or rejecting. */
 async function publishInPairs<T>(operations: readonly (() => Promise<T>)[]): Promise<T[]> {
@@ -54,7 +55,7 @@ export async function loadPackagedCreationResources(options: { readonly root: st
   const attachment = async (owner: ResourceIdentity, media_type: string, source: Uint8Array) => unwrapResource(await cache.put(access, owner, { media_type, bytes: source }));
   const add = (kind: ResourceIdentity["kind"], id: string, name: string, summary: string, rawBody: unknown, dependencies: ResourceRevisionRef[] = [], revision = 0) => {
     const body = schemas[kind].parse(rawBody);
-    const content: ResourceOwnedRevision<unknown> = { metadata: resourceRevisionMetadataSchema.parse({ schema_version: 1, ref: { kind, id, scope, revision, digest: "0".repeat(64) }, name, summary, origin: "system", dependencies, created_at: timestamp, updated_at: timestamp, applicability: { stages: [], tags: [], languages: [], condition: "" } }), body };
+    const content: ResourceOwnedRevision<unknown> = { metadata: resourceRevisionMetadataSchema.parse({ schema_version: 1, ref: { kind, id, scope, revision, digest: "0".repeat(64) }, name, summary, origin: "system", ...(kind === "style" && "style_type" in body ? { style_type: body.style_type } : {}), dependencies, created_at: timestamp, updated_at: timestamp, applicability: { stages: [], tags: [], languages: [], condition: "" } }), body };
     content.metadata.ref.digest = resourceContentDigest(content);
     if (owned.has(key(content.metadata.ref))) throw new TypeError("Duplicate packaged resource identity");
     const ref = content.metadata.ref;
@@ -110,10 +111,21 @@ export async function loadPackagedCreationResources(options: { readonly root: st
     add("style", definition.id, definition.displayNames["zh-CN"], definition.summary,
       packagedStyleProfile(definition, description), [], 1);
   }
+  const previousCurrentStyles = [...owned.values()].filter(value => value.content.metadata.ref.kind === "style").map(value => structuredClone(value.content));
+  // Keep old exact revisions in immutable source history; publish active V2 leaves/presets.
+  for (const old of previousCurrentStyles) {
+    const profile = styleProfileBodySchema.parse(old.body), split = packagedStyleAssets(profile), { id } = old.metadata.ref;
+    owned.delete(key(old.metadata.ref));
+    const name = old.metadata.name.replace(/毛玻璃/gu, "半透明卡片").replace(/玻璃/gu, "卡片");
+    const layout = add("style", `${id}.layout`, `${name} · 排版`, "区域、字级、安全区和强调线", split.layout);
+    const brand = add("style", `${id}.brand`, `${name} · 品牌`, "颜色角色与字体；不对原素材调色", split.brand);
+    add("style", id, name, old.metadata.summary.replace(/毛玻璃/gu, "半透明卡片"), { schema_version: 2, style_type: "preset", description: profile.description,
+      spec: { schema_version: 1, layout, brand, art: null, camera: null } }, [layout, brand], 2);
+  }
   // Bundled immutable data is the only historical system-source authority.
   // It cannot be supplied by a caller or a user-selected filesystem path.
   const historicalStyles = new Map<string, ResourceOwnedCurrent<unknown>>();
-  for (const raw of [...packagedStyleHistory, ...previousPackagedTemplateStyles]) {
+  for (const raw of [...packagedStyleHistory, ...previousPackagedTemplateStyles, ...previousCurrentStyles]) {
     const content = createResourceOwnerSchemas(styleProfileBodySchema).revision.parse(raw);
     const ref = content.metadata.ref;
     if (ref.kind !== "style" || ref.scope.kind !== "global" || content.metadata.origin !== "system"

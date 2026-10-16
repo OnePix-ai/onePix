@@ -43,7 +43,9 @@ export const resourceRevisionMetadataSchema = resourceMutableFieldsSchema.extend
   schema_version: z.literal(1), ref: resourceRevisionRefSchema,
   origin: z.enum(["system", "user", "agent"]), derived_from: resourceRevisionRefSchema.optional(),
   dependencies: unique(resourceRevisionRefSchema, 64), created_at: isoDateTimeSchema, updated_at: isoDateTimeSchema,
+  style_type: z.enum(["layout", "brand", "art", "camera", "preset"]).optional(),
 }).strict().superRefine((value, ctx) => {
+  if (value.style_type && value.ref.kind !== "style") ctx.addIssue({ code: "custom", path: ["style_type"], message: "Style classification requires a style owner" });
   if (Date.parse(value.updated_at) < Date.parse(value.created_at)) ctx.addIssue({ code: "custom", path: ["updated_at"], message: "Update precedes creation" });
   if (value.derived_from && value.ref.id === value.derived_from.id) ctx.addIssue({ code: "custom", path: ["derived_from"], message: "Derived content requires a new resource ID" });
 });

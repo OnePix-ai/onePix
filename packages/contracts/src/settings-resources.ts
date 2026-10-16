@@ -2,7 +2,7 @@ import { z } from "zod";
 import { projectIdSchema, resourceIdSchema, sameResourceRevision, resourceIdentitySchema, resourceRevisionRefSchema, resourceMutableFieldsSchema, resourceCatalogCursorSchema, resourceCatalogPageSchema, resourceDescriptorSchema, resourceChangesCursorSchema, resourceChangesPageSchema, resourceDefaultBindingSchema,   resourceOperationIdSchema, resourceCommitReceiptSchema, taskIdSchema } from "@onepix/domain";
 import { resourceHistoryCursorSchema, resourceHistoryPageSchema } from "@onepix/application";
 import { resourceReadInputSchema, resourceReadPageSchema, resourceTextPageSchema, resourceTextSourcePageSchema, resourceMutationOutcomeSchema, knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
-import { styleProfileBodySchema } from "@onepix/domain";
+import { styleSourceBodySchema } from "@onepix/domain";
 import { skillBundlePathV2Schema } from "@onepix/skills";
 import { historyMediaDescriptorSchema } from "./history-utility.js";
 import { historyMediaRefSchema } from "./history.js";
@@ -101,7 +101,7 @@ export const settingsResourceActionSchema = z.discriminatedUnion("kind", [z.obje
 }).strict(), z.object({
   kind: z.literal("save_style"),
   ...save,
-  body: styleProfileBodySchema
+  body: styleSourceBodySchema
 }).strict(), z.object({
   kind: z.literal("lifecycle"),
   ...lifecycle,

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { defaultRenderStyleSpec } from "./render-style.js";
 import { resourceAttachmentRefSchema } from "./resource-attachment.js";
-import { resourceRevisionRefSchema, sameResourceRevision, type ResourceRevisionRef } from "./resources.js";
-import { styleCaptionRulesSchema, styleFontReferenceSchema, styleLayoutRecipeSchema, styleProfileBodySchema, styleRegionSchema, styleRulesSchema, type StyleProfileBody } from "./style-profile.js";
+import { resourceRevisionRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, type ResourceRevisionRef } from "./resources.js";
+import { styleCaptionRulesSchema, styleLayoutRecipeSchema, styleProfileBodySchema, styleRegionSchema, styleRulesSchema, type StyleProfileBody } from "./style-profile.js";
 
 const text = (max: number) => z.string().max(max).refine(value => new TextEncoder().encode(value).byteLength <= max);
 export const styleComponentTypes = ["layout", "brand", "art", "camera"] as const;
@@ -61,6 +61,8 @@ export type StyleAssetBodyV2 = z.infer<typeof styleAssetBodySchema>;
 /** V1 is preserved source data. All sources compile through the same scene kernel. */
 export const styleSourceBodySchema = z.union([styleAssetBodySchema, styleProfileBodySchema]);
 export type StyleSourceBody = z.infer<typeof styleSourceBodySchema>;
+export const styleSourceRevisionSchema = z.object({ metadata: resourceRevisionMetadataSchema, body: styleSourceBodySchema }).strict();
+export type StyleSourceRevision = z.infer<typeof styleSourceRevisionSchema>;
 export interface StyleSourceSnapshot { readonly ref: ResourceRevisionRef; readonly body: StyleSourceBody }
 export const styleSlotsSchema = z.object({ layout: styleRevisionRefSchema.nullable().optional(), brand: styleRevisionRefSchema.nullable().optional(), art: styleRevisionRefSchema.nullable().optional(), camera: styleRevisionRefSchema.nullable().optional() }).strict();
 export const styleSelectionSchema = z.object({ schema_version: z.literal(1), preset: styleRevisionRefSchema.nullable().optional(), components: styleSlotsSchema.optional(), shots: z.array(z.object({ shot_id: z.string().min(1).max(128), components: styleSlotsSchema }).strict()).max(64).optional() }).strict().superRefine((value, ctx) => {
@@ -87,7 +89,7 @@ export function styleAssetDependencies(body: StyleSourceBody): ResourceRevisionR
   if (body.schema_version === 1 || body.style_type !== "preset") return [];
   return styleComponentTypes.flatMap(slot => body.spec[slot] ? [body.spec[slot]!] : []);
 }
-export function styleSelectionReferences(value: { preset?: ResourceRevisionRef | null; components?: z.infer<typeof styleSlotsSchema>; shots?: readonly { components: z.infer<typeof styleSlotsSchema> }[] }): ResourceRevisionRef[] {
+export function styleSelectionReferences(value: { preset?: ResourceRevisionRef | null | undefined; components?: z.infer<typeof styleSlotsSchema> | undefined; shots?: readonly { components: z.infer<typeof styleSlotsSchema> }[] | undefined }): ResourceRevisionRef[] {
   return [value.preset, ...Object.values(value.components ?? {}), ...(value.shots ?? []).flatMap(shot => Object.values(shot.components))].filter((ref): ref is ResourceRevisionRef => Boolean(ref));
 }
 export function assertStyleDependencyScope(owner: ResourceRevisionRef, ref: ResourceRevisionRef): void {
@@ -130,14 +132,15 @@ export type StyleResolutionOrigin = "shot" | "task" | "preset" | "project-defaul
 export type ResolvedStyleSlots = Record<StyleComponentType, { ref: ResourceRevisionRef | null; origin: StyleResolutionOrigin }>;
 export function resolveStyleSelection(input: { selection: StyleSelection; project_default?: StyleSelection; global_default?: StyleSelection; neutral: ResourceRevisionRef; assets: readonly StyleSourceSnapshot[] }): { task: ResolvedStyleSlots; shots: { shot_id: string; slots: ResolvedStyleSlots }[] } {
   const selection = styleSelectionSchema.parse(input.selection);
-  const fromPreset = (layer: StyleSelection): Partial<Record<StyleComponentType, ResourceRevisionRef | null>> => {
+  type SlotValues = Partial<Record<StyleComponentType, ResourceRevisionRef | null | undefined>>;
+  const fromPreset = (layer: StyleSelection): SlotValues => {
     if (layer.preset === null) return { layout: null, brand: null, art: null, camera: null };
     if (!layer.preset) return {};
     const source = input.assets.find(value => sameResourceRevision(value.ref, layer.preset!));
     if (!source || source.body.schema_version !== 2 || source.body.style_type !== "preset") throw new Error("Missing exact style preset revision");
     return source.body.spec;
   };
-  const layers: { slots: Partial<Record<StyleComponentType, ResourceRevisionRef | null>>; origin: StyleResolutionOrigin }[] = [
+  const layers: { slots: SlotValues; origin: StyleResolutionOrigin }[] = [
     { slots: selection.components ?? {}, origin: "task" }, { slots: fromPreset(selection), origin: "preset" },
     ...(input.project_default ? [{ slots: { ...fromPreset(input.project_default), ...input.project_default.components }, origin: "project-default" as const }] : []),
     ...(input.global_default ? [{ slots: { ...fromPreset(input.global_default), ...input.global_default.components }, origin: "global-default" as const }] : []),

@@ -11,7 +11,7 @@ import { loadCompiledAgentSkills } from "../../src/utility/agent/compiled-skills
 import { loadPackagedCreationResources } from "../../src/utility/resources/packaged-inventory.js";
 import { canonicalAgentJson } from "../../../../packages/persistence/src/agent-record-file.js";
 import { prepareStyleScene, StyleFontLoader } from "@onepix/resources/node";
-import { styleProfileBodySchema } from "@onepix/domain";
+import { styleProfileBodySchema, styleSourceBodySchema, styleAssetDependencies, materializeStyleSource } from "@onepix/domain";
 
 let fixtureRoot: string | undefined;
 function it(name: string, body: () => Promise<void>): void {
@@ -121,7 +121,9 @@ it("loads the actual packaged source inventory with stable exact identities and 
   const { root, inventory } = await setup(); const headers = await inventory.headers();
   expect(headers.filter(item => item.metadata.ref.kind === "knowledge")).toHaveLength(8);
   expect(headers.filter(item => item.metadata.ref.kind === "skill")).toHaveLength(15);
-  expect(headers.filter(item => item.metadata.ref.kind === "style")).toHaveLength(32);
+  expect(headers.filter(item => item.metadata.ref.kind === "style" && item.metadata.style_type === "preset")).toHaveLength(32);
+  expect(headers.filter(item => item.metadata.style_type === "layout")).toHaveLength(32);
+  expect(headers.filter(item => item.metadata.style_type === "brand")).toHaveLength(32);
   expect(headers.filter(item => item.metadata.ref.kind === "memory")).toHaveLength(0);
   const shipped = await loadCompiledAgentSkills(resolve("resources"));
   expect(headers.filter(item => item.metadata.ref.kind === "skill").map(item => item.metadata.ref.id).sort()).toEqual(shipped.bundles.map(bundle => bundle.manifest.id).sort());
@@ -188,14 +190,14 @@ it("pages one combined inventory and invalidates continuation on builtin state o
   const { root, inventory, knowledge, catalog } = await setup();
   const query = { scope, kinds: [], query: "", lifecycle: "all", defaults_only: false, limit: 7 } as const;
   const first = unwrapResource(await catalog.list(access, { ...query, kinds: [] }));
-  expect(first.total_count).toBe(55); expect(first.items).toHaveLength(7);
+  expect(first.total_count).toBe(119); expect(first.items).toHaveLength(7);
   expect(first.system_inventory_digest).toMatch(/^[a-f0-9]{64}$/);
   const ids: string[] = []; let cursor: ResourceCatalogCursor | undefined;
   do {
     const page = unwrapResource(await catalog.list(access, { ...query, kinds: [], ...(cursor ? { cursor } : {}) }));
     ids.push(...page.items.map(item => `${item.ref.kind}:${item.ref.id}`)); cursor = page.next_cursor;
   } while (cursor);
-  expect(ids).toHaveLength(55); expect(new Set(ids).size).toBe(55);
+  expect(ids).toHaveLength(119); expect(new Set(ids).size).toBe(119);
   const headers = await inventory.headers(); headers[0] = { ...headers[0]!, state: { ...headers[0]!.state, state_revision: headers[0]!.state.state_revision + 1 } };
   const changed = new FileResourceCatalog({ root, system: async () => headers, describe: describeResource });
   expect(await changed.list(access, { ...query, kinds: [], cursor: first.next_cursor! })).toMatchObject({ status: "error", error: { code: "cursor_invalid" } });
@@ -204,7 +206,7 @@ it("pages one combined inventory and invalidates continuation on builtin state o
   expect(after.catalog_revision).toBe(before.catalog_revision); expect(after.items).toEqual([]); expect(after.system_inventory_digest).not.toBe(before.system_inventory_digest);
   unwrapResource(await knowledge.mutate(context("custom"), { schema_version: 1, action: "create", identity: { kind: "knowledge", id: "knowledge.custom", scope }, fields, body: { schema_version: 1, subtype: "collection", description: "自定义" }, reason: "增加实际自定义资料" }));
   expect(await catalog.list(access, { ...query, kinds: [], cursor: first.next_cursor! })).toMatchObject({ status: "error", error: { code: "cursor_invalid" } });
-  expect(unwrapResource(await catalog.list(access, { ...query, kinds: [] })).total_count).toBe(56);
+  expect(unwrapResource(await catalog.list(access, { ...query, kinds: [] })).total_count).toBe(120);
 });
 
 it("computes protected action restrictions without treating readable sources as enabled", async () => {
@@ -253,7 +255,7 @@ it("registers a visible neutral semantic style with exact system identity and no
   const header = headers.find(item => item.metadata.ref.kind === "style" && item.metadata.ref.id === "onepix-neutral");
   expect(header).toBeDefined(); expect(header?.metadata.origin).toBe("system");
   const source = await f.inventory.read(header!.metadata.ref);
-  expect(source?.content.body).toMatchObject({ schema_version: 1, layout_recipes: [], guidance: { motion: { amount: "unspecified", transition: "unspecified" } } });
+  expect(source?.content.body).toMatchObject({ schema_version: 2, style_type: "preset", spec: { art: null, camera: null } });
   expect(f.inventory.isSystemId("style", "onepix-neutral")).toBe(true);
   expect(source?.state.status.effective_ref).toBeNull();
 });
@@ -266,8 +268,9 @@ it("renders the shipped film and wellness profiles with their authored colors an
   for (const id of ["onepix.1920x1080.image-film", "onepix.1080x1920.image-healing"]) {
     const ref = headers.find(item => item.metadata.ref.id === id)!.metadata.ref;
     const source = (await inventory.read(ref))!.content;
-    compiled.push(await prepareStyleScene(access, { metadata: source.metadata, body: styleProfileBodySchema.parse(source.body) }, {
+    compiled.push(await prepareStyleScene(access, { metadata: source.metadata, body: styleSourceBodySchema.parse(source.body) }, {
       schema_version: 1, task_id: `task_${"s".repeat(26)}`, shot_id: "preview",
+      style_sources: await Promise.all(styleAssetDependencies(styleSourceBodySchema.parse(source.body)).map(async ref => (await inventory.read(ref))!.content)),
       output: { width: 1080, height: 1920 },
       media: { schema_version: 1, id: `art_${"s".repeat(26)}`, task_id: `task_${"s".repeat(26)}`, kind: "image", digest: "a".repeat(64) },
       title: "山河 · 一素", caption: "光影之间，看见故事。", layout: { kind: "automatic" },
@@ -288,7 +291,7 @@ it("keeps the original named style source readable when its corrected current pr
   const oldRef = { id: "onepix.1920x1080.image-film", kind: "style", scope, revision: 0,
     digest: "cb0becf697670c2cf93c3946c6d118ec5026ef930025992a396f2cbc4310bcc3" } as const;
   const current = (await inventory.headers()).find(item => item.metadata.ref.id === oldRef.id)!;
-  expect(current.metadata.ref.revision).toBe(1);
+  expect(current.metadata.ref.revision).toBe(2);
   expect(current.metadata.ref.digest).not.toBe(oldRef.digest);
   const original = await inventory.read(oldRef);
   expect(original?.content.metadata.ref).toEqual(oldRef);
@@ -299,13 +302,14 @@ it("keeps the original named style source readable when its corrected current pr
 
 it("compiles every named packaged style to a usable and visually distinct scene", async () => {
   const { inventory } = await setup();
-  const headers = (await inventory.headers()).filter(item => item.metadata.ref.kind === "style" && item.metadata.ref.id !== "onepix-neutral");
+  const headers = (await inventory.headers()).filter(item => item.metadata.ref.kind === "style" && item.metadata.style_type === "preset" && item.metadata.ref.id !== "onepix-neutral");
   const fonts = new StyleFontLoader({ packagedRoot: resolve("resources"), files: inventory.files });
   const signatures = new Set<string>();
   for (const header of headers) {
     const source = (await inventory.read(header.metadata.ref))!.content;
-    const prepared = await prepareStyleScene(access, { metadata: source.metadata, body: styleProfileBodySchema.parse(source.body) }, {
+    const prepared = await prepareStyleScene(access, { metadata: source.metadata, body: styleSourceBodySchema.parse(source.body) }, {
       schema_version: 1, task_id: `task_${"s".repeat(26)}`, shot_id: "preview",
+      style_sources: await Promise.all(styleAssetDependencies(styleSourceBodySchema.parse(source.body)).map(async ref => (await inventory.read(ref))!.content)),
       output: { width: 1080, height: 1920 },
       media: { schema_version: 1, id: `art_${"s".repeat(26)}`, task_id: `task_${"s".repeat(26)}`, kind: "image", digest: "a".repeat(64) },
       title: "山河 · 一素", caption: "光影之间，看见故事。", layout: { kind: "automatic" },
@@ -323,8 +327,9 @@ it("ships readable neutral captions for portrait video without changing custom t
  const {inventory}=await setup();
  const header=(await inventory.headers()).find(item=>item.metadata.ref.id==="onepix-neutral")!;
  const body=await inventory.read(header.metadata.ref);
- const {styleProfileBodySchema,defaultRenderStyleSpec}=await import("@onepix/domain");
- expect(styleProfileBodySchema.parse(body!.content.body).rules.typography.body_size_px).toBe(48);
+ const {defaultRenderStyleSpec}=await import("@onepix/domain");
+ const components=await Promise.all(styleAssetDependencies(styleSourceBodySchema.parse(body!.content.body)).map(async ref => (await inventory.read(ref))!.content));
+ expect(materializeStyleSource(styleSourceBodySchema.parse(body!.content.body),components.map(source=>({ref:source.metadata.ref,body:styleSourceBodySchema.parse(source.body)})),body!.content.metadata.ref).rules.typography.body_size_px).toBe(48);
  expect(defaultRenderStyleSpec.typography.body_size_px).toBe(28);
 });
 
@@ -333,7 +338,7 @@ it("keeps the original neutral source readable only by exact ref while selecting
   const oldRef = {"id": "onepix-neutral", "kind": "style", "scope": {"kind": "global"}, "revision": 0, "digest": "6bdd69461d3db64545fb2780f5941846b5c89320b19019d6621f73638cbfe0db"} as const;
   const headers = await inventory.headers();
   const current = headers.find(item => item.metadata.ref.id === "onepix-neutral")!;
-  expect(current.metadata.ref.revision).toBe(1);
+  expect(current.metadata.ref.revision).toBe(2);
   expect(current.metadata.ref.digest).not.toBe(oldRef.digest);
   const original = await inventory.read(oldRef);
   expect(original?.content.metadata.ref).toEqual(oldRef);

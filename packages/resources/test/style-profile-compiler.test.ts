@@ -8,7 +8,7 @@ import { validateTemplateParameters } from "../src/template-bundle/parameters.js
 import { StyleFontLoader } from "../src/node/style-font-loader.js";
 import { prepareStyleScene } from "../src/node/style-profile-compiler.js";
 
-import { styleProfileBodySchema } from "@onepix/domain";
+import { styleProfileBodySchema, defaultStyleLayout, defaultStyleBrand, type StyleSourceBody } from "@onepix/domain";
 import { resourceContentDigest } from "../../persistence/src/resource-owner-store.js";
 import { context, source, scene, scDigest } from "./style-profile-fixture.js";
 
@@ -18,6 +18,17 @@ async function fonts() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-style-prepare-"))); roots.push(root);
   return new StyleFontLoader({ packagedRoot: resolve("resources"), files: new FileResourceAttachmentStore({ root, isSystemId: () => false }) });
 }
+
+it("compiles V2 brand roles into visible decorations and scales typography from 1080", async () => {
+  const original = source();
+  const body: StyleSourceBody = { schema_version: 2, style_type: "layout", description: "Accent rule", spec: { ...defaultStyleLayout, decorations: [{ id: "accent-rule", kind: "line", region: { x: 0.1, y: 0.1, width: 0.3, height: 0.01 }, color: "accent", opacity: 0.8, border_color: "ink", border_width_px: 2, corner_radius_px: 0, placement: "above-media" }] } };
+  const profile = { metadata: { ...original.metadata, ref: { ...original.metadata.ref, digest: resourceContentDigest({ metadata: original.metadata, body }) } }, body };
+  const prepared = await prepareStyleScene(context, profile, { ...scene(), output: { width: 540, height: 960 } }, await fonts());
+  expect(prepared.layers[1]).toMatchObject({ kind: "shape", color: "#FF5A36", opacity: 0.8, rect: { x: 54, y: 96, width: 162, height: 9 }, border_width_px: 1 });
+  const css = new TextDecoder().decode(prepared.text_planes[0]!.files.find(file => file.record.path === "styles/text.css")!.bytes);
+  expect(css).toContain("font-size:36px");
+  expect(defaultStyleBrand.colors.accent).toBe("#FF5A36");
+});
 
 describe("semantic style scene preparation", () => {
   it("uses an authored default local recipe while allowing an explicit scene layout override", async () => {

@@ -26,10 +26,16 @@ export const compositionRasterPlaneSchema = z.object({
   text: z.object({ measurement_ref: resourceRefSchema, measurement: compositionTextMeasurementSchema }).strict().optional(),
 }).strict();
 export type CompositionRasterPlane = z.infer<typeof compositionRasterPlaneSchema>;
+export const compositionShapePlaneSchema = z.object({
+  kind: z.literal("shape"), id, rect: compositionRectSchema,
+  color: z.string().regex(/^#[0-9A-F]{6}$/u), opacity: z.number().finite().min(0).max(1),
+  border_color: z.string().regex(/^#[0-9A-F]{6}$/u), border_width_px: integer.max(61),
+  corner_radius_px: integer.max(243),
+}).strict();
 export const compositionSceneSchema = z.object({
   shot_id: id, background: z.string().regex(/^#[0-9A-F]{6}$/u),
-  media: z.object({ rect: compositionRectSchema, fit: z.enum(["cover", "contain"]), position: z.enum(["center", "top", "bottom"]), corner_radius_px: integer.max(64) }).strict(),
-  layers: z.array(z.union([z.object({ kind: z.literal("media") }).strict(), compositionRasterPlaneSchema])).min(1).max(16),
+  media: z.object({ rect: compositionRectSchema, fit: z.enum(["cover", "contain"]), position: z.enum(["center", "top", "bottom"]), corner_radius_px: integer.max(243) }).strict(),
+  layers: z.array(z.union([z.object({ kind: z.literal("media") }).strict(), compositionRasterPlaneSchema, compositionShapePlaneSchema])).min(1).max(16),
 }).strict().refine(scene => scene.layers.filter(layer => layer.kind === "media").length === 1, "A scene needs exactly one media plane");
 export type CompositionScene = z.infer<typeof compositionSceneSchema>;
 const tick = z.string().regex(/^-?(?:0|[1-9][0-9]{0,18})$/u);

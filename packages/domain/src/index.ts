@@ -293,6 +293,7 @@ export {memoryMessageEvidenceSchema,type MemoryMessageEvidence} from "./memory-m
 
 export {
   styleAssetBodySchema, styleSourceBodySchema, styleLayoutSpecSchema, styleBrandSpecSchema,
+  styleSourceRevisionSchema, type StyleSourceRevision,
   styleArtSpecSchema, styleCameraSpecSchema, stylePresetSpecSchema, styleDecorationSchema,
   styleSelectionSchema, styleSlotsSchema, styleRevisionRefSchema, styleEffectPolicySchema,
   styleMechanismSchema, styleComponentTypes, defaultStyleLayout, defaultStyleBrand,

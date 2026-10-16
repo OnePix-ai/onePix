@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { canonicalCreationValue, requireOwnerScope, snapshotResourceOwnerInput, unwrapResource, type ArtifactStore, type ResourceMutationContext, type ResourceOwnerRepository } from "@onepix/application";
-import { artifactRefSchema, creationDocumentSchema, isoDateTimeSchema, resourceOperationIdSchema, resourceRevisionRefSchema, resourceScopeSchema, type ArtifactRecord, type ResourceRef, type StyleProfileBody } from "@onepix/domain";
+import { canonicalCreationValue, readStyleDependencies, requireOwnerScope, snapshotResourceOwnerInput, unwrapResource, type ArtifactStore, type ResourceMutationContext, type ResourceOwnerRepository } from "@onepix/application";
+import { artifactRefSchema, creationDocumentSchema, isoDateTimeSchema, resourceOperationIdSchema, resourceRevisionRefSchema, resourceScopeSchema, type ArtifactRecord, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRenderBudgetSchema, type StylePreviewTaskAdmission } from "@onepix/library-management";
 import { mediaLimits } from "@onepix/media";
 import type { FileStylePreviewTaskOwner, TaskResourceStore } from "@onepix/persistence";
@@ -27,7 +27,7 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalCreationVa
 const budgetId = (context: ResourceMutationContext, ref: z.infer<typeof resourceRevisionRefSchema>) => `style_render_${hash({ scope: ref.scope, operation_id: context.operation_id })}`;
 
 export interface StyleRepresentativeSceneOwnerOptions {
-  readonly styles: Pick<ResourceOwnerRepository<StyleProfileBody>, "readRevision">;
+  readonly styles: Pick<ResourceOwnerRepository<StyleSourceBody>, "readRevision">;
   readonly taskOwner: Pick<FileStylePreviewTaskOwner, "ensure">;
   readonly artifacts: ArtifactStore;
   readonly resources: Pick<TaskResourceStore, "putJson" | "resolve">;
@@ -47,6 +47,7 @@ export class StyleRepresentativeSceneOwner {
     requireOwnerScope(context, ref.scope);
     const profile = unwrapResource(await this.#options.styles.readRevision(context, ref));
     if (!profile) throw new Error("The exact saved style source is unavailable");
+    const components = await readStyleDependencies(context, profile, this.#options.styles);
     const admission = unwrapResource(await this.#options.taskOwner.ensure(context, {
       schema_version: 1, purpose: "representative", style: ref,
       scene_digest: hash({ policy: sourcePolicy, style: ref }),
@@ -71,6 +72,7 @@ export class StyleRepresentativeSceneOwner {
       schema_version: 1, task_id: admission.task_id, shot_id: "representative",
       output: { width: sourcePolicy.width, height: sourcePolicy.height }, media,
       title: sourcePolicy.title, caption: sourcePolicy.caption, layout: { kind: "automatic" },
+      ...(components.length ? { style_sources: components } : {}),
     });
     const selected = { id: "representative_source", revision: 0 };
     const document = creationDocumentSchema.parse({

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, snapshotResourceAccessContext, snapshotResourceOwnerInput } from "@onepix/application";
-import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceRevisionRefSchema, sha256Schema, styleProfileBodySchema, type ResourceRef } from "@onepix/domain";
+import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceRevisionRefSchema, sha256Schema, styleSourceBodySchema, type ResourceRef } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
 import { compositionSceneSchema, type CompositionScene } from "@onepix/media";
 import { prepareStyleScene, styleSceneInputSchema } from "@onepix/resources/node";
@@ -42,7 +42,7 @@ export class StyleSceneRenderService {
     const raw = await this.#options.authority.resolve(structuredClone(intent), signal);
     const value: AuthorizedStyleScene = {
       budget: snapshotResourceOwnerInput(raw.budget, styleRenderBudgetSchema), context: snapshotResourceAccessContext(raw.context),
-      profile: snapshotResourceOwnerInput(raw.profile, z.object({ metadata: resourceRevisionMetadataSchema, body: styleProfileBodySchema }).strict()),
+      profile: snapshotResourceOwnerInput(raw.profile, z.object({ metadata: resourceRevisionMetadataSchema, body: styleSourceBodySchema }).strict()),
       scene: snapshotResourceOwnerInput(raw.scene, styleSceneInputSchema), work: snapshotResourceOwnerInput(raw.work, workSchema), timings: snapshotResourceOwnerInput(raw.timings, timingsSchema),
     };
     if (value.budget.id !== intent.budget_id || value.scene.shot_id !== intent.shot_id || value.scene.task_id !== value.budget.task_id) throw new Error("Style scene authority belongs to another operation");
@@ -92,7 +92,7 @@ export class StyleSceneRenderService {
     const scene = compositionSceneSchema.parse({
       shot_id: value.scene.shot_id, background: prepared.background,
       media: { rect: prepared.media.rect, fit: prepared.media.fit, position: prepared.media.position, corner_radius_px: prepared.media.corner_radius_px },
-      layers: prepared.layers.map(layer => layer.kind === "media" ? layer : rendered.get(layer.role)!.plane),
+      layers: prepared.layers.map(layer => layer.kind === "text" ? rendered.get(layer.role)!.plane : layer),
     });
     const manifest = manifestSchema.parse({
       schema_version: 1, budget_id: intent.budget_id, work: value.work, style: value.profile.metadata.ref, media_source: value.scene.media, output: value.scene.output, scene,

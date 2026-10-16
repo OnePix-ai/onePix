@@ -1,5 +1,5 @@
-import { canonicalCreationValue, standardInputSchema, assetBasedInputSchema, snapshotResourceOwnerInput, unwrapResource, type PipelineRunCompositionRecord, type ResourceOwnerRepository } from "@onepix/application";
-import { resourceRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, styleProfileBodySchema, type ArtifactRef, type ResourceRef, type StyleProfileBody } from "@onepix/domain";
+import { canonicalCreationValue, standardInputSchema, assetBasedInputSchema, readStyleDependencies, snapshotResourceOwnerInput, unwrapResource, type PipelineRunCompositionRecord, type ResourceOwnerRepository } from "@onepix/application";
+import { resourceRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, styleSourceBodySchema, type ArtifactRef, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
 import { compositionSceneSchema, mediaLimits, type CompositionScene } from "@onepix/media";
 import { styleSceneInputSchema } from "@onepix/resources/node";
@@ -9,7 +9,7 @@ import { StyleSceneRenderService, type StyleSceneRenderServiceOptions } from "..
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
 export interface PipelineRunStyleScenesOptions extends Omit<StyleSceneRenderServiceOptions, "authority"> {
   readonly recipes?: import("./pipeline-recipe-owner.js").PipelineRecipeOwner;
-  readonly styles: Pick<ResourceOwnerRepository<StyleProfileBody>, "readRevision">;
+  readonly styles: Pick<ResourceOwnerRepository<StyleSourceBody>, "readRevision">;
 }
 /** Actual original-run style authority, sharing the existing scene and plane services. */
 export class PipelineRunStyleScenes {
@@ -32,7 +32,7 @@ export class PipelineRunStyleScenes {
       const context = { actor: "system" as const, task_scope: owner.scope, allow_global: true };
       const saved = unwrapResource(await this.options.styles.readRevision(context, pin.ref));
       if (!saved) throw Error("pipeline_style_original_revision_missing");
-      const profile = snapshotResourceOwnerInput(saved, z.object({ metadata: resourceRevisionMetadataSchema, body: styleProfileBodySchema }).strict());
+      const profile = snapshotResourceOwnerInput(saved, z.object({ metadata: resourceRevisionMetadataSchema, body: styleSourceBodySchema }).strict());
       if (!sameResourceRevision(profile.metadata.ref, pin.ref)) throw Error("pipeline_style_original_revision_mismatch");
       const selected = shot.selected_visual && owner.sources.find(source => same({ id: source.original.id, revision: source.original.revision }, shot.selected_visual));
       if (!selected || !["image", "video"].includes(selected.artifact.kind)) throw Error("pipeline_style_selected_source_missing");
@@ -45,9 +45,10 @@ export class PipelineRunStyleScenes {
         if (!same(expected, shot.recipe)) throw Error("pipeline_original_recipe_binding_mismatch");
         await this.options.recipes.verify(shot.recipe, active);
       }
+      const components = await readStyleDependencies(context, profile, this.options.styles);
       const title = (shot.recipe?.title ?? (first === shot.id ? owner.document.brief.title : "")) || null, caption = shot.caption || null;
       return { budget, context, profile,
-        scene: styleSceneInputSchema.parse({ schema_version: 1, task_id: owner.run.task_id, shot_id: shot.id, output: { width: owner.document.brief.output.width, height: owner.document.brief.output.height }, media: selected.artifact, title, caption, layout: shot.recipe ? { kind: "regions", recipe: shot.recipe.layout } : { kind: "automatic" }, ...(shot.recipe ? { overrides: shot.recipe.overrides } : {}) }),
+        scene: styleSceneInputSchema.parse({ schema_version: 1, task_id: owner.run.task_id, shot_id: shot.id, output: { width: owner.document.brief.output.width, height: owner.document.brief.output.height }, media: selected.artifact, title, caption, ...(components.length ? { style_sources: components } : {}), layout: shot.recipe ? { kind: "regions", recipe: shot.recipe.layout } : { kind: "automatic" }, ...(shot.recipe ? { overrides: shot.recipe.overrides } : {}) }),
         work: { id: owner.document.id, revision: owner.document.revision, digest: owner.document_digest },
         timings: { ...(title ? { title: { start_frame: 0, duration_frames: shot.duration_frames } } : {}), ...(caption ? { caption: shot.caption_timing ?? { start_frame: 0, duration_frames: shot.duration_frames } } : {}) },
       };

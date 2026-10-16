@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { requireOwnerScope, snapshotResourceAccessContext, snapshotResourceOwnerInput, type ArtifactStore, type ResourceAccessContext, type ResourceOwnedRevision } from "@onepix/application";
-import { artifactRefSchema, relativeArtifactPathSchema, resourceRefSchema, resourceRevisionMetadataSchema, sha256Schema, styleProfileBodySchema, templateBundleRefSchema, type ArtifactRecord, type ResourceRef, type StyleProfileBody } from "@onepix/domain";
+import { artifactRefSchema, relativeArtifactPathSchema, resourceRefSchema, resourceRevisionMetadataSchema, sha256Schema, styleSourceBodySchema, templateBundleRefSchema, type ArtifactRecord, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRenderAttemptAdmissionSchema, styleRenderBudgetSchema, type StyleRenderAttempt, type StyleRenderBudget } from "@onepix/library-management";
 import { compositionRasterPlaneSchema, compositionTextMeasurementSchema, mediaLimits, renderRequestSchema, renderTextMeasurementsSchema, type CompositionRasterPlane, type RenderRequest } from "@onepix/media";
 import { inspectPng } from "@onepix/media/node";
@@ -13,7 +13,7 @@ import { validateStyleTextMeasurement } from "./style-text-validation.js";
 const intentSchema = z.object({ budget_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u), plane_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u) }).strict();
 const workSchema = z.object({ id: z.string().min(1).max(128), revision: z.number().int().nonnegative(), digest: sha256Schema }).strict();
 const timingSchema = z.object({ start_frame: z.number().int().nonnegative(), duration_frames: z.number().int().positive().max(3600) }).strict();
-const profileSchema = z.object({ metadata: resourceRevisionMetadataSchema, body: styleProfileBodySchema }).strict();
+const profileSchema = z.object({ metadata: resourceRevisionMetadataSchema, body: styleSourceBodySchema }).strict();
 const hostReceiptSchema = z.object({
   request_id: z.string(), correlation_id: z.string(), task_id: z.string(), bundle: templateBundleRefSchema,
   png_sha256: sha256Schema, renderer_id: z.literal("onepix.render-window"), renderer_version: z.literal("1"),
@@ -30,7 +30,7 @@ export type StylePlaneIntent = z.infer<typeof intentSchema>;
 export interface AuthorizedStylePlane {
   readonly budget: StyleRenderBudget;
   readonly context: ResourceAccessContext;
-  readonly profile: ResourceOwnedRevision<StyleProfileBody>;
+  readonly profile: ResourceOwnedRevision<StyleSourceBody>;
   readonly scene: StyleSceneInput;
   readonly work: z.infer<typeof workSchema>;
   readonly role: "title" | "caption";

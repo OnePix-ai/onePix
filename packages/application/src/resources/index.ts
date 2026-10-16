@@ -34,3 +34,4 @@ export { TypedResourceOwner, ResourceOwnerError, requireOwnerScope, unwrapResour
 export { snapshotResourceOwnerInput, snapshotResourceAccessContext, resourceOwnerResult } from "./owner-service.js";
 
 export { resourceRevisionPublicationSchema, type ResourceRevisionPublication, type ResourceRevisionPublicationPort } from "./publication.js";
+export { readStyleDependencies } from "./style-resolution.js";

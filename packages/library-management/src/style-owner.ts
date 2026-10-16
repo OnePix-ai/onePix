@@ -1,6 +1,7 @@
-import { sameResourceIdentity, styleProfileBodySchema, type ResourceAttachmentRef, type StyleProfileBody } from "@onepix/domain";
+import { z } from "zod";
+import { sameResourceIdentity, styleSourceBodySchema, styleAssetDependencies, type ResourceAttachmentRef, type StyleSourceBody } from "@onepix/domain";
 import {
-  ResourceOwnerError, TypedResourceOwner, unwrapResource,
+  ResourceOwnerError, TypedResourceOwner, unwrapResource, readStyleDependencies,
   type ResourceAttachmentStore, type ResourceMutationContext,
   type ResourceOwnedRevision, type ResourceProjectionOutcome, type ResourceResult,
   type ResourceValidationOutcome, type TypedResourceOwnerDependencies,
@@ -9,23 +10,23 @@ import { readOwnedResourceBytes } from "./knowledge-owner.js";
 
 export interface StyleSourceValidationPort {
   /** Read-only source/font validation; successful source checks are not a preview receipt. */
-  validate(context: ResourceMutationContext, source: ResourceOwnedRevision<StyleProfileBody>): Promise<ResourceValidationOutcome>;
+  validate(context: ResourceMutationContext, source: ResourceOwnedRevision<StyleSourceBody>): Promise<ResourceValidationOutcome>;
 }
 export interface StyleRepresentativeProjectionPort {
   /** Admit/reconcile the original bounded host operation before rendering and publish its exact derived manifest. */
-  reconcile(context: ResourceMutationContext, source: ResourceOwnedRevision<StyleProfileBody>): Promise<ResourceResult<ResourceProjectionOutcome>>;
+  reconcile(context: ResourceMutationContext, source: ResourceOwnedRevision<StyleSourceBody>): Promise<ResourceResult<ResourceProjectionOutcome>>;
 }
-export interface StyleResourceOwnerDependencies extends TypedResourceOwnerDependencies<StyleProfileBody> {
+export interface StyleResourceOwnerDependencies<T extends StyleSourceBody = StyleSourceBody> extends TypedResourceOwnerDependencies<T> {
   readonly files: ResourceAttachmentStore;
   readonly bytesDigest: { digest(bytes: Uint8Array): Promise<string> };
   readonly validation: StyleSourceValidationPort;
   readonly projections?: StyleRepresentativeProjectionPort;
 }
 
-export class StyleResourceOwner extends TypedResourceOwner<StyleProfileBody> {
-  constructor(dependencies: StyleResourceOwnerDependencies) {
+export class StyleResourceOwner<T extends StyleSourceBody = StyleSourceBody> extends TypedResourceOwner<T> {
+  constructor(dependencies: StyleResourceOwnerDependencies<T>) {
     super(dependencies, {
-      kind: "style", body: styleProfileBodySchema, projectionRequired: () => true,
+      kind: "style", body: styleSourceBodySchema as unknown as z.ZodType<T>, projectionRequired: body => body.schema_version === 1 || body.style_type === "layout" || body.style_type === "brand" || body.style_type === "preset",
       prepare: async (context, identity, body, source) => {
         const copied = new Map<string, ResourceAttachmentRef>();
         const own = async (ref: ResourceAttachmentRef): Promise<ResourceAttachmentRef> => {
@@ -44,11 +45,20 @@ export class StyleResourceOwner extends TypedResourceOwner<StyleProfileBody> {
           copied.set(key, next);
           return next;
         };
-        const fonts: StyleProfileBody["rules"]["fonts"] = [];
-        for (const font of body.rules.fonts) fonts.push(font.kind === "packaged" ? font : { ...font, file: await own(font.file) });
-        const references: StyleProfileBody["guidance"]["reference_images"] = [];
-        for (const image of body.guidance.reference_images) references.push({ ...image, file: await own(image.file) });
-        return { body: { ...body, rules: { ...body.rules, fonts }, guidance: { ...body.guidance, reference_images: references } }, dependencies: [] };
+        const next = structuredClone(body);
+        if (next.schema_version === 1) {
+          for (const font of next.rules.fonts) if (font.kind === "attachment") font.file = await own(font.file);
+          for (const image of next.guidance.reference_images) image.file = await own(image.file);
+        } else if (next.style_type === "brand") {
+          for (const font of next.spec.fonts) if (font.kind === "attachment") font.file = await own(font.file);
+          if (next.spec.logo) next.spec.logo = await own(next.spec.logo);
+        } else if (next.style_type === "art") {
+          for (const image of next.spec.reference_images) image.file = await own(image.file);
+        } else if (next.style_type === "preset") {
+          const ref = { ...identity, revision: 0, digest: "0".repeat(64) };
+          await readStyleDependencies(context, { metadata: { schema_version: 1, ref, name: identity.id, summary: "", origin: "user", dependencies: [], applicability: { stages: [], tags: [], languages: [], condition: "" }, created_at: "2026-10-16T00:00:00Z", updated_at: "2026-10-16T00:00:00Z" }, body: next }, dependencies.repository);
+        }
+        return { body: next, dependencies: styleAssetDependencies(next), ...(next.schema_version === 2 ? { classification: { style_type: next.style_type } } : {}) };
       },
       validate: (context, content) => dependencies.validation.validate(context, content),
       project: async (context, content) => dependencies.projections

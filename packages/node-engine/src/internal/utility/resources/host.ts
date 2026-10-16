@@ -83,7 +83,7 @@ export function createDesktopStyleResourceServices(options: DesktopStyleResource
     scene: { fonts, publisher: new StylePlanePublisher(options.managedPlaneRoot), render, attempts: new FileStyleRenderAttemptStore(options.root) },
     execution: { store: new FileCompositionExecutionStore(options.root), runtime: options.runtime, utilityRoot: options.utilityRoot },
   });
-  const owner = new StyleResourceOwner({ ...style, files: inventory.files, bytesDigest, validation: new StyleSourceValidator({ files: inventory.files, fonts }), projections: {
+  const owner = new StyleResourceOwner({ ...style, files: inventory.files, bytesDigest, validation: new StyleSourceValidator({ files: inventory.files, fonts, styles: style.repository }), projections: {
       async reconcile(context, content) {
         const { signal } = await resolveStyleExecution(context);
         signal.throwIfAborted();

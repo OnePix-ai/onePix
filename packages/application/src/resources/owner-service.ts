@@ -48,6 +48,7 @@ export interface TypedResourceOwnerPolicy<T> {
   prepare(context: ResourceAccessContext, identity: ResourceIdentity, body: T, source?: ResourceOwnedRevision<T>): Promise<{
     readonly body: T;
     readonly dependencies: readonly ResourceRevisionRef[];
+    readonly classification?: { readonly style_type: "layout" | "brand" | "art" | "camera" | "preset" };
   }>;
   /** Must be read-only or reconcile its own durable operation receipt before any effect. */
   validate(context: ResourceMutationContext, content: ResourceOwnedRevision<T>, guard?:ResourceVersionEffectGuard): Promise<ResourceValidationOutcome>;
@@ -350,7 +351,8 @@ export class TypedResourceOwner<T> {
           } : current?.content.metadata.derived_from ? {
             derived_from: current.content.metadata.derived_from
           } : {}),
-          dependencies: [...prepared.dependencies]
+          dependencies: [...prepared.dependencies],
+          ...(prepared.classification ?? {})
         },
         body: prepared.body
       };

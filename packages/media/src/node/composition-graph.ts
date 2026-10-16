@@ -61,7 +61,7 @@ export function compositionGraph(job: CompositionJob, inputs: Map<string, Compos
     const staticScene = staticImage && job.clips.length === 1 && job.scenes.length === 1 && job.transitions.length === 0 &&
       clip.start_frame === 0 && clip.duration_frames === duration_frames && clip.before_frames === 0 && clip.after_frames === 0 &&
       scene.layers.some(plane => plane.kind === "raster" && plane.coordinate_space === "scene") &&
-      scene.layers.every(plane => plane.kind === "media" || plane.coordinate_space === "output" ||
+      scene.layers.every(plane => plane.kind === "media" || plane.kind === "shape" || plane.coordinate_space === "output" ||
         plane.start_frame <= clip.shot_prefix_frames && plane.start_frame + plane.duration_frames >= clip.shot_prefix_frames + clip.duration_frames);
     // Preserve the original scale input SAR while fitting invariant pixels only once.
     const filters = staticScene ? `setsar=1,${fitFilter(job, clip.shot_id)}` : staticImage
@@ -74,6 +74,15 @@ export function compositionGraph(job: CompositionJob, inputs: Map<string, Compos
       if (plane.kind === "raster" && plane.coordinate_space === "output") continue;
       const next = label();
       if (plane.kind === "media") graph.push(`[${current}][${media}]overlay=x=${scene.media.rect.x}:y=${scene.media.rect.y}:format=auto:shortest=1[${next}]`);
+      else if (plane.kind === "shape") {
+        const shape = label(), { rect, color, border_color, border_width_px: b, corner_radius_px: r } = plane;
+        const channel = (value: string, i: number) => Number.parseInt(value.slice(1 + i * 2, 3 + i * 2), 16);
+        const rounded = (inset: number, radius: number) => `lte(pow(max(abs(X+0.5-W/2)-(W/2-${inset}-${radius}),0),2)+pow(max(abs(Y+0.5-H/2)-(H/2-${inset}-${radius}),0),2),${radius * radius})*gte(X,${inset})*gte(Y,${inset})*lt(X,W-${inset})*lt(Y,H-${inset})`;
+        const inner = rounded(b, Math.max(0, r - b));
+        const rgb = ["r", "g", "b"].map((name, i) => `${name}='${b ? `if(${inner},${channel(color, i)},${channel(border_color, i)})` : channel(color, i)}'`).join(":");
+        graph.push(`color=c=black:s=${rect.width}x${rect.height}:r=${fps},format=rgba,geq=${rgb}:a='255*${plane.opacity}*(${rounded(0, r)})',trim=end_frame=${staticScene ? 1 : total},settb=expr=${job.output_spec.fps.denominator}/${job.output_spec.fps.numerator},setpts=N[${shape}]`);
+        graph.push(`[${current}][${shape}]overlay=x=${rect.x}:y=${rect.y}:format=auto:shortest=1[${next}]`);
+      }
       else {
         const clock = `${clip.shot_prefix_frames}+${clamp(`n-${clip.before_frames}`, clip.duration_frames - 1)}`;
         graph.push(`[${current}][${rasterIndexes.get(plane.id)}:v:0]overlay=x=0:y=0:format=auto:enable='gte(${clock},${plane.start_frame})*lt(${clock},${plane.start_frame + plane.duration_frames})'[${next}]`);

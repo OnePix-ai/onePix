@@ -4,7 +4,7 @@ import type { ResourceAccessContext } from "@onepix/application";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
-import { sha256Schema, styleProfileBodySchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
+import { sha256Schema, styleSourceBodySchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
 import { KnowledgeResourceOwner, createResourceToolkit, describeResource, knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
 import { FileKnowledgeProjectionStore, FileResourceCatalog, FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileSystemResourceAvailabilityStore, FileSkillEvaluationTrialStore, FileCreationJournalStore } from "@onepix/persistence";
 import type { CreationJournalEventV1 } from "@onepix/agent-contracts";
@@ -30,7 +30,7 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
     admissions: new FileResourceIntentAdmissionStore({ root: options.root, kind, body, isSystemId: inventory.isSystemId }),
     isSystemId: inventory.isSystemId, digests,
   });
-  const ownerDependencies = Object.freeze({ knowledge: dependencies("knowledge", knowledgeResourceBodySchema), memory: dependencies("memory", memoryResourceBodySchema), skill: dependencies("skill", skillResourceBodySchema), style: dependencies("style", styleProfileBodySchema) });
+  const ownerDependencies = Object.freeze({ knowledge: dependencies("knowledge", knowledgeResourceBodySchema), memory: dependencies("memory", memoryResourceBodySchema), skill: dependencies("skill", skillResourceBodySchema), style: dependencies("style", styleSourceBodySchema) });
   const knowledge = new KnowledgeResourceOwner({ ...ownerDependencies.knowledge, files: inventory.files, projections: new FileKnowledgeProjectionStore({ root: join(options.root, `knowledge-index-${policies.knowledge}`), files: inventory.files }) });
   // The read facet only observes existing receipts; no effect owner or ensure method escapes it.
   availability = new DesktopSystemResourceAvailabilityReader({ store: new FileSystemResourceAvailabilityStore(options.root), source: inventory, policyKeys: policies });

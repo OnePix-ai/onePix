@@ -9,6 +9,21 @@ import { compositionGraph, mediaFilter, fitFilter } from "../src/node/compositio
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+it("paints bounded style shapes with real accent pixels and rounded transparent corners", async () => {
+  const h = await harness(); roots.push(h.root);
+  const source = imageBytes([15, 25, 35]); const raw = imagePlan([source]);
+  h.values.set(raw.sources[0]!.artifact.digest, source);
+  const scenes = [{ ...raw.job.scenes[0]!, layers: [{ kind: "media" }, { kind: "shape", id: "accent", rect: { x: 20, y: 20, width: 70, height: 50 }, color: "#FF3C24", opacity: 1, border_color: "#FFFFFF", border_width_px: 2, corner_radius_px: 10 }] }];
+  const result = await h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output, scenes }), context);
+  if (result.kind !== "composition-artifact") throw Error("Expected shape composition");
+  const path = join(h.workspace.inputs, "style-shapes.mp4"); await writeFile(path, h.published.get(result.artifact.digest)!);
+  const decoded = await h.run(["-i", path, "-frames:v", "1", "-an", "-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo"], "rgb");
+  const pixel = (x: number, y: number) => [...decoded.bytes.subarray((y * 160 + x) * 3, (y * 160 + x) * 3 + 3)];
+  expect(pixel(50, 45)[0]).toBeGreaterThan(230);
+  expect(pixel(50, 45)[1]).toBeLessThan(90);
+  expect(pixel(20, 20)[0]).toBeLessThan(50);
+  expect(pixel(50, 20)[1]).toBeGreaterThan(170);
+}, 60_000);
 it("respects ordered transparent planes, actual rounded media and output visibility", async () => {
   const h = await harness(); roots.push(h.root);
   const source = imageBytes([240, 0, 0]); const raw = imagePlan([source]);
@@ -686,7 +701,7 @@ function originalSingleSceneGraph(job: ReturnType<typeof planComposition>) {
     if (plane.kind === "raster" && plane.coordinate_space === "output") continue;
     const next = `old_plane_${serial++}`;
     if (plane.kind === "media") graph.push(`[${current}][old_media]overlay=x=${scene.media.rect.x}:y=${scene.media.rect.y}:format=auto:shortest=1[${next}]`);
-    else {
+    else if (plane.kind === "raster") {
       const clock = `${clip.shot_prefix_frames}+min(${clip.duration_frames - 1},max(0,n-${clip.before_frames}))`;
       graph.push(`[${current}][${rasterIndexes.get(plane.id)}:v:0]overlay=x=0:y=0:format=auto:enable='gte(${clock},${plane.start_frame})*lt(${clock},${plane.start_frame + plane.duration_frames})'[${next}]`);
     }

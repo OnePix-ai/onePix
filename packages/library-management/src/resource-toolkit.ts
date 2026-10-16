@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ResourceOwnerError, resourceCatalogQuerySchema, resourceHistoryPageSchema, resourceOwnerResult, snapshotResourceAccessContext, snapshotResourceOwnerInput, unwrapResource, type ResourceAccessContext, type ResourceAttachmentStore, type ResourceCatalogPort, type ResourceMutationContext, type ResourceOwnedCurrent, type ResourceOwnedVersion } from "@onepix/application";
-import { resourceCatalogPageSchema, resourceChangesCursorSchema, resourceChangesPageSchema, resourceDefaultBindingSchema, resourceDefaultSlotSchema, resourceIdSchema, resourceIdentitySchema, resourceRevisionRefSchema, resourceScopeSchema, sha256Schema, styleProfileBodySchema } from "@onepix/domain";
+import { resourceCatalogPageSchema, resourceChangesCursorSchema, resourceChangesPageSchema, resourceDefaultBindingSchema, resourceDefaultSlotSchema, resourceIdSchema, resourceIdentitySchema, resourceRevisionRefSchema, resourceScopeSchema, sha256Schema, styleSourceBodySchema } from "@onepix/domain";
 import { skillBundlePathV2Schema } from "@onepix/skills";
 import { KnowledgeResourceOwner, knowledgeDocumentBodySchema, knowledgeEvidenceSchema, knowledgeResourceBodySchema, knowledgeSearchCursorSchema, knowledgeSearchInputSchema } from "./knowledge-owner.js";
 import { MemoryResourceOwner, memoryResourceBodySchema } from "./memory-owner.js";
@@ -112,7 +112,7 @@ export function createResourceToolkit(deps: ResourceToolkitDependencies | Resour
     return { ...utf8Page(page.bytes, page.offset, page.total_bytes), ref: input.ref, source: file.ref };
   });
   if (mutations) for (const kind of ["knowledge", "memory", "skill", "style"] as const) {
-    const body = { knowledge: knowledgeResourceBodySchema, memory: memoryResourceBodySchema, skill: skillResourceBodySchema, style: styleProfileBodySchema }[kind];
+    const body = { knowledge: knowledgeResourceBodySchema, memory: memoryResourceBodySchema, skill: skillResourceBodySchema, style: styleSourceBodySchema }[kind];
     add(`resources.${kind}.mutate`, `Create, update, clone, trash, restore, validate, enable or set a default ${kind}. System sources are read-only; clone them to a new custom ID. Use purpose creation when setting the automatic creator-context default for this kind; a null slot suppresses automatic selection. Read current revisions before edits. Saved content is separate from validation/preview readiness; pending is not usable.`, resourceMutationInputSchema(kind, body as z.ZodType), resourceMutationOutcomeSchema, async (input, ctx) => {
       if (!ctx.mutation) throw new ResourceOwnerError("scope_denied", "Resource mutation requires original host operation authority");
       return unwrapResource(await mutations[kind].mutate(ctx.mutation, input));
