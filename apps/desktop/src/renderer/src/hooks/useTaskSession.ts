@@ -2,10 +2,11 @@ import type {
   TaskSessionDetailViewV1,
   TaskSessionSubscriptionEventV1,
 } from "@onepix/contracts";
-import type { TaskSessionId } from "@onepix/domain";
+import { artifactRefSchema, type TaskSessionId } from "@onepix/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { TaskSessionApi } from "../../../preload/task-session-api.js";
+import type { OnePixApi } from "../../../preload/api.js";
 
 export type TaskSessionOperation =
   | "approving"
@@ -42,6 +43,7 @@ export function useTaskSession(
   api: TaskSessionApi,
   taskSessionId: TaskSessionId,
   utilityReady: boolean,
+  tasks?: Pick<OnePixApi["task"], "subscribe">,
 ): TaskSessionState {
   const [detail, setDetail] = useState<TaskSessionDetailViewV1 | undefined>(undefined);
   const [error, setError] = useState<TaskSessionState["error"]>(undefined);
@@ -207,6 +209,50 @@ export function useTaskSession(
       dispose();
     };
   }, [acceptSubscription, api, refresh, taskSessionId, utilityReady]);
+
+  const terminalRunIdentity = detail?.runs.filter(run => run.selected).map(run => run.task_id).join("|") ?? "";
+  useEffect(() => {
+    if (!utilityReady || !tasks?.subscribe) return;
+    let active = true;
+    const lifecycle = generation.current;
+    const timers = new Set<number>(), handled = new Set<string>();
+    const disposers: (() => void)[] = [];
+    for (const run of detailRef.current?.runs.filter(value => value.selected) ?? []) {
+      try {
+        disposers.push(tasks.subscribe(run.task_id, event => {
+          if (!active || event.event_type !== "completed" || handled.has(run.task_id)) return;
+          handled.add(run.task_id);
+          const output = event.output;
+          const parsed = artifactRefSchema.safeParse(output && typeof output === "object" && !Array.isArray(output) ? output.final_video : undefined);
+          const expected = parsed.success && parsed.data.kind === "video" && parsed.data.task_id === run.task_id ? parsed.data : undefined;
+          const deadline = Date.now() + 60_000;
+          let attempts = 0;
+          const current = () => active && generation.current === lifecycle && detailRef.current?.runs.some(value => value.selected && value.task_id === run.task_id);
+          const read = async (): Promise<void> => {
+            if (!current()) return;
+            if (Date.now() >= deadline) { setError({ code: "refresh_required", retryable: true }); return; }
+            attempts++;
+            try { await refreshComplete(); } catch { /* Retry reads only; the original execution is already terminal. */ }
+            if (!current()) return;
+            const latest = detailRef.current;
+            const completed = latest?.runs.some(value => value.selected && value.task_id === run.task_id && value.status === "completed");
+            const adopted = !expected || latest?.creation_document?.artifacts.some(artifact => {
+              const ref = artifactRefSchema.safeParse(artifact.content);
+              return ref.success && ref.data.task_id === expected.task_id && ref.data.id === expected.id && ref.data.digest === expected.digest && ref.data.kind === expected.kind;
+            });
+            if (completed && adopted) return;
+            refreshRequiredRef.current = true;
+            setRefreshRequired(true);
+            if (attempts >= 12 || Date.now() >= deadline) { setError({ code: "refresh_required", retryable: true }); return; }
+            const timer = window.setTimeout(() => { timers.delete(timer); void read(); }, Math.min(2000, deadline - Date.now()));
+            timers.add(timer);
+          };
+          void read();
+        }));
+      } catch { /* Existing session subscriptions still provide the primary view. */ }
+    }
+    return () => { active = false; for (const timer of timers) window.clearTimeout(timer); for (const dispose of disposers) dispose(); };
+  }, [refreshComplete, tasks, taskSessionId, terminalRunIdentity, utilityReady]);
 
   const run = useCallback(async (
     nextOperation: Exclude<TaskSessionOperation, "loading">,

@@ -32,7 +32,7 @@ export function TaskSessionRoute({
   readonly utilityReady: boolean;
 }): React.JSX.Element {
   const { t } = useI18n();
-  const state = useTaskSession(api.taskSession, taskSessionId, utilityReady);
+  const state = useTaskSession(api.taskSession, taskSessionId, utilityReady, api.task);
   const revision = state.detail?.revision;
   const publishedDetail = state.detail?.task_session_id === taskSessionId
     ? state.detail

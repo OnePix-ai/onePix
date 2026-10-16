@@ -311,7 +311,7 @@ function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpene
   readonly utilityReady: boolean;
 }) {
   const {t} = useI18n();
-  const state = useTaskSession(api.taskSession, taskSessionId, utilityReady);
+  const state = useTaskSession(api.taskSession, taskSessionId, utilityReady, api.task);
   const active = state.operation !== undefined || state.detail?.phase === "running" || state.detail?.phase === "planning";
   useEffect(() => {onActiveChange(active);}, [active, onActiveChange]);
   useEffect(() => () => onActiveChange(false), [onActiveChange]);

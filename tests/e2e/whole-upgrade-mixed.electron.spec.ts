@@ -6,7 +6,6 @@ import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {FsArtifactStore,FsTaskStore} from "@onepix/persistence";
 import {creationCompositionOutputSchema} from "@onepix/pipelines/creation-composition";
-import {artifactRefSchema} from "@onepix/domain";
 import {PNG} from "pngjs";
 import {FfmpegRuntimeResolver} from "@onepix/media/node";
 import {listenWholeUpgradeMixedModel} from "./fixtures/whole-upgrade-mixed-model.js";
@@ -46,17 +45,16 @@ test("fresh project mixed sources reach an actual one-minute current-form video"
     void record({received_at:Date.now(),sequence:event.sequence,timestamp:event.timestamp,observation:{task_session_id:detail.task_session_id,document_revision:detail.creation_document?.revision,runs:detail.runs.map(({task_id,status,selected,artifact_available})=>({task_id,status,selected,artifact_available})),artifacts:detail.creation_document?.artifacts.flatMap(artifact=>typeof artifact.content==="object"&&artifact.content!==null?[artifact.content]:[])??[]}}).catch(()=>undefined);
    });
   },id);
-  let completed:Awaited<ReturnType<typeof entry.detail>>|undefined;
-  await Promise.race([expect.poll(async()=>{
-   const d=await entry!.detail(id),selected=d.runs.find(run=>run.selected);
+  await Promise.race([expect.poll(()=>{
+   const selected=publication?.runs.find(run=>run.selected);
    if(selected?.status==="failed")throw Error(`Original media operation failed:${JSON.stringify(selected)}`);
    if(publicationCaptureError)throw publicationCaptureError;
-   const final=d.creation_document?.artifacts.flatMap(artifact=>{const parsed=artifactRefSchema.safeParse(artifact.content);return parsed.success?[parsed.data]:[];}).find(ref=>ref.kind==="video"&&ref.task_id===selected?.task_id);
-   // Completion includes original work adoption and subscription delivery. The
-   // 90-second media checks start only after the complete creation is published.
-   if(selected?.status==="completed"&&final&&matchesFinalPublication(publication,id,final)){completed=d;return "completed";}
-   return selected?.status==="completed"?"publishing":selected?.status;
-  },{timeout:remainingScenarioObservation(scenarioStarted,Date.now(),info.timeout,90000),intervals:[1000,3000]}).toBe("completed"),model.failure.then(error=>{throw error;})]);
+   const final=publication?.artifacts.find(ref=>ref.kind==="video"&&ref.task_id===selected?.task_id);
+   // Observe the actual UI subscription before reading detail: test polling must
+   // not perform the completion refresh that the current interface owns.
+   return Boolean(selected?.status==="completed"&&final&&matchesFinalPublication(publication,id,final));
+  },{timeout:remainingScenarioObservation(scenarioStarted,Date.now(),info.timeout,90000),intervals:[1000,3000]}).toBe(true),model.failure.then(error=>{throw error;})]);
+  const completed=await entry.detail(id);
   const postconditionsStarted=Date.now(),postconditionsMs=Math.min(90000,remainingScenarioObservation(scenarioStarted,postconditionsStarted,info.timeout,0));
   const postconditionsRemaining=()=>remainingScenarioObservation(postconditionsStarted,Date.now(),postconditionsMs,0);
   expect(completed?.project_id).toBe(registered.project_id);expect(completed?.creation_document?.brief.output).toMatchObject({width:1080,height:1920,fps:{numerator:30,denominator:1},duration_frames:1800});expect(completed?.creation_document?.shots).toHaveLength(3);expect(completed?.creation_document?.audio_tracks[0]).toMatchObject({role:"source",locked:true});expect(model.imports.size).toBe(3);expect(model.adopted.size).toBe(3);

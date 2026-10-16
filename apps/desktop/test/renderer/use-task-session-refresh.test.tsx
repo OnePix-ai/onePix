@@ -2,12 +2,14 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { TaskSessionDetailViewV1, TaskSessionSubscriptionEventV1 } from "@onepix/contracts";
-import { artifactRefSchema } from "@onepix/domain";
+import { artifactRefSchema, creationDocumentSchema } from "@onepix/domain";
+import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
+import type { OnePixApi, TaskEvent } from "../../src/preload/api.js";
 import type { TaskSessionApi } from "../../src/preload/task-session-api.js";
 import { useTaskSession } from "../../src/renderer/src/hooks/useTaskSession.js";
 
 const ID = `task_session_${"a".repeat(26)}`;
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 function detail(aggregate = 1): TaskSessionDetailViewV1 {
  return {
   schema_version: 1, task_session_id: ID, kind: "agent", revision: 1,
@@ -142,3 +144,78 @@ it.each(["preview", "confirmation", "pending artifacts", "confirmed artifacts"] 
   if (kind === "pending artifacts") expect(result.current.detail?.creation?.pending_review?.artifacts.items).toEqual([{ id: "caption-2", revision: 2 }]);
   if (kind === "confirmed artifacts") expect(result.current.detail?.creation?.confirmations.items[0]?.artifacts.items).toEqual([{ id: "caption-2", revision: 2 }]);
  });
+
+
+it("refreshes a terminal run until its exact final film is adopted without a session callback or repeated effects", async () => {
+ const task = `task_${"c".repeat(26)}` as const;
+ const final = artifactRefSchema.parse({ schema_version: 1, task_id: task, id: `art_${"d".repeat(26)}`, kind: "video", digest: "e".repeat(64) });
+ const initial = { ...detail(), runs: [{ task_id: task, ordinal: 1, selected: true, status: "running" as const, artifact_available: false, updated_at: detail().updated_at }] };
+ const pending = { ...detail(2), runs: [{ ...initial.runs[0]!, status: "completed" as const, artifact_available: true }] };
+ const work = creationFixture();
+ const completed = { ...pending, creation_document: creationDocumentSchema.parse({ ...work, id: "work", revision: 2, artifacts: [...work.artifacts, { id: "final", revision: 0, kind: "video", digest: final.digest, content: final, dependencies: [] }] }) };
+ const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(initial).mockResolvedValueOnce(pending).mockResolvedValue(completed);
+ const effect = vi.fn(async () => { throw Error("unexpected effect"); });
+ const api = { get, subscribe: () => () => undefined, send: effect, approve: effect, generate: effect } as unknown as TaskSessionApi;
+ let terminal!: (event: TaskEvent) => void;
+ const subscribe = vi.fn<OnePixApi["task"]["subscribe"]>((_id, listener) => { terminal = listener; return () => undefined; });
+ const tasks = { subscribe };
+ const { result } = renderHook(() => useTaskSession(api, ID, true, tasks));
+ await waitFor(() => expect(result.current.detail).toBeDefined());
+ expect(subscribe).toHaveBeenCalledWith(task, expect.any(Function));
+ vi.useFakeTimers();
+ const event: TaskEvent = { event_type: "completed", action: "Completed", progress: 1, output: { final_video: final } };
+ await act(async () => terminal(event));
+ expect(get).toHaveBeenCalledTimes(2);
+ await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+ expect(result.current.detail?.creation_document?.artifacts.at(-1)?.content).toEqual(final);
+ expect(get).toHaveBeenCalledTimes(3);
+ await act(async () => { terminal(event); await vi.advanceTimersByTimeAsync(10000); });
+ expect(get).toHaveBeenCalledTimes(3);
+ expect(effect).not.toHaveBeenCalled();
+});
+
+it("bounds terminal refreshes and preserves explicit read recovery when final adoption remains unavailable", async () => {
+ const task = `task_${"c".repeat(26)}` as const;
+ const final = artifactRefSchema.parse({ schema_version: 1, task_id: task, id: `art_${"d".repeat(26)}`, kind: "video", digest: "e".repeat(64) });
+ const current = { ...detail(), runs: [{ task_id: task, ordinal: 1, selected: true, status: "completed" as const, artifact_available: true, updated_at: detail().updated_at }] };
+ const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValue(current);
+ const effect = vi.fn(async () => current);
+ const api = { get, subscribe: () => () => undefined, send: effect } as unknown as TaskSessionApi;
+ let terminal!: (event: TaskEvent) => void;
+ const subscribe = vi.fn<OnePixApi["task"]["subscribe"]>((_id, listener) => { terminal = listener; return () => undefined; });
+ const tasks = { subscribe };
+ const { result } = renderHook(() => useTaskSession(api, ID, true, tasks));
+ await waitFor(() => expect(result.current.detail).toBeDefined());
+ expect(subscribe).toHaveBeenCalledWith(task, expect.any(Function));
+ vi.useFakeTimers();
+ await act(async () => { terminal({ event_type: "completed", action: "Completed", progress: 1, output: { final_video: final } }); await vi.runAllTimersAsync(); });
+ expect(get).toHaveBeenCalledTimes(13);
+ expect(result.current.error?.code).toBe("refresh_required");
+ await act(async () => { await result.current.run("sending", effect); });
+ expect(effect).not.toHaveBeenCalled();
+});
+
+it("stops an old terminal refresh when another task replaces the current view", async () => {
+ const task = `task_${"c".repeat(26)}` as const, nextId = `task_session_${"b".repeat(26)}` as const;
+ const final = artifactRefSchema.parse({ schema_version: 1, task_id: task, id: `art_${"d".repeat(26)}`, kind: "video", digest: "e".repeat(64) });
+ const initial = { ...detail(), runs: [{ task_id: task, ordinal: 1, selected: true, status: "running" as const, artifact_available: false, updated_at: detail().updated_at }] };
+ const blocked = deferred<TaskSessionDetailViewV1>();
+ const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(initial).mockImplementationOnce(() => blocked.promise).mockResolvedValue({ ...detail(), task_session_id: nextId });
+ const api = { get, subscribe: () => () => undefined } as unknown as TaskSessionApi;
+ const dispose = vi.fn();
+ let terminal!: (event: TaskEvent) => void;
+ const tasks = { subscribe: vi.fn<OnePixApi["task"]["subscribe"]>((_id, listener) => { terminal = listener; return dispose; }) };
+ const { result, rerender } = renderHook(({ id }) => useTaskSession(api, id, true, tasks), { initialProps: { id: ID } });
+ await waitFor(() => expect(result.current.detail).toBeDefined());
+ expect(tasks.subscribe).toHaveBeenCalledWith(task, expect.any(Function));
+ await act(async () => terminal({ event_type: "completed", action: "Completed", progress: 1, output: { final_video: final } }));
+ expect(get).toHaveBeenCalledTimes(2);
+ rerender({ id: nextId });
+ await waitFor(() => expect(result.current.detail?.task_session_id).toBe(nextId));
+ vi.useFakeTimers();
+ await act(async () => { blocked.resolve(detail(2)); await vi.advanceTimersByTimeAsync(10000); });
+ expect(get).toHaveBeenCalledTimes(3);
+ expect(result.current.detail?.task_session_id).toBe(nextId);
+ expect(dispose).toHaveBeenCalledTimes(1);
+ expect(vi.getTimerCount()).toBe(0);
+});
