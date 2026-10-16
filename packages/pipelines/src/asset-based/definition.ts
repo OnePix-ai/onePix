@@ -94,6 +94,7 @@ function buildOutput(contextValue: unknown): AssetBasedOutputV1 {
   return assetBasedOutputSchema.parse({
     duration_seconds: context.final_probe!.format.duration,
     final_video: context.final_video,
+    ...(context.composition?.style_effects?{style_effects:context.composition.style_effects}:{}),
     frame_count: context.storyboard!.frames.length,
     inventory: context.inventory,
     media_summary: context.final_probe,

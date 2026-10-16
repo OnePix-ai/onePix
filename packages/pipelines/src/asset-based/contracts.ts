@@ -311,6 +311,7 @@ export const assetBasedContextSchema: z.ZodType<AssetBasedContextV1> = z
   });
 
 export const assetBasedOutputSchema = z.object({
+  style_effects:styleLocalEffectsReportSchema.optional(),
   duration_seconds: z.number().finite().nonnegative(),
   final_video: videoArtifactSchema,
   frame_count: z.number().int().min(0).max(100),

@@ -63,3 +63,11 @@ it("describes every editable parameter family with units, consumer and local inv
   expect(effects.find(effect=>effect.path===path),path).toMatchObject({consumer:expect.any(String),unit:expect.any(String),invalidation:expect.any(String),evidence:expect.any(String)});
  }
 });
+
+it("resolves a bounded additional brand palette role without changing a preserved caption color",()=>{
+ const extended={...brand,spec:{...defaultStyleBrand,palette:["#AB1212"]}};
+ const selected={...layout,spec:{...defaultStyleLayout,caption:{...defaultStyleLayout.caption,text_color:"palette-0"}}};
+ const profile=materializeStyleSource(preset(),[{ref:ref("layout"),body:selected as typeof layout},{ref:ref("brand"),body:extended}],ref("preset"));
+ expect(profile.rules.caption.text_color).toBe("#AB1212");
+ expect(()=>materializeStyleSource(preset(),[{ref:ref("layout"),body:selected as typeof layout},{ref:ref("brand"),body:brand}],ref("preset"))).toThrow();
+});

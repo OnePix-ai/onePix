@@ -52,3 +52,23 @@ it("projects an accepted crossfade between unlocked still images without changin
  expect(applyResolvedStylePlan(protectedWork,plan).timeline.transitions).toEqual(protectedWork.timeline.transitions);
  expect(()=>buildResolvedStylePlan({...input,shots:[{id:"a",kind:"video",existing:false,locked:false},{id:"b",kind:"video",existing:false,locked:false}]},digest)).toThrow(/required/u);
 });
+
+it("summarizes executed mechanisms for the existing task status without claiming visual matching",async()=>{
+ const {summarizeStyleExecution}=await import("../src/creation/resolved-style-plan.js"),plan=buildResolvedStylePlan(fixture(),digest);
+ const effect=(path:string,mechanism:"local-render"|"prompt-guidance",execution:"applied"|"skipped")=>({path,mechanism,execution,importance:"preferred" as const,reason:"",visual_assessment:"not-assessed" as const});
+ const result=summarizeStyleExecution({schema_version:1,kind:"style-local-execution",root:plan.root,task_id:plan.task_id,plan_digest:plan.digest,composition_receipt:{schema_version:1,id:`res_${"a".repeat(26)}`,task_id:plan.task_id,digest:"a".repeat(64)},output:{schema_version:1,id:`art_${"a".repeat(26)}`,task_id:plan.task_id,kind:"video",digest:"b".repeat(64)},shots:[{shot_id:"a",effects:[effect("layout","local-render","applied"),effect("art.medium","prompt-guidance","applied"),effect("art.reference_images.0","prompt-guidance","skipped")]}],visual_assessment:"not-assessed"});
+ expect(result).toMatchObject({layout_shots:1,prompt_guidance_shots:1,skipped_effects:1,visual_assessment:"not-assessed",root:plan.root});
+ expect(JSON.stringify(result)).not.toContain("watercolor");
+});
+it("retains guidance when a content prompt includes only the style marker",()=>{
+ const plan=buildResolvedStylePlan(fixture(),digest),base=`Scene text\n\n[onePix style ${plan.digest}]\n`;
+ expect(compileStylePrompt(base,plan,"shot-1")).toContain("watercolor");
+});
+
+it("can resolve a retained V1 selection again without inventing new component overrides",async()=>{
+ const {source}=await import("../../resources/test/style-profile-fixture.js"),{pinnedStyleSelection}=await import("../src/creation/resolved-style-plan.js");
+ const legacy=source(),original=fixture(),input={...original,root:legacy.metadata.ref,neutral:legacy.metadata.ref,sources:[legacy],selection:{schema_version:1 as const,preset:{...legacy.metadata.ref,kind:"style" as const}}};
+ const plan=buildResolvedStylePlan(input,digest),retained=pinnedStyleSelection(plan);
+ expect(()=>buildResolvedStylePlan({...input,selection:retained},digest)).not.toThrow();
+ expect(retained.components).toBeUndefined();expect(retained.shots).toBeUndefined();
+});

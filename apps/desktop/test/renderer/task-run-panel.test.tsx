@@ -474,3 +474,11 @@ describe("TaskRunPanel", () => {
     await waitFor(() => expect(resume).toHaveBeenCalledWith("task_interrupted"));
   });
 });
+
+it("shows mechanism execution and unassessed visual quality in the existing result status area",async()=>{
+ const api={history:{get:async()=>({summary:{task_id:older.task_id,status:"completed",resumable:false,updated_at:older.updated_at},style_execution:{schema_version:1,root:{kind:"style",id:"preset",scope:{kind:"global"},revision:1,digest:"a".repeat(64)},layout_shots:3,prompt_guidance_shots:3,local_motion_shots:0,transition_boundaries:0,skipped_effects:1,pending_effects:0,visual_assessment:"not-assessed"}})},task:{}} as unknown as OnePixApi;
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><TaskRunPanel api={api} runs={[older]}/></LocaleProvider>);
+ expect(await screen.findByText("样式执行摘要")).toBeDefined();
+ expect(screen.getByText("文字指导已提交 · 镜头 · 3")).toBeDefined();
+ expect(screen.getByText("视觉风格达成度尚未评估。")).toBeDefined();
+});

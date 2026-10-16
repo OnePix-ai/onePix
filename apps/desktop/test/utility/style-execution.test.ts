@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
-import { artifactRefSchema, resourceRefSchema } from "@onepix/domain";
+import { relativeArtifactPathSchema,artifactRefSchema, resourceRefSchema } from "@onepix/domain";
 import { buildResolvedStylePlan, compileStylePrompt } from "@onepix/application";
 import { stylePlanInputFixture, stylePlanDigest } from "../../../../packages/application/test/style-plan-fixture.js";
 import { recordPipelineStyleExecution } from "../../../../packages/node-engine/src/internal/utility/composition/style-execution.js";
@@ -16,7 +16,7 @@ function fixture() {
   const reports: Record<string, unknown>[] = [];
   const options = { checkpoints: { load: async () => checkpoint }, tasks: { loadRun: async () => ({ task_id: input.task_id, status: "running" }) }, artifacts: { list: async () => [record], get: async () => bytes }, resources: { putJson: async (_task: string, value: Record<string, unknown>) => { reports.push(value); return resourceRefSchema.parse({ schema_version: 1, id: `res_${"r".repeat(26)}`, task_id: input.task_id, digest: stylePlanDigest(value) }); } } } as unknown as DesktopPipelineRunCompositionPortOptions;
   const request = { task_id: input.task_id, selection, prompt: compileStylePrompt("Two people in a cafe.", plan, "shot-1"), inputs: [], parameters: {}, correlation_id: `correlation_${"c".repeat(26)}`, width: 1080, height: 1920 };
-  return { options, checkpoint, plan, request, reports, call: { task_id: input.task_id, shot_id: "shot-1", plan_digest: plan.digest, request_kind: "image" as const, request, artifact } };
+  return { options, checkpoint, plan, request, reports, call: { task_id: input.task_id, shot_id: "shot-1", plan_digest: plan.digest, request_kind: "image" as const, request, artifact,publication:{path:relativeArtifactPathSchema.parse(record.path),size:record.size} } };
 }
 it("records the verified returned publication and actual request separately from visual assessment", async () => {
   const h = fixture();
@@ -43,7 +43,7 @@ it("records animation guidance using the original asset strategy and narration f
  const plan=buildResolvedStylePlan({...raw,shots:[{id:"shot-1",kind:"video",existing:false,locked:false}]},stylePlanDigest);
  const checkpoint={...h.checkpoint,original_request,request_sha256:raw.request_digest,context:{...h.checkpoint.context,resolved_style_plan:plan,storyboard:null,scenes:[{narrations:["First.","Second."]}],input:{animation:{mode:"provider",selection},authoring:undefined}}};
  const options={...h.options,checkpoints:{load:async()=>checkpoint},artifacts:{list:async()=>[{schema_version:1,task_id:h.call.task_id,kind:"video",path:"frames/video.mp4",sha256:digest,size:bytes.length,created_at:"2026-10-16T00:00:00Z"}],get:async()=>bytes}} as unknown as DesktopPipelineRunCompositionPortOptions;
- await recordPipelineStyleExecution(options,{...h.call,artifact,plan_digest:plan.digest,request_kind:"video",request:{...h.request,prompt:compileStylePrompt("First. Second.",plan,"shot-1"),parameters:{duration_seconds:2}}},new AbortController().signal);
+ await recordPipelineStyleExecution(options,{...h.call,artifact,publication:{path:relativeArtifactPathSchema.parse("frames/video.mp4"),size:bytes.length},plan_digest:plan.digest,request_kind:"video",request:{...h.request,prompt:compileStylePrompt("First. Second.",plan,"shot-1"),parameters:{duration_seconds:2}}},new AbortController().signal);
  expect(h.reports[0]).toMatchObject({artifact,visual_assessment:"not-assessed"});
 });
 
@@ -59,4 +59,21 @@ it("reports local execution only from a verified composition and leaves visual q
  expect(report.shots[0]?.effects).toContainEqual(expect.objectContaining({path:"layout",execution:"applied",mechanism:"local-render"}));
  expect(report.shots[0]?.effects).toContainEqual(expect.objectContaining({path:"art.medium",execution:"pending"}));
  expect(()=>localStyleExecutionReport(plan,{...document,style_selection:{schema_version:1}},result as unknown as Parameters<typeof localStyleExecutionReport>[2])).toThrow();
+});
+
+it("joins only the original generation receipt for the selected media and rejects a receipt for another artifact",async()=>{
+ const {readPipelineStyleExecution}=await import("../../../../packages/node-engine/src/internal/utility/composition/style-execution.js");
+ const h=fixture();await recordPipelineStyleExecution(h.options,h.call,new AbortController().signal);
+ const encoded=new TextEncoder().encode(JSON.stringify(h.reports[0])),ref=resourceRefSchema.parse({schema_version:1,id:`res_${"j".repeat(26)}`,task_id:h.call.task_id,digest:createHash("sha256").update(encoded).digest("hex")});
+ const options={...h.options,resources:{...h.options.resources,resolve:async()=>({reference:ref,mediaType:"application/json",size:encoded.length,bytes:encoded})}} as unknown as DesktopPipelineRunCompositionPortOptions;
+ expect((await readPipelineStyleExecution(options,ref,h.plan,"shot-1",h.call.artifact,new AbortController().signal)).effects).toContainEqual(expect.objectContaining({path:"art.medium",execution:"applied"}));
+ await expect(readPipelineStyleExecution(options,ref,h.plan,"shot-1",{...h.call.artifact,digest:"f".repeat(64)},new AbortController().signal)).rejects.toThrow();
+});
+
+it("binds execution to the returned publication when several shots have identical media bytes",async()=>{
+ const h=fixture(),records=await h.options.artifacts.list(h.call.task_id);
+ const options={...h.options,artifacts:{...h.options.artifacts,list:async()=>[...records,{...records[0]!,path:"frames/1/visual.png"}]}} as unknown as DesktopPipelineRunCompositionPortOptions;
+ const call={...h.call,publication:{path:records[0]!.path,size:records[0]!.size}};
+ await expect(recordPipelineStyleExecution(options,call,new AbortController().signal)).resolves.toBeDefined();
+ expect(h.reports[0]).toMatchObject({record:{path:"frames/0/visual.png"}});
 });

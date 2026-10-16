@@ -79,3 +79,5 @@ export { CreationResourceSourceReader, type CreationResourceSourceReaderOptions 
 export { creationResourceSourceSchema, creationResourceReadRequestSchema, creationResourceSourcePageSchema, type CreationResourceSource, type CreationResourceReadRequest, type CreationResourceSourcePage } from "@onepix/domain";
 
 export { skillEvaluationBindingSchema, skillEvaluationTaskParentSchema, skillEvaluationTaskRequestSchema, skillEvaluationTaskAdmissionSchema, type SkillEvaluationJournalBinding, type SkillEvaluationTaskRequest, type SkillEvaluationTaskAdmission, type SkillEvaluationTaskOwner, type SkillEvaluationTaskParentVerifier } from "./skill-evaluation-task.js";
+
+export {upgradeStyleSource} from "./style-profile-migration.js";

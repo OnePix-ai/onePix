@@ -311,3 +311,20 @@ it("accepts exact protected preparation as an authenticated retained settings ef
  expect(contracts.isSettingsResourceMutation({kind:"prepare_system",ref} as never)).toBe(true);
  expect(contracts.settingsResourceRequestSchema.safeParse({target:{kind:"workspace"},action:{kind:"prepare_system",ref,actor:"system"}}).success).toBe(false);
 });
+
+it("upgrades a custom preserved Style through the existing settings owner without changing its default or running a preview",async()=>{
+ const {mkdtemp}=await import("node:fs/promises"),{join,resolve}=await import("node:path");
+ const {createDesktopCreationResourceSources}=await import("../../src/utility/resources/sources.js"),{executeSettingsResource}=await import("../../src/utility/resources/settings-service.js");
+ const {StyleResourceOwner}=await import("@onepix/library-management"),{unwrapResource}=await import("@onepix/application"),{source}=await import("../../../../packages/resources/test/style-profile-fixture.js");
+ const root=await mkdtemp(join(activeRoot,"style-upgrade-"));await retainRoot(root);
+ const host=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
+ const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_settings_upgrade_seed",timestamp:"2026-10-16T00:00:00Z"};
+ let previews=0;
+ const style=new StyleResourceOwner({...host.ownerDependencies.style,files:host.files,bytesDigest:host.bytesDigest,validation:{validate:async()=>({state:"passed",issues:[]})},projections:{reconcile:async()=>{previews++;throw Error("Upgrade source validation cannot spend preview budget");}}});
+ const identity={kind:"style" as const,id:"custom.preserved",scope:context.task_scope};
+ const saved=unwrapResource(await style.mutate(context,{schema_version:1,action:"create",identity,fields:{name:"Preserved",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},body:source().body,reason:"Preserve source"}));
+ const ref=saved.receipt.resource_ref!,slot={kind:"style" as const,scope:context.task_scope,purpose:"creation"},before=await host.catalog.getDefault(context,slot);
+ const result=await executeSettingsResource({host,memory:{} as import("@onepix/library-management").MemoryResourceOwner,owners:{style,skill:{} as import("@onepix/library-management").SkillResourceOwner},context:{...context,operation_id:"resource_operation_settings_upgrade"},action:{kind:"upgrade_style",ref:{...ref,kind:"style"}},check:async()=>{}});
+ expect(result.kind).toBe("mutation");expect(unwrapResource(await style.get(context,identity))?.content.body).toMatchObject({schema_version:2,style_type:"preset"});
+ expect(await host.catalog.getDefault(context,slot)).toEqual(before);expect(previews).toBe(0);expect(unwrapResource(await style.readRevision(context,ref))?.body).toEqual(source().body);
+});

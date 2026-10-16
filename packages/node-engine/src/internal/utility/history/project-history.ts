@@ -1,5 +1,5 @@
 import {
-  actionTransferInputSchema,
+  styleLocalEffectsReportSchema,summarizeStyleExecution,actionTransferInputSchema,
   assetBasedInputSchema,
   digitalHumanInputSchema,
   imageToVideoInputSchema,
@@ -105,7 +105,10 @@ export function projectHistoryBundle(
     updated_at: normalizedUpdatedAt(bundle.run),
   });
 
-  return historyUtilityDetailSchema.parse({
+  const rawResult=bundle.metadata?.result;
+  const report=styleLocalEffectsReportSchema.safeParse(rawResult&&typeof rawResult==="object"&&!Array.isArray(rawResult)?rawResult.style_effects:undefined);
+  const styleExecution=report.success&&bundle.run.status==="completed"&&report.data.task_id===bundle.run.task_id&&report.data.output.task_id===bundle.run.task_id&&report.data.output.digest===finalMedia?.digest&&(report.data.root.scope.kind==="global"||report.data.root.scope.project_id===context.project_id)?summarizeStyleExecution(report.data):undefined;
+  return historyUtilityDetailSchema.parse({...(styleExecution?{style_execution:styleExecution}:{}),
     ...(creationPreset === undefined ? {} : { creation_preset: creationPreset }),
     delete_eligible: isTerminal,
     export_eligible: summary.export_available,

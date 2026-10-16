@@ -1,7 +1,9 @@
+import {z} from "zod";
+import {artifactRefSchema,resourceRefSchema} from "@onepix/domain";
 import {localStyleExecutionReport} from "./style-local-effects.js";
 import {resolvedStylePlanSchema} from "@onepix/application";
 import {retainedAudioSource,retainedAudioTargets} from "./retained-audio-sources.js";
-import { recordPipelineStyleExecution } from "./style-execution.js";
+import { readPipelineStyleExecution,recordPipelineStyleExecution } from "./style-execution.js";
 import {readSealedProductionPlan} from "./production-plan-owner.js";
 import {verifyFeedbackStoryboardSources} from "./phase-feedback-storyboard.js";
 import {feedbackStoryboardOwnerId} from "./phase-feedback-authority.js";
@@ -268,9 +270,22 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
       resolveBytes: async (ref, active) => { const source = owner.sources.find(source => same(source.artifact, ref)); return source ? verifiedCompositionBytes(this.options.artifacts, source.artifact, source.record, active) : preparedScenes?.resolveBytes(ref, active); },
     };
   }
-  #publication(owner: PipelineRunCompositionRecord, result: VerifiedCompositionPublication): FullPipelineCompositionPublication {
+  async #publication(owner: PipelineRunCompositionRecord, result: VerifiedCompositionPublication,signal:AbortSignal): Promise<FullPipelineCompositionPublication> {
     const plan=owner.phase.kind==="final"&&owner.checkpoint.context.resolved_style_plan?resolvedStylePlanSchema.parse(owner.checkpoint.context.resolved_style_plan):undefined;
-    return {...(plan?{style_effects:localStyleExecutionReport(plan,owner.document,result)}:{}), owner_id: owner.id, artifact: result.video.artifact, path: result.video.record.path, size: result.video.record.size, probe: result.video.probe, receipt_ref: result.receipt_ref, work_ref: result.binding.work_ref };
+    const report=plan?localStyleExecutionReport(plan,owner.document,result):undefined;
+    if(report&&plan){
+      const inventory=z.array(z.object({artifact:artifactRefSchema,frame_index:z.number().int().nullable(),style_receipt:resourceRefSchema.optional()}).passthrough()).parse(owner.checkpoint.context.inventory??[]);
+      for(const shot of report.shots){
+        const selected=owner.document.shots.find(value=>value.id===shot.shot_id)?.selected_visual;
+        const content=selected&&owner.document.artifacts.find(value=>value.id===selected.id&&value.revision===selected.revision)?.content;
+        const artifact=artifactRefSchema.safeParse(content);if(!artifact.success)continue;
+        const receipt=inventory.find(value=>value.style_receipt&&same(value.artifact,artifact.data))?.style_receipt;
+        if(!receipt||!plan.shots.find(value=>value.shot_id===shot.shot_id)?.guidance)continue;
+        const generation=await readPipelineStyleExecution(this.options,receipt,plan,shot.shot_id,artifact.data,signal);
+        shot.effects=shot.effects.map(effect=>generation.effects.find(actual=>actual.path===effect.path&&actual.mechanism==="prompt-guidance")??effect);
+      }
+    }
+    return {...(report?{style_effects:report}:{}), owner_id: owner.id, artifact: result.video.artifact, path: result.video.record.path, size: result.video.record.size, probe: result.video.probe, receipt_ref: result.receipt_ref, work_ref: result.binding.work_ref };
   }
   /** Restore only the authenticated immutable authored work of a completed producer. */
   async readCompletedWork(taskId: string, signal: AbortSignal) {
@@ -295,7 +310,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const execution=await this.#executions.lookup(intentOf(owner));
     if(!execution||execution.binding.owner_digest!==compositionDigest(owner)||!same(execution.binding.document,owner.document))throw Error("pipeline_storyboard_binding_mismatch");
     const common=new CompositionExecutionService({...this.options,store:this.#executions,authority:{resolve:async()=>{throw Error("storyboard_publication_is_readonly");}}});
-    return this.#publication(owner,await common.verifyPublished(execution.binding,terminal.receipt_ref,signal));
+    return this.#publication(owner,await common.verifyPublished(execution.binding,terminal.receipt_ref,signal),signal);
   }
   /** Authenticate an immutable retained storyboard input; this never grants producer effects. */
   async verifyRetainedStoryboardArtifact(sessionId: TaskSessionId, ref: ArtifactRef, signal: AbortSignal): Promise<boolean> {
@@ -378,7 +393,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const execution = await this.#executions.lookup(intentOf(owner));
     if (!execution || terminal.owner_digest !== compositionDigest(owner)) throw Error("pipeline_composition_original_terminal_missing");
     const common = new CompositionExecutionService({ ...this.options, store: this.#executions, authority: { resolve: async () => { throw Error("pipeline_publication_verification_is_readonly"); } } });
-    const verified = this.#publication(owner, await common.verifyPublished(execution.binding, terminal.receipt_ref, signal));
+    const verified = await this.#publication(owner, await common.verifyPublished(execution.binding, terminal.receipt_ref, signal),signal);
     if (!same(verified, request.publication)) throw Error("pipeline_composition_publication_mismatch");
   }
   async compose(request: FullPipelineCompositionRequest, signal: AbortSignal): Promise<FullPipelineCompositionPublication> {
@@ -396,12 +411,12 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if (terminal) {
       const original = await this.#executions.lookup(intent);
       if (!original || terminal.owner_digest !== compositionDigest(owner)) throw Error("pipeline_composition_original_terminal_missing");
-      return this.#publication(owner, await common.verifyPublished(original.binding, terminal.receipt_ref, signal));
+      return this.#publication(owner, await common.verifyPublished(original.binding, terminal.receipt_ref, signal),signal);
     }
     const result = await common.reconcile(intent, signal);
     if (result.status !== "ready") throw Error(`pipeline_composition_pending_${result.stage}_${result.reason}`);
     await this.#owners.complete({ schema_version: 1, id: owner.id, owner_digest: compositionDigest(owner), receipt_ref: result.receipt_ref });
-    return this.#publication(owner, result);
+    return this.#publication(owner, result,signal);
   }
 }
 

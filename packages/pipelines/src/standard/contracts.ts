@@ -320,6 +320,7 @@ export const standardContextSchema = z.object({
 });
 
 export const standardOutputSchema = z.object({
+  style_effects:styleLocalEffectsReportSchema.optional(),
   duration_seconds: z.number().finite().nonnegative(),
   final_video: videoArtifactRefSchema,
   frame_count: z.number().int().min(0).max(100),

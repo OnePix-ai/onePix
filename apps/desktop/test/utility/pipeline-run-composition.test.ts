@@ -104,6 +104,11 @@ it.each([{ styled: false, lostResponse: false, reusedSpeech: false }, { styled: 
         frame_index: 0, operation: "speech", path: speechRecord.path, size_bytes: speechRecord.size };
       context.inventory = [speech, ...context.inventory, { ...structuredClone(speech), frame_index: 1 }];
     }
+    if(styled){
+      const {buildResolvedStylePlan,applyResolvedStylePlan}=await import("@onepix/application"),source=styleSource();
+      const resolved_style_plan=buildResolvedStylePlan({task_id:taskId,request_digest:compositionDigest({schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:context.input}),scope:{kind:"global"},root:source.metadata.ref,selection:{schema_version:1,preset:{...source.metadata.ref,kind:"style"}},neutral:source.metadata.ref,sources:[source],shots:plan.document.shots.map(shot=>({id:shot.id,kind:"image",existing:true,locked:false}))},compositionDigest);
+      plan.document=applyResolvedStylePlan(plan.document,resolved_style_plan);Object.assign(context,{resolved_style_plan});
+    }
     await checkpoints.save({ schema_version: 1, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", request_sha256: compositionDigest({ schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input: context.input }), completed_stage: "produce_assets", next_stage: "post_production", context, updated_at: clock.now().toISOString(), external_task_refs: {} });
     let writes = 0, sourceReads = 0, firstProbeSourceReads: number | undefined;
     const options = { styleScenes, root, tasksRoot, utilityRoot: h.root, tasks, workspaces, checkpoints, resources, runtime: h.runtime, artifacts: {
@@ -148,6 +153,7 @@ it.each([{ styled: false, lostResponse: false, reusedSpeech: false }, { styled: 
       { ...ready, size: ready.size + 1 },
     ]) await expect(port.verifyPublication({ ...request, publication }, new AbortController().signal)).rejects.toThrow();
     await expect(port.verifyPublication({ ...request, document: { ...request.document, brief: { ...request.document.brief, objective: "tampered" } }, publication: ready }, new AbortController().signal)).rejects.toThrow();
+    if(styled)expect(ready.style_effects).toMatchObject({kind:"style-local-execution",root:styleSource().metadata.ref,shots:[{effects:expect.arrayContaining([expect.objectContaining({path:"layout",execution:"applied"})])}],visual_assessment:"not-assessed"});
     expect(ready.artifact.task_id).toBe(taskId); expect(ready.probe.streams).toEqual([expect.objectContaining({ codec_type: "video", width: styled ? 1080 : 160, height: styled ? 1920 : 90 })]); expect(writes).toBe(2);
     const owner = await new FilePipelineRunCompositionStore(root).get(ready.owner_id);
     expect(owner?.snapshots.models.map(model => model.model_id)).toEqual(["text", "analysis", "animation", "shot"]);

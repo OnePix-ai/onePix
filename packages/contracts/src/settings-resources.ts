@@ -25,7 +25,7 @@ const lifecycle = {
   expected_revision: revision,
   expected_state_revision: revision
 };
-export const settingsResourceActionSchema = z.discriminatedUnion("kind", [z.object({kind:z.literal("prepare_style_preview"),ref:resourceRevisionRefSchema.extend({kind:z.literal("style")}).strict(),sample:stylePreviewCaseSchema}).strict(),z.object({kind:z.literal("prepare_system"),ref:resourceRevisionRefSchema.extend({kind:z.enum(["style","knowledge"])}).strict()}).strict(),   z.object({
+export const settingsResourceActionSchema = z.discriminatedUnion("kind", [z.object({kind:z.literal("upgrade_style"),ref:resourceRevisionRefSchema.extend({kind:z.literal("style")}).strict()}).strict(),z.object({kind:z.literal("prepare_style_preview"),ref:resourceRevisionRefSchema.extend({kind:z.literal("style")}).strict(),sample:stylePreviewCaseSchema}).strict(),z.object({kind:z.literal("prepare_system"),ref:resourceRevisionRefSchema.extend({kind:z.enum(["style","knowledge"])}).strict()}).strict(),   z.object({
   kind: z.literal("list"),
   resource_kind: resourceKind,
   query: z.string().max(2048),
@@ -211,5 +211,5 @@ export type SettingsResourceRequest = z.infer<typeof settingsResourceRequestSche
 export type SettingsResourceAction = z.infer<typeof settingsResourceActionSchema>;
 export type SettingsResourceValue = z.infer<typeof settingsResourceValueSchema>;
 export function isSettingsResourceMutation(action: SettingsResourceAction): boolean {
-  return ["prepare_style_preview", "prepare_system", "save_memory", "save_collection", "save_document", "save_skill", "save_style", "lifecycle", "set_enabled", "clone", "restore_version", "set_default"].includes(action.kind);
+  return ["upgrade_style", "prepare_style_preview", "prepare_system", "save_memory", "save_collection", "save_document", "save_skill", "save_style", "lifecycle", "set_enabled", "clone", "restore_version", "set_default"].includes(action.kind);
 }

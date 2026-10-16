@@ -1,3 +1,4 @@
+import {StyleExecutionStatus} from "./StyleExecutionStatus.js";
 import type { HistoryDetailV1, TaskSessionRunSummaryV1 } from "@onepix/contracts";
 import type { TaskId } from "@onepix/domain";
 import { Archive, Download, RefreshCw } from "lucide-react";
@@ -275,6 +276,7 @@ export function TaskRunPanel({
           <div className={`history-status history-status--${detail.summary.status} task-status`}>
             {historyStatusLabel(detail.summary.status, t)}
           </div>
+          {detail.style_execution?<StyleExecutionStatus summary={detail.style_execution}/>:null}
           {(detail.warnings ?? []).length === 0 ? null : (
             <ul aria-label={t("tasks.activity.warnings")} className="task-warnings">
               {(detail.warnings ?? []).map((warning) => <li key={warning}>{warning}</li>)}

@@ -94,7 +94,7 @@ export class DesktopPipelineProducedOutput {
   const request=videoGenerationRequestSchema.parse({correlation_id:`correlation_${input.frame_index.toString(36).padStart(24,"0")}av`,height:input.height,width:input.width,inputs:copies.map((copy,index)=>({kind:index===0?"first_frame":"driving_audio",resource:copy.generation_resource})),parameters:{...parameters,duration_seconds:input.duration_seconds},prompt,selection:input.selection,task_id:input.task_id});
   const finish=async<T extends Published>(result:T,actual:VideoGenerationRequest|WorkflowSubmitRequest,kind:"video"|"workflow")=>{
     if(!style?.shots.find(value=>value.shot_id===shot.id)?.guidance)return result;
-    const style_receipt=await recordPipelineStyleExecution(this.options,{task_id:input.task_id,shot_id:shot.id,plan_digest:style.digest,request_kind:kind,request:actual,artifact:result.artifact},signal);
+    const style_receipt=await recordPipelineStyleExecution(this.options,{task_id:input.task_id,shot_id:shot.id,plan_digest:style.digest,request_kind:kind,request:actual,artifact:result.artifact,publication:{path:result.path,size:result.size}},signal);
     return {...result,style_receipt};
   };
   const admit=async()=>{

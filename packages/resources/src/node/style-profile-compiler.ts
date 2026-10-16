@@ -3,7 +3,7 @@ import { z } from "zod";
 import {
   artifactRefSchema, resourceIdSchema,
   sameResourceIdentity, styleLayoutRecipeSchema, styleSourceRevisionSchema,
-  materializeStyleSource, styleAssetDependencies, sameResourceRevision, findStyleComponent, defaultStyleLayout,
+  defaultStyleBrand,styleBrandColor,materializeStyleSource, styleAssetDependencies, sameResourceRevision, findStyleComponent, defaultStyleLayout,
   styleSlotsSchema, styleAssetBodySchema,
   styleRuleOverridesSchema, resolveStyleRules, taskIdSchema,
   type ResourceAttachmentRef, type ArtifactRef, type ResourceRevisionRef, type StyleLayoutRecipe,
@@ -119,6 +119,8 @@ export async function prepareStyleScene(
   if(original.body.schema_version===2&&original.body.style_type==="brand"&&layout){
     layout={...layout,decorations:[...layout.decorations,{id:"brand-preview-accent",kind:"line",region:{x:0.06,y:0.055,width:0.2,height:0.005},color:"accent",opacity:1,border_color:"accent",border_width_px:0,corner_radius_px:0,placement:"above-text"}]};
   }
+  const brand=effectiveBody.schema_version===2?(effectiveBody.style_type==="brand"?effectiveBody.spec:effectiveBody.style_type==="preset"&&effectiveBody.spec.brand?findStyleComponent(effectiveBody.spec.brand,"brand",snapshots).spec:undefined):undefined;
+  const color=(role:NonNullable<typeof layout>["title_color"])=>styleBrandColor({...brand??defaultStyleBrand,colors:rules.colors},role);
   const regions = layoutRegions(profile.body, scene, rules, layout?.mode === "fixed");
   const safeArea = captionSafeArea(scene, rules);
   if (scene.caption !== null && !contains(safeArea, regions.regions.caption!)) {
@@ -138,7 +140,7 @@ export async function prepareStyleScene(
       const x = Math.ceil(region.x * width), y = Math.ceil(region.y * height);
       const rect = { x, y, width: Math.floor((region.x + region.width) * width) - x, height: Math.floor((region.y + region.height) * height) - y };
       if (rect.width <= 0 || rect.height <= 0) throw new TypeError("Decoration has no visible pixels at this output size");
-      layers.push({ kind: "shape", id: `style_${scene.shot_id}_${item.id}`, rect, color: rules.colors[item.color], opacity: item.opacity, border_color: rules.colors[item.border_color], border_width_px: Math.round(item.border_width_px * scale), corner_radius_px: Math.min(Math.round(item.corner_radius_px * scale), Math.floor(Math.min(rect.width, rect.height) / 2)) });
+      layers.push({ kind: "shape", id: `style_${scene.shot_id}_${item.id}`, rect, color: color(item.color), opacity: item.opacity, border_color: color(item.border_color), border_width_px: Math.round(item.border_width_px * scale), corner_radius_px: Math.min(Math.round(item.corner_radius_px * scale), Math.floor(Math.min(rect.width, rect.height) / 2)) });
     }
   };
   decorations("below-media");
@@ -147,13 +149,13 @@ export async function prepareStyleScene(
       layers.push({ kind: "media" });
       decorations("above-media");
     } else if (scene[role] !== null) {
-      const textRules = role === "title" && layout ? { ...rules, colors: { ...rules.colors, ink: rules.colors[layout.title_color] } } : rules;
-      planes.push(await prepareTextPlane(profile, scene, textRules, loadedFonts, role, regions.regions[role]!, safeArea, layout ? layout.title_background === null ? "transparent" : rules.colors[layout.title_background] : undefined));
+      const textRules = role === "title" && layout ? { ...rules, colors: { ...rules.colors, ink: color(layout.title_color) } } : rules;
+      planes.push(await prepareTextPlane(profile, scene, textRules, loadedFonts, role, regions.regions[role]!, safeArea, layout ? layout.title_background === null ? "transparent" : color(layout.title_background) : undefined));
       layers.push({ kind: "text", role });
     }
   }
   decorations("above-text");
-  const brand=effectiveBody.schema_version===2?(effectiveBody.style_type==="brand"?effectiveBody.spec:effectiveBody.style_type==="preset"&&effectiveBody.spec.brand?findStyleComponent(effectiveBody.spec.brand,"brand",snapshots).spec:undefined):undefined;
+
   if(brand?.logo&&layout?.logo!==null){
     const file=brand.logo;
     const owner=effectiveBody.schema_version===2&&effectiveBody.style_type==="preset"?effectiveBody.spec.brand:original.metadata.ref;

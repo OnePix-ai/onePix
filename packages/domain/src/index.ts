@@ -294,7 +294,7 @@ export {memoryMessageEvidenceSchema,type MemoryMessageEvidence} from "./memory-m
 export {
   styleAssetBodySchema, styleSourceBodySchema, styleLayoutSpecSchema, styleBrandSpecSchema,
   styleSourceRevisionSchema, type StyleSourceRevision, type StyleRevisionRef,
-  stylePreviewCaseSchema, type StylePreviewCase, type StyleParameterEffect, styleArtSpecSchema, styleCameraSpecSchema, stylePresetSpecSchema, styleDecorationSchema,
+  styleExecutionSummarySchema,type StyleExecutionSummaryV1,styleBrandColor,stylePreviewCaseSchema, type StylePreviewCase, type StyleParameterEffect, styleArtSpecSchema, styleCameraSpecSchema, stylePresetSpecSchema, styleDecorationSchema,
   styleSelectionSchema, styleSlotsSchema, styleRevisionRefSchema, styleEffectPolicySchema,
   styleMechanismSchema, styleComponentTypes, defaultStyleLayout, defaultStyleBrand,
   styleAssetDependencies, styleSelectionReferences, assertStyleDependencyScope,

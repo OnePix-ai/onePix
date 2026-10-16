@@ -20,7 +20,7 @@ export interface FullPipelineCompositionPublication {
   readonly work_ref: ResourceRef;
 }
 export interface FullPipelineCompositionPort {
-  recordStyleExecution?(request: { readonly task_id: TaskId; readonly shot_id: string; readonly plan_digest: string; readonly request_kind: "image" | "video" | "workflow"; readonly request: unknown; readonly artifact: ArtifactRef }, signal: AbortSignal): Promise<ResourceRef>;
+  recordStyleExecution?(request: { readonly task_id: TaskId; readonly shot_id: string; readonly plan_digest: string; readonly request_kind: "image" | "video" | "workflow"; readonly request: unknown; readonly artifact: ArtifactRef;readonly publication:{readonly path:RelativeArtifactPath;readonly size:number} }, signal: AbortSignal): Promise<ResourceRef>;
   resolveStylePlan?(request: { readonly task_id: TaskId; readonly pipeline_id: "standard" | "asset-based"; readonly context: unknown; readonly shots: readonly { readonly id: string; readonly kind: "image" | "video" | "graphic"; readonly existing: boolean; readonly locked: boolean; readonly visual_motion?: import("@onepix/domain").CreationDocumentV1["shots"][number]["visual_motion"] }[] }, signal: AbortSignal): Promise<import("@onepix/application").ResolvedStylePlanV1>;
   prepare?(taskId: TaskId, signal: AbortSignal): Promise<{ readonly style: ResourceRevisionRef; readonly recipes?: readonly { readonly target_shot_id: string | null; readonly recipe: NonNullable<CreationDocumentV1["shots"][number]["recipe"]> }[] }>;
   materialize?(request: FullPipelineMaterializeRequest, signal: AbortSignal): Promise<FullPipelineMaterializedSource>;

@@ -23,5 +23,5 @@ export function localStyleExecutionReport(plan:ResolvedStylePlanV1,document:Crea
   }
   return {shot_id:shot.id,effects};
  });
- return styleLocalEffectsReportSchema.parse({schema_version:1,kind:"style-local-execution",task_id:plan.task_id,plan_digest:digest,composition_receipt:result.receipt_ref,output:result.video.artifact,shots,visual_assessment:"not-assessed"});
+ return styleLocalEffectsReportSchema.parse({schema_version:1,kind:"style-local-execution",root:plan.root,task_id:plan.task_id,plan_digest:digest,composition_receipt:result.receipt_ref,output:result.video.artifact,shots,visual_assessment:"not-assessed"});
 }

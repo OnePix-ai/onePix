@@ -2,7 +2,7 @@
 import { historyMediaDescriptorSchema, settingsResourceActionSchema, settingsResourceValueSchema, type SettingsResourceAction, type SettingsResourceValue } from "@onepix/contracts";
 import { ResourceOwnerError, requireOwnerScope, unwrapResource, type ResourceMutationContext, type ResourceOwnedCurrent } from "@onepix/application";
 import { sameResourceIdentity, sameResourceRevision, sameResourceScope, type ResourceIdentity } from "@onepix/domain";
-import { describeResource, readOwnedResourceBytes, styleRepresentativeManifestSchema, type KnowledgeDocumentBody, type MemoryResourceOwner, type MemoryResourceBody, type SkillResourceOwner, type StyleResourceOwner } from "@onepix/library-management";
+import { upgradeStyleSource,describeResource, readOwnedResourceBytes, styleRepresentativeManifestSchema, type KnowledgeDocumentBody, type MemoryResourceOwner, type MemoryResourceBody, type SkillResourceOwner, type StyleResourceOwner } from "@onepix/library-management";
 import { FileSkillEvaluationAttemptStore, type TaskResourceStore } from "@onepix/persistence";
 import { FileSettingsEffectControl, settingsEffectAdmissionDigest } from "./settings-effect-control.js";
 import { textSkillPreDemandIssues } from "./text-skill-evaluator.js";
@@ -50,6 +50,11 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
   };
   const scope = context.task_scope;
   switch (action.kind) {
+    case "upgrade_style":{
+      if(!input.owners?.style)throw new ResourceOwnerError("unsupported_capability","Style upgrade owner is unavailable");
+      const outcome=await upgradeStyleSource({owner:input.owners.style,context,ref:action.ref,digests:host.ownerDependencies.style.digests,isSystemId:(kind,id)=>host.inventory.isSystemId(kind,id),check});
+      return result({kind:"mutation",outcome});
+    }
     case "prepare_style_preview":{
       if(!input.previewCases)throw new ResourceOwnerError("unsupported_capability","Local preview case owner is unavailable");
       const prepared=await input.previewCases.prepare(context,action.ref,action.sample,input.previewSignal??new AbortController().signal,check);

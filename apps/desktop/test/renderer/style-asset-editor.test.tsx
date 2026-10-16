@@ -41,3 +41,11 @@ it("offers case and aspect selectors in the existing preview box and reads the c
  await waitFor(()=>expect(f.settings).toHaveBeenCalledWith(expect.objectContaining({action:expect.objectContaining({kind:"style_preview_media",sample:expect.objectContaining({id:"scene-long-zh",aspect:"16:9"})})})));
  expect(f.mutate).not.toHaveBeenCalled();expect(screen.getByTestId("style-preview-media")).toBeDefined();
 });
+
+it("offers a safe explicit upgrade for preserved custom sources inside the same detail form",async()=>{
+ const {source}=await import("../../../../packages/resources/test/style-profile-fixture.js");
+ const body=source().body,descriptor=resourceDescriptor("style.old","style","Preserved",0),mutate=vi.fn(async()=>true);
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><TypedResourceEditor kind="style" api={{settings:vi.fn()} as unknown as OnePixApi["taskResources"]} projects={[]} record={{descriptor,body}} scope={descriptor.ref.scope} busy={false} mutate={mutate} onSaved={()=>{}}/></LocaleProvider>);
+ fireEvent.click(await screen.findByRole("button",{name:"升级为可复用组件"}));
+ await waitFor(()=>expect(mutate).toHaveBeenCalledWith(descriptor.ref.scope,{kind:"upgrade_style",ref:descriptor.ref}));
+});

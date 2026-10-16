@@ -9,9 +9,11 @@ export type StylePreviewCase=z.infer<typeof stylePreviewCaseSchema>;
 const text = (max: number) => z.string().max(max).refine(value => new TextEncoder().encode(value).byteLength <= max);
 export const styleComponentTypes = ["layout", "brand", "art", "camera"] as const;
 export type StyleComponentType = typeof styleComponentTypes[number];
-export const styleColorRoleSchema = z.enum(["surface", "ink", "muted", "accent"]);
+export const styleColorRoleSchema = z.enum(["surface", "ink", "muted", "accent","palette-0","palette-1","palette-2","palette-3","palette-4","palette-5","palette-6","palette-7"]);
 export const styleRevisionRefSchema = resourceRevisionRefSchema.extend({ kind: z.literal("style") }).strict();
 export type StyleRevisionRef = z.infer<typeof styleRevisionRefSchema>;
+export const styleExecutionSummarySchema=z.object({schema_version:z.literal(1),root:styleRevisionRefSchema,layout_shots:z.number().int().min(0).max(64),prompt_guidance_shots:z.number().int().min(0).max(64),local_motion_shots:z.number().int().min(0).max(64),transition_boundaries:z.number().int().min(0).max(64),skipped_effects:z.number().int().min(0).max(2048),pending_effects:z.number().int().min(0).max(2048),visual_assessment:z.literal("not-assessed")}).strict();
+export type StyleExecutionSummaryV1=z.infer<typeof styleExecutionSummarySchema>;
 const image = resourceAttachmentRefSchema.refine(ref => ref.owner.kind === "style" && ["image/png", "image/jpeg", "image/webp"].includes(ref.media_type) && ref.byte_length > 0, "Style images require controlled image bytes");
 export const styleMechanismSchema = z.enum(["local-render", "local-motion", "prompt-guidance", "reference-conditioning", "native-parameter"]);
 export const styleEffectPolicySchema = z.object({ importance: z.enum(["required", "preferred"]), mechanisms: z.array(styleMechanismSchema).min(1).max(5).refine(values => new Set(values).size === values.length) }).strict();
@@ -29,6 +31,7 @@ export const styleLayoutSpecSchema = z.object({
   caption: styleCaptionRulesSchema.omit({ background: true, text_color: true }).extend({ background: styleColorRoleSchema.nullable(), text_color: styleColorRoleSchema }).strict(),
   title_color: styleColorRoleSchema, title_background: styleColorRoleSchema.nullable(),
   layout_recipes: z.array(styleLayoutRecipeSchema).max(16),
+  locked:z.array(z.enum(["composition","media","typography","caption"])).max(4).refine(values=>new Set(values).size===values.length).optional(),
   decorations: z.array(styleDecorationSchema).max(8),
   logo:z.object({region:styleRegionSchema,fit:z.enum(["contain","cover"]),opacity:z.number().min(0).max(1),corner_radius_px:z.number().int().min(0).max(64)}).strict().nullable().optional(),
 }).strict().superRefine((value, ctx) => {
@@ -43,6 +46,11 @@ export const styleBrandSpecSchema = z.object({
   generation_palette: z.boolean(),
 }).strict();
 export type StyleBrandSpecV1 = z.infer<typeof styleBrandSpecSchema>;
+export function styleBrandColor(brand:StyleBrandSpecV1,role:z.infer<typeof styleColorRoleSchema>):string {
+ if(role.startsWith("palette-")){const color=brand.palette[Number(role.slice(8))];if(!color)throw new TypeError(`Brand has no color for ${role}`);return color;}
+ return brand.colors[role as keyof typeof brand.colors];
+}
+
 export const styleArtSpecSchema = z.object({
   schema_version: z.literal(1), medium: z.enum(["photographic", "cinematic", "illustration", "2d-animation", "3d-animation", "watercolor", "ink", "unspecified"]),
   palette: text(512), texture: text(512), lighting: text(512), details: text(2048),
@@ -127,8 +135,8 @@ export function materializeStyleSource(raw: StyleSourceBody, sources: readonly S
   return styleProfileBodySchema.parse({
     schema_version: 1, description: body.description,
     guidance: { intent: { content_focus: "balanced", moods: [], use_cases: [] }, reference_images: [], motion: { amount: "unspecified", transition: "unspecified", rationale: "Generation effects are resolved separately from local rendering" } },
-    rules: { colors: brand.colors, fonts: brand.fonts, composition: layout.composition, media: layout.media, typography: layout.typography, caption: { ...layout.caption, background: layout.caption.background === null ? null : brand.colors[layout.caption.background], text_color: brand.colors[layout.caption.text_color] } },
-    locked_rules: brand.locked.filter((group): group is "fonts" | "colors" => group === "fonts" || group === "colors"), layout_recipes: layout.mode === "fixed" ? layout.layout_recipes : [],
+    rules: { colors: brand.colors, fonts: brand.fonts, composition: layout.composition, media: layout.media, typography: layout.typography, caption: { ...layout.caption, background: layout.caption.background === null ? null : styleBrandColor(brand,layout.caption.background), text_color: styleBrandColor(brand,layout.caption.text_color) } },
+    locked_rules: [...(layout.locked??[]),...brand.locked.filter((group): group is "fonts" | "colors" => group === "fonts" || group === "colors")], layout_recipes: layout.mode === "fixed" ? layout.layout_recipes : [],
   });
 }
 
@@ -173,7 +181,7 @@ export function styleParameterEffects(layout:StyleLayoutSpecV1):StyleParameterEf
  const generation=(path:string,unit:string,range:string,supported=true):StyleParameterEffect=>({path,unit,range,state:supported?"applicable":"unsupported",consumer:"style-request-compiler",mechanism:supported?"prompt-guidance":null,invalidation:"generation",reason:supported?"Only authorized new generation; existing footage is not redrawn":"No registered semantic adapter mapping",evidence:"Pinned plan, actual request digest and returned artifact receipt; visual similarity assessed separately",conflict:"Original model, locked references, request capacity, calls and budget"});
  return [
   ...(["accent","muted","ink","surface"] as const).map(role=>local(`brand.colors.${role}`,"sRGB hex","#000000–#FFFFFF","composition",uses(role)||role==="surface",uses(role)||role==="surface"?"Bound to scene pixels":"No layer uses this color role")),
-  local("layout.mode","enum","flow/fixed"),local("layout.composition.density","enum","compact/balanced/spacious","composition",layout.mode==="flow",layout.mode==="flow"?"Controls automatic layout spacing":"Fixed regions define their own spacing"),
+  local("layout.mode","enum","flow/fixed"),local("layout.locked","set","composition/media/typography/caption","selection"),local("layout.composition.density","enum","compact/balanced/spacious","composition",layout.mode==="flow",layout.mode==="flow"?"Controls automatic layout spacing":"Fixed regions define their own spacing"),
   local("layout.composition.text_align","enum","left/center/right","text-planes"),
   ...["fit","position","corner_radius_px"].map(key=>local(`layout.media.${key}`,key.endsWith("px")?"1080-width design px":"enum",key.endsWith("px")?"0–64":"cover/contain; center/top/bottom")),
   ...Object.keys(layout.typography).filter(key=>key!=="panel").map(key=>local(`layout.typography.${key}`,key.endsWith("px")?"1080-width design px":key.endsWith("em")?"em":"ratio/weight","Bounded by the typed typography schema","text-planes")),
@@ -184,7 +192,7 @@ export function styleParameterEffects(layout:StyleLayoutSpecV1):StyleParameterEf
   ...["region","color","opacity","border_width_px","border_color","corner_radius_px","placement","kind"].map(key=>local(`layout.decorations.*.${key}`,key==="opacity"?"ratio":key.endsWith("px")?"1080-width design px":key==="region"?"normalized region":"enum",key==="opacity"?"0–1":key==="border_width_px"?"0–16":key==="corner_radius_px"?"0–64":"At most 8 bounded decorations")),
   ...["region","fit","opacity","corner_radius_px"].map(key=>local(`layout.logo.${key}`,key==="region"?"normalized region":key==="opacity"?"ratio":key.endsWith("px")?"1080-width design px":"enum","One bounded Logo; layout null hides it","composition",layout.logo!==null,"Only used when the selected brand has a verified Logo")),
   local("brand.fonts","controlled WOFF/WOFF2","1–4 exact font refs","text-planes"),local("brand.logo","controlled PNG/JPEG/WebP","At most one owned Logo","composition",layout.logo!==null,"Original attachment copied into task and freshly decoded by media kernel"),
-  {...local("brand.palette","sRGB hex","0–8 reserved palette entries"),state:"not-applicable",mechanism:null,reason:"Only named color roles have local consumers"},
+  {...local("brand.palette","sRGB hex","0–8 additional palette roles"),state:layout.decorations.some(item=>item.color.startsWith("palette-")||item.border_color.startsWith("palette-"))||[layout.title_color,layout.title_background,layout.caption.background,layout.caption.text_color].some(role=>role?.startsWith("palette-"))?"applicable":"not-applicable",reason:"Used only by explicit palette-0 through palette-7 color roles"},
   generation("brand.generation_palette","boolean","Explicit color-intent opt-in"),local("brand.locked","set","colors/fonts/logo","selection"),
   ...["medium","palette","texture","lighting","details"].map(key=>generation(`art.${key}`,key==="medium"?"enum":"text","Typed UTF-8 field capacity")),generation("art.reference_images","controlled image refs","0–4",false),generation("art.native_preset","semantic preset ID","Registered adapter IDs only",false),
   ...["framing","angle","focal_intent","pacing"].map(key=>generation(`camera.${key}`,key==="focal_intent"?"text":"enum","Typed camera schema")),

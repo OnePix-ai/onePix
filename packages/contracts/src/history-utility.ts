@@ -1,3 +1,4 @@
+import {styleExecutionSummarySchema} from "@onepix/domain";
 import { z } from "zod";
 import {
   onePixErrorCodeSchema,
@@ -150,6 +151,7 @@ export const historyUtilityFrameSummarySchema = z.object({
 });
 
 export const historyUtilityDetailSchema = z.object({
+  style_execution:styleExecutionSummarySchema.optional(),
   creation_preset: taskCreationPresetSchema.optional(),
   delete_eligible: z.boolean(),
   export_eligible: z.boolean(),

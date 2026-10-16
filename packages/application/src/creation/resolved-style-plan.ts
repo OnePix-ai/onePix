@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { artifactRefSchema, resourceRefSchema, creationVisualMotionSchema, creationDocumentSchema, findStyleComponent, resolveStyleSelection, resourceRevisionRefSchema, resourceScopeSchema, sameResourceRevision, sha256Schema, styleSelectionSchema, styleSourceRevisionSchema, type StyleAssetBodyV2, type StyleSelection, type ResolvedStyleSlots, type CreationDocumentV1 } from "@onepix/domain";
+import { styleExecutionSummarySchema,artifactRefSchema, resourceRefSchema, creationVisualMotionSchema, creationDocumentSchema, findStyleComponent, resolveStyleSelection, resourceRevisionRefSchema, resourceScopeSchema, sameResourceRevision, sha256Schema, styleSelectionSchema, styleSourceRevisionSchema, type StyleAssetBodyV2, type StyleSelection, type ResolvedStyleSlots, type CreationDocumentV1 } from "@onepix/domain";
 import { requireOwnerScope } from "../resources/owner-service.js";
 
 export const styleEffectSchema = z.object({
@@ -8,9 +8,14 @@ export const styleEffectSchema = z.object({
   mechanism: z.enum(["local-render", "local-motion", "prompt-guidance", "reference-conditioning", "native-parameter"]).nullable(),
   reason: z.string().max(512), visual_assessment: z.enum(["not-assessed", "matches", "concern", "unavailable"]),
 }).strict();
-export const styleLocalEffectsReportSchema=z.object({schema_version:z.literal(1),kind:z.literal("style-local-execution"),task_id:z.string().min(1),plan_digest:sha256Schema,composition_receipt:resourceRefSchema,output:artifactRefSchema,
+export const styleLocalEffectsReportSchema=z.object({schema_version:z.literal(1),kind:z.literal("style-local-execution"),root:resourceRevisionRefSchema.refine(ref=>ref.kind==="style"),task_id:z.string().min(1),plan_digest:sha256Schema,composition_receipt:resourceRefSchema,output:artifactRefSchema,
  shots:z.array(z.object({shot_id:z.string(),effects:z.array(styleEffectSchema).max(32)}).strict()).max(64),visual_assessment:z.literal("not-assessed")}).strict();
 export type StyleLocalEffectsReport=z.infer<typeof styleLocalEffectsReportSchema>;
+export function summarizeStyleExecution(raw:unknown){
+ const report=styleLocalEffectsReportSchema.parse(raw),count=(path:string,mechanism:string)=>report.shots.filter(shot=>shot.effects.some(effect=>effect.execution==="applied"&&effect.mechanism===mechanism&&(path==="*"||effect.path===path))).length;
+ const effects=report.shots.flatMap(shot=>shot.effects);
+ return styleExecutionSummarySchema.parse({schema_version:1,root:report.root,layout_shots:count("layout","local-render"),prompt_guidance_shots:count("*","prompt-guidance"),local_motion_shots:count("camera.motion","local-motion"),transition_boundaries:count("camera.transition","local-render"),skipped_effects:effects.filter(effect=>["skipped","unsupported","not-applicable"].includes(effect.execution)).length,pending_effects:effects.filter(effect=>effect.execution==="pending").length,visual_assessment:"not-assessed"});
+}
 const shotInput = z.object({ id: z.string().min(1).max(128), kind: z.enum(["image", "video", "graphic"]), existing: z.boolean(), locked: z.boolean(), visual_motion: creationVisualMotionSchema.optional() }).strict();
 const slot = z.object({ ref: resourceRevisionRefSchema.nullable(), origin: z.enum(["shot", "task", "preset", "project-default", "global-default", "neutral"]) }).strict();
 const slots = z.object({ layout: slot, brand: slot, art: slot, camera: slot }).strict();
@@ -61,11 +66,11 @@ export function buildResolvedStylePlan(raw: z.input<typeof inputSchema>, digest:
     let transition:"cut"|"crossfade"|undefined;
     let visualMotion: z.infer<typeof creationVisualMotionSchema> | undefined;
     const add = (path: string, policy: { importance: "required" | "preferred"; mechanisms: readonly string[] }, supported: "prompt-guidance" | "local-motion" | "local-render" | null, text: string, reason = "") => {
-      const applicable = !shot.locked && (!shot.existing || supported === "local-motion"||supported==="local-render");
+      const applicable = !shot.locked && !(shot.kind==="graphic"&&supported==="prompt-guidance") && (!shot.existing || supported === "local-motion"||supported==="local-render");
       const mechanism = applicable && supported && policy.mechanisms.includes(supported) ? supported : null;
       if (applicable && mechanism === null && policy.importance === "required") throw new StyleEffectUnavailable(path, policy.mechanisms);
       effects.push({ path, importance: policy.importance, execution: !applicable ? "not-applicable" : mechanism ? "pending" : "skipped", mechanism,
-        reason: !applicable ? shot.locked ? "The original shot treatment is locked" : "Existing media has no authorized redraw" : mechanism ? reason : reason || "No registered semantic mapping supports an accepted mechanism", visual_assessment: "not-assessed" });
+        reason: !applicable ? shot.locked ? "The original shot treatment is locked" : shot.kind==="graphic"?"Local graphics have no registered image-generation style mapping":"Existing media has no authorized redraw" : mechanism ? reason : reason || "No registered semantic mapping supports an accepted mechanism", visual_assessment: "not-assessed" });
       if (mechanism === "prompt-guidance" && text) guidance.push(text);
       return mechanism;
     };
@@ -120,11 +125,12 @@ export function compileStylePrompt(base: string, plan: ResolvedStylePlanV1 | und
   const guidance = plan?.shots.find(shot => shot.shot_id === shotId)?.guidance;
   if (!guidance) return base;
   const marker = `\n\n[onePix style ${plan!.digest}]\n`;
-  const prompt = base.includes(marker) ? base : `${base}${marker}${guidance}`;
+  const prompt = base.includes(marker)&&base.endsWith(guidance) ? base : `${base}${marker}${guidance}`;
   if (prompt.length > 20_000 || new TextEncoder().encode(prompt).byteLength > 80_000) throw Error("Style guidance exceeds the model prompt capacity");
   return prompt;
 }
 export function stylePlanComponents(plan: ResolvedStylePlanV1, shotId: string): StyleSelection["components"] {
+  if(plan.sources.find(source=>sameResourceRevision(source.metadata.ref,plan.root))?.body.schema_version===1)return;
   const shot = plan.shots.find(shot => shot.shot_id === shotId);
   if (!shot) throw Error("Style plan has no original stable shot");
   return Object.fromEntries(Object.entries(shot.slots).map(([slot, value]) => [slot, value.ref ? { ...value.ref, kind: "style" } : null]));
@@ -145,6 +151,7 @@ export function applyResolvedStylePlan(document: CreationDocumentV1, plan: Resol
   return creationDocumentSchema.parse({ ...document,timeline:{...document.timeline,...(transitions.length?{transitions}:{})}, style_selection: pinnedStyleSelection(plan), resource_bindings: resolvedStyleResourceBindings(document.resource_bindings, plan) });
 }
 export function pinnedStyleSelection(plan: ResolvedStylePlanV1): StyleSelection {
+  if(plan.sources.find(source=>sameResourceRevision(source.metadata.ref,plan.root))?.body.schema_version===1)return {schema_version:1,preset:{...plan.root,kind:"style"}};
   const pins = Object.fromEntries(Object.entries(plan.task_slots).map(([key, value]) => [key, value.ref ? { ...value.ref, kind: "style" } : null]));
   return styleSelectionSchema.parse({ ...plan.selection, components: pins, shots: plan.shots.map(shot => ({ shot_id: shot.shot_id, components: stylePlanComponents(plan, shot.shot_id) })) });
 }

@@ -1023,3 +1023,14 @@ it("projects the exact completed creation output into history playback and refus
     expect((await service.get(taskId, SIGNAL)).final_media).toBeUndefined();
   }
 });
+
+it("projects style execution only for the final media of its original completed task",async()=>{
+ const {projectHistoryBundle}=await import("../src/utility/history/project-history.js");
+ const taskId="task_style_effect_history",taskRun=run(taskId,"standard","2026-10-16T00:00:00Z"),saved=metadata(taskId,{});
+ const report={schema_version:1,kind:"style-local-execution",root:{kind:"style",id:"preset",scope:{kind:"global"},revision:2,digest:"a".repeat(64)},task_id:taskId,plan_digest:"b".repeat(64),composition_receipt:{schema_version:1,id:`res_${"a".repeat(26)}`,task_id:taskId,digest:"b".repeat(64)},output:{schema_version:1,id:`art_${"a".repeat(26)}`,task_id:taskId,kind:"video",digest:"c".repeat(64)},shots:[{shot_id:"shot_1",effects:[{path:"layout",importance:"required",execution:"applied",mechanism:"local-render",reason:"Verified original composition",visual_assessment:"not-assessed"}]}],visual_assessment:"not-assessed"};
+ saved.result={style_effects:report};const value=bundle(taskRun,saved);
+ expect(projectHistoryBundle(value).style_execution).toMatchObject({layout_shots:1,visual_assessment:"not-assessed"});
+ report.output.digest="f".repeat(64);expect(projectHistoryBundle(value).style_execution).toBeUndefined();
+ report.output.digest="c".repeat(64);report.task_id="task_another";expect(projectHistoryBundle(value).style_execution).toBeUndefined();
+ report.task_id=taskId;report.root.kind="memory";expect(projectHistoryBundle(value).style_execution).toBeUndefined();
+});

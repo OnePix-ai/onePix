@@ -368,7 +368,7 @@ async function visualForFrame(
   const finish = async <T extends StandardPublishedArtifact>(published: T, request_kind: "image" | "video" | "workflow", request: unknown): Promise<T> => {
     if (!stylePlan?.shots.find(row => row.shot_id === shot.id)?.guidance) return published;
     if (!services.composition?.recordStyleExecution) throw Error("Style generation execution evidence owner is missing");
-    const style_receipt = await services.composition.recordStyleExecution({ task_id: context.task_id, shot_id: shot.id, plan_digest: stylePlan.digest, request_kind, request, artifact: published.artifact }, signal);
+    const style_receipt = await services.composition.recordStyleExecution({ task_id: context.task_id, shot_id: shot.id, plan_digest: stylePlan.digest, request_kind, request, artifact: published.artifact,publication:{path:published.path,size:published.size} }, signal);
     return { ...published, style_receipt };
   };
   const workflowContinuity=descriptor.execution==="workflow"?continuityWorkflowProjection(context,shot.id,descriptor.reference_inputs):undefined;

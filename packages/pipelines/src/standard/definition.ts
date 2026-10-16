@@ -95,6 +95,7 @@ function buildOutput(contextValue: unknown): StandardOutputV1 {
   return standardOutputSchema.parse({
     duration_seconds: context.final_probe.format.duration,
     final_video: context.final_video,
+    ...(context.composition?.style_effects?{style_effects:context.composition.style_effects}:{}),
     frame_count: storyboard.frames.length,
     inventory: context.inventory,
     media_summary: context.final_probe,

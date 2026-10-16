@@ -36,7 +36,7 @@ export class DesktopTaskResourceService {
     if(!this.dependencies.settingsEvidence)throw new ResourceOwnerError("recovery_required","Settings evidence host is unavailable");
     const memory=new MemoryResourceOwner({...host.ownerDependencies.memory,evidence:this.dependencies.settingsEvidence,publications:host.repositories.memory});
     const needsTypedOwner=isSettingsResourceMutation(input.action)&&(
-      input.action.kind==="save_skill"||input.action.kind==="save_style"||
+      input.action.kind==="upgrade_style"||input.action.kind==="save_skill"||input.action.kind==="save_style"||
       input.action.kind==="clone"&&["skill","style"].includes(input.action.source.kind)||
       "resource_kind" in input.action&&input.action.resource_kind!==undefined&&["skill","style"].includes(input.action.resource_kind)
     );
