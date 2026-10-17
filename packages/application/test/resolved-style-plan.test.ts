@@ -78,3 +78,19 @@ it("can resolve a retained V1 selection again without inventing new component ov
  expect(()=>buildResolvedStylePlan({...input,selection:retained},digest)).not.toThrow();
  expect(retained.components).toBeUndefined();expect(retained.shots).toBeUndefined();
 });
+
+it("recompiles a pinned V1 source when the shared editor submits an empty component selection",async()=>{
+ const {source}=await import("../../resources/test/style-profile-fixture.js"),{pinnedStyleSelection}=await import("../src/creation/resolved-style-plan.js");
+ const legacy=source(),original=fixture();
+ const plan=buildResolvedStylePlan({...original,root:legacy.metadata.ref,neutral:legacy.metadata.ref,sources:[legacy],selection:{schema_version:1,components:{},shots:[]}},digest);
+ expect(plan.root).toEqual(legacy.metadata.ref);
+ expect(plan.task_slots).toEqual({layout:{ref:legacy.metadata.ref,origin:"preset"},brand:{ref:null,origin:"preset"},art:{ref:null,origin:"preset"},camera:{ref:null,origin:"preset"}});
+ expect(plan.shots[0]!.slots.layout.ref).toEqual(legacy.metadata.ref);
+ expect(pinnedStyleSelection(plan)).toEqual({schema_version:1,preset:{...legacy.metadata.ref,kind:"style"}});
+});
+
+it.each(["reference","clear"] as const)("still refuses a meaningful %s component override on a pinned V1 source",async kind=>{
+ const {source}=await import("../../resources/test/style-profile-fixture.js");
+ const legacy=source(),original=fixture();
+ expect(()=>buildResolvedStylePlan({...original,root:legacy.metadata.ref,neutral:legacy.metadata.ref,sources:[legacy],selection:{schema_version:1,components:{layout:kind==="reference"?{...legacy.metadata.ref,kind:"style"}:null}}},digest)).toThrow("Upgrade the preserved V1 source before composing new style components");
+});

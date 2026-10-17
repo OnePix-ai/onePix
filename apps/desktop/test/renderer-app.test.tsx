@@ -1100,7 +1100,7 @@ it("lists current task sessions in the existing sidebar without reading prior hi
   workbench.unmount();
 });
 
-it("edits a manual work in the existing conversation surface without creating another task", async () => {
+it("edits a manual work through the shared editor and conversation surface without creating another task", async () => {
   const harness = createApiHarness(), id = `task_session_${"m".repeat(26)}`;
   let current = taskSessionDetailViewSchema.parse({
     schema_version: 1, task_session_id: id, kind: "manual", phase: "idle", display_title: "Original manual work", output_policy: "global",
@@ -1120,8 +1120,11 @@ it("edits a manual work in the existing conversation surface without creating an
   harness.api.agent.current = async () => ({availability: {available: true, capability_defaults: {}, planning_default: {model_id: "planning-model", profile_id: "provider_profile_01j00000000000000000000000", provider_id: "planning-provider"}, capability_catalog: [{alias: "Planning", capabilities: ["text"], supports_structured_json: true, model_display_name: "Planning model", model_id: "planning-model", profile_id: "provider_profile_01j00000000000000000000000", provider_display_name: "Planning provider", provider_id: "planning-provider"}]}, session: null});
   const workbench = renderWorkbench(harness);
   await userEvent.click(await screen.findByRole("button", {name: "Original manual work"}));
-  await userEvent.click(await screen.findByRole("button", {name: "Edit in conversation"}));
+  await userEvent.click(await screen.findByRole("button", {name: "Edit and generate again"}));
   const manual = await screen.findByRole("switch", {name: "Manual parameters"});
+  expect(manual.getAttribute("aria-checked")).toBe("true");
+  expect((await screen.findByRole("textbox", {name: "Motion prompt"}) as HTMLTextAreaElement).value).toBe("Original camera movement");
+  await userEvent.click(manual);
   expect(manual.getAttribute("aria-checked")).toBe("false");
   expect(await screen.findByRole("textbox", {name: "Message"})).toBeDefined();
   await waitFor(() => expect(screen.getAllByRole("button", {name: "Model settings"})).toHaveLength(1));

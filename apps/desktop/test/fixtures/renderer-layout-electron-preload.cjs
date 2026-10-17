@@ -227,7 +227,9 @@ contextBridge.exposeInMainWorld("onePix", {
     cancel: async () => {
       throw new Error("Agent unavailable in layout fixture");
     },
-    current: async () => ({
+    current: async () => process.argv.includes("--onepix-layout-agent-models")
+      ? ipcRenderer.invoke(providerFixtureChannel, { operation: "agentCurrent" })
+      : ({
       availability: { available: false, reason: "provider_unavailable" },
       session: null,
     }),

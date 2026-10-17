@@ -517,7 +517,6 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     const edit = page.getByRole("button", { name: "Edit and generate again", exact: true });
     await expect(edit).toHaveCount(1);
     await expect(edit).toBeVisible();
-    await expect(page.getByRole("button", { name: "Edit in conversation", exact: true })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "Content", exact: true })).toBeVisible();
     expect(await layoutSnapshot(page)).toEqual({
       activityInOutputPanel: false,

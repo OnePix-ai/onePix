@@ -32,8 +32,8 @@ it.each(["absent","unknown"] as const)("keeps ordinary context available for an 
  await expect(loadCreationResources({...boundary,purpose:"adoption"})).rejects.toThrow("original_renderer_outcome_unknown");
  // A historical adopted binding is never dropped merely because current readiness is unavailable.
  await expect(loadCreationResources({...boundary,purpose:"context",readinessCommitted:true})).rejects.toThrow("original_renderer_outcome_unknown");
- await expect(loadCreationResources({...boundary,purpose:"context",boundStyleRefs:[ref]})).rejects.toThrow("original_renderer_outcome_unknown");
- expect(preparations).toBe(4);expect(await store.get(binding)).toEqual(original);
+ expect(await loadCreationResources({...boundary,purpose:"context",boundStyleRefs:[ref]})).toEqual(context);
+ expect(preparations).toBe(3);expect(await store.get(binding)).toEqual(original);
 });
 async function fixture() {
  const root = await mkdtemp(join(tmpdir(), "onepix-creator-context-")); roots.push(root);

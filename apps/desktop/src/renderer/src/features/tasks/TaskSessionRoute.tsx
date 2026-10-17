@@ -121,9 +121,6 @@ export function TaskSessionRoute({
         <ManualTaskEditor
           api={api}
           detail={detail}
-          {...(onEditManual === undefined ? {} : {
-            onEditInConversation: (current: TaskSessionDetailViewV1) => editManual(current, "agent"),
-          })}
           {...(detail.manual_draft?.kind !== "batch" || detail.runs.at(-1) === undefined
             ? {}
             : {

@@ -522,7 +522,10 @@ function persistProviderProfiles() {
   fs.renameSync(temporaryPath, providerStatePath);
 }
 const webPreferences = Object.freeze({
-  additionalArguments: process.env.ONEPIX_LAYOUT_DURABLE_TASKS === "true" ? ["--onepix-layout-durable-tasks"] : [],
+  additionalArguments: [
+    ...(process.env.ONEPIX_LAYOUT_DURABLE_TASKS === "true" ? ["--onepix-layout-durable-tasks"] : []),
+    ...(process.env.ONEPIX_LAYOUT_AGENT_MODELS === "true" ? ["--onepix-layout-agent-models"] : []),
+  ],
   backgroundThrottling: false,
   contextIsolation: true,
   nodeIntegration: false,
@@ -1095,6 +1098,22 @@ ipcMain.handle(historyFixtureChannel, (_event, request) => {
 
 ipcMain.handle(providerFixtureChannel, (_event, request) => {
   switch (request?.operation) {
+    case "agentCurrent":
+      return {
+        availability: {
+          available: true,
+          capability_defaults: { text: fixtureCapabilitySelection },
+          capability_catalog: [{
+            ...fixtureCapabilitySelection,
+            alias: "Production",
+            capabilities: ["image", "speech", "text", "transcription", "video", "vision"],
+            model_display_name: "fixture",
+            provider_display_name: "Deterministic",
+          }],
+          planning_default: fixtureCapabilitySelection,
+        },
+        session: null,
+      };
     case "capabilityCatalog":
       return fixtureCapabilityCatalog;
     case "catalog":

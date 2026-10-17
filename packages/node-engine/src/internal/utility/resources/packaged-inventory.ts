@@ -163,9 +163,9 @@ export async function loadPackagedCreationResources(options: { readonly root: st
   const read = async (raw: ResourceRevisionRef) => {
     const ref = snapshotResourceOwnerInput(raw, resourceRevisionRefSchema), value = owned.get(key(ref));
     if (value && sameResourceRevision(value.content.metadata.ref, ref)) return overlay(value);
-    // Historical readability does not restore old availability or make it current.
+    // Exact current-policy evidence may prepare pinned work; it never changes the catalog head.
     const historical = historicalStyles.get(`${key(ref)}:${ref.revision}:${ref.digest}`);
-    return historical && sameResourceRevision(historical.content.metadata.ref, ref) ? structuredClone(historical) : undefined;
+    return historical && sameResourceRevision(historical.content.metadata.ref, ref) ? overlay(historical) : undefined;
   };
   const files = Object.freeze<ResourceAttachmentStore>({
     put: custom.put.bind(custom),

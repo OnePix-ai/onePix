@@ -14,7 +14,7 @@ import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { defaultRenderStyleIntent, defaultRenderStyleSpec, styleProfileBodySchema } from "@onepix/domain";
 import { describeResource, skillResourceBodySchema } from "@onepix/library-management";
 import { resourceDescriptor } from "./task-resource-fixtures.js";
-import { taskResourceResultSchema, taskSessionDetailViewSchema, taskSessionPageViewSchema } from "@onepix/contracts";
+import { agentCurrentSessionValueSchema, taskResourceResultSchema, taskSessionDetailViewSchema, taskSessionPageViewSchema } from "@onepix/contracts";
 import { createTranslate } from "../src/renderer/src/localization/core.js";
 
 const projectRequire = createRequire(import.meta.url);
@@ -323,7 +323,7 @@ async function closeRuntime(runtime: LayoutRuntime | undefined): Promise<void> {
   }
 }
 
-async function launchRuntime(width: number, height: number, durableTasks = false, conversationDetail?: unknown): Promise<LayoutRuntime> {
+async function launchRuntime(width: number, height: number, durableTasks = false, conversationDetail?: unknown, agentModels = false): Promise<LayoutRuntime> {
   if (conversationDetail) conversationDetail = taskSessionDetailViewSchema.parse(conversationDetail);
   const userDataDirectory = await mkdtemp(join(tmpdir(), "onepix-renderer-layout-"));
   let application: ElectronApplication | undefined;
@@ -333,11 +333,14 @@ async function launchRuntime(width: number, height: number, durableTasks = false
       chromiumSandbox: true,
       cwd: desktopRoot,
       executablePath: electronExecutable,
-      env: { ...process.env, ONEPIX_LAYOUT_RESOURCES: JSON.stringify(layoutResources), ONEPIX_LAYOUT_DURABLE_TASKS: String(durableTasks), ...(conversationDetail ? {ONEPIX_LAYOUT_CONVERSATION_DETAIL: JSON.stringify(conversationDetail)} : {}) },
+      env: { ...process.env, ONEPIX_LAYOUT_RESOURCES: JSON.stringify(layoutResources), ONEPIX_LAYOUT_DURABLE_TASKS: String(durableTasks), ONEPIX_LAYOUT_AGENT_MODELS: String(agentModels), ...(conversationDetail ? {ONEPIX_LAYOUT_CONVERSATION_DETAIL: JSON.stringify(conversationDetail)} : {}) },
       timeout: electronLaunchTimeout,
     });
     const page = await application.firstWindow({ timeout: electronLaunchTimeout });
     await page.waitForLoadState("domcontentloaded");
+    if (agentModels) {
+      agentCurrentSessionValueSchema.parse(await page.evaluate(() => window.onePix.agent.current()));
+    }
     // Validate the same responses the real preload decodes, on the trusted test
     // side. The renderer fixture cannot silently accept obsolete shapes.
     for (const record of layoutResources) {
@@ -394,6 +397,47 @@ async function navigateCentralSurface(
     await expect.poll(() => page.locator("main").getAttribute("data-layout"))
       .toBe("compact");
   }
+}
+
+function conversationLayoutDetail() {
+  const id = `task_session_${"c".repeat(26)}`;
+  return taskSessionDetailViewSchema.parse({
+    schema_version: 1,
+    task_session_id: id,
+    display_title: "Conversation layout fixture",
+    kind: "agent",
+    phase: "conversing",
+    revision: 1,
+    output_policy: "global",
+    created_at: "2026-09-02T00:00:00Z",
+    updated_at: "2026-09-02T00:00:00Z",
+    agent_attempt_ids: [],
+    conversation: Array.from({ length: 40 }, (_, sequence) => ({
+      schema_version: 1,
+      task_session_id: id,
+      event_id: `task_session_event_${String(sequence).padStart(26, "0")}`,
+      sequence,
+      timestamp: "2026-09-02T00:00:00Z",
+      payload: sequence % 2 === 0
+        ? { type: "user.message", message: `Feedback ${sequence}` }
+        : { type: "assistant.reply", message: `Reply ${sequence}`, decision: "continue", rolling_summary: "Summary", rolling_summary_revision: sequence },
+    })),
+    runs: [],
+    agent_composition: { schema_version: 2, source_selections: { knowledge: [], skills: [] } },
+    creation: {
+      schema_version: 1,
+      task_session_id: id,
+      creation_id: "layout_work",
+      aggregate_revision: 1,
+      document_revision: 1,
+      current_stage: "brief",
+      current_mode: "interactive",
+      phase: "working",
+      recoverable_status: { code: "ready_to_continue", label: "Ready to continue" },
+      artifact_previews: { items: [], offset: 0, total_count: 0 },
+      confirmations: { items: [], offset: 0, total_count: 0 },
+    },
+  });
 }
 
 async function overlappingRects(
@@ -600,6 +644,140 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(geometry.width).toBeLessThanOrEqual(1_040);
       expect(geometry.leftInset).toBeGreaterThan(0);
       expect(Math.abs(geometry.leftInset - geometry.rightInset)).toBeLessThanOrEqual(1);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it.each(["new task", "conversation"] as const)("keeps the unfocused $0 composer textarea outlined in both themes", async (surface) => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(900, 600, true, conversationLayoutDetail(), true);
+      const { page } = runtime;
+      if (surface === "new task") await navigateCentralSurface(runtime, "New task", 900, 600);
+      else await page.getByRole("button", { exact: true, name: "Conversation layout fixture" }).click();
+      const textarea = page.locator(".agent-composer textarea");
+      await textarea.scrollIntoViewIfNeeded();
+      for (const [theme, color] of [["light", "rgb(216, 223, 220)"], ["dark", "rgb(53, 64, 61)"]] as const) {
+        await page.emulateMedia({ colorScheme: theme });
+        await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
+        const border = await textarea.evaluate(input => {
+          const style = getComputedStyle(input);
+          return {
+            focused: document.activeElement === input,
+            width: style.borderTopWidth,
+            style: style.borderTopStyle,
+            color: style.borderTopColor,
+            height: input.getBoundingClientRect().height,
+          };
+        });
+        expect(border).toEqual({ focused: false, width: "1px", style: "solid", color, height: 64 });
+      }
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it("uses the same chevron graphic for task and model settings", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(900, 800, true, conversationLayoutDetail(), true);
+      const { page } = runtime;
+      await page.getByRole("button", { exact: true, name: "Conversation layout fixture" }).click();
+      await page.getByRole("button", { exact: true, name: "Model settings" }).waitFor();
+      const summary = page.locator(".task-settings-disclosure > summary");
+      const graphic = await summary.evaluate(element => {
+        const taskIcon = element.querySelector<SVGElement>(".collapsible-settings__chevron");
+        const modelIcon = document.querySelector<SVGElement>(".agent-model-settings__chevron")!;
+        return taskIcon === null ? null : {
+          width: taskIcon.getBoundingClientRect().width,
+          height: taskIcon.getBoundingClientRect().height,
+          sameGraphic: taskIcon.innerHTML === modelIcon.innerHTML,
+          textMarker: getComputedStyle(element, "::after").content,
+        };
+      });
+      expect(graphic).toEqual({ width: 16, height: 16, sameGraphic: true, textMarker: "none" });
+      await summary.click();
+      await expect.poll(() => summary.locator(".collapsible-settings__chevron").evaluate(icon => getComputedStyle(icon).transform))
+        .toBe("matrix(-1, 0, 0, -1, 0, 0)");
+      await summary.click();
+      await expect.poll(() => summary.locator(".collapsible-settings__chevron").evaluate(icon => getComputedStyle(icon).transform))
+        .toBe("none");
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it.each([
+    { surface: "new task", width: 390 },
+    { surface: "new task", width: 900 },
+    { surface: "conversation", width: 390 },
+    { surface: "conversation", width: 900 },
+  ] as const)("scrolls to every expanded model setting in the $surface composer at $width x 500", async ({ surface, width }) => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(Math.max(width, 800), 500, true, conversationLayoutDetail(), true);
+      const { page } = runtime;
+      if (surface === "new task") await navigateCentralSurface(runtime, "New task", width, 500);
+      else {
+        await page.getByRole("button", { exact: true, name: "Conversation layout fixture" }).click();
+        await page.setViewportSize({ width, height: 500 });
+        await page.locator(".task-settings-disclosure > summary").click();
+      }
+      await page.getByRole("button", { exact: true, name: "Model settings" }).click();
+      const lastModel = page.getByRole("combobox", { exact: true, name: "Transcription" });
+      // Begin at the model summary, as when scrolling down from the message.
+      // Wheel in the exposed panel must also reveal fields below the outer
+      // composer viewport, without requiring the user to find a second gutter.
+      const pointer = await page.locator(".agent-composer__body").evaluate(body => {
+        const model = body.querySelector<HTMLElement>(".agent-model-settings")!;
+        body.scrollTop += model.getBoundingClientRect().top - body.getBoundingClientRect().top;
+        const fields = model.querySelector<HTMLElement>(".agent-model-settings__fields")!;
+        const panel = fields.getBoundingClientRect();
+        const viewport = body.getBoundingClientRect();
+        return { x: panel.left + panel.width / 2, y: Math.max(viewport.top, panel.top) + 8, scrollTop: body.scrollTop + fields.scrollTop };
+      });
+      await page.mouse.move(pointer.x, pointer.y);
+      await page.mouse.wheel(0, 10_000);
+      await expect.poll(() => page.locator(".agent-composer__body").evaluate(body => {
+        const fields = body.querySelector<HTMLElement>(".agent-model-settings__fields")!;
+        return body.scrollTop + fields.scrollTop;
+      })).toBeGreaterThan(pointer.scrollTop);
+      const geometry = await page.evaluate(() => {
+        const composer = document.querySelector<HTMLElement>(".agent-composer")!;
+        const body = composer.querySelector<HTMLElement>(".agent-composer__body")!;
+        const fields = composer.querySelector<HTMLElement>(".agent-model-settings__fields")!;
+        const model = composer.querySelector<HTMLElement>(".agent-model-settings")!;
+        const last = fields.querySelector<HTMLElement>("label:last-child select")!;
+        const footer = composer.querySelector<HTMLElement>(".agent-planning-actions")!;
+        const atCenter = (element: HTMLElement) => {
+          const rect = element.getBoundingClientRect();
+          return element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+        };
+        return {
+          ancestors: [composer, body, model, fields].map(element => ({ className: element.className, height: element.clientHeight, scrollHeight: element.scrollHeight, scrollTop: element.scrollTop, top: element.getBoundingClientRect().top, bottom: element.getBoundingClientRect().bottom })),
+          lastModelHeight: last.getBoundingClientRect().height,
+          lastModelReachable: atCenter(last) && [composer, body, model, fields].every(element => {
+            const outer = element.getBoundingClientRect();
+            const inner = last.getBoundingClientRect();
+            return inner.top >= outer.top && inner.bottom <= outer.bottom;
+          }),
+          footerReachable: atCenter(footer),
+          footerInViewport: footer.getBoundingClientRect().bottom <= innerHeight,
+          modelFieldsOverflow: fields.scrollWidth > fields.clientWidth,
+          composerOverflow: composer.scrollWidth > composer.clientWidth,
+          documentOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      });
+      expect(geometry.lastModelReachable, JSON.stringify(geometry)).toBe(true);
+      expect(geometry.lastModelHeight).toBe(38);
+      expect(geometry.footerReachable).toBe(true);
+      expect(geometry.footerInViewport).toBe(true);
+      expect(geometry.modelFieldsOverflow).toBe(false);
+      expect(geometry.composerOverflow).toBe(false);
+      expect(geometry.documentOverflow).toBe(false);
+      await lastModel.focus();
+      expect(await lastModel.evaluate(model => document.activeElement === model)).toBe(true);
     } finally {
       await closeRuntime(runtime);
     }

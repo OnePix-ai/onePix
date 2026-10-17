@@ -12,7 +12,6 @@ export function ManualTaskEditor({
   api,
   detail,
   onCancelLatestRun,
-  onEditInConversation,
   onEditAndRerun,
   operation,
   run,
@@ -23,7 +22,6 @@ export function ManualTaskEditor({
     detail: TaskSessionDetailViewV1,
   ) => Promise<TaskSessionDetailViewV1>;
   readonly onEditAndRerun?: (detail: TaskSessionDetailViewV1) => void | Promise<void>;
-  readonly onEditInConversation?: (detail: TaskSessionDetailViewV1) => void | Promise<void>;
   readonly operation?: TaskSessionOperation;
   readonly run: (
     operation: Exclude<TaskSessionOperation, "loading">,
@@ -61,12 +59,6 @@ export function ManualTaskEditor({
       </label>
       <p className="quiet-text">{t("creation.directCost")}</p>
       <div className="task-session-composer-actions">
-        {onEditInConversation === undefined || detail.creation === undefined ? null : (
-          <button className="secondary-button" disabled={operation !== undefined || detail.phase === "running"}
-            onClick={() => void editSavedDraft(onEditInConversation)} type="button">
-            {t("taskSession.manual.conversationEdit")}
-          </button>
-        )}
         {detail.phase !== "running" ? null : (
           <button
             className="secondary-button secondary-button--danger"

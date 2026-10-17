@@ -1,7 +1,7 @@
 import {ResourceSelectionResolver} from "@onepix/library-management";
 import {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
-import {currentTaskComposition,taskSessionSchema,styleSelectionReferences,type ResourceRevisionRef} from "@onepix/domain";
-import { loadCreationResources, resolveCreationStylePins, type CreationResourceBoundary } from "../task-session/creation-resources.js";
+import {currentTaskComposition,taskSessionSchema,styleSelectionReferences,sameResourceRevision,type ResourceRevisionRef} from "@onepix/domain";
+import { creationStyleBindingsFromIntent,loadCreationResources, resolveCreationStylePins, type CreationResourceBoundary } from "../task-session/creation-resources.js";
 import type { TaskSessionV1 } from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionService, type CreationSessionV1, type TaskSessionStore } from "@onepix/application";
@@ -75,8 +75,10 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
         ...(admitted?{readiness:admitted.intent,readinessCommitted:admitted.adopted,prepareResource:async(ref:ResourceRevisionRef)=>{
           await admitted.check();
           const host=await sources();if(!host.inventory.isSystemId(ref.kind,ref.id))return;
-          await options.preparation![admitted.adopted?"verify":"prepare"]({kind:"creator",task_session_id:task.task_session_id,owner:admitted.owner,metadata_digest:digest(task),ref},{actor:"agent",task_scope:task.project_id?{kind:"project",project_id:task.project_id}:{kind:"global"},allow_global:true},signal,admitted.check);
+          if(ref.kind==="style"&&(!admitted.intent||!creationStyleBindingsFromIntent(admitted.intent).some(binding=>[binding.ref,...(binding.dependencies??[])].some(pin=>sameResourceRevision(pin,ref)))))throw Error("creation_style_preparation_pin_mismatch");
+          await options.preparation![admitted.adopted&&boundary.purpose!=="selection"?"verify":"prepare"]({kind:"creator",task_session_id:task.task_session_id,owner:admitted.owner,metadata_digest:digest(task),ref},{actor:"agent",task_scope:task.project_id?{kind:"project",project_id:task.project_id}:{kind:"global"},allow_global:true},signal,admitted.check);
           await admitted.check();
+          return ref.kind==="style";
         }}:{}) });
     },
     async recheck(rawTask:TaskSessionV1,boundary:CreationResourceBoundary){
@@ -86,7 +88,10 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
       const context={actor:"agent" as const,task_scope:task.project_id?{kind:"project" as const,project_id:task.project_id}:{kind:"global" as const},allow_global:true},resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
       await admitted.check();
       if(!admitted.adopted)for(const choice of admitted.intent?.choices??[])unwrapResource(await resolver.recheck(context,choice.observation));
-      for(const ref of [...(admitted.intent?.choices??[]).flatMap(choice=>choice.observation.selection?[choice.observation.selection.ref]:[]),...(admitted.intent?.rendering_fallback?[admitted.intent.rendering_fallback]:[])])unwrapResource(await resolver.resolve(context,{kind:"exact",ref}));
+      for(const ref of [...(admitted.intent?.choices??[]).flatMap(choice=>choice.observation.selection?[choice.observation.selection.ref]:[]),...(admitted.intent?.rendering_fallback?[admitted.intent.rendering_fallback]:[])]){
+        if(ref.kind==="style"&&host.inventory.isSystemId(ref.kind,ref.id))await options.preparation.verify({kind:"creator",task_session_id:task.task_session_id,owner:admitted.owner,metadata_digest:digest(task),ref},context,signal,admitted.check);
+        else unwrapResource(await resolver.resolve(context,{kind:"exact",ref}));
+      }
       await admitted.check();signal.throwIfAborted();
     },
     async commands(session: CreationSessionV1) {

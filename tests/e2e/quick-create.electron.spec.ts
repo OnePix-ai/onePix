@@ -772,7 +772,9 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
 });
 
 test("retains exact same-provider profiles and task-owned snapshots after settings drift", async ({}, testInfo) => {
-  test.setTimeout(120_000);
+  // Two complete creations retain their 75s terminal deadlines; the scenario
+  // also includes cold Style preparation and the settings/edit transition.
+  test.setTimeout(240_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("quick-create-provider-instances");
   await rm(profilePath, { force: true, recursive: true });

@@ -1,5 +1,6 @@
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
+import {CreationResourcePreparationUnavailable} from "../resources/preparation-unavailable.js";
 import {MAX_TOOL_CALLS} from "@onepix/agent-contracts";
 import {creationSourceViews} from "./creation-source-views.js";
 import {resolveCreationWorkspaceArtifact} from "./creation-source-adoption.js";
@@ -430,8 +431,33 @@ export class CreationTaskSessionService {
     await this.invalidatePlanning(await this.required(request.task_session_id));
     await this.dependencies.metadata.updateLatestUserMessage(request.task_session_id, request.message);
     await this.acceptCreationProgress(request.task_session_id,accept);
+    await this.retryPendingResources(request.task_session_id,signal);
     await this.run(request.task_session_id, request.idempotency_key, signal);
     return this.publish(request.task_session_id);
+  }
+  /** Only a fresh explicit message retries its original readiness; reads and startup never prepare. */
+  private async retryPendingResources(id:TaskSessionId,signal?:AbortSignal){
+    const entry=this.dependencies.entry,state=await entry.sessions.get(id);
+    if(!state||state.session.phase!=="working"||state.session.pending_review||requiresOperationReconciliation(state))return;
+    const intent=await currentCreationIntent(entry,id),original=intent?.grant??await entry.initializations.get(id),selection=original?.resource_selection_intent;
+    if(!selection||!creationStyleBindingsFromIntent(selection).length)return;
+    const operation=intent?`intent_readiness_${intentDigest(intent.grant.operation_id).slice(0,40)}`:`readiness_bind_${intentDigest(id).slice(0,40)}`;
+    const events=await this.events(id),cursor=(await entry.journal.readHead(id))?.continuation;
+    if(cursor?.active_request||cursor?.active_decision||requiresContinuationReconciliation(cursor,events)||events.some(event=>event.sequence>(intent?.activation.sequence??-1)&&event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."))return;
+    const task=await this.required(id),owner=await authenticateCreationPreparationOwner(entry,this.dependencies.metadata,task,signal??new AbortController().signal);
+    try{
+      if(intent){await this.prepareIntentResources(intent.grant,signal);return;}
+      const ready=await entry.dependencies.resources?.resolve(task,{purpose:"selection",original:state.session,stage:state.session.current_stage,...(signal?{signal}:{})});
+      await owner.check();
+      const current=await entry.sessions.get(id);
+      if(!current||current.revision!==state.revision)throw conflict();
+      if(current.receipts.some(receipt=>receipt.operation_id===operation))return;
+      await entry.sessions.reviseDocument({task_session_id:id,expected_revision:current.revision,operation_id:operation,document:{...rebindCreationStyles(current.document,ready!),revision:current.document.revision+1}});
+    }catch(error){
+      if(!(error instanceof CreationResourcePreparationUnavailable))throw error;
+      await owner.check();
+      // Maintenance remains available; generation still demands the same exact proof.
+    }
   }
   private async acceptCreationProgress(id: TaskSessionId, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     if(!accept)return;

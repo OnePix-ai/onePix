@@ -1,4 +1,4 @@
-import { Settings2 } from "lucide-react";
+import { ChevronDown, Settings2 } from "lucide-react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 
@@ -33,5 +33,17 @@ export function TaskSettingsStatus({
       </span>
     </div>
   );
-  return children ? <details className="task-settings-disclosure"><summary>{summary}</summary><div className="task-settings-disclosure__body">{children}</div></details> : summary;
+  return children ? (
+    <details className="task-settings-disclosure">
+      <summary>
+        {summary}
+        <ChevronDown
+          aria-hidden="true"
+          className="task-settings-disclosure__chevron collapsible-settings__chevron"
+          size={16}
+        />
+      </summary>
+      <div className="task-settings-disclosure__body">{children}</div>
+    </details>
+  ) : summary;
 }

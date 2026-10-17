@@ -218,8 +218,9 @@ export class TypedResourceOwner<T> {
       await guard?.check();
       const content = await this.#systemVersion(context, ref);
       await guard?.check();
-      const current = unwrapResource(await this.#deps.repository.get(context, { kind: ref.kind, id: ref.id, scope: ref.scope }));
-      if (!current || !sameResourceRevision(current.content.metadata.ref, ref) || current.state.status.lifecycle !== "live" || current.state.status.validation.state !== "passed" || !sameResourceRevision(current.state.status.validation.ref, ref)) throw new ResourceOwnerError("validation_failed", "Exact package source validation must pass before projection");
+      const version = unwrapResource(await this.#deps.repository.readVersion(context, ref));
+      const state = version?.recorded_state;
+      if (!version || !sameResourceRevision(version.content.metadata.ref, ref) || !state || !sameResourceRevision(state.ref, ref) || state.status.lifecycle !== "live" || state.status.validation.state !== "passed" || !sameResourceRevision(state.status.validation.ref, ref)) throw new ResourceOwnerError("validation_failed", "Exact package source validation must pass before projection");
       if (!this.#policy.projectionRequired(content.body)) throw new ResourceOwnerError("unsupported_capability", "This package source does not require a projection");
       const outcome = snapshot(this.#policy.project ? await this.#policy.project(context, content,guard) : { ref, state: "pending", issues: ["Resource projection capability is not available"] }, projectionSchema);
       if (!sameResourceRevision(outcome.ref, ref)) throw new ResourceOwnerError("validation_failed", "Projection names another source revision");

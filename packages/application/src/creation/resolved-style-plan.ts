@@ -51,7 +51,7 @@ export function buildResolvedStylePlan(raw: z.input<typeof inputSchema>, digest:
   if (input.selection.shots?.some(override => !input.shots.some(shot => shot.id === override.shot_id))) throw Error("Style override references an unknown stable shot");
   const root = sources.find(source => sameResourceRevision(source.metadata.ref, input.root));
   if (!root) throw Error("Style plan has no exact root source");
-  if (root.body.schema_version === 1 && (input.selection.components || input.selection.shots?.length)) throw Error("Upgrade the preserved V1 source before composing new style components");
+  if (root.body.schema_version === 1 && (Object.values(input.selection.components ?? {}).some(value => value !== undefined) || input.selection.shots?.length)) throw Error("Upgrade the preserved V1 source before composing new style components");
   const assets = sources.map(source => ({ ref: source.metadata.ref, body: source.body }));
   let selection = input.selection.preset===undefined&&root.body.schema_version===2&&root.body.style_type==="preset"?{...input.selection,preset:{...root.metadata.ref,kind:"style" as const}}:input.selection;
   if (root.body.schema_version === 2 && root.body.style_type !== "preset" && selection.preset && sameResourceRevision(selection.preset, root.metadata.ref)) {

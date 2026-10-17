@@ -1405,11 +1405,7 @@ button:disabled {
   display: grid;
   gap: 10px;
   grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
-  max-height: min(220px, 32dvh);
-  overflow-y: auto;
-  overscroll-behavior: contain;
   padding: 12px;
-  scrollbar-gutter: stable;
 }
 
 .agent-model-settings__fields[hidden] {
@@ -2374,7 +2370,7 @@ h4 {
 
 .agent-composer .field-label textarea {
   background: transparent;
-  border: 0;
+  border: 1px solid var(--color-border);
   border-radius: 6px;
   box-shadow: none;
   height: 64px;
@@ -5454,16 +5450,14 @@ h4 {
   display: none;
 }
 
-.task-settings-disclosure > summary::after {
+.task-settings-disclosure__chevron {
   position: absolute;
-  top: 12px;
-  right: 14px;
-  content: "⌄";
-  color: var(--color-text-muted);
+  top: calc(50% - 8px);
+  right: 10px;
 }
 
-.task-settings-disclosure[open] > summary::after {
-  content: "⌃";
+.task-settings-disclosure[open] > summary .collapsible-settings__chevron {
+  transform: rotate(180deg);
 }
 
 .task-settings-disclosure .task-settings-status {

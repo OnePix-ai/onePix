@@ -28,7 +28,8 @@ export interface CreationResourceBoundary {
   readonly readiness?:CreationResourceSelectionIntent;
   readonly readinessCommitted?:boolean;
   readonly boundStyleRefs?:readonly ResourceRevisionRef[];
-  readonly prepareResource?:(ref:ResourceRevisionRef)=>Promise<void>;
+  /** True proves exact system Style readiness through the authenticated preparation owner. */
+  readonly prepareResource?:(ref:ResourceRevisionRef)=>Promise<boolean|void>;
 
 }
 export interface CreationResolvedResources {
@@ -167,7 +168,7 @@ export async function loadCreationResourceGuidance(input: {
  readonly planner_skill_guidance?: boolean;
  readonly readiness?:CreationResourceSelectionIntent;
   readonly readinessCommitted?:boolean;
- readonly prepareResource?:(ref:ResourceRevisionRef)=>Promise<void>;
+ readonly prepareResource?:(ref:ResourceRevisionRef)=>Promise<boolean|void>;
  readonly boundStyleRefs?:readonly ResourceRevisionRef[];
 }): Promise<CreationResolvedResources> {
   const {signal,stage,check}=input;
@@ -180,15 +181,16 @@ export async function loadCreationResourceGuidance(input: {
   const pages: CreationAppliedResourceV1[] = [], diagnostics: CreationResourceContextIssue[] = [];
   const stylePins: ResourceRevisionRef[] = [];
   let resolvedRoot:ResourceRevisionRef|undefined;
-  const selections: { request: import("@onepix/library-management").ResourceSelectionRequest; ref: CreationAppliedResourceV1["ref"] }[] = [];
+  const selections: { request: import("@onepix/library-management").ResourceSelectionRequest; ref: CreationAppliedResourceV1["ref"]; admittedStyle?:boolean }[] = [];
   const readiness=input.readiness?creationResourceSelectionIntentSchema.parse(input.readiness):undefined;
   const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
   const recheckIntent=async()=>{if(readiness&&!input.readinessCommitted)for(const chosen of readiness.choices)unwrapResource(await resolver.recheck(access,chosen.observation));};
   await recheckIntent();
   const omittedStyles=new Set<string>();
   const omitUnpreparedStyle=async(ref:ResourceRevisionRef)=>{
-    if(input.purpose!=="context"||!readiness||input.readinessCommitted||input.boundStyleRefs?.some(bound=>sameResourceRevision(bound,ref)))return false;
-    const current=unwrapResource(await host.repositories.style.get(access,{kind:"style",id:ref.id,scope:ref.scope}));
+    if(input.purpose!=="context"||!readiness||input.readinessCommitted)return false;
+    const exact=host.inventory.isSystemId(ref.kind,ref.id)?unwrapResource(await host.repositories.style.readVersion(access,ref)):undefined;
+    const current=exact?{content:exact.content,state:exact.recorded_state}:unwrapResource(await host.repositories.style.get(access,{kind:"style",id:ref.id,scope:ref.scope}));
     if(!current||!sameResourceRevision(current.state.ref,ref)||current.state.status.lifecycle!=="live")throw Error("creation_resource_selection_unavailable");
     const neverPreparedSystem=host.inventory.isSystemId(ref.kind,ref.id)&&current.state.state_revision===0&&current.state.status.validation.state==="unverified"&&current.state.status.effective_ref===null;
     if(!current.state.status.requested_enabled&&!neverPreparedSystem)throw Error("creation_resource_selection_unavailable");
@@ -214,8 +216,8 @@ export async function loadCreationResourceGuidance(input: {
     const kind=request.kind === "exact" ? request.ref.kind : request.resource_kind;
     if (kind === "skill" && input.planner_skill_guidance) continue;
     if(kind==="style"&&request.kind==="exact"&&await omitUnpreparedStyle(request.ref))continue;
-    if(input.prepareResource && request.kind==="exact" && ["style","knowledge"].includes(request.ref.kind))await input.prepareResource(request.ref);
-    const choice = await reader.select(access, request);
+    const admittedStyle=input.prepareResource && request.kind==="exact" && ["style","knowledge"].includes(request.ref.kind)?await input.prepareResource(request.ref)===true&&kind==="style":false;
+    const choice = admittedStyle&&request.kind==="exact"?{status:"ok" as const,value:{ref:request.ref,from:{kind:"exact" as const}}}:await reader.select(access, request);
     signal.throwIfAborted();
     if (choice.status === "error") {
       if(request.kind === "exact") throw Error("creation_resource_selection_unavailable");
@@ -250,7 +252,7 @@ export async function loadCreationResourceGuidance(input: {
     // It must still pass the same final trusted-selection recheck as a read page.
     if (kind === "style" && request.kind === "exact") {
       stylePins.push(ref);
-      selections.push({ request, ref });
+      selections.push({ request, ref,admittedStyle });
     }
     const stages = version.metadata.applicability.stages;
     if (stages.length && (!stage || !stages.includes(stage))) {
@@ -280,8 +282,9 @@ export async function loadCreationResourceGuidance(input: {
     }
     if (!(kind === "style" && request.kind === "exact")) selections.push({ request, ref });
   }
-  // Historical reads are not selection eligibility: re-resolve the default and exact head after all reads.
+  // Pinned package Styles reverify their exact admitted proof; ordinary choices retain current-head eligibility.
   for (const selected of selections) {
+    if(selected.admittedStyle){if(await input.prepareResource?.(selected.ref)!==true)throw Error("creation_resource_context_changed");continue;}
     const current = await reader.select(access, selected.request);
     if (current.status !== "ok" || !current.value || !sameResourceRevision(current.value.ref, selected.ref)) throw Error("creation_resource_context_changed");
     unwrapResource(await reader.select(access, { kind: "exact", ref: selected.ref }));
