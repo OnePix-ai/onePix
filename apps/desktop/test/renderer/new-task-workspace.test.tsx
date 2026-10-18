@@ -1061,20 +1061,35 @@ describe("scopedOnePixApi", () => {
       output_policy: "global",
     }, {
       draft: () => ({ kind: "motion", prompt: "兔子跳舞" }),
+      authorization:()=>({schema_version:1,execution_policy:{mode:"direct"},capabilities:["image-to-video"],budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}),
       persisted,
     });
 
     await scoped.task.start("task_workspace_direct", { pipeline_id: "image-to-video" } as never);
 
     expect(createManual).toHaveBeenCalledTimes(1);
+    expect(createManual.mock.calls[0]![0].creation_authorization).toMatchObject({budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}});
     expect(createManual.mock.invocationCallOrder[0]).toBeLessThan(
       harness.taskStart.mock.invocationCallOrder[0]!,
     );
     expect(persisted).toHaveBeenCalledWith(expect.stringMatching(/^task_session_/u));
-    expect(harness.taskStart).toHaveBeenCalledWith("task_workspace_direct",expect.anything(),expect.anything(),expect.stringMatching(/^task_session_/u));
+    expect(harness.taskStart).toHaveBeenCalledWith("task_workspace_direct",expect.anything(),expect.anything(),expect.stringMatching(/^task_session_/u),expect.objectContaining({budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}));
     expect(update).not.toHaveBeenCalled();
     expect(harness.api.task.cancel).not.toHaveBeenCalled();
     expect(sessionId).toMatch(/^task_session_/u);
+  });
+
+  it("passes one immutable budget owner and authorization to the complete ordinary batch",async()=>{
+    const harness=apiHarness(),id=`task_session_${"b".repeat(26)}` as const;
+    const draft={...defaultTaskCreationDraft("batch"),topics:"One\nTwo"};
+    const authorization={schema_version:1 as const,execution_policy:{mode:"direct" as const},capabilities:["standard" as const],budget:{max_calls:2,cost_policy:{kind:"bounded" as const,max_cost_microunits:0}}};
+    const created={schema_version:1 as const,task_session_id:id,kind:"manual" as const,phase:"draft" as const,revision:0,display_title:"Batch",manual_draft:draft,output_policy:"global" as const,agent_attempt_ids:[],conversation:[],runs:[],created_at:"2026-09-02T00:00:00Z",updated_at:"2026-09-02T00:00:00Z"};
+    const createManual=vi.fn(async()=>created),update=vi.fn(async()=>({...created,revision:1}));
+    Object.assign(harness.api,{taskSession:{createManual,update}});
+    const scoped=scopedOnePixApi(harness.api,{display_title:"Batch",output_policy:"global"},{draft:()=>draft,authorization:()=>authorization,persisted:vi.fn()});
+    const input={topics:["One","Two"]} as never;
+    await scoped.batch.start(input);
+    expect(harness.batchStart).toHaveBeenCalledWith(input,{display_title:"Batch",output_policy:"global"},id,authorization);
   });
 
   it("starts a batch once and cancels it when reconciliation confirms no run link", async () => {

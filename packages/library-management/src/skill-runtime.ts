@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { workspaceOperationSchema } from "@onepix/agent-contracts";
+import { workspaceOperationSchema, workspacePathPermissionsSchema, workspacePathAllows, workspaceSubtreeAllows } from "@onepix/agent-contracts";
 import { canonicalCreationValue, ResourceOwnerError, requireOwnerScope, snapshotResourceAccessContext, snapshotResourceOwnerInput, unwrapResource, type ResourceAccessContext, type ResourceResult } from "@onepix/application";
 import { creationResearchActionSchema, resourceRevisionRefSchema, sameResourceRevision, sameResourceScope, toolReferenceSchema, type ResourceRevisionRef } from "@onepix/domain";
 import { SkillRegistry, compiledSkillBundleV2Schema, verifyCompiledSkillBundleV2, type SkillBundleDigestPort, type SkillBundleManifestV2 } from "@onepix/skills";
@@ -23,7 +23,7 @@ const grantDataSchema = z.object({
   capabilities: strings(4096),
   permissions: z.object({ browser: z.boolean(), scripts: z.boolean(), credential_slots: strings(32), network_hosts: strings(64), workspace_prefixes: strings(64) }).strict(),
   effect_availability: z.object({ schema_version: z.literal(1),
-    workspace: z.object({ root_id: z.string().min(1), grant_id: z.string().min(1), revision: z.number().int().nonnegative(), revoked: z.boolean(), output_prefix: z.string().min(1), readable_prefixes: z.array(z.string()).max(64), writable_prefixes: z.array(z.string()).max(64), protected_prefixes: z.array(z.string()).max(64), operations: z.array(workspaceOperationSchema).max(13), trial_output_prefix: z.string().min(1).optional() }).strict().optional(),
+    workspace: z.object({ root_id: z.string().min(1), grant_id: z.string().min(1), revision: z.number().int().nonnegative(), revoked: z.boolean(), output_prefix: z.string().min(1), readable_prefixes: z.array(z.string()).max(64), writable_prefixes: z.array(z.string()).max(64), protected_prefixes: z.array(z.string()).max(64), path_permissions: workspacePathPermissionsSchema.optional(), operations: z.array(workspaceOperationSchema).max(13), trial_output_prefix: z.string().min(1).optional() }).strict().optional(),
     research: z.object({ policy_digest: z.string().regex(/^[a-f0-9]{64}$/u), network_policy: z.literal("public_only"), allowed_actions: z.array(creationResearchActionSchema).max(14) }).strict().optional(),
     media: z.object({ commands: z.array(toolReferenceSchema).max(2) }).strict().optional(),
   }).strict().optional(),
@@ -57,8 +57,9 @@ export function requireSkillRuntimeGrants(manifest: SkillBundleManifestV2, grant
     if (effects.workspace.write_operations.length) {
       if (effects.workspace.write_scope !== "trial-output") fail("scope_denied: effect workspace writes require trial-output scope");
       const target = owner.trial_output_prefix ?? `${owner.output_prefix}/skill-trials`;
-      if (!owner.writable_prefixes.some(prefix => prefixContains(prefix, target)) || owner.protected_prefixes.some(prefix => prefixContains(prefix, target) || prefixContains(target, prefix))) fail("scope_denied: workspace trial output is outside the original grant");
+      if (!workspaceSubtreeAllows(owner, target, "write")) fail("scope_denied: workspace trial output is outside the original grant");
     }
+    if (effects.workspace.read_operations.length && ![...owner.readable_prefixes, ...(owner.path_permissions ?? []).filter(rule => rule.read !== undefined).map(rule => rule.path)].some(path => workspacePathAllows(owner, path, "read"))) fail("scope_denied: workspace has no readable paths");
   }
   if (effects.research) {
     const owner = available.research;

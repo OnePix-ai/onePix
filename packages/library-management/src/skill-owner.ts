@@ -77,7 +77,7 @@ export interface SkillRuntimeSnapshot {
   /** Informative original-task availability; dispatch still verifies each action. */
   readonly effect_availability?: {
     readonly schema_version: 1;
-    readonly workspace?: { readonly root_id: string; readonly grant_id: string; readonly revision: number; readonly revoked: boolean; readonly output_prefix: string; readonly readable_prefixes: readonly string[]; readonly writable_prefixes: readonly string[]; readonly protected_prefixes: readonly string[]; readonly operations: readonly z.infer<typeof workspaceOperationSchema>[]; readonly trial_output_prefix?: string };
+    readonly workspace?: { readonly root_id: string; readonly grant_id: string; readonly revision: number; readonly revoked: boolean; readonly output_prefix: string; readonly readable_prefixes: readonly string[]; readonly writable_prefixes: readonly string[]; readonly protected_prefixes: readonly string[]; readonly path_permissions?: readonly import("@onepix/agent-contracts").WorkspacePathPermissionV1[] | undefined; readonly operations: readonly z.infer<typeof workspaceOperationSchema>[]; readonly trial_output_prefix?: string };
     readonly research?: { readonly policy_digest: string; readonly network_policy: "public_only"; readonly allowed_actions: readonly z.infer<typeof creationResearchActionSchema>[] };
     readonly media?: { readonly commands: readonly { readonly id: string; readonly version: string }[] };
   };

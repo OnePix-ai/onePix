@@ -99,11 +99,16 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
     const childState=await entry.sessions.get(admission.task_session_id),childAllowance=childState?.parent_allowance;
     const calls=state!.operations.flatMap(value=>value.provider_calls??[]).filter(call=>call.provider_task_id===admission.task_id);
     const reserved=calls.some(call=>call.id===callId),count=calls.length+(reserved?0:1);
-    if(count>admission.budget.max_calls||childAllowance&&count>childAllowance.max_calls||admission.budget.cost_policy?.kind!=="unknown_allowed"||childAllowance&&childAllowance.cost_policy?.kind!=="unknown_allowed")throw Error("creation_provider_child_budget_exceeded");
+    if(admission.budget.max_calls!==null&&count>admission.budget.max_calls||childAllowance&&childAllowance.max_calls!==null&&count>childAllowance.max_calls||admission.budget.cost_policy?.kind!=="unknown_allowed"||childAllowance&&childAllowance.cost_policy?.kind!=="unknown_allowed")throw Error("creation_provider_child_budget_exceeded");
    }
    return {scope:owner.scope,...(owner.project_id?{project_id:owner.project_id}:{}),capabilities:[operation.capability],...creationAdmissionAuthorization(owner)};
   };
   await authority(false);
+  if(admission.batch_budget_owner){
+   const proof=admission.batch_budget_owner,root=await entry.initializations.get(proof.task_session_id);
+   if(!root||root.identity_digest!==proof.identity_digest||root.kind!=="manual"||root.manual_draft?.kind!=="batch"||root.scope!==admission.scope||root.project_id!==admission.project_id)throw Error("creation_batch_budget_owner_invalid");
+   await entry.reserveModelCall({task_session_id:root.task_session_id,call_id:callId,kind:"batch_provider",request_digest:identity.request_digest,model_digest:snapshotDigest,estimated_cost:identity.estimated_cost},root,admission.budget);
+  }
   const service=new CreationOperationService({admission:entry.recoveryAdmission(),verifyProviderPhase:async(state,operation)=>{if(operation.id!==owner.operation_id||!entry.dependencies.productionPhase)throw Error("creation_provider_phase_authority_missing");return entry.dependencies.productionPhase.verify(owner,state,"live",signal);},store:entry.sessions.store,clock:entry.dependencies.clock,authorization:{resolve:async()=>authority(true)},port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_provider_outer_submit_forbidden");},lookup:async()=>({status:"unknown"})}});
   let reservation:Awaited<ReturnType<typeof service.reserveProviderCall>>|undefined;
   for(let attempt=0;attempt<8;attempt++)try{reservation=await service.reserveProviderCall({task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,...identity});break;}catch(error){if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}

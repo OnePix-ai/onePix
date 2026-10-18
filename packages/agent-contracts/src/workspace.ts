@@ -9,6 +9,17 @@ const safePath = (value: string) => value.length <= 4096 && !/[\\\u0000-\u001f\u
     !part.startsWith(".") && !/^(?:node_modules|onepix-legacy|legacy-source)$/iu.test(part));
 export const workspaceRelativePathSchema = z.string().min(1).max(4096).refine(safePath);
 const prefix = z.union([z.literal(""), workspaceRelativePathSchema]);
+export const workspacePathPermissionSchema = z.object({ schema_version: z.literal(1), path: prefix, read: z.boolean().optional(), write: z.boolean().optional() }).strict()
+  .refine(value => value.read !== undefined || value.write !== undefined, "A permission dimension is required");
+export type WorkspacePathPermissionV1 = z.infer<typeof workspacePathPermissionSchema>;
+export const workspacePathPermissionsSchema = z.array(workspacePathPermissionSchema).max(256)
+  .refine(values => new Set(values.map(value => value.path)).size === values.length, "Duplicate permission paths");
+export interface WorkspacePathPolicy {
+  readonly readable_prefixes: readonly string[];
+  readonly writable_prefixes: readonly string[];
+  readonly protected_prefixes?: readonly string[] | undefined;
+  readonly path_permissions?: readonly WorkspacePathPermissionV1[] | undefined;
+}
 export const workspaceOperationSchema = z.enum(["list", "stat", "search", "read", "write", "patch", "mkdir", "copy", "move", "trash", "restore", "import", "export"]);
 const base = { schema_version: z.literal(1), root_id: opaque };
 const path = { ...base, path: workspaceRelativePathSchema };
@@ -37,8 +48,9 @@ export const workspaceDirectoryGrantSchema = z.object({
   schema_version: z.literal(1), grant_id: opaque, root_id: opaque,
   root_revision: z.number().int().nonnegative(), root_identity: nativeFileIdentitySchema,
   task_id: taskIdSchema, session_id: opaque,
-  readable_prefixes: z.array(prefix).min(1).max(32), writable_prefixes: z.array(prefix).max(32),
+  readable_prefixes: z.array(prefix).max(32), writable_prefixes: z.array(prefix).max(32),
   protected_prefixes: z.array(workspaceRelativePathSchema).max(32).optional(),
+  path_permissions: workspacePathPermissionsSchema.optional(),
   operations: z.array(workspaceOperationSchema).min(1).max(13),
   expires_at: z.iso.datetime(), revision: z.number().int().nonnegative(),
   max_operations: z.number().int().min(1).max(1000), max_bytes: z.number().int().min(1).max(1073741824),
@@ -47,15 +59,67 @@ export type WorkspaceDirectoryGrantV1 = z.infer<typeof workspaceDirectoryGrantSc
 export function workspacePrefixContains(prefix: string, path: string): boolean {
   return prefix === "" || path === prefix || path.startsWith(`${prefix}/`);
 }
+/** One default policy for UI, workspace commands, Skills and browser imports. */
+export function workspaceGrantPathPolicy(owner: { readonly output_prefix: string; readonly writable_prefixes: readonly string[]; readonly source_read_revoked?: boolean | undefined; readonly path_permissions?: readonly WorkspacePathPermissionV1[] | undefined }) {
+  const media = `${owner.output_prefix}/media`;
+  return { readable_prefixes: owner.source_read_revoked ? [] : [""], writable_prefixes: [owner.output_prefix, ...owner.writable_prefixes],
+    protected_prefixes: owner.writable_prefixes.some(prefix => workspacePrefixContains(prefix, media)) ? [] : [media],
+    ...(owner.path_permissions ? { path_permissions: owner.path_permissions.map(rule => ({ ...rule })) } : {}) };
+}
+/** A rule overrides defaults and ancestors only for the dimension it declares. */
+export function workspacePathAllows(policy: WorkspacePathPolicy, path: string, dimension: "read" | "write"): boolean {
+  const prefixes = dimension === "read" ? policy.readable_prefixes : policy.writable_prefixes;
+  let allowed = prefixes.some(prefix => workspacePrefixContains(prefix, path));
+  if (dimension === "write" && policy.protected_prefixes?.some(prefix => workspacePrefixContains(prefix, path))) allowed = false;
+  let specificity = -1;
+  for (const rule of policy.path_permissions ?? []) {
+    const value = rule[dimension];
+    if (value !== undefined && rule.path.length > specificity && workspacePrefixContains(rule.path, path)) {
+      allowed = value; specificity = rule.path.length;
+    }
+  }
+  return allowed;
+}
+/** Traversal reveals only readable results; it never authorizes listing an unreadable ancestor. */
+export function workspacePathCanTraverse(policy: WorkspacePathPolicy, path: string): boolean {
+  if (workspacePathAllows(policy, path, "read")) return true;
+  const candidates = [...policy.readable_prefixes, ...(policy.path_permissions ?? []).filter(rule => rule.read === true).map(rule => rule.path)];
+  return candidates.some(candidate => workspacePrefixContains(path, candidate) && workspacePathAllows(policy, candidate, "read"));
+}
+/** Directory operations may not aggregate a descendant denied by a more specific rule. */
+export function workspaceSubtreeAllows(policy: WorkspacePathPolicy, path: string, dimension: "read" | "write"): boolean {
+  if (!workspacePathAllows(policy, path, dimension)) return false;
+  const boundaries = [
+    ...(policy.path_permissions ?? []).filter(rule => rule[dimension] !== undefined).map(rule => rule.path),
+    ...(dimension === "write" ? policy.protected_prefixes ?? [] : []),
+  ];
+  return boundaries.every(boundary => !workspacePrefixContains(path, boundary) || workspacePathAllows(policy, boundary, dimension));
+}
+/** A parent edit resets that dimension for every descendant, including unloaded tree rows. */
+export function updateWorkspacePathPermission(rules: readonly WorkspacePathPermissionV1[], path: string, dimension: "read" | "write", allowed: boolean): WorkspacePathPermissionV1[] {
+  const parsed = workspacePathPermissionSchema.parse({ schema_version: 1, path, [dimension]: allowed });
+  const next: WorkspacePathPermissionV1[] = [];
+  for (const rule of workspacePathPermissionsSchema.parse(rules)) {
+    if (!workspacePrefixContains(path, rule.path)) { next.push(rule); continue; }
+    const retained = { ...rule }; delete retained[dimension];
+    if (retained.read !== undefined || retained.write !== undefined) next.push(retained);
+  }
+  const same = next.find(rule => rule.path === path);
+  if (same) same[dimension] = allowed; else next.push(parsed);
+  return workspacePathPermissionsSchema.parse(next.sort((left, right) => left.path.localeCompare(right.path)));
+}
 export function workspaceGrantAllows(grant: WorkspaceDirectoryGrantV1, command: WorkspaceCommandV1, now: number): boolean {
   if (!Number.isFinite(now) || now >= Date.parse(grant.expires_at) || grant.root_id !== command.root_id || !grant.operations.includes(command.operation)) return false;
-  const readable = (path: string) => grant.readable_prefixes.some(prefix => workspacePrefixContains(prefix, path));
-  const writable = (path: string) => grant.writable_prefixes.some(prefix => workspacePrefixContains(prefix, path)) &&
-    !(grant.protected_prefixes ?? []).some(protectedPath => workspacePrefixContains(protectedPath, path) || workspacePrefixContains(path, protectedPath));
+  const readable = (path: string) => workspacePathAllows(grant, path, "read");
+  const writable = (path: string) => workspacePathAllows(grant, path, "write");
+  const source = (dimension: "read" | "write") => "source_kind" in command && command.source_kind === "directory"
+    ? workspaceSubtreeAllows(grant, command.path, dimension) : workspacePathAllows(grant, command.path, dimension);
   switch (command.operation) {
     case "list": case "stat": case "search": case "read": case "import": return readable(command.path);
-    case "copy": return readable(command.path) && writable(command.destination);
-    case "move": return writable(command.path) && writable(command.destination);
+    case "patch": return readable(command.path) && writable(command.path);
+    case "copy": return source("read") && (command.source_kind === "directory" ? workspaceSubtreeAllows(grant, command.destination, "write") : writable(command.destination));
+    case "move": return source("read") && source("write") && (command.source_kind === "directory" ? workspaceSubtreeAllows(grant, command.destination, "write") : writable(command.destination));
+    case "trash": case "restore": return source("read") && source("write");
     default: return writable(command.path);
   }
 }

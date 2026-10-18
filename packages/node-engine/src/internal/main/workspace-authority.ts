@@ -4,7 +4,7 @@ import { verifyCreationConversationAction } from "@onepix/agent-execution";
 import { createHash, randomBytes } from "node:crypto";
 import { classifyCreationSourceBytes, creationSourceAffectedShots, creationSourceRefreshInputSchema, creationSourceRefreshSchema, creationSourceAdoptInputSchema, creationSourceAdmissionSchema, canonicalCreationValue, type CreationStateV1 } from "@onepix/application";
 import { taskSessionIdSchema, taskIdSchema, type TaskSessionId } from "@onepix/domain";
-import { reduceCreationJournal, creationInitializationSchema, creationAdmissionSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, workspacePrefixContains, type CreationJournalEventV1, type CreationJournalHeadV1, type CreationInitializationV1, type CreationAdmissionV1, type CreationIntentGrantV1, type WorkspaceOperation, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
+import { reduceCreationJournal, creationInitializationSchema, creationAdmissionSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, workspacePrefixContains, workspacePathAllows, workspaceGrantPathPolicy, type WorkspacePathPermissionV1, type CreationJournalEventV1, type CreationJournalHeadV1, type CreationInitializationV1, type CreationAdmissionV1, type CreationIntentGrantV1, type WorkspaceOperation, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
 import { FileCreationModelPinStore, FileCreationSourceAdoptionStore, FileWorkspaceOperationStore, FileSkillEvaluationTrialStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, FileTaskSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore, type WorkspaceOwnerV1 } from "@onepix/persistence";
 import type { ProjectFileService } from "./project-file-service.js";
 import type { WorkspaceHostBinding, WorkspaceHostRequest, NativeWorkspaceHistoryProof,NativeWorkspaceSetupDescriptor,NativeWorkspaceSetupGuard,NativeWorkspaceSetupProof } from "./workspace-host.js";
@@ -51,7 +51,7 @@ export function workspaceActionExpiresAt(original: CreationInitializationV1 | Cr
       reserves.length !== 1 || !reserve || payload?.type !== "execution.time.reserve" || payload.kind !== "tool" || payload.continuation_id !== action.payload.continuation_id || payload.conversation_id !== action.payload.conversation_id ||
       reserve.stage !== action.stage || reserve.document_revision !== action.document_revision || reservations.length !== 1 || reservation?.kind !== "tool" ||
       reservation.reserved_at !== reserve.timestamp || reservation.reserved_ms !== payload.reserved_ms || reservation.reserved_ms > policy.active_time.max_dispatch_ms ||
-      time.charged_ms > policy.active_time.max_active_ms || time.charged_ms !== time.reservations.reduce((total, item) => total + (item.elapsed_ms ?? item.reserved_ms), 0)) throw Error("workspace_time_binding_mismatch");
+      policy.active_time.max_active_ms!==null&&time.charged_ms > policy.active_time.max_active_ms || time.charged_ms !== time.reservations.reduce((total, item) => total + (item.elapsed_ms ?? item.reserved_ms), 0)) throw Error("workspace_time_binding_mismatch");
   const expires = Date.parse(reserve.timestamp) + reservation.reserved_ms;
   if (phase !== "lookup") {
     if (reservation.elapsed_ms !== undefined || reservation.retained) throw Error("workspace_time_reservation_unavailable");
@@ -175,7 +175,10 @@ export class WorkspaceAuthority {
   }
   async viewGrant(session_id: string) {
     const owner = await this.#prepareOwner(taskSessionIdSchema.parse(session_id),true,false);
-    return { schema_version: 1 as const, root_id: owner.root_id, task_id: owner.task_id, output_prefix: `onepix-output/${owner.task_id}`, writable_prefixes: owner.writable_prefixes, revoked: owner.revoked, ...(owner.source_read_revoked === undefined ? {} : {source_read_revoked:owner.source_read_revoked}), revision: owner.revision };
+    return { schema_version: 1 as const, root_id: owner.root_id, task_id: owner.task_id, output_prefix: `onepix-output/${owner.task_id}`, writable_prefixes: owner.writable_prefixes, revoked: owner.revoked, ...(owner.source_read_revoked === undefined ? {} : {source_read_revoked:owner.source_read_revoked}), ...(owner.path_permissions ? { path_permissions: owner.path_permissions } : {}), revision: owner.revision };
+  }
+  #pathPolicy(owner: WorkspaceOwnerV1) {
+    return workspaceGrantPathPolicy({ ...owner, output_prefix: `onepix-output/${owner.task_id}` });
   }
   /** Read-only original owner snapshot for Skill availability. Every workspace action reauthenticates separately. */
   async skillGrant(session_id: string) {
@@ -183,8 +186,7 @@ export class WorkspaceAuthority {
     const { original } = await this.#original(id);
     const output_prefix = `onepix-output/${owner.task_id}`;
     return { schema_version: 1 as const, root_id: owner.root_id, grant_id: `grant_${hash({ id, original: original.identity_digest }).slice(0, 32)}`,
-      output_prefix, readable_prefixes: owner.source_read_revoked ? [] : [""], writable_prefixes: [output_prefix, ...owner.writable_prefixes],
-      protected_prefixes: owner.writable_prefixes.some(prefix => workspacePrefixContains(prefix, `${output_prefix}/media`)) ? [] : [`${output_prefix}/media`],
+      output_prefix, ...this.#pathPolicy(owner),
       operations: ["list", "stat", "search", "read", ...(original.local_tool_policy?.workspace_mutations ?? []).map(ref => ref.id.slice("workspace.".length))],
       revoked: owner.revoked, revision: owner.revision };
   }
@@ -227,7 +229,7 @@ export class WorkspaceAuthority {
           phase !== "lookup" && this.options.now() >= Date.parse(trial.deadline_at)) throw Error("skill_trial_workspace_original_mismatch");
       const command=workspaceCommandSchema.parse(request.command),scratch=`onepix-output/${owner.task_id}/skill-trials/${trial.trial_id}`;
       assertSkillTrialWorkspaceSafety(command,scratch,protectedPrefixes);
-      if(owner.source_read_revoked||events.some(event=>event.payload.type==="continuation.cancel"&&event.payload.continuation_id===trial.continuation_id))throw Error("skill_trial_workspace_original_mismatch");
+      if(events.some(event=>event.payload.type==="continuation.cancel"&&event.payload.continuation_id===trial.continuation_id))throw Error("skill_trial_workspace_original_mismatch");
       if(command.operation==="mkdir"&&command.path===scratch){
         trial_setup={schema_version:1,kind:"trial-directory-setup",owner:{session_id:id,task_id:owner.task_id,action_id:action.event_id,command_sha256:hash(command)},trial_id:trial.trial_id,original_owner_digest:trial.original_owner_digest,trial_action_id:trial.action_event_id,trial_operation_id:trial.action_operation_id,candidate_sha256:hash(proof.ref),page_sha256:proof.page_digest,path:scratch};
       }
@@ -260,9 +262,10 @@ export class WorkspaceAuthority {
     }
     const start = events.find(event => event.payload.type === "continuation.start" && event.payload.continuation_id === action.payload.continuation_id);
     if (start?.payload.type !== "continuation.start") throw Error("workspace_action_mismatch");
-    const maxOperations = Math.min(start.payload.tool_call_limit, execution.local_tool_policy?.max_tool_calls ?? 8);
+    const finiteLimits = [start.payload.tool_call_limit,execution.local_tool_policy?execution.local_tool_policy.max_tool_calls:8].filter((limit):limit is number=>typeof limit === "number");
+    const maxOperations = finiteLimits.length?Math.min(...finiteLimits):null;
     const calls = events.filter(event => event.payload.type === "action.intent" && event.payload.continuation_id === action.payload.continuation_id && event.sequence <= action.sequence).length;
-    if (owner.revoked || phase !== "lookup" && (owner.source_read_revoked || calls > maxOperations)) throw Error("workspace_not_authorized");
+    if (owner.revoked || phase !== "lookup" && maxOperations!==null&&calls > maxOperations) throw Error("workspace_not_authorized");
     const latest = await this.#journal.readHead(id);
     if ((phase !== "lookup" || trialProofs.length>0) && latest?.revision !== head?.revision) throw Error("workspace_action_stale");
     signal.throwIfAborted();
@@ -272,10 +275,9 @@ export class WorkspaceAuthority {
       operation_id: hash({ task_session_id: id, operation_id: action.payload.operation_id }),
       grant: { schema_version: 1, grant_id: `grant_${hash({ id, original: original.identity_digest }).slice(0, 32)}`, root_id: owner.root_id,
         root_identity: owner.root_identity, root_revision: owner.root_revision, task_id: owner.task_id, session_id: id,
-        readable_prefixes: owner.source_read_revoked ? [] : [""], writable_prefixes: [`onepix-output/${owner.task_id}`, ...owner.writable_prefixes],
-        protected_prefixes: owner.writable_prefixes.some(prefix => workspacePrefixContains(prefix, `onepix-output/${owner.task_id}/media`)) ? [] : [`onepix-output/${owner.task_id}/media`],
+        ...this.#pathPolicy(owner),
         operations, expires_at: workspaceActionExpiresAt(execution, start, action, events, head, phase, this.options.now()),
-        revision: owner.revision, max_operations: Math.max(1, maxOperations), max_bytes: 1073741824 } };
+        revision: owner.revision, max_operations: maxOperations===null?1000:Math.max(1, maxOperations), max_bytes: 1073741824 } };
   }
   /** Publication callbacks must not reenter the task mutation lock held by ArtifactStore. */
   async #sourceOwner(id:TaskSessionId) {
@@ -291,7 +293,7 @@ export class WorkspaceAuthority {
     signal.throwIfAborted();
     const id=taskSessionIdSchema.parse(request.session_id),owner=await this.#sourceOwner(id);
     const {original,state}=await this.#original(id),head=await this.#journal.readHead(id);
-    if(owner.revoked||owner.source_read_revoked||!original.local_tool_policy?.source_mutations?.some(v=>v.id==="creation.source.adopt"))throw Error("source_adoption_not_authorized");
+    if(owner.revoked||!original.local_tool_policy?.source_mutations?.some(v=>v.id==="creation.source.adopt"))throw Error("source_adoption_not_authorized");
     const events:CreationJournalEventV1[]=[];await this.#journal.visit(id,e=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(e);});
     const action=events.find(e=>e.event_id===request.action_id);
     if(action?.payload.type!=="action.intent")throw Error("source_adoption_action_mismatch");
@@ -303,12 +305,13 @@ export class WorkspaceAuthority {
     const execution=await this.#executionOriginal(id,action as Action,events,original);
     if(start.payload.type!=="continuation.start")throw Error("source_adoption_action_mismatch");
     if(this.options.now()>=Date.parse(workspaceActionExpiresAt(execution,start,action as Action,events,head,"execute",this.options.now())))throw Error("source_adoption_action_stale");
-    if(events.filter(e=>e.payload.type==="action.intent"&&e.payload.continuation_id===actionPayload.continuation_id).length>original.local_tool_policy.max_tool_calls)throw Error("workspace_not_authorized");
+    if(original.local_tool_policy.max_tool_calls!==null&&events.filter(e=>e.payload.type==="action.intent"&&e.payload.continuation_id===actionPayload.continuation_id).length>original.local_tool_policy.max_tool_calls)throw Error("workspace_not_authorized");
     const imports=new FileWorkspaceOperationStore(this.options.root),operation=await imports.get(input.import_operation_id),receipt=await imports.getImport(input.import_operation_id);
     const importAction=events.find(e=>e.event_id===operation?.action_id),importDecision=importAction?.payload.type==="action.intent"?events.find(e=>e.event_id===(importAction.payload as typeof actionPayload).decision_event_id):undefined;
     if(!operation||!receipt||receipt.status!=="committed"||!receipt.resource||operation.session_id!==id||operation.task_id!==owner.task_id||operation.root_id!==owner.root_id||operation.root_identity!==owner.root_identity||operation.root_revision!==owner.root_revision||receipt.binding_sha256!==operation.binding_sha256||receipt.resource.task_id!==owner.task_id||receipt.sha256!==receipt.resource.digest||importAction?.payload.type!=="action.intent"||operation.operation_id!==hash({task_session_id:id,operation_id:importAction.payload.operation_id})||importDecision?.payload.type!=="model.decision"||importDecision.payload.decision.type!=="command"||importDecision.payload.decision.tool.id!=="workspace.import"||importDecision.payload.decision.tool.version!=="1.0.0")throw Error("source_adoption_import_mismatch");
     const command=workspaceCommandSchema.parse(importDecision.payload.decision.input);
     if(command.operation!=="import"||command.root_id!==owner.root_id||hash(command)!==operation.command_sha256||command.expected_sha256!==receipt.resource.digest)throw Error("source_adoption_import_mismatch");
+    if(!workspacePathAllows(this.#pathPolicy(owner), command.path, "read"))throw Error("source_adoption_not_authorized");
     const stat=await this.options.files.sourceStatus({scope:owner.scope,relative_path:command.path,signal});
     if(stat.status!=="present"||stat.sha256!==receipt.sha256||stat.byte_count!==receipt.byte_count)throw Error("source_adoption_source_changed");
     const current=await this.#sourceOwner(id),latest=await this.#journal.readHead(id),currentWork=await this.#sessions.get(id);
@@ -329,7 +332,7 @@ export class WorkspaceAuthority {
     const actionPayload=action.payload,decision=events.find(e=>e.event_id===actionPayload.decision_event_id);
     if(decision?.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="creation.source.refresh"||decision.payload.decision.tool.version!=="1.0.0"||hash(decision.payload.decision.input)!==hash(input))throw Error("source_refresh_action_mismatch");
     const decisionPayload=decision.payload,start=events.find(e=>e.payload.type==="continuation.start"&&e.payload.continuation_id===actionPayload.continuation_id),modelRequest=events.find(e=>e.event_id===decisionPayload.request_event_id);
-    if(!start||!modelRequest||head?.continuation?.status!=="active"||head.continuation.active_action?.event_id!==action.event_id||head.continuation.active_decision?.event_id!==decision.event_id||state.session.phase!=="working"||action.document_revision!==state.document.revision||action.stage!==state.session.current_stage||events.some(e=>(e.payload.type==="user.message"||e.payload.type==="control.notice")&&e.sequence>modelRequest.sequence)||events.filter(e=>e.payload.type==="action.intent"&&e.payload.continuation_id===actionPayload.continuation_id).length>original.local_tool_policy.max_tool_calls)throw Error("source_refresh_action_stale");
+    if(!start||!modelRequest||head?.continuation?.status!=="active"||head.continuation.active_action?.event_id!==action.event_id||head.continuation.active_decision?.event_id!==decision.event_id||state.session.phase!=="working"||action.document_revision!==state.document.revision||action.stage!==state.session.current_stage||events.some(e=>(e.payload.type==="user.message"||e.payload.type==="control.notice")&&e.sequence>modelRequest.sequence)||original.local_tool_policy.max_tool_calls!==null&&events.filter(e=>e.payload.type==="action.intent"&&e.payload.continuation_id===actionPayload.continuation_id).length>original.local_tool_policy.max_tool_calls)throw Error("source_refresh_action_stale");
     const execution=await this.#executionOriginal(id,action as Action,events,original);
     if(start.payload.type!=="continuation.start")throw Error("source_refresh_action_mismatch");
     if(this.options.now()>=Date.parse(workspaceActionExpiresAt(execution,start,action as Action,events,head,"execute",this.options.now())))throw Error("source_refresh_action_stale");
@@ -342,11 +345,9 @@ export class WorkspaceAuthority {
     if(importedCommand.operation!=="import"||importedCommand.path!==source.relative_path||importedCommand.root_id!==source.root_id||importedCommand.expected_sha256!==source.resource.digest||hash(importedCommand)!==source.import_command_digest)throw Error("source_refresh_import_mismatch");
     let path=source.relative_path,status:"unchanged"|"changed"|"missing"|"unresolved"|"permission-revoked"="unresolved",sha256:string|undefined,identity:unknown;
     const transitions:unknown[]=[];let trash:string|undefined;const historyRequests:WorkspaceHostRequest[]=[];const historyReceipts:unknown[]=[];
-    if(owner.source_read_revoked)status="permission-revoked";
-    else if(owner.root_id===source.root_id&&owner.root_identity===source.root_identity&&owner.root_revision===source.root_revision){
+    if(owner.root_id===source.root_id&&owner.root_identity===source.root_identity&&owner.root_revision===source.root_revision){
       try {
-        const root=await this.options.files.workspaceRoot(owner.scope);
-        if(root.root_identity!==source.root_identity||root.revision!==source.root_revision)throw Error("source_refresh_root_changed");
+        // Resolve only retained host evidence before consulting the external source root.
         for(const event of events){
           if(event.sequence<=importAction.sequence||event.sequence>=action.sequence||event.payload.type!=="action.intent")continue;
           const eventPayload=event.payload,decision=events.find(e=>e.event_id===eventPayload.decision_event_id);
@@ -367,6 +368,10 @@ export class WorkspaceAuthority {
           transitions.push({operation:command.operation,operation_id:receipt.operation_id,binding_digest:receipt.binding_sha256,command_digest:hash(command),from:path,to:next,receipt_digest:hash(receipt)});path=next;
           trash=command.operation==="trash"?receipt.operation_id:undefined;
         }
+        if(!workspacePathAllows(this.#pathPolicy(owner), path, "read"))status="permission-revoked";
+        else {
+        const root=await this.options.files.workspaceRoot(owner.scope);
+        if(root.root_identity!==source.root_identity||root.revision!==source.root_revision)throw Error("source_refresh_root_changed");
         if(historyRequests.length){
           const sourceIdentity=source.source_identity;
           if(!this.options.observeOriginalMutations||sourceIdentity?.kind!=="native-file-id")throw Error("source_refresh_history_unavailable");
@@ -382,6 +387,7 @@ export class WorkspaceAuthority {
         if(trash)status="missing";
         else {const observed=await this.options.files.sourceStatus({scope:owner.scope,relative_path:path,signal});status=observed.status==="missing"?"missing":"unresolved";
           if(observed.status==="present"){sha256=observed.sha256;identity=observed.identity;status=classifyCreationSourceBytes({identity:source.source_identity,digest:source.resource.digest,byte_count:source.byte_count},{identity:observed.identity,digest:sha256,byte_count:observed.byte_count});}}
+        }
       }catch(error){signal.throwIfAborted();status="unresolved";transitions.length=0;path=source.relative_path;}
     }
     const current=await this.#owners.get(id),latest=await this.#journal.readHead(id),work=await this.#sessions.get(id);
@@ -390,9 +396,9 @@ export class WorkspaceAuthority {
     return creationSourceRefreshSchema.parse({schema_version:1,adoption_id:saved.id,revision:input.expected_revision+1,receipt_digest:hash(saved.receipt),task_session_id:id,work_id:state.document.id,document_revision:state.document.revision,action_id:action.event_id,action_digest:hash(action),request_digest:hash(input),grant_revision:owner.revision,checked_at:new Date(this.options.now()).toISOString(),affected_shots:creationSourceAffectedShots(state.document,saved.receipt.artifact),status,path,transitions,...(sha256?{sha256}:{}),...(identity?{identity}:{})});
   }
   /** Only typed user controls may call this; no Agent command exposes it. */
-  async updateGrant(session_id: string, expectedRevision: number, writable_prefixes: string[], revoked: boolean, source_read_revoked?:boolean) {
+  async updateGrant(session_id: string, expectedRevision: number, writable_prefixes: string[], revoked: boolean, source_read_revoked?:boolean, path_permissions?:WorkspacePathPermissionV1[]) {
     await this.#prepareOwner(taskSessionIdSchema.parse(session_id),true,false);
-    await this.#owners.updateGrant(session_id, expectedRevision, { writable_prefixes, revoked, ...(source_read_revoked === undefined ? {} : {source_read_revoked}) });
+    await this.#owners.updateGrant(session_id, expectedRevision, { writable_prefixes, revoked, ...(source_read_revoked === undefined ? {} : {source_read_revoked}), ...(path_permissions === undefined ? {} : { path_permissions }) });
     return this.viewGrant(session_id);
   }
 }

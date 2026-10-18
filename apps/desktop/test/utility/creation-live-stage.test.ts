@@ -196,7 +196,8 @@ describe.sequential("live stage and common composition with one original owner",
   open();
   let serviceOwner:CreationTaskSessionService|undefined;
   const service=()=>{if(serviceOwner?.dependencies.entry!==entry)serviceOwner=new CreationTaskSessionService({entry,clock,metadata,planner:{recoverGenerate:async()=>{throw Error("No planning recovery in this non-planning fixture");},plan:forbidden,approve:forbidden,cancel:forbidden,get:forbidden,reject:forbidden}});return serviceOwner;};
-  await service().createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"c".repeat(26)}`,display_title:"Stage",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["standard","creation.compose"],budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});
+  // This owner/media-proof chain continues through revision, Skill trial and composition; total-call limits are covered independently.
+  await service().createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"c".repeat(26)}`,display_title:"Stage",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["standard","creation.compose"],budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}}});
   const owner=await mainAuthority.describe(id);
   ownerTask=owner.task_id;
   expect((await new FileWorkspaceOwnerStore(root).get(id))!.writable_prefixes).toEqual([]);

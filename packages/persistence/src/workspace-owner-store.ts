@@ -1,7 +1,7 @@
 import { nativeFileIdentitySchema } from "@onepix/domain";
 import { z } from "zod";
 import { taskIdSchema, taskSessionIdSchema, projectIdSchema } from "@onepix/domain";
-import { workspaceMutationReceiptSchema, workspaceRelativePathSchema } from "@onepix/agent-contracts";
+import { workspacePathPermissionsSchema, type WorkspacePathPermissionV1, workspaceMutationReceiptSchema, workspaceRelativePathSchema } from "@onepix/agent-contracts";
 import { canonicalAgentJson, readSourceAgentRecord, readAgentRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 
 const prefixes = z.array(z.union([z.literal(""), workspaceRelativePathSchema])).max(32);
@@ -11,7 +11,7 @@ export const workspaceOwnerSchema = z.object({
   source_operation_id: z.string().min(1).max(128), task_id: taskIdSchema,
   root_id: z.string().regex(/^[a-z][a-z0-9_]{1,127}$/u), root_identity: nativeFileIdentitySchema, root_revision: z.number().int().nonnegative(),
   scope: z.discriminatedUnion("kind", [z.object({ kind: z.literal("global") }).strict(), z.object({ kind: z.literal("project"), project_id: projectIdSchema }).strict()]),
-  created_at: z.iso.datetime(), writable_prefixes: prefixes, revision: z.number().int().nonnegative(), revoked: z.boolean(), source_read_revoked: z.boolean().optional(),
+  created_at: z.iso.datetime(), writable_prefixes: prefixes, revision: z.number().int().nonnegative(), revoked: z.boolean(), source_read_revoked: z.boolean().optional(), path_permissions: workspacePathPermissionsSchema.optional(),
 }).strict();
 export type WorkspaceOwnerV1 = z.infer<typeof workspaceOwnerSchema>;
 const namespace = "workspace-owners-v2";
@@ -35,9 +35,9 @@ export class FileWorkspaceOwnerStore {
       return value;
     });
   }
-  async updateGrant(id: string, expectedRevision: number, update: { writable_prefixes: string[]; revoked: boolean; source_read_revoked?: boolean }): Promise<WorkspaceOwnerV1> {
+  async updateGrant(id: string, expectedRevision: number, update: { writable_prefixes: string[]; revoked: boolean; source_read_revoked?: boolean; path_permissions?: WorkspacePathPermissionV1[] }): Promise<WorkspaceOwnerV1> {
     const session = taskSessionIdSchema.parse(id);
-    const parsed = z.object({ writable_prefixes: prefixes, revoked: z.boolean(), source_read_revoked: z.boolean().optional() }).strict().parse(update);
+    const parsed = z.object({ writable_prefixes: prefixes, revoked: z.boolean(), source_read_revoked: z.boolean().optional(), path_permissions: workspacePathPermissionsSchema.optional() }).strict().parse(update);
     return withAgentRecordLease(this.root, namespace, session, async () => {
       const previous = await this.get(session);
       if (!previous || previous.revision !== expectedRevision) throw Error("workspace_grant_conflict");

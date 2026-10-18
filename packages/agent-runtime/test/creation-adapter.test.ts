@@ -5,6 +5,8 @@ import { artifactRefSchema } from "@onepix/domain";
 import { parseCreationTurn, type CreationTurnV1, type CreationDecisionV1 } from "@onepix/agent-contracts";
 import { ProviderOperationError, type TextGenerationPort, type TextGenerationRequest, type TextGenerationResult } from "@onepix/model-ports";
 import * as runtime from "../src/index.js";
+import { CreationSessionService, type CreationSessionStore, type CreationStateV1 } from "@onepix/application";
+import { AgentCommandRegistry, createHostWorkspaceCommandDefinitions, createPipelineCommandDefinition } from "@onepix/agent-execution";
 
 const tool = { id: "workspace.read-text", version: "1.0.0" };
 function turn(): CreationTurnV1 {
@@ -76,13 +78,48 @@ describe("creation decisions through the real SDK and bridge", () => {
     expect(output.schema.oneOf[2].properties.document.properties).toHaveProperty("shots");
   });
   it("accepts document revision and review proposals through the real provider response", async () => {
-    const document = turn().document;
+    const document = { ...turn().document, revision: 1 };
     const revise = { schema_version: 1, type: "revise_document", assistant_message: "Updated", document };
     const review = { schema_version: 1, type: "submit_review", assistant_message: "Review", stage: "script", document_revision: 0, artifacts: [], summary: "Ready" };
     const port = new CountingPort([revise, review]); const decision = adapter(port);
     expect(await decision.decide(turn(), options())).toEqual(revise);
     expect(await decision.decide(turn(), options())).toEqual(review);
     expect(port.calls).toHaveLength(2);
+  });
+  it("constrains a document proposal to the current work and its next revision in the serialized model contract", async () => {
+    let stored: CreationStateV1 | undefined;
+    const documents = new Map<number, CreationTurnV1["document"]>();
+    const store: CreationSessionStore = {
+      async get() { return stored && structuredClone(stored); },
+      async getDocument(_id, revision) { const document = documents.get(revision); return document && structuredClone(document); },
+      async save(state, expected) {
+        if ((stored?.revision ?? null) !== expected) return false;
+        stored = structuredClone(state); documents.set(state.document.revision, structuredClone(state.document)); return true;
+      },
+    };
+    const current = turn(), service = new CreationSessionService({ store, clock: { now: () => new Date("2026-10-17T00:00:00Z") } });
+    await service.create({ task_session_id: current.task_session_id, scope: "global", document: current.document, execution_policy: current.execution_policy, resource_catalog_revision: 0 });
+    for (let revision = 1; revision <= 6; revision++) {
+      const state = (await service.get(current.task_session_id))!;
+      await service.reviseDocument({ task_session_id: current.task_session_id, expected_revision: state.revision, operation_id: `revision_${revision}`, document: { ...state.document, revision } });
+    }
+    current.document = (await service.get(current.task_session_id))!.document;
+    const document = { ...current.document, revision: 7, brief: { ...current.document.brief, output: { ...current.document.brief.output, width: 1280, height: 720, duration_frames: 150 } } };
+    const port = new CountingPort([{ schema_version: 1, type: "revise_document", assistant_message: "Updated", document }]);
+    const decision = await adapter(port).decide(current, options());
+    expect(decision).toMatchObject({ document: { id: "work-demo", revision: 7 } });
+    const output = JSON.parse(port.calls[0]!.prompt.split("[OUTPUT_JSON_SCHEMA]\n")[1]!);
+    const proposal = output.schema.oneOf.find((branch: { properties: { type: { const: string } } }) => branch.properties.type.const === "revise_document");
+    expect(proposal.properties.document.properties).toMatchObject({ id: { const: "work-demo" }, revision: { const: 7 } });
+    if (decision.type !== "revise_document") throw Error("Expected a revision proposal");
+    await service.reviseDocument({ task_session_id: current.task_session_id, expected_revision: stored!.revision, operation_id: "model_proposal", document: decision.document });
+    expect((await service.get(current.task_session_id))!.document).toMatchObject({ revision: 7, brief: { output: { width: 1280, height: 720, duration_frames: 150 } } });
+  });
+  it.each([{ revision: 6 }, { revision: 8 }, { id: "other-work", revision: 7 }])("rejects a proposal outside the current work revision contract: %j", async change => {
+    const current = turn(); current.document.revision = 6;
+    const port = new CountingPort([{ schema_version: 1, type: "revise_document", assistant_message: "Updated", document: { ...current.document, ...change } }]);
+    await expect(adapter(port).decide(current, options())).rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
+    expect(port.calls).toHaveLength(1);
   });
   it("keeps tool role/grant/skill injection in evidence and application-selected resources in separate roles", async () => {
     const port = new CountingPort(); const current = turn();
@@ -141,6 +178,19 @@ describe("creation decisions through the real SDK and bridge", () => {
     await expect(adapter(port).decide(turn(), { ...options(), applied_resources: [sourcePage("字".repeat(10923))] })).rejects.toThrow();
     expect(port.calls).toHaveLength(0);
   });
+});
+it("fits and serializes real typed pipeline and workspace descriptors in an ordinary creation model turn", async () => {
+  const noDispatch = async (): Promise<never> => { throw Error("Context inspection cannot execute"); };
+  const registry = new AgentCommandRegistry([createPipelineCommandDefinition({ start: noDispatch }),
+    ...createHostWorkspaceCommandDefinitions({ execute: noDispatch, lookup: noDispatch })]);
+  const current = turn();
+  current.tools = registry.creationDescriptors(registry.snapshot());
+  const port = new CountingPort(), decision = adapter(port);
+  expect(decision.fitsContext(current, [])).toBe(true);
+  expect(await decision.decide(current, options())).toEqual(reply);
+  const schema = payload(port.calls[0]!.prompt).available_tools[0].input_schema;
+  expect(schema.oneOf.map((branch: { properties: { kind: { const: string } } }) => branch.properties.kind.const)).toEqual(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "batch"]);
+  expect(new TextEncoder().encode(port.calls[0]!.prompt).byteLength).toBeLessThan(512 * 1024);
 });
 it("measures the actual bridge context before charging a provider call", async () => {
   const port = new CountingPort(); const decision = adapter(port);

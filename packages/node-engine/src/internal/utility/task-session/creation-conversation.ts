@@ -4,6 +4,25 @@ import { creationJournalEventSchema, type CreationJournalEventV1, type CreationJ
 import { taskConversationEventSchema, taskSessionIdSchema, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
 import type { TaskConversationPage, TaskConversationPageQuery, TaskConversationStore } from "@onepix/application";
 
+type ConversationFailure = Extract<TaskConversationEventV1["payload"], { type: "assistant.failure" }>;
+const modelFailures: Readonly<Record<string, Pick<ConversationFailure, "code" | "reason" | "retryable">>> = Object.freeze({
+  CONFIG_INVALID: { code: "CONFIG_MISSING", reason: "provider_configuration_invalid", retryable: false },
+  CAPABILITY_UNAVAILABLE: { code: "CONFIG_MISSING", reason: "execution_model_unavailable", retryable: false },
+  AUTHENTICATION_FAILED: { code: "AUTH_FAILED", reason: "provider_authentication_failed", retryable: false },
+  PERMISSION_DENIED: { code: "PROVIDER_REJECTED", reason: "provider_permission_denied", retryable: false },
+  RATE_LIMITED: { code: "PROVIDER_RATE_LIMITED", reason: "provider_rate_limited", retryable: true },
+  QUOTA_EXCEEDED: { code: "PROVIDER_REJECTED", reason: "provider_quota_exceeded", retryable: false },
+  UPSTREAM_REJECTED: { code: "PROVIDER_REJECTED", reason: "provider_request_rejected", retryable: false },
+  OUTPUT_INVALID: { code: "WORKFLOW_FAILED", reason: "model_output_schema_mismatch", retryable: false },
+  OUTPUT_REJECTED: { code: "PROVIDER_REJECTED", reason: "model_output_rejected", retryable: false },
+});
+
+function modelFailure(message: string): ConversationFailure {
+  const code = message.slice("Model request failed: ".length);
+  return { type: "assistant.failure", stage: "conversation",
+    ...(Object.hasOwn(modelFailures, code) ? modelFailures[code]! : { code: "WORKFLOW_FAILED", reason: "model_request_failed", retryable: false }) };
+}
+
 export function isCreationConversationEvent(event: CreationJournalEventV1): boolean {
   const p=event.payload;
   return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" ||
@@ -20,7 +39,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV1): T
   const visible = payload.type === "user.message" ? { type: "user.message", message: payload.text }
     : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
     : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: "process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
-    : payload.type === "model.failure" && /^Model request failed: [A-Z_]+$/u.test(payload.message) ? {type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",reason:"model_request_failed",retryable:payload.message==="Model request failed: RATE_LIMITED"}
+    : payload.type === "model.failure" && /^Model request failed: [A-Z_]+$/u.test(payload.message) ? modelFailure(payload.message)
     : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined}
     : undefined;
   if (!visible) return undefined;

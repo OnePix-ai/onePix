@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   ipcContract,
   taskSessionCreateAgentRequestSchema,
+  taskSessionCreateManualRequestSchema,
   taskSessionCreationConfirmReviewRequestSchema,
   taskSessionCreationContinueRequestSchema,
   taskSessionCreationEditRequestSchema,
@@ -20,6 +21,12 @@ import {
 const taskSessionId = `task_session_${"a".repeat(26)}`;
 
 describe("task session desktop contracts", () => {
+  it("carries explicit task configuration into manual one-click creation", () => {
+    expect(taskSessionCreateManualRequestSchema.parse({schema_version:1,task_session_id:taskSessionId,
+      display_title:"Manual",output_policy:"global",idempotency_key:`task_session_operation_${"b".repeat(26)}`,
+      draft:{kind:"motion",prompt:"Animate"},creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["image-to-video"],budget:{max_calls:null,cost_policy:{kind:"bounded",max_cost_microunits:5}}},
+    })).toMatchObject({creation_authorization:{budget:{max_calls:null,cost_policy:{kind:"bounded",max_cost_microunits:5}}}});
+  });
   const composition = {
     context_documents: [{ display_label: "brief.md", document_id: "project-brief" }],
     model_overrides: {

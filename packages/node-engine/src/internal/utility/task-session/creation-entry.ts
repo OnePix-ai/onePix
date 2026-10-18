@@ -1,5 +1,5 @@
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
-import { canAdvanceCreationStage } from "@onepix/domain";
+import { canAdvanceCreationStage, creationAuthorizationSchema, type CreationAuthorizationV1 } from "@onepix/domain";
 import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
 import {assertCreationAdmissionNotCancelled} from "./creation-cancellation.js";
 import { ONE_CLICK_PROVIDER_CALL_LIMIT } from "./creation-one-click-budget.js";
@@ -13,7 +13,7 @@ import { canonicalJson } from "@onepix/agent-planning";
 import { adoptCompletedMedia, completedCreationArtifacts, adoptCompletedVideo, completedCreationVideo, completedCreationTranscription } from "./creation-output.js";
 import { createHash } from "node:crypto";
 import { CreationController } from "@onepix/agent-execution";
-import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort } from "@onepix/application";
+import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, CreationOperationService, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort } from "@onepix/application";
 import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
 import { defaultCreationLocalToolPolicy, creationPlanInputSchema, type CreationPlanningAttemptV1, type CreationAdmissionV1, type CreationPlanInput } from "@onepix/agent-contracts";
@@ -86,6 +86,7 @@ export class DesktopCreationEntry {
     snapshot: ProviderConfigSnapshot | undefined;
     scope: ProviderInvocationScope;
     batchId?: TaskId;
+    budgetContext?:{task_session_id:string;creation_authorization?:CreationAuthorizationV1};
   }>();
   readonly #dispatchScopes = new Map<TaskId, ProviderInvocationScope>();
   readonly #ownedPins = new Set<TaskId>();
@@ -397,7 +398,7 @@ export class DesktopCreationEntry {
   }
   async planningOriginCurrent(attempt: CreationPlanningAttemptV1): Promise<boolean> {
     const state = await this.sessions.get(attempt.task_session_id);
-    return state !== undefined && state.revision === attempt.aggregate_revision && state.session.scope === attempt.scope && state.session.project_id === attempt.project_id && state.session.resource_catalog_revision === attempt.resource_catalog_revision && hash(state.document) === hash(attempt.document) && ((await this.journal.readHead(attempt.task_session_id))?.revision ?? null) === attempt.journal_revision;
+    return state !== undefined && state.revision === attempt.aggregate_revision+(state.model_calls?.length??0)-(attempt.model_call_count??0) && state.session.scope === attempt.scope && state.session.project_id === attempt.project_id && state.session.resource_catalog_revision === attempt.resource_catalog_revision && hash(state.document) === hash(attempt.document) && ((await this.journal.readHead(attempt.task_session_id))?.revision ?? null) === attempt.journal_revision;
   }
   async prepareApproved(input: {
     task_id: TaskId;
@@ -606,9 +607,18 @@ export class DesktopCreationEntry {
       this.#approvedPins.delete(admission.task_id);
     }
   }
-  prepareBatchChildren(taskIds: readonly TaskId[], snapshot: ProviderConfigSnapshot | undefined, scope: ProviderInvocationScope, batchId?: TaskId): object {
+  async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0], original:import("@onepix/agent-contracts").CreationInitializationV1|import("@onepix/agent-contracts").CreationIntentGrantV1|CreationAdmissionV1, budget=original.budget):Promise<void> {
+    if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
+    const owner_id="original_owner" in original?original.original_owner.identity_digest:original.identity_digest;
+    const service=new CreationOperationService({store:this.sessions.store,clock:this.dependencies.clock,
+      authorization:{resolve:async()=>{const state=await this.sessions.get(input.task_session_id);if(!state||state.session.scope!==original.scope||state.session.project_id!==original.project_id)throw Error("creation_model_budget_scope_mismatch");return {scope:original.scope,...(original.project_id?{project_id:original.project_id}:{}),capabilities:[],input_revision:state.document.revision,approved_plan_revision:state.session.execution_policy.mode==="plan_review"?state.session.execution_policy.approved_plan_revision:null,parent_allowance:state.parent_allowance??{schema_version:1 as const,owner_id,version:0,...original.budget},allowance_owner_digest:owner_id,...("request_digest" in original?{grant_digest:original.identity_digest}:{}),...budget};}},
+      port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_model_accounting_transport_forbidden");},lookup:async()=>({status:"unknown"})}});
+    await service.reserveModelCall(input);
+  }
+  prepareBatchChildren(taskIds: readonly TaskId[], snapshot: ProviderConfigSnapshot | undefined, scope: ProviderInvocationScope, batchId?: TaskId,budgetContext?:{task_session_id:string;creation_authorization?:CreationAuthorizationV1}): object {
     const grant = Object.freeze({});
     this.#batchPins.set(grant, {
+      ...(budgetContext?{budgetContext:structuredClone(budgetContext)}:{}),
       tasks: new Set(taskIds),
       snapshot: structuredClone(snapshot),
       scope,
@@ -622,6 +632,12 @@ export class DesktopCreationEntry {
     const pin = this.#batchPins.get(grant);
     if (!pin?.tasks.has(taskId)) throw Error("batch_pin_not_owned");
     let batch_parent: CreationPlanInput["batch_parent"];
+    let batch_budget_owner:CreationPlanInput["batch_budget_owner"];
+    if(pin.scope==="direct"&&pin.budgetContext){
+      const original=await this.initializations.get(pin.budgetContext.task_session_id);
+      if(!original||original.kind!=="manual"||original.manual_draft?.kind!=="batch"||!pin.batchId)throw Error("batch_budget_owner_missing");
+      batch_budget_owner={task_session_id:original.task_session_id,identity_digest:original.identity_digest,batch_id:pin.batchId};
+    }
     if (pin.scope === "agent-interactive") {
       if (!pin.batchId) throw Error("approved_batch_parent_missing");
       const parent = await this.admissions.get(`plan_${hash(pin.batchId).slice(0, 40)}`);
@@ -642,8 +658,9 @@ export class DesktopCreationEntry {
       try {
         await this.startOwned(taskId, request, undefined, {
           ...pin,
-          ...(batch_parent ? { batch_parent } : {})
-        });
+          ...(batch_parent ? { batch_parent } : {}),
+          ...(batch_budget_owner?{batch_budget_owner}:{})
+        },undefined,pin.budgetContext?.creation_authorization);
       } finally {
         this.#dispatchScopes.delete(taskId);
       }
@@ -719,7 +736,8 @@ export class DesktopCreationEntry {
     }
     await this.controller.recover(admission.task_session_id, admission.operation_id, this.recoveryAdmission());
   }
-  start(taskId: TaskId, raw: PipelineRequestV1, binding?: string, options:{signal?:AbortSignal;prepare?:()=>Promise<unknown>}={}): Promise<void> {
+  start(taskId: TaskId, raw: PipelineRequestV1, binding?: string, options:{signal?:AbortSignal;prepare?:()=>Promise<unknown>;creation_authorization?:CreationAuthorizationV1}={}): Promise<void> {
+    const authorization=options.creation_authorization?creationAuthorizationSchema.parse(options.creation_authorization):undefined;
     const session=taskSessionIdSchema.parse(binding??`task_session_${hash(taskId).slice(0,26)}`);
     const operation=async()=>{
       options.signal?.throwIfAborted();
@@ -727,7 +745,7 @@ export class DesktopCreationEntry {
       const intentRevision=await this.directSubmission(session,taskId,request);
       await this.checkDirectSubmission(session,intentRevision);
       await options.prepare?.();
-      return this.startOwned(taskId,request,binding,undefined,intentRevision);
+      return this.startOwned(taskId,request,binding,undefined,intentRevision,authorization);
     };
     const owner=this.dependencies.ownership;if(!owner)return operation();
     return owner.withSession(session,options.signal??new AbortController().signal,signal=>owner.withTask(taskId,signal,operation));
@@ -735,7 +753,8 @@ export class DesktopCreationEntry {
   private async startOwned(taskId: TaskId, raw: PipelineRequestV1, binding?: string, pin?: {
     snapshot: ProviderConfigSnapshot | undefined;
     batch_parent?: CreationPlanInput["batch_parent"];
-  }, originalIntentJournalRevision?: number | null): Promise<void> {
+    batch_budget_owner?:CreationPlanInput["batch_budget_owner"];
+  }, originalIntentJournalRevision?: number | null, authorization?:CreationAuthorizationV1): Promise<void> {
     const request = pipelineRequestSchema.parse(raw);
     const operation_id = `direct_${hash(taskId).slice(0, 40)}`;
     const previous = await this.admissions.get(operation_id);
@@ -858,6 +877,7 @@ export class DesktopCreationEntry {
         ...(pin?.batch_parent ? {
           batch_parent: pin.batch_parent
         } : {}),
+        ...(pin?.batch_budget_owner?{batch_budget_owner:pin.batch_budget_owner}:{}),
         task_session_id,
         ...localToolPolicy,
         task_id: taskId,
@@ -873,7 +893,7 @@ export class DesktopCreationEntry {
         resources: resources.map(creationAppliedResourceProof),
         models,
         ...(parentAllowance?{parent_allowance:parentAllowance}:{}),
-        budget: (parentAllowance?{max_calls:parentAllowance.max_calls,max_cost_microunits:parentAllowance.max_cost_microunits,...(parentAllowance.cost_policy?{cost_policy:parentAllowance.cost_policy}:{})}:{max_calls:ONE_CLICK_PROVIDER_CALL_LIMIT,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}),
+        budget: authorization?{...authorization.budget,max_cost_microunits:authorization.budget.cost_policy.kind==="bounded"?authorization.budget.cost_policy.max_cost_microunits:0}:(parentAllowance?{max_calls:parentAllowance.max_calls,max_cost_microunits:parentAllowance.max_cost_microunits,...(parentAllowance.cost_policy?{cost_policy:parentAllowance.cost_policy}:{})}:{max_calls:ONE_CLICK_PROVIDER_CALL_LIMIT,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}),
         estimated_cost: {
           kind: "unknown"
         },

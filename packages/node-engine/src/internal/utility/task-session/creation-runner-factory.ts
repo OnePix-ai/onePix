@@ -15,7 +15,7 @@ import { creationModelIdentitySchema, type CreationModelLease, type CreationMode
 import { createHash } from "node:crypto";
 import { CreationRunner, AgentCommandRegistry, agentTaskSchema, agentApprovalGrantSchema, agentAutonomyPolicySchema, agentCommandRequestSchema, type CreationRunnerDependencies, type AgentCommandDefinition, type AgentCommandRunContext, type CreationRunInput, type AgentCommandExecutionContext } from "@onepix/agent-execution";
 import { canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV1 } from "@onepix/application";
-import { resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
+import { creatorResearchActionTimeoutMs, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import { creationInitializationSchema, creationAdmissionSchema, type CreationInitializationV1, type CreationAdmissionV1, type CreationJournalEventV1 } from "@onepix/agent-contracts";
 import type { SkillManifestV1 } from "@onepix/skills";
 import { ToolRegistry } from "@onepix/tools";
@@ -70,7 +70,7 @@ export class DesktopCreationRunnerFactory {
     this.dependencies = dependencies;
   }
   async open(state: CreationStateV1, signal: AbortSignal, originalRun: Readonly<Pick<CreationRunInput,"continuation_id"|"model_call_limit"|"tool_call_limit">>) {
-    const requested=z.object({continuation_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u),model_call_limit:z.number().int().min(1).max(1000),tool_call_limit:z.number().int().min(0).max(1000)}).strict().parse(originalRun);
+    const requested=z.object({continuation_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u),model_call_limit:z.number().int().safe().min(1).nullable(),tool_call_limit:z.number().int().safe().min(0).nullable()}).strict().parse(originalRun);
     signal.throwIfAborted();
     const {
       entry
@@ -236,11 +236,13 @@ export class DesktopCreationRunnerFactory {
         if (!start || start.payload.type !== "continuation.start" || start.payload.model_call_limit !== cursor.model_call_limit || start.payload.tool_call_limit !== cursor.tool_call_limit) throw Error("creation_local_tool_continuation_mismatch");
         if (continuation && canonicalCreationValue(start) !== canonicalCreationValue(continuation)) throw Error("creation_local_tool_continuation_mismatch");
         continuation ??= start;
-        const maxCalls = Math.min(isResearch?research!.budget.max_operations:policy?.max_tool_calls ?? 8, start.payload.tool_call_limit);
-        const maxTime = isResearch?research!.budget.max_time_ms:policy?.max_time_ms ?? 300_000;
+        const localLimit = isResearch?research!.budget.max_operations:policy?policy.max_tool_calls:8;
+        const finiteLimits = [localLimit,start.payload.tool_call_limit].filter((limit):limit is number=>typeof limit === "number");
+        const maxCalls = finiteLimits.length?Math.min(...finiteLimits):null;
+        const maxTime = isResearch&&purpose.kind==="command"?creatorResearchActionTimeoutMs(purpose.tool.id):policy?.max_time_ms ?? 300_000;
         const activeReservation=policy?.schema_version===2&&purpose.kind==="command"?cursor.execution_time?.reservations.find(item=>item.call_event_id===originalAction?.event_id):undefined;
         if(policy?.schema_version===2&&!independentlyBudgetedMedia&&purpose.kind==="command"&&purpose.phase!=="lookup"&&(!activeReservation||activeReservation.retained||activeReservation.elapsed_ms!==undefined||canonicalCreationValue(cursor.execution_time?.policy)!==canonicalCreationValue(policy.active_time)))throw Error("creation_active_time_reservation_missing");
-        const deadline = policy?.schema_version===2&&!isResearch ? activeReservation?Date.parse(activeReservation.reserved_at)+Math.min(maxTime,activeReservation.reserved_ms):entry.dependencies.clock.now().getTime() : Date.parse(start.timestamp) + maxTime;
+        const deadline = isResearch ? Date.parse(activeReservation?.reserved_at??originalAction?.timestamp??start.timestamp)+Math.min(maxTime,activeReservation?.reserved_ms??maxTime) : policy?.schema_version===2 ? activeReservation?Date.parse(activeReservation.reserved_at)+Math.min(maxTime,activeReservation.reserved_ms):entry.dependencies.clock.now().getTime() : Date.parse(start.timestamp) + maxTime;
         if (purpose.kind === "command") {
           const intent = originalAction?.payload;
           const decision = intent?.type === "action.intent" ? commands.get(intent.decision_event_id)?.decision : undefined;
@@ -256,10 +258,10 @@ export class DesktopCreationRunnerFactory {
               expected.command.id!==decision.tool.id||expected.command.version!==decision.tool.version||expected.input_digest!==claim.input_digest)throw Error("skill_trial_case_binding_mismatch");
             if(purpose.phase!=="lookup")assertSkillTrialCaseInput(expected,decision.input,(command,input)=>registry.validateInput(command,input));
           }
-          if (commandOrdinal === undefined || commandOrdinal > maxCalls || !isResearch && !independentlyBudgetedMedia && purpose.phase === "dispatch" && entry.dependencies.clock.now().getTime() >= deadline) throw Error("creation_local_tool_budget_exhausted");
+          if (commandOrdinal === undefined || maxCalls!==null&&commandOrdinal > maxCalls || !independentlyBudgetedMedia && purpose.phase === "dispatch" && entry.dependencies.clock.now().getTime() >= deadline) throw Error("creation_local_tool_budget_exhausted");
         }
         return {
-          signal: !isResearch && !independentlyBudgetedMedia && purpose.kind === "command" && purpose.phase === "dispatch" ? AbortSignal.any([currentSignal, AbortSignal.timeout(Math.max(1, Math.ceil(deadline - entry.dependencies.clock.now().getTime())))]) : currentSignal,
+          signal: !independentlyBudgetedMedia && purpose.kind === "command" && purpose.phase === "dispatch" ? AbortSignal.any([currentSignal, AbortSignal.timeout(Math.max(1, Math.ceil(deadline - entry.dependencies.clock.now().getTime())))]) : currentSignal,
           task: agentTaskSchema.parse({
             id: `agtask_${digest(id).slice(0, 32)}`,
             goal: current.document.brief.objective || metadata.display_title,
@@ -270,7 +272,8 @@ export class DesktopCreationRunnerFactory {
           approval: {
             approval_id: original.operation_id, bundle_digest: original.identity_digest,
             approved_commands: approved,
-            budget: { max_approval_points: 0, max_cost_microunits: 0, max_time_ms: maxTime, max_tool_calls: maxCalls }
+            // This grant is scoped to this single admitted command; cumulative authority is checked above.
+            budget: { max_approval_points: 0, max_cost_microunits: 0, max_time_ms: maxTime, max_tool_calls: maxCalls??1 }
           }
         };
       };
@@ -320,7 +323,7 @@ export class DesktopCreationRunnerFactory {
         const expected=registry.authorize({schema_version:1,command_id:`cmd_${action.event_id.replaceAll("-","")}`,task_id:author.task.id,command:decision.payload.decision.tool,input:decision.payload.decision.input,...(keyed?{idempotency_key:digest({task_session_id:id,operation_id:action.payload.operation_id})}:{})},author);
         if(canonicalCreationValue(owned.request)!==canonicalCreationValue(expected))throw Error("creation_resource_command_mismatch");
         if(phase!=="lookup"&&(current.document.revision!==action.document_revision||current.session.current_stage!==action.stage||(!nested&&current.session.phase!=="working")))throw Error("creation_resource_original_work_changed");
-        if(nested&&phase!=="lookup"&&(current.revision!==nested.binding.state_revision||digest(current.document)!==nested.binding.work_digest||digest(current.session.pending_review??null)!==nested.binding.review_digest||digest(current.session.execution_policy)!==nested.binding.policy_digest||digest({scope:current.session.scope,project_id:current.session.project_id??null})!==nested.binding.scope_digest||current.session.phase!==nested.binding.phase||descriptor?.side_effect==="external-cost"))throw Error("creation_conversation_work_changed");
+        if(nested&&phase!=="lookup"&&(current.revision!==nested.binding.state_revision+(current.model_calls?.length??0)-(nested.binding.model_call_count??0)||digest(current.document)!==nested.binding.work_digest||digest(current.session.pending_review??null)!==nested.binding.review_digest||digest(current.session.execution_policy)!==nested.binding.policy_digest||digest({scope:current.session.scope,project_id:current.session.project_id??null})!==nested.binding.scope_digest||current.session.phase!==nested.binding.phase||descriptor?.side_effect==="external-cost"))throw Error("creation_conversation_work_changed");
         executionSignal.throwIfAborted();
         const latest=await entry.journal.readHead(id);
         const finalLane=nested?latest?.continuation?.conversation:latest?.continuation;
@@ -330,8 +333,9 @@ export class DesktopCreationRunnerFactory {
         if(phase!=="lookup") {
           if(latest.revision!==head!.revision||finalState.revision!==current.revision)throw Error("creation_resource_action_changed");
           const reservation=policy?.schema_version===2?latest.continuation?.execution_time?.reservations.find(item=>item.call_event_id===lane.active_action!.event_id):undefined;
-          const deadline=policy?.schema_version===2?reservation?Date.parse(reservation.reserved_at)+Math.min(policy.max_time_ms,reservation.reserved_ms):0:Date.parse(start.timestamp)+(policy?.max_time_ms??300_000);
-          if(!researchCommands.has(owned.request.command.id)&&entry.dependencies.clock.now().getTime()>=deadline)throw Error("creation_resource_deadline_exhausted");
+          const researchTimeout=researchCommands.has(owned.request.command.id)?creatorResearchActionTimeoutMs(owned.request.command.id):undefined;
+          const deadline=researchTimeout?Date.parse(reservation?.reserved_at??action.timestamp)+Math.min(researchTimeout,reservation?.reserved_ms??researchTimeout):policy?.schema_version===2?reservation?Date.parse(reservation.reserved_at)+Math.min(policy.max_time_ms,reservation.reserved_ms):0:Date.parse(start.timestamp)+(policy?.max_time_ms??300_000);
+          if(entry.dependencies.clock.now().getTime()>=deadline)throw Error("creation_resource_deadline_exhausted");
         }
         executionSignal.throwIfAborted();if(!executionOpen)throw Error("creation_resource_execution_closed");
         const access:ResourceAccessContext={actor:"agent",task_scope:original.project_id===undefined?{kind:"global"}:{kind:"project",project_id:original.project_id},allow_global:true};
@@ -406,7 +410,14 @@ export class DesktopCreationRunnerFactory {
         journal: entry.journal,
         clock: entry.dependencies.clock,
         registry,
-        decisions: model.decisions,
+        decisions: {...model.decisions,decide:async(turn,options)=>{
+          const head=await entry.journal.readHead(id),cursor=head?.continuation;
+          const request=cursor?.conversation?.active_request??cursor?.active_request??(cursor?.phase_feedback?{event_id:cursor.phase_feedback.request_event_id}:undefined);
+          if(!request)throw Error("creation_model_original_request_missing");
+          await verifyOwner((await entry.sessions.get(id))!);
+          await entry.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:digest(turn),model_digest:digest(model.identity),estimated_cost:{kind:"unknown"}},original);
+          return model.decisions.decide(turn,options);
+        }},
         authorization: {
           resolve:(current,active,purpose)=>this.dependencies.assemblyDiagnostic&&purpose.kind==="context"?this.dependencies.assemblyDiagnostic.run("authorization.context",()=>context(current,active,purpose)):context(current,active,purpose)
         },

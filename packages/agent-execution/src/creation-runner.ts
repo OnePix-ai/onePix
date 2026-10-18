@@ -8,6 +8,7 @@ import {
   type CreationAppliedResourceV1,
 } from "@onepix/agent-contracts";
 import {
+  CreationSessionError,
   type CreationSessionService, type CreationOperationService, type CreationStateV1,
   type PrepareCreationOperationInput,
 } from "@onepix/application";
@@ -53,7 +54,7 @@ export interface CreationRunnerDependencies {
 }
 export interface CreationRunInput {
   task_session_id: TaskSessionId; continuation_id: string;
-  model_call_limit: number; tool_call_limit: number; signal: AbortSignal;
+  model_call_limit: number|null; tool_call_limit: number|null; signal: AbortSignal;
 }
 type ExecutionInput = CreationRunInput & { conversation_id?: string };
 export interface CreationRunResult {
@@ -232,7 +233,7 @@ export class CreationRunner {
       if (this.#d.conversationModelDigest !== binding.model_digest || await digest(state.document) !== binding.work_digest ||
           await digest({scope:state.session.scope,project_id:state.session.project_id??null}) !== binding.scope_digest ||
           await digest(state.session.pending_review??null) !== binding.review_digest || await digest(state.session.execution_policy) !== binding.policy_digest ||
-          state.revision !== binding.state_revision || state.session.phase !== binding.phase ||
+          state.revision !== binding.state_revision+(state.model_calls?.length??0)-(binding.model_call_count??0) || state.session.phase !== binding.phase ||
           !(decision.type === "command" && metadata && metadata.side_effect !== "external-cost" || decision.type === "revise_document" && binding.phase === "awaiting_review" && !continuation!.active_action)) throw new CreationActionAdmissionError("stale_candidate");
     }
     input.signal.throwIfAborted();
@@ -309,7 +310,7 @@ export class CreationRunner {
     const c=(await this.#d.journal.readHead(input.task_session_id))!.continuation!,time=c.execution_time;
     if(!time)return undefined;
     if(time.reservations.some(item=>item.call_event_id===call.event_id))throw Error("original_time_reservation_required");
-    const reserved_ms=Math.min(time.policy.max_dispatch_ms,time.policy.max_active_ms-time.charged_ms);
+    const reserved_ms=time.policy.max_active_ms===null?time.policy.max_dispatch_ms:Math.min(time.policy.max_dispatch_ms,time.policy.max_active_ms-time.charged_ms);
     if(reserved_ms<=0)throw Error("active_time_budget_exhausted");
     await this.append(input.task_session_id,{type:"execution.time.reserve",continuation_id:c.continuation_id,call_event_id:call.event_id,kind,reserved_ms},call,undefined,input.conversation_id);
     const now=()=>this.#d.activeTimeClock?.now()??performance.now(),started=now();
@@ -333,7 +334,7 @@ export class CreationRunner {
           if(!head?.continuation) {await this.append(id,{type:"continuation.start",continuation_id:input.continuation_id,model_call_limit:input.model_call_limit,tool_call_limit:input.tool_call_limit,...(this.#d.executionTimePolicy?{active_time_policy:this.#d.executionTimePolicy}:{})});head=await this.#d.journal.readHead(id);}
           if(head!.continuation!.continuation_id!==input.continuation_id)return {status:"blocked",reason:"original_conversation_continuation_required"};
           conversationId=crypto.randomUUID();
-          await this.append(id,{type:"conversation.start",continuation_id:input.continuation_id,conversation_id:conversationId,binding:{...(head!.continuation!.active_action?{outer_action:{event_id:head!.continuation!.active_action!.event_id,operation_id:head!.continuation!.active_action!.operation_id,digest:await digest(records.find(event=>event.event_id===head!.continuation!.active_action!.event_id))}}:{}),message_event_id:message.event_id,message_sequence:message.sequence,message_digest:await digest(message),state_revision:state.revision,work_digest:await digest(state.document),scope_digest:await digest({scope:state.session.scope,project_id:state.session.project_id??null}),review_digest:await digest(state.session.pending_review??null),policy_digest:await digest(state.session.execution_policy),model_digest:this.#d.conversationModelDigest,phase:state.session.phase}});
+          await this.append(id,{type:"conversation.start",continuation_id:input.continuation_id,conversation_id:conversationId,binding:{...(head!.continuation!.active_action?{outer_action:{event_id:head!.continuation!.active_action!.event_id,operation_id:head!.continuation!.active_action!.operation_id,digest:await digest(records.find(event=>event.event_id===head!.continuation!.active_action!.event_id))}}:{}),message_event_id:message.event_id,message_sequence:message.sequence,message_digest:await digest(message),state_revision:state.revision,model_call_count:state.model_calls?.length??0,work_digest:await digest(state.document),scope_digest:await digest({scope:state.session.scope,project_id:state.session.project_id??null}),review_digest:await digest(state.session.pending_review??null),policy_digest:await digest(state.session.execution_policy),model_digest:this.#d.conversationModelDigest,phase:state.session.phase}});
           head=await this.#d.journal.readHead(id);
         }
       }
@@ -390,10 +391,10 @@ export class CreationRunner {
             if(!outcome)throw Error("conversation_phase_application_unavailable");
             return outcome;
           }
-          if (!lane.active_action && c.tool_calls >= c.tool_call_limit) {
+          if (!lane.active_action && c.tool_call_limit !== null && c.tool_calls >= c.tool_call_limit) {
             if(!conversationId)await append(id, { type: "continuation.cancel", ...run, reason: "tool_budget" }); return { status: "blocked", reason: "tool_budget" };
           }
-          if(!lane.active_action&&c.execution_time&&c.execution_time.charged_ms>=c.execution_time.policy.max_active_ms)return {status:"blocked",reason:"active_time_budget_exhausted"};
+          if(!lane.active_action&&c.execution_time&&c.execution_time.policy.max_active_ms!==null&&c.execution_time.charged_ms>=c.execution_time.policy.max_active_ms)return {status:"blocked",reason:"active_time_budget_exhausted"};
           const previous = lane.active_action && events.find(e => e.event_id === lane.active_action!.event_id);
           const action = previous ?? (await append(id, { type: "action.intent", ...run, decision_event_id: event.event_id, operation_id: crypto.randomUUID() }, event)).event;
           if (action.payload.type !== "action.intent") throw new Error("action_missing");
@@ -429,8 +430,8 @@ export class CreationRunner {
           await append(id, { type: state.session.phase === "completed" ? "continuation.finish" : "continuation.yield", ...run, reason: state.session.phase });
           return { status: state.session.phase, reason: state.session.phase };
         }
-        if (c.model_calls >= c.model_call_limit) { if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "model_budget" }); return { status: "yielded", reason: "model_budget" }; }
-        if(c.execution_time&&c.execution_time.charged_ms>=c.execution_time.policy.max_active_ms)return {status:"blocked",reason:"active_time_budget_exhausted"};
+        if (c.model_call_limit !== null && c.model_calls >= c.model_call_limit) { if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "model_budget" }); return { status: "yielded", reason: "model_budget" }; }
+        if(c.execution_time&&c.execution_time.policy.max_active_ms!==null&&c.execution_time.charged_ms>=c.execution_time.policy.max_active_ms)return {status:"blocked",reason:"active_time_budget_exhausted"};
         const context = await this.#d.authorization.resolve(state, input.signal, { kind: "context" });
         // A reservation alone does not prove its notices reached the model.
         const cursor = acknowledgedCatalogRevision ?? state.session.resource_catalog_revision;
@@ -465,7 +466,7 @@ export class CreationRunner {
               confirmations: state.session.confirmations.map(({ summary: _summary, ...ref }) => ref),
             }, observations: [...observations.values()].filter((o, index, all) => o.status !== "succeeded" || index >= all.length - 16), tools: this.#d.registry.creationDescriptors(context.task.allowed_commands).filter(tool=>!conversationId||tool.side_effect!=="external-cost"),
             ...(resources.execution_inputs?{execution_inputs:resources.execution_inputs}:{}),resource_catalog: catalog, resource_context_issues: resources.diagnostics ?? [],...(resources.source_links?{source_links:resources.source_links}:{}),
-            ...(c.execution_time?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit - c.model_calls, remaining_tool_calls: c.tool_call_limit - c.tool_calls });
+            ...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit===null?null:c.model_call_limit - c.model_calls, remaining_tool_calls: c.tool_call_limit===null?null:c.tool_call_limit - c.tool_calls });
           if (!this.#d.context.fits(turn, applied)) throw new Error("context_limit");
           // Optional assistant history only consumes space after all essential state fits.
           const selected = new Set<string>();
@@ -497,6 +498,12 @@ export class CreationRunner {
         let decision: CreationDecisionV1;
         try { decision = parseCreationDecision(await this.#d.decisions.decide(turn, { signal: timing?.signal??input.signal, applied_resources: applied })); }
         catch (error) {
+          if(error instanceof CreationSessionError&&error.code==="BUDGET_EXCEEDED"){
+            await timing?.settle();
+            await append(id,{type:"model.failure",...run,request_event_id:request.event.event_id,message:"Task service call budget exhausted"},request.event);
+            if(!conversationId)await append(id,{type:"continuation.yield",...run,reason:"model_budget"});
+            return {status:"blocked",reason:"model_budget"};
+          }
           if (error instanceof ProviderOperationError && ["CONFIG_INVALID","CAPABILITY_UNAVAILABLE","AUTHENTICATION_FAILED","PERMISSION_DENIED","RATE_LIMITED","QUOTA_EXCEEDED","UPSTREAM_REJECTED","OUTPUT_INVALID","OUTPUT_REJECTED"].includes(error.failure.code)) {
             await timing?.settle();
             await append(id, {type:"model.failure",...run,request_event_id:request.event.event_id,message:`Model request failed: ${error.failure.code}`},request.event);

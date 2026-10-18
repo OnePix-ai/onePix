@@ -104,7 +104,7 @@ export const creationRecoverableStatusSchema = z.discriminatedUnion("code", [
 ]);
 
 export const creationCurrentWorkViewSchema = z.object({
-  orchestration_budget:z.object({remaining_model_calls:revisionSchema,remaining_tool_calls:revisionSchema,remaining_active_ms:revisionSchema.optional()}).strict().optional(),
+  orchestration_budget:z.object({remaining_model_calls:revisionSchema.nullable(),remaining_tool_calls:revisionSchema.nullable(),remaining_active_ms:revisionSchema.optional()}).strict().optional(),
   aggregate_revision: revisionSchema,
   artifact_previews: creationArtifactPreviewPageSchema,
   automatic_interval: creationStageSchema.optional(),

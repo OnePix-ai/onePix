@@ -6,6 +6,7 @@ import { ChevronDown, ChevronRight, File, Folder, RotateCcw } from "lucide-react
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
+import { workspacePathAllows, type WorkspacePathPolicy } from "@onepix/agent-contracts";
 import { useI18n } from "../../localization/LocaleProvider.js";
 
 const ROOT = "__root__";
@@ -25,6 +26,11 @@ export interface ProjectFileTreeProps {
   readonly scope: WorkspaceFileScopeV1;
   readonly scopeRevision?: number | undefined;
   readonly selectedNodeId?: string | undefined;
+  readonly permissions?: {
+    readonly policy: WorkspacePathPolicy;
+    readonly busy: boolean;
+    readonly onChange: (path: string, dimension: "read" | "write", allowed: boolean) => void;
+  } | undefined;
 }
 
 export function ProjectFileTree({
@@ -35,6 +41,7 @@ export function ProjectFileTree({
   scope,
   scopeRevision,
   selectedNodeId,
+  permissions,
 }: ProjectFileTreeProps): React.JSX.Element {
   const { t } = useI18n();
   const [branches, setBranches] = useState<ReadonlyMap<string, BranchState>>(
@@ -166,6 +173,7 @@ export function ProjectFileTree({
           parentNodeId={null}
           selectedNodeId={selectedNodeId}
           toggle={toggle}
+          permissions={permissions}
         />
       )}
       {root?.error === undefined ? null : (
@@ -190,6 +198,7 @@ function FileBranch({
   parentNodeId,
   selectedNodeId,
   toggle,
+  permissions,
 }: {
   readonly branch: BranchState;
   readonly branches: ReadonlyMap<string, BranchState>;
@@ -200,6 +209,7 @@ function FileBranch({
   readonly parentNodeId: string | null;
   readonly selectedNodeId?: string | undefined;
   readonly toggle: (node: ProjectFileNodeV1) => void;
+  readonly permissions?: ProjectFileTreeProps["permissions"];
 }): React.JSX.Element {
   const { t } = useI18n();
   return (
@@ -209,6 +219,7 @@ function FileBranch({
         const child = branches.get(node.node_id);
         return (
           <li key={node.node_id}>
+            <div className="workspace-file-permission-row">
             <button
               {...(node.kind === "directory" ? { "aria-expanded": open } : {})}
               aria-current={node.node_id === selectedNodeId ? "true" : undefined}
@@ -227,6 +238,15 @@ function FileBranch({
               ) : <File aria-hidden="true" size={15} />}
               <span>{node.label}</span>
             </button>
+            {permissions ? <div className="workspace-file-permission-checks">
+              {(["read", "write"] as const).map(dimension => <label key={dimension} title={t(dimension === "read" ? "workspace.files.readPath" : "workspace.files.writePath", { path: node.relative_path })}>
+                <input type="checkbox" aria-label={t(dimension === "read" ? "workspace.files.readPath" : "workspace.files.writePath", { path: node.relative_path })}
+                  checked={workspacePathAllows(permissions.policy, node.relative_path, dimension)} disabled={permissions.busy}
+                  onChange={event => permissions.onChange(node.relative_path, dimension, event.target.checked)} />
+                <span>{t(dimension === "read" ? "workspace.files.read" : "workspace.files.write")}</span>
+              </label>)}
+            </div> : null}
+            </div>
             {open && child !== undefined ? (
               <>
                 <FileBranch
@@ -238,6 +258,7 @@ function FileBranch({
                   parentNodeId={node.node_id}
                   selectedNodeId={selectedNodeId}
                   toggle={toggle}
+                  permissions={permissions}
                 />
                 {child.error === undefined ? null : (
                   <BranchError

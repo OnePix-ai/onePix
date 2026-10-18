@@ -298,7 +298,7 @@ export { creationLocalToolPolicySchema, creationExecutionTimePolicySchema, defau
 
 export { creationAuxiliaryModelCallSchema, creationAuxiliaryModelReservationSchema, type CreationAuxiliaryModelReservation } from "./creation-auxiliary-model.js";
 
-export { workspaceCommandSchema, workspaceDirectoryGrantSchema, workspaceGrantAllows, workspaceMutationReceiptSchema, workspaceOperationSchema, workspacePrefixContains, workspaceRelativePathSchema, type WorkspaceCommandV1, type WorkspaceDirectoryGrantV1, type WorkspaceMutationReceiptV1, type WorkspaceOperation } from "./workspace.js";
+export { workspacePathPermissionSchema, workspacePathPermissionsSchema, workspaceGrantPathPolicy, workspacePathAllows, workspacePathCanTraverse, workspaceSubtreeAllows, updateWorkspacePathPermission, type WorkspacePathPermissionV1, type WorkspacePathPolicy, workspaceCommandSchema, workspaceDirectoryGrantSchema, workspaceGrantAllows, workspaceMutationReceiptSchema, workspaceOperationSchema, workspacePrefixContains, workspaceRelativePathSchema, type WorkspaceCommandV1, type WorkspaceDirectoryGrantV1, type WorkspaceMutationReceiptV1, type WorkspaceOperation } from "./workspace.js";
 
 export { workspaceOutputOwnerRefSchema, type WorkspaceOutputOwnerRefV1 } from "./workspace.js";
 

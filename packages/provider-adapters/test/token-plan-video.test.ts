@@ -353,6 +353,121 @@ function adapterFor(
 }
 
 describe("Token Plan Video adapter", () => {
+  it("projects the manual portrait canvas into provider video parameters", async () => {
+    const selected: ModelDescriptor = {
+      ...model("happyhorse-1.1-t2v"),
+      model_id: "wan3.0-video",
+    };
+    const http = new Http(accepted(), succeeded());
+    const dimensions = { width: 1080, height: 1920 };
+    const { adapter } = adapterFor(selected, http);
+
+    await adapter.generate(
+      request(selected, dimensions),
+      new AbortController().signal,
+    );
+
+    expect(http.requests[0]?.json).toMatchObject({
+      parameters: { ratio: "9:16", resolution: "1080P" },
+    });
+  });
+
+  it.each([
+    [1920, 1080, "16:9", "1080P"],
+    [1080, 1920, "9:16", "1080P"],
+    [1280, 720, "16:9", "720P"],
+    [720, 1280, "9:16", "720P"],
+  ] as const)("projects %ix%i as %s at %s", async (width, height, ratio, resolution) => {
+    const selected = model("happyhorse-1.1-t2v");
+    const http = new Http(accepted(), succeeded());
+    const dimensions = { width, height };
+    const { adapter } = adapterFor(selected, http);
+
+    await adapter.generate(request(selected, dimensions), new AbortController().signal);
+
+    expect(http.requests[0]?.json).toMatchObject({
+      parameters: { ratio, resolution },
+    });
+  });
+
+  it("preserves explicit parameters consistent with the requested dimensions", async () => {
+    const selected = model("happyhorse-1.1-t2v");
+    const http = new Http(accepted(), succeeded());
+    const dimensions = { width: 1080, height: 1920 };
+    const { adapter } = adapterFor(selected, http);
+
+    await adapter.generate(request(selected, {
+      ...dimensions,
+      parameters: { duration: 7, prompt_extend: false, ratio: "9:16", resolution: "1080P" },
+    }), new AbortController().signal);
+
+    expect(http.requests[0]?.json).toMatchObject({
+      parameters: { duration: 7, prompt_extend: false, ratio: "9:16", resolution: "1080P", watermark: false },
+    });
+  });
+
+  it("preserves explicit ratio and tier serialization for a non-default canvas", async () => {
+    const selected = model("happyhorse-1.1-t2v");
+    const http = new Http(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http);
+
+    await adapter.generate(request(selected, {
+      width: 1440,
+      height: 1440,
+      parameters: { ratio: "1:1", resolution: "1080P" },
+    }), new AbortController().signal);
+
+    expect(http.requests[0]?.json).toMatchObject({
+      parameters: { ratio: "1:1", resolution: "1080P" },
+    });
+  });
+
+  it.each([
+    ["happyhorse-1.1-i2v", [resource("first_frame")]],
+    ["happyhorse-1.1-r2v", [resource("reference_image"), resource("reference_video")]],
+  ] as const)("preserves explicit parameter serialization for %s", async (modelId, inputs) => {
+    const selected = model(modelId);
+    const http = new Http(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http);
+
+    await adapter.generate(request(selected, {
+      width: 1440,
+      height: 1440,
+      inputs,
+      parameters: { ratio: "1:1", resolution: "1080P" },
+    }), new AbortController().signal);
+
+    expect(http.requests[0]?.json).toMatchObject({
+      parameters: { ratio: "1:1", resolution: "1080P" },
+    });
+  });
+
+  it.each([
+    ["conflicting ratio", { width: 1080, height: 1920 }, { ratio: "16:9" }],
+    ["conflicting resolution", { width: 1080, height: 1920 }, { resolution: "720P" }],
+    ["unsupported ratio", { width: 1080, height: 1800 }, {}],
+    ["unsupported resolution", { width: 900, height: 1600 }, {}],
+    ["implicit square canvas", { width: 1080, height: 1080 }, {}],
+    ["implicit 4:3 canvas", { width: 1440, height: 1080 }, {}],
+    ["non-default canvas without explicit tier", { width: 1080, height: 1080 }, { ratio: "1:1" }],
+    ["non-default canvas without explicit ratio", { width: 1080, height: 1080 }, { resolution: "1080P" }],
+    ["unsupported explicit ratio", { width: 1080, height: 1920 }, { ratio: "2:1" }],
+    ["unsupported explicit resolution", { width: 1080, height: 1920 }, { resolution: "2160P" }],
+    ["invalid explicit ratio for a non-default canvas", { width: 1440, height: 1440 }, { ratio: "2:1", resolution: "1080P" }],
+    ["invalid explicit tier for a non-default canvas", { width: 1440, height: 1440 }, { ratio: "1:1", resolution: "2160P" }],
+  ] as const)("rejects %s before submitting provider work", async (_label, dimensions, parameters) => {
+    const selected = model("happyhorse-1.1-t2v");
+    const http = new Http(accepted(), succeeded());
+    const { adapter, store } = adapterFor(selected, http);
+
+    await expect(adapter.generate(
+      request(selected, { ...dimensions, parameters }),
+      new AbortController().signal,
+    )).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID", phase: "configure" } });
+    expect(http.requests).toEqual([]);
+    expect(store.events).toEqual([]);
+  });
+
   it("accepts the current submit wrapper without requiring unused poll metadata", async () => {
     const selected = model("happyhorse-1.1-t2v");
     const http = new Http(reply({

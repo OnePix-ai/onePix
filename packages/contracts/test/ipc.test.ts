@@ -2086,6 +2086,9 @@ describe("Batch IPC contracts", () => {
     const workspace = { display_title: "新任务", output_policy: "global" };
     expect(ipcContract[ipcChannels.batchStart].request.parse({ input, workspace }))
       .toEqual({ input, workspace });
+    const creation_authorization={schema_version:1,execution_policy:{mode:"direct"},capabilities:["standard"],budget:{max_calls:17,cost_policy:{kind:"unknown_allowed"}}};
+    expect(ipcContract[ipcChannels.batchStart].request.safeParse({input,workspace,creation_authorization}).success).toBe(false);
+    expect(ipcContract[ipcChannels.batchStart].request.parse({input,workspace,creation_authorization,task_session_id:`task_session_${"a".repeat(26)}`})).toMatchObject({creation_authorization});
     expect(ipcContract[ipcChannels.batchStart].response.parse({
       ok: true,
       value: { batch_id: "task_batch" },

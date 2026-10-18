@@ -1075,18 +1075,18 @@ it("binds the existing zero-run session file panel to its exact grant owner", as
   await userEvent.click(await screen.findByText("Pending script source"));
   await waitFor(()=>expect(getGrant).toHaveBeenCalledWith(id));
   await userEvent.click(screen.getByTitle("entry-global"));
-  await userEvent.click(screen.getByRole("button",{name:"Allow Agent to edit selected file or folder"}));
-  await waitFor(()=>expect(updateGrant).toHaveBeenCalledWith(id,7,["entry-global"],false));
+  await userEvent.click(screen.getByRole("checkbox",{name:"Write entry-global"}));
+  await waitFor(()=>expect(updateGrant).toHaveBeenCalledWith(id,7,[],false,undefined,[{schema_version:1,path:"entry-global",write:true}]));
   expect(harness.api.taskSession.send).not.toHaveBeenCalled();expect(harness.start).not.toHaveBeenCalled();
   getGrant.mockClear();
   await userEvent.click(screen.getByText("Other pending script"));
-  await waitFor(()=>expect(screen.queryByRole("button",{name:"Allow Agent to edit selected file or folder"})).toBeNull());
+  await waitFor(()=>expect(screen.queryByRole("checkbox",{name:"Write entry-global"})).toBeNull());
   await act(async()=>{stale.resolve(detail);await stale.promise;});
   expect(getGrant).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button",{name:"Allow Agent to edit selected file or folder"})).toBeNull();
+  expect(screen.queryByRole("checkbox",{name:"Write entry-global"})).toBeNull();
   await userEvent.click(screen.getByRole("button",{name:"New task"}));
   expect(getGrant).not.toHaveBeenCalled();
-  await waitFor(()=>expect(screen.queryByRole("button",{name:"Allow Agent to edit selected file or folder"})).toBeNull());
+  await waitFor(()=>expect(screen.queryByRole("checkbox",{name:"Write entry-global"})).toBeNull());
   workbench.unmount();
 });
 

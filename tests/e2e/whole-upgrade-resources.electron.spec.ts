@@ -37,8 +37,22 @@ test("four distinct fresh current tasks automatically receive each exact full de
   }
   const ids=[];
   for(const kind of automaticKinds){const id=await entry.create(`Automatically adopt the exact default ${kind} in this fresh task.`);ids.push(id);const source=model.automaticPages.get(kind)!,ref=source.ref,guidance=kind==="skill"?source.text:(JSON.parse(source.text) as Record<string,string>)[kind==="memory"?"content":"description"];
-   await Promise.race([expect(page.getByText(`Automatic ${kind} adoption verified: ${ref.id} revision ${ref.revision}. Current guidance: ${guidance}`,{exact:true})).toBeVisible({timeout:90000}),model.failure.then(error=>{throw error;})]);
-   const current=await detail(id);const actualCall=model.calls.findLast(call=>(call as {envelope?:{trusted_state?:{task_session_id:string}}}).envelope?.trusted_state?.task_session_id===id);expect(actualCall).toBeDefined();expect(current.agent_composition&&"source_selections" in current.agent_composition?current.agent_composition.source_selections:undefined).toMatchObject({knowledge:[],skills:[]});expect(current.creation_document?.shots).toHaveLength(0);await writeFile(join(owned,`fresh-${kind}.json`),JSON.stringify({detail:current,actual_model_request:actualCall,expected_owner_full_page:model.automaticPages.get(kind)},null,2));
+   const prefix=`Automatic ${kind} adoption verified: ${ref.id} revision ${ref.revision}. Current guidance: `,expectedReply=prefix+guidance;
+   let current:Awaited<ReturnType<typeof detail>>|undefined;
+   await Promise.race([expect.poll(async()=>{
+    const snapshot=await detail(id),failure=snapshot.conversation.find(event=>event.payload.type==="assistant.failure");
+    if(failure?.payload.type==="assistant.failure")throw Error(`Automatic ${kind} adoption failed: ${failure.payload.code}`);
+    const reply=snapshot.conversation.findLast(event=>event.payload.type==="assistant.reply");
+    if(reply?.payload.type!=="assistant.reply"||!snapshot.conversation.some(event=>event.sequence>reply.sequence&&event.payload.type==="creation.stage"&&event.payload.status==="yielded"))return undefined;
+    if(reply.payload.message===expectedReply)current=snapshot;return reply.payload.message;
+   },{timeout:90000}).toBe(expectedReply),model.failure.then(error=>{throw error;})]);
+   if(!current)throw Error("Original durable reply and yielded snapshot unavailable");
+   const renderedReply=page.locator(".task-session-assistant-reply").filter({hasText:prefix});await expect(renderedReply).toBeVisible();
+   if(kind==="skill"){
+    const heading=renderedReply.getByRole("heading",{level:2});await expect(heading).toBeVisible();await expect(heading).toHaveText(expectedReply.split("\n---\n")[0]!);
+    await expect(renderedReply.getByText(automaticMarker(kind),{exact:true})).toBeVisible();
+   }else await expect(renderedReply.getByText(expectedReply,{exact:true})).toBeVisible();
+   const actualCall=model.calls.findLast(call=>(call as {envelope?:{trusted_state?:{task_session_id:string}}}).envelope?.trusted_state?.task_session_id===id);expect(actualCall).toBeDefined();expect(current.agent_composition&&"source_selections" in current.agent_composition?current.agent_composition.source_selections:undefined).toMatchObject({knowledge:[],skills:[]});expect(current.creation_document?.shots).toHaveLength(0);await writeFile(join(owned,`fresh-${kind}.json`),JSON.stringify({detail:current,actual_model_request:actualCall,expected_owner_full_page:model.automaticPages.get(kind)},null,2));
   }
   expect(new Set(ids).size).toBe(4);await writeFile(join(owned,"proof.json"),JSON.stringify({fresh_task_ids:ids,proofs,original_records:await originalCreationRecords(entry.profile),model_calls:model.calls,scope:"Actual owners publish fresh resources; four different new current-form tasks receive exact whole body or full Skill method source and immutable ref automatically. Actual settings owner validation and four fresh Agent/model source adoption, zero paid calls; no resource/task record seeding."},null,2));
  }finally{try{if(entry)await entry.close();}finally{await model.close();}}

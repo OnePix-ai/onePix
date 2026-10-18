@@ -14,11 +14,13 @@ import {
   type BatchTaskIdSource,
 } from "@onepix/application/batch";
 import {
+  creationAuthorizationSchema,
   onePixErrorRecordSchema,
   pipelineRequestSchema,
   providerInvocationScopeSchema,
   taskIdSchema,
   taskRunSchema,
+  taskSessionIdSchema,
   templateBundleRefSchema,
   type OnePixErrorRecord,
   type PipelineRequestV1,
@@ -39,6 +41,8 @@ export interface UtilityBatchExecutionRequest {
   readonly childTaskIds: readonly TaskId[];
   readonly input: BatchCreateInputV2;
   readonly providerInvocationScope?: ProviderInvocationScope;
+  readonly taskSessionId?:string;
+  readonly creationAuthorization?:import("@onepix/domain").CreationAuthorizationV1;
 }
 
 export interface UtilityBatchProgressObserver {
@@ -115,7 +119,7 @@ export interface UtilityBatchPreparedExecution {
 }
 
 export interface UtilityBatchServiceDependencies {
-  readonly creation?: {prepare(taskIds:readonly TaskId[],snapshot:ProviderConfigSnapshot|undefined,scope:ProviderInvocationScope,batchId?:TaskId):object;start(taskId:TaskId,request:PipelineRequestV1,grant:object):Promise<void>;cancel?(taskId:TaskId):Promise<void>};
+  readonly creation?: {prepare(taskIds:readonly TaskId[],snapshot:ProviderConfigSnapshot|undefined,scope:ProviderInvocationScope,batchId?:TaskId,budgetContext?:{task_session_id:string;creation_authorization?:import("@onepix/domain").CreationAuthorizationV1}):object;start(taskId:TaskId,request:PipelineRequestV1,grant:object):Promise<void>;cancel?(taskId:TaskId):Promise<void>};
   readonly coordinator: Pick<TaskCoordinator, "cancel" | "start">;
   readonly defaultTemplate: TemplateBundleRef;
   readonly fixturePolicy?: UtilityBatchFixturePolicy;
@@ -143,7 +147,7 @@ export function createUtilityBatchService(
         ? undefined
         : { recoverySnapshot: options.recoverySnapshot },
     );
-    const creationGrant=dependencies.creation?.prepare(request.childTaskIds,retained.snapshot,request.providerInvocationScope??"direct",request.batchId);
+    const creationGrant=dependencies.creation?.prepare(request.childTaskIds,retained.snapshot,request.providerInvocationScope??"direct",request.batchId,request.taskSessionId?{task_session_id:request.taskSessionId,...(request.creationAuthorization?{creation_authorization:request.creationAuthorization}:{})}:undefined);
     let consumed = false;
     let released = false;
     const release = async (
@@ -396,7 +400,12 @@ function parseRequest(value: UtilityBatchExecutionRequest): UtilityBatchExecutio
   const providerInvocationScope = providerInvocationScopeSchema.safeParse(
     value.providerInvocationScope ?? "direct",
   );
+  const taskSessionId=value.taskSessionId===undefined?undefined:taskSessionIdSchema.safeParse(value.taskSessionId);
+  const creationAuthorization=value.creationAuthorization===undefined?undefined:creationAuthorizationSchema.safeParse(value.creationAuthorization);
   if (
+    creationAuthorization&&!taskSessionId||
+    taskSessionId&&!taskSessionId.success||
+    creationAuthorization&&!creationAuthorization.success||
     !batchId.success ||
     !input.success ||
     childTaskIds.some((result) => !result.success) ||
@@ -415,6 +424,8 @@ function parseRequest(value: UtilityBatchExecutionRequest): UtilityBatchExecutio
     ids.add(taskId);
   }
   return Object.freeze({
+    ...(taskSessionId?.success?{taskSessionId:taskSessionId.data}:{}),
+    ...(creationAuthorization?.success?{creationAuthorization:creationAuthorization.data}:{}),
     batchId: batchId.data,
     childTaskIds: Object.freeze(parsedChildIds),
     input: input.data,

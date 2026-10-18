@@ -885,6 +885,48 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/@openai/agents/-/agents-0.13.5.tgz
 - SHA-512: ce654442b976808bc3d17abd65cc4f3174647da7e06a2b4448753f08703e8a5975d00f0e42ee3fa4a80a5b8a166fdf4a9c90ff94fe139e7f6f5f42e00b1f68bb
 
+## @types/debug 4.1.13
+
+- License: MIT
+- Identity: pkg:npm/%40types/debug@4.1.13
+- Source: https://registry.npmjs.org/@types/debug/-/debug-4.1.13.tgz
+- SHA-512: 2925609909b33303e59ad9633a899aca847cf56e05ca70808b713c3cfb3bbe60d53def38853faf18f2a425f4e19265ecd31d2301a6bd53cb96f1b6dfc92d9f5b
+
+## @types/estree-jsx 1.0.5
+
+- License: MIT
+- Identity: pkg:npm/%40types/estree-jsx@1.0.5
+- Source: https://registry.npmjs.org/@types/estree-jsx/-/estree-jsx-1.0.5.tgz
+- SHA-512: e7609c515345c9f6f503600ba1c430fc377505014d992764b82dc1919ea2aa174c7d0cfb25638546e2459683b38e4fba5a28d4e7a9bda0a5c501773ba374e8c2
+
+## @types/estree 1.0.9
+
+- License: MIT
+- Identity: pkg:npm/%40types/estree@1.0.9
+- Source: https://registry.npmjs.org/@types/estree/-/estree-1.0.9.tgz
+- SHA-512: 1a174f832d5e978fc898fd395f4e54c38730dbf33ddc10949a712f599352b650b310a304e05924f98a680393a21cd426a12ec269f6fc5dadcfc9af26d50af37a
+
+## @types/hast 3.0.5
+
+- License: MIT
+- Identity: pkg:npm/%40types/hast@3.0.5
+- Source: https://registry.npmjs.org/@types/hast/-/hast-3.0.5.tgz
+- SHA-512: ae9fdecd259a0f59b8e1d3ca2021a18ac908d779d5afba939681700dafc86248617f99f3c0ffb3210708261dd62054813b2fc7d4fcc1e348cf8cc0e4b0de05fa
+
+## @types/mdast 4.0.4
+
+- License: MIT
+- Identity: pkg:npm/%40types/mdast@4.0.4
+- Source: https://registry.npmjs.org/@types/mdast/-/mdast-4.0.4.tgz
+- SHA-512: 90668d6cf87593b005ce0a6e77f80c76f226e71b840b291147e26758a427a3d4c05d56ba5885421933ef6067a42032f8bb009941261b53134149bd5a528efda0
+
+## @types/ms 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/%40types/ms@2.1.0
+- Source: https://registry.npmjs.org/@types/ms/-/ms-2.1.0.tgz
+- SHA-512: 1ac0822190c4fe9de2f7abed12ac7eedd054197adcef37922b7c303c721a453852fbd3a15885d1ab3b3877a93549553c83dd43acd456c56506869e4a5d06f654
+
 ## @types/node 24.13.3
 
 - License: MIT
@@ -892,12 +934,40 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/@types/node/-/node-24.13.3.tgz
 - SHA-512: 0e1f2f02c577ea2839c1af4e5f8a57bcc73d0f755e89b7f0db08b1d0253060e0cb0fc9e48fd52c2e3012af8f673e0fb678acf184157ebfb2fca57bd3e1eeb7f5
 
+## @types/react 19.2.17
+
+- License: MIT
+- Identity: pkg:npm/%40types/react@19.2.17
+- Source: https://registry.npmjs.org/@types/react/-/react-19.2.17.tgz
+- SHA-512: 3177e6a9a54f115824053fda6346860a44565ad072898417a37c5d43caf9473b85acf8919fc19aaf6b5075749443618a5776e45dc91e93cf55f3040163643f03
+
+## @types/unist 2.0.11
+
+- License: MIT
+- Identity: pkg:npm/%40types/unist@2.0.11
+- Source: https://registry.npmjs.org/@types/unist/-/unist-2.0.11.tgz
+- SHA-512: 0a604a88be8d368fceaa098c9fde4593d5a1969da6b6f22ff8a36940a3761784a3beb11eb2e6d34561984a0f819d664e9e509a493535b0ca6c04ece06d8867b0
+
+## @types/unist 3.0.3
+
+- License: MIT
+- Identity: pkg:npm/%40types/unist@3.0.3
+- Source: https://registry.npmjs.org/@types/unist/-/unist-3.0.3.tgz
+- SHA-512: 928fe0205251bf5efb5e066c65c0709ea24de71fc689e9fca8d3a7d03e5b414ff303355ff59b7706571488baa157dcb801193419b4f7b675223cd8274d7cdcfd
+
 ## @types/ws 8.18.1
 
 - License: MIT
 - Identity: pkg:npm/%40types/ws@8.18.1
 - Source: https://registry.npmjs.org/@types/ws/-/ws-8.18.1.tgz
 - SHA-512: 4e1545e83095840f24506cbe69acc543891743b1354f2ec0df2a4539ed0870957c3bf339d751bdf405b6e22acaad6e7a5ade38c86f7e8a3f056aaa011a4b815e
+
+## @ungap/structured-clone 1.4.0
+
+- License: ISC
+- Identity: pkg:npm/%40ungap/structured-clone@1.4.0
+- Source: https://registry.npmjs.org/@ungap/structured-clone/-/structured-clone-1.4.0.tgz
+- SHA-512: d66119b4c28f334f6f0e642de72ed8be6376f831533fb4e0d0459776273cfc2e95467a5bdf77b88218ac0881375998ec13637c99ff9057566a87b64560b5889d
 
 ## @xmldom/xmldom 0.8.15
 
@@ -948,6 +1018,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/backslash/-/backslash-0.2.2.tgz
 - SHA-512: 3ca4583c4d8b2d3b4d518cf576cceabb129206ce97c8bc89447805a58e6b96aef2dc3b1c0f1db7f64e469becde9e8638ece538080a5a9f5a3493647ca6d642d5
 
+## bail 2.0.2
+
+- License: MIT
+- Identity: pkg:npm/bail@2.0.2
+- Source: https://registry.npmjs.org/bail/-/bail-2.0.2.tgz
+- SHA-512: d313ba99877b241d987acc432a995a7d1a6c88eccfb7d574d9d74f08b6d8d716063ce5f6e0d4f2379d2a9d4c6008f712a183212a902e0538d0a1164202450347
+
 ## base64-js 1.5.1
 
 - License: MIT
@@ -996,6 +1073,48 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/call-bound@1.0.4
 - Source: https://registry.npmjs.org/call-bound/-/call-bound-1.0.4.tgz
 - SHA-512: fb2b3df7b53dea9a382b1fc0069042aa103d12ec49690583420ef6f791f8841a61bf72198346e804abb0629b78617a7a319e4099942753fb72313951a5a49e8e
+
+## ccount 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/ccount@2.0.1
+- Source: https://registry.npmjs.org/ccount/-/ccount-2.0.1.tgz
+- SHA-512: 7b2ac5d23885a58fb776b4fadfcddfd6a8646c6b0b4a27cd02303ad4852366398b0968c8b58e8b07d7edf588680e0c1f99c941db386ee752dcefef796fc35102
+
+## character-entities-html4 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/character-entities-html4@2.1.0
+- Source: https://registry.npmjs.org/character-entities-html4/-/character-entities-html4-2.1.0.tgz
+- SHA-512: d6fedf810463ea19d2c05a6ad44bb4ca7aff083130d2b5e8d81eb5a97acb35d1d998f2a06fb7ea4b56b6270174ac84a8f6aefb8c323c54c107a00a67f2a0e864
+
+## character-entities-legacy 3.0.0
+
+- License: MIT
+- Identity: pkg:npm/character-entities-legacy@3.0.0
+- Source: https://registry.npmjs.org/character-entities-legacy/-/character-entities-legacy-3.0.0.tgz
+- SHA-512: 4693e9d1ab13ffab9f466fff009570a558996c633f3248d017125c710447988485ff6d8d06db07a805a62fefe99a43d6a08509756c9e565793975c3274701355
+
+## character-entities 2.0.2
+
+- License: MIT
+- Identity: pkg:npm/character-entities@2.0.2
+- Source: https://registry.npmjs.org/character-entities/-/character-entities-2.0.2.tgz
+- SHA-512: b21c7ba10d00c1e9ff05121d92392fcf9e0f9c4108fc48f05c3488669f3afca29d6da7c78750dffd16060619f885b7b6fae282f459d3e540847723f3dda8bd85
+
+## character-reference-invalid 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/character-reference-invalid@2.0.1
+- Source: https://registry.npmjs.org/character-reference-invalid/-/character-reference-invalid-2.0.1.tgz
+- SHA-512: 881678178c116f239156cbb48cf57b81790eb066231873e6032bfe1e21c6f208b93ed0bd288da3d7ebfcfed9626d1be3a165f4dbbca9986fe7d07b4ee6deee9f
+
+## comma-separated-tokens 2.0.3
+
+- License: MIT
+- Identity: pkg:npm/comma-separated-tokens@2.0.3
+- Source: https://registry.npmjs.org/comma-separated-tokens/-/comma-separated-tokens-2.0.3.tgz
+- SHA-512: 16ee2125dbf37b29427d03e9f5219689da73accb3bb53ae5bba55bf1719a446724f1048d649269e77f16adbeb42dac787cfc11eb8562638ebc3885136d194666
 
 ## content-disposition 1.1.0
 
@@ -1053,6 +1172,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz
 - SHA-512: b95d903963f69d6ceccb668ca7c69189b862f5d9731791e0879487681f4e893184c834e2249cb1d2ecb9d505ddc966ed00736e6b85c9cd429c6b73b3294777bc
 
+## csstype 3.2.3
+
+- License: MIT
+- Identity: pkg:npm/csstype@3.2.3
+- Source: https://registry.npmjs.org/csstype/-/csstype-3.2.3.tgz
+- SHA-512: cf51c629c632db103c00641fc2b9f43c0cbe3c1ed7fc64a3dd45495bda8aca7e37c566be825e675e6538aaa2cc4735952c50bc2aeb145fc4ffd240a2398a4021
+
 ## debug 4.4.3
 
 - License: MIT
@@ -1060,12 +1186,33 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/debug/-/debug-4.4.3.tgz
 - SHA-512: 446c305a7c10be455f6af295b76d8518bc3ec5849dcc04709b4aeee83853540dee994e6165cdbc57790ee2cb6062bcab4e52e9baf808f468a28e5b408cd6dca8
 
+## decode-named-character-reference 1.3.0
+
+- License: MIT
+- Identity: pkg:npm/decode-named-character-reference@1.3.0
+- Source: https://registry.npmjs.org/decode-named-character-reference/-/decode-named-character-reference-1.3.0.tgz
+- SHA-512: 1ada50601dbcdcaacfa7a9d1c39d2add4f7f55f3aeb5939ed74dea94dec13cfe80776ef16273885afe253f3a3c1c200bfa6319a1f27d284cb7d1faba31f68ae9
+
 ## depd 2.0.0
 
 - License: MIT
 - Identity: pkg:npm/depd@2.0.0
 - Source: https://registry.npmjs.org/depd/-/depd-2.0.0.tgz
 - SHA-512: 83b9c7e8fe9dc838a8268800006a6b1a90ad5489898693e4feba02cdd6f77c887ad7fb3f9cfb1f47aa27c8cc2408047f3a50b7c810b49444af52840402cb08af
+
+## dequal 2.0.3
+
+- License: MIT
+- Identity: pkg:npm/dequal@2.0.3
+- Source: https://registry.npmjs.org/dequal/-/dequal-2.0.3.tgz
+- SHA-512: d237bea8f28710ca21bdf453084a370ab3c6e9c033018826ccacb1462612483912e9e1897725499bb59a600e4409a003f702c1d93e0411eca603968555c61708
+
+## devlop 1.1.0
+
+- License: MIT
+- Identity: pkg:npm/devlop@1.1.0
+- Source: https://registry.npmjs.org/devlop/-/devlop-1.1.0.tgz
+- SHA-512: 456988aa17057f5951601bcd9abeea4cdbb20adffbfe7b368dba69d7e3da96013fac341c053d1f8a848c52927dde2ae55210b986b838718a9ee94fb42265b4ac
 
 ## dingbat-to-unicode 1.0.2
 
@@ -1151,6 +1298,20 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/escape-html/-/escape-html-1.0.3.tgz
 - SHA-512: 3624aea59e0e7ae1b0afaf251887b29bf92c219309a1d506392099fc54a74f172b7a46efaab81d53194938ca628da299563009ad6ac6b3fe89cbc38cbb28fda3
 
+## escape-string-regexp 5.0.0
+
+- License: MIT
+- Identity: pkg:npm/escape-string-regexp@5.0.0
+- Source: https://registry.npmjs.org/escape-string-regexp/-/escape-string-regexp-5.0.0.tgz
+- SHA-512: fef798ef925b30ae23d728efb94c6e56c892fe1affe221ecf454d3e9c8137b1c5d1342f2fe095c7010249681ff0e87e48d16d95376e7a23dfc98e9a1919d251f
+
+## estree-util-is-identifier-name 3.0.0
+
+- License: MIT
+- Identity: pkg:npm/estree-util-is-identifier-name@3.0.0
+- Source: https://registry.npmjs.org/estree-util-is-identifier-name/-/estree-util-is-identifier-name-3.0.0.tgz
+- SHA-512: 845b6a20365321467d0572dbf32e29606ca4ebec1e9088af3554dc9af93c3683a1f957919f9cba7041f36d446b59b7e9d5f22a7558a98a5ce3fa57da69d3599a
+
 ## etag 1.8.1
 
 - License: MIT
@@ -1185,6 +1346,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/express@5.2.1
 - Source: https://registry.npmjs.org/express/-/express-5.2.1.tgz
 - SHA-512: 8484b889d5966a2ebd35ecc8751b76c455687da1788fee8834ea4995538b0cef335c6a54544573218935d94522d89ce313358bdc8380c5c4ee6e0cfd3e8d325f
+
+## extend 3.0.2
+
+- License: MIT
+- Identity: pkg:npm/extend@3.0.2
+- Source: https://registry.npmjs.org/extend/-/extend-3.0.2.tgz
+- SHA-512: 7e3aae0b9f5c0fb0b25babab3572b4141b9f9197288861bcd304ee3ee8d7e7dd1c0794ed967db4136501e12fd601156a8577df665d8b3604be81074f2088a6fe
 
 ## fast-deep-equal 3.1.3
 
@@ -1277,12 +1445,33 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/hasown/-/hasown-2.0.4.tgz
 - SHA-512: 4f651b7db044177db089ea5722c3254d6f7e743602eb0321fedfef600e2db8e30aa96cff9f7bebd4d152c508b23fece4da65eca0c03f8bfeea57a2cabadd6dd4
 
+## hast-util-to-jsx-runtime 2.3.6
+
+- License: MIT
+- Identity: pkg:npm/hast-util-to-jsx-runtime@2.3.6
+- Source: https://registry.npmjs.org/hast-util-to-jsx-runtime/-/hast-util-to-jsx-runtime-2.3.6.tgz
+- SHA-512: ce5eacf0bc0dca8d4ff6ec3e5c91af66d74517519d0243a0f2e8cec3ee0fc9befaf3be1f2e9b38b9e1d70e15d6764e981d0e8e814b629e5886ed1b18bc26db06
+
+## hast-util-whitespace 3.0.0
+
+- License: MIT
+- Identity: pkg:npm/hast-util-whitespace@3.0.0
+- Source: https://registry.npmjs.org/hast-util-whitespace/-/hast-util-whitespace-3.0.0.tgz
+- SHA-512: f3c254374ea2a4bc2c9eff9d567f8e2183af02ebc1332fd0a22e8eee6407c5d3d7a63cbe09deb14645b0bb1ec328efb8b1820bb4b05120a82c7694b681073bab
+
 ## hono 4.13.0
 
 - License: MIT
 - Identity: pkg:npm/hono@4.13.0
 - Source: https://registry.npmjs.org/hono/-/hono-4.13.0.tgz
 - SHA-512: 8e1ba7bdf1d6c5dec9e4415f4a01f8c6c609cd27bf95fa9b502c62cb279a41ab14b177841d7b7356277eec438607273926715adb749214bdd8d9157fcf54fe79
+
+## html-url-attributes 3.0.1
+
+- License: MIT
+- Identity: pkg:npm/html-url-attributes@3.0.1
+- Source: https://registry.npmjs.org/html-url-attributes/-/html-url-attributes-3.0.1.tgz
+- SHA-512: a25e943f2056aacacee8427248fcf63bb652afce7a583ac4ccce7332aa7e14924b18c5b7e5c2d89a6667974bf3b40671454a0d6491530a885f8ee209f08e1005
 
 ## http-errors 2.0.1
 
@@ -1312,6 +1501,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/inherits/-/inherits-2.0.4.tgz
 - SHA-512: 93fbc6697e3f6256b75b3c8c0af4d039761e207bea38ab67a8176ecd31e9ce9419cc0b2428c859d8af849c189233dcc64a820578ca572b16b8758799210a9ec1
 
+## inline-style-parser 0.2.7
+
+- License: MIT
+- Identity: pkg:npm/inline-style-parser@0.2.7
+- Source: https://registry.npmjs.org/inline-style-parser/-/inline-style-parser-0.2.7.tgz
+- SHA-512: 35bd9cb4ec8d47c0ea4284743b0446f79b8d5880b40b594281fe4d6b3e47e898bbd8a67c39c1592f3d8fe6c360c25ca827c6227f5d6832e62ce690506bce9cb0
+
 ## ip-address 10.4.0
 
 - License: MIT
@@ -1325,6 +1521,41 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/ipaddr.js@1.9.1
 - Source: https://registry.npmjs.org/ipaddr.js/-/ipaddr.js-1.9.1.tgz
 - SHA-512: d0a23feb4ef1a31493a07ec68cdd457d26cba14d3e6ed4e2723b1049642587f859ca437c2a998c7fbb98c0f5b747e6a467a47fc35f199574870585e26143cede
+
+## is-alphabetical 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/is-alphabetical@2.0.1
+- Source: https://registry.npmjs.org/is-alphabetical/-/is-alphabetical-2.0.1.tgz
+- SHA-512: 156cb263ad0c79337279246990cd88af2d06f61a6befff640f8d260ff706404ba295c6584b8a24cfc48dd90eab2c227c81b0ade9f37eac2fbab4c192f7d2dac5
+
+## is-alphanumerical 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/is-alphanumerical@2.0.1
+- Source: https://registry.npmjs.org/is-alphanumerical/-/is-alphanumerical-2.0.1.tgz
+- SHA-512: 8666d8857ffd314305e6e87bb4e5f22bf9f466f5a969de5c681035ec6b02eafcae0aa696962446e4ad6a4bd8a799484431a381216effc210274b0bde5bf2ed67
+
+## is-decimal 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/is-decimal@2.0.1
+- Source: https://registry.npmjs.org/is-decimal/-/is-decimal-2.0.1.tgz
+- SHA-512: 00007d862a2642ce435d6711075aeab31194b2d6d1ae814e3cf540a26364ff75c74792721190a13b24d67b6a1ac8a9ec4acaff91c1aa17ecfacae1fa1c7a4dd0
+
+## is-hexadecimal 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/is-hexadecimal@2.0.1
+- Source: https://registry.npmjs.org/is-hexadecimal/-/is-hexadecimal-2.0.1.tgz
+- SHA-512: 0e0650a76e3573ca0ee9c03549b4c45a25dea31578daf95c271807f81de18b5022aaa2abb9947764617c227ddf8f8fbfcbfeeb1ef94e64b66d809ff8b6d60666
+
+## is-plain-obj 4.1.0
+
+- License: MIT
+- Identity: pkg:npm/is-plain-obj@4.1.0
+- Source: https://registry.npmjs.org/is-plain-obj/-/is-plain-obj-4.1.0.tgz
+- SHA-512: f8f822faf32e50d909c84c62301b792251683322a7af9ce127852ca73e7c58e841179428219905c8d1c86c102d1f0cd502093946d9dd54db0344deb5fe6983aa
 
 ## is-promise 4.0.0
 
@@ -1424,6 +1655,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/lodash.isequal/-/lodash.isequal-4.5.0.tgz
 - SHA-512: a43a3796ef0985f8ea96ce8690c8296a1b05f640b26b2860ca48f22cc3454ca5aba5574042d6320789ae00c5a8cc10788a0fddb56026b0cc4b108f30bb3f8361
 
+## longest-streak 3.1.0
+
+- License: MIT
+- Identity: pkg:npm/longest-streak@3.1.0
+- Source: https://registry.npmjs.org/longest-streak/-/longest-streak-3.1.0.tgz
+- SHA-512: f518bea3425881e8536950410e832a225f065ed6d683bd753b7b2b7ed707859d1daa7113a8b6a820ad31d7b7d4c3dac54a52bfd0d96c29ed00861ca5e695c4da
+
 ## lop 0.4.2
 
 - License: BSD-2-Clause
@@ -1445,12 +1683,124 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/mammoth/-/mammoth-1.13.0.tgz
 - SHA-512: d9c6b071815c3fb2127d76c170bf65995813356a3cf2fff9d8d0f5827cb01ed553fe95f4fffa6e3e77f488c3d5f59826baf34e13ece42210e067d3367367430e
 
+## markdown-table 3.0.4
+
+- License: MIT
+- Identity: pkg:npm/markdown-table@3.0.4
+- Source: https://registry.npmjs.org/markdown-table/-/markdown-table-3.0.4.tgz
+- SHA-512: c22633e3e26b2f26ff0ea5b6864149c4fed577b26e4c39bbedfbdb33c55f11076648ca9c22659e7916c7c198c18c81648bf55a30ad818458bba1451978ce5bab
+
 ## math-intrinsics 1.1.0
 
 - License: MIT
 - Identity: pkg:npm/math-intrinsics@1.1.0
 - Source: https://registry.npmjs.org/math-intrinsics/-/math-intrinsics-1.1.0.tgz
 - SHA-512: fc85ed6f0124e474cfc84c32297ea11a4617c4cf676e3eb807e8a55499c2fd1e81d291f91b85776f4a556cbec3063e2d921040a696d05257fa17a5e5f4b1eed6
+
+## mdast-util-find-and-replace 3.0.3
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-find-and-replace@3.0.3
+- Source: https://registry.npmjs.org/mdast-util-find-and-replace/-/mdast-util-find-and-replace-3.0.3.tgz
+- SHA-512: c4f8290cd974fce5c7b08ed395a22cdb69569c7dca969bd97571b5113fe6fd84f61e1764c7c94957890ba6113a97db229b233828f0c50706acd3c0601286fa27
+
+## mdast-util-from-markdown 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-from-markdown@2.1.0
+- Source: https://registry.npmjs.org/mdast-util-from-markdown/-/mdast-util-from-markdown-2.1.0.tgz
+- SHA-512: 2912e098f68fd87d6e9766e9a0990e4bef6901c0c0023f4dbb59aa2e787c34b7891b9b65be3e364c7f343c8181a513969515cb934943ad636e642172fedb01e0
+
+## mdast-util-gfm-autolink-literal 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-gfm-autolink-literal@2.0.1
+- Source: https://registry.npmjs.org/mdast-util-gfm-autolink-literal/-/mdast-util-gfm-autolink-literal-2.0.1.tgz
+- SHA-512: e4754fd8c29a3fa2fe1ba61ac4f363b8bd013ebabda2b1b74ecad9f585db037bc3c3f002238304b27a03a67e99366ec69d982d01c38d2723e138ff2d34941abd
+
+## mdast-util-gfm-footnote 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-gfm-footnote@2.1.0
+- Source: https://registry.npmjs.org/mdast-util-gfm-footnote/-/mdast-util-gfm-footnote-2.1.0.tgz
+- SHA-512: b2aa435a5b079fb01cf4635940c794ccf41233347a5afd1629136f4118342aa1e1d367e94f3ebd41cd504ac78d5f6f5b873d51388c8dcb11317dac152939b519
+
+## mdast-util-gfm-strikethrough 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-gfm-strikethrough@2.0.1
+- Source: https://registry.npmjs.org/mdast-util-gfm-strikethrough/-/mdast-util-gfm-strikethrough-2.0.1.tgz
+- SHA-512: 3ae247aafaf8e79a70bb639a3ab8abedd6f3aace2395628eb65bbd2fa1a37088e3430372c34d959ed42caff124ebf035def8275df52105e9164543f53a4362bf
+
+## mdast-util-gfm-table 2.0.0
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-gfm-table@2.0.0
+- Source: https://registry.npmjs.org/mdast-util-gfm-table/-/mdast-util-gfm-table-2.0.0.tgz
+- SHA-512: efc504bde6f3cffac92312ef13b66d0ddfef210d111effb7321e4347dea9edc4bb1ec0616082020c10aef1cb1335634eead0567ea5cf59e911ba3d8534e18e66
+
+## mdast-util-gfm-task-list-item 2.0.0
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-gfm-task-list-item@2.0.0
+- Source: https://registry.npmjs.org/mdast-util-gfm-task-list-item/-/mdast-util-gfm-task-list-item-2.0.0.tgz
+- SHA-512: 22bb6f36f8f10b5a34ead6810152739c49e4887c4b153ce0a2751dcbc873155783ba7d2e4e3c71ad119568d16a914d70251dd104f11fb31994ea30d63e87eb4d
+
+## mdast-util-gfm 3.1.0
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-gfm@3.1.0
+- Source: https://registry.npmjs.org/mdast-util-gfm/-/mdast-util-gfm-3.1.0.tgz
+- SHA-512: d2e95f75038cdf2b07842275a74ea5d1bd152a5854d30b90b37b61c5941a8237233eb94546a636d79b991871c96a7f461005ddf4c6df3e3149cfea8c91547acd
+
+## mdast-util-mdx-expression 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-mdx-expression@2.0.1
+- Source: https://registry.npmjs.org/mdast-util-mdx-expression/-/mdast-util-mdx-expression-2.0.1.tgz
+- SHA-512: 27a7fef61529fa575366a2914a0ed5c3957a32a8c04dcfb713881fdc214d72e64d583f1777223acd0f06a87edff35ebd30ce8fee13014435469e7ee81c1f645d
+
+## mdast-util-mdx-jsx 3.2.0
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-mdx-jsx@3.2.0
+- Source: https://registry.npmjs.org/mdast-util-mdx-jsx/-/mdast-util-mdx-jsx-3.2.0.tgz
+- SHA-512: 963ff3f2fd2be99b6c37f70634db5e9a699fa0b0056678cc6cdc8bcc169f8f38a438cfa096b8cd1cf95fea540339371c8fd9f96f43cf8a11016e19de3321acd5
+
+## mdast-util-mdxjs-esm 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-mdxjs-esm@2.0.1
+- Source: https://registry.npmjs.org/mdast-util-mdxjs-esm/-/mdast-util-mdxjs-esm-2.0.1.tgz
+- SHA-512: 11c98ea71b19f7a0af94fd3736086d1f512c2edaf49fd4e6e253d425405c715f51c143a77aa4b2720d7d9f91c6cc27fed742e8ccc45239bb55af779ed56a07b6
+
+## mdast-util-phrasing 4.1.0
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-phrasing@4.1.0
+- Source: https://registry.npmjs.org/mdast-util-phrasing/-/mdast-util-phrasing-4.1.0.tgz
+- SHA-512: 4ea202c32bc9269070bc600c6638f82769f45fc416a76d5bf65d28ede5f2549db960d5986c90d52320f56d95c4e96b55e9198a2556264002966b4cd6380073db
+
+## mdast-util-to-hast 13.2.1
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-to-hast@13.2.1
+- Source: https://registry.npmjs.org/mdast-util-to-hast/-/mdast-util-to-hast-13.2.1.tgz
+- SHA-512: 71cb6cab6c29e6f4ec2c871aca66e552b8a24dc65dd02c16b426cbbeb3b36020d9a16c8c355f2c67b92b8f4f454a7b22262dd656c1cb33893a0eaff268fc825c
+
+## mdast-util-to-markdown 2.2.0
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-to-markdown@2.2.0
+- Source: https://registry.npmjs.org/mdast-util-to-markdown/-/mdast-util-to-markdown-2.2.0.tgz
+- SHA-512: d899ff003ac7145cb29e204c8b46e77136c9a94efc2b7fd3118bf3bf0ad65b30fd3183d46bf1a6e2bde739e285420fcf0cce41b1b0d875cf1a7245b835363a34
+
+## mdast-util-to-string 4.0.0
+
+- License: MIT
+- Identity: pkg:npm/mdast-util-to-string@4.0.0
+- Source: https://registry.npmjs.org/mdast-util-to-string/-/mdast-util-to-string-4.0.0.tgz
+- SHA-512: d07e38bc38a69f9d45d18c2fc522529b47820ce25346598dd11d72061e072e3f70895d439f44285c66ef1405a3da1488b554e50a6045d61a8a948c9405514b3e
 
 ## media-typer 1.1.1
 
@@ -1465,6 +1815,209 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/merge-descriptors@2.0.0
 - Source: https://registry.npmjs.org/merge-descriptors/-/merge-descriptors-2.0.0.tgz
 - SHA-512: 4a7937d785796b214b869ddf914444b9be96b6305f3dd08f6352e7f3ff26ba7b8bba2621b000600555aca33006f8c58c6d512f71d7296e2f51ef0c36da5f50de
+
+## micromark-core-commonmark 2.0.4
+
+- License: MIT
+- Identity: pkg:npm/micromark-core-commonmark@2.0.4
+- Source: https://registry.npmjs.org/micromark-core-commonmark/-/micromark-core-commonmark-2.0.4.tgz
+- SHA-512: c3111e13cbfc5d5bceaf19f54d98fbe2a62102d4d0b12aae7c7552dee355c93d4cba95f187268793cffdc4334f87d0662fbed03438164e467746c607076af2ef
+
+## micromark-extension-gfm-autolink-literal 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/micromark-extension-gfm-autolink-literal@2.1.0
+- Source: https://registry.npmjs.org/micromark-extension-gfm-autolink-literal/-/micromark-extension-gfm-autolink-literal-2.1.0.tgz
+- SHA-512: a0e83b927ce189c810dede100a309681399f361bd06c30e725e56ef6ff35afb365b4d0959a13f2d5f2515f6ee921269f7632fe495738777978f066faa5b472a7
+
+## micromark-extension-gfm-footnote 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/micromark-extension-gfm-footnote@2.1.0
+- Source: https://registry.npmjs.org/micromark-extension-gfm-footnote/-/micromark-extension-gfm-footnote-2.1.0.tgz
+- SHA-512: ff23e1c48d67b670cdb221edccb2989c4def7fd259e9c022b2a5436ae869e02107c656f8ba8393c4e089fbdb39d5b201f14d4dd4527545738a4c8943e41fe0ab
+
+## micromark-extension-gfm-strikethrough 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/micromark-extension-gfm-strikethrough@2.1.0
+- Source: https://registry.npmjs.org/micromark-extension-gfm-strikethrough/-/micromark-extension-gfm-strikethrough-2.1.0.tgz
+- SHA-512: 003563a4e3a48f3d6186464b94189803d711d809dff05e07a9950ee9ee5e0dc3d07744f1c397f12f3cf19c491291f9c3d30ce24868afeec62193f92dbdb7f5bb
+
+## micromark-extension-gfm-table 2.1.2
+
+- License: MIT
+- Identity: pkg:npm/micromark-extension-gfm-table@2.1.2
+- Source: https://registry.npmjs.org/micromark-extension-gfm-table/-/micromark-extension-gfm-table-2.1.2.tgz
+- SHA-512: a51ce6e240d3bb4323966064c664bdc98870eb49e771f704c2ef4d35d3c54901055d2f7964ac882324d21eefe8dd178152b2ca604abeed86970919ff6cf07830
+
+## micromark-extension-gfm-tagfilter 2.0.0
+
+- License: MIT
+- Identity: pkg:npm/micromark-extension-gfm-tagfilter@2.0.0
+- Source: https://registry.npmjs.org/micromark-extension-gfm-tagfilter/-/micromark-extension-gfm-tagfilter-2.0.0.tgz
+- SHA-512: c479533a6b824a8b4803c4d6d660c833a5f63b54a25f93fd22e0eda86a2716110ad2a811238c9e0babccc44576760cabd93883fb63d0d74a3e70e85d5407307e
+
+## micromark-extension-gfm-task-list-item 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/micromark-extension-gfm-task-list-item@2.1.0
+- Source: https://registry.npmjs.org/micromark-extension-gfm-task-list-item/-/micromark-extension-gfm-task-list-item-2.1.0.tgz
+- SHA-512: a8805986ac6a23a7e32c36054c121ae1e8af0cc9cff8e66ab0dc26437c4d2c4e02c7073ecdf4047dbb3ab73028d878eaf9b87aab917e67cfdc92cacb15859043
+
+## micromark-extension-gfm 3.0.0
+
+- License: MIT
+- Identity: pkg:npm/micromark-extension-gfm@3.0.0
+- Source: https://registry.npmjs.org/micromark-extension-gfm/-/micromark-extension-gfm-3.0.0.tgz
+- SHA-512: bec280ad0b22726eedd33d86ba09022ad65e86a526df5a1e18157f2954a8ad64b2f1994d02fef2b63161bdaaf2522094258aacf8da04e80161a50bc14cce90e3
+
+## micromark-factory-destination 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-factory-destination@2.0.1
+- Source: https://registry.npmjs.org/micromark-factory-destination/-/micromark-factory-destination-2.0.1.tgz
+- SHA-512: 5deeab0dd2659266c5444c694ce9918fd37731a5a66c081da52ac142f085aa17b3527e001ea2476da1277db5586227b1552b3ffeda8e758fc3c618dd0a226720
+
+## micromark-factory-label 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-factory-label@2.0.1
+- Source: https://registry.npmjs.org/micromark-factory-label/-/micromark-factory-label-2.0.1.tgz
+- SHA-512: 54531e932404c6a216ef120285c5e7e28936f58137ae7bb2bde5b7c194165aa17836ff56939ae027df4accfbc78e498f5c5f7715721b069e98756dedef5ffb56
+
+## micromark-factory-space 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/micromark-factory-space@2.1.0
+- Source: https://registry.npmjs.org/micromark-factory-space/-/micromark-factory-space-2.1.0.tgz
+- SHA-512: 7d2f219cb2239e3bdd4088f7f467ae83cc16b11d07ad8678dca4a12b135fc13eedd8b387a3f2db59913311a48e8f0b63742b23a04eacc878689c4cd6d33bf4f9
+
+## micromark-factory-title 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-factory-title@2.0.1
+- Source: https://registry.npmjs.org/micromark-factory-title/-/micromark-factory-title-2.0.1.tgz
+- SHA-512: e5b67edc28e101df5e0a16131ec8f2e931b1a4e1522a028a24f271af6f778d36dfaf2d8a0e85a48416fa4dc3d5078366cda3e132cd45ae6f40647ece0f80a3cf
+
+## micromark-factory-whitespace 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-factory-whitespace@2.0.1
+- Source: https://registry.npmjs.org/micromark-factory-whitespace/-/micromark-factory-whitespace-2.0.1.tgz
+- SHA-512: 39bd27b99dcf2adfe7d213911f2be80fdb9986bf996bcb05a0ff8e9cc72758ae659e04b300b81060a32bf512553962ea418bb29faba5a865925ddc1fe85f3495
+
+## micromark-util-character 2.1.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-character@2.1.1
+- Source: https://registry.npmjs.org/micromark-util-character/-/micromark-util-character-2.1.1.tgz
+- SHA-512: c2ff2d7544c9ded8521451492ada5828e62218fdbebfde87be4e13bbc2a9080b1332ceb28be9d5986875b32bd20ac6b1cf8e49e896f0fbd0c3ea0f7bf8d57aed
+
+## micromark-util-chunked 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-chunked@2.0.1
+- Source: https://registry.npmjs.org/micromark-util-chunked/-/micromark-util-chunked-2.0.1.tgz
+- SHA-512: 41434510e3c42df9afbfee3188d836b1161e4bf3fce294d6d130a03f9cdcf45a577ad1d8d1a6fb4b12b201008d09cd5e2b4e39f6ea0b235cb9a0ee5573575b84
+
+## micromark-util-classify-character 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-classify-character@2.0.1
+- Source: https://registry.npmjs.org/micromark-util-classify-character/-/micromark-util-classify-character-2.0.1.tgz
+- SHA-512: 2b4907ccce9a7d6fcc6de59858b8e81d0bf5b2083643d11c707103cd293188ffc469a80dcc29bb4ff58c299deb8cc6ef229bc189983047774a33282d038986d5
+
+## micromark-util-combine-extensions 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-combine-extensions@2.0.1
+- Source: https://registry.npmjs.org/micromark-util-combine-extensions/-/micromark-util-combine-extensions-2.0.1.tgz
+- SHA-512: 3a70271fc5239b2e7d25cc99c3c2526caf5c1a9755638e0d2a048cec4f4487b0e22d2d84f513507f474e35a183cc41bdca3125e6172a788b23e217d190b1ff06
+
+## micromark-util-decode-numeric-character-reference 2.0.2
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-decode-numeric-character-reference@2.0.2
+- Source: https://registry.npmjs.org/micromark-util-decode-numeric-character-reference/-/micromark-util-decode-numeric-character-reference-2.0.2.tgz
+- SHA-512: 71c51b624e82c1576498240ccabeb8757cf8d847c71a43d09418f9a7b6151b3abc23b0ad8d7649aee6c061ecdfed1a7e6e33ec7a244ea9eec6e9fa0577e944bb
+
+## micromark-util-decode-string 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-decode-string@2.0.1
+- Source: https://registry.npmjs.org/micromark-util-decode-string/-/micromark-util-decode-string-2.0.1.tgz
+- SHA-512: 9c357fefb163e9e1f5ca7c2c7184ceb1b2bbad1fff523d1b65707025945f68b109d6218147a9087cd9a536a6aa25feb8f443f417735635d7898b4dde96594d51
+
+## micromark-util-edit-map 1.0.0
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-edit-map@1.0.0
+- Source: https://registry.npmjs.org/micromark-util-edit-map/-/micromark-util-edit-map-1.0.0.tgz
+- SHA-512: 3dada58e5b042fab15c056987b2ace2d261b42def726f19b3ce605abef401255e24a77c8e50e38eb9451675b07bfb9438c33a71910c36aa3d7a8296a58afead5
+
+## micromark-util-encode 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-encode@2.0.1
+- Source: https://registry.npmjs.org/micromark-util-encode/-/micromark-util-encode-2.0.1.tgz
+- SHA-512: 737715c76cb82aa527c28a5c3bd6ff482768d8eebb2f0249fd4caa19f6e281a85f7a02fd9b2a041680d8660913edfdfa4f46cbaccf6165301a0321fe3c20178f
+
+## micromark-util-html-tag-name 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-html-tag-name@2.0.1
+- Source: https://registry.npmjs.org/micromark-util-html-tag-name/-/micromark-util-html-tag-name-2.0.1.tgz
+- SHA-512: d9c3448980e1096288f86b3d4f44e2cac935dfa4a7475de184ef325ba04637284e0b8a98167c05d6729f0f71c50085c0e5ce3946b206d6e6f5d46897798775c4
+
+## micromark-util-normalize-identifier 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-normalize-identifier@2.0.1
+- Source: https://registry.npmjs.org/micromark-util-normalize-identifier/-/micromark-util-normalize-identifier-2.0.1.tgz
+- SHA-512: b313ea9a8ef42f201126cd30d947250023d4504aa5b42909e8f84a74c203b89de049ffd0fbf1887b758a9742236ff1b21fd94ea5491100edb0a7419590bbd2f5
+
+## micromark-util-resolve-all 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-resolve-all@2.0.1
+- Source: https://registry.npmjs.org/micromark-util-resolve-all/-/micromark-util-resolve-all-2.0.1.tgz
+- SHA-512: 55d432c455854f6fc51898304272586ded638d0a0d4d2e118e09664a34d496950c6bde47b71f4d1de616e2b1832736e3bc2b25f5e2e3310c0678496caa6cdc1e
+
+## micromark-util-sanitize-uri 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-sanitize-uri@2.0.1
+- Source: https://registry.npmjs.org/micromark-util-sanitize-uri/-/micromark-util-sanitize-uri-2.0.1.tgz
+- SHA-512: f4df48a2667f62e18665999079cd4c6e0c6d960a2e8314e8755c03cf3128b8f2a8dea156bf29851d67270e2dafcd5d5f7fa91ab3db9c5bea37cb324af5807501
+
+## micromark-util-subtokenize 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-subtokenize@2.1.0
+- Source: https://registry.npmjs.org/micromark-util-subtokenize/-/micromark-util-subtokenize-2.1.0.tgz
+- SHA-512: 5d02eee79da249cb6f9c47205f0ebe4b1ef919f9403cd103d6ac7b78127ec327416f62826d165ef8dc2f20410c33cdee9a5d7ed96497a4101ca7d2140a009858
+
+## micromark-util-symbol 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-symbol@2.0.1
+- Source: https://registry.npmjs.org/micromark-util-symbol/-/micromark-util-symbol-2.0.1.tgz
+- SHA-512: bece6df00a5ab9df4ddbc9200ab45474479de1427ec1636f89c1cb3f109af4436562e018df5334113cb9cb5bc0df762834f0c54e08446e787a79f684f21e31d1
+
+## micromark-util-types 2.0.3
+
+- License: MIT
+- Identity: pkg:npm/micromark-util-types@2.0.3
+- Source: https://registry.npmjs.org/micromark-util-types/-/micromark-util-types-2.0.3.tgz
+- SHA-512: a31076224d37848d20bfe54d9fdb67875b756047bd3033e9b558801207dd7f76101ec9f4a7319380276548225773086a9bca61684b8cef3784bb7410cd506b3e
+
+## micromark 4.0.3
+
+- License: MIT
+- Identity: pkg:npm/micromark@4.0.3
+- Source: https://registry.npmjs.org/micromark/-/micromark-4.0.3.tgz
+- SHA-512: a0661f4331d21b974e328bd0709ddfc93999956016a62d17034b09c09b3e8ba393f3ca35f89b70ffccf40a6768c122f11a18452bcf6b43fa17a61ff0374d8f37
 
 ## mime-db 1.54.0
 
@@ -1550,6 +2103,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/pako/-/pako-1.0.11.tgz
 - SHA-512: e212c1f0fcb8cd971ee6ce3277d5f3a29ab056fff218d855d4197c353982ab5efadc778adbe130553bfe95e19e2f5dc39e1db07dbaa8c153d70883b4cf8b5a63
 
+## parse-entities 4.0.2
+
+- License: MIT
+- Identity: pkg:npm/parse-entities@4.0.2
+- Source: https://registry.npmjs.org/parse-entities/-/parse-entities-4.0.2.tgz
+- SHA-512: 186d804185a82e02fcefb81020a7913c63b5c45f7e786d6e8c86f9b284b980fbcb435cb6a3c14bf74c3641635d7fd237eb5329a7bef6e9cfa58f7534a8ad6e1b
+
 ## parse5 8.0.0
 
 - License: MIT
@@ -1634,6 +2194,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/process-nextick-args/-/process-nextick-args-2.0.1.tgz
 - SHA-512: de8b943a9421b60adb39ad7b27bfaec4e4e92136166863fbfc0868477f80fbfd5ef6c92bcde9468bf757cc4632bdbc6e6c417a5a7db2a6c7132a22891459f56a
 
+## property-information 7.2.0
+
+- License: MIT
+- Identity: pkg:npm/property-information@7.2.0
+- Source: https://registry.npmjs.org/property-information/-/property-information-7.2.0.tgz
+- SHA-512: 200b73201eac52259a258ad7f6c9a9dd5e3aa4119b05e2c5446761db9920d77df855c0650fc1f384f78d216407f738469a8da2b487b6e441edf5d40fec6e619a
+
 ## proxy-addr 2.0.7
 
 - License: MIT
@@ -1669,6 +2236,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/react-dom/-/react-dom-19.2.7.tgz
 - SHA-512: b74051557bdb884fe8db41dfc3aebdacb6cc0835ad6192ef9898a0cb67f4331b1717eef5a71851df13a4b299ac3bc877665373ca26c09ad09ade5e2560a93a81
 
+## react-markdown 10.1.0
+
+- License: MIT
+- Identity: pkg:npm/react-markdown@10.1.0
+- Source: https://registry.npmjs.org/react-markdown/-/react-markdown-10.1.0.tgz
+- SHA-512: a8ac55a292d3fd3c80e815f751ee4dc1a6ceb00ce6d10ee400fc2ae8bfb0583c22b18b3b47cbd9d27457aaaeab92e79ba31a648ef2c653d7d689f897fd9645c5
+
 ## react 19.2.7
 
 - License: MIT
@@ -1682,6 +2256,34 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/readable-stream@2.3.8
 - Source: https://registry.npmjs.org/readable-stream/-/readable-stream-2.3.8.tgz
 - SHA-512: f29d00524e173838087b04a2d25f04a63b3e1159d688aecda03204194d07844efe67263c0f520c63ba1dbb9951ac55c683bd4bd79286f10acf9ae9b8e514ed74
+
+## remark-gfm 4.0.1
+
+- License: MIT
+- Identity: pkg:npm/remark-gfm@4.0.1
+- Source: https://registry.npmjs.org/remark-gfm/-/remark-gfm-4.0.1.tgz
+- SHA-512: d6aba87d9d9143d11675e377e12efdf8a131575efae3ec02506a29e423cbd5619d0f4a1c3e9bbdd65ccf19bc163040a9129778da4246430cd17f2a2ff63e3236
+
+## remark-parse 11.0.0
+
+- License: MIT
+- Identity: pkg:npm/remark-parse@11.0.0
+- Source: https://registry.npmjs.org/remark-parse/-/remark-parse-11.0.0.tgz
+- SHA-512: 142c6528b3469274b96daff5966a588a3314cd7d9eb315b9c50aa35b1c3678715f4b631275a1d520d166863a3ea8dd5685984d8a6ab475901337da47d080eba4
+
+## remark-rehype 11.1.2
+
+- License: MIT
+- Identity: pkg:npm/remark-rehype@11.1.2
+- Source: https://registry.npmjs.org/remark-rehype/-/remark-rehype-11.1.2.tgz
+- SHA-512: 0e1ee5e7b89a9da128229cdba743c2f542807424959250fc139469c3b1137db4e5dc5a9c38e82ae6ad8b54386018291a06fee9db82578a43ddbe18661ef28cb3
+
+## remark-stringify 11.0.0
+
+- License: MIT
+- Identity: pkg:npm/remark-stringify@11.0.0
+- Source: https://registry.npmjs.org/remark-stringify/-/remark-stringify-11.0.0.tgz
+- SHA-512: d4e4a62ddddac01fedf2a76810e31acd990db1f553798e1f4ec83371015d5cdabc4e84cde191b0acc9e575ae0aeac99314a0fe19157a3b8f22e99e222a03cfa7
 
 ## require-from-string 2.0.2
 
@@ -1809,6 +2411,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.1.tgz
 - SHA-512: 51758c2a12cec1529bef6f0852d40f5f17d853ebac7726ed52b2bff2e184f0240cbeb84ea70bf30c1c23d108522fb31073bbc8b084811bc550f3e203431a5f40
 
+## space-separated-tokens 2.0.2
+
+- License: MIT
+- Identity: pkg:npm/space-separated-tokens@2.0.2
+- Source: https://registry.npmjs.org/space-separated-tokens/-/space-separated-tokens-2.0.2.tgz
+- SHA-512: 3c41a5030ac6f325c65d18d6df67c66e0eba24094e0306ce6eea95a09a6ffe6460a160d07e01f5c033efb735b25123405c119293c87be796036db704cb7487d9
+
 ## sprintf-js 1.0.3
 
 - License: BSD-3-Clause
@@ -1830,6 +2439,27 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/string_decoder/-/string_decoder-1.1.1.tgz
 - SHA-512: 9ff4a19ef0e2e851db6d57ef8aba3e5a88e2173bfeb3c30f30705ccd578f7d4a4324bc282d3d21b759786300426e2f29240bde104767907c8fc933ff9b345fc2
 
+## stringify-entities 4.0.4
+
+- License: MIT
+- Identity: pkg:npm/stringify-entities@4.0.4
+- Source: https://registry.npmjs.org/stringify-entities/-/stringify-entities-4.0.4.tgz
+- SHA-512: 2307c1a6d6ad94ef90089528d7d02abeb3cdaa554ca56f5810bd8b21563e469bf6aac8c21b16832cd460786b1058985f22d79bb8986c1922e36816cd490fa27a
+
+## style-to-js 1.1.21
+
+- License: MIT
+- Identity: pkg:npm/style-to-js@1.1.21
+- Source: https://registry.npmjs.org/style-to-js/-/style-to-js-1.1.21.tgz
+- SHA-512: 46341eb7126bad424b40f1db2e4bba53fa1c1adcf28db24c3fd94234aec083408d87af749d21fcc28a961fdbb5ea732360102893e8bb24ed4d3f6a4ecbc22c3d
+
+## style-to-object 1.0.14
+
+- License: MIT
+- Identity: pkg:npm/style-to-object@1.0.14
+- Source: https://registry.npmjs.org/style-to-object/-/style-to-object-1.0.14.tgz
+- SHA-512: 2c837bad42c8d2306c716418692b30a6dc9d7ab95aac592343eb7bf67cedcbcb5c20071e5689845652f31f954fe029acbfa32d2a1b3ba9a022c25729f8c81ac7
+
 ## tiny-typed-emitter 2.1.0
 
 - License: MIT
@@ -1843,6 +2473,20 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/toidentifier@1.0.1
 - Source: https://registry.npmjs.org/toidentifier/-/toidentifier-1.0.1.tgz
 - SHA-512: a39b123ca12483f0c840d987e37574fee7ab2eba7355e764521f2d18dbda797a5fa6ec2329e9e54a8c7fd8efc14e5654b447be246eece58844cfad3c3e500744
+
+## trim-lines 3.0.1
+
+- License: MIT
+- Identity: pkg:npm/trim-lines@3.0.1
+- Source: https://registry.npmjs.org/trim-lines/-/trim-lines-3.0.1.tgz
+- SHA-512: 9118fc07e60764273d91061d59f241dbfa1497dac0f7da9ba3061806daf8ba2e26672010d89a6f54177fe94d989680137ea06105348c853a60047b54d0c7f746
+
+## trough 2.2.0
+
+- License: MIT
+- Identity: pkg:npm/trough@2.2.0
+- Source: https://registry.npmjs.org/trough/-/trough-2.2.0.tgz
+- SHA-512: b663292b4d018d9894c95cafac12bb9277ab3609a0bdc57f28b572ba66bf482f9340dd7aec6acc45c880353cf4f7e937cd6f0bf2deb48d63b51a97e465d8d36b
 
 ## type-is 2.1.0
 
@@ -1872,6 +2516,48 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/undici/-/undici-7.28.0.tgz
 - SHA-512: 711658ad30f05b39e59d188f8e08001b16576a7b72e8cf115757dff169b82d65c1a7bfc81bcbf90e73a6ef80ed501a7d38e3692bbe5894f9c88d0a97d1d043b4
 
+## unified 11.0.5
+
+- License: MIT
+- Identity: pkg:npm/unified@11.0.5
+- Source: https://registry.npmjs.org/unified/-/unified-11.0.5.tgz
+- SHA-512: c4abc684f5b0de4f3842387c6c8dd97898ea9f269d2be18416d6b349f66ffeb29e4e44e3389868ea616a87648cf7a888719a24c623a983bf066b34d283cf8a1c
+
+## unist-util-is 6.0.1
+
+- License: MIT
+- Identity: pkg:npm/unist-util-is@6.0.1
+- Source: https://registry.npmjs.org/unist-util-is/-/unist-util-is-6.0.1.tgz
+- SHA-512: 2ec8882dbb41113903cfc23da75750d2ec91516b9a43377f72e11e4b5868452c96e44e571a64f39706353ab373cda906a3023d0ebfc8f0755ac38853b67c72f2
+
+## unist-util-position 5.0.0
+
+- License: MIT
+- Identity: pkg:npm/unist-util-position@5.0.0
+- Source: https://registry.npmjs.org/unist-util-position/-/unist-util-position-5.0.0.tgz
+- SHA-512: 7ee72c0bb1e35ef901e51de44c23bb9148d176b4b4049b7733f14fc661cc04e9bc2508b606c1c01c5b32dbb13412894ff2ba743735ec27e8cd3f20d6bce2593c
+
+## unist-util-stringify-position 4.0.0
+
+- License: MIT
+- Identity: pkg:npm/unist-util-stringify-position@4.0.0
+- Source: https://registry.npmjs.org/unist-util-stringify-position/-/unist-util-stringify-position-4.0.0.tgz
+- SHA-512: d00495d3a000a0a083912dbec70e515c9cb0aeebaba5b0b82594a6ee7afb30eb75a23033bf2c9a3be53165fd7c8fc14217a926cc264a70080dff2bb6826d9781
+
+## unist-util-visit-parents 6.0.2
+
+- License: MIT
+- Identity: pkg:npm/unist-util-visit-parents@6.0.2
+- Source: https://registry.npmjs.org/unist-util-visit-parents/-/unist-util-visit-parents-6.0.2.tgz
+- SHA-512: 828875b354c1aea4aaba449cf30ae3c1684bd21889c6003c9b8905c46950fbc1584370bf9b5d45713b386187a6ed5ebae0084756f82840b93cf744ac76caf621
+
+## unist-util-visit 5.1.0
+
+- License: MIT
+- Identity: pkg:npm/unist-util-visit@5.1.0
+- Source: https://registry.npmjs.org/unist-util-visit/-/unist-util-visit-5.1.0.tgz
+- SHA-512: 9bebc87727823a976bfd07900aed84cf15ffa21812f0a6e73c38059e2e1d42c7d20ada73f14a83c98e468d1aeef0f0cab989fb16ad7d8f5090fa7252b0628ece
+
 ## universalify 2.0.1
 
 - License: MIT
@@ -1899,6 +2585,20 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/vary@1.1.2
 - Source: https://registry.npmjs.org/vary/-/vary-1.1.2.tgz
 - SHA-512: 04d19b58b7ddd1e50f69b8645d4566d23f2ebaf444c93879a2f45afddca8c3f06a01b649c82fb97d4f88cd03b39802b362a6110084a8461750af778867f3d7aa
+
+## vfile-message 4.0.3
+
+- License: MIT
+- Identity: pkg:npm/vfile-message@4.0.3
+- Source: https://registry.npmjs.org/vfile-message/-/vfile-message-4.0.3.tgz
+- SHA-512: 4131f3b067751216d9b3802c436d095f5ac2ddc3a5b7f21626bba4f3ddc37cb46be7b95c9ce78c6961b82b426b46d6b89882592ad87602ede6337bb4dff2562b
+
+## vfile 6.0.3
+
+- License: MIT
+- Identity: pkg:npm/vfile@6.0.3
+- Source: https://registry.npmjs.org/vfile/-/vfile-6.0.3.tgz
+- SHA-512: 2b321b1fff6d5dab76bb7d237feb26330142b27a38c0755d366cc5c8bf93fcbdd41aaaa4e8929f56a3853991296521c00c7d64e3469be8d5085d9ab8db6a2fdd
 
 ## which 2.0.2
 
@@ -1948,5 +2648,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/zod@4.4.3
 - Source: https://registry.npmjs.org/zod/-/zod-4.4.3.tgz
 - SHA-512: cad10d163209165d94c1882575eda37215b61f09b818914b0e249759d4eb25004837d15cca9ee7e0387124489634024c575fc1a967d6fe4920ef55037072724d
+
+## zwitch 2.0.4
+
+- License: MIT
+- Identity: pkg:npm/zwitch@2.0.4
+- Source: https://registry.npmjs.org/zwitch/-/zwitch-2.0.4.tgz
+- SHA-512: 6d7138711fe455984a657fd18cf11f94768a56151597ce67a14defe9bf1aa5f404735c7803ecc1c6367894df0ba8677a599ddd97df29638a3bd7b5459a83e9f8
 
 FFmpeg is distributed as an independent executable resource. See `third-party/ffmpeg/NOTICE.md`, `GPL-3.0.txt`, and `SOURCE.md` in the application resources for its complete source offer and build provenance.

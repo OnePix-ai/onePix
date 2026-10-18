@@ -54,40 +54,32 @@ describe("NewAgentTaskComposer", () => {
       expect(generate.mock.calls[0]![0].idempotency_key).not.toBe(send.mock.calls[0]![0].idempotency_key);
     }else expect(generate).not.toHaveBeenCalled();
   });
-  it("submits only the visible original material understanding choice and shared ceiling", async () => {
+  it("keeps mode and checked material/research choices before context in the bottom toolbar, without local budget fields", async () => {
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
     renderComposer(composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),vi.fn());
-    await userEvent.click(await screen.findByRole("checkbox",{name:"Understand selected materials"}));
+    const understand=await screen.findByRole<HTMLInputElement>("checkbox",{name:"Understand"});
+    expect(understand.checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Explore"}).checked).toBe(true);
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+    expect(screen.queryByLabelText("Limit generation cost")).toBeNull();
+    const toolbar=screen.getByRole("button",{name:"Add context"}).parentElement!;
+    expect(toolbar.contains(understand)).toBe(true);
+    expect(toolbar.contains(screen.getByRole("combobox",{name:"Creation mode"}))).toBe(true);
+    expect(understand.compareDocumentPosition(screen.getByRole("button",{name:"Add context"})) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use my local material");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
-    expect(createAgent.mock.calls[0]![0].creation_authorization).toMatchObject({capabilities:expect.arrayContaining(["asset.analysis"]),analysis:{schema_version:1,modes:["vision","transcription","document","video"],limits:{max_source_bytes:20971520,max_provider_calls:12}},budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}});
+    expect(createAgent.mock.calls[0]![0]).toMatchObject({creation_authorization:{capabilities:expect.arrayContaining(["asset.analysis"]),budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}},research_authorization:{connectors:[],budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed"}}}});
   });
 
-  it("defaults money to unlimited and only enables amount fields when the user selects a ceiling", async () => {
+  it("uses persisted task limits and only grants configured enabled search connectors",async()=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
-    renderComposer(composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),vi.fn());
-    const user=userEvent.setup();
-    const limit=await screen.findByRole("checkbox",{name:"Limit generation cost"});
-    expect((limit as HTMLInputElement).checked).toBe(false);
-    expect(screen.queryByLabelText("Maximum cost (accounting units)")).toBeNull();
-    await user.click(limit);
-    await user.clear(screen.getByLabelText("Maximum cost (accounting units)"));
-    await user.type(screen.getByLabelText("Maximum cost (accounting units)"),"1.25");
-    await user.click(screen.getByLabelText("Allow research for this task"));
-    const researchLimit=screen.getByLabelText("Limit research cost");
-    expect((researchLimit as HTMLInputElement).checked).toBe(false);
-    expect(screen.queryByLabelText("Research cost limit (accounting units)")).toBeNull();
-    await user.click(researchLimit);
-    await user.clear(screen.getByLabelText("Research cost limit (accounting units)"));
-    await user.type(screen.getByLabelText("Research cost limit (accounting units)"),"2.5");
-    await user.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Create within these limits");
-    await user.click(screen.getByRole("button",{name:"Start"}));
+    const api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),searchConnectors:{get:vi.fn(async()=>({schema_version:1,connectors:[{id:"exa",enabled:true,configured:true,primary:true},{id:"tavily",enabled:false,configured:true,primary:false}]}))}};
+    renderComposer(api as Parameters<typeof renderComposer>[0],vi.fn(),undefined,undefined,{schema_version:1,max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
+    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create within the configured limits");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
-    expect(createAgent.mock.calls[0]![0]).toMatchObject({
-      creation_authorization:{budget:{max_calls:8,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}},
-      research_authorization:{budget:{max_operations:32,max_time_ms:300000,cost_policy:{kind:"bounded",max_cost_microunits:2500000}}},
-    });
+    expect(createAgent.mock.calls[0]![0]).toMatchObject({creation_authorization:{budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}},research_authorization:{connectors:["exa"],allowed_actions:expect.arrayContaining(["web.search"]),budget:{cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}});
   });
 
   it("persists the exact StyleProfile revision passed from Style Use before the first conversation", async () => {
@@ -108,19 +100,18 @@ describe("NewAgentTaskComposer", () => {
     });
   });
 
-  it("sends only the explicit research choice through the existing create action", async () => {
+  it("omits research and analysis when their bottom toolbar choices are unchecked",async()=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
-    const api=composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))});
-    renderComposer(api,vi.fn());const user=userEvent.setup();
-    await user.click(await screen.findByLabelText("Allow research for this task"));
-    await user.clear(screen.getByLabelText("Research operation limit"));
-    await user.type(screen.getByLabelText("Research operation limit"),"64");
-    await user.click(screen.getByLabelText("Search with Exa"));
-    await user.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Find references");
-    await user.click(screen.getByRole("button",{name:"Start"}));
+    renderComposer(composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),vi.fn());
+    await userEvent.click(await screen.findByLabelText("Explore"));
+    await userEvent.click(screen.getByLabelText("Understand"));
+    await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use only my instructions");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
-    expect(createAgent.mock.calls[0]![0].research_authorization).toMatchObject({schema_version:1,connectors:["exa"],network_policy:"public_only",budget:{max_operations:64,max_network_requests:128,max_bytes:16777216,max_time_ms:300000,cost_policy:{kind:"unknown_allowed"}}});
-    expect(createAgent.mock.calls[0]![0].research_authorization.allowed_actions).toContain("web.search");
+    const request=createAgent.mock.calls[0]![0];
+    expect(request).not.toHaveProperty("research_authorization");
+    expect(request.creation_authorization).not.toHaveProperty("analysis");
+    expect(request.creation_authorization.capabilities).not.toContain("asset.analysis");
   });
 
   it("imports and selects real refs in the selected workspace, persists them before first send and treats cancellation as unchanged",async()=>{
@@ -259,11 +250,12 @@ function renderComposer(
   onCreated: (id: Parameters<OnePixApi["taskSession"]["get"]>[0]["task_session_id"]) => void,
   contextControls?: React.ReactNode,
   initialStyleRef?: import("@onepix/domain").StyleRevisionRef,
+  taskConfiguration?: import("@onepix/contracts").TaskConfigurationV1,
 ): void {
   render(
     <LocaleProvider
       settings={{
-        get: async () => ({ ui_language: "en-US" }),
+        get: async () => ({ ui_language: "en-US",...(taskConfiguration?{task_configuration:taskConfiguration}:{}) }),
         update: async (settings) => settings,
       }}
       systemLanguages={["en-US"]}

@@ -7,8 +7,14 @@ import { pipelineRequestSchema, taskSessionSchema, type TaskId, type TaskSession
 import type { AgentUtilitySessionRepository } from "../agent/service.js";
 import type { DesktopAgentExecutionStartPort } from "../agent/execution-start-port.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
+import { currentCreationIntent } from "./creation-intent.js";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export const approvedTaskId = (bundleDigest: string): TaskId => `task_${createHash("sha256").update(`${bundleDigest}:root`).digest("hex").slice(0, 26)}`;
+/** New approvals use the currently activated original user grant; replay uses its saved admission. */
+export async function resolveCreationPlanBudget(entry:DesktopCreationEntry,binding:string) {
+  const intent=await currentCreationIntent(entry,binding);
+  return intent?.grant.budget??(await entry.initializations.get(binding))?.budget;
+}
 export interface DesktopCreationPlanEntryDependencies {
   entry: DesktopCreationEntry;
   sessions: AgentUtilitySessionRepository;
@@ -169,7 +175,7 @@ export class DesktopCreationPlanEntry {
       signal.throwIfAborted();
       const analysisScope=binding?await originalCreationAnalysisScope(this.dependencies.entry,binding):undefined;
       if(canonicalJson(bundle.analysis_scope??null)!==canonicalJson(analysisScope??null))throw Error("creation_plan_analysis_scope_mismatch");
-      const originalBudget=binding?(await this.dependencies.entry.initializations.get(binding))?.budget:undefined;
+      const originalBudget=binding?await resolveCreationPlanBudget(this.dependencies.entry,binding):undefined;
       if(binding&&!originalBudget?.cost_policy)throw Error("creation_plan_authorization_missing");
       const costPolicy=originalBudget?.cost_policy??{kind:"unknown_allowed" as const};
       await this.dependencies.workspace.bindBeforeStart(bundle.bundle_digest, task_id);
@@ -191,7 +197,7 @@ export class DesktopCreationPlanEntry {
           input: execution.input
         }),
         budget: {
-          max_calls: Math.min(originalBudget?.max_calls??bundle.plan.budget.max_tool_calls,bundle.plan.budget.max_tool_calls),
+          max_calls: originalBudget?.max_calls === null ? null : Math.min(originalBudget?.max_calls??bundle.plan.budget.max_tool_calls,bundle.plan.budget.max_tool_calls),
           max_cost_microunits:costPolicy.kind==="bounded"?Math.min(costPolicy.max_cost_microunits,bundle.plan.budget.max_cost_microunits):0,
           cost_policy:costPolicy.kind==="bounded"?{kind:"bounded",max_cost_microunits:Math.min(costPolicy.max_cost_microunits,bundle.plan.budget.max_cost_microunits)}:costPolicy
         },

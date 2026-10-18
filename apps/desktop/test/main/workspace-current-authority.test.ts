@@ -101,6 +101,45 @@ it.each(["adopt","refresh"] as const)("allows %s after review wall time using th
  expect(await f.inspect()).toMatchObject(operation==="adopt"?{original_owner_digest:f.original.identity_digest}:{status:"unchanged"});
  const before=structuredClone(f.head());f.setNow(f.now()+60000);await expect(f.inspect()).rejects.toThrow(/workspace_time_expired|source_.*_stale/);expect(f.head()).toEqual(before);
 });
+it.each(["adopt", "refresh"] as const)("honors a source file read denial during %s before observing bytes", async operation => {
+ const f = await sourceFixture(operation);
+ f.owner.path_permissions = [{ schema_version: 1, path: "candidate.png", read: false }];
+ if (operation === "adopt") await expect(f.inspect()).rejects.toThrow("source_adoption_not_authorized");
+ else expect(await f.inspect()).toMatchObject({ status: "permission-revoked" });
+ expect(f.files.sourceStatus).not.toHaveBeenCalled();
+});
+it.each(["global-revoked", "path-denied", "readable-exception"] as const)("checks effective permission before an unavailable source root: %s", async permission => {
+ const f = await sourceFixture("refresh");
+ f.owner.source_read_revoked = permission !== "path-denied";
+ f.owner.path_permissions = permission === "global-revoked" ? [] : [{ schema_version: 1, path: "candidate.png", read: permission === "readable-exception" }];
+ f.files.workspaceRoot.mockRejectedValue(Error("source root is offline"));
+ expect(await f.inspect()).toMatchObject({ status: permission === "readable-exception" ? "unresolved" : "permission-revoked", path: "candidate.png", revision: 1 });
+ expect(f.files.workspaceRoot).toHaveBeenCalledTimes(permission === "readable-exception" ? 1 : 0);
+ expect(f.files.sourceStatus).not.toHaveBeenCalled();
+});
+it("refreshes an explicitly readable exception under a revoked source-read default", async () => {
+ const f = await sourceFixture("refresh");
+ f.owner.source_read_revoked = true;
+ f.owner.path_permissions = [{ schema_version: 1, path: "candidate.png", read: true }];
+ expect(await f.inspect()).toMatchObject({ status: "unchanged", path: "candidate.png", revision: 1 });
+ expect(f.files.workspaceRoot).toHaveBeenCalledOnce(); expect(f.files.sourceStatus).toHaveBeenCalledOnce();
+});
+it("carries path overrides into authenticated and Skill grants while keeping reads and writes independent", async () => {
+ const f = await fixture();
+ f.owner.source_read_revoked = true;
+ f.owner.path_permissions = [{ schema_version: 1, path: "notes.txt", write: true }];
+ const input = { schema_version: 1, root_id: f.owner.root_id, operation: "write", path: "notes.txt", text: "note", expected_sha256: null };
+ const action = f.commandAction("workspace.write", input);
+ f.append({ type: "execution.time.reserve", continuation_id: "current", call_event_id: action.event_id, kind: "tool", reserved_ms: 60000 });
+ const binding = await f.authority().authenticate({ session_id: id, action_id: action.event_id, command: input }, "execute", new AbortController().signal);
+ expect(binding.grant).toMatchObject({ readable_prefixes: [], path_permissions: f.owner.path_permissions });
+ const { workspaceGrantAllows } = await import("@onepix/agent-contracts");
+ expect(workspaceGrantAllows(binding.grant, input as never, f.now())).toBe(true);
+ expect(workspaceGrantAllows(binding.grant, { schema_version: 1, root_id: f.owner.root_id, operation: "read", path: "notes.txt", offset: 0, length: 4 }, f.now())).toBe(false);
+ vi.spyOn(FsTaskWorkspaceStore.prototype, "load").mockResolvedValue({ schema_version: 1, task_id: taskId, created_at: initialTime, updated_at: initialTime, display_title: f.metadata.display_title, output_policy: "global" });
+ expect(await f.authority().skillGrant(id)).toMatchObject({ path_permissions: f.owner.path_permissions });
+ expect(await f.authority().viewGrant(id)).toMatchObject({ path_permissions: f.owner.path_permissions });
+});
 it.each(["adopt","refresh"] as const)("retains legacy %s expiry rather than renewing source authority",async operation=>{
  const f=await sourceFixture(operation,true);await expect(f.inspect()).rejects.toThrow(/source_.*_stale/);
 });
@@ -114,7 +153,7 @@ it.each(["missing","mismatched","retained","settled","exhausted","message","revo
  if(control==="mismatched")reservation.reserved_at=new Date(f.now()+1).toISOString();
  if(control==="retained")reservation.retained=true;
  if(control==="settled"){reservation.elapsed_ms=0;time.charged_ms-=reservation.reserved_ms;}
- if(control==="exhausted")time.charged_ms=time.policy.max_active_ms+1;
+ if(control==="exhausted"){time.policy.max_active_ms??=1800000;time.charged_ms=time.policy.max_active_ms+1;}
  if(control==="message")f.append({type:"user.message",text:"Stop now"});
  if(control==="revoked")f.owner.revoked=true;
  await expect(f.inspect()).rejects.toThrow(/workspace_time_|source_adoption_action_stale|source_adoption_not_authorized/);
@@ -158,7 +197,7 @@ it("keeps UNKNOWN lookup bound to the original activated intent and fixed reserv
 });
 
 
-it.each(["valid","missing-observation","unknown","foreign-operation","foreign-receipt","future-observation","wrong-source-object","wrong-current-trash","history-unavailable","missing-source-identity","unknown-source-identity"] as const)("requires the exact prior successful observation and current native tail with %s evidence",async control=>{
+it.each(["valid","path-denied","path-denied-offline","original-denied","missing-observation","unknown","foreign-operation","foreign-receipt","future-observation","wrong-source-object","wrong-current-trash","history-unavailable","missing-source-identity","unknown-source-identity"] as const)("requires the exact prior successful observation and current native tail with %s evidence",async control=>{
  const transitions:{request:import("../../src/main/workspace-host.js").WorkspaceHostRequest;receipt:import("@onepix/agent-contracts").WorkspaceMutationReceiptV1 & {status:"committed"};operation:import("@onepix/persistence").WorkspaceOperationEvidence;observation:CreationJournalEventV1}[]=[];
  const f=await sourceFixture("refresh",false,async f=>{
    const store=new FileWorkspaceOperationStore(f.root),imported=await store.get("a".repeat(64));if(!imported)throw Error("Original import fixture missing");
@@ -195,13 +234,17 @@ it.each(["valid","missing-observation","unknown","foreign-operation","foreign-re
    vi.mocked(FileCreationSourceAdoptionStore.prototype.get).mockResolvedValue({...saved,source:{...saved.source,source_identity:control==="missing-source-identity"?undefined:{kind:"unknown"}}});
  }
  let calls=0;
+ if(control==="path-denied"||control==="path-denied-offline")f.owner.path_permissions=[{schema_version:1,path:"moved.png",read:false}];
+ if(control==="path-denied-offline")f.files.workspaceRoot.mockRejectedValue(Error("source root is offline"));
+ if(control==="original-denied")f.owner.path_permissions=[{schema_version:1,path:"candidate.png",read:false},{schema_version:1,path:"moved.png",read:true}];
  const authority=new WorkspaceAuthority({root:f.root,tasksRoot:join(f.root,"tasks"),files:f.files as never,now:f.now,observeOriginalMutations:async(requests,trash)=>{
    calls++;expect(requests).toEqual(transitions.map(t=>t.request));expect(trash).toBe(transitions[1]!.operation.operation_id);
    if(control==="history-unavailable")throw Error("No original native custody");
    return transitions.map((t,index)=>({operation_id:t.operation.operation_id,binding_sha256:t.operation.binding_sha256,owner:{session_id:id,task_id:taskId,action_id:t.request.action_id,command_sha256:t.operation.command_sha256},source_identity:control==="wrong-source-object"?"nfi1:windows:ffffffffffffffff:ffffffffffffffffffffffffffffffff":f.owner.root_identity,target_identity:f.owner.root_identity,operation:index===0?"move" as const:"trash" as const,path:index===0?"candidate.png":"moved.png",destination:index===0?"moved.png":null,trash_operation_id:null,receipt:t.receipt,witness:{schema_version:1 as const,custody_root_identity:f.owner.root_identity,custody_namespace_identity:f.owner.root_identity,record_identity:f.owner.root_identity,record_sha256:"e".repeat(64),operation_id:t.operation.operation_id,binding_sha256:t.operation.binding_sha256},current_trash:control!=="wrong-current-trash"&&index===1}));
  }});
  const result=await authority.sourceRefresh(f.request as never,new AbortController().signal);
- if(control==="valid"){expect(result).toMatchObject({status:"missing",path:"moved.png",transitions:[{operation:"move"},{operation:"trash"}]});expect(calls).toBe(1);}
+ if(control==="valid"||control==="original-denied"){expect(result).toMatchObject({status:"missing",path:"moved.png",transitions:[{operation:"move"},{operation:"trash"}]});expect(calls).toBe(1);}
+ else if(control==="path-denied"||control==="path-denied-offline"){expect(result).toMatchObject({status:"permission-revoked",path:"moved.png"});expect(calls).toBe(0);if(control==="path-denied-offline")expect(f.files.workspaceRoot).not.toHaveBeenCalled();}
  else {expect(result.status).toBe("unresolved");expect(result.transitions).toEqual([]);if(["missing-observation","unknown","foreign-operation","foreign-receipt","future-observation"].includes(control))expect(calls).toBe(0);}
  if(control==="missing-source-identity"||control==="unknown-source-identity"){expect(calls).toBe(0);expect(result.path).toBe("candidate.png");}
  expect(f.files.sourceStatus).not.toHaveBeenCalled();
@@ -315,7 +358,7 @@ it.each(["missing-reserve","duplicate-reserve","foreign-action","foreign-continu
  if(control==="foreign-conversation")reserve.payload.conversation_id="foreign_conversation";
  if(control==="foreign-policy"){
   if(f.start.payload.type!=="continuation.start"||!f.start.payload.active_time_policy)throw Error("Missing original policy");
-  f.start.payload.active_time_policy.max_active_ms-=1;
+  f.start.payload.active_time_policy.max_active_ms=(f.start.payload.active_time_policy.max_active_ms??1800000)-1;
  }
  if(control==="oversettled"){
   const settled=f.events.find(event=>event.payload.type==="execution.time.settle"&&event.payload.call_event_id===f.action.event_id)!;

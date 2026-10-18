@@ -48,7 +48,8 @@ it("joins actual native move, trash and restore receipts while retaining the ori
   const entry=new DesktopCreationEntry({root,sourceTasksRoot:tasksRoot,clock,metadata,tasks,workspaces,artifacts,kernel:{cancel:async()=>{},startWithAcceptance:forbidden},snapshots:{retainForTasks:forbidden}});
   const service=new CreationTaskSessionService({entry,clock,metadata,planner:{approve:forbidden,cancel:forbidden,get:forbidden,plan:forbidden,recoverGenerate:forbidden,reject:forbidden}});
   const id=`task_session_${"a".repeat(26)}`;
-  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Local source work",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["creation.compose"],budget:{max_calls:10,cost_policy:{kind:"unknown_allowed"}}}});
+  // Source lifecycle coverage needs all 45 checks and their model replies; total-call limits are tested separately.
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Local source work",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["creation.compose"],budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}}});
   const initialGrant=await authority.viewGrant(id);await authority.updateGrant(id,initialGrant.revision,["source"],false);
   try{
   let selectedDocument:import("@onepix/domain").CreationDocumentV1|undefined;let adoptedForSelection:import("@onepix/domain").ArtifactRef|undefined;

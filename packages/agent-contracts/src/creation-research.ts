@@ -28,7 +28,7 @@ export const creationResearchReservationSchema=creationResearchActionSchemaV1.ex
 export const creationResearchLedgerSchema=z.object({
  schema_version:z.literal(1),grant:creationResearchGrantSchema,
  usage:z.object({operations:count,network_requests:count,bytes:count,time_ms:count,cost_microunits:count,unknown_cost_operations:count}).strict(),
- operations:z.array(creationResearchReservationSchema).max(1000),
+ operations:z.array(creationResearchReservationSchema),
 }).strict();
 const output=z.preprocess((value,ctx)=>{
  const checked=preflightJsonValue(value,{maxSerializedBytes:256*1024,maxStringBytes:256*1024,maxDepth:64,maxNodes:65536,maxObjectKeys:2048,maxArrayItems:4096});

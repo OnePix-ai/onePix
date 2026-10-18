@@ -4,6 +4,7 @@ import { taskResourceListSchema,taskResourceResolveSchema,taskResourceReadSchema
 import { z } from "zod";
 import { capabilitySelectionSchema } from "@onepix/application";
 import {
+  creationAuthorizationSchema,
   pipelineRequestSchema,
   taskSessionIdSchema,
   previewRefSchema,
@@ -324,9 +325,11 @@ const taskRenameRequestSchema = z.object({
 const batchRequestSchema = z.object({ batch_id: taskIdSchema }).strict();
 const batchValueSchema = z.object({ batch_id: taskIdSchema }).strict();
 const batchStartRequestSchema = z.object({
+  task_session_id: taskSessionIdSchema.optional(),
+  creation_authorization: creationAuthorizationSchema.optional(),
   input: desktopBatchCreateInputSchema,
   workspace: taskWorkspaceSelectionSchema,
-}).strict();
+}).strict().refine(value=>value.creation_authorization===undefined||value.task_session_id!==undefined,{message:"Batch budget owner required",path:["task_session_id"]});
 const batchEventSchema = z.object({
   activity: batchActivitySchema,
   batch_id: taskIdSchema,
@@ -719,6 +722,7 @@ const providerVoiceCatalogRequestSchema = z.object({
 }).strict();
 const taskStartRequestSchema = z
   .object({
+    creation_authorization: creationAuthorizationSchema.optional(),
     task_session_id: taskSessionIdSchema.optional(),
     input: pipelineRequestSchema,
     task_id: taskIdSchema,

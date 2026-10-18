@@ -14,7 +14,7 @@ const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u);
 const text = z.string().max(256 * 1024);
 const run = { continuation_id: id };
 const conversational = { ...run, conversation_id: id.optional() };
-const conversationBinding = z.object({outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["awaiting_review","completed"])}).strict();
+const conversationBinding = z.object({outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,model_call_count:integer.optional(),work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["awaiting_review","completed"])}).strict();
 const eventBinding = { document_revision: integer, stage: creationStageSchema };
 const json = z.unknown().transform((value, context): JsonValue => {
   const result = preflightJsonValue(value, {
@@ -34,7 +34,7 @@ const payload = z.discriminatedUnion("type", [
   z.object({type:z.literal("direct.submission"),task_id:taskIdSchema,request_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
   z.object({
     type: z.literal("continuation.start"), ...run, active_time_policy:creationExecutionTimePolicySchema.optional(),
-    model_call_limit: integer.min(1).max(1000), tool_call_limit: integer.max(1000),
+    model_call_limit: integer.min(1).nullable(), tool_call_limit: integer.nullable(),
   }).strict(),
   z.object({type:z.literal("continuation.resume"),...run,reason:text}).strict(),
   z.object({type:z.literal("execution.time.reserve"),...conversational,call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1).max(300_000)}).strict(),
@@ -108,9 +108,9 @@ const conversationCursor = z.object({
 }).strict();
 export const creationContinuationSchema = z.object({
   conversation:conversationCursor.optional(),
-  execution_time:z.object({policy:creationExecutionTimePolicySchema,charged_ms:integer,reservations:z.array(z.object({call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1),reserved_at:z.string().datetime(),elapsed_ms:integer.optional(),retained:z.literal(true).optional()}).strict()).max(256)}).strict().optional(),
+  execution_time:z.object({policy:creationExecutionTimePolicySchema,charged_ms:integer,reservations:z.array(z.object({call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1),reserved_at:z.string().datetime(),elapsed_ms:integer.optional(),retained:z.literal(true).optional()}).strict())}).strict().optional(),
   consumed_conversations:z.array(id).max(1000).default([]),
-  continuation_id: id, model_call_limit: integer.min(1).max(1000), tool_call_limit: integer.max(1000), model_calls: integer, tool_calls: integer,
+  continuation_id: id, model_call_limit: integer.min(1).nullable(), tool_call_limit: integer.nullable(), model_calls: integer, tool_calls: integer,
   status: z.enum(["active", "yielded", "finished", "cancelled"]),
   phase_feedback:phaseFeedbackSlotSchema.optional(),
   consumed_phase_feedback:z.array(id).max(1000).optional(),
@@ -119,9 +119,9 @@ export const creationContinuationSchema = z.object({
   active_action: z.object({ event_id: id, operation_id: id, decision_event_id: id, document_revision: integer, stage: creationStageSchema }).strict().optional(),
 }).strict().superRefine((value, context) => {
   const time=value.execution_time;
-  if(time&&(time.charged_ms>time.policy.max_active_ms||time.charged_ms!==time.reservations.reduce((sum,item)=>sum+(item.elapsed_ms??item.reserved_ms),0)||new Set(time.reservations.map(item=>item.call_event_id)).size!==time.reservations.length||time.reservations.some(item=>item.reserved_ms>time.policy.max_dispatch_ms||(item.elapsed_ms??0)>item.reserved_ms)))context.addIssue({code:"custom",message:"Invalid active-time accounting"});
+  if(time&&(time.policy.max_active_ms!==null&&time.charged_ms>time.policy.max_active_ms||time.charged_ms!==time.reservations.reduce((sum,item)=>sum+(item.elapsed_ms??item.reserved_ms),0)||new Set(time.reservations.map(item=>item.call_event_id)).size!==time.reservations.length||time.reservations.some(item=>item.reserved_ms>time.policy.max_dispatch_ms||(item.elapsed_ms??0)>item.reserved_ms)))context.addIssue({code:"custom",message:"Invalid active-time accounting"});
   if (
-    value.model_calls > value.model_call_limit || value.tool_calls > value.tool_call_limit ||
+    value.model_call_limit !== null && value.model_calls > value.model_call_limit || value.tool_call_limit !== null && value.tool_calls > value.tool_call_limit ||
     (value.active_request && value.active_decision) ||
     (value.conversation && (value.active_request || value.phase_feedback || (value.conversation.active_request && value.conversation.active_decision) || (value.conversation.active_action && !value.conversation.active_decision))) ||
     new Set(value.consumed_conversations).size !== value.consumed_conversations.length ||
@@ -170,7 +170,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV1 | undefine
         requireTransition(c.status==="yielded"&&idle&&!c.conversation&&!c.phase_feedback);c.status="active";break;
       case "execution.time.reserve": {
         const time=c.execution_time;requireTransition(time&&c.status!=="cancelled"&&!time.reservations.some(item=>item.call_event_id===p.call_event_id));
-        requireTransition((p.kind==="model"?lane.active_request?.event_id??(!nested?c.phase_feedback?.request_event_id:undefined):!nested&&c.phase_feedback?c.phase_feedback.application?.event_id:lane.active_action?.event_id)===p.call_event_id&&p.reserved_ms<=time.policy.max_dispatch_ms&&time.charged_ms+p.reserved_ms<=time.policy.max_active_ms);
+        requireTransition((p.kind==="model"?lane.active_request?.event_id??(!nested?c.phase_feedback?.request_event_id:undefined):!nested&&c.phase_feedback?c.phase_feedback.application?.event_id:lane.active_action?.event_id)===p.call_event_id&&p.reserved_ms<=time.policy.max_dispatch_ms&&(time.policy.max_active_ms===null||time.charged_ms+p.reserved_ms<=time.policy.max_active_ms));
         time.charged_ms+=p.reserved_ms;time.reservations.push({call_event_id:p.call_event_id,kind:p.kind,reserved_ms:p.reserved_ms,reserved_at:event.timestamp});break;
       }
       case "execution.time.settle": {
@@ -196,7 +196,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV1 | undefine
         break;
       case "phase.feedback.request": {
         const action=c.active_action;
-        requireTransition(!c.phase_feedback&&!c.active_request&&action&&c.active_decision?.type==="command"&&action.event_id===p.binding.action_event_id&&action.operation_id===p.binding.operation_id&&event.stage==="rough_cut"&&event.document_revision===p.binding.work.revision&&p.binding.feedback.sequence<event.sequence&&!c.consumed_phase_feedback?.includes(p.binding.feedback.event_id)&&(p.adopted_decision_event_id!==undefined||c.model_calls<c.model_call_limit));
+        requireTransition(!c.phase_feedback&&!c.active_request&&action&&c.active_decision?.type==="command"&&action.event_id===p.binding.action_event_id&&action.operation_id===p.binding.operation_id&&event.stage==="rough_cut"&&event.document_revision===p.binding.work.revision&&p.binding.feedback.sequence<event.sequence&&!c.consumed_phase_feedback?.includes(p.binding.feedback.event_id)&&(p.adopted_decision_event_id!==undefined||(c.model_call_limit===null||c.model_calls<c.model_call_limit)));
         if(p.adopted_decision_event_id!==undefined){
           const nested=c.conversation;
           requireTransition(nested&&nested.conversation_id===p.adopted_conversation_id&&nested.active_decision?.event_id===p.adopted_decision_event_id&&["revise_document","submit_review"].includes(nested.active_decision.type)&&!nested.active_action&&!nested.active_request&&nested.binding.message_event_id===p.binding.feedback.event_id&&nested.binding.work_digest===p.binding.work.digest&&nested.binding.model_digest===p.binding.model_digest);
@@ -211,7 +211,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV1 | undefine
       }
       case "phase.feedback.application": {
         const slot=c.phase_feedback;
-        requireTransition(slot&&slot.request_event_id===p.request_event_id&&slot.status==="decided"&&slot.decision?.event_id===p.decision_event_id&&slot.decision.type!=="reply"&&!slot.application&&c.tool_calls<c.tool_call_limit&&event.document_revision===slot.binding.work.revision&&event.stage==="rough_cut");
+        requireTransition(slot&&slot.request_event_id===p.request_event_id&&slot.status==="decided"&&slot.decision?.event_id===p.decision_event_id&&slot.decision.type!=="reply"&&!slot.application&&(c.tool_call_limit===null||c.tool_calls<c.tool_call_limit)&&event.document_revision===slot.binding.work.revision&&event.stage==="rough_cut");
         c.tool_calls++;slot.application={event_id:event.event_id,operation_id:p.operation_id};slot.status="applying";break;
       }
       case "phase.feedback.observation": {
@@ -239,12 +239,12 @@ export function reduceCreationJournal(previous: CreationJournalHeadV1 | undefine
         requireTransition((!c.conversation||nested)&&action !== undefined && lane.active_decision?.type === "command" &&
           action.event_id === p.action_event_id && action.operation_id === p.operation_id &&
           action.document_revision === event.document_revision && action.stage === event.stage &&
-          c.model_calls < c.model_call_limit);
+          (c.model_call_limit === null || c.model_calls < c.model_call_limit));
         c.model_calls++;
         break;
       }
       case "model.request":
-        requireTransition(idle && (!c.conversation || nested) && c.model_calls < c.model_call_limit);
+        requireTransition(idle && (!c.conversation || nested) && (c.model_call_limit === null || c.model_calls < c.model_call_limit));
         c.model_calls++;
         if(nested)delete c.conversation!.response;
         lane.active_request = { event_id: event.event_id, status: "unknown", document_revision: event.document_revision, stage: event.stage };
@@ -265,7 +265,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV1 | undefine
         requireTransition(
           !lane.active_action && decision !== undefined && decision.event_id === p.decision_event_id &&
           decision.type !== "reply" && decision.action_status === "pending" &&
-          c.tool_calls < c.tool_call_limit &&
+          (c.tool_call_limit === null || c.tool_calls < c.tool_call_limit) &&
           decision.document_revision === event.document_revision && decision.stage === event.stage,
         );
         c.tool_calls++;

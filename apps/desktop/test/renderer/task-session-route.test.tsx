@@ -620,7 +620,110 @@ describe("TaskSessionRoute", () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
-  it("renders a conversation failure inside the owning assistant bubble without a global duplicate", async () => {
+  it("renders persisted assistant Markdown as readable blocks inside the existing reply bubble", async () => {
+    const initial = detail();
+    initial.conversation[2] = {
+      ...initial.conversation[2]!,
+      payload: {
+        decision: "continue",
+        message: [
+          "## 创作建议",
+          "",
+          "保留 **重点**，补充 *节奏*，使用 `shot_id`。",
+          "",
+          "3. 确认主题",
+          "4. 制作分镜",
+          "",
+          "- 保留来源",
+          "- 检查画面",
+          "",
+          "> 请先查看预览。",
+          "",
+          "```json",
+          '{"shot_id":"shot_1"}',
+          "```",
+          "",
+          "| 阶段 | 结果 |",
+          "| --- | --- |",
+          "| 分镜 | 待查看 |",
+        ].join("\n"),
+        rolling_summary: "创作建议",
+        rolling_summary_revision: 1,
+        type: "assistant.reply",
+      },
+    };
+    renderRoute(vi.fn(), initial);
+
+    const heading = await screen.findByRole("heading", { name: "创作建议", level: 2 });
+    const bubble = heading.closest<HTMLElement>(".task-session-assistant-bubble")!;
+    expect(within(bubble).getByText("重点").tagName).toBe("STRONG");
+    expect(within(bubble).getByText("节奏").tagName).toBe("EM");
+    expect(within(bubble).getByText("shot_id").tagName).toBe("CODE");
+    const lists = within(heading.parentElement!).getAllByRole("list");
+    expect(lists.map(list => list.tagName)).toEqual(["OL", "UL"]);
+    expect(lists[0]?.getAttribute("start")).toBe("3");
+    expect(within(lists[0]!).getAllByRole("listitem").map(item => item.textContent))
+      .toEqual(["确认主题", "制作分镜"]);
+    expect(within(bubble).getByText("请先查看预览。").closest("blockquote")).not.toBeNull();
+    const codeBlock = within(bubble).getByText('{"shot_id":"shot_1"}').closest("pre")!;
+    const table = within(bubble).getByRole("table");
+    expect(codeBlock).not.toBeNull();
+    expect(table.textContent).toContain("待查看");
+    expect(document.querySelector(".agent-message--user")?.textContent).toBe("做一条兔子视频");
+
+    const { readFile } = await import("node:fs/promises");
+    const style = document.createElement("style");
+    style.textContent = await readFile("apps/desktop/src/renderer/src/app.css", "utf8");
+    document.head.append(style);
+    try {
+      expect(getComputedStyle(codeBlock).overflowX).toBe("auto");
+      expect(getComputedStyle(codeBlock).whiteSpace).toBe("pre");
+      expect(getComputedStyle(table.parentElement!).overflowX).toBe("auto");
+      expect(Number.parseFloat(getComputedStyle(heading.parentElement!).minWidth)).toBe(0);
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("keeps assistant HTML, remote images and unsafe link destinations inert", async () => {
+    const initial = detail();
+    initial.conversation[2] = {
+      ...initial.conversation[2]!,
+      payload: {
+        decision: "continue",
+        message: [
+          "[资料](https://example.com/source?q=onePix) [网站](http://example.org)",
+          "",
+          "[脚本](javascript:alert%281%29) [数据](data:text/html,unsafe)",
+          "[文件](file:///tmp/private.txt) [相对地址](/settings) [协议地址](//example.com)",
+          "",
+          '<script>alert("unsafe")</script><iframe src="https://example.com"></iframe>',
+          '<img src="https://example.com/tracker.png" onerror="alert(1)">',
+          "",
+          "![参考图片](https://example.com/reference.png)",
+        ].join("\n"),
+        rolling_summary: "资料",
+        rolling_summary_revision: 1,
+        type: "assistant.reply",
+      },
+    };
+    renderRoute(vi.fn(), initial);
+
+    const source = await screen.findByText("https://example.com/source?q=onePix");
+    const bubble = source.closest<HTMLElement>(".task-session-assistant-bubble")!;
+    expect(source.parentElement?.textContent).toBe("资料 (https://example.com/source?q=onePix)");
+    expect(within(bubble).getByText("http://example.org")).toBeDefined();
+    expect(within(bubble).queryAllByRole("link")).toHaveLength(0);
+    for (const label of ["脚本", "数据", "文件", "相对地址", "协议地址", "参考图片"]) {
+      expect(within(bubble).getByText(label).closest("a")).toBeNull();
+    }
+    expect(bubble.querySelector("script, iframe, img")).toBeNull();
+  });
+
+  it.each([
+    ["provider_timeout", "模型请求超时。", "可以重试此操作。"],
+    ["model_output_schema_mismatch", "创作模型返回的数据不符合所需格式。", "重试或选择其他兼容的创作模型。"],
+  ])("renders a readable %s failure and recovery action inside the owning assistant bubble", async (reason, message, action) => {
     const failed = {
       ...detail(),
       conversation: [
@@ -629,7 +732,7 @@ describe("TaskSessionRoute", () => {
           event_id: `task_session_event_${"f".repeat(26)}`,
           payload: {
             code: "PROVIDER_TRANSIENT" as const,
-            reason: "provider_timeout",
+            reason,
             retryable: true,
             stage: "conversation" as const,
             type: "assistant.failure" as const,
@@ -664,6 +767,9 @@ describe("TaskSessionRoute", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.closest(".agent-message-bubble")?.textContent).toContain("PROVIDER_TRANSIENT");
+    expect(within(alert).getByText(message)).toBeDefined();
+    expect(within(alert).getByText(action)).toBeDefined();
+    expect(alert.textContent).not.toContain(reason);
     expect(document.querySelector(".task-session-route > .inline-error")).toBeNull();
   });
 
@@ -688,7 +794,7 @@ describe("TaskSessionRoute", () => {
         schema_version: 1,
         sequence: 2,
         task_session_id: ID,
-        text: "正在生成回复……",
+        text: "**正在生成回复……**",
         timestamp: "2026-09-02T00:00:04.000Z",
         turn_sequence: 3,
         type: "reply.delta",
@@ -758,6 +864,7 @@ describe("TaskSessionRoute", () => {
     await userEvent.type(composer, "开始生成");
     await userEvent.click(screen.getByRole("button", { name: "开始" }));
     const transient = await screen.findByText("正在生成回复……");
+    expect(transient.tagName).toBe("STRONG");
     expect(transient.closest(".agent-message-bubble")?.textContent).toContain("正在生成回复……");
     expect(screen.queryByText(/重复内容|乱序内容/u)).toBeNull();
 

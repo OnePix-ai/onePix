@@ -1,5 +1,7 @@
-import { DEFAULT_CREATION_ANALYSIS_LIMITS, creationResearchAuthorizationSchema } from "@onepix/domain";
-import { ResearchAuthorizationControls } from "./ResearchAuthorizationControls.js";
+import { DEFAULT_CREATION_ANALYSIS_LIMITS } from "@onepix/domain";
+import { TaskCreationControls } from "./TaskCreationControls.js";
+import { taskResearchAuthorization } from "./task-research-authorization.js";
+import { useTaskConfiguration } from "../../settings/useTaskConfiguration.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
 import type { CreationResearchAuthorizationV1, CreationAuthorizationV1, TaskAgentCompositionV1, TaskSessionId, TaskSourceSelections } from "@onepix/domain";
@@ -20,7 +22,7 @@ import {
   newTaskSessionOperationId,
 } from "./task-session-identities.js";
 
-type ComposerApi = Pick<OnePixApi, "agent" | "taskResources" | "taskSession">;
+type ComposerApi = Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"searchConnectors">>;
 
 interface PendingAttempt {
   readonly composition: TaskAgentCompositionV1;
@@ -57,12 +59,10 @@ export function NewAgentTaskComposer({
 }): React.JSX.Element {
   const { t } = useI18n();
   const [message, setMessage] = useState("");
-  const [researchAuthorization,setResearchAuthorization]=useState<CreationResearchAuthorizationV1>();
+  const [researchEnabled,setResearchEnabled]=useState(true);
+  const taskConfiguration=useTaskConfiguration();
   const [mode,setMode]=useState<"plan_review"|"interactive"|"direct">("plan_review");
-  const [understandMaterials,setUnderstandMaterials]=useState(false);
-  const [maxCalls,setMaxCalls]=useState(8);
-  const [boundedCost,setBoundedCost]=useState(false);
-  const [maxCost,setMaxCost]=useState(0);
+  const [understandMaterials,setUnderstandMaterials]=useState(true);
   const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [pendingAttempt, setPendingAttempt] = useState<PendingAttempt>();
@@ -78,16 +78,22 @@ export function NewAgentTaskComposer({
   const composition = buildTaskComposition(sourceSelections, modelOverrides);
   const canStart = utilityReady && availability !== undefined &&
     areAgentModelSelectionsValid(availability, modelOverrides) && selectedSkillsValid &&
-    message.trim().length > 0 && !busy && (!researchAuthorization || creationResearchAuthorizationSchema.safeParse(researchAuthorization).success);
+    message.trim().length > 0 && !busy && (pendingAttempt!==undefined || taskConfiguration.ready);
 
   const start = async (): Promise<void> => {
     const text = message.trim();
     if (!canStart || text.length === 0) return;
     setError(undefined);
-    const attempt: PendingAttempt = pendingAttempt ?? {
+    setCreating(true);
+    let attempt:PendingAttempt;
+    try {
+      if(!pendingAttempt && !taskConfiguration.configuration)throw Error("Invalid task configuration");
+      const budget=taskConfiguration.configuration!;
+      const researchAuthorization=!pendingAttempt&&researchEnabled?await taskResearchAuthorization(api.searchConnectors,budget.cost_policy):undefined;
+      attempt = pendingAttempt ?? {
       composition,
       ...(researchAuthorization ? {researchAuthorization} : {}),
-      creationAuthorization: {schema_version:1,execution_policy:{mode},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose",...(understandMaterials?["asset.analysis" as const]:[])],...(understandMaterials?{analysis:{schema_version:1 as const,modes:["vision" as const,"transcription" as const,"document" as const,"video" as const],limits:DEFAULT_CREATION_ANALYSIS_LIMITS}}:{}),budget:{max_calls:maxCalls,cost_policy:boundedCost?{kind:"bounded",max_cost_microunits:Math.round(maxCost*1000000)}:{kind:"unknown_allowed"}}},
+      creationAuthorization: {schema_version:1,execution_policy:{mode},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose",...(understandMaterials?["asset.analysis" as const]:[])],...(understandMaterials?{analysis:{schema_version:1 as const,modes:["vision" as const,"transcription" as const,"document" as const,"video" as const],limits:DEFAULT_CREATION_ANALYSIS_LIMITS}}:{}),budget:{max_calls:budget.max_calls,cost_policy:budget.cost_policy}},
       createIdempotencyKey: newTaskSessionOperationId(),
       displayTitle: workspace.display_title,
       message: text,
@@ -96,8 +102,10 @@ export function NewAgentTaskComposer({
       sendIdempotencyKey: newTaskSessionOperationId(),
       taskSessionId: newTaskSessionId(),
     };
+    } catch(candidate) {
+      setError(taskSessionError(candidate,t("taskSession.error.create")));setCreating(false);return;
+    }
     if (pendingAttempt === undefined) setPendingAttempt(attempt);
-    setCreating(true);
     let created;
     let recovered=false;
     try {
@@ -182,15 +190,6 @@ export function NewAgentTaskComposer({
     <div className="agent-composer new-agent-task-composer" role="group" aria-label={t("agent.composer.label")}>
       <div className="agent-composer__body">
         {contextControls}
-        <div className="creation-parameter-row">
-          <label className="field-label creation-mode-field"><span>{t("creation.mode")}</span><select disabled={settingsLocked} value={mode} onChange={event=>setMode(event.currentTarget.value as typeof mode)}><option value="plan_review">{t("creation.plan")}</option><option value="interactive">{t("creation.interactive")}</option><option value="direct">{t("creation.direct")}</option></select></label>
-          <label className="field-label"><span>{t("creation.maxCalls")}</span><input disabled={settingsLocked} type="number" min={1} max={1000} value={maxCalls} onChange={event=>setMaxCalls(Math.max(1,Math.min(1000,Math.floor(Number(event.currentTarget.value)||1))))}/></label>
-          <label className="creation-checkbox creation-cost-policy-field"><input type="checkbox" checked={boundedCost} disabled={settingsLocked} onChange={event=>setBoundedCost(event.currentTarget.checked)} />{t("creation.limitCost")}</label>
-          {boundedCost?<label className="field-label"><span>{t("creation.maxCost")}</span><input aria-label={t("creation.maxCost")} disabled={settingsLocked} type="number" min={0} max={1000000} step={0.01} value={maxCost} onChange={event=>setMaxCost(Math.max(0,Math.min(1000000,Number(event.currentTarget.value)||0)))}/><small>{t("creation.boundedHint")}</small></label>:null}
-        </div>
-        <ResearchAuthorizationControls value={researchAuthorization} disabled={settingsLocked} onChange={setResearchAuthorization}>
-          <label className="creation-checkbox"><input type="checkbox" disabled={settingsLocked} checked={understandMaterials} onChange={event=>setUnderstandMaterials(event.currentTarget.checked)}/>{t("creation.understandMaterials")}</label>
-        </ResearchAuthorizationControls>
         <label className="field-label" htmlFor="new-agent-task-message">
           <span>{t("agent.goal.label")}</span>
           <textarea
@@ -218,6 +217,7 @@ export function NewAgentTaskComposer({
       </div>
       <div className="agent-planning-actions">
         <div className="agent-composer-toolbar">
+          <TaskCreationControls mode={mode} understand={understandMaterials} research={researchEnabled} disabled={settingsLocked} onModeChange={setMode} onUnderstandChange={setUnderstandMaterials} onResearchChange={setResearchEnabled}/>
           <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}/>
         </div>
         <button

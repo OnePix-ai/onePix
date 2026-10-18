@@ -55,10 +55,12 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
   await page!.evaluate(async origin=>{const p=await window.onePix.providers.create({alias:"Product entry local text",template_id:"ollama"});await window.onePix.providers.update({profile_id:p.profile_id,enabled:true,endpoint:{origin},model_ids:["entry-model"]});await window.onePix.providers.setDefault({capability:"text",model_id:"entry-model",profile_id:p.profile_id});},model.origin);
   if(["research","files-research"].includes(scenario))await page!.evaluate(async()=>{const api=window.onePix.searchConnectors;if(!api)throw Error("Actual search settings unavailable");await api.setCredential("tavily","synthetic-local-fixture-only");await api.setEnabled("tavily",true);await api.setPrimary("tavily");});
   await page!.locator(".new-task-button").click();await page!.locator('.new-agent-task-composer select:has(option[value="interactive"])').selectOption("interactive");
-  if(["research","files-research"].includes(scenario)){await page!.getByLabel("Allow research for this task",{exact:true}).check();await page!.getByLabel("Search with Tavily",{exact:true}).check();await expect(page!.getByRole("checkbox",{name:"Limit research cost",exact:true})).not.toBeChecked();}
+  await expect(page!.getByRole("checkbox",{name:"Understand",exact:true})).toBeChecked();
+  await expect(page!.getByRole("checkbox",{name:"Explore",exact:true})).toBeChecked();
+  await expect(page!.getByRole("checkbox",{name:"Limit research cost",exact:true})).toHaveCount(0);
   await page!.locator("#new-agent-task-message").fill("Create a short video. Review the script before producing any media. Keep source facts accurate.");
   await snapshot("interactive-form");
-  for(const control of [page!.locator(".new-agent-task-composer").getByRole("button",{name:"Task settings",exact:true}),page!.locator(".new-agent-task-composer").getByRole("button",{name:"Model settings",exact:true}),page!.getByRole("checkbox",{name:"Understand selected materials",exact:true}),page!.getByRole("checkbox",{name:"Allow research for this task",exact:true})]){
+  for(const control of [page!.locator(".new-agent-task-composer").getByRole("button",{name:"Task settings",exact:true}),page!.locator(".new-agent-task-composer").getByRole("button",{name:"Model settings",exact:true}),page!.getByRole("checkbox",{name:"Understand",exact:true}),page!.getByRole("checkbox",{name:"Explore",exact:true})]){
    await expect(control).toBeVisible();
    const rects=await control.evaluateAll(elements=>elements.map(element=>element.getBoundingClientRect().toJSON()));
    expect(rects.length).toBeGreaterThan(0);expect(rects.every(rect=>rect.height>=16&&rect.width>=16)).toBe(true);
@@ -123,7 +125,7 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
    await snapshot("file-lifecycle");
    }
    if(!await page!.locator(".workspace-file-panel").isVisible())await page!.getByRole("button",{name:"Open files",exact:true}).click();
-   await page!.locator('.project-file-tree button[title="entry-global"]').click();await page!.getByRole("button",{name:"Allow Agent to edit selected file or folder",exact:true}).click();
+   await page!.locator('.project-file-tree button[title="entry-global"]').click();await page!.getByRole("checkbox",{name:"Write entry-global",exact:true}).check();
    await expect.poll(()=>{const rows=readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line));const request=rows.findLast(row=>row.event==="request"&&row.channel==="workspace-grant:update");return rows.find(row=>row.event==="response"&&row.id===request?.id)?.response?.ok??false;},{timeout:30000}).toBe(true);await snapshot("global-folder-grant");
    await page!.locator("#task-session-message").fill(`Exercise the original file lifecycle in the granted global folder entry-global: write a new entry-source.txt fact note, attempt one write with a deliberately incorrect valid-format SHA and observe the conflict without changing bytes, then update it with the original correct digest without changing the date, read full bytes, trash and restore it, then read all restored bytes. Preserve original-user-source.txt and this pending script review.`);await page!.getByRole("button",{name:"Start",exact:true}).click();
    await expect(page!.getByText(`Global file lifecycle complete. I read the restored original bytes: ${model.globalFiles.updated.trim()} The current work and review are unchanged.`,{exact:true})).toBeVisible({timeout:300000});

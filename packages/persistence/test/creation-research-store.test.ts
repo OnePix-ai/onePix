@@ -8,6 +8,19 @@ const roots:string[]=[];
 afterEach(async()=>{for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
 const grant={schema_version:1 as const,id:`research_grant_${"a".repeat(64)}`,task_session_id:`task_session_${"a".repeat(26)}`,work_id:"work_a",scope:"global" as const,original_owner:{kind:"initialization" as const,operation_id:"original_user_request",identity_digest:"b".repeat(64)},request_digest:"c".repeat(64),model_digest:"d".repeat(64),resource_digest:"e".repeat(64),connectors:[],created_at:"2026-09-23T00:00:00.000Z",authorization:{schema_version:1 as const,allowed_actions:["browser.open" as const],connectors:[],network_policy:"public_only" as const,budget:{max_operations:2,max_network_requests:2,max_bytes:16,max_time_ms:1000,cost_policy:{kind:"bounded" as const,max_cost_microunits:0}}}};
 const action={operation_id:"f".repeat(64),action_id:"original_action",input_digest:"0".repeat(64),tool_id:"browser.open" as const,cost:{kind:"known" as const,microunits:0}};
+it("admits research beyond old cumulative caps while preserving each trusted action timeout",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"research-unrestricted-"));roots.push(root);const clock={now:()=>new Date(grant.created_at)};
+ const store=new stores.FileCreationResearchStore(root,clock);
+ const unrestricted={...grant,authorization:{...grant.authorization,budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed" as const}}}};
+ const first=await store.reserve(unrestricted,action,async()=>{},60000);expect(first.reservation.time_reserved_ms).toBe(60000);
+ const ledger=(await store.get(grant.id))!;
+ ledger.operations=Array.from({length:1000},(_,i)=>({...first.reservation,operation_id:i.toString(16).padStart(64,"0"),status:"succeeded" as const}));
+ ledger.usage={operations:1000,network_requests:10001,bytes:1073741825,time_ms:3600001,cost_microunits:0,unknown_cost_operations:0};
+ await records.writeAgentRecord(root,"creation-research-v1",grant.id,ledger);
+ const next=await store.reserve(unrestricted,action,async()=>{},60000);expect(next.created).toBe(true);expect(next.reservation.time_reserved_ms).toBe(60000);
+ await store.consume(grant.id,action.operation_id,{network_requests:1,bytes:1});
+ expect((await store.get(grant.id))?.usage).toMatchObject({operations:1001,network_requests:10002,bytes:1073741826});
+});
 it("persists original research reservations and completed receipts without replaying a lost effect",async()=>{
  expect(stores.FileCreationResearchStore).toBeTypeOf("function");
  const root=await mkdtemp(join(tmpdir(),"research-owner-"));roots.push(root);let now=Date.parse(grant.created_at);

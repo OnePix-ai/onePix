@@ -1,3 +1,4 @@
+import {currentCreationIntent} from "./task-session/creation-intent.js";
 import {createDeferredFullPipelineCompositionPort} from "./composition/deferred-full-pipeline-port.js";
 import {PipelineRecipeOwner} from "./composition/pipeline-recipe-owner.js";
 import {createProductEntryAssemblyDiagnostic} from "./product-entry-assembly-diagnostic.js";
@@ -61,7 +62,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   agentPlanBundleSchema,
   agentToolMetadataSchema,
-  workspaceOperationSchema,
+  workspacePathPermissionsSchema, workspaceOperationSchema,
   type AgentSessionV1,
   type AgentToolMetadataV1,
 } from "@onepix/agent-contracts";
@@ -265,7 +266,7 @@ import { DesktopAgentExecutionStartPort } from
   "./agent/execution-start-port.js";
 import { AgentBatchExecutionRuntime, classifyAgentBatchAdmissionRecovery } from
   "./agent/batch-execution-runtime.js";
-import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
+import { createAgentRuntimeFactory, planningModelCallReservation } from "./agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
 import { WorkspacePublicationOwnerResolver } from "./task-session/workspace-publication-owner.js";
 import { ProjectOutputPublisher } from "./project-output-publisher.js";
@@ -1090,7 +1091,7 @@ if (defaultBatchTemplateCandidate === undefined) {
 }
 const batchSummaryStore = new FsBatchSummaryStore(batchesRoot);
 const batchService = createUtilityBatchService({
-  creation: {cancel:(id)=>creationEntry.cancel(id),prepare:(ids,snapshot,scope,batchId)=>creationEntry.prepareBatchChildren(ids,snapshot,scope,batchId),start:(id,input,grant)=>creationEntry.startBatchChild(id,input,grant)},
+  creation: {cancel:(id)=>creationEntry.cancel(id),prepare:(ids,snapshot,scope,batchId,budgetContext)=>creationEntry.prepareBatchChildren(ids,snapshot,scope,batchId,budgetContext),start:(id,input,grant)=>creationEntry.startBatchChild(id,input,grant)},
   coordinator,
   defaultTemplate: templateBundleRefSchema.parse({
     digest: defaultBatchTemplateCandidate.digest,
@@ -1214,6 +1215,17 @@ const agentFixtureEnabled = readUtilityAgentFixtureSetting(
   process.env.ONEPIX_AGENT_CREATION_FIXTURE,
 );
 const agentRuntime = createAgentRuntimeFactory({
+  reservePlanningCall:async(agentSessionId,raw)=>{
+    const session=await agentSessions.get(agentSessionId),admission=session?.planning_admission,task=admission?.host_selection.task_session_id;
+    if(!task)return;
+    if(admission?.original_request.kind==="task_session_generate"){
+      const attempt=await creationEntry.planning.getAttempt(admission.original_request.generate.idempotency_key);
+      if(!attempt||!await creationEntry.planningOriginCurrent(attempt))throw Error("creation_plan_intent_changed");
+    }
+    const original=(await currentCreationIntent(creationEntry,task))?.grant??await creationEntry.initializations.get(task);
+    if(!original)throw Error("creation_planning_budget_owner_missing");
+    await creationEntry.reserveModelCall({task_session_id:task,...planningModelCallReservation(agentSessionId,raw)},original);
+  },
   executionMode,
   ...(agentFixtureEnabled
     ? {
@@ -1363,7 +1375,7 @@ creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory
   entry: creationEntry, runtime: agentRuntime, skills: agentSkills,phaseFeedback:creationCompositionHost.phaseFeedback,
   async workspaceGrant(id) {
     const raw = await creatorWorkspace.skillGrant(id, new AbortController().signal);
-    const parsed = z.object({schema_version:z.literal(1),root_id:z.string().min(1),grant_id:z.string().min(1),revision:z.number().int().nonnegative(),revoked:z.boolean(),output_prefix:z.string().min(1),readable_prefixes:z.array(z.string()),writable_prefixes:z.array(z.string()),protected_prefixes:z.array(z.string()),operations:z.array(workspaceOperationSchema)}).strict().parse(raw);
+    const parsed = z.object({schema_version:z.literal(1),root_id:z.string().min(1),grant_id:z.string().min(1),revision:z.number().int().nonnegative(),revoked:z.boolean(),output_prefix:z.string().min(1),readable_prefixes:z.array(z.string()),writable_prefixes:z.array(z.string()),protected_prefixes:z.array(z.string()),path_permissions:workspacePathPermissionsSchema.optional(),operations:z.array(workspaceOperationSchema)}).strict().parse(raw);
     const {schema_version:_schema,...grant}=parsed;return grant;
   },
   async catalogChanges(scope, afterRevision) {

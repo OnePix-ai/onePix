@@ -263,7 +263,7 @@ export class CreationTaskSessionService {
       ...(observedIntent?{resource_selection_intent:observedIntent}:{}),
       resources: original?.resources ?? resources.map(creationAppliedResourceProof),
       models: original?.models ?? [],
-      budget: original?.budget ?? ("creation_authorization" in request && request.creation_authorization ? { ...request.creation_authorization.budget, max_cost_microunits: request.creation_authorization.budget.cost_policy.kind === "bounded" ? request.creation_authorization.budget.cost_policy.max_cost_microunits : 0 } : { max_calls: kind === "manual" ? ONE_CLICK_PROVIDER_CALL_LIMIT : 1, max_cost_microunits: 0, cost_policy:{kind:"unknown_allowed"} })
+      budget: original?.budget ?? ("creation_authorization" in request && request.creation_authorization ? { ...request.creation_authorization.budget, max_cost_microunits: request.creation_authorization.budget.cost_policy.kind === "bounded" ? request.creation_authorization.budget.cost_policy.max_cost_microunits : 0 } : { max_calls: ONE_CLICK_PROVIDER_CALL_LIMIT, max_cost_microunits: 0, cost_policy:{kind:"unknown_allowed"} })
     });
     const existing = await this.dependencies.metadata.get(request.task_session_id);
     if (!existing && !(await this.dependencies.metadata.save(metadata, null))) {
@@ -361,8 +361,8 @@ export class CreationTaskSessionService {
     const result = await this.dependencies.entry.controller.continue({
       task_session_id: id,
       continuation_id: active?.continuation_id??successorId,
-      model_call_limit: active?.model_call_limit??(policy?.schema_version===2?policy.max_model_calls:8),
-      tool_call_limit: active?.tool_call_limit??(policy?.schema_version===2?policy.max_tool_calls:8),
+      model_call_limit: active?active.model_call_limit:(policy?.schema_version===2?policy.max_model_calls:8),
+      tool_call_limit: active?active.tool_call_limit:(policy?.schema_version===2?policy.max_tool_calls:8),
       signal: signal ?? new AbortController().signal
     });
     if (result.status === "blocked") {
@@ -528,7 +528,7 @@ export class CreationTaskSessionService {
     if(!original||original.identity_digest!==owner.owner.identity_digest)throw Error("creation_plan_original_budget_missing");
     const parentOwner=owner.owner.kind==="intent"&&activeIntent?activeIntent.grant.original_owner.identity_digest:original.identity_digest;
     if(state.parent_allowance&&state.parent_allowance.owner_id!==parentOwner)throw Error("creation_plan_parent_budget_owner_changed");
-    const planCalls=Math.min(MAX_TOOL_CALLS,original.budget.max_calls,state.parent_allowance?.max_calls??original.budget.max_calls);
+    const planCalls=Math.min(MAX_TOOL_CALLS,original.budget.max_calls??MAX_TOOL_CALLS,state.parent_allowance?.max_calls??MAX_TOOL_CALLS);
     await owner.check();
     const submittedRequest: ipc.AgentPlanningSubmittedRequestV1 = {
       task_session_id: current.task_session_id,
@@ -583,6 +583,7 @@ export class CreationTaskSessionService {
       document: state.document,
       input_revision: state.document.revision,
       aggregate_revision: state.revision,
+      model_call_count:state.model_calls?.length??0,
       metadata_revision: current.revision,
       resource_catalog_revision: state.session.resource_catalog_revision,
       journal_revision: planHead?.revision ?? null,

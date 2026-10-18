@@ -15,6 +15,48 @@ const command = { schema_version: 1, root_id: "root_global", operation: "write",
 const request = { session_id: "creation_abc", action_id: "action_abc", command };
 
 describe("WorkspaceHost trusted admission", () => {
+  it.each(["patch", "move", "trash", "restore"] as const)("refuses unreadable write-only %s sources before content reads or native dispatch", async operation => {
+    const owner = original(); owner.grant.operations.push(operation); owner.grant.path_permissions = [{ schema_version: 1, path: "secret.txt", read: false, write: true }];
+    const base = { schema_version: 1, root_id: "root_global", path: "secret.txt", expected_sha256: "a".repeat(64) };
+    const command = operation === "patch" ? { ...base, operation, edits: [{ start: 0, end: 0, text: "prefix" }] }
+      : operation === "move" ? { ...base, operation, source_kind: "file", destination: "onepix-output/task_123/public.txt" }
+      : { ...base, operation, source_kind: "file", ...(operation === "restore" ? { trash_operation_id: "b".repeat(64) } : {}) };
+    let contentReads = 0, nativeCalls = 0;
+    const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => owner, now: () => Date.parse("2026-09-12T09:00:00Z"),
+      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: owner.grant.root_identity, revision: 0 }), assertPermissionPathSpelling: async () => undefined,
+        readRelativeText: async () => { contentReads++; throw Error("unexpected_content_read"); } } as never,
+      native: { lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => { nativeCalls++; return missing(input); }, mutate: async () => { nativeCalls++; throw Error("unexpected_native_dispatch"); } } as never });
+    await expect(host.execute({ ...request, command }, new AbortController().signal)).rejects.toThrow("workspace_not_authorized");
+    expect(contentReads).toBe(0); expect(nativeCalls).toBe(0);
+  });
+  it("rejects an existing filesystem alias before a literal path rule can be bypassed", async () => {
+    const owner = original(); owner.grant.writable_prefixes = [""]; owner.grant.path_permissions = [{ schema_version: 1, path: "CaseTarget.txt", write: false }];
+    let mutations = 0;
+    const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => owner, now: () => Date.parse("2026-09-12T09:00:00Z"),
+      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: owner.grant.root_identity, revision: 0 }), assertPermissionPathSpelling: async () => { throw Error("workspace_path_spelling_mismatch"); } } as never,
+      native: { lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => missing(input), mutate: async () => { mutations++; throw Error("unexpected mutation"); } } as never });
+    await expect(host.execute({ ...request, command: { ...command, path: "casetarget.txt" } }, new AbortController().signal)).rejects.toThrow("workspace_path_spelling_mismatch");
+    expect(mutations).toBe(0);
+  });
+  it("rechecks a path-specific denial immediately before commit", async () => {
+    let current = original(), commits = 0;
+    const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => current, now: () => Date.parse("2026-09-12T09:00:00Z"),
+      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: current.grant.root_identity, revision: 0 }) } as never,
+      native: { lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => missing(input), mutate: async (_input: unknown, admit: () => Promise<void>) => {
+        current = { ...current, grant: { ...current.grant, revision: 2, path_permissions: [{ schema_version: 1, path: command.path, write: false }] } };
+        await admit(); commits++; throw Error("unexpected commit");
+      } } as never });
+    await expect(host.execute(request, new AbortController().signal)).rejects.toThrow("workspace_authority_changed"); expect(commits).toBe(0);
+  });
+  it("does not digest a directory containing a denied read descendant", async () => {
+    const owner = original(); owner.grant.operations.push("stat"); owner.grant.path_permissions = [{ schema_version: 1, path: "sources/private", read: false }];
+    let digests = 0;
+    const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => owner, now: () => Date.parse("2026-09-12T09:00:00Z"),
+      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: owner.grant.root_identity, revision: 0 }), statRelative: async () => ({ node: { kind: "directory" }, sha256: null }) } as never,
+      native: { digest: async () => { digests++; return { sha256: "a".repeat(64), byte_count: 9 }; } } as never });
+    await expect(host.execute({ ...request, command: { schema_version: 1, root_id: "root_global", operation: "stat", path: "sources" } }, new AbortController().signal)).rejects.toThrow("workspace_not_authorized");
+    expect(digests).toBe(0);
+  });
   it("rechecks current grants immediately before native commit and rejects revocation", async () => {
     let current = original();
     let commits = 0;

@@ -305,9 +305,9 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await replaceDirection(page, "[onepix-fixture-delay-once] Cancel assets.");
     const textCallsBeforeCancel = await capabilityOperationCount(profilePath, "text.generate");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
-    await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await waitForInitializedTask(app, profilePath, 2);
     await selectGeneratedVersion(page, 2);
+    await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect.poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCancel);
     await page.getByRole("button", { name: "Cancel task" }).click();

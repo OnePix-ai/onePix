@@ -2,7 +2,7 @@ import { z } from "zod";
 import { nativeFileIdentitySchema } from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
-import { workspaceCommandSchema, workspaceDirectoryGrantSchema, workspaceGrantAllows, workspaceMutationReceiptSchema, type WorkspaceCommandV1, type WorkspaceDirectoryGrantV1, type WorkspaceMutationReceiptV1 } from "@onepix/agent-contracts";
+import { workspaceCommandSchema, workspaceDirectoryGrantSchema, workspaceGrantAllows, workspacePathAllows, workspacePathCanTraverse, workspaceSubtreeAllows, workspaceMutationReceiptSchema, type WorkspaceCommandV1, type WorkspaceDirectoryGrantV1, type WorkspaceMutationReceiptV1 } from "@onepix/agent-contracts";
 import type { FileWorkspaceOperationStore, TaskResourceStore } from "@onepix/persistence";
 import type { WorkspaceFileScopeV1 } from "@onepix/contracts";
 import type { ProjectFileService } from "./project-file-service.js";
@@ -95,6 +95,10 @@ export class WorkspaceHost {
     if (phase !== "lookup" && !workspaceGrantAllows(grant, command, this.dependencies.now())) throw Error("workspace_not_authorized");
     const root = await this.dependencies.files.workspaceRoot(original.scope);
     if (grant.root_identity !== root.root_identity || grant.root_revision !== root.revision) throw Error("workspace_root_changed");
+    if (phase !== "lookup" && (grant.path_permissions?.length || grant.protected_prefixes?.length) && !["list", "stat", "search", "read", "import"].includes(command.operation)) {
+      await this.dependencies.files.assertPermissionPathSpelling(original.scope, command.path, signal);
+      if ("destination" in command) await this.dependencies.files.assertPermissionPathSpelling(original.scope, command.destination, signal);
+    }
     const admission_sha256 = hash({ original, command });
     const proposed = { schema_version: 2 as const, operation_id: original.operation_id, session_id: request.session_id, action_id: request.action_id,
       command_sha256: hash(command), task_id: grant.task_id, root_id: grant.root_id, root_identity: grant.root_identity, root_revision: grant.root_revision, binding_sha256: admission_sha256, ...(original.trial_setup?{trial_setup:nativeWorkspaceSetupDescriptorSchema.parse(original.trial_setup)}:{}), ...(original.trial_setup_guard?{trial_setup_guard:nativeWorkspaceSetupGuardSchema.parse(original.trial_setup_guard)}:{}) };
@@ -196,11 +200,12 @@ export class WorkspaceHost {
     switch (command.operation) {
       case "list": {
         const parent = command.path === "" ? null : (await files.statRelative(scoped)).node.node_id;
-        const page = await files.list({ scope: original.scope, parent_node_id: command.cursor === null ? parent : null, cursor: command.cursor });
+        const page = await files.list({ scope: original.scope, parent_node_id: command.cursor === null ? parent : null, cursor: command.cursor }, { parent_path: command.path, allowsPath: path => workspacePathAllows(original.grant, path, "read") });
         await revalidate(); return page;
       }
       case "stat": {
         const stat = await files.statRelative(scoped);
+        if (stat.node.kind === "directory" && !workspaceSubtreeAllows(original.grant, command.path, "read")) throw Error("workspace_not_authorized");
         const directory = stat.node.kind === "directory" ? await this.dependencies.native.digest({ ...native, path: command.path, source_kind: "directory", max_bytes: original.grant.max_bytes }, signal) : undefined;
         await revalidate(); return directory ? { ...stat, sha256: directory.sha256, byte_count: directory.byte_count } : stat;
       }
@@ -210,7 +215,7 @@ export class WorkspaceHost {
         await revalidate(); return result;
       }
       case "search": {
-        const result = await files.searchRelative({ ...scoped, query: command.query, max_entries: command.max_entries, max_results: command.max_results });
+        const result = await files.searchRelative({ ...scoped, query: command.query, max_entries: command.max_entries, max_results: command.max_results, allowsPath: path => workspacePathAllows(original.grant, path, "read"), canTraverse: path => workspacePathCanTraverse(original.grant, path) });
         await revalidate(); return result;
       }
       case "import": {

@@ -922,6 +922,110 @@ button:disabled {
   min-width: min(720px, calc(100% - 48px));
 }
 
+.task-session-assistant-reply,
+.task-session-streaming-reply,
+.assistant-markdown {
+  min-width: 0;
+}
+
+.assistant-markdown {
+  font: inherit;
+  line-height: inherit;
+  overflow-wrap: anywhere;
+}
+
+.assistant-markdown :where(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, table, hr) {
+  margin: 0;
+}
+
+.assistant-markdown > :not(:first-child) {
+  margin-top: 0.65em;
+}
+
+.assistant-markdown :where(h1, h2, h3, h4, h5, h6) {
+  font-family: inherit;
+  font-size: 1em;
+  font-weight: 650;
+  letter-spacing: normal;
+  line-height: inherit;
+}
+
+.assistant-markdown :where(h1, h2) {
+  font-size: 1.1em;
+}
+
+.assistant-markdown :where(ul, ol) {
+  padding-inline-start: 1.6em;
+}
+
+.assistant-markdown li + li,
+.assistant-markdown li > :not(:first-child) {
+  margin-top: 0.3em;
+}
+
+.assistant-markdown blockquote {
+  border-inline-start: 3px solid var(--color-border);
+  color: var(--color-text-muted);
+  padding-inline-start: 12px;
+}
+
+.assistant-markdown code {
+  background: var(--color-surface);
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 0.1em 0.3em;
+}
+
+.assistant-markdown pre {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 10px 12px;
+  white-space: pre;
+}
+
+.assistant-markdown pre code {
+  background: transparent;
+  border-radius: 0;
+  padding: 0;
+  white-space: inherit;
+}
+
+.assistant-markdown-table {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.assistant-markdown table {
+  border-collapse: collapse;
+  font: inherit;
+}
+
+.assistant-markdown :where(th, td) {
+  border: 1px solid var(--color-border);
+  padding: 6px 10px;
+  text-align: start;
+}
+
+.assistant-markdown th {
+  font-weight: 650;
+}
+
+.assistant-markdown-url {
+  color: var(--color-text-muted);
+  user-select: text;
+}
+
+.assistant-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--color-border);
+}
+
 .task-session-operation {
   align-items: center;
   color: var(--color-text-muted);
@@ -929,14 +1033,14 @@ button:disabled {
   gap: 8px;
 }
 
-.task-session-streaming-reply::after {
+.task-session-streaming-reply .assistant-markdown > :last-child::after {
   animation: task-session-stream-caret 0.9s steps(1, end) infinite;
   border-right: 2px solid currentColor;
   content: "";
   margin-left: 3px;
 }
 
-.task-session-streaming-reply--incomplete::after {
+.task-session-streaming-reply--incomplete .assistant-markdown > :last-child::after {
   content: none;
 }
 
@@ -5481,4 +5585,95 @@ h4 {
   display: flex;
   gap: 8px;
   height: 38px;
+}
+
+/* Workspace Agent permissions stay beside each existing file row. */
+.workspace-file-permission-row { display: flex; align-items: center; min-width: 0; }
+.workspace-file-permission-row > .project-file-row { flex: 1; width: 0; }
+.workspace-file-permission-checks { display: flex; flex: 0 0 auto; gap: 6px; padding-inline: 4px 6px; }
+.workspace-file-permission-checks label { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; white-space: nowrap; }
+.workspace-file-permission-checks input { margin: 0; width: 13px; height: 13px; accent-color: var(--color-accent); }
+
+/* Task choices share the source toolbar without consuming conversation space. */
+.agent-composer .agent-planning-actions {
+  align-items: end;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 38px;
+}
+
+.agent-composer-toolbar .task-creation-mode {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  color: var(--color-text);
+  flex: 0 1 auto;
+  font: inherit;
+  height: 38px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 8px;
+  width: auto;
+}
+
+.agent-composer-toolbar .task-creation-choice,
+.agent-composer-toolbar .agent-attachment-button {
+  font-size: 12px;
+  min-height: 38px;
+}
+
+.agent-composer-toolbar .task-creation-choice {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.task-configuration-settings {
+  border-top: 1px solid var(--color-border);
+  padding-block: 16px;
+}
+
+.task-configuration-settings h3 {
+  font-size: 14px;
+  margin: 0 0 6px;
+}
+
+.task-configuration-settings__limits {
+  display: grid;
+  gap: 12px 24px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+}
+
+.task-configuration-settings__limits > div {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  min-width: 0;
+}
+
+.task-configuration-settings .field-label {
+  max-width: 300px;
+}
+
+.task-configuration-settings input[type="number"] {
+  box-sizing: border-box;
+  height: 38px;
+  width: 100%;
+}
+
+@media (max-width: 480px) {
+  .agent-composer-toolbar .agent-attachment-button {
+    font-size: 0;
+    gap: 0;
+    padding-inline: 6px;
+  }
+}
+
+.task-configuration-settings .creation-checkbox {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+  min-height: 38px;
 }

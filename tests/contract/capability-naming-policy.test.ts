@@ -101,8 +101,12 @@ describe("active capability naming policy", () => {
     await expect(scanActiveCapabilityNames(repositoryRoot)).resolves.toEqual([]);
   }, 60_000);
 
-  it("recognizes only the new exact package-integrity substring", () => {
-    const integrityMatch = ["sM", "0S7B7XLXjKGzXxMDVFg7uEn706niAtyYovKbyq1oT9YwDcly721"].join("");
+  it.each([
+    ["sM", "0S7B7XLXjKGzXxMDVFg7uEn706niAtyYovKbyq1oT9YwDcly721"].join(""),
+    ["kM", "2Iry0G9hpr7"].join(""),
+    ["bM", "8VfEQdmSMqcImWeeRbHwZjBjIFki"].join(""),
+    ["yM", "4KPDFBwas08BgEob6Jw"].join(""),
+  ])("recognizes only the exact reviewed package-integrity substring %s", integrityMatch => {
     expect(isApprovedOpaqueMilestoneMatch("pnpm-lock.yaml", integrityMatch)).toBe(true);
     expect(isApprovedOpaqueMilestoneMatch("package.json", integrityMatch)).toBe(false);
     expect(isApprovedOpaqueMilestoneMatch("pnpm-lock.yaml", `${integrityMatch}x`)).toBe(false);

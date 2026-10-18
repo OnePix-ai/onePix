@@ -355,8 +355,8 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     });
     await edgeRow.click();
     await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
-    await expect(page.getByLabel("Service")).toHaveValue("Microsoft Edge Speech");
-    await expect(page.getByLabel("Service")).toHaveAttribute("readonly", "");
+    await expect(page.getByLabel("Service", { exact: true })).toHaveValue("Microsoft Edge Speech");
+    await expect(page.getByLabel("Service", { exact: true })).toHaveAttribute("readonly", "");
     await expect(page.getByRole("button", { name: "Enable Edge Speech" })).toBeEnabled();
     await expect(page.getByLabel("Base URL")).toHaveCount(0);
     await expect(page.getByLabel("Proxy URL (optional)")).toHaveCount(0);

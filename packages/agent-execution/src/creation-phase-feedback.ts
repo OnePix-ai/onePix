@@ -1,5 +1,5 @@
 import {creationAppliedResourceProof,creationJournalEventSchema,phaseFeedbackBindingSchema,phaseFeedbackDecisionSchema,parseCreationAppliedResources,parseCreationTurn,type CreationJournalEventV1,type CreationJournalStore,type CreationDecisionPort,type CreationTurnV1,type CreationAppliedResourceV1,type PhaseFeedbackBinding,type PhaseFeedbackDecision} from "@onepix/agent-contracts";
-import {canonicalCreationValue,type CreationSessionService,type CreationStateV1} from "@onepix/application";
+import {CreationSessionError,canonicalCreationValue,type CreationSessionService,type CreationStateV1} from "@onepix/application";
 import {artifactRefSchema,type ArtifactRef,type TaskSessionId} from "@onepix/domain";
 import type {CreationRunResult} from "./creation-runner.js";
 type Event=CreationJournalEventV1;
@@ -34,11 +34,11 @@ export class CreationPhaseFeedbackRunner {
    return d.journal.append(creationJournalEventSchema.parse({schema_version:1,task_session_id:id,event_id:crypto.randomUUID(),sequence:head!.event_count,timestamp:d.clock.now().toISOString(),document_revision,stage:"rough_cut",payload}),head!.revision);
   };
   const run={continuation_id:c.continuation_id};let slot=c.phase_feedback;
-  const exhausted=async()=>{const time=(await d.journal.readHead(id))?.continuation?.execution_time;return !!time&&time.charged_ms>=time.policy.max_active_ms;};
+  const exhausted=async()=>{const time=(await d.journal.readHead(id))?.continuation?.execution_time;return !!time&&time.policy.max_active_ms!==null&&time.charged_ms>=time.policy.max_active_ms;};
   const reserve=async(call_event_id:string,kind:"model"|"tool",revision:number)=>{
    const time=(await d.journal.readHead(id))!.continuation!.execution_time;
    if(!time)return {signal:input.signal,settle:async()=>{}};
-   const reserved_ms=Math.min(time.policy.max_dispatch_ms,time.policy.max_active_ms-time.charged_ms);
+   const reserved_ms=time.policy.max_active_ms===null?time.policy.max_dispatch_ms:Math.min(time.policy.max_dispatch_ms,time.policy.max_active_ms-time.charged_ms);
    if(reserved_ms<=0)throw Error("active_time_budget_exhausted");
    await append({type:"execution.time.reserve",...run,call_event_id,kind,reserved_ms},revision);
    const now=()=>d.activeTimeClock?.now()??performance.now(),started=now();
@@ -49,7 +49,7 @@ export class CreationPhaseFeedbackRunner {
    const feedback=input.adopt?.feedback??events.find(e=>e.payload.type==="user.message"&&e.sequence>(action?.sequence??Infinity)&&!c.consumed_phase_feedback?.includes(e.event_id));
    if(!action||!decision||!feedback)return undefined;
    if(!input.adopt&&await exhausted())return {status:"blocked",reason:"active_time_budget_exhausted"};
-   if(!input.adopt&&c.model_calls>=c.model_call_limit)return {status:"blocked",reason:"phase_feedback_model_budget"};
+   if(!input.adopt&&c.model_call_limit!==null&&c.model_calls>=c.model_call_limit)return {status:"blocked",reason:"phase_feedback_model_budget"};
    const prepared=await d.port.prepare({state,action,decision,feedback,signal:input.signal});if(!prepared)return undefined;
    const binding=phaseFeedbackBindingSchema.parse(prepared.binding),turn=parseCreationTurn(prepared.turn),applied=parseCreationAppliedResources(prepared.applied_resources);
    if(binding.action_event_id!==action.event_id||action.payload.type!=="action.intent"||binding.operation_id!==action.payload.operation_id||binding.feedback.event_id!==feedback.event_id||binding.feedback.sequence!==feedback.sequence||binding.feedback.digest!==await digest(feedback)||binding.work.revision!==state.document.revision||binding.work.digest!==await digest(state.document)||binding.resources_digest!==await digest(applied.map(creationAppliedResourceProof))||turn.tools.length||turn.document.revision!==binding.work.revision||canonicalCreationValue(turn.document)!==canonicalCreationValue(state.document)||turn.task_session_id!==id||turn.current_stage!=="rough_cut")throw Error("phase_feedback_context_mismatch");
@@ -65,8 +65,8 @@ export class CreationPhaseFeedbackRunner {
    try{await d.port.verify(binding,input.signal);}catch(error){await append({type:"phase.feedback.failure",...run,request_event_id:request.event.event_id,message:error instanceof Error?error.message:"phase_feedback_stale"},binding.work.revision);return {status:"blocked",reason:"phase_feedback_stale"};}
    const timing=input.adopt?undefined:await reserve(request.event.event_id,"model",binding.work.revision);
    let response:unknown;
-   try{response=input.adopt&&input.adopt.decision.payload.type==="model.decision"?input.adopt.decision.payload.decision:await d.decisions.decide({...turn,...(c.execution_time?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{})},{signal:timing!.signal,applied_resources:applied});await timing?.settle();}
-   catch{await append({type:"phase.feedback.unknown",...run,request_event_id:request.event.event_id,message:"Original restricted model reply unavailable"},binding.work.revision);return {status:"unknown",reason:"phase_feedback_model_unknown"};}
+   try{response=input.adopt&&input.adopt.decision.payload.type==="model.decision"?input.adopt.decision.payload.decision:await d.decisions.decide({...turn,...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{})},{signal:timing!.signal,applied_resources:applied});await timing?.settle();}
+   catch(error){if(error instanceof CreationSessionError&&error.code==="BUDGET_EXCEEDED"){await timing?.settle();await append({type:"phase.feedback.failure",...run,request_event_id:request.event.event_id,message:"Task service call budget exhausted"},binding.work.revision);return {status:"blocked",reason:"model_budget"};}await append({type:"phase.feedback.unknown",...run,request_event_id:request.event.event_id,message:"Original restricted model reply unavailable"},binding.work.revision);return {status:"unknown",reason:"phase_feedback_model_unknown"};}
    const parsedResponse=phaseFeedbackDecisionSchema.safeParse(response);
    if(!parsedResponse.success){await append({type:"phase.feedback.failure",...run,request_event_id:request.event.event_id,message:"Returned model decision is outside the restricted phase feedback contract"},binding.work.revision);return {status:"blocked",reason:"phase_feedback_decision_rejected"};}
    const parsed=parsedResponse.data;
@@ -92,7 +92,7 @@ export class CreationPhaseFeedbackRunner {
    let application=slot.application,fresh=false;
    if(!application){
     if(await exhausted())return {status:"blocked",reason:"active_time_budget_exhausted"};
-    const head=await d.journal.readHead(id);if(head!.continuation!.tool_calls>=head!.continuation!.tool_call_limit)return {status:"blocked",reason:"phase_feedback_tool_budget"};
+    const head=await d.journal.readHead(id);if(head!.continuation!.tool_call_limit!==null&&head!.continuation!.tool_calls>=head!.continuation!.tool_call_limit)return {status:"blocked",reason:"phase_feedback_tool_budget"};
     await d.port.verify(binding,input.signal);
     const saved=await append({type:"phase.feedback.application",...request,decision_event_id:event.event_id,operation_id:crypto.randomUUID()},binding.work.revision,head!.revision);application=saved.head.continuation!.phase_feedback!.application!;fresh=true;
    }

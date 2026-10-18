@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { verifyProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
 import { textGenerationRequestSchema, type ProviderConfigSnapshot } from "@onepix/model-ports";
+import { canonicalCreationValue, CreationSessionError } from "@onepix/application";
 
 import {
+  AgentPlanningFailure,
   creationExecutionInputsSchema, type CreationExecutionInputsV1,
   agentCapabilityCatalogSchema,
   agentManagedToolsSchema,
@@ -160,6 +162,7 @@ export interface AgentRuntimeFactory {
 }
 
 export interface AgentRuntimeFactoryOptions {
+  readonly reservePlanningCall?:(agentSessionId:string,request:unknown)=>Promise<void>;
   readonly executionMode: UtilityExecutionMode;
   readonly fixtureCatalogDrifted?: (() => boolean) | undefined;
   readonly fixtureRuntime?: AgentRuntimePortV2;
@@ -179,6 +182,27 @@ export interface AgentRuntimeFactoryOptions {
   };
   readonly runtimeBuilder?: (input: AgentRuntimeBuilderInput) => AgentRuntimePortV2;
   readonly useFixture?: boolean;
+}
+
+export function planningModelCallReservation(agentSessionId:string,raw:unknown) {
+  const request=textGenerationRequestSchema.pick({correlation_id:true,selection:true}).strip().parse(raw);
+  const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+  return {call_id:`planning_${hash([agentSessionId,request.correlation_id])}`,kind:"main" as const,request_digest:hash(raw),model_digest:hash(request.selection),estimated_cost:{kind:"unknown" as const}};
+}
+
+export function wrapPlanningModelBudget<T extends TextGenerationPort>(port:T,agentSessionId:string,reserve:AgentRuntimeFactoryOptions["reservePlanningCall"]):T {
+  if(!reserve)return port;
+  const admit=async(request:unknown,signal:AbortSignal)=>{
+    signal.throwIfAborted();
+    try{await reserve(agentSessionId,request);}
+    catch(error){
+      if(error instanceof CreationSessionError&&error.code==="BUDGET_EXCEEDED")throw new AgentPlanningFailure({code:"over_budget",diagnostic:{schema_version:1,stage:"model_planning",reason:"task_budget_exhausted"},retryable:false});
+      throw error;
+    }
+    signal.throwIfAborted();
+  };
+  const managed= "generateManaged" in port?port as unknown as ManagedTextGenerationPort:undefined;
+  return {...port,generate:async(request:Parameters<TextGenerationPort["generate"]>[0],signal:AbortSignal)=>{await admit(request,signal);return port.generate(request,signal);},...(managed?{generateManaged:async(request:Parameters<ManagedTextGenerationPort["generateManaged"]>[0],signal:AbortSignal)=>{await admit(request,signal);return managed.generateManaged(request,signal);}}:{})} as T;
 }
 
 export function createAgentRuntimeFactory(
@@ -310,7 +334,7 @@ export function createAgentRuntimeFactory(
     let text: TextGenerationPort;
     let managedText: ManagedTextGenerationPort | undefined;
     if (request.managed_tools === undefined) {
-      const rawText = lease.resolveText(selection);
+      const rawText = wrapPlanningModelBudget(lease.resolveText(selection),request.agent_session_id,options.reservePlanningCall);
       text = options.resourceUsage?.wrapText(
         request.agent_session_id,
         rawText,
@@ -325,7 +349,7 @@ export function createAgentRuntimeFactory(
       ) {
         throw new Error("agent_managed_tools_unavailable");
       }
-      const rawManagedText = lease.resolveManagedText(selection);
+      const rawManagedText = wrapPlanningModelBudget(lease.resolveManagedText(selection),request.agent_session_id,options.reservePlanningCall);
       managedText = options.resourceUsage?.wrapManagedText(
         request.agent_session_id,
         rawManagedText,
@@ -451,11 +475,11 @@ export function createAgentRuntimeFactory(
           planningResolutionForRequest(request),
         );
         if (planning === undefined) throw new Error("Agent research model is unavailable");
-        const rawText = retainedLease.resolveText({
+        const rawText = wrapPlanningModelBudget(retainedLease.resolveText({
           model_id: planning.model_id,
           profile_id: planning.profile_id,
           provider_id: planning.provider_id,
-        });
+        }),request.agent_session_id,options.reservePlanningCall);
         const text = options.resourceUsage?.wrapText(
           request.agent_session_id,
           rawText,

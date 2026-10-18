@@ -65,8 +65,8 @@ export class FileCreationResearchStore {
     reserved.status=receipt?.outcome.status??"succeeded";
    }
    const cost=action.cost.kind==="known"?action.cost.microunits:0;
-   const duration=Math.min(timeout,budget.max_time_ms-ledger.usage.time_ms);
-   if(ledger.usage.operations>=budget.max_operations||duration<=0||ledger.usage.network_requests>=budget.max_network_requests||ledger.usage.bytes>=budget.max_bytes||policy.kind==="bounded"&&ledger.usage.cost_microunits+cost>policy.max_cost_microunits)throw Error("research_budget_exhausted");
+   const duration=budget.max_time_ms===null?timeout:Math.min(timeout,budget.max_time_ms-ledger.usage.time_ms);
+   if(budget.max_operations!==null&&ledger.usage.operations>=budget.max_operations||duration<=0||budget.max_network_requests!==null&&ledger.usage.network_requests>=budget.max_network_requests||budget.max_bytes!==null&&ledger.usage.bytes>=budget.max_bytes||policy.kind==="bounded"&&ledger.usage.cost_microunits+cost>policy.max_cost_microunits)throw Error("research_budget_exhausted");
    await admit();
    const now=this.clock.now().getTime();if(!Number.isFinite(now))throw Error("research_clock_invalid");
    const reservation:CreationResearchReservationV1={...action,started_at:new Date(now).toISOString(),deadline:new Date(now+duration).toISOString(),time_reserved_ms:duration,status:"reserved"};
@@ -83,7 +83,7 @@ export class FileCreationResearchStore {
    if(!ledger||!reservation||reservation.status!=="reserved"||await this.#receipt(grant,operation))throw Error("research_operation_unavailable");
    if(this.clock.now().getTime()>=Date.parse(reservation.deadline))throw Error("research_deadline_exhausted");
    const budget=ledger.grant.authorization.budget;
-   if(ledger.usage.network_requests+usage.network_requests>budget.max_network_requests||ledger.usage.bytes+usage.bytes>budget.max_bytes)throw Error("research_budget_exhausted");
+   if(budget.max_network_requests!==null&&ledger.usage.network_requests+usage.network_requests>budget.max_network_requests||budget.max_bytes!==null&&ledger.usage.bytes+usage.bytes>budget.max_bytes)throw Error("research_budget_exhausted");
    ledger.usage.network_requests+=usage.network_requests;ledger.usage.bytes+=usage.bytes;
    await writeAgentRecord(this.root,namespace,grant,creationResearchLedgerSchema.parse(ledger));
   });

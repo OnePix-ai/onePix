@@ -883,3 +883,44 @@ it.each([3,8])("preserves the original %i-call plan cap for the fourth actual pr
  expect((await x.store.get(id))!.operations[0]!.provider_calls).toHaveLength(cap===3?3:4);
  await expect(x.operations.reserveProviderCall({...input,call_id:"provider_1"})).rejects.toThrow("creation_provider_outcome_unknown");
 });
+
+it("reserves actual provider call 1001 with unrestricted calls while retaining its cumulative accounting",async()=>{
+ const x=await setup();x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:null,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}});
+ await x.operations.prepare(x.request);await x.operations.markDispatched(await x.command());
+ const input={task_session_id:id,operation_id:x.request.operation_id,provider_task_id:"task_provider",capability:"vision",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"unknown" as const}};
+ await x.operations.reserveProviderCall({...input,call_id:"provider_0"});
+ const state=(await x.store.get(id))!,first=state.operations[0]!.provider_calls![0]!;
+ state.operations[0]!.provider_calls=Array.from({length:1000},(_,i)=>({...first,id:`provider_${i}`}));
+ state.revision++;expect(await x.store.save(state,state.revision-1)).toBe(true);
+ expect(await x.operations.reserveProviderCall({...input,call_id:"provider_1000"})).toMatchObject({dispatch:true});
+ expect((await x.store.get(id))!.operations[0]!.provider_calls).toHaveLength(1001);
+});
+it("shares one cumulative call ceiling across main, auxiliary and actual media reservations",async()=>{
+ const x=await setup();x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:3,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}});
+ const call={task_session_id:id,call_id:"main_request",kind:"main" as const,request_digest:"a".repeat(64),model_digest:"b".repeat(64),estimated_cost:{kind:"unknown" as const}};
+ await x.operations.reserveModelCall(call);await x.operations.reserveModelCall(call);
+ await x.operations.reserveModelCall({...call,call_id:"aux_request",kind:"auxiliary"});
+ const state=(await x.store.get(id))!;await x.operations.prepare({...x.request,expected_revision:state.revision});await x.operations.markDispatched(await x.command());
+ await x.operations.reserveProviderCall({task_session_id:id,operation_id:x.request.operation_id,call_id:"media_request",provider_task_id:"task_provider",capability:"vision",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"unknown"}});
+ await expect(x.operations.reserveModelCall({...call,call_id:"fourth_request"})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+ expect((await x.store.get(id))!.model_calls).toHaveLength(2);
+});
+it("atomically admits at most one concurrent model reservation at the shared ceiling and rejects unpriced bounded calls",async()=>{
+ const x=await setup();x.setGrant({scope:"global",capabilities:[],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}});
+ const call={task_session_id:id,call_id:"model_a",kind:"main" as const,request_digest:"a".repeat(64),model_digest:"b".repeat(64),estimated_cost:{kind:"unknown" as const}};
+ const results=await Promise.allSettled([x.operations.reserveModelCall(call),x.operations.reserveModelCall({...call,call_id:"model_b"})]);
+ expect(results.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+ expect((await x.store.get(id))!.model_calls).toHaveLength(1);
+ const bounded=await setup();bounded.setGrant({scope:"global",capabilities:[],input_revision:0,approved_plan_revision:null,max_calls:null,max_cost_microunits:5,cost_policy:{kind:"bounded",max_cost_microunits:5}});
+ await expect(bounded.operations.reserveModelCall(call)).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+});
+
+it("enforces money when call count is unrestricted and only expands a finite count to unrestricted",async()=>{
+ const x=await setup();x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:2,max_cost_microunits:30,cost_policy:{kind:"bounded",max_cost_microunits:30}});
+ await x.operations.prepare(x.request);const before=(await x.store.get(id))!;
+ const expanded=await x.sessions.expandAllowance({task_session_id:id,operation_id:"unlimit_calls",expected_revision:before.revision,expected_allowance_version:0,max_calls:null,cost_policy:{kind:"bounded",max_cost_microunits:30}});
+ expect(expanded.parent_allowance?.max_calls).toBeNull();
+ await expect(x.sessions.expandAllowance({task_session_id:id,operation_id:"restrict_again",expected_revision:expanded.revision,expected_allowance_version:1,max_calls:3,cost_policy:{kind:"bounded",max_cost_microunits:30}})).rejects.toMatchObject({code:"AUTHORIZATION_DENIED"});
+ x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:null,max_cost_microunits:30,cost_policy:{kind:"bounded",max_cost_microunits:30}});
+ await expect(x.operations.prepare({...x.request,operation_id:"over_money",expected_revision:expanded.revision,estimated_cost:{kind:"known",microunits:1}})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+});

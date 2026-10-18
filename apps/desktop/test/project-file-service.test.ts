@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import {
   link,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
@@ -128,6 +129,58 @@ describe("ProjectFileService", () => {
   function id(prefix: string, value: number): string {
     return `${prefix}_${value.toString(36).padStart(26, "0")}`;
   }
+
+  it("checks exact existing path spelling without reading bytes while allowing genuinely new paths", async () => {
+    const { service } = harness();
+    const scope = { kind: "project" as const, project_id: PROJECT_ID };
+    await writeFile(join(projectRoot, "CaseTarget.txt"), "protected");
+    await expect(service.assertPermissionPathSpelling(scope, "CaseTarget.txt")).resolves.toBeUndefined();
+    await expect(service.assertPermissionPathSpelling(scope, "new/future.txt")).resolves.toBeUndefined();
+    const aliasExists = await lstat(join(projectRoot, "casetarget.txt")).then(() => true, error => { if (error.code === "ENOENT") return false; throw error; });
+    if (aliasExists) await expect(service.assertPermissionPathSpelling(scope, "casetarget.txt")).rejects.toThrow();
+    else await expect(service.assertPermissionPathSpelling(scope, "casetarget.txt")).resolves.toBeUndefined();
+    await symlink(join(projectRoot, "CaseTarget.txt"), join(projectRoot, "linked.txt"));
+    await expect(service.assertPermissionPathSpelling(scope, "linked.txt")).rejects.toThrow();
+  });
+
+  it("binds Agent listing cursors to their requested parent and skips denied search subtrees", async () => {
+    const { service } = harness();
+    const scope = { kind: "project" as const, project_id: PROJECT_ID };
+    await mkdir(join(projectRoot, "private"));
+    await writeFile(join(projectRoot, "private", "secret.txt"), "secret");
+    await mkdir(join(projectRoot, "private", "allowed"));
+    await writeFile(join(projectRoot, "private", "allowed", "public.txt"), "explicitly allowed");
+    await writeFile(join(projectRoot, "public.txt"), "public");
+    await Promise.all(Array.from({ length: 201 }, (_, i) => writeFile(join(projectRoot, "素材", `${String(i).padStart(3, "0")}.txt`), "file")));
+    const root = await service.list({ scope, parent_node_id: null, cursor: null });
+    const folder = root.items.find(item => item.relative_path === "素材")!;
+    const page = await service.list({ scope, parent_node_id: folder.node_id, cursor: null });
+    expect(page.cursor).not.toBeNull();
+    await expect(service.list({ scope, parent_node_id: null, cursor: page.cursor }, { parent_path: "", allowsPath: path => path !== "private" })).rejects.toThrow();
+    const allowsPath = (path: string) => path !== "private" && !path.startsWith("private/") && path !== "brief.txt";
+    const visible = await service.list({ scope, parent_node_id: null, cursor: null }, { parent_path: "", allowsPath });
+    expect(visible.items.map(item => item.relative_path)).toEqual(["素材", "public.txt"]);
+    const search = await service.searchRelative({ scope, relative_path: "", query: "secret", max_entries: 5000, max_results: 10, allowsPath });
+    expect(search.matches).toEqual([]);
+    expect(search.visited).toBe(204);
+    const allowChild = (path: string) => allowsPath(path) || path === "private/allowed" || path.startsWith("private/allowed/");
+    const exceptions = await service.searchRelative({ scope, relative_path: "", query: "public", max_entries: 5000, max_results: 10, allowsPath: allowChild, canTraverse: path => path === "private" });
+    expect(exceptions.matches.map(item => item.relative_path)).toEqual(["public.txt", "private/allowed/public.txt"]);
+    expect(exceptions.visited).toBe(206);
+    // Exercise the real Agent entry as well: omitting either Host predicate would
+    // expose the private sibling or make the explicitly readable child disappear.
+    const { WorkspaceHost } = await import("../src/main/workspace-host.js");
+    const { workspaceOperationEvidenceFixture } = await import("../../../tests/support/workspace-operation-evidence-fixture.js");
+    const rootDescriptor = await service.workspaceRoot(scope);
+    const host = new WorkspaceHost({ files: service, evidence: workspaceOperationEvidenceFixture(), native: {} as never, now: () => 0,
+      authenticate: async request => ({ scope, operation_id: createHash("sha256").update(JSON.stringify(request.command)).digest("hex"), lease_id: PROJECT_ID,
+        grant: { schema_version: 1, grant_id: "grant_search_acl", root_id: "root_project", root_identity: rootDescriptor.root_identity, root_revision: rootDescriptor.revision, session_id: "creation_search_acl", task_id: TASK_ID,
+          readable_prefixes: [""], writable_prefixes: [], path_permissions: [{ schema_version: 1, path: "private", read: false }, { schema_version: 1, path: "private/allowed", read: true }, { schema_version: 1, path: "brief.txt", read: false }],
+          operations: ["search"], expires_at: "2050-01-01T00:00:00.000Z", revision: 1, max_operations: 8, max_bytes: 1024 } }) });
+    const searchCommand = { schema_version: 1, root_id: "root_project", operation: "search", path: "", max_entries: 5000, max_results: 10 };
+    expect(await host.execute({ session_id: "creation_search_acl", action_id: "public_search", command: { ...searchCommand, query: "public" } }, new AbortController().signal)).toMatchObject({ matches: [{ relative_path: "public.txt" }, { relative_path: "private/allowed/public.txt" }] });
+    expect(await host.execute({ session_id: "creation_search_acl", action_id: "secret_search", command: { ...searchCommand, query: "secret" } }, new AbortController().signal)).toMatchObject({ matches: [] });
+  });
 
   function harness(serviceOverrides: Record<string, unknown> = {}) {
     const projects = repository();

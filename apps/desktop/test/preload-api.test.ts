@@ -2092,8 +2092,9 @@ describe("createOnePixApi", () => {
 it("forwards explicit creation session ownership with the existing task start request", async () => {
   const port = new FakeIpcRendererPort();
   const api = createOnePixApi(port);
-  await api.task.start("task_1", PIPELINE_REQUEST, DEFAULT_WORKSPACE, `task_session_${"a".repeat(26)}`);
-  expect(port.invocations.at(-1)).toMatchObject({request:{task_session_id:`task_session_${"a".repeat(26)}`}});
+  const authorization={schema_version:1 as const,execution_policy:{mode:"direct" as const},capabilities:["standard" as const],budget:{max_calls:17,cost_policy:{kind:"unknown_allowed" as const}}};
+  await api.task.start("task_1", PIPELINE_REQUEST, DEFAULT_WORKSPACE, `task_session_${"a".repeat(26)}`,authorization);
+  expect(port.invocations.at(-1)).toMatchObject({request:{task_session_id:`task_session_${"a".repeat(26)}`,creation_authorization:authorization}});
 });
 
 it("forwards typed source-read grant CAS while preserving omitted values and whole-work revocation",async()=>{
@@ -2101,4 +2102,16 @@ it("forwards typed source-read grant CAS while preserving omitted values and who
  const grant={schema_version:1,root_id:"root_global",task_id:"task_source",output_prefix:"onepix-output/task_source",writable_prefixes:["assets"],revoked:true,source_read_revoked:true,revision:3};
  port.invokePlans.push({ok:true,value:grant});await Reflect.apply(api.project.updateWorkspaceGrant!,undefined,[id,2,["assets"],true,true]);expect(port.invocations.at(-1)).toMatchObject({request:{task_session_id:id,expected_revision:2,writable_prefixes:["assets"],revoked:true,source_read_revoked:true}});
  port.invokePlans.push({ok:true,value:grant});await api.project.updateWorkspaceGrant!(id,3,["assets"],true);expect(port.invocations.at(-1)?.request).not.toHaveProperty("source_read_revoked");
+ const path_permissions=[{schema_version:1 as const,path:"assets/private",read:false,write:true}];
+ port.invokePlans.push({ok:true,value:{...grant,path_permissions}});
+ const updated=await api.project.updateWorkspaceGrant!(id,3,["assets"],true,undefined,path_permissions);
+ expect(port.invocations.at(-1)?.request).toEqual({task_session_id:id,expected_revision:3,writable_prefixes:["assets"],revoked:true,path_permissions});
+ expect(updated.path_permissions).toEqual(path_permissions);
+});
+
+it("forwards one task authorization and owner with an ordinary batch start",async()=>{
+ const port=new FakeIpcRendererPort(),api=createOnePixApi(port),id=`task_session_${"b".repeat(26)}`;
+ const authorization={schema_version:1 as const,execution_policy:{mode:"direct" as const},capabilities:["standard" as const],budget:{max_calls:2,cost_policy:{kind:"bounded" as const,max_cost_microunits:0}}};
+ await Reflect.apply(api.batch.start,api.batch,[BATCH_INPUT,DEFAULT_WORKSPACE,id,authorization]);
+ expect(port.invocations.at(-1)).toMatchObject({request:{task_session_id:id,creation_authorization:authorization}});
 });

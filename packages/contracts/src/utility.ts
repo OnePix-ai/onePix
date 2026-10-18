@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { taskResourceUtilityCommandSchema,taskResourceUtilityEventSchema } from "./task-resources.js";
 import {
+  creationAuthorizationSchema,
   onePixErrorRecordSchema,
   pipelineRequestSchema,
   taskSessionIdSchema,
@@ -130,6 +131,7 @@ const utilityEnvelope = {
 };
 
 const taskStartFields = {
+  creation_authorization: creationAuthorizationSchema.optional(),
   task_session_id: taskSessionIdSchema.optional(),
   input: pipelineRequestSchema,
   task_id: taskIdSchema,
@@ -185,7 +187,10 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     child_task_ids: z.array(taskIdSchema).min(1).max(100),
     input: desktopBatchCreateInputSchema,
     type: z.literal("batch.start"),
+    task_session_id: taskSessionIdSchema.optional(),
+    creation_authorization: creationAuthorizationSchema.optional(),
   }).strict().superRefine((command, context) => {
+    if(command.creation_authorization!==undefined&&command.task_session_id===undefined){context.addIssue({code:"custom",message:"Batch budget owner required",path:["task_session_id"]});}
     if (command.child_task_ids.length !== command.input.topics.length) {
       context.addIssue({
         code: "custom",

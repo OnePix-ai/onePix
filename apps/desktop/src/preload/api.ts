@@ -85,6 +85,8 @@ export interface OnePixApi {
     start(
       input: IpcRequest<typeof ipcChannels.batchStart>["input"],
       workspace: TaskWorkspaceSelectionV1,
+      taskSessionId?: IpcRequest<typeof ipcChannels.taskStart>["task_session_id"],
+      creationAuthorization?: IpcRequest<typeof ipcChannels.taskStart>["creation_authorization"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.batchStart>>;
     cancel(
       batchId: IpcRequest<typeof ipcChannels.batchCancel>["batch_id"],
@@ -106,7 +108,7 @@ export interface OnePixApi {
   };
   project: {
     getWorkspaceGrant?(taskSessionId: string): Promise<WorkspaceGrantViewV1>;
-    updateWorkspaceGrant?(taskSessionId: string, expectedRevision: number, writablePrefixes: string[], revoked: boolean, sourceReadRevoked?: boolean): Promise<WorkspaceGrantViewV1>;
+    updateWorkspaceGrant?(taskSessionId: string, expectedRevision: number, writablePrefixes: string[], revoked: boolean, sourceReadRevoked?: boolean, pathPermissions?: WorkspaceGrantViewV1["path_permissions"]): Promise<WorkspaceGrantViewV1>;
     onFilesChanged?(scope: WorkspaceFileScopeV1, listener: (paths?: readonly string[]) => void): () => void;
     pickFolder(): Promise<ProjectFolderSelectionV1 | undefined>;
     create(selectionId: string, displayName: string): Promise<RendererProjectSummaryV1>;
@@ -255,6 +257,7 @@ export interface OnePixApi {
       input: IpcRequest<typeof ipcChannels.taskStart>["input"],
       workspace: TaskWorkspaceSelectionV1,
       taskSessionId?: IpcRequest<typeof ipcChannels.taskStart>["task_session_id"],
+      creationAuthorization?: IpcRequest<typeof ipcChannels.taskStart>["creation_authorization"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.taskStart>>;
     cancel(
       taskId: IpcRequest<typeof ipcChannels.taskCancel>["task_id"],
@@ -692,7 +695,11 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       start: async (
         input: IpcRequest<typeof ipcChannels.batchStart>["input"],
         workspace: TaskWorkspaceSelectionV1,
+        taskSessionId?: IpcRequest<typeof ipcChannels.taskStart>["task_session_id"],
+        creationAuthorization?: IpcRequest<typeof ipcChannels.taskStart>["creation_authorization"],
       ) => invoke(ipcChannels.batchStart, {
+        ...(taskSessionId===undefined?{}:{task_session_id:taskSessionId}),
+        ...(creationAuthorization===undefined?{}:{creation_authorization:creationAuthorization}),
         input,
         workspace: requiredWorkspace(workspace),
       }),
@@ -733,7 +740,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
     }),
     project: Object.freeze({
       getWorkspaceGrant: (taskSessionId: string) => invoke(ipcChannels.workspaceGrantGet, { task_session_id: taskSessionId }),
-      updateWorkspaceGrant: (taskSessionId: string, expectedRevision: number, writablePrefixes: string[], revoked: boolean, sourceReadRevoked?: boolean) => invoke(ipcChannels.workspaceGrantUpdate, { task_session_id: taskSessionId, expected_revision: expectedRevision, writable_prefixes: writablePrefixes, revoked, ...(sourceReadRevoked === undefined ? {} : {source_read_revoked: sourceReadRevoked}) }),
+      updateWorkspaceGrant: (taskSessionId: string, expectedRevision: number, writablePrefixes: string[], revoked: boolean, sourceReadRevoked?: boolean, pathPermissions?: WorkspaceGrantViewV1["path_permissions"]) => invoke(ipcChannels.workspaceGrantUpdate, { task_session_id: taskSessionId, expected_revision: expectedRevision, writable_prefixes: writablePrefixes, revoked, ...(sourceReadRevoked === undefined ? {} : {source_read_revoked: sourceReadRevoked}), ...(pathPermissions === undefined ? {} : { path_permissions: pathPermissions }) }),
       onFilesChanged: (scope: WorkspaceFileScopeV1, listener: (paths?: readonly string[]) => void) => port.subscribe(ipcChannels.workspaceFilesChanged, value => {
         const parsed = workspaceFilesChangedSchema.safeParse(value);
         if (parsed.success && parsed.data.scope.kind === scope.kind && (scope.kind === "global" || parsed.data.scope.kind === "project" && parsed.data.scope.project_id === scope.project_id)) listener(parsed.data.paths);
@@ -1015,8 +1022,10 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         input: IpcRequest<typeof ipcChannels.taskStart>["input"],
         workspace: TaskWorkspaceSelectionV1,
         taskSessionId?: IpcRequest<typeof ipcChannels.taskStart>["task_session_id"],
+        creationAuthorization?: IpcRequest<typeof ipcChannels.taskStart>["creation_authorization"],
       ) => invoke(ipcChannels.taskStart, {
         ...(taskSessionId === undefined ? {} : { task_session_id: taskSessionId }),
+        ...(creationAuthorization === undefined ? {} : { creation_authorization: creationAuthorization }),
         input,
         task_id: taskId,
         workspace: requiredWorkspace(workspace),

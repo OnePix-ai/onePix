@@ -52,6 +52,12 @@ import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../..
 const packet = resolve("test-results/native-evidence");
 const clock = { now: () => new Date("2026-10-01T00:00:00.000Z") };
 const forbidden = (): never => { throw Error("Unrelated provider or native mutation"); };
+// This controlled flow makes 25 command decisions, 2 document revisions and 13
+// phase-completion replies. Keep its original 20 -> 22 -> stale 24 provider
+// allowance headroom while reserving all 40 now-accounted model service calls.
+const mixedSourceModelCallAllowance = 25 + 2 + 13;
+const mixedSourceInitialCallLimit = 20 + mixedSourceModelCallAllowance;
+const mixedSourceExpandedCallLimit = mixedSourceInitialCallLimit + 2;
 
 type CandidateObservation={mode:string;basis:string;confidence:string;description:string;task_id:string;result_ref:import("@onepix/domain").ResourceRef;source:{source:{kind:string;artifact:ArtifactRef};target:import("@onepix/domain").ResourceRef}};
 function observedCandidate(ref:ArtifactRef,observations:Map<string,CandidateObservation>|undefined,wanted:"blue"|"green"){
@@ -122,7 +128,7 @@ it("authors mixed local sources through the actual creator and preserves untimed
   try{
   const service=new CreationTaskSessionService({entry,clock,metadata,preview:(id,ref)=>materializeCreationPreview({artifacts,clock,verifyOwner:async ref=>{await verifyArtifact(id,ref);}},ref),planner:{approve:forbidden,cancel:forbidden,get:forbidden,plan:forbidden,recoverGenerate:forbidden,reject:forbidden}});
   const id=`task_session_${"a".repeat(26)}`;
-  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Local source work",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode},capabilities:["creation.compose","asset.analysis"],analysis:{schema_version:1,modes:["transcription","vision","video","document"],limits:{max_source_bytes:20971520,max_frames:3,max_pages:12,max_text_bytes:262144,max_duration_ms:120000,max_provider_calls:12,max_output_tokens:8192}},budget:{max_calls:20,cost_policy:{kind:"unknown_allowed"}}}});
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Local source work",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode},capabilities:["creation.compose","asset.analysis"],analysis:{schema_version:1,modes:["transcription","vision","video","document"],limits:{max_source_bytes:20971520,max_frames:3,max_pages:12,max_text_bytes:262144,max_duration_ms:120000,max_provider_calls:12,max_output_tokens:8192}},budget:{max_calls:mixedSourceInitialCallLimit,cost_policy:{kind:"unknown_allowed"}}}});
   const contentObservations=new Map<string,CandidateObservation>();
   const adopted=new Map<string,ArtifactRef>(),imports=new Map<string,{operation_id:string;resource:unknown}>();const seen=new Set<string>();
   let active="speech.wav",queue:((turn:CreationTurnV1)=>unknown)[]=[];let lastDocument:CreationDocumentV1|undefined;
@@ -165,8 +171,8 @@ it("authors mixed local sources through the actual creator and preserves untimed
   }
   expect(visionCalls).toBe(1);expect(imageCalls).toBe(5);
   const allowanceBefore=(await entry.sessions.get(id))!;
-  const expansion={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"e".repeat(26)}`,expected_revision:allowanceBefore.revision,expected_allowance_version:allowanceBefore.parent_allowance!.version,max_calls:22,cost_policy:{kind:"unknown_allowed" as const}};
-  await service.creationBudgetExpand(expansion,signal);const expanded=(await entry.sessions.get(id))!;expect(expanded.operations).toEqual(allowanceBefore.operations);expect(expanded.parent_allowance).toMatchObject({owner_id:allowanceBefore.parent_allowance!.owner_id,max_calls:22,version:allowanceBefore.parent_allowance!.version+1});await expect(service.creationBudgetExpand({...expansion,operation_id:`task_session_operation_${"f".repeat(26)}`,max_calls:24},signal)).rejects.toThrow();
+  const expansion={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"e".repeat(26)}`,expected_revision:allowanceBefore.revision,expected_allowance_version:allowanceBefore.parent_allowance!.version,max_calls:mixedSourceExpandedCallLimit,cost_policy:{kind:"unknown_allowed" as const}};
+  await service.creationBudgetExpand(expansion,signal);const expanded=(await entry.sessions.get(id))!;expect(expanded.operations).toEqual(allowanceBefore.operations);expect(expanded.parent_allowance).toMatchObject({owner_id:allowanceBefore.parent_allowance!.owner_id,max_calls:mixedSourceExpandedCallLimit,version:allowanceBefore.parent_allowance!.version+1});await expect(service.creationBudgetExpand({...expansion,operation_id:`task_session_operation_${"f".repeat(26)}`,max_calls:mixedSourceExpandedCallLimit+2},signal)).rejects.toThrow();
   await run("author",[turn=>authoredDecision(turn.document,adopted,contentObservations)]);
   const first=structuredClone(lastDocument!);expect(first.shots).toHaveLength(3);
   await run("preview",[()=>command("creation.compose",{purpose:"preview"})]);
@@ -193,7 +199,7 @@ it("authors mixed local sources through the actual creator and preserves untimed
 
 it("preflights exact mixed authoring and human-control request shapes",()=>{
  const id=`task_session_${"a".repeat(26)}`;
- taskSessionCreationBudgetExpandRequestSchema.parse({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"e".repeat(26)}`,expected_revision:0,expected_allowance_version:0,max_calls:22,cost_policy:{kind:"unknown_allowed"}});
+ taskSessionCreationBudgetExpandRequestSchema.parse({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"e".repeat(26)}`,expected_revision:0,expected_allowance_version:0,max_calls:mixedSourceExpandedCallLimit,cost_policy:{kind:"unknown_allowed"}});
  const current=creationDocumentSchema.parse({schema_version:1,id:"work",revision:0,brief:{title:"",objective:"",language:"en",output:{schema_version:1,width:160,height:90,fps:{numerator:30,denominator:1},duration_frames:180,duration_tolerance_frames:0}},resource_bindings:[],artifacts:[],shots:[],timeline:{clips:[]},audio_tracks:[]});
  const refs=new Map<string,ArtifactRef>(["text.png","motion.mp4","blue.png","speech.wav","music.wav"].map((name,i)=>[name,artifactRefSchema.parse({schema_version:1,id:`art_${String(i).repeat(26)}`,task_id:"task_mixed",kind:i===1?"video":i>2?"audio":"image",digest:"a".repeat(64)})]));
  const decision=parseCreationDecision(authoredDecision(current,refs,controlledObservation(refs.get("blue.png")!,"blue")));expect(decision.type).toBe("revise_document");

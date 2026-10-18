@@ -3609,11 +3609,13 @@ describe("registerIpcHandlers", () => {
         value: { display_name: "voice.wav", resource: PREPARED_RESOURCE },
       });
     await expect(start(harness.event, {
+      creation_authorization: {schema_version:1,execution_policy:{mode:"direct"},capabilities:["standard"],budget:{max_calls:17,cost_policy:{kind:"unknown_allowed"}}},
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
       workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
+      creation_authorization: {budget:{max_calls:17,cost_policy:{kind:"unknown_allowed"}}},
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
       type: "task.start",

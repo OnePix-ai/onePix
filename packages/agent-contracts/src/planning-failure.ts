@@ -26,6 +26,7 @@ export const agentPlanningFailureReasonSchema = z.enum([
   "provider_timeout",
   "provider_unavailable",
   "stale_context",
+  "task_budget_exhausted",
   "unexpected_internal_failure",
 ]);
 

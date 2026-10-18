@@ -5,6 +5,17 @@ import { describe, expect, it } from "vitest";
 import { FileWorkspaceOwnerStore } from "../src/workspace-owner-store.js";
 
 describe("workspace original owner evidence", () => {
+  it("persists inherited permission overrides across restart under the original revision lease", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-workspace-acl-")));
+    const input = { schema_version: 2, session_id: "task_session_01k00000000000000000000000", original_sha256: "a".repeat(64), source: "initialization", source_operation_id: "initialize_acl", task_id: "task_acl", root_id: "root_global", root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000002", root_revision: 0, scope: { kind: "global" }, created_at: "2026-09-12T09:00:00.000Z", writable_prefixes: [], revision: 0, revoked: false };
+    const store = new FileWorkspaceOwnerStore(root);
+    await store.create(input);
+    const path_permissions = [{ schema_version: 1 as const, path: "sources", read: false }, { schema_version: 1 as const, path: "sources/public.txt", read: true, write: true }];
+    await store.updateGrant(input.session_id, 0, { writable_prefixes: [], revoked: false, path_permissions });
+    expect(await new FileWorkspaceOwnerStore(root).get(input.session_id)).toMatchObject({ revision: 1, path_permissions });
+    await expect(store.updateGrant(input.session_id, 0, { writable_prefixes: [], revoked: false, path_permissions: [] })).rejects.toThrow("workspace_grant_conflict");
+    expect((await store.get(input.session_id))?.path_permissions).toEqual(path_permissions);
+  });
   it("persists one original task owner and rejects changed intent after restart", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-workspace-owner-")));
     try {

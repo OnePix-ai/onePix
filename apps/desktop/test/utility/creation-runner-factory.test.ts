@@ -133,7 +133,8 @@ it.each(["ready","missing","storage","digest"] as const)("opens the real creator
       models: [],
       budget: {
         max_calls: 1,
-        max_cost_microunits: 0
+        max_cost_microunits: 0,
+        cost_policy:{kind:"unknown_allowed"}
       }
     });
     await metadata.save(taskSessionSchema.parse({
@@ -204,12 +205,12 @@ it.each(["ready","missing","storage","digest"] as const)("opens the real creator
 
 // The only substituted boundary is external model transport; controller, journals,
 // command adapter, toolkit and resource mutations below use their real implementations.
-async function localFixture(options: { root?: string; media?: boolean; parentCalls?: number; resources?:ReturnType<typeof creationAppliedResourceProof>[]; research?: boolean|"search"; policy?: import("@onepix/agent-contracts").CreationLocalToolPolicy; mode?: "interactive" | "direct" | "plan_review"; project_id?: string } = {}) {
+async function localFixture(options: { root?: string; media?: boolean; parentCalls?: number|null; resources?:ReturnType<typeof creationAppliedResourceProof>[]; research?: boolean|"search"; researchUnrestricted?:boolean; policy?: import("@onepix/agent-contracts").CreationLocalToolPolicy; mode?: "interactive" | "direct" | "plan_review"; project_id?: string } = {}) {
  const root=options.root ?? await mkdtemp(join(tmpdir(),"creator-local-policy-")),clock={now:()=>new Date("2026-09-09T04:00:00Z")};
  const metadata=new FileTaskSessionStore(root),id=`task_session_${"b".repeat(26)}`;
  const entry=new DesktopCreationEntry({root,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("unexpected paid call");}},snapshots:{retainForTasks:async()=>{throw Error("unexpected provider pin");}}});
  const document=creationDocumentSchema.parse({schema_version:1,id:"local-work",revision:0,brief:{title:"Film",objective:"Film",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
- await entry.controller.create({operation_id:"original-local-authority",task_session_id:id,kind:"agent",display_title:"Film",output_policy:options.project_id?"project":"global",scope:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),document,execution_policy:options.mode==="direct"?{schema_version:1,mode:"direct",submitted_input_revision:0}:options.mode==="plan_review"?{schema_version:1,mode:"plan_review",approved_plan_revision:null}:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:options.resources??[],models:[],budget:{max_calls:options.parentCalls ?? 1,max_cost_microunits:0},...(options.policy?{local_tool_policy:options.policy}:{}),...(options.media?{creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["standard"],budget:{max_calls:1,cost_policy:{kind:"bounded",max_cost_microunits:0}}}}:{}),...(options.research?{research_authorization:{schema_version:1,allowed_actions:options.research==="search"?["web.search"]:["browser.open"],connectors:options.research==="search"?["tavily"]:[],network_policy:"public_only",budget:{max_operations:32,max_network_requests:128,max_bytes:16777216,max_time_ms:300000,cost_policy:options.research==="search"?{kind:"unknown_allowed"}:{kind:"bounded",max_cost_microunits:0}}}}:{})});
+ await entry.controller.create({operation_id:"original-local-authority",task_session_id:id,kind:"agent",display_title:"Film",output_policy:options.project_id?"project":"global",scope:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),document,execution_policy:options.mode==="direct"?{schema_version:1,mode:"direct",submitted_input_revision:0}:options.mode==="plan_review"?{schema_version:1,mode:"plan_review",approved_plan_revision:null}:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:options.resources??[],models:[],budget:{max_calls:options.parentCalls===undefined?null:options.parentCalls,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},...(options.policy?{local_tool_policy:options.policy}:{}),...(options.media?{creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["standard"],budget:{max_calls:1,cost_policy:{kind:"bounded",max_cost_microunits:0}}}}:{}),...(options.research?{research_authorization:{schema_version:1,allowed_actions:options.research==="search"?["web.search"]:["browser.open"],connectors:options.research==="search"?["tavily"]:[],network_policy:"public_only",budget:{max_operations:options.researchUnrestricted?null:32,max_network_requests:options.researchUnrestricted?null:128,max_bytes:options.researchUnrestricted?null:16777216,max_time_ms:options.researchUnrestricted?null:300000,cost_policy:options.research==="search"?{kind:"unknown_allowed"}:{kind:"bounded",max_cost_microunits:0}}}}:{})});
  await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Film",output_policy:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),agent_session_ids:[],run_task_ids:[]}),null);
  const skill=await loadCurrentScriptToVideoSkill();
  const turns: import("@onepix/agent-contracts").CreationTurnV1[]=[];
@@ -248,6 +249,40 @@ it("projects the actual three creator media commands into the strict two-command
   expect((await f.run()).status).toBe("yielded");
   expect(f.turns.at(-1)?.observations.at(-1)).toMatchObject({status:"succeeded",output:{commands:["creation.compose","pipeline.execute"]}});
   expect(originalCommands).toContain("creation.asset.analyze");
+ }finally{await f.close();}
+});
+it.each([0,300001])("starts unrestricted research after six idle minutes and enforces its original action deadline after %i ms",async elapsed=>{
+ const f=await localFixture({research:true,researchUnrestricted:true,policy:defaultCreationLocalToolPolicy});try{
+  let dispatched=0,started=false;
+  f.state.commands=[{id:"browser.open",version:"1.0.0",description:"Open",sideEffect:"research",approval:"conditional",idempotency:"keyed",inputSchema:z.object({}).strict(),outputSchema:z.object({}),
+   execute:async()=>{throw Error("research must use durable reconciliation");},lookup:async()=>undefined,reconcile:async(_input,ctx)=>{try{f.clock.now=()=>new Date(Date.parse("2026-09-09T04:06:00Z")+elapsed);await f.state.binding!.resolve(ctx,"execute");dispatched++;return{status:"succeeded",output:{}};}catch(error){return{status:"failed",output:{reason:error instanceof Error?error.message:"failed"}};}}}];
+  f.state.decide=async()=>{if(started)return reply();started=true;f.clock.now=()=>new Date("2026-09-09T04:06:00Z");return command("browser.open");};
+  expect((await f.run()).status).toBe("yielded");
+  expect(dispatched).toBe(elapsed===0?1:0);
+  expect(f.turns.at(-1)?.observations.at(-1)?.status).toBe(elapsed===0?"succeeded":"failed");
+ }finally{await f.close();}
+});
+it("shares a two-call task ceiling between the main model and an auxiliary service call",async()=>{
+ const f=await localFixture({parentCalls:2});try{
+  let mainCalls=0;
+  f.state.commands=[{id:"resources.model-check",version:"1.0.0",description:"Evaluate",sideEffect:"local-read",approval:"never",idempotency:"safe",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{
+   const original=(await f.entry.initializations.get(f.id))!;
+   await f.entry.reserveModelCall({task_session_id:f.id,call_id:"aux_owned_original",kind:"auxiliary",request_digest:"a".repeat(64),model_digest:"b".repeat(64),estimated_cost:{kind:"unknown"}},original);return{};
+  }}];
+  f.state.decide=async()=>{mainCalls++;return mainCalls===1?command("resources.model-check"):reply();};
+  expect(await f.run()).toMatchObject({status:"blocked",reason:"model_budget"});
+  expect(mainCalls).toBe(1);expect((await f.entry.sessions.get(f.id))?.model_calls).toHaveLength(2);
+ }finally{await f.close();}
+});
+it("keeps waiting-review authority current across only its own model accounting revisions",async()=>{
+ const f=await localFixture({parentCalls:2});try{
+  await f.entry.sessions.submitReview({task_session_id:f.id,operation_id:"review_before_chat",expected_revision:0,stage:"brief",document_revision:0,artifacts:[],summary:"Review"});
+  let reads=0;
+  f.state.commands=[{id:"resources.read-review",version:"1.0.0",description:"Read",sideEffect:"local-read",approval:"never",idempotency:"safe",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{reads++;return{};}}];
+  f.state.decide=async turn=>turn.observations.length?reply():command("resources.read-review");
+  expect((await f.run()).status).toBe("yielded");expect(reads).toBe(1);
+  expect((await f.entry.sessions.get(f.id))?.model_calls).toHaveLength(2);
+  expect((await f.entry.sessions.get(f.id))?.session.phase).toBe("awaiting_review");
  }finally{await f.close();}
 });
 it("offers a Skill only the research actions registered and allowed by the original creator",async()=>{
@@ -337,6 +372,9 @@ it("persists the host policy on a new creator initialization and preserves its e
   const id=`task_session_${"c".repeat(26)}`,request={schema_version:1 as const,task_session_id:id,idempotency_key:`task_session_operation_${"c".repeat(26)}`,display_title:"New creator",output_policy:"global" as const};
   await service.createAgent(request);const original=await f.entry.initializations.get(id);expect(original?.local_tool_policy).toEqual(defaultCreationLocalToolPolicy);
   await service.createAgent(request);expect(await f.entry.initializations.get(id)).toEqual(original);
+  const manualId=`task_session_${"m".repeat(26)}`;
+  await service.createManual({...request,task_session_id:manualId,idempotency_key:`task_session_operation_${"m".repeat(26)}`,draft:{kind:"motion",prompt:"Animate"},creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["image-to-video"],budget:{max_calls:2,cost_policy:{kind:"bounded",max_cost_microunits:5}}}});
+  expect((await f.entry.initializations.get(manualId))?.budget).toEqual({max_calls:2,max_cost_microunits:5,cost_policy:{kind:"bounded",max_cost_microunits:5}});
  }finally{await f.close();}
 });
 it("pins new direct and planned host requests and preserves absence from an existing initialization",async()=>{
@@ -737,7 +775,9 @@ it("executes real creator CRUD through Main authority and the verified native wo
     const panel = await files.statRelative({ scope: { kind: "global" }, relative_path: moved });
     expect(panel.sha256).toBe(updated);
   } finally { client.dispose(); bridge?.dispose(); await f.close(); }
-}, 60000);
+// Seven native operations plus eight durable model decisions take about 58s
+// alone; retain headroom for the normal two-worker suite without changing grants.
+}, 120000);
 
 let nativeWorkspaceFixtureFailed=false;
 it.each(["native-read","passed-history","passed-history-explicit","pending-history","failed-revision","unsafe-source","overwrite","protected","missing-setup","oversized","oversized-unknown"] as const)("retains native workspace Skill proof with %s", async scenario => {
@@ -1787,7 +1827,9 @@ it("admits waiting-review maintenance against its own durable conversation and o
   f.entry.controller.dependencies.runners=f.open();
   const result=await f.entry.controller.continue({task_session_id:f.id,continuation_id:"local-turn",model_call_limit:8,tool_call_limit:8,signal:new AbortController().signal});
   expect(result).toMatchObject({status:"yielded",reason:"reply"});expect(requests).toBe(1);
-  expect(await f.entry.sessions.get(f.id)).toEqual(before);
+  const originalCalls=before!.model_calls??[];expect(originalCalls).toHaveLength(1);
+  const mainCall=expect.objectContaining({kind:"main",model_digest:originalCalls[0]!.model_digest,estimated_cost:{kind:"unknown"},created_at:f.clock.now().toISOString()});
+  expect(await f.entry.sessions.get(f.id)).toEqual({...before,revision:before!.revision+2,model_calls:[...originalCalls,mainCall,mainCall]});
   expect(f.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({tool:{id:"resources.memory.mutate",version:"1.0.0"},status:"succeeded"}));
   expect(await new FileCreationModelPinStore({root:f.root,modelSchema:creationModelIdentitySchema}).get({task_session_id:f.id,continuation_id:"local-turn",original_owner_digest:(await f.entry.initializations.get(f.id))!.identity_digest})).toEqual(pin);
  }finally{await f.close();}
@@ -1804,7 +1846,10 @@ it("performs Main-owned research at a pending review with the same original jour
   f.state.decide=async turn=>turn.observations.some(row=>row.tool.id==="browser.open")?reply():command("browser.open",{schema_version:1,url:"https://example.com/"});
   await f.entry.controller.send({task_session_id:f.id,event_id:"research-waiting",text:"Read the source page without changing the pending script."});
   const result=await f.entry.controller.continue({task_session_id:f.id,continuation_id:"local-turn",model_call_limit:8,tool_call_limit:8,signal:new AbortController().signal});
-  expect(result,JSON.stringify(result)).toMatchObject({status:"yielded"});expect(performed).toBe(1);expect(await f.entry.sessions.get(f.id)).toEqual(before);
+  expect(result,JSON.stringify(result)).toMatchObject({status:"yielded"});expect(performed).toBe(1);
+  const originalCalls=before!.model_calls??[];expect(originalCalls).toHaveLength(1);
+  const mainCall=expect.objectContaining({kind:"main",model_digest:originalCalls[0]!.model_digest,estimated_cost:{kind:"unknown"},created_at:f.clock.now().toISOString()});
+  expect(await f.entry.sessions.get(f.id)).toEqual({...before,revision:before!.revision+2,model_calls:[...originalCalls,mainCall,mainCall]});
   expect(f.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"succeeded",output:{text:"Original researched content",source_url:"https://example.com/"}}));
  }finally{await f.close();}
 });
@@ -1812,6 +1857,7 @@ it("performs Main-owned research at a pending review with the same original jour
 
 it("routes v2 media to its original media allowance without charging a local dispatch reservation", async()=>{
  const f=await localFixture({policy:defaultCreationLocalToolPolicy,media:true});try{
+  const original=(await f.entry.initializations.get(f.id))!;
   const {parseCreationDecision}=await import("@onepix/agent-contracts");
   const selection={profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"openai-compatible",model_id:"controlled"};
   const input=createStandardInput({schema_version:2,mode:"fixed",text:"Original input",title:"Original title",split_mode:"line",speech:{mode:"direct",selection},text_selection:selection,visual:{mode:"none"}},{defaultTemplate:templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)})});
@@ -1825,7 +1871,9 @@ it("routes v2 media to its original media allowance without charging a local dis
   const cursor=(await f.entry.journal.readHead(f.id))!.continuation!;
   expect(cursor.tool_calls).toBe(1);expect(cursor.execution_time!.reservations.every(row=>row.kind==="model")).toBe(true);
   expect((await f.entry.sessions.get(f.id))!.operations).toHaveLength(0);
-  expect((await f.entry.initializations.get(f.id))!.budget).toMatchObject({max_calls:1,max_cost_microunits:0});
+  expect(await f.entry.initializations.get(f.id)).toEqual(original);
+  expect(original.budget).toEqual({max_calls:null,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}});
+  expect(original.creation_authorization!.budget).toEqual({max_calls:1,cost_policy:{kind:"bounded",max_cost_microunits:0}});
  }finally{await f.close();}
 });
 

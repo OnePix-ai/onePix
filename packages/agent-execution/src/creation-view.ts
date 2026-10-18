@@ -203,7 +203,7 @@ export function projectCreationCurrentWork(
   }
   const continuation=head?.continuation,time=continuation?.execution_time;
   return creationCurrentWorkViewSchema.parse({
-    ...(continuation?{orchestration_budget:{remaining_model_calls:continuation.model_call_limit-continuation.model_calls,remaining_tool_calls:continuation.tool_call_limit-continuation.tool_calls,...(time?{remaining_active_ms:time.policy.max_active_ms-time.charged_ms}:{})}}:{}),
+    ...(continuation?{orchestration_budget:{remaining_model_calls:continuation.model_call_limit===null?null:continuation.model_call_limit-continuation.model_calls,remaining_tool_calls:continuation.tool_call_limit===null?null:continuation.tool_call_limit-continuation.tool_calls,...(time&&time.policy.max_active_ms!==null?{remaining_active_ms:time.policy.max_active_ms-time.charged_ms}:{})}}:{}),
     aggregate_revision: state.revision,
     ...(quality?{quality_report:{status:quality.status,report:quality.report}}:{}),
     ...(phasePreview&&phase?{phase_preview:{phase_id:phase.proof.phase_id,document_revision:state.document.revision,preview:phasePreview}}:{}),

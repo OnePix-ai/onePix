@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { OnePixApi } from "../../src/preload/api.js";
+import {SettingsProvider} from "../../src/renderer/src/settings/SettingsProvider.js";
 import { AgentTaskConversation } from "../../src/renderer/src/features/tasks/AgentTaskConversation.js";
 const profileId=`provider_profile_${"a".repeat(26)}`;
 vi.mock("../../src/renderer/src/hooks/useAgentSession.js", () => ({useAgentSession: () => ({availability:{available:true,capability_catalog:[{alias:"Studio",capabilities:["text"],model_display_name:"Planning",model_id:"planning-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_display_name:"Studio",provider_id:"studio"}],capability_defaults:{},planning_default:{model_id:"planning-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"studio"}}})}));
@@ -16,39 +17,40 @@ afterEach(cleanup);
 function fixture(extra:Partial<TaskSessionDetailViewV1>={}) {
   return {schema_version:1,task_session_id:`task_session_${"a".repeat(26)}`,revision:1,display_title:"Film",kind:"agent",phase:"idle",output_policy:"global",conversation:[],runs:[],agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},creation:{aggregate_revision:2,document_revision:3,phase:"completed",recoverable_status:{code:"completed"}},...extra} as TaskSessionDetailViewV1;
 }
-function mount(detail=fixture()) {
+function mount(detail=fixture(),configuration:import("@onepix/contracts").TaskConfigurationV1={schema_version:1,max_calls:null,cost_policy:{kind:"unknown_allowed"}}) {
  const creationNewIntent=vi.fn(async(_request:unknown)=>detail),creationBudgetExpand=vi.fn(async(_request:unknown)=>detail),send=vi.fn(async()=>detail),generate=vi.fn(async()=>detail);
  const api={agent:{},project:{list:async()=>[]},taskSession:{creationNewIntent,creationBudgetExpand,send,generate}} as unknown as OnePixApi;
- const view=(current:TaskSessionDetailViewV1)=><AgentTaskConversation api={api} detail={current} utilityReady run={async(_op,action)=>{try{return await action(current);}catch{return undefined;}}}/>;
+ const settings={get:async()=>({task_configuration:configuration}),update:async (value:Readonly<Record<string,unknown>>)=>({...value})};
+ const view=(current:TaskSessionDetailViewV1)=><SettingsProvider settings={settings}><AgentTaskConversation api={api} detail={current} utilityReady run={async(_op,action)=>{try{return await action(current);}catch{return undefined;}}}/></SettingsProvider>;
  const rendered=render(view(detail));
  return {creationNewIntent,creationBudgetExpand,send,generate,rerender:(next:TaskSessionDetailViewV1)=>rendered.rerender(view(next))};
 }
-async function start(message="调整字幕") { fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:message}});await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"开始"}));}); }
-it("uses the existing composer for unlimited and bounded money without another continuation group",async()=>{
+async function start(message="调整字幕") { fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:message}});await waitFor(()=>expect((screen.getByRole("button",{name:"开始"}) as HTMLButtonElement).disabled).toBe(false));await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"开始"}));}); }
+it("keeps limits in settings and puts the three compact task choices before context",async()=>{
  const h=mount();
  expect(screen.queryByText("继续修改",{exact:true})).toBeNull();
- expect(screen.getAllByRole("textbox")).toHaveLength(1);
- expect((screen.getByLabelText("限制生成费用") as HTMLInputElement).checked).toBe(false);
- expect(screen.queryByLabelText("费用上限（记账单位）")).toBeNull();
+ expect(screen.queryByLabelText("模型服务调用次数上限")).toBeNull();
+ expect(screen.queryByLabelText("限制生成费用")).toBeNull();
+ expect(screen.getByLabelText<HTMLInputElement>("理解素材").checked).toBe(true);
+ expect(screen.getByLabelText<HTMLInputElement>("研究探索").checked).toBe(true);
+ expect(screen.getByLabelText("创作方式").closest(".agent-composer-toolbar")).toBeTruthy();
  await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
- expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message:"调整字幕",creation_authorization:{budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message:"调整字幕",creation_authorization:{budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}},research_authorization:{budget:{max_operations:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed"}}}});
  expect(h.send).not.toHaveBeenCalled();
- fireEvent.click(screen.getByLabelText("限制生成费用"));fireEvent.change(screen.getByLabelText("费用上限（记账单位）"),{target:{value:"1.25"}});
- await start("限制本轮金额");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledTimes(2));
- expect(h.creationNewIntent.mock.calls[1]![0]).toMatchObject({creation_authorization:{budget:{max_calls:8,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}});
 });
-it("keeps research opt-in with unlimited money and separate operation/time limits",async()=>{
- const h=mount();fireEvent.click(screen.getByLabelText("允许本任务研究资料"));await start("补充资料");
- await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
- expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({research_authorization:{connectors:[],network_policy:"public_only",budget:{max_operations:32,max_time_ms:300000,cost_policy:{kind:"unknown_allowed"}}}});
+it("uses a persisted finite setting on a new explicit creation round",async()=>{
+ const h=mount(fixture(),{schema_version:1,max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
+ await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({creation_authorization:{budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}});
 });
-it("retains the saved cumulative ceiling and only expands through its explicit budget control",async()=>{
+it("uses the same explicit submit action to expand a saved ceiling when global limits are relaxed",async()=>{
  const parent={schema_version:1 as const,owner_id:"a".repeat(64),version:2,max_calls:23,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed" as const}};
  const h=mount(fixture({creation_budget:{max_calls:23,cost_policy:parent.cost_policy},creation_parent_allowance:parent}));
- expect((screen.getByLabelText("模型服务调用次数上限") as HTMLInputElement).value).toBe("23");await start();
- await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.creationBudgetExpand).not.toHaveBeenCalled();
- fireEvent.change(screen.getByLabelText("模型服务调用次数上限"),{target:{value:"30"}});fireEvent.click(screen.getByRole("button",{name:"明确增加作品累计预算"}));
- await waitFor(()=>expect(h.creationBudgetExpand).toHaveBeenCalledOnce());expect(h.creationBudgetExpand.mock.calls[0]![0]).toMatchObject({expected_revision:2,expected_allowance_version:2,max_calls:30,cost_policy:{kind:"unknown_allowed"}});
+ expect(h.creationBudgetExpand).not.toHaveBeenCalled();
+ await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationBudgetExpand).toHaveBeenCalledOnce();
+ expect(h.creationBudgetExpand.mock.calls[0]![0]).toMatchObject({expected_revision:2,expected_allowance_version:2,max_calls:null,cost_policy:{kind:"unknown_allowed"}});
+ expect(h.creationBudgetExpand.mock.invocationCallOrder[0]).toBeLessThan(h.creationNewIntent.mock.invocationCallOrder[0]!);
 });
 it("preserves exact capabilities, narrow analysis and the current model when starting a new intent",async()=>{
  const analysis={schema_version:1 as const,modes:["vision" as const],limits:{max_source_bytes:100000,max_frames:1,max_pages:1,max_text_bytes:4096,max_duration_ms:30000,max_provider_calls:1,max_output_tokens:1024}};
@@ -91,7 +93,7 @@ it("rebuilds a definitely rejected conflict using the refreshed revision",async(
 it("retries the same intent after a subscription accepts it before its response is lost",async()=>{
  const current=fixture(),h=mount(current);let reject!:(error:unknown)=>void;
  h.creationNewIntent.mockImplementationOnce(()=>new Promise((_resolve,rejectCall)=>{reject=rejectCall;}));
- fireEvent.click(screen.getByLabelText("生成新素材"));fireEvent.click(screen.getByLabelText("允许本任务研究资料"));
+ fireEvent.click(screen.getByLabelText("研究探索"));
  await start("保留原提交");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  h.rerender({...current,revision:2,creation_capabilities:["creation.compose","standard"],creation:{...current.creation!,phase:"working",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"}}});
  reject(Error("response lost"));await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("保留原提交"));
@@ -102,4 +104,29 @@ it("preserves the interactive automatic stage interval",async()=>{
  const current=fixture();current.creation={...current.creation!,current_mode:"interactive",automatic_interval:"script"};
  const h=mount(current);await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({creation_authorization:{execution_policy:{mode:"interactive",auto_advance_through:"script"}}});
+});
+
+it("rebuilds a definitely rejected budget expansion from the refreshed allowance",async()=>{
+ const parent={schema_version:1 as const,owner_id:"a".repeat(64),version:2,max_calls:23,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed" as const}};
+ const current=fixture({creation_parent_allowance:parent}),h=mount(current);
+ h.creationBudgetExpand.mockRejectedValueOnce({code:"conflict"});
+ await start("放宽限额后继续");
+ await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("放宽限额后继续"));
+ expect(h.creationNewIntent).not.toHaveBeenCalled();
+ h.rerender({...current,revision:2,creation_parent_allowance:{...parent,version:3,max_calls:25},creation:{...current.creation!,aggregate_revision:3}});
+ fireEvent.click(screen.getByRole("button",{name:"开始"}));
+ await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationBudgetExpand.mock.calls[1]![0]).toMatchObject({expected_revision:3,expected_allowance_version:3});
+ expect((h.creationBudgetExpand.mock.calls[1]![0] as {operation_id:string}).operation_id).not.toBe((h.creationBudgetExpand.mock.calls[0]![0] as {operation_id:string}).operation_id);
+});
+it("retains the exact expansion request after an uncertain response even if the allowance changed",async()=>{
+ const parent={schema_version:1 as const,owner_id:"a".repeat(64),version:2,max_calls:23,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed" as const}};
+ const current=fixture({creation_parent_allowance:parent}),h=mount(current);
+ h.creationBudgetExpand.mockRejectedValueOnce(Error("response lost"));
+ await start("沿用本次授权");
+ await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("沿用本次授权"));
+ h.rerender({...current,revision:2,creation_parent_allowance:{...parent,version:3,max_calls:null},creation:{...current.creation!,aggregate_revision:3}});
+ fireEvent.click(screen.getByRole("button",{name:"开始"}));
+ await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationBudgetExpand.mock.calls[1]![0]).toEqual(h.creationBudgetExpand.mock.calls[0]![0]);
 });

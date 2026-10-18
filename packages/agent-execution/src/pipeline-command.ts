@@ -1,5 +1,6 @@
 import {
   agentExecutionRequestSchema,
+  agentExecutionRequestInputJsonSchema,
   type AgentExecutionRequestV1,
 } from "@onepix/agent-planning";
 import { taskIdSchema } from "@onepix/domain";
@@ -39,6 +40,7 @@ export function createPipelineCommandDefinition(
     id: "pipeline.execute",
     idempotency: "keyed",
     inputSchema: agentExecutionRequestSchema,
+    inputJsonSchema: agentExecutionRequestInputJsonSchema,
     outputSchema: pipelineCommandOutputSchema,
     sideEffect: "external-cost",
     version: "1.0.0",

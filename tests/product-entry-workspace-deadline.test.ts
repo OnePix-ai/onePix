@@ -31,7 +31,7 @@ function setup(clock = "2026-10-07T05:08:45.873Z", change?: (captured: typeof or
   vi.spyOn(FileCreationJournalStore.prototype, "readHead").mockImplementation(async () => structuredClone(head));
   vi.spyOn(FileCreationJournalStore.prototype, "visit").mockImplementation(async (_id, visit) => { for (const event of events) visit(structuredClone(event)); });
   change?.(captured, head!);
-  const files = { workspaceRoot: vi.fn(async () => captured.root) };
+  const files = { workspaceRoot: vi.fn(async () => captured.root), assertPermissionPathSpelling: vi.fn(async () => undefined) };
   const now = () => Date.parse(clock);
   const authority = new WorkspaceAuthority({ root: "/read-only-control/agent", tasksRoot: "/read-only-control/tasks", files: files as never, now });
   const create = vi.fn(async (binding: unknown) => binding);
@@ -84,7 +84,7 @@ it.each([
     if (control === "policy") time.policy.max_dispatch_ms--;
     if (control === "start-policy") captured.events.find((event: CreationJournalEventV1) => event.payload.type === "continuation.start").payload.active_time_policy.max_dispatch_ms--;
     if (control === "accounting") time.charged_ms++;
-    if (control === "exhausted") time.charged_ms = time.policy.max_active_ms + 1;
+    if (control === "exhausted") { time.policy.max_active_ms ??= 1800000; time.charged_ms = time.policy.max_active_ms + 1; }
     if (control === "duplicate") captured.events.push(structuredClone(captured.events.at(-1)));
     if (control === "settled") { reservation.elapsed_ms = 0; time.charged_ms -= reservation.reserved_ms; }
     if (control === "retained") reservation.retained = true;

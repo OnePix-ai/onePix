@@ -261,7 +261,7 @@ export class ProjectFileService {
     }
   }
 
-  async list(request: ProjectFileListRequest): Promise<ProjectFilePageV1> {
+  async list(request: ProjectFileListRequest, access?: { readonly parent_path: string; readonly allowsPath: (path: string) => boolean }): Promise<ProjectFilePageV1> {
     try {
       const parsed = parseListRequest(request);
       const release = this.#directoryScanLimiter.reserve();
@@ -271,7 +271,7 @@ export class ProjectFileService {
           root,
           parsed.parent_node_id === null && parsed.cursor === null,
         );
-        if (parsed.cursor !== null) return await this.#continuePage(parsed, root);
+        if (parsed.cursor !== null) return await this.#continuePage(parsed, root, access);
         let parent: DirectoryGrant = Object.freeze({
           identity: root.identity,nativeIdentity:root.nativeIdentity,
           relativePath: null,
@@ -285,10 +285,11 @@ export class ProjectFileService {
             relativePath: parentNode.relativePath,
           });
         }
+        if (access && (parent.relativePath ?? "") !== access.parent_path) throw invalidNode();
         const entries = await this.#scan(root, parent);
         const finalRoot = await this.#resolveRoot(parsed.scope);
         if (!sameRoot(root, finalRoot)) throw unavailable();
-        return this.#page(root, parent, entries);
+        return this.#page(root, parent, access ? entries.filter(entry => access.allowsPath(entry.relativePath)) : entries);
       } finally {
         release();
       }
@@ -309,6 +310,21 @@ export class ProjectFileService {
         return { canonical: root.canonical, root_identity: root.nativeIdentity, revision: root.revision };
       } finally { await opened.close(); }
     } catch (error) { throw closed(error); }
+  }
+
+  /** Relative discovery shares the panel's root, directory and opaque-node grants. */
+  async assertPermissionPathSpelling(scope: WorkspaceFileScopeV1, path: string, signal?: AbortSignal): Promise<void> {
+    try {
+      signal?.throwIfAborted();
+      // Exact scanned names distinguish a new path from an existing case/Unicode alias.
+      // This resolves metadata only; write authority never grants a source-content read.
+      await this.#relativeNode(scope, path, true);
+      signal?.throwIfAborted();
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof SourcePathMissing) return;
+      throw closed(error);
+    }
   }
 
   /** Relative discovery shares the panel's root, directory and opaque-node grants. */
@@ -402,6 +418,8 @@ export class ProjectFileService {
   async searchRelative(request: {
     readonly scope: WorkspaceFileScopeV1; readonly relative_path: string;
     readonly query: string; readonly max_entries: number; readonly max_results: number;
+    readonly allowsPath?: (path: string) => boolean;
+    readonly canTraverse?: (path: string) => boolean;
   }) {
     try {
       if (typeof request.query !== "string" || request.query.length > 256 ||
@@ -419,6 +437,7 @@ export class ProjectFileService {
       const queue = [parent];
       const matches: ProjectFileNodeV1[] = [];
       let visited = 0;
+      let scanned = 0;
       let truncated = false;
       const release = this.#directoryScanLimiter.reserve();
       try {
@@ -426,7 +445,12 @@ export class ProjectFileService {
           const directory = queue.shift()!;
           const entries = await this.#scan(root, directory);
           for (const entry of entries) {
-            if (visited >= request.max_entries || matches.length >= request.max_results) { truncated = true; break scan; }
+            if (scanned >= request.max_entries || matches.length >= request.max_results) { truncated = true; break scan; }
+            scanned += 1;
+            if (request.allowsPath && !request.allowsPath(entry.relativePath)) {
+              if (entry.kind === "directory" && request.canTraverse?.(entry.relativePath)) queue.push({ identity: entry.identity,nativeIdentity:entry.nativeIdentity, relativePath: entry.relativePath });
+              continue;
+            }
             visited += 1;
             const node = this.#grantNode(root, entry);
             if (entry.label.toLocaleLowerCase().includes(request.query.toLocaleLowerCase())) matches.push(node);
@@ -908,6 +932,7 @@ export class ProjectFileService {
   async #continuePage(
     request: ProjectFileListRequest,
     root: RootGrant,
+    access?: { readonly parent_path: string; readonly allowsPath: (path: string) => boolean },
   ): Promise<ProjectFilePageV1> {
     if (request.parent_node_id !== null || request.cursor === null || !CURSOR_ID.test(request.cursor)) {
       throw invalidNode();
@@ -915,8 +940,9 @@ export class ProjectFileService {
     const cursor = this.#cursors.get(request.cursor);
     this.#cursors.delete(request.cursor);
     if (cursor === undefined || !sameRoot(cursor.root, root)) throw invalidNode();
+    if (access && (cursor.parent.relativePath ?? "") !== access.parent_path) throw invalidNode();
     await this.#assertDirectoryGrant(cursor.parent, root);
-    return this.#page(root, cursor.parent, cursor.remaining);
+    return this.#page(root, cursor.parent, access ? cursor.remaining.filter(entry => access.allowsPath(entry.relativePath)) : cursor.remaining);
   }
 
   #grantNode(root: RootGrant, entry: ScannedEntry): ProjectFileNodeV1 {

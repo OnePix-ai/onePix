@@ -2,12 +2,14 @@ import {
   actionTransferInputSchema,
   audioTranscriptionInputSchema,
   assetBasedInputSchema,
+  assetBasedInputStructureSchema,
   digitalHumanInputSchema,
   imageToVideoInputSchema,
   standardInputSchema,
 } from "@onepix/application";
 import {
   preflightSafeJsonValue,
+  portableJsonSchemaFromZod,
   type JsonPreflightOptions,
 } from "@onepix/agent-contracts";
 import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
@@ -33,6 +35,13 @@ const parsedAgentExecutionRequestSchema = z.discriminatedUnion("kind", [
   z.object({ input: audioTranscriptionInputSchema, kind: z.literal("audio-transcription") }).strict(),
   z.object({ input: desktopBatchCreateInputSchema, kind: z.literal("batch") }).strict(),
 ]);
+
+/** Describes the structural contract without replacing the guarded runtime parser. */
+const requestKinds = parsedAgentExecutionRequestSchema.options;
+export const agentExecutionRequestInputJsonSchema = portableJsonSchemaFromZod(z.discriminatedUnion("kind", [
+  requestKinds[0], requestKinds[1].extend({ input: assetBasedInputStructureSchema }), requestKinds[2],
+  requestKinds[3], requestKinds[4], requestKinds[5], requestKinds[6],
+]));
 
 export const agentExecutionRequestSchema = z
   .unknown()

@@ -8,6 +8,7 @@ export interface CreationAuxiliaryModelCallsOptions {
   readonly clock:{now():Date};
   readonly digests:{digest(value:unknown):Promise<string>};
   /** Mandatory original host authorization; a reservation never grants provider dispatch. */
+  readonly reserveSharedCall?:(request:CreationAuxiliaryModelReservation,key:string,signal:AbortSignal)=>Promise<void>;
   readonly authorize:(request:CreationAuxiliaryModelReservation,signal:AbortSignal,purpose:"reserve"|"lookup")=>Promise<void>;
 }
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
@@ -72,8 +73,9 @@ export class CreationAuxiliaryModelCalls {
       signal.throwIfAborted();
       const c=head?.continuation,lane=request.conversation_id?c?.conversation:c,a=lane?.active_action;
       if(!head || c?.continuation_id!==request.continuation_id || (request.conversation_id?c.status==="cancelled"||c.conversation?.conversation_id!==request.conversation_id:c.status!=="active"||!!c.conversation) || lane?.active_decision?.type!=="command" || !a || a.event_id!==request.action_event_id || a.operation_id!==request.operation_id || a.document_revision!==request.document_revision || a.stage!==request.stage) throw Error("creation_auxiliary_original_action_changed");
-      if(c.model_calls>=c.model_call_limit) throw Error("creation_auxiliary_model_budget_exhausted");
+      if(c.model_call_limit!==null&&c.model_calls>=c.model_call_limit) throw Error("creation_auxiliary_model_budget_exhausted");
       await this.#authorize(request,signal,"reserve");
+      await this.#d.reserveSharedCall?.(request,key,signal);
       const {schema_version:_version,task_session_id,document_revision,stage,...payload}=request;
       const event=creationJournalEventSchema.parse({schema_version:1,task_session_id,event_id:key,sequence:head.event_count,timestamp:this.#d.clock.now().toISOString(),document_revision,stage,payload:{type:"auxiliary.model.reserve",...payload}});
       signal.throwIfAborted();

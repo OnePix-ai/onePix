@@ -502,6 +502,7 @@ describe("Batch Utility contracts", () => {
       type: "batch.start",
     };
     for (const command of [
+      { ...base, creation_authorization: {schema_version:1,execution_policy:{mode:"direct"},capabilities:["standard"],budget:{max_calls:17,cost_policy:{kind:"unknown_allowed"}}} },
       { ...base, child_task_ids: ["task_first"] },
       { ...base, child_task_ids: ["task_first", "task_first"] },
       { ...base, child_task_ids: ["task_batch", "task_second"] },

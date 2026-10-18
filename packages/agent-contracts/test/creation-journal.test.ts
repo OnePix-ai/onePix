@@ -7,6 +7,20 @@ const task = `task_session_${"a".repeat(26)}`;
 const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 1, task_session_id: task, event_id: `event:${sequence}`, sequence, timestamp: "2026-09-07T00:00:00Z", document_revision: 1, stage: "brief", payload });
 const start = event(0, { type: "continuation.start", continuation_id: "run:1", model_call_limit: 2, tool_call_limit: 1 });
 const request = (sequence: number) => event(sequence, { type: "model.request", continuation_id: "run:1", resource_catalog: catalogFixture(4), applied_resources: [creationAppliedResourceProof(sourcePage())] });
+it("retains unlimited cumulative model and time accounting past the old call and reservation ceilings",()=>{
+ const run={continuation_id:"run:1"};
+ let head=reduceCreationJournal(undefined,event(0,{...start.payload,model_call_limit:null,tool_call_limit:null,active_time_policy:{schema_version:1,max_active_ms:null,max_dispatch_ms:60000}}));
+ for(let index=0;index<260;index++){
+  const sequence=1+index*4,call_event_id=`event:${sequence}`;
+  head=reduceCreationJournal(head,request(sequence));
+  head=reduceCreationJournal(head,event(sequence+1,{type:"execution.time.reserve",...run,call_event_id,kind:"model",reserved_ms:60000}));
+  head=reduceCreationJournal(head,event(sequence+2,{type:"execution.time.settle",...run,call_event_id,elapsed_ms:10000}));
+  head=reduceCreationJournal(head,event(sequence+3,{type:"model.failure",...run,request_event_id:call_event_id,message:"Explicit failure"}));
+ }
+ expect(head.continuation).toMatchObject({model_call_limit:null,model_calls:260,execution_time:{charged_ms:2600000}});
+ expect(head.continuation!.execution_time!.reservations).toHaveLength(260);
+ expect(()=>reduceCreationJournal(head,event(1041,{type:"model.request",...run,resource_catalog:catalogFixture(4),applied_resources:[]}))).not.toThrow();
+});
 describe("creator journal admission", () => {
   it("reserves calls and requires explicit retry without resetting consumed counts", () => {
     const head = reduceCreationJournal(reduceCreationJournal(undefined, start), request(1));

@@ -354,9 +354,10 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
       capabilities: ["creation.compose"],
       budget: {
         max_calls: 16,
+        // This review/transport fixture uses an unpriced controlled model port;
+        // forbidden provider/kernel entry points enforce the absence of paid media.
         cost_policy: {
-          kind: "bounded",
-          max_cost_microunits: 0
+          kind: "unknown_allowed"
         }
       }
     }

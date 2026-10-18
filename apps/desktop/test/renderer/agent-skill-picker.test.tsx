@@ -20,18 +20,24 @@ const ACTIVE_SKILLS:Extract<TaskResourceResult,{kind:"list"}>={kind:"list",page:
 
 afterEach(cleanup);
 
-it("edits optional exact style slots inside the existing popup without changing the preset or other sources",async()=>{
- const preset={...resourceDescriptor("preset","style","Preset"),style_type:"preset" as const};
+it("uses the chosen preset unchanged and replaces an existing choice without component overrides",async()=>{
+ const first={...resourceDescriptor("preset","style","Preset"),style_type:"preset" as const};
+ const second={...resourceDescriptor("second","style","Second preset",3),style_type:"preset" as const};
  const art={...resourceDescriptor("art","style","Ink study"),style_type:"art" as const};
- const changed=vi.fn(),user=userEvent.setup();
- render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async value=>value}} systemLanguages={["en-US"]}><TaskSourceControls api={taskResourceApi([preset,art])} target={{kind:"workspace"}} selected={{knowledge:[],skills:[],style:{schema_version:1,preset:{...preset.ref,kind:"style"}}}} onChange={changed} onValidityChange={()=>{}}/></LocaleProvider>);
+ const changed=vi.fn(),user=userEvent.setup(),api=taskResourceApi([first,second,art]);
+ function Host(){
+  const [selected,setSelected]=useState({knowledge:[],skills:[],style:{schema_version:1,preset:{...first.ref,kind:"style"},components:{art:{...art.ref,kind:"style"}}}} as import("@onepix/domain").TaskSourceSelections);
+  return <TaskSourceControls api={api} target={{kind:"workspace"}} selected={selected} onChange={next=>{changed(next);setSelected(next);}} onValidityChange={()=>{}}/>;
+ }
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async value=>value}} systemLanguages={["en-US"]}><Host/></LocaleProvider>);
  await user.click(await screen.findByRole("button",{name:"Render styles"}));
- await user.click(await screen.findByText("Advanced components"));
- await user.selectOptions(await screen.findByRole("combobox",{name:"Art"}),JSON.stringify(art.ref));
- expect(changed).toHaveBeenLastCalledWith({knowledge:[],skills:[],style:{schema_version:1,preset:{...preset.ref,kind:"style"},components:{art:{...art.ref,kind:"style"}}}});
- await user.selectOptions(screen.getByRole("combobox",{name:"Brand"}),"clear");
- expect(changed.mock.calls.at(-1)?.[0].style.components.brand).toBeNull();
- expect(screen.getAllByRole("dialog")).toHaveLength(1);
+ const dialog=await screen.findByRole("dialog",{name:"Style picker"});
+ expect(within(dialog).queryByText("Advanced components")).toBeNull();
+ expect(within(dialog).queryByRole("combobox")).toBeNull();
+ await user.click(await within(dialog).findByRole("checkbox",{name:/Second preset/}));
+ expect(changed).toHaveBeenLastCalledWith({knowledge:[],skills:[],style:{schema_version:1,preset:{...second.ref,kind:"style"}}});
+ expect(await within(dialog).findByRole("checkbox",{name:/Second preset/})).toHaveProperty("checked",true);
+ expect(within(dialog).getByRole("checkbox",{name:/^Preset/})).toHaveProperty("checked",false);
 });
 
 function renderPicker(

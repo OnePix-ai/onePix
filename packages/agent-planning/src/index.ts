@@ -1,5 +1,6 @@
 export {
   agentExecutionRequestSchema,
+  agentExecutionRequestInputJsonSchema,
   MAX_AGENT_TYPED_EXECUTION_REQUEST_BYTES,
   parseAgentExecutionRequest,
   type AgentExecutionRequestV1,

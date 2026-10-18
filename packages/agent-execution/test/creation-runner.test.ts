@@ -24,6 +24,12 @@ const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const reply = (): CreationDecisionV1 => ({ schema_version: 1, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
 const review = (revision = 0): CreationDecisionV1 => ({ schema_version: 1, type: "submit_review", assistant_message: "Review this version", stage: "brief", document_revision: revision, artifacts: [{ id: "image_a", revision: 0 }], summary: "Ready" });
+it("executes research with explicit unrestricted continuation calls and exposes unrestricted remaining calls",async()=>{
+ const s=await setup([{schema_version:1,type:"command",assistant_message:"Research",tool,input:{query:"film"}},reply()]);
+ const result=await s.runner.run({task_session_id:id,continuation_id:"unrestricted",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal});
+ expect(result).toMatchObject({status:"yielded",reason:"reply"});expect(s.counts().reads).toBe(1);
+ expect(s.turns[1]).toMatchObject({remaining_model_calls:null,remaining_tool_calls:null});
+});
 async function setup(decisions: Array<CreationDecisionV1 | ((turn: CreationTurnV1) => Promise<CreationDecisionV1>)>, policy: ExecutionPolicyV1 = { schema_version: 1, mode: "interactive" }) {
   const root = await mkdtemp(join(tmpdir(), "creator-runner-")); roots.push(root);
   const store = new FileCreationSessionStore(root); const sessions = new CreationSessionService({ store, clock });

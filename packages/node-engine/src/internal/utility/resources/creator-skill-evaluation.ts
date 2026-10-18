@@ -88,7 +88,7 @@ export function createCreatorSkillEvaluation(options: CreatorSkillEvaluationOpti
         call_allowance: { kind: "creator", claim: async (demand, call, phase, caller) => {
           const reservation = creationAuxiliaryModelReservationSchema.parse({ schema_version: 1, task_session_id: frame.task_session_id, continuation_id: startPayload.continuation_id, ...(actionPayload.conversation_id?{conversation_id:actionPayload.conversation_id}:{}), action_event_id: action.event_id, operation_id: actionPayload.operation_id, document_revision: action.document_revision, stage: action.stage,
             call: { auxiliary_task_id: demand.binding.task_id, evaluation_operation_id: demand.binding.operation_id, call_id: call.id, authorization_digest: demand.binding.authorization_digest, model_digest: demand.identity.model_digest, request_digest: call.request.digest } });
-          const shared = new CreationAuxiliaryModelCalls({ journal: options.entry.journal, sessions: options.entry.sessions, clock: options.clock, digests: options.sources.digests, authorize: async (candidate, checkedSignal) => {
+          const shared = new CreationAuxiliaryModelCalls({ reserveSharedCall:async(candidate,key,caller)=>{caller.throwIfAborted();await options.entry.reserveModelCall({task_session_id:candidate.task_session_id,call_id:`model_${key}`,kind:"auxiliary",request_digest:candidate.call.request_digest,model_digest:candidate.call.model_digest,estimated_cost:{kind:"unknown"}},frame.original);}, journal: options.entry.journal, sessions: options.entry.sessions, clock: options.clock, digests: options.sources.digests, authorize: async (candidate, checkedSignal) => {
             if (!same(candidate, reservation) || !authorizeDemand) throw Error("Creator evaluation shared claim differs");
             await authorizeDemand(demand, checkedSignal);
           } });
@@ -98,7 +98,7 @@ export function createCreatorSkillEvaluation(options: CreatorSkillEvaluationOpti
       });
       const resolveDemand = async (request: Parameters<SkillEvaluationPort["reconcile"]>[1],maxCalls:number,policyDigest:string,protocol:string):Promise<SkillEvaluationDemand|undefined> => {
         await verifySource(request);
-        if (maxCalls < 1 || maxCalls > Math.min(4, startPayload.model_call_limit)) return undefined;
+        if (maxCalls < 1 || maxCalls > Math.min(4, startPayload.model_call_limit??4)) return undefined;
         const policy=frame.original.local_tool_policy;
         const reservation=policy?.schema_version===2?(await options.entry.journal.readHead(frame.task_session_id))?.continuation?.execution_time?.reservations.find(item=>item.call_event_id===action.event_id):undefined;
         if(policy?.schema_version===2&&!reservation)throw Error("Creator evaluation original active reservation missing");
@@ -129,7 +129,7 @@ export function createCreatorSkillEvaluation(options: CreatorSkillEvaluationOpti
         if (!await calls.read(demand.binding, signal)) {
           const head = await options.entry.journal.readHead(frame.task_session_id);
           await current();
-          if (!head?.continuation || head.continuation.continuation_id !== startPayload.continuation_id || head.continuation.model_call_limit !== startPayload.model_call_limit || head.continuation.model_calls + maxCalls > startPayload.model_call_limit) return undefined;
+          if (!head?.continuation || head.continuation.continuation_id !== startPayload.continuation_id || head.continuation.model_call_limit !== startPayload.model_call_limit || startPayload.model_call_limit!==null&&head.continuation.model_calls + maxCalls > startPayload.model_call_limit) return undefined;
         }
         return demand;
       };
@@ -185,7 +185,7 @@ export function createCreatorSkillEvaluation(options: CreatorSkillEvaluationOpti
                   await checkOriginal();unwrapResource(await owner.verify(historicalContext,taskRequest,admitted.task_id,caller));
                   if(!same(demand.binding,originalBinding)||demand.identity.model_digest!==trial.model_digest)throw Error("Original semantic demand differs");
                   const reservation=creationAuxiliaryModelReservationSchema.parse({schema_version:1,task_session_id:trial.task_session_id,continuation_id:trial.continuation_id,...(historicalPayload.conversation_id?{conversation_id:historicalPayload.conversation_id}:{}),action_event_id:historicalAction.event_id,operation_id:historicalPayload.operation_id,document_revision:historicalAction.document_revision,stage:historicalAction.stage,call:{auxiliary_task_id:admitted.task_id,evaluation_operation_id:admitted.operation_id,call_id:call.id,authorization_digest:admitted.authorization_digest,model_digest:admitted.model_digest,request_digest:call.request.digest}});
-                  const shared=new CreationAuxiliaryModelCalls({journal:options.entry.journal,sessions:options.entry.sessions,clock:options.clock,digests:options.sources.digests,authorize:async(candidate,checked)=>{checked.throwIfAborted();if(!same(candidate,reservation))throw Error("Original semantic shared reservation differs");await checkOriginal();}});
+                  const shared=new CreationAuxiliaryModelCalls({reserveSharedCall:async(candidate,key,caller)=>{caller.throwIfAborted();await options.entry.reserveModelCall({task_session_id:candidate.task_session_id,call_id:`model_${key}`,kind:"auxiliary",request_digest:candidate.call.request_digest,model_digest:candidate.call.model_digest,estimated_cost:{kind:"unknown"}},frame.original);},journal:options.entry.journal,sessions:options.entry.sessions,clock:options.clock,digests:options.sources.digests,authorize:async(candidate,checked)=>{checked.throwIfAborted();if(!same(candidate,reservation))throw Error("Original semantic shared reservation differs");await checkOriginal();}});
                   if(!await shared.lookup(reservation,caller))throw Error("Original semantic shared reservation missing");
                 },signal);
                 if(!result||result.status!=="completed")return {...rawRequest.binding,state:"pending",progress:"unknown",issues:[`Original semantic judgment ${example.id} is incomplete; no new judgment is authorized`]};

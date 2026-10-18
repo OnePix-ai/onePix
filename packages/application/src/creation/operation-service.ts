@@ -5,6 +5,7 @@ import {
   checkCreationCommitAdmission,
   type CreationCommitAdmission,
   creationProviderCallInputSchema, creationProviderCallSettlementSchema, type CreationProviderCallV1,
+  creationModelCallInputSchema,
   CreationSessionError,
   creationStateSchema,
   creationOperationCommandSchema,
@@ -107,8 +108,8 @@ async function assertBudget(state: CreationStateV1, grant: CreationOperationAuth
   }
   if(allowance&&grant.allowance_owner_digest&&allowance.owner_id!==grant.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
   // BigInt accumulates valid safe-integer amounts without overflowing before comparison.
-  let calls = 0n;
-  let cost = 0n;
+  let calls = BigInt(state.model_calls?.length??0);
+  let cost = (state.model_calls??[]).reduce((sum,call)=>sum+BigInt(call.estimated_cost.kind==="known"?call.estimated_cost.microunits:0),0n);
   for (const op of state.operations) {
     if (op.status === "cancelled" && !op.dispatched_at) continue;
     calls+=BigInt(op.provider_calls?.length??(["creation.compose","asset.analysis"].includes(op.capability)?0:1));
@@ -125,12 +126,13 @@ async function assertBudget(state: CreationStateV1, grant: CreationOperationAuth
     if (extra.estimated_cost.kind === "known") cost += BigInt(extra.estimated_cost.microunits);
   }
   const costPolicy = grant.cost_policy;
-  if (costPolicy?.kind === "bounded" && (extra?.estimated_cost.kind === "unknown" || state.operations.some(op => op.estimated_cost.kind === "unknown" && op.status !== "cancelled"))) throw new CreationSessionError("BUDGET_EXCEEDED");
+  const unknownModels=state.model_calls?.some(call=>call.estimated_cost.kind==="unknown");
+  if (costPolicy?.kind === "bounded" && (unknownModels || extra?.estimated_cost.kind === "unknown" || state.operations.some(op => op.estimated_cost.kind === "unknown" && op.status !== "cancelled"))) throw new CreationSessionError("BUDGET_EXCEEDED");
   if(allowance){
-    if(calls>BigInt(allowance.max_calls)||allowance.cost_policy?.kind!=="unknown_allowed"&&cost>BigInt(allowance.cost_policy?.kind==="bounded"?allowance.cost_policy.max_cost_microunits:allowance.max_cost_microunits))throw new CreationSessionError("BUDGET_EXCEEDED");
-    if(allowance.cost_policy?.kind==="bounded"&&(extra?.estimated_cost.kind==="unknown"||state.operations.some(op=>op.estimated_cost.kind==="unknown"&&op.status!=="cancelled")))throw new CreationSessionError("BUDGET_EXCEEDED");
+    if(allowance.max_calls!==null&&calls>BigInt(allowance.max_calls)||allowance.cost_policy?.kind!=="unknown_allowed"&&cost>BigInt(allowance.cost_policy?.kind==="bounded"?allowance.cost_policy.max_cost_microunits:allowance.max_cost_microunits))throw new CreationSessionError("BUDGET_EXCEEDED");
+    if(allowance.cost_policy?.kind==="bounded"&&(unknownModels||extra?.estimated_cost.kind==="unknown"||state.operations.some(op=>op.estimated_cost.kind==="unknown"&&op.status!=="cancelled")))throw new CreationSessionError("BUDGET_EXCEEDED");
   }
-  if (calls > BigInt(grant.max_calls) || costPolicy?.kind !== "unknown_allowed" && cost > BigInt(costPolicy?.kind === "bounded" ? costPolicy.max_cost_microunits : grant.max_cost_microunits)) throw new CreationSessionError("BUDGET_EXCEEDED");
+  if (grant.max_calls !== null && calls > BigInt(grant.max_calls) || costPolicy?.kind !== "unknown_allowed" && cost > BigInt(costPolicy?.kind === "bounded" ? costPolicy.max_cost_microunits : grant.max_cost_microunits)) throw new CreationSessionError("BUDGET_EXCEEDED");
 }
 export class CreationOperationService {
   private readonly admission: CreationCommitAdmission | undefined;
@@ -194,6 +196,23 @@ export class CreationOperationService {
     if (policy.mode === "plan_review" && !(policy.approved_plan_revision === null && grant.approved_plan_revision === null && input.capability === "asset.analysis" && grant.preplan_analysis === true) && (policy.approved_plan_revision === null || policy.approved_plan_revision !== grant.approved_plan_revision)) throw new CreationSessionError("AUTHORIZATION_DENIED");
     if (canonicalCreationValue(input.resource_versions) !== canonicalCreationValue(state.document.resource_bindings)) throw new CreationSessionError("INVALID_STATE");
     return grant;
+  }
+  /** Model transport and batch children reserve against the same CAS owner as actual media calls. */
+  async reserveModelCall(raw:z.infer<typeof creationModelCallInputSchema>):Promise<void>{
+    const input=parse(creationModelCallInputSchema,raw),{task_session_id,...identity}=input;
+    for(let attempt=0;attempt<8;attempt++){
+      const state=await this.state(task_session_id),prior=state.model_calls?.find(call=>call.call_id===identity.call_id);
+      if(prior){const {created_at:_time,...saved}=prior;if(canonicalCreationValue(saved)!==canonicalCreationValue(identity))throw new CreationSessionError("OPERATION_ID_REUSED");return;}
+      const grant=parse(creationOperationAuthorizationSchema,await this.authorization.resolve(task_session_id));
+      if(grant.scope!==state.session.scope||grant.project_id!==state.session.project_id)throw new CreationSessionError("AUTHORIZATION_DENIED");
+      if(!state.parent_allowance)state.parent_allowance=grant.parent_allowance??{schema_version:1,owner_id:grant.allowance_owner_digest??state.session.task_session_id,version:0,max_calls:grant.max_calls,max_cost_microunits:grant.max_cost_microunits,...(grant.cost_policy?{cost_policy:grant.cost_policy}:{})};
+      state.model_calls=[...(state.model_calls??[]),{...identity,created_at:this.clock.now().toISOString()}];
+      await assertBudget(state,grant);
+      const expected=state.revision;state.revision++;state.session.updated_at=this.clock.now().toISOString();
+      await checkCreationCommitAdmission(this.admission);
+      if(await this.store.save(parse(creationStateSchema,state),expected,this.admission))return;
+    }
+    throw new CreationSessionError("REVISION_CONFLICT");
   }
   /** Durable actual-call reservation. A saved unknown dispatch is never permission to replay. */
   async reserveProviderCall(raw:z.infer<typeof creationProviderCallInputSchema>):Promise<{dispatch:boolean;call:CreationProviderCallV1}>{

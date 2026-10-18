@@ -32,6 +32,7 @@ const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u);
 const fields = {
   analysis_scope:creationAnalysisScopeSchema.optional(),
   parent_allowance:creationParentAllowanceSchema.optional(),
+  batch_budget_owner:z.object({task_session_id:taskSessionIdSchema,identity_digest:digest,batch_id:taskIdSchema}).strict().optional(),
   resource_selection_intent:creationResourceSelectionIntentSchema.optional(),
   workspace_output_owner: workspaceOutputOwnerRefSchema.optional(),
   local_tool_policy: creationLocalToolPolicySchema.optional(),
@@ -62,7 +63,7 @@ const fields = {
     digest
   }).strict()).max(32),
   budget: z.object({
-    max_calls: revision.min(1),
+    max_calls: revision.min(1).nullable(),
     cost_policy: creationCostPolicySchema.optional(),
     max_cost_microunits: revision
   }).strict(),
@@ -191,6 +192,7 @@ export const creationPlanningAttemptSchema = bounded(z.object({
   document: creationDocumentSchema,
   input_revision: revision,
   aggregate_revision: revision,
+  model_call_count: revision.optional(),
   metadata_revision: revision,
   resource_catalog_revision: revision,
   journal_revision: revision.nullable(),

@@ -196,6 +196,9 @@ const rawAssetBasedInputSchema = z.object({
 
 export type AssetBasedInputV2 = z.output<typeof rawAssetBasedInputSchema>;
 
+/** Structural description for model contracts; runtime input uses the guarded parser below. */
+export const assetBasedInputStructureSchema = rawAssetBasedInputSchema;
+
 const validatedAssetBasedInputs = new WeakSet<object>();
 
 function freezeValidatedAssetBasedInput<T>(value: T): T {

@@ -121,8 +121,8 @@ export const creationTurnSchema = z.object({
   resource_catalog: resourceChangesPageSchema,
   resource_context_issues: creationResourceContextIssuesSchema.default([]),
   remaining_active_ms: revision.optional(),
-  remaining_model_calls: revision,
-  remaining_tool_calls: revision,
+  remaining_model_calls: revision.nullable(),
+  remaining_tool_calls: revision.nullable(),
 }).strict().superRefine((turn, context) => {
   if ((turn.scope === "project") !== (turn.project_id !== undefined)) {
     context.addIssue({ code: "custom", path: ["scope"], message: "Scope must match project identity" });

@@ -73,6 +73,7 @@ export {
   assetBasedAssetInputSchema,
   assetBasedDraftInputSchema,
   assetBasedInputSchema,
+  assetBasedInputStructureSchema,
   createAssetBasedInput,
 
 

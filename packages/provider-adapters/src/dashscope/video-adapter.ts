@@ -565,7 +565,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #parameters(request: VideoGenerationRequest): StrictJsonRecord {
-    const parsed = this.#binding.parameters.parse(request.parameters);
+    const parsed = this.#binding.parameters.parse(this.#protocol() === "token-plan-video-text"
+      ? tokenPlanTextCanvasParameters(request)
+      : request.parameters);
     if (!Number.isSafeInteger(parsed.duration) || typeof parsed.watermark !== "boolean") throw new TypeError();
     if (this.#protocol() === "dashscope-video-legacy-first-frame" && !["single", "multi"].includes(parsed.shot_type as string)) throw new TypeError();
     return parsed;
@@ -1081,6 +1083,28 @@ function mediaConstraints(
   return role === "first_clip"
     ? { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_VIDEO_MIME_TYPES }
     : undefined;
+}
+
+function tokenPlanTextCanvasParameters(request: VideoGenerationRequest): StrictJsonRecord {
+  const canvas = ([
+    [1920, 1080, "16:9", "1080P"],
+    [1080, 1920, "9:16", "1080P"],
+    [1280, 720, "16:9", "720P"],
+    [720, 1280, "9:16", "720P"],
+  ] as const).find(([width, height]) => request.width === width && request.height === height);
+  if (canvas === undefined) {
+    // Other aspect ratios have model-specific pixel budgets rather than fixed short edges.
+    if (request.parameters.ratio === undefined || request.parameters.resolution === undefined) {
+      throw new TypeError("Token Plan video canvas requires an explicit ratio and resolution tier");
+    }
+    return request.parameters;
+  }
+  const [, , ratio, resolution] = canvas;
+  if (
+    (request.parameters.ratio !== undefined && request.parameters.ratio !== ratio) ||
+    (request.parameters.resolution !== undefined && request.parameters.resolution !== resolution)
+  ) throw new TypeError("Token Plan video parameters conflict with the requested canvas");
+  return { ...request.parameters, ratio, resolution };
 }
 
 function safeTokenPlanParameters(model: ModelDescriptor) {

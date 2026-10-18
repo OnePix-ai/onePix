@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { creationCostPolicySchema } from "./creation-policy.js";
 
+/** Dispatch deadlines are per action; cumulative research authority is accounted separately. */
+export function creatorResearchActionTimeoutMs(action:string):number {
+  return ["browser.open","browser.follow","browser.back","browser.click","browser.download"].includes(action)?300000:60000;
+}
+
 /** A user choice, not connector availability or a media-generation capability. */
 export const creationResearchActionSchema = z.enum([
   "web.search", "browser.open", "browser.read", "browser.find", "browser.follow",
@@ -13,10 +18,10 @@ export const creationResearchAuthorizationSchema = z.object({
   connectors: z.array(z.enum(["exa", "tavily"])).max(2),
   network_policy: z.literal("public_only"),
   budget: z.object({
-    max_operations: z.number().int().min(1).max(1000),
-    max_network_requests: z.number().int().min(1).max(10000),
-    max_bytes: z.number().int().min(1).max(1073741824),
-    max_time_ms: z.number().int().min(1).max(3600000),
+    max_operations: z.number().int().min(1).max(1000).nullable(),
+    max_network_requests: z.number().int().min(1).max(10000).nullable(),
+    max_bytes: z.number().int().min(1).max(1073741824).nullable(),
+    max_time_ms: z.number().int().min(1).max(3600000).nullable(),
     cost_policy: creationCostPolicySchema,
   }).strict(),
 }).strict().superRefine((value, context) => {

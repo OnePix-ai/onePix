@@ -1,5 +1,5 @@
 import { toolReferenceSchema, type ContractVersion } from "@onepix/domain";
-import { portableJsonSchemaFromZod, preflightSafeJsonValue, type CreationTurnV1, type JsonValue } from "@onepix/agent-contracts";
+import { portableJsonSchemaFromZod, portableJsonSchemaSchema, preflightSafeJsonValue, type CreationTurnV1, type JsonValue, type PortableJsonSchema } from "@onepix/agent-contracts";
 import { z, type ZodType } from "zod";
 
 import {
@@ -47,6 +47,8 @@ export interface AgentCommandDefinition<I, O> {
   readonly id: string;
   readonly idempotency: "keyed" | "safe";
   readonly inputSchema: ZodType<I>;
+  /** Model-facing structure for guarded parsers whose Zod input is unknown. */
+  readonly inputJsonSchema?: PortableJsonSchema;
   readonly outputSchema: ZodType<O>;
   readonly sideEffect: "external-cost" | "research" | "local-read" | "local-write" | "none";
   readonly version: ContractVersion;
@@ -110,7 +112,7 @@ export class AgentCommandRegistry {
       .filter(command => allowed.some(ref => ref.id === command.id && ref.version === command.version))
       .map(command => deepFreeze({ tool: { id: command.id, version: command.version },
         description: command.description, side_effect: command.sideEffect,
-        input_schema: portableJsonSchemaFromZod(command.inputSchema) }));
+        input_schema: command.inputJsonSchema ?? portableJsonSchemaFromZod(command.inputSchema) }));
   }
 
   validateInput(
@@ -258,6 +260,7 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     "id",
     "idempotency",
     "inputSchema",
+    "inputJsonSchema",
     "outputSchema",
     "reconcile",
     "lookup",
@@ -291,7 +294,9 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
   ) {
     throw new Error("Invalid Agent command definition");
   }
-  return Object.freeze({ ...rawDefinition, id: reference.id, version: reference.version });
+  return Object.freeze({ ...rawDefinition, id: reference.id, version: reference.version,
+    ...(rawDefinition.inputJsonSchema === undefined ? {} : { inputJsonSchema: portableJsonSchemaSchema.parse(rawDefinition.inputJsonSchema) }),
+  });
 }
 
 function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {

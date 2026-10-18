@@ -1049,9 +1049,13 @@ class HandlerRegistration implements Registration {
         this.#requireUtilityReady();
         const entry = this.#getOrCreateEntry(sender, frame, send);
         const input = (request as IpcRequest<typeof ipcChannels.batchStart>).input;
+        const taskSessionId=(request as IpcRequest<typeof ipcChannels.batchStart>).task_session_id;
+        const creationAuthorization=(request as IpcRequest<typeof ipcChannels.batchStart>).creation_authorization;
         const workspace = (
           request as IpcRequest<typeof ipcChannels.batchStart>
         ).workspace;
+        if(creationAuthorization&&!taskSessionId)throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST","Batch budget owner required");
+        if(taskSessionId){const client=this.#dependencies.taskSession?.client;if(!client)throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST","Session ownership unavailable");const session=await client.get({schema_version:1,task_session_id:taskSessionId});this.#requireLiveEntry(entry);if(session.project_id!==workspace.project_id||session.output_policy!==workspace.output_policy)throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST","Session workspace mismatch");}
         const ids = Array.from(
           { length: input.topics.length + 1 },
           () => this.#dependencies.nextTaskId(),
@@ -1059,6 +1063,8 @@ class HandlerRegistration implements Registration {
         const [batchId, ...childTaskIds] = ids;
         const command = parseCommand({
           ...this.#commandMetadata(),
+          ...(taskSessionId?{task_session_id:taskSessionId}:{}),
+          ...(creationAuthorization?{creation_authorization:creationAuthorization}:{}),
           batch_id: batchId,
           child_task_ids: childTaskIds,
           input,
@@ -1282,7 +1288,7 @@ class HandlerRegistration implements Registration {
         const value = request as IpcRequest<typeof ipcChannels.workspaceGrantUpdate>;
         return this.#runProjectRequest(sender, frame, send, () => {
           if (!this.#dependencies.workspace) throw new Error("workspace_unavailable");
-          return this.#dependencies.workspace.updateGrant(value.task_session_id, value.expected_revision, value.writable_prefixes, value.revoked, value.source_read_revoked);
+          return this.#dependencies.workspace.updateGrant(value.task_session_id, value.expected_revision, value.writable_prefixes, value.revoked, value.source_read_revoked, value.path_permissions);
         });
       }
       case ipcChannels.projectFilesList: {
@@ -1640,6 +1646,7 @@ class HandlerRegistration implements Registration {
         }
         const command = parseCommand({
           ...(taskSessionId === undefined ? {} : { task_session_id: taskSessionId }),
+          ...((request as IpcRequest<typeof ipcChannels.taskStart>).creation_authorization === undefined ? {} : { creation_authorization: (request as IpcRequest<typeof ipcChannels.taskStart>).creation_authorization }),
           ...this.#commandMetadata(),
           input: pipelineRequest,
           task_id: taskId,

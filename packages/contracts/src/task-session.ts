@@ -104,6 +104,7 @@ export const taskSessionCreateAgentRequestSchema = z.object({
 
 export const taskSessionCreateManualRequestSchema = z.object({
   ...taskSessionWorkspaceFields,
+  creation_authorization: creationAuthorizationSchema.optional(),
   draft: manualTaskCreationDraftSchema,
   idempotency_key: taskSessionOperationIdSchema,
   schema_version: z.literal(1),

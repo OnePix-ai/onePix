@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { executionPolicySchema, canAdvanceCreationStage } from "@onepix/domain";
+import { creationAuthorizationSchema, creationParentAllowanceSchema, executionPolicySchema, canAdvanceCreationStage } from "@onepix/domain";
+
+it("preserves explicit unlimited call authority separately from bounded monetary authority", () => {
+  const budget={max_calls:null,cost_policy:{kind:"bounded",max_cost_microunits:15}};
+  expect(creationAuthorizationSchema.parse({schema_version:1,execution_policy:{mode:"direct"},capabilities:["creation.compose"],budget}).budget).toEqual(budget);
+  expect(creationParentAllowanceSchema.parse({schema_version:1,owner_id:"original",version:0,...budget,max_cost_microunits:15}).max_calls).toBeNull();
+});
 
 describe("creation execution policy", () => {
   it("keeps direct and approved plan execution free of stage gates", () => {

@@ -30,6 +30,15 @@ it("refuses a trial output containing a protected descendant", () => {
   const workspace = { root_id: "root_global", grant_id: "grant_original", revision: 0, revoked: false, output_prefix: "onepix-output/task_a", trial_output_prefix: "onepix-output/task_a/skill-trials/trial_a", readable_prefixes: [""], writable_prefixes: ["onepix-output/task_a"], protected_prefixes: ["onepix-output/task_a/skill-trials/trial_a/private"], operations: ["write" as const] };
   expect(() => requireSkillRuntimeGrants(typed, { capabilities: ["authoring.workspace"], permissions, commands: [{ id: "workspace.write", version: "1.0.0" }], effect_availability: { schema_version: 1, workspace } })).toThrow(/scope_denied/);
 });
+it("refuses Skill write availability across a denied trial descendant and read availability after all reads are disabled", () => {
+  const method = body("workspace-path-method").manifest;
+  const workspace = { root_id: "root_global", grant_id: "grant_original", revision: 2, revoked: false, output_prefix: "onepix-output/task_a", readable_prefixes: [""], writable_prefixes: ["onepix-output/task_a"], protected_prefixes: [], operations: ["write" as const, "read" as const],
+    path_permissions: [{ schema_version: 1 as const, path: "onepix-output/task_a/skill-trials/private", write: false }, { schema_version: 1 as const, path: "", read: false }] };
+  const grants = { capabilities: ["authoring.workspace"], permissions, commands: [{ id: "workspace.write", version: "1.0.0" }, { id: "workspace.read", version: "1.0.0" }], effect_availability: { schema_version: 1 as const, workspace } };
+  const typed = { ...method, capabilities: ["authoring.workspace"], effect_requirements: { schema_version: 1 as const, workspace: { read_operations: [], write_operations: ["write" as const], write_scope: "trial-output" as const } } };
+  expect(() => requireSkillRuntimeGrants(typed, grants)).toThrow(/scope_denied/);
+  expect(() => requireSkillRuntimeGrants({ ...typed, effect_requirements: { schema_version: 1, workspace: { read_operations: ["read"], write_operations: [] } } }, grants)).toThrow(/scope_denied/);
+});
 function body(id: string, deps: readonly ResourceRevisionRef[] = []): SkillResourceBody {
   return { schema_version: 1, manifest: { schema_version: 2, id, version: "1.0.0", description: "Keep exact facts", capabilities: ["text"], dependencies: { commands: [], skills: deps.map(ref => ({ id: ref.id, version: "1.0.0" })) }, permissions, execution: { worker_role: "editor", max_turns: 1, max_retries: 0, completion_artifact_kinds: ["text"] } }, markdown: `---\nname: ${id}\ndescription: Keep exact facts\n---\nKeep both original facts.`, files: [], resource_dependencies: [...deps], examples: [{ id: "facts", execution: { kind: "text" }, input: "A is red. B is blue.", criteria: [{ id: "facts", instruction: "Both facts remain." }] }] };
 }

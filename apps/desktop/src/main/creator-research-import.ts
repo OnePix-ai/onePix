@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { artifactRefSchema } from "@onepix/domain";
-import { creationResearchImportSchema } from "@onepix/agent-contracts";
+import { creationResearchImportSchema, workspaceGrantPathPolicy, workspacePathAllows } from "@onepix/agent-contracts";
 import { FileWorkspaceOwnerStore, type FileCreationResearchStore, type FsArtifactStore } from "@onepix/persistence";
 import type { CreatorResearchBrowserContext } from "./creator-research-host.js";
 import type { ResearchImportSource } from "./creator-research-browser.js";
@@ -27,10 +27,12 @@ export class CreatorResearchImportHost {
   const importId=`import_${owner.operation_id.slice(0,26)}`,previous=await this.options.store.getImport(workspace.task_id,importId);
   if(previous){if(previous.grant_id!==context.grant_id||previous.operation_id!==owner.operation_id||researchDigest(previous.source)!==researchDigest(source))throw Error("research_import_conflict");return previous;}
   const prefix=`${descriptor.output_prefix}/research`,path=`${prefix}/${owner.operation_id}.${format.extension}`;
+  if(!workspacePathAllows(workspaceGrantPathPolicy({...workspace,output_prefix:descriptor.output_prefix}),path,"write"))throw Error("research_workspace_not_authorized");
+  await this.options.files.assertPermissionPathSpelling(workspace.scope,path,context.signal);
   const operation_id=researchDigest({research_operation:owner.operation_id,kind:"workspace-import"});
   const binding_sha256=researchDigest({owner:context.grant_id,action:owner.operation_id,source,root:workspace.root_identity,path});
   const native:NativeWorkspaceBinding={project_root:root.canonical,root_identity:root.root_identity,lease_id:workspace.scope.kind==="project"?workspace.scope.project_id:"project_00000000000000000000000000",operation_id,binding_sha256};
-  const revalidate=async()=>{await context.revalidate();const latest=await owners.get(owner.task_session_id),currentRoot=await this.options.files.workspaceRoot(workspace.scope);if(!latest||latest.revoked||researchDigest(latest)!==researchDigest(workspace)||currentRoot.canonical!==root.canonical||currentRoot.root_identity!==root.root_identity||currentRoot.revision!==root.revision)throw Error("research_workspace_owner_changed");};
+  const revalidate=async()=>{await context.revalidate();const latest=await owners.get(owner.task_session_id),currentRoot=await this.options.files.workspaceRoot(workspace.scope);if(!latest||latest.revoked||researchDigest(latest)!==researchDigest(workspace)||currentRoot.canonical!==root.canonical||currentRoot.root_identity!==root.root_identity||currentRoot.revision!==root.revision)throw Error("research_workspace_owner_changed");await this.options.files.assertPermissionPathSpelling(workspace.scope,path,context.signal);};
   for(const directory of ["onepix-output",descriptor.output_prefix,prefix]){
    let exists=false;try{exists=(await this.options.files.statRelative({scope:workspace.scope,relative_path:directory})).node.kind==="directory";}catch{}
    if(exists)continue;

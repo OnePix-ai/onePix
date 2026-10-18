@@ -634,9 +634,12 @@ describe("Utility Batch service", () => {
     expect(started).toEqual([]);
   });
 });
-it("passes the prepared batch child ownership handle to the shared entry instead of raw start",async()=>{
+it("passes the prepared batch child ownership and original task budget to the shared entry",async()=>{
  const runs=new Map<TaskId,TaskRunV1>();const events:string[]=[];const grant={};
- const service=createUtilityBatchService({defaultTemplate,coordinator:{async cancel(){},async start(){throw Error("raw start bypass");}},providerSnapshots:{retainForTasks(){events.push("pin");return {release(){events.push("release");}};}},creation:{prepare(taskIds){expect(taskIds).toEqual(["task_child"]);return grant;},async start(taskId,_input,handle){expect(handle).toBe(grant);events.push("owned");runs.set(taskId,run(taskId,"completed"));}},runIndex:{async put(){}},summaries:new RecordingSummaries(),taskStore:{async loadRun(taskId){return runs.get(taskId);}}});
- const result=await service.execute({batchId:"task_batch",childTaskIds:["task_child"],input:input(["child"])},new AbortController().signal,progressObserver([]));
+ const taskSessionId=`task_session_${"a".repeat(26)}`,creationAuthorization={schema_version:1 as const,execution_policy:{mode:"direct" as const},capabilities:["standard" as const],budget:{max_calls:17,cost_policy:{kind:"unknown_allowed" as const}}};
+ const service=createUtilityBatchService({defaultTemplate,coordinator:{async cancel(){},async start(){throw Error("raw start bypass");}},providerSnapshots:{retainForTasks(){events.push("pin");return {release(){events.push("release");}};}},creation:{prepare(taskIds,_snapshot,_scope,batchId,budget){expect(taskIds).toEqual(["task_child"]);expect(batchId).toBe("task_batch");expect(budget).toEqual({task_session_id:taskSessionId,creation_authorization:creationAuthorization});return grant;},async start(taskId,_input,handle){expect(handle).toBe(grant);events.push("owned");runs.set(taskId,run(taskId,"completed"));}},runIndex:{async put(){}},summaries:new RecordingSummaries(),taskStore:{async loadRun(taskId){return runs.get(taskId);}}});
+ await expect(service.execute({batchId:"task_batch",childTaskIds:["task_child"],input:input(["child"]),creationAuthorization},new AbortController().signal,progressObserver([]))).rejects.toMatchObject({code:"INPUT_INVALID"});
+ expect(events).toEqual([]);
+ const result=await service.execute({batchId:"task_batch",childTaskIds:["task_child"],input:input(["child"]),taskSessionId,creationAuthorization},new AbortController().signal,progressObserver([]));
  expect(events).toEqual(["pin","owned","release"]);expect(result.items[0]?.status).toBe("succeeded");
 });

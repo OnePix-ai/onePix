@@ -1,3 +1,6 @@
+import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
+import {taskResearchAuthorization} from "./task-research-authorization.js";
+import {creationBudgetExpansion} from "./creation-budget.js";
 import { CreationWork, CreationPreview } from "./CreationWork.js";
 import { CreationIntentSettings, creationIntentAuthorization, useCreationIntentOptions, validCreationIntentOptions } from "./CreationIntentSettings.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
@@ -19,9 +22,11 @@ import type {
 } from "../../hooks/useTaskSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentModelSettings, areAgentModelSelectionsValid } from "./AgentModelSettings.js";
+import { AssistantMarkdown } from "./AssistantMarkdown.js";
 import { TaskSourceControls } from "./TaskSourceControls.js";
 import {buildTaskComposition} from "./task-source-composition.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
+import { formatTaskConversationFailure } from "./task-failure-format.js";
 import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import {
   projectTaskConversation,
@@ -65,6 +70,8 @@ export function AgentTaskConversation({
   const [savingComposition,setSavingComposition]=useState(false);
   const [compositionChanged, setCompositionChanged] = useState(false);
   const intent = useCreationIntentOptions(detail);
+  const taskConfiguration=useTaskConfiguration();
+  const pendingBudget=useRef<Parameters<OnePixApi["taskSession"]["creationBudgetExpand"]>[0]|undefined>(undefined);
   const pendingIntent = useRef<Parameters<OnePixApi["taskSession"]["creationNewIntent"]>[0] | undefined>(undefined);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -89,7 +96,7 @@ export function AgentTaskConversation({
     turns.at(-1)?.activities.some(({ status }) => status === "running") === true;
   const composerBusy = savingComposition || operation !== undefined || active || detail.phase === "awaiting_approval";
   const settingsBusy = composerBusy || detail.phase === "running";
-  const canStart = resolvedComposition !== undefined && (!detail.creation || validCreationIntentOptions(intent.value)) && !composerBusy && selectedSkillsValid && message.trim().length > 0 &&
+  const canStart = (pendingIntent.current!==undefined || taskConfiguration.ready) && resolvedComposition !== undefined && (!detail.creation || validCreationIntentOptions(intent.value)) && !composerBusy && selectedSkillsValid && message.trim().length > 0 &&
     availability !== undefined && areAgentModelSelectionsValid(availability, modelOverrides);
   const invoke = (
     nextOperation: Exclude<TaskSessionOperation, "loading">,
@@ -99,7 +106,7 @@ export function AgentTaskConversation({
   useEffect(() => {
     setComposition(detail.agent_composition ?? emptyComposition);
   }, [detail.agent_composition, detail.task_session_id]);
-  useEffect(() => { setRevisePlanAfterMessage(false); setCompositionChanged(false); pendingIntent.current = undefined; }, [detail.task_session_id]);
+  useEffect(() => { setRevisePlanAfterMessage(false); setCompositionChanged(false); pendingIntent.current = undefined; pendingBudget.current=undefined; }, [detail.task_session_id]);
 
   useLayoutEffect(() => {
     const timeline = timelineRef.current;
@@ -112,6 +119,7 @@ export function AgentTaskConversation({
 
   const persistComposition = async (next: TaskAgentCompositionV1): Promise<void> => {
     pendingIntent.current = undefined;
+    pendingBudget.current=undefined;
     setSavingComposition(true);
     setComposition(next);
     try {
@@ -137,18 +145,28 @@ export function AgentTaskConversation({
     const result = await run("sending", async current => {
       if (needsIntent && current.creation && resolvedComposition) {
         intent.submitted();
-        if (pendingIntent.current === undefined) pendingIntent.current = {
-          schema_version: 1, task_session_id: current.task_session_id,
-          expected_revision: current.creation.aggregate_revision, document_revision: current.creation.document_revision,
-          expected_metadata_revision: current.revision, operation_id: newTaskSessionOperationId(), message: text,
-          agent_composition: resolvedComposition, creation_authorization: creationIntentAuthorization(current, intent.value),
-          ...(intent.value.research ? {research_authorization: intent.value.research} : {}),
-        };
         try {
+        if (pendingIntent.current === undefined) {
+          const configuration=taskConfiguration.configuration;
+          if(!configuration)throw Error("Invalid task configuration");
+          const authorization=creationIntentAuthorization(current,intent.value,configuration);
+          const expansion=creationBudgetExpansion(current,authorization.budget);
+          if(expansion&&pendingBudget.current===undefined)pendingBudget.current={schema_version:1,task_session_id:current.task_session_id,operation_id:newTaskSessionOperationId(),expected_revision:current.creation.aggregate_revision,expected_allowance_version:current.creation_parent_allowance!.version,...expansion};
+          if(pendingBudget.current)current=await api.taskSession.creationBudgetExpand(pendingBudget.current);
+          const research=intent.value.research?await taskResearchAuthorization(api.searchConnectors,configuration.cost_policy):undefined;
+          pendingIntent.current = {
+          schema_version: 1, task_session_id: current.task_session_id,
+          expected_revision: current.creation!.aggregate_revision, document_revision: current.creation!.document_revision,
+          expected_metadata_revision: current.revision, operation_id: newTaskSessionOperationId(), message: text,
+          agent_composition: resolvedComposition, creation_authorization: authorization,
+          ...(research ? {research_authorization: research} : {}),
+        };
+        }
           return await api.taskSession.creationNewIntent(pendingIntent.current);
         } catch (error) {
           if (typeof error === "object" && error !== null && "code" in error && error.code === "conflict") {
             pendingIntent.current = undefined;
+            pendingBudget.current=undefined;
             setCompositionChanged(true);
           }
           throw error;
@@ -157,9 +175,9 @@ export function AgentTaskConversation({
       return api.taskSession.send({expected_revision: current.revision, idempotency_key: newTaskSessionOperationId(),
         message: text, schema_version: 1, task_session_id: current.task_session_id});
     });
-    if (result !== undefined && needsIntent) { pendingIntent.current = undefined; setCompositionChanged(false); intent.committed(); }
+    if (result !== undefined && needsIntent) { pendingIntent.current = undefined; pendingBudget.current=undefined; setCompositionChanged(false); intent.committed(); }
     if (result === undefined) setMessage(text);
-    else if (revisePlanAfterMessage || needsIntent && detail.creation?.current_mode === "plan_review" && (() => {
+    else if (revisePlanAfterMessage || needsIntent && intent.value.mode === "plan_review" && (() => {
       const turn = projectTaskConversation(result.conversation).at(-1);
       return !turn?.failure && !turn?.notices.some(notice => notice.notice === "process_unavailable") &&
         !turn?.items.some(item => item.payload.type === "creation.stage" && ["failed", "unknown"].includes(item.payload.status));
@@ -234,20 +252,20 @@ export function AgentTaskConversation({
                     {turn.items.some(item=>item.creation)?null:<TurnProcessDisclosure activities={turn.activities} live={latest && active} />}
                     {turn.items.map(item=>{
                       const payload=item.payload;
-                      if(payload.type==="assistant.reply")return <div key={item.event_id}><p>{payload.message}</p>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision}/>)}</div>;
+                      if(payload.type==="assistant.reply")return <div className="task-session-assistant-reply" key={item.event_id}><AssistantMarkdown>{payload.message}</AssistantMarkdown>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision}/>)}</div>;
                       if(payload.type==="creation.stage")return <section className="creation-stage-card" key={item.event_id} data-stage-status={payload.status}><small>{item.creation?.stage} · 第 {item.creation?.document_revision} 版 · {payload.status}</small><p>{payload.label}</p></section>;
                       if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;
                       return null;
                     })}
                     {turn.reply !== undefined || transientReply === undefined ? null : (
-                      <p className={`task-session-streaming-reply${turn.failure === undefined
+                      <div className={`task-session-streaming-reply${turn.failure === undefined
                         ? ""
                         : " task-session-streaming-reply--incomplete"}`}>
-                        {transientReply.text}
+                        <AssistantMarkdown>{transientReply.text}</AssistantMarkdown>
                         {turn.failure === undefined ? null : (
                           <small>{t("taskSession.reply.incomplete")}</small>
                         )}
-                      </p>
+                      </div>
                     )}
                     {turn.failure === undefined ? null : <TurnFailure failure={turn.failure} />}
                     {turn.notices.map((notice, noticeIndex) => (
@@ -294,17 +312,7 @@ export function AgentTaskConversation({
       )}
       <div className="agent-composer task-session-composer" role="group" aria-label={t("agent.composer.label")}>
         <div className="agent-composer__body">
-          <TaskSettingsSummary detail={detail} projectApi={api.project}>
-            {detail.creation ? <CreationIntentSettings detail={detail} value={intent.value} disabled={settingsBusy} onChange={next => {pendingIntent.current = undefined; intent.update(next);}} onExpandBudget={() => {
-              const ceiling = detail.creation_parent_allowance;
-              if (!ceiling || !detail.creation) return;
-              const request = {schema_version: 1 as const, task_session_id: detail.task_session_id,
-                operation_id: newTaskSessionOperationId(), expected_revision: detail.creation.aggregate_revision,
-                expected_allowance_version: ceiling.version, max_calls: intent.value.calls,
-                cost_policy: creationIntentAuthorization(detail, intent.value).budget.cost_policy};
-              creationApply(() => api.taskSession.creationBudgetExpand(request));
-            }}/> : null}
-          </TaskSettingsSummary>
+          <TaskSettingsSummary detail={detail} projectApi={api.project}/>
           {detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t("taskSession.modelUnknown")}</p> : null}
           {revisePlanAfterMessage ? <p role="status">{t("taskSession.planRevisionRequested")}</p> : null}
           <label className="field-label" htmlFor="task-session-message">
@@ -313,7 +321,7 @@ export function AgentTaskConversation({
               aria-label={t("taskSession.message.label")}
               disabled={composerBusy}
               id="task-session-message"
-              onChange={(event) => {pendingIntent.current = undefined; setMessage(event.currentTarget.value);}}
+              onChange={(event) => {pendingIntent.current = undefined; pendingBudget.current=undefined; setMessage(event.currentTarget.value);}}
               placeholder={t("taskSession.message.placeholder")}
               rows={4}
               value={message}
@@ -334,6 +342,7 @@ export function AgentTaskConversation({
         </div>
         <div className="agent-planning-actions">
           <div className="agent-composer-toolbar">
+            {detail.creation?<CreationIntentSettings value={intent.value} disabled={settingsBusy} onChange={next=>{pendingIntent.current=undefined;pendingBudget.current=undefined;intent.update(next);}}/>:null}
             <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>persistComposition(buildTaskComposition(selected,modelOverrides))} onValidityChange={setSelectedSkillsValid}/>
 
           </div>
@@ -384,12 +393,13 @@ function TurnProcessDisclosure({
 
 function TurnFailure({ failure }: { readonly failure: TaskConversationFailure }): React.JSX.Element {
   const { t } = useI18n();
+  const label = formatTaskConversationFailure(failure, t);
   return (
     <div className="task-session-turn-failure" role="alert">
       <strong>{t("taskSession.failure.heading")}</strong>
       <p>{t(`taskSession.failure.stage.${failure.stage}`)} · <code>{failure.code}</code></p>
-      {failure.reason === undefined ? null : <p><code>{failure.reason}</code></p>}
-      <p>{t(failure.retryable ? "taskSession.failure.retryable" : "taskSession.failure.notRetryable")}</p>
+      <p>{label.reason}</p>
+      <p>{label.action}</p>
     </div>
   );
 }
@@ -468,7 +478,7 @@ function TaskSessionPlanReview({
         <div><dt>{t("agent.review.tools")}</dt><dd>{plan.estimates.tool_calls}</dd></div>
         <div><dt>{t("agent.review.approvals")}</dt><dd>{plan.estimates.approval_points}</dd></div>
       </dl>
-      <p className="quiet-text">{budget?.cost_policy.kind==="bounded"?`${t("creation.boundedCost")}: ${budget.cost_policy.max_cost_microunits/1000000}. ${t("creation.boundedHint")}`:t("creation.unknownCost")} · {t("creation.maxCalls")}: {Math.min(budget?.max_calls??plan.budget.max_tool_calls,plan.budget.max_tool_calls)}</p>
+      <p className="quiet-text">{budget?.cost_policy.kind==="bounded"?`${t("creation.boundedCost")}: ${budget.cost_policy.max_cost_microunits/1000000}. ${t("creation.boundedHint")}`:t("creation.unknownCost")} · {t("creation.maxCalls")}: {budget?.max_calls===null?t("settings.task.unlimited"):Math.min(budget?.max_calls??plan.budget.max_tool_calls,plan.budget.max_tool_calls)}</p>
       <p className="quiet-text agent-plan-estimate-note">{t("agent.review.estimateNote")}</p>
       {!interactive ? null : (
         <div className="agent-plan-actions">

@@ -3,6 +3,7 @@ import type {
   WorkspaceFileScopeV1,
   WorkspaceGrantViewV1,
 } from "@onepix/contracts";
+import { updateWorkspacePathPermission, workspaceGrantPathPolicy } from "@onepix/agent-contracts";
 import { FolderOpen, PanelRightClose } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -102,16 +103,15 @@ function FileContextPanel({
     }
     return () => { ++grantEpoch.current; };
   }, [api, available, taskSessionId, scopeIdentity]);
-  const updateGrant = async (prefixes: string[], sourceReadRevoked?: boolean): Promise<void> => {
+  const updateGrant = async (path: string, dimension: "read" | "write", allowed: boolean): Promise<void> => {
     if (!grant || !taskSessionId || !api.updateWorkspaceGrant) return;
     const epoch = grantEpoch.current;
     const current = (): boolean => grantEpoch.current === epoch;
     setGrantBusy(true);
     setGrantFailed(false);
     try {
-      const updated = await (sourceReadRevoked === undefined
-        ? api.updateWorkspaceGrant(taskSessionId, grant.revision, prefixes, false)
-        : api.updateWorkspaceGrant(taskSessionId, grant.revision, grant.writable_prefixes, grant.revoked, sourceReadRevoked));
+      const rules = updateWorkspacePathPermission(grant.path_permissions ?? [], path, dimension, allowed);
+      const updated = await api.updateWorkspaceGrant(taskSessionId, grant.revision, grant.writable_prefixes, grant.revoked, grant.source_read_revoked, rules);
       if (current()) setGrant(updated);
     } catch {
       if (!current()) return;
@@ -168,19 +168,6 @@ function FileContextPanel({
         <p className="file-panel-state">{t("workspace.project.unavailable")}</p>
       ) : (
         <>
-          {grant && api.updateWorkspaceGrant ? (
-            <div className="workspace-file-grants">
-              <label><input type="checkbox" disabled={grantBusy} checked={!grant.source_read_revoked} onChange={event => { void updateGrant(grant.writable_prefixes, !event.target.checked); }} />{t("workspace.files.allowSourceRead")}</label>
-              <button type="button" disabled={grantBusy || !selected}
-                onClick={() => { if (selected) void updateGrant([...new Set([...grant.writable_prefixes, selected.relative_path])]); }}>
-                {t("workspace.files.grantSelected")}
-              </button>
-              <button type="button" disabled={grantBusy || grant.writable_prefixes.length === 0}
-                onClick={() => { void updateGrant([]); }}>
-                {t("workspace.files.revokeExtra")}
-              </button>
-            </div>
-          ) : null}
           {grantFailed ? <p role="alert" className="inline-error">{t("workspace.files.grantFailed")}</p> : null}
           <ProjectFileTree
             api={api}
@@ -190,6 +177,10 @@ function FileContextPanel({
             scope={scope}
             scopeRevision={scopeRevision}
             selectedNodeId={selected?.node_id}
+            permissions={grant && api.updateWorkspaceGrant ? {
+              policy: workspaceGrantPathPolicy(grant),
+              busy: grantBusy, onChange: (path, dimension, allowed) => { void updateGrant(path, dimension, allowed); },
+            } : undefined}
           />
           <ProjectFilePreview
             api={api}

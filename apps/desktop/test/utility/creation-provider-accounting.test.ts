@@ -37,7 +37,7 @@ it("charges actual wrapped calls to the admitted one-click owner and reprojects 
   expect(await wrap().generate(request,signal)).toMatchObject({response:"Observed output"});expect(dispatches).toBe(1);
   await wrap().generate({...request,correlation_id:`correlation_${"b".repeat(26)}`},signal);expect(dispatches).toBe(2);
   const admission=(await entry.originalAdmission(taskId))!,state=(await entry.sessions.get(admission.task_session_id))!;
-  expect(state.parent_allowance?.max_calls).toBe(1000);expect(state.session.confirmations).toEqual([]);expect(state.operations[0]?.provider_calls).toHaveLength(2);
+  expect(state.parent_allowance?.max_calls).toBeNull();expect(state.session.confirmations).toEqual([]);expect(state.operations[0]?.provider_calls).toHaveLength(2);
   expect(state.operations[0]?.provider_calls?.every(call=>call.status==="succeeded"&&call.result_ref?.task_id===taskId)).toBe(true);
   unknown=true;const lost={...request,correlation_id:`correlation_${"c".repeat(26)}`};await expect(wrap().generate(lost,signal)).rejects.toThrow("Original provider response lost");await expect(wrap().generate(lost,signal)).rejects.toThrow("creation_provider_outcome_unknown");expect(dispatches).toBe(3);
   await expect(wrap().generate({...request,task_id:"task_missing_run"},signal)).rejects.toThrow("creation_provider_run_missing");

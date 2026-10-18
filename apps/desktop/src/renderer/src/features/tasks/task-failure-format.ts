@@ -1,0 +1,35 @@
+import type { MessageKey } from "../../localization/catalogs.js";
+import type { Translate } from "../../localization/core.js";
+import type { TaskConversationFailure } from "./task-conversation-turns.js";
+
+const reasons: Readonly<Record<string, MessageKey>> = {
+  model_output_schema_mismatch: "taskSession.failure.reason.modelOutputInvalid",
+  model_output_invalid_json: "taskSession.failure.reason.modelOutputInvalid",
+  model_output_rejected: "taskSession.failure.reason.modelOutputRejected",
+  provider_configuration_invalid: "taskSession.failure.reason.configurationInvalid",
+  execution_model_unavailable: "taskSession.failure.reason.modelUnavailable",
+  provider_authentication_failed: "taskSession.failure.reason.authenticationFailed",
+  provider_permission_denied: "taskSession.failure.reason.permissionDenied",
+  provider_rate_limited: "taskSession.failure.reason.rateLimited",
+  provider_quota_exceeded: "taskSession.failure.reason.quotaExceeded",
+  provider_request_rejected: "taskSession.failure.reason.requestRejected",
+  provider_timeout: "taskSession.failure.reason.timeout",
+};
+
+export function formatTaskConversationFailure(
+  failure: Pick<TaskConversationFailure, "code" | "stage" | "reason" | "retryable">,
+  t: Translate,
+): { readonly reason: string; readonly action: string } {
+  let action: MessageKey = failure.retryable ? "taskSession.failure.retryable" : "taskSession.failure.notRetryable";
+  switch (failure.reason) {
+    case "model_output_schema_mismatch": case "model_output_invalid_json":
+    case "model_output_rejected": case "execution_model_unavailable": case "provider_request_rejected":
+      action = "taskSession.failure.action.changeModel"; break;
+    case "provider_configuration_invalid": case "provider_authentication_failed": case "provider_permission_denied":
+      action = "taskSession.failure.action.checkProvider"; break;
+    case "provider_rate_limited": action = "taskSession.failure.action.waitRetry"; break;
+    case "provider_quota_exceeded": action = "taskSession.failure.action.checkQuota"; break;
+  }
+  const reason = failure.reason ?? "";
+  return { reason: t(Object.hasOwn(reasons, reason) ? reasons[reason]! : "taskSession.failure.reason.unknown"), action: t(action) };
+}

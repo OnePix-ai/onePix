@@ -12,6 +12,41 @@ import * as entry from "../../src/utility/task-session/creation-entry.js";
 const roots: string[] = [];
 afterEach(async ({task}) => {for(const root of roots.splice(0)){if(task.result?.state==="fail")await cp(root,resolve("test-results/native-evidence",`creation-entry-${process.pid}-${randomUUID()}`,root.split("/").pop()!),{recursive:true});await rm(root,{recursive:true,force:true});}});
 
+it("pins a stricter explicit manual generation budget inside an unrestricted saved parent",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"manual-current-budget-"));roots.push(root);
+ const clock={now:()=>new Date("2026-10-18T00:00:00Z")},metadata=new FileTaskSessionStore(root);
+ const controller=new entry.DesktopCreationEntry({root,metadata,clock,
+  workspaces:{load:async task_id=>({schema_version:1,task_id,display_title:"Manual",output_policy:"global",created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()})},
+  snapshots:{retainForTasks:async()=>({activate:async()=>{},release:async()=>{}})},
+  tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},
+  kernel:{cancel:async()=>{},startWithAcceptance:()=>({accepted:Promise.resolve(),completion:Promise.resolve()})},
+ });
+ const request={schema_version:1 as const,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"First"}};
+ await controller.start("task_first",request);
+ const original=(await controller.originalAdmission("task_first"))!,state=(await controller.sessions.get(original.task_session_id))!;
+ state.operations[0]!.status="succeeded";state.operations[0]!.outcome={status:"succeeded",artifacts:[]};state.revision++;
+ await controller.sessions.store.save(state,state.revision-1);
+ await controller.start("task_stricter",{...request,input:{topic:"Second"}},original.task_session_id,{creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["standard"],budget:{max_calls:17,cost_policy:{kind:"unknown_allowed"}}}});
+ const next=(await controller.originalAdmission("task_stricter"))!;
+ expect(next.budget).toEqual({max_calls:17,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}});
+ expect(next.parent_allowance?.max_calls).toBeNull();
+});
+it("pins ordinary batch children to one original shared budget owner across every child",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"manual-batch-budget-"));roots.push(root);const clock={now:()=>new Date("2026-10-18T00:00:00Z")};
+ const c=new entry.DesktopCreationEntry({root,clock,metadata:new FileTaskSessionStore(root),
+  workspaces:{load:async task_id=>({schema_version:1,task_id,display_title:"Batch",output_policy:"global",created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()})},snapshots:{retainForTasks:async()=>({activate:async()=>{},release:async()=>{}})},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance:()=>({accepted:Promise.resolve(),completion:Promise.resolve()})}});
+ const request={schema_version:1 as const,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"First"}};
+ await c.start("task_batch_seed",request);const seed=(await c.originalAdmission("task_batch_seed"))!;
+ const task_session_id=`task_session_${"q".repeat(26)}`,authorization={schema_version:1 as const,execution_policy:{mode:"direct" as const},capabilities:["standard" as const],budget:{max_calls:2,cost_policy:{kind:"unknown_allowed" as const}}};
+ await c.controller.create({operation_id:"manual_batch_owner",task_session_id,kind:"manual",display_title:"Batch",output_policy:"global",scope:"global",manual_draft:{kind:"batch",max_prompt_words:100,min_prompt_words:0,n_scenes:1,narration_max_words:100,narration_min_words:0,title_prefix:"",topics:"First\nSecond\nThird"},creation_authorization:authorization,document:{...seed.document,id:"batch_work"},execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},resource_catalog_revision:0,resources:[],models:[],budget:{...authorization.budget,max_cost_microunits:0}});
+ const tasks=["task_batch_a","task_batch_b","task_batch_c"],grant=c.prepareBatchChildren(tasks,undefined,"direct","task_batch_owner",{task_session_id,creation_authorization:authorization});
+ for(const task of tasks){await c.startBatchChild(task,request,grant);expect((await c.originalAdmission(task))?.batch_budget_owner).toMatchObject({task_session_id,batch_id:"task_batch_owner"});}
+ const original=(await c.initializations.get(task_session_id))!;
+ const reserve=(call_id:string)=>c.reserveModelCall({task_session_id,call_id,kind:"batch_provider",request_digest:"a".repeat(64),model_digest:"b".repeat(64),estimated_cost:{kind:"unknown"}},original);
+ await reserve("provider_child_a");await reserve("provider_child_b");await expect(reserve("provider_child_c")).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+ expect((await c.sessions.get(task_session_id))?.model_calls).toHaveLength(2);
+});
+
 it("creates host-owned current work and metadata before the raw kernel accepts an ordinary direct facade", async () => {
   const root = await mkdtemp(join(tmpdir(), "desktop-creation-"));
   roots.push(root);

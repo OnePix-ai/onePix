@@ -276,7 +276,7 @@ export { creationParentAllowanceSchema, type CreationParentAllowanceV1, creation
 
 export { previewMediaTypeSchema, previewMediaExtensions } from "./media-ref.js";
 
-export { creationResearchActionSchema, creationResearchAuthorizationSchema, type CreationResearchAuthorizationV1 } from "./creation-research-policy.js";
+export { creatorResearchActionTimeoutMs, creationResearchActionSchema, creationResearchAuthorizationSchema, type CreationResearchAuthorizationV1 } from "./creation-research-policy.js";
 
 export { knowledgeOriginSchema, knowledgeUsageSchema, knowledgeEvidenceSourceSchema, knowledgeEvidenceSchema, knowledgeInterpretationSchema, knowledgeSourceMetadataSchema, knowledgeConclusionSchema, type KnowledgeEvidenceSource, type KnowledgeHumanReviewRef } from "./knowledge-source-metadata.js";
 

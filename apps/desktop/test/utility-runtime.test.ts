@@ -4529,6 +4529,16 @@ it("routes task.start and its explicit session binding through the trusted creat
   expect(calls).toEqual([["task_entry",PIPELINE_REQUEST,`task_session_${"a".repeat(26)}`]]);
   expect(coordinator.calls.some(call=>call.startsWith("start:"))).toBe(false);
 });
+it("forwards the explicit manual generation authorization into the trusted direct entry",async()=>{
+ const port=new FakeUtilityPort(),calls:unknown[][]=[];
+ const clock={now:()=>new Date("2026-09-08T00:00:00Z")};
+ const coordinator=new FakeCoordinator();
+ createUtilityRuntime(port,clock,{coordinator,creation:{async start(...args){calls.push(args);}}});
+ await settleBackground();
+ const creation_authorization={schema_version:1,execution_policy:{mode:"direct"},capabilities:["standard"],budget:{max_calls:17,cost_policy:{kind:"unknown_allowed"}}};
+ port.emit({input:PIPELINE_REQUEST,creation_authorization,request_id:"entry_budget",schema_version:1,task_id:"task_budget",task_session_id:`task_session_${"a".repeat(26)}`,timestamp:clock.now().toISOString(),type:"task.start"});await settleBackground();
+ expect(calls).toEqual([["task_budget",PIPELINE_REQUEST,`task_session_${"a".repeat(26)}`,{creation_authorization}]]);
+});
 it("routes direct cancellation and restart recovery through creation ownership",async()=>{
  const port=new FakeUtilityPort();const coordinator=new FakeCoordinator();const calls:string[]=[];
  const clock={now:()=>new Date("2026-09-07T00:00:00Z")};

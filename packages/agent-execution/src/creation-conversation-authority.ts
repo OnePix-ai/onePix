@@ -41,7 +41,7 @@ export function verifyCreationConversationAction(input: {
     if (continuation?.continuation_id !== action.payload.continuation_id || lane?.conversation_id !== id || digest(lane.binding) !== digest(binding) ||
         lane.active_action?.event_id !== action.event_id || lane.active_action.operation_id !== action.payload.operation_id || lane.active_decision?.event_id !== decision.event_id ||
         events.some(event => event.sequence > request.sequence && (event.payload.type === "user.message" || event.payload.type === "control.notice")) ||
-        state.revision !== binding.state_revision || digest(state.document) !== binding.work_digest || state.session.phase !== binding.phase ||
+        (state.model_calls?.length??0)<(binding.model_call_count??0)||state.revision !== binding.state_revision+(state.model_calls?.length??0)-(binding.model_call_count??0) || digest(state.document) !== binding.work_digest || state.session.phase !== binding.phase ||
         digest(state.session.pending_review ?? null) !== binding.review_digest || digest(state.session.execution_policy) !== binding.policy_digest ||
         state.document.revision !== action.document_revision || state.session.current_stage !== action.stage) throw Error("conversation_action_stale");
   }

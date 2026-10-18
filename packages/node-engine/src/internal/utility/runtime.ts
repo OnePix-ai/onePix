@@ -126,7 +126,7 @@ export interface UtilityRuntimeOptions {
     dispose(): void;
   };
   coordinator?: TaskCoordinator;
-  creation?: { start(taskId: TaskId, input: PipelineRequestV1, taskSessionId?: string): Promise<void>; cancel?(taskId:TaskId):Promise<void>; resume?(taskId:TaskId):Promise<void> };
+  creation?: { start(taskId: TaskId, input: PipelineRequestV1, taskSessionId?: string, options?:{creation_authorization?:import("@onepix/domain").CreationAuthorizationV1}): Promise<void>; cancel?(taskId:TaskId):Promise<void>; resume?(taskId:TaskId):Promise<void> };
   credentialBridge?: {
     attach(command: UtilityCommand, port: CredentialBridgeMessagePort): void;
     dispose(): void;
@@ -1174,6 +1174,8 @@ export function createUtilityRuntime(
     };
 
     const running = batchService.execute({
+      ...(command.task_session_id?{taskSessionId:command.task_session_id}:{}),
+      ...(command.creation_authorization?{creationAuthorization:command.creation_authorization}:{}),
       batchId: command.batch_id,
       childTaskIds: command.child_task_ids,
       input: command.input,
@@ -2148,7 +2150,9 @@ export function createUtilityRuntime(
             command.task_id,
             () => options.creation === undefined
               ? coordinator.start(command.task_id, command.input, { provider_invocation_scope: "direct", origin: { kind: "standalone" } })
-              : options.creation.start(command.task_id, command.input, command.task_session_id),
+              : command.creation_authorization
+                ? options.creation.start(command.task_id, command.input, command.task_session_id, {creation_authorization:command.creation_authorization})
+                : options.creation.start(command.task_id, command.input, command.task_session_id),
           );
         }
         return;
