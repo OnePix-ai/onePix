@@ -5,7 +5,7 @@ import {assertCreationAdmissionNotCancelled} from "./creation-cancellation.js";
 import { ONE_CLICK_PROVIDER_CALL_LIMIT } from "./creation-one-click-budget.js";
 import { creationAdmissionIdentity, creationAdmissionAuthorization, creationJournalEventSchema } from "@onepix/agent-contracts";
 import { FileWorkspaceOwnerStore } from "@onepix/persistence";
-import { creationStyleBindings, creationStyleBindingsFromIntent, requireResolvedCreationSelections, type CreationResourceBoundary, type CreationResolvedResources } from "./creation-resources.js";
+import { creationStyleBindings, creationStyleBindingsFromIntent, rebindCreationStyles, requireResolvedCreationSelections, type CreationResourceBoundary, type CreationResolvedResources } from "./creation-resources.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import type { DesktopCompletedCompositionPublication } from "../composition/completed-publication.js";
 import { creationCompositionOutputSchema, isCreationCompositionPipeline } from "@onepix/pipelines/creation-composition";
@@ -117,7 +117,8 @@ export class DesktopCreationEntry {
         const metadata=await d.metadata.get(admission.task_session_id),state=await this.sessions.get(admission.task_session_id);
         if(!metadata||!state)throw Error("creation_preparation_original_missing");
         const resolved=await d.resources?.resolve(metadata,{purpose:"selection",original:state.session,stage:state.session.current_stage,admissionOperationId:admission.operation_id,signal});
-        if(originalDigest(creationStyleBindings(resolved?.pages??[],resolved?.stylePins,resolved?.styleRoot))!==originalDigest(admission.document.resource_bindings))throw Error("creation_preparation_binding_mismatch");
+        const admittedStyles=admission.document.resource_bindings.filter(binding=>binding.ref.kind==="style");
+        if(originalDigest(creationStyleBindings(resolved?.pages??[],resolved?.stylePins,resolved?.styleRoot))!==originalDigest(admittedStyles))throw Error("creation_preparation_binding_mismatch");
         const check=async()=>{signal.throwIfAborted();if(await this.cancelled(admission))throw Error("creation_cancelled_before_dispatch");await d.resources?.recheck?.(metadata,{admissionOperationId:admission.operation_id,signal});signal.throwIfAborted();if(await this.cancelled(admission))throw Error("creation_cancelled_before_dispatch");};
         await check();return check;
       }},
@@ -814,6 +815,12 @@ export class DesktopCreationEntry {
       const prior = existing.receipts.find(receipt => receipt.operation_id === generationOperation);
       if (prior && existing.document.revision !== prior.document_revision) throw Error("creation_generation_work_changed");
       if (prior && (existing.session.execution_policy.mode !== "direct" || existing.session.execution_policy.submitted_input_revision !== prior.document_revision)) throw Error("creation_generation_policy_changed");
+      const styleDocument = observed ? rebindCreationStyles(document, {
+        pages: [], diagnostics: [],
+        stylePins: this.observedStyles(observed).flatMap(binding => [binding.ref, ...(binding.dependencies ?? [])]),
+        ...(observed.style_root ? { styleRoot: observed.style_root } : {}),
+        ...(observed.style_selection ? { styleSelection: observed.style_selection } : {}),
+      }) : resolved ? rebindCreationStyles(document, resolved) : undefined;
       const receipt = await this.sessions.beginDirectGeneration({
         schema_version: 1,
         task_session_id,
@@ -821,7 +828,11 @@ export class DesktopCreationEntry {
         operation_id: generationOperation,
         task_id: taskId,
         request_digest: hash(request),
-        document_revision: prior ? prior.document_revision - 1 : existing.document.revision
+        document_revision: prior ? prior.document_revision - 1 : existing.document.revision,
+        ...(styleDocument ? { style: {
+          bindings: styleDocument.resource_bindings,
+          ...(styleDocument.style_selection ? { selection: styleDocument.style_selection } : {}),
+        } } : {}),
       }, () => checkCreationCommitAdmission(this.recoveryAdmission()));
       const current = await this.sessions.get(task_session_id);
       if (!current || current.document.revision !== receipt.document_revision) throw Error("creation_generation_work_changed");

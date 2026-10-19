@@ -57,7 +57,8 @@ export function creationStyleBindingsFromIntent(intent:CreationResourceSelection
 }
 export function creationStyleBindingsCoverIntent(actual:CreationDocumentV1["resource_bindings"],intent:CreationResourceSelectionIntent):boolean {
  const expected=creationStyleBindingsFromIntent(intent);
- return actual.length===expected.length&&expected.every(binding=>actual.some(value=>!value.target_shot_id&&sameResourceRevision(value.ref,binding.ref)&&(binding.dependencies??[]).every(ref=>value.dependencies?.some(pin=>sameResourceRevision(pin,ref)))));
+ const styles=actual.filter(binding=>binding.ref.kind==="style");
+ return styles.length===expected.length&&expected.every(binding=>styles.some(value=>!value.target_shot_id&&sameResourceRevision(value.ref,binding.ref)&&(binding.dependencies??[]).every(ref=>value.dependencies?.some(pin=>sameResourceRevision(pin,ref)))));
 }
 /** A fresh style choice replaces the previous resolved components atomically with its root. */
 export function rebindCreationStyles(document:CreationDocumentV1, ready:CreationResolvedResources):CreationDocumentV1 {

@@ -292,8 +292,15 @@ export class CreationSessionService {
     return this.mutate("begin_direct_generation", input, state => {
       if (state.session.execution_policy.mode !== "direct") throw new CreationSessionError("AUTHORIZATION_DENIED");
       if (state.document.revision !== input.document_revision) throw new CreationSessionError("REVISION_CONFLICT");
-      const { continuity: _continuity, ...original } = state.document;
-      replaceDocument(state, creationDocumentSchema.parse({ ...original, revision: original.revision + 1, shots: [], timeline: { clips: [] }, audio_tracks: [], resource_bindings: original.resource_bindings.filter(binding => binding.target_shot_id === undefined) }));
+      const { continuity: _continuity, style_selection: previousSelection, ...original } = state.document;
+      const selection = input.style ? input.style.selection : previousSelection;
+      const bindings = original.resource_bindings.filter(binding => binding.target_shot_id === undefined &&
+        (input.style === undefined || binding.ref.kind !== "style"));
+      replaceDocument(state, creationDocumentSchema.parse({
+        ...original, revision: original.revision + 1, shots: [], timeline: { clips: [] }, audio_tracks: [],
+        resource_bindings: [...bindings, ...(input.style?.bindings ?? [])],
+        ...(selection ? { style_selection: selection } : {}),
+      }));
       state.session.current_stage = "brief";
       state.session.execution_policy = { schema_version: 1, mode: "direct", submitted_input_revision: state.document.revision };
       delete state.production_phase;

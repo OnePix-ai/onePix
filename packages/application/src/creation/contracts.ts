@@ -232,7 +232,18 @@ export const setCreationPolicyInputSchema = z.object({
   execution_policy: executionPolicySchema
 }).strict();
 export const creationHistoryInputSchema = z.object({...common, document_revision: revision.optional()}).strict();
-export const beginDirectGenerationInputSchema = z.object({ ...common, schema_version: z.literal(1), task_id: taskIdSchema, request_digest: z.string().regex(/^[a-f0-9]{64}$/u), document_revision: revision }).strict();
+export const beginDirectGenerationInputSchema = z.object({
+  ...common,
+  schema_version: z.literal(1),
+  task_id: taskIdSchema,
+  request_digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  document_revision: revision,
+  style: z.object({
+    bindings: creationDocumentSchema.shape.resource_bindings.refine(bindings =>
+      bindings.every(binding => binding.ref.kind === "style" && binding.target_shot_id === undefined)),
+    selection: creationDocumentSchema.shape.style_selection,
+  }).strict().optional(),
+}).strict();
 export type CreationStateV1 = z.infer<typeof creationStateSchema>;
 export type CreationSessionV1 = z.infer<typeof creationSessionSchema>;
 export type CreationMutationReceiptV1 = z.infer<typeof creationMutationReceiptSchema>;

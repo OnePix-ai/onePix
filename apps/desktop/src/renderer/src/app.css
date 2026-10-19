@@ -2484,6 +2484,12 @@ h4 {
   resize: vertical;
 }
 
+.new-agent-task-composer .field-label textarea,
+.agent-planning-workspace:not(.agent-planning-workspace--conversation) .agent-composer .field-label textarea {
+  height: 180px;
+  max-height: 320px;
+}
+
 .agent-composer textarea:focus {
   box-shadow: none;
   outline: none;

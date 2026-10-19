@@ -1,10 +1,20 @@
 import { expect, it } from "vitest";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
-import { rebindCreationStyles, retainedCreationStyleRoot, resolveCreationStylePins } from "../../src/utility/task-session/creation-resources.js";
+import { creationStyleBindingsCoverIntent, rebindCreationStyles, retainedCreationStyleRoot, resolveCreationStylePins } from "../../src/utility/task-session/creation-resources.js";
 import type { StyleSelection, TaskSessionV1 } from "@onepix/domain";
 const ref=(id:string)=>({kind:"style" as const,id,scope:{kind:"global" as const},revision:0,digest:"a".repeat(64)});
 const previous:StyleSelection={schema_version:1,preset:ref("old"),components:{layout:ref("old.layout"),brand:ref("old.brand"),art:null,camera:null}};
 const metadata={agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}} as unknown as TaskSessionV1;
+it("checks global style intent independently of retained non-style bindings",()=>{
+ const style=ref("preset"),dependency=ref("preset.layout");
+ const intent={schema_version:1 as const,choices:[],rendering_fallback:null,style_root:style,style_pins:[style,dependency]};
+ const bindings=[{ref:{...ref("source"),kind:"knowledge" as const}},{ref:style,dependencies:[dependency]}];
+ expect(creationStyleBindingsCoverIntent(bindings,intent)).toBe(true);
+ expect(creationStyleBindingsCoverIntent([{ref:style}],intent)).toBe(false);
+ expect(creationStyleBindingsCoverIntent([...bindings,{ref:ref("unexpected")}],intent)).toBe(false);
+ expect(creationStyleBindingsCoverIntent([{ref:style,dependencies:[dependency],target_shot_id:"shot_1"}],intent)).toBe(false);
+ expect(creationStyleBindingsCoverIntent([...bindings,{ref:style,dependencies:[dependency],target_shot_id:"shot_1"}],intent)).toBe(false);
+});
 it("replaces pinned components when a new preset is selected",()=>{
  const document={...creationFixture(),resource_bindings:[{ref:ref("old")}],style_selection:previous};
  const selection:StyleSelection={schema_version:1,preset:ref("new"),components:{layout:ref("new.layout"),brand:ref("new.brand"),art:null,camera:null}};

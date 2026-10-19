@@ -11,7 +11,7 @@ import { _electron, type ElectronApplication, type Page } from "@playwright/test
 import react from "@vitejs/plugin-react";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
-import { defaultRenderStyleIntent, defaultRenderStyleSpec, styleProfileBodySchema } from "@onepix/domain";
+import { defaultRenderStyleIntent, defaultRenderStyleSpec, defaultTaskCreationDraft, styleProfileBodySchema } from "@onepix/domain";
 import { describeResource, skillResourceBodySchema } from "@onepix/library-management";
 import { resourceDescriptor } from "./task-resource-fixtures.js";
 import { agentCurrentSessionValueSchema, taskResourceResultSchema, taskSessionDetailViewSchema, taskSessionPageViewSchema } from "@onepix/contracts";
@@ -649,7 +649,7 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
-  it.each(["new task", "conversation"] as const)("keeps the unfocused $0 composer textarea outlined in both themes", async (surface) => {
+  it.each(["new task", "conversation"] as const)("keeps the unfocused $0 composer outlined with room for an initial brief", async (surface) => {
     let runtime: LayoutRuntime | undefined;
     try {
       runtime = await launchRuntime(900, 600, true, conversationLayoutDetail(), true);
@@ -669,10 +669,31 @@ describe("onePix renderer Electron layout fixture", () => {
             style: style.borderTopStyle,
             color: style.borderTopColor,
             height: input.getBoundingClientRect().height,
+            writingHeight: input.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+            lineHeight: parseFloat(style.lineHeight),
           };
         });
-        expect(border).toEqual({ focused: false, width: "1px", style: "solid", color, height: 64 });
+        expect(border).toEqual(expect.objectContaining({ focused: false, width: "1px", style: "solid", color }));
+        if (surface === "new task") expect(border.writingHeight / border.lineHeight).toBeGreaterThanOrEqual(7);
+        else expect(border.height).toBe(64);
       }
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it("keeps an existing manual task's conversation compact when editing", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      const detail = { ...conversationLayoutDetail(), kind: "manual", phase: "idle", manual_draft: defaultTaskCreationDraft("script") };
+      runtime = await launchRuntime(900, 600, true, detail, true);
+      const { page } = runtime;
+      await page.getByRole("button", { exact: true, name: detail.display_title }).click();
+      await page.getByRole("button", { exact: true, name: "Edit and generate again" }).click();
+      await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
+      const textarea = page.locator(".new-task-workspace .task-session-composer textarea");
+      await textarea.waitFor();
+      expect(await textarea.evaluate(input => input.getBoundingClientRect().height)).toBe(64);
     } finally {
       await closeRuntime(runtime);
     }

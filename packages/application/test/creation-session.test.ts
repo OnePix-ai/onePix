@@ -10,6 +10,7 @@ import {
   creationStateSchema,
   type CreationStateV1,
   type CreationSessionStore,
+  type BeginDirectGenerationInput,
 } from "../src/creation/index.js";
 import { creationFixture } from "./creation-fixture.js";
 export const id = `task_session_${"a".repeat(26)}`;
@@ -75,8 +76,31 @@ async function setup(policy?: ExecutionPolicyV1) {
 }
 describe("new direct generation", () => {
   const request = { ...command(0, "new_direct_generation"), schema_version: 1 as const, task_id: "task_new_generation", request_digest: "a".repeat(64), document_revision: 0 };
-  const begin = (service: CreationSessionService, input: typeof request) =>
-    (service as unknown as { beginDirectGeneration(input: typeof request): Promise<unknown> }).beginDirectGeneration(input);
+  const begin = (service: CreationSessionService, input: BeginDirectGenerationInput) =>
+    service.beginDirectGeneration(input);
+  it("replaces the new generation's style closure without retaining obsolete dependencies or changing source history", async () => {
+    const { service, store } = await setup({ schema_version: 1, mode: "direct", submitted_input_revision: 0 });
+    const ref = { kind: "style" as const, id: "neutral_style", scope: { kind: "global" as const }, revision: 1, digest: "d".repeat(64) };
+    const obsolete = { ...ref, id: "obsolete_layout", revision: 0, digest: "e".repeat(64) };
+    const knowledge = { ref: { ...ref, kind: "knowledge" as const, id: "source_knowledge" } };
+    const original = (await service.get(id))!.document;
+    original.resource_bindings = [{ ref, dependencies: [obsolete] }, knowledge];
+    original.style_selection = { schema_version: 1, preset: ref };
+    store.state!.document = creationDocumentSchema.parse(original);
+    store.documents.set(0, creationDocumentSchema.parse(original));
+    const next = { ...request, style: { bindings: [{ ref }], selection: { schema_version: 1 as const, preset: ref } } };
+
+    const receipt = await begin(service, next);
+    const state = (await service.get(id))!;
+    expect(state.document.resource_bindings).toEqual([knowledge, { ref }]);
+    expect(state.document.style_selection).toEqual(next.style.selection);
+    expect(state.document.revision).toBe(1);
+    expect(state.session.execution_policy).toEqual({ schema_version: 1, mode: "direct", submitted_input_revision: 1 });
+    expect(await store.getDocument(id, 0)).toEqual(original);
+    expect(await begin(service, next)).toEqual(receipt);
+    await expect(begin(service, { ...next, style: { ...next.style, bindings: [{ ref, dependencies: [obsolete] }] } }))
+      .rejects.toMatchObject({ code: "OPERATION_ID_REUSED" });
+  });
   it("starts a fresh editable version while preserving the original work and immutable source history", async () => {
     const { service, store } = await setup({ schema_version: 1, mode: "direct", submitted_input_revision: 0 });
     const original = (await service.get(id))!.document;
