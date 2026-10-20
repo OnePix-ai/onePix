@@ -10,7 +10,7 @@ import { resolveAssetShotStrategy } from "./asset-shot-strategy.js";
 
 const id=z.string().min(1).max(128);
 export const productionPhaseDraftSchema=z.object({
- schema_version:z.literal(1),task_id:taskIdSchema,pipeline_id:z.enum(["standard","asset-based"]),context:z.record(z.string(),z.json()),
+ schema_version:z.literal(1),task_id:taskIdSchema,pipeline_id:z.enum(["standard","asset-based","short-drama"]),context:z.record(z.string(),z.json()),
  title:z.string(),objective:z.string(),output:outputSpecSchema,narration_requested:z.boolean(),
  shots:z.array(z.object({id,narration:creationShotNarrationSchema.optional(),text:z.string(),duration_frames:z.number().int().positive().max(3600),visual_prompt:z.string().optional(),source_in_frame:z.number().int().nonnegative().optional(),visual_motion:creationVisualMotionSchema.optional(),source_audio:z.object({gain:z.number().min(0).max(4),locked:z.boolean()}).strict().optional(),
   source:z.union([z.object({kind:z.literal("task-resource"),ref:resourceRefSchema}).strict(),z.object({kind:z.literal("specialized-output"),artifact:artifactRefSchema}).strict(),creationWorkSourceSelectorSchema]).optional(),

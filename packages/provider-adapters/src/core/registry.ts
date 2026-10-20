@@ -62,6 +62,7 @@ export interface ProviderAdapterRegistration {
   readonly descriptor: ProviderDescriptor;
   readonly workflow_reference_inputs?:Readonly<Record<string,WorkflowReferenceInputs>>;
   readonly production_capabilities?:Readonly<Record<string,ProductionCapabilityV1>>;
+  readonly production_workflow_capabilities?:Readonly<Record<string,ProductionCapabilityV1>>;
   readonly image_configurations?:Readonly<Record<string,ImageGenerationConstraints>>;
   readonly speech_configurations?:Readonly<Record<string,SpeechConfiguration>>;
   readonly directMediaBindings?: readonly DirectMediaModelBinding[];
@@ -127,6 +128,7 @@ export interface ImmutableProviderRegistrySnapshotOptions {
 
 interface FrozenRegistration {
   readonly production_capabilities:Readonly<Record<string,ProductionCapabilityV1>>;
+  readonly production_workflow_capabilities:Readonly<Record<string,ProductionCapabilityV1>>;
   readonly workflow_reference_inputs:Readonly<Record<string,WorkflowReferenceInputs>>;
   readonly image_configurations:Readonly<Record<string,ImageGenerationConstraints>>;
   readonly speech_configurations:Readonly<Record<string,SpeechConfiguration>>;
@@ -401,7 +403,8 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   productionCapabilities(selection:CapabilitySelection,capability:"image"|"video"|"speech"){return this.#productionCapabilities("direct",selection,capability);}
   #productionCapabilities(scope:ProviderInvocationScope,selection:CapabilitySelection,capability:"image"|"video"|"speech"):ProductionCapabilityV1|undefined{
     this.#assertUsable();const resolved=this.#resolve(scope,selection),factory=capability==="image"?resolved?.registration.createImage:capability==="video"?resolved?.registration.createVideo:resolved?.registration.createSpeech;
-    if(selection.workflow_id||!canResolveCapability(resolved,capability,factory))throw unavailable(selection,resolved);
+    if(selection.workflow_id){const workflow=this.#workflows[workflowKey(selection.profile_id,selection.model_id,selection.workflow_id)];if(!canResolveWorkflow(workflow)||!this.#allows(scope,workflow.profile.profile_id))throw unavailable(selection,resolved);const characterized=workflow.registration.production_workflow_capabilities[selection.workflow_id];return characterized?.capability===capability?characterized:undefined;}
+    if(!canResolveCapability(resolved,capability,factory))throw unavailable(selection,resolved);
     const descriptor=resolved.registration.production_capabilities[resolved.model.model_id];if(descriptor?.capability===capability)return descriptor;
     const speech=capability==="speech"?resolved.registration.speech_configurations[resolved.model.model_id]:undefined;if(!speech)return undefined;
     return productionCapabilitySchema.parse({schema_version:1,mapping_version:"production-routes-1",adapter:resolved.model.adapter,model_id:resolved.model.model_id,model_version:resolved.model.version,capability:"speech",routes:[{id:"speech",subjects:["human","animal","object","scene","other"],inputs:speech.reference_audio?[{role:"reference_audio",min:0,max:1,media_types:["audio/wav","audio/mpeg","audio/mp4"],max_bytes:16*1024*1024,streaming:false}]:[],max_total_bytes:16*1024*1024,reference_derivation:false,lip_sync:"none",duration_seconds:[],voices:speech.voice_ids??[],custom_voice_ids:speech.custom_voice_id_allowed}]});
@@ -858,6 +861,14 @@ function createRegistrations(
       workflow_reference_inputs[workflowId]=freezeValue(proof) as WorkflowReferenceInputs;
     }
     Object.freeze(workflow_reference_inputs);
+    const production_workflow_capabilities=Object.create(null) as Record<string,ProductionCapabilityV1>;
+    for(const [workflowId,raw]of Object.entries(registration.production_workflow_capabilities??{})){
+      const value=productionCapabilitySchema.parse(raw),matches=Object.values(workflows).filter(workflow=>workflow.workflow_id===workflowId),workflow=matches[0],references=workflow_reference_inputs[workflowId],binding=value.workflow_binding,model=models[value.model_id];
+      if(matches.length!==1||!workflow||!model||value.capability!=="video"||!workflow.capabilities.includes("video")||!sameAdapter(value.adapter,workflow.adapter)||value.model_id!==workflow.model_id||value.model_version!==model.version||!binding||binding.workflow_id!==workflowId||binding.workflow_digest!==workflow.digest||references?.workflow_digest!==workflow.digest||references.inputs.length!==2||binding.inputs.length!==2||new Set(binding.inputs.map(slot=>slot.role)).size!==2||new Set(binding.inputs.map(slot=>slot.parameter)).size!==2)throw invalidConfiguration();
+      if(binding.inputs.some((slot,index)=>{const original=references.inputs[index];return !original||slot.parameter!==original.parameter||slot.source!==original.source||!original.required||original.media_kind!==(slot.role==="source_video"?"video":"audio");})||value.routes.some(route=>route.lip_sync!=="video-driving-audio"||route.inputs.length!==2||route.inputs.some(port=>!["source_video","driving_audio"].includes(port.role)||port.min!==1||port.max!==1)))throw invalidConfiguration();
+      production_workflow_capabilities[workflowId]=freezeValue(value) as ProductionCapabilityV1;
+    }Object.freeze(production_workflow_capabilities);
+
     const directMediaBindings = Object.create(null) as Record<string, DirectMediaModelBinding>;
     for (const rawBinding of registration.directMediaBindings ?? []) {
       const binding = verifyDirectMediaModelBinding(rawBinding);
@@ -886,6 +897,7 @@ function createRegistrations(
     registrations[profileId] = Object.freeze({
       workflow_reference_inputs,
       production_capabilities,
+      production_workflow_capabilities,
       image_configurations,
       speech_configurations,
       connection,

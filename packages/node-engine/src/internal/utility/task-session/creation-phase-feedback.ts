@@ -99,7 +99,8 @@ export class DesktopCreationPhaseFeedback {
   if(input.capability!=="speech"&&input.capability!=="workflow")throw Error("production_phase_voice_capability_unavailable");
   const plan=await this.verifyProduction(parent,state,"live",signal),sealed=await readSealedProductionPlan(this.options.phase,parent.task_id,signal);
   if(!same(plan,sealed.plan))throw Error("production_phase_voice_plan_changed");
-  await verifyPipelineSpeechRequest({task_id:parent.task_id,pipeline_id:plan.effective.pipeline_id,original:requireVideoCreationDocument(parent.document),plan,checkpoint:sealed.checkpoint,request:input.request,configuration:input.speech_configuration,workflow_reference_inputs:input.workflow_reference_inputs,verifySource:(proof,active)=>new DesktopPipelineSourceOwner(this.options.phase).verifyGenerationSource(proof,{task_id:parent.task_id,pipeline_id:plan.effective.pipeline_id,request_digest:parent.input_digest},active)},signal);
+  const pipeline_id=plan.effective.pipeline_id;if(pipeline_id==="short-drama")throw Error("production_phase_drama_voice_authority_required");
+  await verifyPipelineSpeechRequest({task_id:parent.task_id,pipeline_id,original:requireVideoCreationDocument(parent.document),plan,checkpoint:sealed.checkpoint,request:input.request,configuration:input.speech_configuration,workflow_reference_inputs:input.workflow_reference_inputs,verifySource:(proof,active)=>new DesktopPipelineSourceOwner(this.options.phase).verifyGenerationSource(proof,{task_id:parent.task_id,pipeline_id,request_digest:parent.input_digest},active)},signal);
   await this.verifyProduction(parent,state,"live",signal);
  }
  /** Shared read-only fence for provider dispatch and original terminal adoption. */

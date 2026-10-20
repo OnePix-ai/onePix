@@ -18,7 +18,8 @@ import type {AcceptedVideoRecovery} from "../provider/host.js";
 import type {ArtifactStore} from "@onepix/application";
 import type {StandardArtifactManifestRegistry} from "../standard/media-service.js";
 import {speechArtifactRecordCandidates} from "../speech/artifact-record.js";
-export interface CreationProviderAccountingOptions {entry:()=>DesktopCreationEntry;resources:TaskResourceStore;recovery?:Pick<CreationProviderRecovery,"prepareCall">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
+export interface CreationProductionRequestAuthority {verifyRequest(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;}
+export interface CreationProviderAccountingOptions {entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const requestOwner=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256),selection:z.object({profile_id:z.string(),provider_id:z.string(),model_id:z.string(),workflow_id:z.string().optional()}).strict()});
@@ -57,6 +58,10 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   if(!admission.provider_snapshot||admission.provider_snapshot.id!==input.snapshot.snapshot_id||admission.provider_snapshot.digest!==snapshotDigest)throw Error("creation_provider_snapshot_changed");
   const profiles=input.snapshot.profiles.filter(profile=>profile.enabled&&profile.profile_id===request.selection.profile_id&&profile.provider_id===request.selection.provider_id);
   if(profiles.length!==1||!profiles[0]!.models.some(model=>model.model_id===request.selection.model_id&&model.verified&&model.capabilities.some(cap=>cap===input.capability)))throw Error("creation_provider_selection_invalid");
+  if(["short-drama","asset-preparation"].includes(admission.request.pipeline_id)){
+   const current=await entry.sessions.get(admission.task_session_id);if(!current||!options.production)throw Error("creation_production_request_authority_missing");
+   await options.production.verifyRequest(admission,current,input,signal);signal.throwIfAborted();
+  }
   const defaults=input.snapshot.defaults as Readonly<Record<string,unknown>>;
   const standard=admission.request.pipeline_id==="standard"?standardInputSchema.safeParse(admission.request.input):undefined;
   const visual=standard?.success?standard.data.visual:undefined;

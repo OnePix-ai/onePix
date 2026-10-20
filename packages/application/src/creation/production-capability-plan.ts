@@ -13,12 +13,12 @@ export function compileProductionCapabilityPlan(raw:unknown):ProductionCapabilit
  const input=productionCapabilityInputSchema.parse(raw);if(new Set(input.requirements.map(node=>node.id)).size!==input.requirements.length)throw Error("production_node_identity_conflict");
  const nodes=input.requirements.map(node=>{
   const capability=node.purpose==="speech"?"speech":node.purpose==="shot-video"?"video":"image";
-  const candidates=input.capabilities.filter(row=>sameSelection(row.selection,node.selection)&&row.descriptor.capability===capability);if(candidates.length!==1||node.selection.workflow_id)throw Error("production_capability_unavailable");
-  const descriptor=candidates[0]!.descriptor,route=descriptor.routes.find(value=>value.id===node.route_id);if(!route||descriptor.model_id!==node.selection.model_id)throw Error("production_route_unavailable");
+  const candidates=input.capabilities.filter(row=>sameSelection(row.selection,node.selection)&&row.descriptor.capability===capability);if(candidates.length!==1)throw Error("production_capability_unavailable");
+  const descriptor=candidates[0]!.descriptor;if(node.selection.workflow_id!==descriptor.workflow_binding?.workflow_id)throw Error("production_workflow_binding_unavailable");const route=descriptor.routes.find(value=>value.id===node.route_id);if(!route||descriptor.model_id!==node.selection.model_id)throw Error("production_route_unavailable");
   if(node.subjects.some(subject=>!route.subjects.includes(subject)))throw Error("production_subject_unavailable");
   if(node.requires_reference_derivation&&(!route.reference_derivation||node.reference_count===0))throw Error("production_reference_derivation");
   const image=route.inputs.find(input=>input.role===(capability==="image"?"reference_image":"first_frame"));if(node.reference_count>(image?.max??0)||node.reference_count<(image?.min??0))throw Error("production_reference_capacity");
-  if(node.lip_sync&&(route.lip_sync!=="first-frame-driving-audio"||node.subjects.length!==1||node.subjects[0]!=="human"))throw Error("production_lip_sync_unavailable");
+  if(node.lip_sync&&(!["first-frame-driving-audio","video-driving-audio"].includes(route.lip_sync)||node.subjects.length!==1||node.subjects[0]!=="human"))throw Error("production_lip_sync_unavailable");
   if(node.duration_seconds!==undefined&&!route.duration_seconds.includes(node.duration_seconds))throw Error("production_duration_unavailable");
   if(capability==="speech"&&(!node.voice_id||!route.custom_voice_ids&&!route.voices?.includes(node.voice_id)))throw Error("production_voice_unavailable");
   if(node.media.filter(media=>media.role===(capability==="image"?"reference_image":"first_frame")).length>node.reference_count)throw Error("production_reference_count_mismatch");

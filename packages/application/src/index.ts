@@ -374,3 +374,5 @@ export {dialogueDrivingAudioInputSchema,dialogueDrivingAudioReceiptSchema,type D
 export {compileProductionReferences,productionAssetViewNodeId,productionReferenceInputSchema,productionPackageInputSchema,productionValueDigest,productionByteDigest,type ProductionReferenceInputV1} from "./creation/production-references.js";
 export {sealProductionSnapshot,productionSnapshotInputSchema,type ProductionSnapshotInputV1} from "./creation/production-snapshot.js";
 export {diffProductionDependencies,type ProductionImpactV1} from "./creation/production-dependencies.js";
+
+export {DramaVideoService,dramaVideoInputSchema,dramaVideoReceiptSchema,dramaVideoBundleSchema,dramaVideoPreparedInputsSchema,type DramaVideoPort,type DramaVideoPorts,type DramaVideoInputV1,type DramaVideoReceiptV1,type DramaVideoBundleV1,type DramaVideoPreparedInputsV1,type DramaVideoRequestV1} from "./creation/drama-video.js";

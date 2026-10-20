@@ -1,9 +1,9 @@
+import {collectOriginalWorkflow as collectWorkflow,invokeTalkingVideo} from "../media/talking-video.js";
 import { createHash } from "node:crypto";
 
 import {
 
   type ArtifactStore,
-  type PipelineStepRuntime,
 } from "@onepix/application";
 import {
   artifactRecordSchema,
@@ -19,7 +19,6 @@ import {
   textGenerationRequestSchema,
   textGenerationResultSchema,
   videoGenerationRequestSchema,
-  workflowSubmissionSchema,
   workflowSubmitRequestSchema,
   type ProviderRegistryLease,
   type TextGenerationPort,
@@ -324,7 +323,7 @@ function createAssets(
       const selection = request.selection;
       let source: ArtifactRef;
       if (selection.workflow_id === undefined) {
-        const publication = await standard.assets.generateVideo(
+        const publication = await invokeTalkingVideo({kind:"direct",request:
           videoGenerationRequestSchema.parse({
             correlation_id: dependencies.ids.nextCorrelationId(),
             height: 1_920,
@@ -337,9 +336,7 @@ function createAssets(
             selection,
             task_id: request.task_id,
             width: 1_080,
-          }),
-          signal,
-        );
+          })},standard,signal,runtime);
         source = publication.artifact;
       } else {
         const workflow = workflowSubmitRequestSchema.parse({
@@ -356,14 +353,7 @@ function createAssets(
           selection,
           task_id: request.task_id,
         });
-        source = (await collectWorkflow(
-          "digital-human.video",
-          workflow,
-          await workflowDescriptor("video", selection, standard, signal),
-          standard,
-          signal,
-          runtime,
-        )).artifact;
+        source = (await invokeTalkingVideo({kind:"workflow",key:"digital-human.video",request:workflow,descriptor:await workflowDescriptor("video",selection,standard,signal)},standard,signal,runtime)).artifact;
       }
       const publication = await republish(
         source,
@@ -408,46 +398,6 @@ async function workflowDescriptor(
   );
   if (descriptor.execution !== "workflow") throw productionFailure;
   return descriptor;
-}
-
-async function collectWorkflow(
-  key: string,
-  request: ReturnType<typeof workflowSubmitRequestSchema.parse>,
-  descriptor: Extract<StandardCapabilityDescriptor, { readonly execution: "workflow" }>,
-  standard: StandardServices,
-  signal: AbortSignal,
-  runtime: PipelineStepRuntime,
-) {
-  let externalRef = runtime.externalTaskRef(key);
-  let register = false;
-  if (externalRef === undefined) {
-    const submission = workflowSubmissionSchema.parse(
-      await standard.assets.submitWorkflow(request, signal),
-    );
-    if (
-      submission.adapter.id !== descriptor.adapter.id ||
-      submission.adapter.version !== descriptor.adapter.version
-    ) {
-      throw productionFailure;
-    }
-    externalRef = submission.external_task_ref;
-    register = true;
-  }
-  try {
-    if (register) await runtime.registerExternalTaskRef(key, externalRef);
-    return await standard.assets.collectWorkflow({
-      external_task_ref: externalRef,
-      request,
-    }, signal);
-  } catch (error) {
-    if (signal.aborted && descriptor.supports_cancel) {
-      await standard.assets.cancelWorkflow({
-        external_task_ref: externalRef,
-        request,
-      }, AbortSignal.timeout(5_000)).catch(() => undefined);
-    }
-    throw error;
-  }
 }
 
 async function republishImage(

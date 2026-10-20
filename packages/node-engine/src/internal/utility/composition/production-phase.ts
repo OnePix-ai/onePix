@@ -48,12 +48,13 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
   const checkpoint=await this.options.checkpoints.load(raw.task_id);
   if(!checkpoint?.original_request||checkpoint.completed_stage!=="initialize_storyboard"||checkpoint.next_stage!=="prepare_production"||!same(checkpoint.context,raw.context))throw Error("production_phase_exact_checkpoint_required");
   const input=productionPhaseDraftSchema.parse(raw),request=pipelineRequestSchema.parse(checkpoint.original_request);
-  if(checkpoint.request_sha256!==compositionDigest(request)||request.pipeline_id!==input.pipeline_id||!same(request.input,checkpoint.context.input))throw Error("production_phase_original_request_mismatch");
-  const context=input.pipeline_id==="standard"?standardContextSchema.parse(checkpoint.context):assetBasedContextSchema.parse(checkpoint.context);
-  if(!same(input,pipelineProductionDraft(input.pipeline_id,context)))throw Error("production_phase_canonical_input_mismatch");
+  const pipeline_id=input.pipeline_id;if(pipeline_id==="short-drama")throw Error("production_phase_drama_host_required");
+  if(checkpoint.request_sha256!==compositionDigest(request)||request.pipeline_id!==pipeline_id||!same(request.input,checkpoint.context.input))throw Error("production_phase_original_request_mismatch");
+  const context=pipeline_id==="standard"?standardContextSchema.parse(checkpoint.context):assetBasedContextSchema.parse(checkpoint.context);
+  if(!same(input,pipelineProductionDraft(pipeline_id,context)))throw Error("production_phase_canonical_input_mismatch");
   const policy=productionPhasePolicySchema.parse(context.input.production_phase);
   const run=await this.options.tasks.loadRun(input.task_id);
-  if(!run||run.status!=="running"||!run.origin||run.pipeline_id!==input.pipeline_id)throw Error("production_phase_original_run_missing");
+  if(!run||run.status!=="running"||!run.origin||run.pipeline_id!==pipeline_id)throw Error("production_phase_original_run_missing");
   const identity=pipelineRunCompositionIdentitySchema.parse({task_id:run.task_id,created_at:run.created_at,pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version,provider_invocation_scope:run.provider_invocation_scope,origin:run.origin});
   const path=join(await realpath(this.options.tasksRoot),run.task_id),[resolved,stat,workspace]=await Promise.all([realpath(path),lstat(path),this.options.workspaces.load(run.task_id)]);
   if(!workspace||resolved!==path||!stat.isDirectory()||stat.isSymbolicLink())throw Error("production_phase_original_workspace_missing");
@@ -81,7 +82,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
       if(!source||source.kind!=="image"&&source.kind!=="video")throw Error("production_phase_original_visual_missing");kind=source.kind;
      }
      else{const value=await this.options.resources.resolve(shot.source.ref,signal);if(!value.mediaType.startsWith("image/")&&!value.mediaType.startsWith("video/"))throw Error("production_phase_visual_source_invalid");kind=value.mediaType.startsWith("image/")?"image":"video";}
-     const materialized=await materializer.materialize({task_id:run.task_id,pipeline_id:input.pipeline_id,context:checkpoint.context,phase:"storyboard",kind,source:shot.source},signal);
+     const materialized=await materializer.materialize({task_id:run.task_id,pipeline_id:pipeline_id,context:checkpoint.context,phase:"storyboard",kind,source:shot.source},signal);
      artifact=materialized.artifact;if(shot.source.kind==="creation-work")logicalCopies.set(canonicalCreationValue(artifact),shot.source.original);record=(await this.options.artifacts.list(run.task_id)).find(row=>row.path===materialized.path&&row.sha256===artifact.digest);
      if(!record)throw Error("production_phase_materialized_record_missing");
     }else{
@@ -100,7 +101,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
      sources.push({artifact,record,original:{id:`visual_${index}`,revision:0,digest:artifact.digest},evidence:historyJsonValueSchema.parse(compositionSourceEvidenceSchema.parse(probe.evidence))});
     }
    }
-   const canAllocate=input.pipeline_id==="asset-based"&&(!original||original.parent.source.kind!=="approved_plan"&&requireVideoCreationDocument(original.parent.document).shots.length===0&&requireVideoCreationDocument(original.parent.document).audio_tracks.length===0);
+   const canAllocate=pipeline_id==="asset-based"&&(!original||original.parent.source.kind!=="approved_plan"&&requireVideoCreationDocument(original.parent.document).shots.length===0&&requireVideoCreationDocument(original.parent.document).audio_tracks.length===0);
    const preparedShots=canAllocate?allocateAutomaticAssetClock(input,measuredClockSources(input.shots,frames.map(frame=>frame.visual.artifact),sources))??input.shots:input.shots;
    const plan={output:input.output,narration:false,shots:preparedShots.map((shot,index)=>({id:shot.id,duration_frames:shot.duration_frames,visual_kind:frames[index]!.visual.artifact.kind as "image"|"video",source_in_frame:shot.source?shot.source_in_frame??0:0,...(shot.source_audio&&frames[index]!.visual.artifact.kind==="video"?{source_audio:shot.source_audio}:{}),visual_motion:shot.source&&shot.visual_motion?shot.visual_motion:{kind:frames[index]!.visual.artifact.kind==="video"?"native_video" as const:"still" as const}}))};
    let draft=applyResolvedStylePlan(buildAuthoredWork({taskId:run.task_id,title:input.title,objective:input.objective,plan,frames,sources:facts,recipes:context.prepared_recipes,style:context.prepared_style??context.input.authoring?.style,bgm:{mode:"none",music:null,volume:0},inventory:[]}),context.resolved_style_plan);
@@ -121,7 +122,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
     const retained=await prepareRetainedAudioSources(draft,requireVideoCreationDocument(original.parent.document),sources,async selection=>{
      const source=draft.artifacts.find(row=>row.id===selection.original.id&&row.revision===selection.original.revision);
      if(!source||source.kind!=="audio"&&source.kind!=="video")throw Error("production_phase_retained_audio_missing");
-     const copied=await materializer.materialize({task_id:run.task_id,pipeline_id:input.pipeline_id,context:checkpoint.context,phase:"storyboard",kind:source.kind,source:selection},signal);
+     const copied=await materializer.materialize({task_id:run.task_id,pipeline_id:pipeline_id,context:checkpoint.context,phase:"storyboard",kind:source.kind,source:selection},signal);
      const record=(await this.options.artifacts.list(run.task_id)).find(row=>row.path===copied.path&&row.sha256===copied.artifact.digest);if(!record)throw Error("production_phase_retained_record_missing");
      const executor=new FfmpegMediaExecutor({artifactStore:this.options.artifacts,runtime:this.options.runtime,utilityRoot:this.options.utilityRoot,inputBytes:{resolve:async ref=>same(ref,copied.artifact)?verifiedCompositionBytes(this.options.artifacts,copied.artifact,record,signal):undefined}});
      const probe=await executor.execute({kind:"probe",operation:"collect_stable_probe",inspection:"composition",media:copied.artifact},{taskId:run.task_id,correlationId:`correlation_${compositionDigest([phase_id,selection,"retained-audio-probe"]).slice(0,26)}`,signal});
@@ -138,7 +139,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
   for(const selection of continuitySourceSelectors(owner.document)){
    const source=owner.document.artifacts.find(row=>row.id===selection.original.id&&row.revision===selection.original.revision);
    if(!source||source.kind!=="image"&&source.kind!=="audio")throw Error("production_continuity_original_source_missing");
-   const copied=await new DesktopPipelineSourceOwner(this.options).materialize({task_id:run.task_id,pipeline_id:input.pipeline_id,context:checkpoint.context,phase:"storyboard",kind:source.kind,source:selection},signal);
+   const copied=await new DesktopPipelineSourceOwner(this.options).materialize({task_id:run.task_id,pipeline_id:pipeline_id,context:checkpoint.context,phase:"storyboard",kind:source.kind,source:selection},signal);
    if(!copied.generation_resource)throw Error("production_continuity_generation_resource_missing");
    continuity_sources.push({selection,artifact:copied.artifact,resource:copied.generation_resource,source_receipt:copied.source_receipt});
   }
@@ -155,7 +156,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
   }),owner.sources)}:undefined;
   const base={...(clock_evidence?{clock_evidence}:{}),...(continuity_sources.length?{continuity_sources}:{}),schema_version:1,phase_id,request_digest:checkpoint.request_sha256,draft:owner.document,draft_ref,assessment_ref,...(input.narration_requested?{missing_audio:"Narration has not been synthesized"}:{})};
   if(!this.options.styleScenes)return productionPhaseResultSchema.parse({...base,status:"unavailable",reason:"The original style renderer is unavailable; authored storyboard and selected sources are retained"});
-  const publication=await this.options.composition.compose({phase:"storyboard",task_id:run.task_id,pipeline_id:input.pipeline_id,context:checkpoint.context,document:owner.document},signal);
+  const publication=await this.options.composition.compose({phase:"storyboard",task_id:run.task_id,pipeline_id:pipeline_id,context:checkpoint.context,document:owner.document},signal);
   return productionPhaseResultSchema.parse({...base,status:"ready",proxy:publication.artifact,receipt_ref:publication.receipt_ref,owner_id:owner.id});
  }
  async reconcile(checkpoint:PipelineCheckpointV1,signal:AbortSignal){
