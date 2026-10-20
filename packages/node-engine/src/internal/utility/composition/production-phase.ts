@@ -25,6 +25,7 @@ function measuredClockSources(shots:ProductionPhaseDraft["shots"],visuals:Artifa
  });
 }
 export interface DesktopProductionPhaseOptions extends DesktopPipelineRunCompositionPortOptions {
+ readonly drama?:Pick<import("../short-drama/storyboard-owner.js").DramaStoryboardBarrierOwner,"seal">;
  readonly composition:DesktopPipelineRunCompositionPort;
  readonly resolveProduction?: (checkpoint:PipelineCheckpointV1,result:ProductionPhaseResult,signal:AbortSignal)=>Promise<ProductionPlan>;
  readonly review?: (checkpoint:PipelineCheckpointV1,result:ProductionPhaseResult,signal:AbortSignal)=>Promise<PipelineReviewV1|undefined>;
@@ -32,6 +33,7 @@ export interface DesktopProductionPhaseOptions extends DesktopPipelineRunComposi
 /** Original-run preparation owner. Re-entry reads immutable sources and finite composition journals. */
 export class DesktopProductionPhaseService implements ProductionPhasePort {
  constructor(readonly options:DesktopProductionPhaseOptions){}
+ async prepareDrama(operationId:string,signal:AbortSignal){signal.throwIfAborted();if(!this.options.drama)throw Error("production_phase_drama_host_unavailable");return this.options.drama.seal(operationId,signal); }
  async resolveProduction(input:Parameters<NonNullable<ProductionPhasePort["resolveProduction"]>>[0],signal:AbortSignal):Promise<ProductionPlan>{
   signal.throwIfAborted();const checkpoint=await this.options.checkpoints.load(input.task_id);
   if(!checkpoint?.original_request||checkpoint.completed_stage!=="prepare_production"||checkpoint.next_stage!=="produce_assets"||checkpoint.pipeline_id!==input.pipeline_id||!same(checkpoint.context,input.context)||compositionDigest(checkpoint.original_request)!==checkpoint.request_sha256)throw Error("production_plan_exact_checkpoint_required");

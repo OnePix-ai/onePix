@@ -333,3 +333,7 @@ export {samplesToFramesCeil,framesToSamplesCeil} from "./measured-speech-clock.j
 
 export {capabilitySelectionSchema,exactCapabilitySelectionSchema,adapterIdentitySchema,type CapabilitySelection,type ExactCapabilitySelection,type AdapterIdentity} from "./capability.js";
 export {productionCapabilitySchema,type ProductionCapabilityV1} from "./production-capability.js";
+
+export {productionReferenceProjectionSchema,type ProductionReferenceProjectionV1} from "./production-references.js";
+
+export {productionDependencySchema,type ProductionDependencyV1} from "./episode-production.js";

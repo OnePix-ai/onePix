@@ -1,0 +1,23 @@
+import {expect,it} from "vitest";
+import {compileProductionReferences} from "../src/creation/production-references.js";
+import {productionFixture} from "./production-snapshot-fixture.js";
+it("maps each requested identity and scene to exact characterized provider slots and bytes",async()=>{
+ const f=productionFixture(),projections=await Promise.all([0,1,2].map(index=>compileProductionReferences(f.referenceInput(index))));
+ expect(projections.map(item=>item.inputs.length)).toEqual([3,2,2]);expect(projections[0]!.bindings.map(row=>row.instance_id)).toEqual(["person_A","person_B","scene_window_table"]);expect(projections[1]!.bindings[0]).toMatchObject({instance_id:"person_A",view_id:"A_front",input_index:0,provider_slot:"reference_image"});
+ expect(projections[0]!.inputs[0]!.digest).toBe(f.packages[0]!.media[0]!.artifact.digest);expect(projections[0]!.visual_assessment).toBe("not-assessed");
+});
+it.each(["missing-view","capacity","changed-bytes","mirror"])("refuses %s rather than dropping references or synthesizing a mirrored view",async mode=>{
+ const f=productionFixture(),input=f.referenceInput();if(mode==="missing-view")input.performance!.views[0]!.view_id="A_right";
+ if(mode==="capacity")input.capability.descriptor.routes[0]!.inputs[0]!.max=2;
+ if(mode==="changed-bytes")input.packages[0]!.media[0]!.bytes=new Uint8Array([1,2,3]);
+ if(mode==="mirror")Object.assign(input.performance!.views[0]!,{mirror:true});
+ await expect(compileProductionReferences(input)).rejects.toThrow();
+});
+it("shares physical input bytes for two instances while retaining both instance bindings and positions",async()=>{
+ const f=productionFixture(),input=f.referenceInput();input.instances[1]={...input.instances[0]!,instance_id:"person_B"};input.performance!.views[1]!.view_id="A_front";
+ const projection=await compileProductionReferences(input);expect(projection.inputs).toHaveLength(2);expect(projection.bindings.slice(0,2).map(row=>row.instance_id)).toEqual(["person_A","person_B"]);expect(projection.bindings[0]!.input_index).toBe(projection.bindings[1]!.input_index);expect(projection.prompt).toContain("person_A");expect(projection.prompt).toContain("person_B");
+});
+it("rejects a definition body relabelled under another asset identity even when all JSON digests agree",async()=>{
+ const {json}=await import("./production-snapshot-fixture.js"),f=productionFixture(),input=f.referenceInput(),row=input.packages[0]!;row.definition.asset_id="different_person";row.package.definition=json(row.definition);const identity={...row.package.view_set.definition,digest:row.package.definition.digest};row.package.view_set.definition=identity;row.package.view_set.views.forEach(view=>view.definition=identity);row.reference=json(row.package);input.instances[0]!.definition=identity;const {digest}=await import("./production-snapshot-fixture.js");input.instances[0]!.view_set.digest=digest(row.package.view_set);
+ await expect(compileProductionReferences(input)).rejects.toThrow("production_reference_definition_identity");
+});

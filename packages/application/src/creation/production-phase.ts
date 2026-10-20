@@ -2,7 +2,7 @@ import {continuityGenerationSourceSchema,validateContinuityPreparation} from "./
 import type {ProductionPlan} from "./production-plan.js";
 import {creationWorkSourceSelectorSchema} from "./creation-artifact-source.js";
 import { z } from "zod";
-import { creationShotNarrationSchema,artifactRefSchema, creationVisualMotionSchema, videoCreationDocumentSchema, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type VideoCreationDocumentV2, type PipelineCheckpointV1, type PipelineReviewV1 } from "@onepix/domain";
+import { productionSnapshotSchema,type ProductionSnapshotV1,type ResourceRef,creationShotNarrationSchema,artifactRefSchema, creationVisualMotionSchema, videoCreationDocumentSchema, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type VideoCreationDocumentV2, type PipelineCheckpointV1, type PipelineReviewV1 } from "@onepix/domain";
 import { canonicalCreationValue } from "./contracts.js";
 import { exactMediaTimingSchema, exactSourceRangeFits } from "@onepix/domain";
 import { assetBasedInputSchema } from "../asset-based/contracts.js";
@@ -61,6 +61,7 @@ export const productionPhaseResultSchema=z.discriminatedUnion("status",[
 export type ProductionPhaseDraft=z.infer<typeof productionPhaseDraftSchema>;
 export type ProductionPhaseResult=z.infer<typeof productionPhaseResultSchema>;
 export interface ProductionPhasePort {
+ prepareDrama?(operationId:string,signal:AbortSignal):Promise<{snapshot:ProductionSnapshotV1;reference:ResourceRef}>;
  resolveProduction?(input:{task_id:string;pipeline_id:"standard"|"asset-based";context:ProductionPhaseDraft["context"]},signal:AbortSignal):Promise<ProductionPlan>;
  prepare(input:ProductionPhaseDraft,signal:AbortSignal):Promise<ProductionPhaseResult>;
  reconcile(checkpoint:PipelineCheckpointV1,signal:AbortSignal):Promise<PipelineReviewV1|undefined>;
@@ -69,6 +70,7 @@ export interface ProductionPhasePort {
 export class DefaultProductionPhaseService implements ProductionPhasePort {
  readonly host:ProductionPhasePort;
  constructor(host:ProductionPhasePort){this.host=host;}
+ async prepareDrama(operationId:string,signal:AbortSignal){signal.throwIfAborted();if(!this.host.prepareDrama)throw Error("production_phase_drama_host_unavailable");const result=await this.host.prepareDrama(operationId,signal);signal.throwIfAborted();return{snapshot:productionSnapshotSchema.parse(result.snapshot),reference:resourceRefSchema.parse(result.reference)};}
  async prepare(raw:ProductionPhaseDraft,signal:AbortSignal):Promise<ProductionPhaseResult>{
   signal.throwIfAborted();const input=productionPhaseDraftSchema.parse(raw);
   const result=productionPhaseResultSchema.parse(await this.host.prepare(input,signal));signal.throwIfAborted();

@@ -366,7 +366,11 @@ export {AssetSelectionService,assetSelectionCommandSchema,type AssetSelectionPor
 
 export {compileAssetPackagePublication,hydrateAdoptedAssetPackage,type AssetPackagePublicationPorts,type AssetPackageHydrationPorts,type AssetPackagePayloadV1} from "./creation/asset-package-transport.js";
 
-export {deriveDialogueClock,dialogueClockInputSchema,type DialogueClockInputV1,type DialogueClockV1} from "./creation/dialogue-clock.js";
+export {deriveDialogueClock,dialogueClockInputSchema,dialogueClockSchema,type DialogueClockInputV1,type DialogueClockV1} from "./creation/dialogue-clock.js";
 export {DialogueProductionService,assertDistinctProductionVoices,dialogueProductionInputSchema,type DialogueProductionPort,type DialogueProductionPorts,type DialogueProductionInputV1} from "./creation/dialogue-production.js";
 
 export {dialogueDrivingAudioInputSchema,dialogueDrivingAudioReceiptSchema,type DialogueDrivingAudioInputV1,type DialogueDrivingAudioReceiptV1,type DialogueDrivingAudioPort} from "./creation/dialogue-driving-contracts.js";
+
+export {compileProductionReferences,productionAssetViewNodeId,productionReferenceInputSchema,productionPackageInputSchema,productionValueDigest,productionByteDigest,type ProductionReferenceInputV1} from "./creation/production-references.js";
+export {sealProductionSnapshot,productionSnapshotInputSchema,type ProductionSnapshotInputV1} from "./creation/production-snapshot.js";
+export {diffProductionDependencies,type ProductionImpactV1} from "./creation/production-dependencies.js";

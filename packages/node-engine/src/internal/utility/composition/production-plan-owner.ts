@@ -21,3 +21,9 @@ export async function readSealedProductionPlan(options:SealedProductionReadOptio
  if(!document||!same(document,plan.document))throw Error("production_plan_retained_work_missing");
  signal.throwIfAborted();return {run,owner,plan,checkpoint,creation:{state,phase}};
 }
+
+/** Retained exact input proof; checkpoint cleanup never substitutes a latest/default snapshot. */
+export async function readSealedDramaProduction(options:{resources:Pick<import("@onepix/persistence").TaskResourceStore,"resolve">;verifyOriginal(reference:import("@onepix/domain").ResourceRef,snapshot:import("@onepix/domain").ProductionSnapshotV1,signal:AbortSignal):Promise<void>},raw:import("@onepix/domain").ResourceRef,signal:AbortSignal){
+ const {resourceRefSchema,productionSnapshotSchema}=await import("@onepix/domain"),{createHash}=await import("node:crypto"),reference=resourceRefSchema.parse(raw);signal.throwIfAborted();const value=await options.resources.resolve(reference,signal);
+ if(value.mediaType!=="application/json"||value.bytes.byteLength>1_000_000||createHash("sha256").update(value.bytes).digest("hex")!==reference.digest)throw Error("drama_snapshot_digest");const snapshot=productionSnapshotSchema.parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(value.bytes))),refs=[snapshot.screenplay,snapshot.style,snapshot.capability_plan,snapshot.clock,...snapshot.packages,...snapshot.references.map(row=>row.projection),...snapshot.storyboards.flatMap(row=>[row.media,row.generation_receipt]),...snapshot.dialogue.flatMap(row=>[row.canonical_audio,row.generation_receipt])];if(refs.some(ref=>ref.task_id!==reference.task_id))throw Error("drama_snapshot_scope");await options.verifyOriginal(reference,snapshot,signal);signal.throwIfAborted();return snapshot;
+}
