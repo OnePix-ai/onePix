@@ -53,7 +53,9 @@ function visitJson(value: unknown, link: (entryId: string) => unknown): unknown 
  return visit(value, 0);
 }
 export class AssetAdoptionService implements AssetAdoptionPort {
- constructor(private readonly ports: AssetAdoptionDependencies) {}
+ private readonly ports: AssetAdoptionDependencies;
+
+ constructor(ports: AssetAdoptionDependencies) {this.ports=ports;}
  async adopt(raw: AssetAdoptionRequestV1, signal: AbortSignal): Promise<AssetAdoptionReceiptV1> {
   const request = assetAdoptionRequestSchema.parse(raw); signal.throwIfAborted();
   const admission = assetAdoptionAdmissionSchema.parse(await this.ports.authority.admit(request, signal));

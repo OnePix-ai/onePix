@@ -12,7 +12,9 @@ export interface AssetCatalogDependencies {scopes(signal:AbortSignal):Promise<re
 export interface AssetCatalogPort {query(query:AssetCatalogQueryV1,signal:AbortSignal):Promise<AssetCatalogPageV1>;}
 async function hash(value:unknown){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(value))))).map(byte=>byte.toString(16).padStart(2,"0")).join("");}
 export class AssetCatalogService implements AssetCatalogPort {
- constructor(private readonly ports:AssetCatalogDependencies){}
+ private readonly ports:AssetCatalogDependencies;
+
+ constructor(ports:AssetCatalogDependencies){this.ports=ports;}
  async query(raw:AssetCatalogQueryV1,signal:AbortSignal):Promise<AssetCatalogPageV1>{
   const query=assetCatalogQuerySchema.parse(raw),scopes=z.array(resourceScopeSchema).max(32).parse(await this.ports.scopes(signal));
   const unique=[...new Map(scopes.map(scope=>[canonicalCreationValue(scope),scope])).values()].sort((a,b)=>canonicalCreationValue(a).localeCompare(canonicalCreationValue(b)));

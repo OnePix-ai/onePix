@@ -5,6 +5,7 @@ import {
   type JsonValue,
 } from "@onepix/agent-contracts";
 import {
+  shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
   audioTranscriptionInputSchema,
   createActionTransferInput,
   createAssetBasedInput,
@@ -23,6 +24,8 @@ import type {
 import type { PlanValidationContext } from "./plan-validator.js";
 
 type AgentExecutionKind =
+  | "short-drama"
+  | "asset-preparation"
   | "action-transfer"
   | "asset-based"
   | "audio-transcription"
@@ -120,6 +123,8 @@ function expectedExecutionKind(
     ? "batch"
     : validation.request.pipeline.id;
   switch (kind) {
+    case "short-drama":
+    case "asset-preparation":
     case "action-transfer":
     case "asset-based":
     case "audio-transcription":
@@ -157,6 +162,8 @@ export class DeterministicAgentExecutionRequestNormalizer
 
       let input;
       switch (kind) {
+        case "short-drama":input=shortDramaPipelineInputSchema.parse(executionRequest.input);break;
+        case "asset-preparation":input=assetPreparationPipelineInputSchema.parse(executionRequest.input);break;
         case "standard": {
           const draft = standardDraftInputSchema.parse(executionRequest.input);
           const defaultTemplate = await resolveDefaultTemplate(

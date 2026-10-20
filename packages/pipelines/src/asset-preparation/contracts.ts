@@ -1,8 +1,7 @@
 import {z} from "zod";
-import {assetPreparationPlanSchema,assetPackageSchema,assetSourceBindingSchema,assetViewSchema,resourceRefSchema,artifactRefSchema,taskIdSchema,productionRevisionRefSchema} from "@onepix/domain";
-import {productionStyleInputSchema} from "@onepix/application";
-export const assetPreparationPipelineInputSchema=z.object({schema_version:z.literal(1),work:productionRevisionRefSchema,plan:assetPreparationPlanSchema,width:z.number().int().min(16).max(4096),height:z.number().int().min(16).max(4096),projection:assetViewSchema.shape.projection,framing:assetViewSchema.shape.framing,style:productionStyleInputSchema.omit({purpose:true,technical_view:true}).optional()}).strict();
-export type AssetPreparationPipelineInputV1=z.infer<typeof assetPreparationPipelineInputSchema>;
+import {assetPackageSchema,assetSourceBindingSchema,resourceRefSchema,artifactRefSchema,taskIdSchema} from "@onepix/domain";
+import {assetPreparationPipelineInputSchema,type AssetPreparationPipelineInputV1} from "@onepix/application";
+export {assetPreparationPipelineInputSchema,type AssetPreparationPipelineInputV1};
 export const assetPreparationPipelineOutputSchema=z.object({schema_version:z.literal(1),task_id:taskIdSchema,manifest:resourceRefSchema,packages:z.array(resourceRefSchema).min(1).max(32),previews:z.array(artifactRefSchema.refine(ref=>ref.kind==="image")).min(1).max(512)}).strict().refine(value=>[value.manifest,...value.packages,...value.previews].every(ref=>ref.task_id===value.task_id),"asset_preparation_output_task_mismatch");
 export type AssetPreparationPipelineOutputV1=z.infer<typeof assetPreparationPipelineOutputSchema>;
 export const assetPreparationContextSchema=z.object({schema_version:z.literal(1),task_id:taskIdSchema,input:assetPreparationPipelineInputSchema,normalized_sources:z.array(assetSourceBindingSchema).max(2048).nullable(),packages:z.array(assetPackageSchema).max(32).nullable(),output:assetPreparationPipelineOutputSchema.nullable(),verified:z.boolean()}).strict().superRefine((value,ctx)=>{

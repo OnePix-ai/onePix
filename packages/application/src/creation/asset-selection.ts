@@ -17,7 +17,9 @@ export interface AssetSelectionPorts {
 }
 /** Shared current-selection CAS. Late/cancelled production results remain immutable candidates. */
 export class AssetSelectionService implements AssetSelectionPort {
- constructor(private readonly ports:AssetSelectionPorts){}
+ private readonly ports:AssetSelectionPorts;
+
+ constructor(ports:AssetSelectionPorts){this.ports=ports;}
  async select(raw:unknown,signal:AbortSignal):Promise<AssetViewSetV1>{
   const command=assetSelectionCommandSchema.parse(raw),state=await this.ports.sessions.get(command.task_session_id);signal.throwIfAborted();
   if(!state||state.document.work_kind!=="asset_preparation"||state.revision!==command.expected_revision||state.document.revision!==command.document_revision)throw Error("asset_selection_work_conflict");

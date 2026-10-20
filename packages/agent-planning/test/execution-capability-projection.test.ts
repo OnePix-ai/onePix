@@ -1,6 +1,10 @@
+import {assetPreparationPlanSchema} from "@onepix/domain";
 import { parseAgentExecutionRequest, projectAgentExecutionCapabilities } from "@onepix/agent-planning";
 import { describe, expect, test } from "vitest";
 
+import {productionAuthoringFixture} from "../../application/test/production-authoring-fixture.js";
+import {assetWorkFixture} from "../../domain/test/production-work-fixture.js";
+import {digest} from "../../application/test/production-snapshot-fixture.js";
 import { createAgentCreationReviewedDataset } from "./fixtures/agent-creation-cases.js";
 
 const exactSelection = {
@@ -10,6 +14,8 @@ const exactSelection = {
 } as const;
 
 const fixedExpectations = {
+  "asset-preparation":[["visual","image"]],
+  "short-drama":[["visual","image"],["visual","image"],["video","video"],["speech","speech"],["speech","speech"]],
   "action-transfer": [["video", "video"]],
   "asset-based": [["analysis", "vision"], ["text", "text"], ["speech", "speech"]],
   batch: [["text", "text"], ["speech", "speech"], ["visual", "image"]],
@@ -19,9 +25,13 @@ const fixedExpectations = {
 } as const;
 
 describe("Agent execution capability projection", () => {
-  test("projects purpose, exact selection, and candidate capabilities for all seven kinds", async () => {
+  test("projects purpose, exact selection, and candidate capabilities for all nine kinds", async () => {
     const dataset = await createAgentCreationReviewedDataset();
+    const drama=productionAuthoringFixture();drama.asset_preparation.image.selection={...exactSelection};drama.storyboard.selection={...exactSelection};drama.video.selection={...exactSelection};drama.characters.forEach(character=>{character.voice!.selection={...exactSelection};});
+    const asset=assetWorkFixture(),assetPlan=assetPreparationPlanSchema.parse(asset.preparation);assetPlan.assets[0]!.nodes=assetPlan.assets[0]!.recipe.required_views.map(angle=>({id:`view_${angle}`,kind:"generate",angle,depends_on:[]}));
     const executions = [
+      parseAgentExecutionRequest({kind:"short-drama",input:drama}),
+      parseAgentExecutionRequest({kind:"asset-preparation",input:{schema_version:1,work:{id:asset.id,revision:0,digest:digest(asset)},plan:assetPlan,width:1024,height:1024,projection:"orthographic",framing:"full-subject",image:{selection:exactSelection,route_id:"fixture"}}}),
       ...dataset.valid_cases.map(({ expected_execution_request: execution }) => execution),
       parseAgentExecutionRequest({
         input: {

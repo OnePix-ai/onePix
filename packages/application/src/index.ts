@@ -380,3 +380,7 @@ export {DramaVideoService,dramaVideoInputSchema,dramaVideoReceiptSchema,dramaVid
 export {createProductionAssessment,recordHumanProductionAssessment,assessProductionCurrentness,compilePortableProductionAssessmentClaim,humanProductionAssessmentInputSchema,type HumanProductionAssessmentInputV1,type HumanProductionAssessmentPorts} from "./creation/production-assessment.js";
 
 export {creationGeneratedAnalysisSourceSchema,creationAdoptedAssetAnalysisSourceSchema,creationProductionAnalysisSourceSchema,creationMaterializationBaseProofSchema,type CreationProductionAnalysisSource} from "./creation/asset-analysis.js";
+
+export {productionRouteSelectionSchema,productionAuthoringLayoutSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,validateShortDramaScreenplay,type AssetPreparationPipelineInputV1,type ShortDramaPipelineInputV1} from "./creation/production-input.js";
+
+export {resolveProductionAuthoringBindings,productionPackageRecordSchema,type ProductionPackageRecordV1} from "./creation/production-authoring.js";

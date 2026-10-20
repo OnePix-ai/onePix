@@ -62,6 +62,16 @@ export function projectAgentExecutionCapabilities(
   execution: AgentExecutionRequestV1,
 ): readonly AgentExecutionCapabilityProjection[] {
   switch (execution.kind) {
+    case "asset-preparation":return Object.freeze(execution.input.image&&execution.input.plan.assets.some(asset=>asset.nodes.some(node=>node.kind==="generate"))?[projection("visual",["image"],execution.input.image.selection)]:[]);
+    case "short-drama":{
+      const input=execution.input;
+      return Object.freeze([
+        ...(input.asset_preparation.image&&input.asset_preparation.plan.assets.some(asset=>asset.nodes.some(node=>node.kind==="generate"))?[projection("visual",["image"],input.asset_preparation.image.selection)]:[]),
+        projection("visual",["image"],input.storyboard.selection),projection("video",["video"],input.video.selection),
+        ...(input.video.postprocess?[projection("video",["video"],input.video.postprocess.selection)]:[]),
+        ...input.characters.flatMap(character=>character.voice?[projection("speech",["speech"],character.voice.selection)]:[]),
+      ]);
+    }
     case "standard":
       return Object.freeze([
         projection("text", ["text"], execution.input.text_selection),

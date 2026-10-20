@@ -1,4 +1,5 @@
 import {
+  shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
   actionTransferInputSchema,
   audioTranscriptionInputSchema,
   assetBasedInputSchema,
@@ -26,22 +27,20 @@ const executionRequestSafetyOptions: JsonPreflightOptions = {
   maxStringBytes: MAX_AGENT_TYPED_EXECUTION_REQUEST_BYTES,
 };
 
-const parsedAgentExecutionRequestSchema = z.discriminatedUnion("kind", [
-  z.object({ input: standardInputSchema, kind: z.literal("standard") }).strict(),
-  z.object({ input: assetBasedInputSchema, kind: z.literal("asset-based") }).strict(),
-  z.object({ input: digitalHumanInputSchema, kind: z.literal("digital-human") }).strict(),
-  z.object({ input: imageToVideoInputSchema, kind: z.literal("image-to-video") }).strict(),
-  z.object({ input: actionTransferInputSchema, kind: z.literal("action-transfer") }).strict(),
-  z.object({ input: audioTranscriptionInputSchema, kind: z.literal("audio-transcription") }).strict(),
-  z.object({ input: desktopBatchCreateInputSchema, kind: z.literal("batch") }).strict(),
-]);
-
-/** Describes the structural contract without replacing the guarded runtime parser. */
-const requestKinds = parsedAgentExecutionRequestSchema.options;
-export const agentExecutionRequestInputJsonSchema = portableJsonSchemaFromZod(z.discriminatedUnion("kind", [
-  requestKinds[0], requestKinds[1].extend({ input: assetBasedInputStructureSchema }), requestKinds[2],
-  requestKinds[3], requestKinds[4], requestKinds[5], requestKinds[6],
-]));
+const requestKinds={
+ standard:z.object({input:standardInputSchema,kind:z.literal("standard")}).strict(),
+ "asset-based":z.object({input:assetBasedInputSchema,kind:z.literal("asset-based")}).strict(),
+ "digital-human":z.object({input:digitalHumanInputSchema,kind:z.literal("digital-human")}).strict(),
+ "image-to-video":z.object({input:imageToVideoInputSchema,kind:z.literal("image-to-video")}).strict(),
+ "action-transfer":z.object({input:actionTransferInputSchema,kind:z.literal("action-transfer")}).strict(),
+ "audio-transcription":z.object({input:audioTranscriptionInputSchema,kind:z.literal("audio-transcription")}).strict(),
+ batch:z.object({input:desktopBatchCreateInputSchema,kind:z.literal("batch")}).strict(),
+ "asset-preparation":z.object({input:assetPreparationPipelineInputSchema,kind:z.literal("asset-preparation")}).strict(),
+ "short-drama":z.object({input:shortDramaPipelineInputSchema,kind:z.literal("short-drama")}).strict(),
+};
+const parsedAgentExecutionRequestSchema=z.discriminatedUnion("kind",[requestKinds.standard,requestKinds["asset-based"],requestKinds["digital-human"],requestKinds["image-to-video"],requestKinds["action-transfer"],requestKinds["audio-transcription"],requestKinds.batch,requestKinds["asset-preparation"],requestKinds["short-drama"]]);
+/** Named branches preserve the structural asset schema without relying on array positions. */
+export const agentExecutionRequestInputJsonSchema=portableJsonSchemaFromZod(z.discriminatedUnion("kind",[requestKinds.standard,requestKinds["asset-based"].extend({input:assetBasedInputStructureSchema}),requestKinds["digital-human"],requestKinds["image-to-video"],requestKinds["action-transfer"],requestKinds["audio-transcription"],requestKinds.batch,requestKinds["asset-preparation"],requestKinds["short-drama"]]),{reuseDefinitions:true});
 
 export const agentExecutionRequestSchema = z
   .unknown()

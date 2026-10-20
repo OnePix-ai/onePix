@@ -341,3 +341,5 @@ export {productionDependencySchema,type ProductionDependencyV1} from "./episode-
 export {creationQualityReportCommonSchema,videoCreationQualityReportSchema,assetCreationQualityReportSchema,requireVideoCreationQualityReport,type VideoCreationQualityReportV2,type AssetCreationQualityReportV2} from "./creation-quality.js";
 
 export {productionAssessmentSchema,productionAssessmentSubjectSchema,productionHumanRecordLocatorSchema,type ProductionAssessmentV1,type ProductionAssessmentSubjectV1} from "./production-assessment.js";
+
+export {shortDramaPipelineStages} from "./pipeline.js";

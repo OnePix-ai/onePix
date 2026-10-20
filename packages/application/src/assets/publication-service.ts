@@ -36,7 +36,9 @@ export interface AssetPublicationDependencies {
 async function digest(value: unknown): Promise<string> { return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalCreationValue(value))))).map(byte => byte.toString(16).padStart(2, "0")).join(""); }
 /** This service never calls a model or edits the completed source task. */
 export class AssetPublicationService implements AssetPublicationPort {
- constructor(private readonly ports: AssetPublicationDependencies) {}
+ private readonly ports: AssetPublicationDependencies;
+
+ constructor(ports: AssetPublicationDependencies) {this.ports=ports;}
  async publish(raw: AssetPublishRequestV1, signal: AbortSignal): Promise<AssetPublicationV1> {
   const request = assetPublishRequestSchema.parse(raw); signal.throwIfAborted();
   const intent = assetPublicationIntentSchema.parse(await this.ports.authority.admit(request, signal));

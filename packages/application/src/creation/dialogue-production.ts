@@ -16,7 +16,9 @@ export function assertDistinctProductionVoices(characters:readonly CharacterBind
  const identities=characters.map(raw=>{const role=characterBindingSchema.parse(raw);if(!role.voice)throw Error("dialogue_voice_missing");return canonicalCreationValue({selection:{provider_id:role.voice.selection.provider_id,model_id:role.voice.selection.model_id,workflow_id:role.voice.selection.workflow_id},voice_id:role.voice.voice_id,reference_digest:role.voice.reference_audio?.digest??null});});if(new Set(identities).size!==identities.length)throw Error("dialogue_voice_identity_conflict");
 }
 export class DialogueProductionService implements DialogueProductionPort {
- constructor(private readonly ports:DialogueProductionPorts){}
+ private readonly ports:DialogueProductionPorts;
+
+ constructor(ports:DialogueProductionPorts){this.ports=ports;}
  async synthesize(raw:unknown,signal:AbortSignal){
   const input=dialogueProductionInputSchema.parse(raw),voice=input.character.voice;signal.throwIfAborted();if(input.utterance.role_id!==input.character.role_id)throw Error("dialogue_role_mismatch");if(!voice||voice.reference_audio&&voice.reference_audio.task_id!==input.task_id)throw Error("dialogue_voice_missing_or_foreign");await this.ports.assertCurrent(input,signal);
   const utterance_digest=this.ports.digest(input.utterance),character_binding_digest=this.ports.digest(input.character),key=`dialogue_${this.ports.digest(input)}`,cached=await this.ports.read(key,signal);

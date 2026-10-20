@@ -27,7 +27,9 @@ function order(input:AssetPreparationInputV1){
 }
 /** Shared preparation for human, animal, object and scene assets. No current-work selection or publication occurs here. */
 export class AssetPreparationService implements AssetPreparationPort {
- constructor(private readonly ports:AssetPreparationPorts){}
+ private readonly ports:AssetPreparationPorts;
+
+ constructor(ports:AssetPreparationPorts){this.ports=ports;}
  async prepare(raw:unknown,signal:AbortSignal):Promise<AssetPackageV1>{
   const input=assetPreparationInputSchema.parse(raw),{asset}=input,ordered=order(input);signal.throwIfAborted();
   if(asset.sources.some(source=>source.asset_id!==asset.definition.asset_id||source.source.task_id!==input.task_id||source.subject.kind==="unresolved"||!source.known_view))throw Error("asset_source_subject_or_angle_unresolved");

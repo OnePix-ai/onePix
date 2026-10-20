@@ -15,7 +15,7 @@ export const MAX_PORTABLE_JSON_SCHEMA_KEYS = 256;
 export const MAX_PORTABLE_JSON_SCHEMA_NODES = 8_192;
 
 const allowedKeywords = new Set([
-  "$schema",
+  "$defs", "$ref", "$schema",
   "type",
   "title",
   "description",
@@ -128,6 +128,14 @@ function validateSchema(value: unknown, depth: number, path: readonly (string | 
       addIssue(issues, `Unsupported JSON Schema keyword: ${key}`, [...path, key]);
     }
   }
+  if(value.$defs!==undefined){
+    if(path.length||!isPlainRecord(value.$defs)||Object.keys(value.$defs).length===0)addIssue(issues,"Definitions must be a non-empty root map",[...path,"$defs"]);
+    else for(const [name,child]of Object.entries(value.$defs)){
+      if(!/^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/u.test(name)||["__proto__","constructor","prototype"].includes(name))addIssue(issues,"Invalid local definition name",["$defs",name]);
+      validateSchema(child,depth+1,["$defs",name],issues);
+    }
+  }
+  if(value.$ref!==undefined&&(typeof value.$ref!=="string"||!/^#\/\$defs\/[A-Za-z_][A-Za-z0-9_.-]{0,127}$/u.test(value.$ref)))addIssue(issues,"Only closed local definition references are supported",[...path,"$ref"]);
   if (value.$schema !== undefined && (typeof value.$schema !== "string" || !allowedSchemaDialects.has(value.$schema))) {
     addIssue(issues, "$schema must name a supported JSON Schema dialect", [...path, "$schema"]);
   }
@@ -215,6 +223,30 @@ function validateSchema(value: unknown, depth: number, path: readonly (string | 
   }
 }
 
+/** No external resolution or expansion. Inspect each definition once and reject every cycle. */
+function validateLocalReferences(root:unknown,issues:Issue[]){
+ if(!isPlainRecord(root))return;const definitions=isPlainRecord(root.$defs)?root.$defs:{},edges=new Map<string,Set<string>>(),rootEdges=new Set<string>();
+ const collect=(schema:unknown,path:readonly(string|number)[],into:Set<string>)=>{
+  if(!isPlainRecord(schema))return;
+  if(typeof schema.$ref==="string"&&/^#\/\$defs\/[A-Za-z_][A-Za-z0-9_.-]{0,127}$/u.test(schema.$ref)){
+   const target=schema.$ref.slice(8);if(!Object.hasOwn(definitions,target))addIssue(issues,"Local schema reference is missing",[...path,"$ref"]);else into.add(target);
+  }
+  if(isPlainRecord(schema.properties))for(const [name,child]of Object.entries(schema.properties))collect(child,[...path,"properties",name],into);
+  if(isPlainRecord(schema.additionalProperties))collect(schema.additionalProperties,[...path,"additionalProperties"],into);
+  if(schema.items!==undefined)collect(schema.items,[...path,"items"],into);
+  for(const kind of ["oneOf","anyOf"]as const)if(Array.isArray(schema[kind]))schema[kind].forEach((child,index)=>collect(child,[...path,kind,index],into));
+ };
+ collect(root,[],rootEdges);for(const [name,schema]of Object.entries(definitions)){const targets=new Set<string>();collect(schema,["$defs",name],targets);edges.set(name,targets);}
+ const visiting=new Set<string>(),depths=new Map<string,number>();
+ const depth=(name:string):number=>{
+  if(visiting.has(name)){addIssue(issues,"Recursive schema references are unsupported",["$defs",name]);return 0;}
+  const known=depths.get(name);if(known!==undefined)return known;
+  visiting.add(name);let longest=1;for(const target of edges.get(name)??[])longest=Math.max(longest,1+depth(target));visiting.delete(name);depths.set(name,longest);
+  if(longest>MAX_PORTABLE_JSON_SCHEMA_DEPTH)addIssue(issues,"Schema reference depth exceeds 64 levels",["$defs",name]);return longest;
+ };
+ for(const name of edges.keys())depth(name);
+}
+
 export const portableJsonSchemaSchema: z.ZodType<PortableJsonSchema> = z
   .unknown()
   .transform((value, context) => {
@@ -235,6 +267,7 @@ export const portableJsonSchemaSchema: z.ZodType<PortableJsonSchema> = z
   .superRefine((value, context) => {
     const issues: Issue[] = [];
     validateSchema(value, 0, [], issues);
+    validateLocalReferences(value,issues);
     for (const issue of issues) {
       context.addIssue({ code: "custom", message: issue.message, path: [...issue.path] });
     }

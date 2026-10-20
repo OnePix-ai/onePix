@@ -14,7 +14,9 @@ export interface AssetLocationDependencies {
  commit(version:AssetVersionRefV1,expectedRevision:number,binding:AssetPublicationV1["root_binding"],admit:()=>Promise<void>):Promise<void>;
 }
 export class AssetLocationService implements AssetLocationPort {
- constructor(private readonly ports:AssetLocationDependencies){}
+ private readonly ports:AssetLocationDependencies;
+
+ constructor(ports:AssetLocationDependencies){this.ports=ports;}
  async verify(raw:AssetVersionRefV1,signal:AbortSignal):Promise<AssetLocationStatusV1>{
   const version=assetVersionRefSchema.parse(raw);signal.throwIfAborted();await this.ports.authorize(version,signal);
   const {publication,location}=await this.ports.load(version);

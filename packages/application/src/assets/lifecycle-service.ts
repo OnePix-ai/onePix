@@ -13,7 +13,9 @@ export interface AssetRetentionPort {
  withHistoryDeletion<T>(taskId: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T>;
 }
 export class AssetLifecycleService {
- constructor(private readonly options: { references: AssetReferenceStore; authorize(version: AssetVersionRefV1): Promise<void>; visibleScope?: ((scope: AssetReferenceEdgeV1["from"]["scope"]) => boolean) | undefined }) {}
+ private readonly options: { references: AssetReferenceStore; authorize(version: AssetVersionRefV1): Promise<void>; visibleScope?: ((scope: AssetReferenceEdgeV1["from"]["scope"]) => boolean) | undefined };
+
+ constructor(options: { references: AssetReferenceStore; authorize(version: AssetVersionRefV1): Promise<void>; visibleScope?: ((scope: AssetReferenceEdgeV1["from"]["scope"]) => boolean) | undefined }) {this.options=options;}
  async archive(version: AssetVersionRefV1): Promise<void> {
   await this.options.authorize(version); const state = await this.options.references.lifecycle(version);
   if (state.archived) return;

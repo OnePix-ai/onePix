@@ -38,7 +38,9 @@ async function checkedJson(entry:AssetVersionEntryV1,read:()=>Promise<Uint8Array
  const value:unknown=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(content));assertPortableJson(value);return content;
 }
 export class AssetTransferService implements AssetTransferPort {
- constructor(private readonly ports:AssetTransferDependencies){}
+ private readonly ports:AssetTransferDependencies;
+
+ constructor(ports:AssetTransferDependencies){this.ports=ports;}
  async export(raw:AssetExportRequestV1,signal:AbortSignal){
   const request=assetExportRequestSchema.parse(raw);signal.throwIfAborted();const source=await this.ports.exports.open(request,signal);
   if(canonicalCreationValue(source.publication.version)!==canonicalCreationValue(request.version)||await hash(bytes(source.manifest))!==request.version.digest)throw Error("asset_transfer_source_changed");

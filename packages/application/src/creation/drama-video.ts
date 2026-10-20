@@ -30,7 +30,9 @@ export interface DramaVideoPorts {
 }
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 export class DramaVideoService implements DramaVideoPort {
- constructor(private readonly ports:DramaVideoPorts){}
+ private readonly ports:DramaVideoPorts;
+
+ constructor(ports:DramaVideoPorts){this.ports=ports;}
  async produce(raw:unknown,signal:AbortSignal):Promise<DramaVideoReceiptV1>{
   const input=dramaVideoInputSchema.parse(raw);signal.throwIfAborted();const bundle=dramaVideoBundleSchema.parse(await this.ports.load(input,signal)),{snapshot,clock,capability_plan:plan}=bundle,performance=snapshot.performances.find(row=>row.shot_id===input.shot_id),board=snapshot.storyboards.find(row=>row.shot_id===input.shot_id),shot=clock.shots.find(row=>row.shot_id===input.shot_id),base=plan.nodes.find(row=>row.requirement.id===`video_${input.shot_id}`),lip=plan.nodes.find(row=>row.requirement.id===`lip_${input.shot_id}`);
   if(input.task_id!==input.snapshot.task_id||input.snapshot.digest!==await productionValueDigest(snapshot,true)||snapshot.capability_plan.digest!==await productionValueDigest(plan,true)||snapshot.clock.digest!==await productionValueDigest(clock,true)||!performance||!board||!shot||!base)throw Error("drama_video_frozen_input_mismatch");

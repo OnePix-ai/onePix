@@ -302,6 +302,8 @@ function digest(value: string): string {
 
 function skillFor(kind: AgentExecutionRequestV1["kind"]): string {
   switch (kind) {
+    case "short-drama":return "short-drama";
+    case "asset-preparation":return "asset-preparation";
     case "standard": return "script-to-video";
     case "asset-based": return "asset-based";
     case "digital-human": return "digital-human";
@@ -320,6 +322,7 @@ function pipelineFor(kind: AgentExecutionRequestV1["kind"]) {
 }
 
 function mediaTemplateBundles(request: AgentExecutionRequestV1) {
+  if(request.kind==="short-drama")return[request.input.template];
   if (request.kind === "standard" || request.kind === "asset-based") {
     return [request.input.template];
   }
