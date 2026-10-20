@@ -82,4 +82,9 @@ export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLoca
 export {mapScreenplaySources,screenplaySourceMapSchema,type ScreenplaySourceMapInputV1,type ScreenplaySourceMapV1} from "./screenplay-source-map.js";
 
 export {compileProductionCapabilityPlan,productionCapabilityInputSchema,productionCapabilityPlanSchema,type ProductionCapabilityInputV1,type ProductionCapabilityPlanV1} from "./production-capability-plan.js";
-export {compileProductionStyle,productionStyleProjectionSchema,type ProductionStyleInputV1,type ProductionStyleProjectionV1} from "./production-style.js";
+export {compileProductionStyle,productionStyleInputSchema,productionStyleProjectionSchema,type ProductionStyleInputV1,type ProductionStyleProjectionV1} from "./production-style.js";
+
+export {AssetPreparationService,assetPreparationInputSchema,type AssetPreparationInputV1,type AssetPreparationPort,type AssetPreparationPorts,type AssetViewGenerationInputV1} from "./asset-preparation.js";
+export {AssetSelectionService,assetSelectionCommandSchema,type AssetSelectionPort,type AssetSelectionCommandV1,type AssetSelectionPorts} from "./asset-selection.js";
+
+export {compileAssetPackagePublication,hydrateAdoptedAssetPackage,type AssetPackagePublicationPorts,type AssetPackageHydrationPorts,type AssetPackagePayloadV1} from "./asset-package-transport.js";

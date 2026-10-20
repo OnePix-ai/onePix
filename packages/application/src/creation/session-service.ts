@@ -79,6 +79,7 @@ export function assertCreationProposal(before: CreationDocumentV2, after: Creati
   if(before.work_kind!=="video"||after.work_kind!=="video"){
     if(before.work_kind==="asset_preparation"&&after.work_kind==="asset_preparation")for(const previous of before.preparation?.assets??[]){
       const next=after.preparation?.assets.find(asset=>asset.definition.asset_id===previous.definition.asset_id);
+      for(const source of previous.sources)if(!next?.sources.some(candidate=>candidate.id===source.id&&canonicalCreationValue(candidate)===canonicalCreationValue(source)))throw new CreationSessionError("INVALID_STATE",[previous.definition.asset_id,source.id]);
       for(const invariant of previous.definition.invariants.filter(item=>item.locked))if(!next||!next.definition.invariants.some(item=>item.id===invariant.id&&item.value===invariant.value&&item.kind===invariant.kind&&item.locked))throw new CreationSessionError("INVALID_STATE",[previous.definition.asset_id,invariant.id]);
     }
     return;

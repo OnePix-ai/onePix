@@ -18,3 +18,8 @@ it("retains a real asset JSON result without requiring a video artifact",async()
  const results=[{schema_version:1,task_id:"task_asset",id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)}];
  expect(creationOperationOutcomeSchema.safeParse({status:"succeeded",artifacts:[],results}).success).toBe(true);
 });
+it("model proposals cannot rewrite or remove an existing user source binding",()=>{
+ const original=creationDocumentSchema.parse(assetWorkFixture());if(original.work_kind!=="asset_preparation"||!original.preparation)throw Error("fixture");
+ const {sources}=original.preparation.assets[0]!;const source={schema_version:1,id:"photo",asset_id:"cup",source:{schema_version:1,task_id:`task_${"a".repeat(26)}`,id:`art_${"a".repeat(26)}`,kind:"image",digest:"a".repeat(64)},origin:{kind:"workspace",evidence:{schema_version:1,task_id:`task_${"a".repeat(26)}`,id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)}},image:{width:100,height:100,exif_orientation:1},subject:{kind:"single",authority:"user"},known_view:"front"};
+ const before=creationDocumentSchema.parse({...original,preparation:{...original.preparation,assets:[{...original.preparation.assets[0],sources:[source]}]}}),after=creationDocumentSchema.parse({...original,revision:1});expect(sources).toEqual([]);expect(()=>assertCreationProposal(before,after)).toThrow();
+});

@@ -325,3 +325,6 @@ export {dialogueAudioBindingSchema,shotPerformanceSchema,productionSnapshotSchem
 export {readHistoricalCreation,type HistoricalCreationProjectionV1} from "./creation-history.js";
 
 export {requireVideoCreationDocument} from "./creation.js";
+export {assetCustomAngleSchema,assetImageTransformEvidenceSchema,type AssetImageTransformEvidenceV1} from "./production-assets.js";
+
+export {assetPreparationPipelineStages} from "./pipeline.js";

@@ -21,6 +21,8 @@ export const pipelineStages = [
   "finalize",
 ] as const;
 
+export const assetPreparationPipelineStages=["setup_environment","normalize_sources","prepare_assets","finalize"] as const;
+
 export const assetAnalysisPipelineStages=["setup_environment","analyze_assets","finalize"] as const;
 
 export const creationCompositionPipelineStages = ["setup_environment", "post_production", "finalize"] as const;
@@ -65,6 +67,7 @@ export const pipelineStageSchema = z.enum([
     ...actionTransferPipelineStages,
     ...audioTranscriptionPipelineStages,
     ...assetAnalysisPipelineStages,
+    ...assetPreparationPipelineStages,
   ]),
 ]);
 

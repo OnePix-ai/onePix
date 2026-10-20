@@ -67,3 +67,4 @@ export class AssetTransferService implements AssetTransferPort {
 export function compileMediaAssetManifest(input:{asset:AssetVersionManifestV1["asset"];name:string;entry:AssetVersionEntryV1}):AssetVersionManifestV1 {
  return assetVersionManifestSchema.parse({schema_version:1,asset:input.asset,name:input.name,content:{kind:"media",entry_id:input.entry.id},entries:[{...input.entry,role:"media",required:true}],evidence:[]});
 }
+export {assertPortableJson as assertPortableAssetJson};

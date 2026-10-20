@@ -137,3 +137,4 @@ export {
 export { verifiedMediaOutputSchema, type VerifiedMediaOutput, type VerifiedMediaOutputHook } from "./verified-output.js";
 
 export { createGraphicSource, createStoryboardSource } from "./graphic-source.js";
+export {AssetImageTransformer} from "./asset-image-transform.js";

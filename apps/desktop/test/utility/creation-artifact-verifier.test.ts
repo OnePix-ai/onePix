@@ -41,3 +41,12 @@ it("rejects foreign scope before invoking retained storyboard authority",async()
   retainedStoryboard:async()=>{retained++;throw Error("must not inspect foreign owner");},manifest:{resolve:()=>undefined},artifacts:{get:async()=>undefined}} as never);
  await expect(verify("task_session_original" as never,{task_id:"task_foreign"} as never)).rejects.toThrow("creation_artifact_scope_mismatch");expect(retained).toBe(0);
 });
+
+it("routes exact asset preview revisions to their retained owner and propagates denial",async()=>{
+ const seen:number[]=[],ref={task_id:"task_original"};let fallback=0;
+ const verify=createCreationArtifactVerifier({entry:{sessions:{get:async()=>({session:{},document:{revision:4}})},dependencies:{phasePreview:async()=>false},verifyOriginalFinalArtifact:async()=>{fallback++;return false;}},workspaces:{load:async()=>({})},workspace:async()=>undefined,research:async()=>undefined,
+ retainedAsset:async(_id:string,_ref:unknown,revision:number)=>{seen.push(revision);if(revision===1)throw Error("asset_receipt_rejected");return revision===2;},manifest:{resolve:()=>undefined},artifacts:{get:async()=>undefined}} as never);
+ expect(await verify("session" as never,ref as never,2)).toBe(ref);expect(fallback).toBe(0);
+ await expect(verify("session" as never,ref as never,1)).rejects.toThrow("asset_receipt_rejected");expect(fallback).toBe(0);
+ await expect(verify("session" as never,ref as never)).rejects.toThrow("artifact_unavailable");expect(seen).toEqual([2,1,4]);
+});

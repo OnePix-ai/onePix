@@ -303,3 +303,5 @@ export {createAssetAnalysisDefinition,type AssetAnalysisPipelineServices,type As
 
 export { pipelineProductionDraft } from "./production-phase.js";
 export { buildAuthoredWork, type AuthoredWorkFacts, type AuthoredSourceFact } from "./authored-work-builder.js";
+
+export {createAssetPreparationDefinition,assetPreparationPipelineInputSchema,assetPreparationPipelineOutputSchema,type AssetPreparationDefinition,type AssetPreparationPipelineInputV1,type AssetPreparationPipelineOutputV1,type AssetPreparationPipelineServices} from "./asset-preparation/index.js";
