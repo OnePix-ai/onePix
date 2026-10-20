@@ -385,11 +385,11 @@ const assetPackages = new NativeAssetPackageReader({ source: assetSource, locate
   if (publication.version.scope.kind === "project") {
     const project = await projectRepository.get(publication.version.scope.project_id);
     if (!project?.root_identity) throw Error("asset_root_unbound");
-    return { path: project.root_path, identity: project.root_identity, revision: project.revision };
+    return { path: project.root_path, identity: project.root_identity, revision: project.revision, binding: (await assetPublications.loadLocation(publication.version)).binding };
   }
   const registration = await readNativeWorkspaceRegistration(agentRoot);
   if (!registration || registration.root_path !== layout.workspaceRoot) throw Error("asset_root_unbound");
-  return { path: registration.root_path, identity: registration.root_identity, revision: 0 };
+  return { path: registration.root_path, identity: registration.root_identity, revision: 0, binding: (await assetPublications.loadLocation(publication.version)).binding };
 } });
 const assetRetention = new AssetRetentionOwner({ references: assetReferences, publications: assetPublications, closure: assetPackages });
 const historyService = createDesktopHistoryService(

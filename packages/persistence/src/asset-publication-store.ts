@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { assetPublicationSchema, taskIdSchema, type AssetPublicationV1 } from "@onepix/domain";
-import { assetPublicationIntentSchema, type AssetPublicationIntentV1, type AssetPublicationStore } from "@onepix/application";
+import { assetLocationBindingSchema, type AssetLocationBindingV1, assetPublicationIntentSchema, type AssetPublicationIntentV1, type AssetPublicationStore } from "@onepix/application";
 import { canonicalAgentJson, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
 import { FileAssetReferenceStore } from "./asset-reference-store.js";
@@ -23,6 +23,27 @@ function assertProof(intent: AssetPublicationIntentV1, proof: z.infer<typeof nat
 /** Durable owner records and native evidence are outside deletable task histories. */
 export class FileAssetPublicationStore implements AssetPublicationStore {
  constructor(readonly root: string) {}
+ async findPublication(version: AssetPublicationV1["version"]): Promise<AssetPublicationV1> {
+  const edges = await new FileAssetReferenceStore(this.root).forVersion(version);
+  const origin = edges.find(edge => edge.relation === "publication");
+  const publication = origin ? (await this.load(origin.from.id))?.receipt : undefined;
+  if (!publication || canonicalAgentJson(publication.version) !== canonicalAgentJson(version)) throw Error("asset_publication_missing");
+  return publication;
+ }
+ async loadLocation(version: AssetPublicationV1["version"]): Promise<AssetLocationBindingV1> {
+  const publication = await this.findPublication(version), id = `location:${hash(version)}`;
+  const stored = await readCreationContextEvidence(this.root, namespace, id, value => z.object({id:z.string(),location:assetLocationBindingSchema}).strict().parse(value), value => value.id);
+  if(stored && canonicalAgentJson(stored.location.version)!==canonicalAgentJson(version))throw Error("asset_location_identity_conflict");
+  return stored?.location ?? {schema_version:1,version:publication.version,revision:0,binding:publication.root_binding};
+ }
+ async commitLocation(version: AssetPublicationV1["version"], expectedRevision:number, binding:AssetPublicationV1["root_binding"], admit:()=>Promise<void>):Promise<void> {
+  const id=`location:${hash(version)}`;
+  return withAgentRecordLease(this.root,namespace,id,async()=>{
+   const before=await this.loadLocation(version);if(before.revision!==expectedRevision)throw Error("asset_location_revision_conflict");
+   const location=assetLocationBindingSchema.parse({schema_version:1,version,revision:before.revision+1,binding});
+   await writeAgentRecord(this.root,namespace,id,{id,location},{check:admit,assertActive:()=>undefined});
+  });
+ }
  async load(operationId: string) {
   const id = assetPublicationIntentSchema.shape.operation_id.parse(operationId);
   const state = await readCreationContextEvidence(this.root, namespace, id, value => stateSchema.parse(value), value => value.id);

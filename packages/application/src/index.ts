@@ -345,3 +345,5 @@ export { AssetPublicationService, assetPublishRequestSchema, assetPublicationInt
 export { AssetAdoptionService, assetAdoptionRequestSchema, assetAdoptionAdmissionSchema, type AssetAdoptionPort, type AssetAdoptionRequestV1, type AssetAdoptionAdmissionV1, type AssetAdoptionEntryV1, type AssetAdoptionStateV1, type AssetAdoptionStore, type AssetAdoptionDependencies } from "./assets/index.js";
 export { compileAssetScopeTransform } from "./assets/index.js";
 export { AssetLifecycleService, type AssetReferenceStore, type AssetRetentionPort, type AssetLifecycleStateV1 } from "./assets/index.js";
+
+export {AssetLocationService,assetLocationBindingSchema,assetRootRebindRequestSchema,type AssetLocationPort,type AssetLocationStatusV1,type AssetRootRebindRequestV1,type AssetLocationBindingV1,type AssetLocationDependencies} from "./assets/location-service.js";

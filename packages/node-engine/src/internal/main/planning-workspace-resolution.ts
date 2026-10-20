@@ -120,3 +120,16 @@ export async function resolveAssetAdoptionScopes(options: {
  await checkTarget(); signal.throwIfAborted();
  return { source, target };
 }
+
+/** Rebinding resolves only the already authorized scope; client input never selects a path or identity. */
+export async function resolveAssetRootRebind(options: {
+ readonly authorize: (version: AssetVersionRefV1, signal: AbortSignal) => Promise<AssetPublicationV1["root_binding"]>;
+ readonly files: { workspaceRoot(scope: ResourceScope): Promise<{root_identity: string; revision: number}> };
+}, version: AssetVersionRefV1, signal: AbortSignal) {
+ const ref = assetVersionRefSchema.parse(version), original = assetRootBindingSchema.parse(await options.authorize(ref, signal));
+ if (!sameResourceScope(original.scope, ref.scope)) throw Error("asset_root_rebind_denied");
+ signal.throwIfAborted(); const before = await options.files.workspaceRoot(ref.scope);
+ await options.authorize(ref, signal); const after = await options.files.workspaceRoot(ref.scope);
+ if (canonicalCreationValue(before) !== canonicalCreationValue(after)) throw Error("asset_root_rebind_changed");
+ signal.throwIfAborted(); return assetRootBindingSchema.parse({...original, identity:before.root_identity, revision:before.revision});
+}
