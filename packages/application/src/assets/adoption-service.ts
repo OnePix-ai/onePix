@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { assetAdoptionReceiptSchema, assetPublicationSchema, assetVersionManifestSchema, assetRootBindingSchema, assetVersionRefSchema, resourceScopeSchema, sha256Schema, taskIdSchema, sameResourceScope, resourceRefSchema, artifactRefSchema, type AssetAdoptionReceiptV1, type AssetPublicationV1, type AssetVersionManifestV1, type AssetVersionEntryV1, type ResourceRef, type ArtifactRef } from "@onepix/domain";
 import { canonicalCreationValue } from "../creation/canonical-value.js";
+import {assetLocationBindingSchema,type AssetLocationBindingV1} from "./location-service.js";
+import type {ProductionMediaReaderV1} from "./contracts.js";
 const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u);
 export const assetAdoptionRequestSchema = z.object({ schema_version: z.literal(1), id, version: assetVersionRefSchema, target_task_id: taskIdSchema, target_work: assetAdoptionReceiptSchema.shape.target_work, target_scope: resourceScopeSchema }).strict();
 export type AssetAdoptionRequestV1 = z.infer<typeof assetAdoptionRequestSchema>;
@@ -18,11 +20,13 @@ export interface AssetAdoptionDependencies {
  readonly authority: { admit(request: AssetAdoptionRequestV1, signal: AbortSignal): Promise<AssetAdoptionAdmissionV1>; revalidate(admission: AssetAdoptionAdmissionV1, signal: AbortSignal): Promise<void> };
  readonly store: AssetAdoptionStore;
  readonly source: {
-  open(admission: AssetAdoptionAdmissionV1, signal: AbortSignal): Promise<{ manifest: AssetVersionManifestV1; publication: AssetPublicationV1 }>;
+  open(admission: AssetAdoptionAdmissionV1, signal: AbortSignal): Promise<{ manifest: AssetVersionManifestV1; publication: AssetPublicationV1; location?:AssetLocationBindingV1 }>;
+  withStream?<T>(admission:AssetAdoptionAdmissionV1,entry:AssetVersionEntryV1,operation:(source:ProductionMediaReaderV1&{size:number;sha256:string})=>Promise<T>,signal:AbortSignal):Promise<T>;
   read(admission: AssetAdoptionAdmissionV1, entry: AssetVersionEntryV1, signal: AbortSignal): Promise<Uint8Array>;
  };
  readonly target: {
   preflight?(admission: AssetAdoptionAdmissionV1, entries: readonly AssetVersionEntryV1[]): void;
+  writeStream?(admission:AssetAdoptionAdmissionV1,entry:AssetVersionEntryV1,source:ProductionMediaReaderV1&{size:number;sha256:string},signal:AbortSignal):Promise<ResourceRef|ArtifactRef>;
   write(admission: AssetAdoptionAdmissionV1, entry: AssetVersionEntryV1, bytes: Uint8Array, signal: AbortSignal): Promise<ResourceRef | ArtifactRef>;
   verify(admission: AssetAdoptionAdmissionV1, entry: AssetAdoptionEntryV1, signal: AbortSignal): Promise<void>;
  };
@@ -61,8 +65,8 @@ export class AssetAdoptionService implements AssetAdoptionPort {
    for (const entry of prior.entries) await this.ports.target.verify(admission, entry, signal);
    return prior.receipt;
   }
-  const { manifest: rawManifest, publication: rawPublication } = await this.ports.source.open(admission, signal), manifest = assetVersionManifestSchema.parse(rawManifest), publication = assetPublicationSchema.parse(rawPublication);
-  if (!same(publication.version, request.version) || await digest(manifest) !== request.version.digest || !same(publication.root_binding, admission.source_root)) throw Error("asset_adoption_publication_mismatch");
+  const { manifest: rawManifest, publication: rawPublication, location } = await this.ports.source.open(admission, signal), manifest = assetVersionManifestSchema.parse(rawManifest), publication = assetPublicationSchema.parse(rawPublication);
+  if (!same(publication.version, request.version) || await digest(manifest) !== request.version.digest || !(same(publication.root_binding, admission.source_root) || location && same(assetLocationBindingSchema.parse(location).version,request.version) && same(location.binding,admission.source_root))) throw Error("asset_adoption_publication_mismatch");
   this.ports.target.preflight?.(admission, manifest.entries);
   const json = new Map<string, unknown>(), dependencies = new Map<string, string[]>(), byId = new Map(manifest.entries.map(entry => [entry.id, entry]));
   const read = async (entry: AssetVersionEntryV1) => {
@@ -93,10 +97,18 @@ export class AssetAdoptionService implements AssetAdoptionPort {
    if (existing) { await this.ports.target.verify(admission, existing, signal); continue; }
    const value = json.get(entry.id);
    const transformed = value === undefined ? undefined : entry.role === "definition" ? visitJson(value, entryId => { const ref = state.entries.find(item => item.entry_id === entryId)?.target; if (!ref) throw Error("asset_entry_link_not_materialized"); return ref; }) : value;
-   const bytes = transformed === undefined ? await read(entry) : new TextEncoder().encode(`${canonicalCreationValue(transformed)}\n`);
    await this.ports.authority.revalidate(admission, signal); signal.throwIfAborted();
-   const target = await this.ports.target.write(admission, entry, bytes, signal);
-   if (target.task_id !== request.target_task_id || target.digest !== await bytesDigest(bytes) || "kind" in target && target.kind !== entry.metadata.kind) throw Error("asset_adoption_target_mismatch");
+   let target: ResourceRef | ArtifactRef, expectedDigest: string;
+   if (transformed === undefined && this.ports.source.withStream && this.ports.target.writeStream) {
+    target = await this.ports.source.withStream(admission,entry,async source=>{
+     if(source.size!==entry.byte_count||source.sha256!==entry.digest)throw Error("asset_adoption_source_changed");
+     return this.ports.target.writeStream!(admission,entry,source,signal);
+    },signal); expectedDigest=entry.digest;
+   } else {
+    const bytes = transformed === undefined ? await read(entry) : new TextEncoder().encode(`${canonicalCreationValue(transformed)}\n`);
+    target=await this.ports.target.write(admission,entry,bytes,signal);expectedDigest=await bytesDigest(bytes);
+   }
+   if (target.task_id !== request.target_task_id || target.digest !== expectedDigest || "kind" in target && target.kind !== entry.metadata.kind) throw Error("asset_adoption_target_mismatch");
    const mapping: AssetAdoptionEntryV1 = { entry_id: entry.id, source_digest: entry.digest, target, transform: entry.metadata.kind === "json" ? "json-remap" : "identity" };
    state = await this.ports.store.recordEntry(request.id, state.entries.length, mapping);
   }

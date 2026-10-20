@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { artifactRefSchema, type AssetVersionEntryV1, type AssetVersionRefV1, type AssetAdoptionReceiptV1, type AssetPublicationV1 } from "@onepix/domain";
-import { canonicalCreationValue, assetAdoptionAdmissionSchema, type AssetAdoptionAdmissionV1, type AssetAdoptionRequestV1, type ArtifactStore } from "@onepix/application";
+import { assertAssetMediaRoute,assetMediaKindForMime,type ProductionMediaReaderV1, canonicalCreationValue, assetAdoptionAdmissionSchema, type AssetAdoptionAdmissionV1, type AssetAdoptionRequestV1, type ArtifactStore } from "@onepix/application";
 import type { TaskResourceStore } from "@onepix/persistence";
 const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 export class DualScopeAssetAdoptionAuthority {
@@ -18,9 +18,15 @@ export class DualScopeAssetAdoptionAuthority {
  }
 }
 export class NativeAssetAdoptionMaterializer {
- constructor(private readonly options: { resources: Pick<TaskResourceStore, "putJson" | "resolve">; artifacts: ArtifactStore; revalidate(admission: AssetAdoptionAdmissionV1, signal: AbortSignal): Promise<void> }) {}
+ constructor(private readonly options: { resources: Pick<TaskResourceStore, "putJson" | "resolve"> & Partial<Pick<TaskResourceStore,"importProductionMedia"|"withStream">>; artifacts: ArtifactStore; revalidate(admission: AssetAdoptionAdmissionV1, signal: AbortSignal): Promise<void> }) {}
  preflight(_admission: AssetAdoptionAdmissionV1, entries: readonly AssetVersionEntryV1[]): void {
-  if (entries.some(entry => entry.metadata.kind === "document")) throw Error("asset_media_route_unavailable");
+  for(const entry of entries){assertAssetMediaRoute({kind:entry.metadata.kind,media_type:entry.media_type,byte_count:entry.byte_count,purpose:"adoption",consumers:[]});if((entry.metadata.kind==="document"||entry.byte_count>16*1024*1024)&&!this.options.resources.importProductionMedia)throw Error("asset_media_route_unavailable");}
+ }
+ async writeStream(admission:AssetAdoptionAdmissionV1,entry:AssetVersionEntryV1,source:ProductionMediaReaderV1&{size:number;sha256:string},signal:AbortSignal){
+  await this.options.revalidate(admission,signal);signal.throwIfAborted();
+  if(!this.options.resources.importProductionMedia||source.size!==entry.byte_count||source.sha256!==entry.digest)throw Error("asset_media_route_unavailable");
+  const kind=assetMediaKindForMime(entry.media_type);if(kind==="package")throw Error("asset_media_route_unavailable");
+  return this.options.resources.importProductionMedia({task_id:admission.request.target_task_id,kind,media_type:entry.media_type,byte_count:entry.byte_count,expected_digest:entry.digest,display_name:entry.path.split("/").at(-1)!,purpose:"adoption",source,admit:()=>this.options.revalidate(admission,signal)},signal);
  }
  async write(admission: AssetAdoptionAdmissionV1, entry: AssetVersionEntryV1, bytes: Uint8Array, signal: AbortSignal) {
   const admit = async () => { signal.throwIfAborted(); await this.options.revalidate(admission, signal); signal.throwIfAborted(); };
@@ -35,7 +41,9 @@ export class NativeAssetAdoptionMaterializer {
  async verify(admission: AssetAdoptionAdmissionV1, entry: AssetAdoptionReceiptV1["entries"][number], signal: AbortSignal): Promise<void> {
   signal.throwIfAborted(); if (entry.target.task_id !== admission.request.target_task_id) throw Error("asset_adoption_target_mismatch");
   const target = entry.target;
-  if (!("kind" in target)) { await this.options.resources.resolve(target, signal); return; }
+  if (!("kind" in target)) {
+   if(this.options.resources.withStream)await this.options.resources.withStream(target,async stream=>{if(stream.sha256!==target.digest)throw Error("asset_adoption_target_changed");let count=0;for await(const chunk of stream.chunks)count+=chunk.length;if(count!==stream.size)throw Error("asset_adoption_target_changed");},signal);
+   else await this.options.resources.resolve(target, signal); return; }
   if (target.id !== `art_${hash({ adoption: admission.request.id, entry: entry.entry_id, taskId: admission.request.target_task_id }).slice(0,26)}`) throw Error("asset_adoption_target_mismatch");
   const record = (await this.options.artifacts.list(target.task_id)).find(item => item.path.startsWith(`asset-adoptions/${admission.request.id}/${entry.entry_id}.`) && item.sha256 === target.digest && item.kind === target.kind);
   if (!record) throw Error("asset_adoption_target_missing");

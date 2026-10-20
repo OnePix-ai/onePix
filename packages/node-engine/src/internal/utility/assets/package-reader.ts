@@ -39,6 +39,11 @@ export class NativeAssetPackageReader {
    return operation(reader);
   }, binding);
  }
+ async withEntry<T>(publication:AssetPublicationV1,entry:AssetVersionEntryV1,operation:(reader:NativeSourceReader)=>Promise<T>,signal:AbortSignal){
+  const manifest=await this.open(publication,signal),selected=manifest.entries.find(row=>row.id===entry.id);
+  if(canonicalCreationValue(selected)!==canonicalCreationValue(entry))throw Error("asset_entry_not_declared");
+  return this.declared(publication,entry,signal,operation);
+ }
  async readEntry(publication: AssetPublicationV1, entry: AssetVersionEntryV1, signal: AbortSignal) {
   const manifest = await this.open(publication, signal), selected = manifest.entries.find(row => row.id === entry.id);
   if (canonicalCreationValue(selected) !== canonicalCreationValue(entry)) throw Error("asset_entry_not_declared");

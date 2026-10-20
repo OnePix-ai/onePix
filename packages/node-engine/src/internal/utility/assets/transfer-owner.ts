@@ -4,7 +4,7 @@ import {open,readdir} from "node:fs/promises";
 import {join} from "node:path";
 import {assetTransferManifestSchema,assetEntrySchema,type AssetVersionEntryV1,type NativeFileIdentity} from "@onepix/domain";
 import {workspaceRelativePathSchema} from "@onepix/agent-contracts";
-import {validateAssetClosure,type AssetEntryObservationV1} from "@onepix/application";
+import {assetMediaKindForMime,validateAssetClosure,type AssetEntryObservationV1} from "@onepix/application";
 import type {NativeSourceClient,NativeSourceReader} from "../../native-fs-guard/source-client.js";
 interface Admission {readonly root:string;readonly root_identity:NativeFileIdentity;readonly path:string;verify():Promise<void>;}
 /** Admits only an original Workspace directory snapshot. Directory and each file are verified by the native source owner. */
@@ -41,6 +41,12 @@ export class NativeAssetTransferSource {
   for(const entry of transfer.manifest.entries)observations.push(await this.file(admission,entry.path,entry.byte_count,signal,async reader=>({id:entry.id,path:entry.path,media_type:entry.media_type,byte_count:reader.size,digest:reader.sha256,kind:"file" as const})));
   validateAssetClosure(transfer.manifest,observations.map(({id,path,digest,byte_count,media_type})=>({id,path,digest,byte_count,media_type})));await admission.verify();return{transfer,observations};
  }
+ async withEntry<T>(snapshotId:string,raw:AssetVersionEntryV1,operation:(reader:NativeSourceReader)=>Promise<T>,signal:AbortSignal){
+  const entry=assetEntrySchema.parse(raw),snapshot=await this.open(snapshotId,signal),declared=snapshot.transfer.manifest.entries.find(row=>row.id===entry.id);
+  if(!declared||declared.path!==entry.path||declared.digest!==entry.digest||declared.byte_count!==entry.byte_count)throw Error("asset_transfer_entry_changed");
+  const admission=await this.options.admit(snapshotId,signal);
+  return this.file(admission,entry.path,entry.byte_count,signal,reader=>{if(reader.sha256!==entry.digest||reader.size!==entry.byte_count)throw Error("asset_transfer_bytes_changed");return operation(reader);});
+ }
  async read(snapshotId:string,raw:AssetVersionEntryV1,signal:AbortSignal){
   const entry=assetEntrySchema.parse(raw),snapshot=await this.open(snapshotId,signal),declared=snapshot.transfer.manifest.entries.find(row=>row.id===entry.id);
   if(!declared||declared.path!==entry.path||declared.digest!==entry.digest||declared.byte_count!==entry.byte_count)throw Error("asset_transfer_entry_changed");
@@ -54,7 +60,7 @@ export class WorkspaceAssetTransferSink {
  constructor(private readonly options:{resources:import("@onepix/persistence").TaskResourceStore;admit(destinationId:string,signal:AbortSignal):Promise<{
   task_id:string;root_id:string;path:string;verify():Promise<void>;execute(command:import("@onepix/agent-contracts").WorkspaceCommandV1,signal:AbortSignal):Promise<unknown>;
  }>}){}
- async write(request:import("@onepix/application").AssetExportRequestV1,transfer:import("@onepix/domain").AssetTransferManifestV1,read:(entry:AssetVersionEntryV1,signal:AbortSignal)=>Promise<Uint8Array>,signal:AbortSignal){
+ async write(request:import("@onepix/application").AssetExportRequestV1,transfer:import("@onepix/domain").AssetTransferManifestV1,read:(entry:AssetVersionEntryV1,signal:AbortSignal)=>Promise<Uint8Array>,signal:AbortSignal,withStream?:<T>(entry:AssetVersionEntryV1,operation:(source:import("@onepix/application").ProductionMediaReaderV1&{size:number;sha256:string})=>Promise<T>,signal:AbortSignal)=>Promise<T>){
   const destination=await this.options.admit(request.destination_id,signal),path=workspaceRelativePathSchema.parse(destination.path);
   const directories=new Set<string>();
   const ensure=async(relative:string)=>{if(directories.has(relative))return;await destination.verify();await destination.execute({schema_version:1,root_id:destination.root_id,operation:"mkdir",path:relative},signal);directories.add(relative);};
@@ -66,16 +72,12 @@ export class WorkspaceAssetTransferSink {
   };
   // Write the portable header last; an interrupted directory cannot look complete.
   for(const entry of transfer.manifest.entries){
-   const bytes=await read(entry,signal);if(bytes.byteLength!==entry.byte_count||createHash("sha256").update(bytes).digest("hex")!==entry.digest)throw Error("asset_transfer_bytes_changed");await destination.verify();
-   if(entry.media_type==="application/json") {
-    if(bytes.byteLength>262144)throw Error("asset_stream_required");
-    const target=`${path}/${entry.path}`;workspaceRelativePathSchema.parse(target);
-    let parent=path;for(const part of entry.path.split("/").slice(0,-1)){parent+=`/${part}`;await ensure(parent);}
-    await destination.execute({schema_version:1,root_id:destination.root_id,operation:"write",path:target,text:new TextDecoder("utf-8",{fatal:true}).decode(bytes),expected_sha256:null},signal);
-   } else {
-    const resource=await this.options.resources.putDerivedMedia(destination.task_id,{bytes,mediaType:entry.media_type,displayName:entry.path.split("/").at(-1)!},destination.verify,signal);
-    if(resource.digest!==entry.digest)throw Error("asset_transfer_bytes_changed");await exportResource(entry.path,resource);
-   }
+   const kind=assetMediaKindForMime(entry.media_type);if(kind==="package")throw Error("asset_media_route_unavailable");
+   const input={task_id:destination.task_id,kind,media_type:entry.media_type,byte_count:entry.byte_count,expected_digest:entry.digest,display_name:entry.path.split("/").at(-1)!,purpose:"export" as const,admit:destination.verify};
+   let resource:import("@onepix/domain").ResourceRef;
+   if(withStream)resource=await withStream(entry,source=>this.options.resources.importProductionMedia({...input,source},signal),signal);
+   else {const bytes=await read(entry,signal);if(bytes.byteLength!==entry.byte_count||createHash("sha256").update(bytes).digest("hex")!==entry.digest)throw Error("asset_transfer_bytes_changed");resource=await this.options.resources.putProductionBytes({...input,bytes},signal);}
+   if(resource.digest!==entry.digest)throw Error("asset_transfer_bytes_changed");await exportResource(entry.path,resource);
   }
   const header=await this.options.resources.putJson(destination.task_id,transfer,signal,destination.verify);
   await exportResource("asset-transfer.v1.json",header);

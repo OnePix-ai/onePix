@@ -34,7 +34,7 @@ export function nativeAssetPayloadDigest(manifest: AssetVersionManifestV1): stri
 export class NativeAssetPublicationPayload {
  constructor(private readonly options: {
   artifacts: ArtifactStore; workspaces: Pick<TaskWorkspaceStore, "load" | "create">; clock: Pick<Clock, "now">;
-  source: { read(intent: AssetPublicationIntentV1, entry: AssetVersionEntryV1, signal: AbortSignal): Promise<Uint8Array> };
+  source: { withStream?<T>(intent:AssetPublicationIntentV1,entry:AssetVersionEntryV1,operation:(reader:import("@onepix/application").ProductionMediaReaderV1&{size:number;sha256:string})=>Promise<T>,signal:AbortSignal):Promise<T>; read(intent: AssetPublicationIntentV1, entry: AssetVersionEntryV1, signal: AbortSignal): Promise<Uint8Array> };
   revalidate(intent: AssetPublicationIntentV1, signal: AbortSignal): Promise<void>;
  }) {}
  async prepare(intent: AssetPublicationIntentV1, signal: AbortSignal) {
@@ -48,9 +48,19 @@ export class NativeAssetPublicationPayload {
   if (!prior) { const at = this.options.clock.now().toISOString(); await this.options.workspaces.create(taskWorkspaceRecordSchema.parse({ schema_version: 1, task_id: intent.publication_task_id, output_policy: scope.kind, ...(scope.kind === "project" ? { project_id: scope.project_id } : {}), display_title: intent.manifest.name.replace(/[\u0000-\u001f\u007f]/gu, " ").trim() || "Asset", created_at: at, updated_at: at })); }
   const observations = [];
   for (const entry of intent.manifest.entries) {
-   await admit(); const bytes = await this.options.source.read(intent, entry, signal);
-   if (bytes.byteLength !== entry.byte_count || byteDigest(bytes) !== entry.digest) throw Error("asset_publication_source_changed");
-   await this.options.artifacts.put({ task_id: intent.publication_task_id, path: entry.path, kind: entry.metadata.kind, bytes, admit });
+   await admit();
+   if(entry.metadata.kind!=="json"&&this.options.source.withStream&&this.options.artifacts.putStream){
+    await this.options.source.withStream(intent,entry,async reader=>{
+     if(reader.size!==entry.byte_count||reader.sha256!==entry.digest)throw Error("asset_publication_source_changed");
+     async function* chunks(){let position=0;while(position<entry.byte_count){signal.throwIfAborted();const bytes=new Uint8Array(Math.min(65536,entry.byte_count-position));const {bytesRead}=await reader.read(bytes,0,bytes.length,position);if(!bytesRead)throw Error("asset_source_truncated");position+=bytesRead;yield bytes.subarray(0,bytesRead);}await reader.verify();}
+     return this.options.artifacts.putStream!({task_id:intent.publication_task_id,path:entry.path,kind:entry.metadata.kind,size:entry.byte_count,sha256:entry.digest,chunks:chunks(),admit});
+    },signal);
+   }else{
+    if(entry.byte_count>16*1024*1024)throw Error("asset_stream_required");
+    const bytes=await this.options.source.read(intent,entry,signal);
+    if(bytes.byteLength!==entry.byte_count||byteDigest(bytes)!==entry.digest)throw Error("asset_publication_source_changed");
+    await this.options.artifacts.put({task_id:intent.publication_task_id,path:entry.path,kind:entry.metadata.kind,bytes,admit});
+   }
    observations.push({ id: entry.id, path: entry.path, digest: entry.digest, byte_count: entry.byte_count, media_type: entry.media_type });
   }
   await this.options.artifacts.put({ task_id: intent.publication_task_id, path: "asset-manifest.v1.json", kind: "manifest", bytes: manifestBytes(intent.manifest), admit });

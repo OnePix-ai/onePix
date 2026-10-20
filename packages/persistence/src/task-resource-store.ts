@@ -19,7 +19,7 @@ import {
   type ResourceRef,
   type TaskId,
 } from "@onepix/domain";
-import { snapshotResourceOwnerInput } from "@onepix/application";
+import {assertAssetMediaRoute,assetMediaKindForMime,assetMediaLimits,type ProductionMediaImportInputV1, snapshotResourceOwnerInput } from "@onepix/application";
 import { z } from "zod";
 import { canonicalAgentJson } from "./agent-record-file.js";
 
@@ -109,6 +109,7 @@ export interface TaskResourceResolution {
 }
 
 interface TaskResourceRecord {
+  readonly production?: true;
   readonly digest: string;
   readonly display_name: string;
   readonly id: string;
@@ -129,6 +130,7 @@ interface ResourceDirectoryReference {
 }
 
 interface SourceSnapshot {
+  readonly maximum: number;
   readonly identity: string;
   readonly size: number;
 }
@@ -212,6 +214,21 @@ export class TaskResourceStore {
     });
   }
 
+  /** Small host-owned portable bytes preserve their exact encoding, including noncanonical JSON. */
+  async putProductionBytes(input:Omit<ProductionMediaImportInputV1,"source">&{bytes:Uint8Array},signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{
+    if(!(input.bytes instanceof Uint8Array)||input.bytes.length>20*1024*1024)throw new StorageFailure();
+    const taskId=validateTaskId(input.task_id);await input.admit();
+    const directory=await getExistingTaskDirectory(this.#tasksRoot,taskId);if(!directory)throw new StorageFailure();
+    const guard=await DirectoryGuard.tryOpen(directory.path);if(!guard)throw new StorageFailure();
+    const path=join(directory.path,`.production-${randomUUID()}.tmp`);let handle:FileHandle|undefined,identity:{dev:number;ino:number}|undefined;
+    try{
+      await guard.assertStable();handle=await open(path,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|noFollowFlag(),0o600);const held=handle,before=await held.stat();identity={dev:before.dev,ino:before.ino};
+      await held.writeFile(input.bytes);await held.sync();
+      const verify=async()=>{signal.throwIfAborted();await guard.assertStable();const current=await lstat(path),stat=await held.stat();if(!current.isFile()||current.isSymbolicLink()||current.nlink!==1||current.dev!==before.dev||current.ino!==before.ino||stat.dev!==before.dev||stat.ino!==before.ino||stat.nlink!==1)throw new StorageFailure();};
+      return await this.importProductionMedia({...input,source:{read:(...args)=>held.read(...args),stat:()=>held.stat(),verify}},signal);
+    }finally{await handle?.close();try{await guard.assertStable();const current=await lstat(path).catch(()=>undefined);if(identity&&current?.isFile()&&!current.isSymbolicLink()&&current.nlink===1&&current.dev===identity.dev&&current.ino===identity.ino)await unlink(path);}finally{await guard.close();}}
+  }
+
   /** Copy an authenticated immutable source through a real held file handle; never re-label a foreign ResourceRef. */
   async copyInto(taskIdValue:TaskId,sourceValue:ResourceRef,admit:()=>Promise<void>,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{
     const taskId=validateTaskId(taskIdValue),source=resourceRefSchema.parse(sourceValue);
@@ -232,12 +249,20 @@ export class TaskResourceStore {
     }finally{await handle?.close();await guard.close();}
   }
 
+  /** Admitted production import reuses the exact held-reader, guarded temporary file and immutable resource owner. */
+  async importProductionMedia(input:ProductionMediaImportInputV1,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{
+    assertAssetMediaRoute({kind:input.kind,media_type:input.media_type,byte_count:input.byte_count,purpose:input.purpose,consumers:[]});
+    if(typeof input.admit!=="function"||typeof input.source?.verify!=="function"||!/^[a-f0-9]{64}$/u.test(input.expected_digest))throw new StorageFailure();
+    await input.admit();await input.source.verify();signal.throwIfAborted();
+    const stat=await input.source.stat();if(stat.size!==input.byte_count)throw new StorageFailure();
+    return this.#import(input.task_id,{mediaType:input.media_type,displayName:input.display_name,expectedDigest:input.expected_digest,admit:input.admit,assertIdentity:()=>input.source.verify(),handle:input.source},signal,DOCUMENT_TYPES.has(input.media_type),true);
+  }
   async import(taskId:TaskId,source:TaskResourceImportSource,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{return this.#import(taskId,source,signal,false);}
   async importDocument(taskId:TaskId,source:TaskResourceImportSource,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{return this.#import(taskId,source,signal,true);}
-  async #import(taskIdValue:TaskId,sourceValue:TaskResourceImportSource,signal:AbortSignal,document:boolean):Promise<ResourceRef>{
+  async #import(taskIdValue:TaskId,sourceValue:TaskResourceImportSource,signal:AbortSignal,document:boolean,production=false):Promise<ResourceRef>{
     try {
       const taskId = validateTaskId(taskIdValue);
-      const source = parseSource(sourceValue,document);
+      const source = parseSource(sourceValue,document,production);
       throwIfAborted(signal);
       return await withProcessTaskLock(this.#tasksRoot, taskId, async () => {
         throwIfAborted(signal);
@@ -252,6 +277,7 @@ export class TaskResourceStore {
           source,
           signal,
           this.#nextResourceId,
+          production,
         );
       });
     } catch (error) {
@@ -263,7 +289,7 @@ export class TaskResourceStore {
   }
 
   /** Stream only an exact owned snapshot; native destinations may stage bytes but must wait for completion before commit. */
-  async withStream<T>(referenceValue: ResourceRef, consume: (source: { readonly size: number; readonly sha256: string; readonly chunks: AsyncIterable<Uint8Array> }) => Promise<T>, signal: AbortSignal = new AbortController().signal): Promise<T> {
+  async withStream<T>(referenceValue: ResourceRef, consume: (source: { readonly size: number; readonly sha256: string; readonly mediaType:string;readonly displayName:string; readonly chunks: AsyncIterable<Uint8Array> }) => Promise<T>, signal: AbortSignal = new AbortController().signal): Promise<T> {
     const reference = resourceRefSchema.parse(referenceValue);
     return withProcessTaskLock(this.#tasksRoot, reference.task_id, async () => {
       throwIfAborted(signal);
@@ -281,7 +307,7 @@ export class TaskResourceStore {
       }
       const stream = chunks();
       try {
-        const result = await consume({ size: record.size, sha256: record.digest, chunks: stream });
+        const result = await consume({ size: record.size, sha256: record.digest, mediaType:record.media_type,displayName:record.display_name,chunks: stream });
         if (!completed) throw new StorageFailure();
         return result;
       } finally { await stream.return(undefined); }
@@ -321,6 +347,7 @@ export class TaskResourceStore {
           if (directory === undefined) {
             throw new StorageFailure();
           }
+          if(record.size>(DOCUMENT_TYPES.has(record.media_type)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES))throw Error("resource_stream_required");
           const bytes = await readResource(directory, record, signal);
           return Object.freeze({
             bytes,
@@ -371,10 +398,11 @@ async function importResource(
   source: TaskResourceImportSource,
   signal: AbortSignal,
   nextResourceId: () => string,
+  production=false,
 ): Promise<ResourceRef> {
   await source.assertIdentity();
   await source.admit?.();
-  const initial = sourceSnapshot(await source.handle.stat(),DOCUMENT_TYPES.has(source.mediaType)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES);
+  const initial = sourceSnapshot(await source.handle.stat(),production?assetMediaLimits[assetMediaKindForMime(source.mediaType)]:DOCUMENT_TYPES.has(source.mediaType)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES);
   const temporaryPath = join(
     resourceDirectory.path,
     `.resource-${randomUUID()}.tmp`,
@@ -443,6 +471,7 @@ async function importResource(
       throw new StorageFailure();
     }
     if (existing.length === 1) {
+      if(existing[0]!.media_type!==source.mediaType||existing[0]!.size!==initial.size)throw new StorageFailure();
       await unlink(temporaryPath);
       temporaryCreated = false;
       const record = existing[0]!;
@@ -479,6 +508,7 @@ async function importResource(
     }, resourceDirectory.identity);
 
     const record: TaskResourceRecord = Object.freeze({
+      ...(production?{production:true as const}:{}),
       digest,
       display_name: source.displayName,
       id,
@@ -487,6 +517,7 @@ async function importResource(
       size: initial.size,
       task_id: taskId,
     });
+    if(production&&source.mediaType==="application/json")await readResource(resourceDirectory,record,signal);
     const resources = [...manifest.resources, record].sort((left, right) =>
       left.id < right.id ? -1 : left.id > right.id ? 1 : 0
     );
@@ -517,7 +548,7 @@ async function importResource(
   }
 }
 
-function parseSource(value: TaskResourceImportSource,document:boolean): TaskResourceImportSource {
+function parseSource(value: TaskResourceImportSource,document:boolean,production=false): TaskResourceImportSource {
   if (
     value === null ||
     typeof value !== "object" ||
@@ -531,7 +562,7 @@ function parseSource(value: TaskResourceImportSource,document:boolean): TaskReso
     value.displayName.includes("\\") ||
     value.displayName.includes("\u0000") ||
     typeof value.mediaType !== "string" ||
-    !(document?DOCUMENT_TYPES:MEDIA_TYPES).has(value.mediaType)
+    !(production?new Set([...MEDIA_TYPES,...DOCUMENT_TYPES,"application/json"]):document?DOCUMENT_TYPES:MEDIA_TYPES).has(value.mediaType)
   ) {
     throw new StorageFailure();
   }
@@ -548,7 +579,7 @@ function sourceSnapshot(metadata: Awaited<ReturnType<TaskResourceImportHandle["s
   ) {
     throw new StorageFailure();
   }
-  return { identity: "identity" in metadata ? nativeFileIdentitySchema.parse(metadata.identity) : JSON.stringify([String(metadata.dev),String(metadata.ino)]), size: metadata.size };
+  return { maximum:maxBytes, identity: "identity" in metadata ? nativeFileIdentitySchema.parse(metadata.identity) : JSON.stringify([String(metadata.dev),String(metadata.ino)]), size: metadata.size };
 }
 
 async function assertSourceStable(
@@ -556,7 +587,7 @@ async function assertSourceStable(
   expected: SourceSnapshot,
 ): Promise<void> {
   await source.assertIdentity();
-  const current = sourceSnapshot(await source.handle.stat(),DOCUMENT_TYPES.has(source.mediaType)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES);
+  const current = sourceSnapshot(await source.handle.stat(),expected.maximum);
   if (
     current.identity !== expected.identity ||
     current.size !== expected.size
@@ -605,7 +636,9 @@ function parseManifest(value: unknown, taskId: TaskId): TaskResourceManifest {
     throw new StorageFailure();
   }
   const resources = manifest.resources.map((value) => {
+    const production=typeof value==="object"&&value!==null&&Reflect.get(value,"production")===true;
     const record = exactObject(value, [
+      ...(production?["production"]:[]),
       "digest",
       "display_name",
       "id",
@@ -632,12 +665,13 @@ function parseManifest(value: unknown, taskId: TaskId): TaskResourceManifest {
       typeof record.size !== "number" ||
       !Number.isSafeInteger(record.size) ||
       record.size < 0 ||
-      record.size > (DOCUMENT_TYPES.has(record.media_type)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES) ||
+      record.size > (production?assetMediaLimits[assetMediaKindForMime(record.media_type)]:DOCUMENT_TYPES.has(record.media_type)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES) ||
       (record.media_type === "application/json" && record.size > MAX_TASK_JSON_BYTES)
     ) {
       throw new StorageFailure();
     }
     return Object.freeze({
+      ...(production?{production:true as const}:{}),
       digest: reference.digest,
       display_name: record.display_name,
       id: reference.id,
@@ -742,7 +776,7 @@ function assertDirectChild(
 }
 
 async function readResource(directory: ResourceDirectoryReference, record: TaskResourceRecord, signal: AbortSignal): Promise<Uint8Array> {
-  if (record.media_type === "application/json") {
+  if (record.media_type === "application/json" && !record.production) {
     throwIfAborted(signal);
     const original = await readCreateOnlyAtomicJsonBytes(directory.path, jsonFileName(record.digest), value => z.record(z.string(), z.json()).parse(value), directory.identity, MAX_TASK_JSON_BYTES);
     throwIfAborted(signal);
@@ -751,11 +785,13 @@ async function readResource(directory: ResourceDirectoryReference, record: TaskR
   }
   const parts: Uint8Array[] = [];
   for await (const chunk of resourceChunks(directory, record, signal)) parts.push(chunk);
-  return new Uint8Array(Buffer.concat(parts));
+  const result=new Uint8Array(Buffer.concat(parts));
+  if(record.media_type==="application/json")z.record(z.string(),z.json()).parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(result)));
+  return result;
 }
 
 async function* resourceChunks(directory: ResourceDirectoryReference, record: TaskResourceRecord, signal: AbortSignal): AsyncGenerator<Uint8Array> {
-  const json = record.media_type === "application/json";
+  const json = record.media_type === "application/json" && !record.production;
   if (json) await readCreateOnlyAtomicJson(directory.path, jsonFileName(record.digest), value => z.record(z.string(), z.json()).parse(value), directory.identity, MAX_TASK_JSON_BYTES);
   const path = join(directory.path, json ? jsonFileName(record.digest) : `${record.digest}.bin`);
   const guard = await DirectoryGuard.tryOpen(directory.path, directory.identity);

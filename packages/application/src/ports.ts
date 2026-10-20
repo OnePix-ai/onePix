@@ -71,8 +71,12 @@ export interface ArtifactPutRequest {
   readonly task_id: TaskId;
 }
 
+export interface ArtifactStreamPutRequest extends Omit<ArtifactPutRequest,"bytes"|"admit"> {
+ readonly size:number;readonly sha256:string;readonly chunks:AsyncIterable<Uint8Array>;admit():Promise<void>;
+}
 export interface ArtifactStore {
   put(input: ArtifactPutRequest): Promise<ArtifactRecord>;
+  putStream?(input:ArtifactStreamPutRequest):Promise<ArtifactRecord>;
   get(taskId: TaskId, path: RelativeArtifactPath): Promise<Uint8Array | undefined>;
   /** Fresh exact-record and bounded byte read under the storage adapter's task guard. */
   getVerified?(record: ArtifactRecord): Promise<Uint8Array | undefined>;

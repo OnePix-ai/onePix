@@ -4,6 +4,7 @@ export {
   directMediaMaterializedResultSchema,
   directMediaResourceKindSchema,
   directMediaResourceResolutionRequestSchema,
+  assertDirectMediaInputRoute,
   directMediaResultSourceSchema,
   DirectMediaMaterializationError,
   verifyDirectMediaMaterializedResult,

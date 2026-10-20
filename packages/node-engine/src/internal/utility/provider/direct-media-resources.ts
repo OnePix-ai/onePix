@@ -4,6 +4,7 @@ import { isProxy as nodeIsProxy } from "node:util/types";
 import type { ArtifactStore } from "@onepix/application";
 import {
   directMediaMaterializationRequestSchema,
+  assertDirectMediaInputRoute,
   directMediaResourceResolutionRequestSchema,
   DirectMediaMaterializationError,
   DirectSpeechAudioRetrievalError,
@@ -265,6 +266,7 @@ export function createUtilityDirectMediaResourceResolver(
         );
         assertLiveSignal(signal);
         const verified = verifyResolution(resolution, request);
+        assertDirectMediaInputRoute({expected_kind:request.expected_kind,content_type:verified.contentType,size:verified.bytes.byteLength});
         const bytes = new Uint8Array(verified.bytes);
         let grantOwnsBytes = false;
         try {

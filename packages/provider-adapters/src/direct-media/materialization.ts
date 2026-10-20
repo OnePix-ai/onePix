@@ -1,3 +1,4 @@
+import {assertAssetMediaRoute} from "@onepix/application";
 import {
   generationArtifactRefSchema,
   generationResourceRefSchema,
@@ -216,4 +217,9 @@ function base64Value(value: string | undefined): number | false {
   if (value === "+") return 62;
   if (value === "/") return 63;
   return false;
+}
+
+/** Current Utility upload resolution retains bounded bytes. Advertising a larger transport limit cannot widen it. */
+export function assertDirectMediaInputRoute(input:{expected_kind:DirectMediaResourceKind;content_type:string;size:number}):void {
+ assertAssetMediaRoute({kind:input.expected_kind,media_type:input.content_type,byte_count:input.size,purpose:"provider",consumers:[{id:"direct-media-resource-resolution",max_bytes:16*1024*1024,media_types:[input.content_type],streaming:false}]});
 }

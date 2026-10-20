@@ -2,8 +2,10 @@ import { expect, it, vi } from "vitest";
 import { cp, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { publishedAssetFixture } from "../../../../packages/persistence/test/asset-publication-fixture.js";
-import { AssetLocationService } from "@onepix/application";
+import { AssetLocationService,AssetAdoptionService } from "@onepix/application";
 import { AssetLocationOwner } from "../../../../packages/node-engine/src/internal/utility/assets/location-owner.js";
+import {FileAssetAdoptionStore,TaskResourceStore} from "@onepix/persistence";
+import {DualScopeAssetAdoptionAuthority,NativeAssetAdoptionMaterializer} from "../../../../packages/node-engine/src/internal/utility/assets/adoption-owner.js";
 import { NativeAssetPackageReader } from "../../../../packages/node-engine/src/internal/utility/assets/package-reader.js";
 it("moves keep logical identity only after trusted rebind and never search another root", async () => {
  const test = await publishedAssetFixture(), signal = new AbortController().signal, moved = join(test.root, "moved");
@@ -23,6 +25,16 @@ it("moves keep logical identity only after trusted rebind and never search anoth
  allowed = true;
  await service.rebind({version:test.publication.version,expected_revision:0},signal);
  expect((await service.verify(test.publication.version,signal)).status).toBe("available");
+ const request={...test.fixture.request,target_scope:{kind:"global" as const}},at="2026-10-20T00:00:00.000Z";
+ await test.workspaces.create({schema_version:1,task_id:request.target_task_id,display_title:"Adopt moved asset",output_policy:"global",created_at:at,updated_at:at});
+ await test.tasks.saveMetadata(request.target_task_id,{task_id:request.target_task_id,status:"pending",created_at:at,input:{}});
+ const location=await test.publications.loadLocation(test.publication.version);
+ const rebound=new NativeAssetPackageReader({source:test.native.nativeSource,locate:async()=>({...current,binding:location.binding})});
+ const authority=new DualScopeAssetAdoptionAuthority({source:{authorize:async version=>({version,root_binding:location.binding,authorization_digest:"e".repeat(64)})},target:{authorize:async req=>({target_task_id:req.target_task_id,target_work:req.target_work,target_scope:req.target_scope,admission_digest:"f".repeat(64)})}});
+ const resources=new TaskResourceStore(test.tasksRoot);
+ const adoption=await new AssetAdoptionService({authority,store:new FileAssetAdoptionStore(test.root),source:{open:async()=>({manifest:await rebound.open(test.publication,signal),publication:test.publication,location}),read:(_a,entry,active)=>rebound.readEntry(test.publication,entry,active),withStream:(_a,entry,consume,active)=>rebound.withEntry(test.publication,entry,consume,active)},target:new NativeAssetAdoptionMaterializer({resources,artifacts:test.artifacts,revalidate:(a,s)=>authority.revalidate(a,s)})}).adopt(request,signal);
+ expect(adoption.entries.every(entry=>entry.target.task_id===request.target_task_id)).toBe(true);
+ expect(adoption.version).toEqual(test.publication.version);
  expect((await test.publications.load(test.publication.operation_id))?.receipt?.version).toEqual(test.publication.version);
  const entry = test.fixture.manifest.entries.find(row=>row.id==="front")!;
  const file = join(moved,"onepix-output",test.publication.publication_task_id,"media",test.publication.publication_task_id,entry.path);

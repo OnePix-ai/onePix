@@ -6,7 +6,7 @@ import {analyzeCreationVideo,verifyCreationVideoEvidence} from "./creation-video
 import {analyzeCreationDocument,verifyCreationDocumentEvidence} from "./creation-document-analysis.js";
 import {resolveCreationDocumentSource} from "./creation-document-source.js";
 import {createHash} from "node:crypto";
-import {canonicalCreationValue,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema,creationAssetAnalysisEvidenceSchema,creationMaterializationProofSchema,type CreationAssetAnalysisInput,type CreationAssetAnalysisPort,type CreationMaterializationProof} from "@onepix/application";
+import {assertAssetMediaRoute,assetMediaKindForMime,canonicalCreationValue,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema,creationAssetAnalysisEvidenceSchema,creationMaterializationProofSchema,type CreationAssetAnalysisInput,type CreationAssetAnalysisPort,type CreationMaterializationProof} from "@onepix/application";
 import {createAssetAnalysisDefinition} from "@onepix/pipelines";
 import {audioTranscriptionRequestSchema,audioTranscriptionResultSchema,type ProviderRegistryLease} from "@onepix/model-ports";
 import {FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
@@ -85,6 +85,9 @@ export function createUtilityAssetAnalysisTaskServiceFactory(options:Options){
    const input=creationAssetAnalysisInputSchema.parse(raw);const remaining=Math.min(input.limits.max_duration_ms,Date.parse(input.deadline)-options.entry().dependencies.clock.now().getTime());if(remaining<=0)throw Error("analysis_deadline_expired");signal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);const admission=await original(options,taskId,input),receipt=await source(options,admission,input,signal);
    const entry=options.entry(),run=await entry.dependencies.tasks.loadRun(taskId),metadata=await entry.dependencies.tasks.loadMetadata(taskId),workspace=await entry.dependencies.workspaces.load(taskId);
    if(run?.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||!metadata||!same(metadata.input,input)||metadata.created_at!==run.created_at||workspace?.output_policy!==admission.scope||workspace.project_id!==admission.project_id)throw Error("analysis_target_task_unowned");
+   const sourceMedia="composition" in receipt?{byte_count:receipt.composition.bytes.byteLength,media_type:receipt.composition.mediaType}:"media_type" in receipt.source?receipt.source:await options.resources.withStream(receipt.source.resource,async stream=>{for await(const _chunk of stream.chunks){signal.throwIfAborted();}return{byte_count:stream.size,media_type:stream.mediaType};},signal);
+   const mediaKind=assetMediaKindForMime(sourceMedia.media_type);
+   assertAssetMediaRoute({kind:mediaKind,media_type:sourceMedia.media_type,byte_count:sourceMedia.byte_count,purpose:"analysis",consumers:[{id:"creation-analysis-materialization",max_bytes:Math.min(input.limits.max_source_bytes,mediaKind==="document"?20*1024*1024:16*1024*1024),media_types:[sourceMedia.media_type],streaming:false}]});
    const admit=()=>current(options,admission,signal,true);await admit();
    const target="composition" in receipt?await options.resources.putDerivedMedia(taskId,{bytes:receipt.composition.bytes,mediaType:receipt.composition.mediaType,displayName:"Original composed review input"},admit,signal):await options.resources.copyInto(taskId,receipt.source.resource,admit,signal),bytes=await options.resources.resolve(target,signal);
    return creationMaterializationProofSchema.parse({schema_version:1,source:input.source,target,task_session_id:admission.task_session_id,work_id:admission.document.id,role:"analysis-input",byte_count:bytes.size,media_type:bytes.mediaType});

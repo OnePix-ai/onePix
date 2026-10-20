@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 
-import type { ArtifactPutRequest, ArtifactStore, Clock } from "@onepix/application";
+import type { ArtifactStreamPutRequest, ArtifactPutRequest, ArtifactStore, Clock } from "@onepix/application";
 import {
   artifactRecordSchema,
   relativeArtifactPathSchema,
@@ -159,6 +159,35 @@ export class FsArtifactStore implements ArtifactStore {
         throw asStorageFailure(error);
       }
     });
+  }
+
+  /** Same pending/manifest publication transaction with a bounded host-owned byte stream. */
+  async putStream(input:ArtifactStreamPutRequest):Promise<ArtifactRecord>{
+    return this.#enqueue(async()=>{try{
+      if(typeof input.admit!=="function"||!Number.isSafeInteger(input.size)||input.size<0||input.size>MAX_ARTIFACT_BYTES||!/^[a-f0-9]{64}$/u.test(input.sha256)||typeof input.chunks?.[Symbol.asyncIterator]!=="function")throw new StorageFailure();
+      const request=parsePutRequest({task_id:input.task_id,path:input.path,kind:input.kind,bytes:new Uint8Array(),admit:input.admit});
+      await input.admit();
+      return withProcessTaskLock(this.#tasksRoot,request.task_id,async()=>{
+        const taskDirectory=await ensureTaskDirectory(this.#tasksRoot,request.task_id),manifest=await loadManifest(taskDirectory,request.task_id);
+        const existing=manifest.artifacts.find(row=>row.path.toLowerCase()===request.path.toLowerCase());
+        if(existing){
+          if(!recordMatchesRequest(existing,request,input.sha256,input.size))throw new StorageFailure();
+          const target=await findArtifactTarget(taskDirectory,existing.path);if(!target)throw new StorageFailure();
+          await recoverArtifactPublication(target,input.admit);await verifyStreamedArtifact(taskDirectory,existing);await input.admit();await clearMatchingPendingArtifact(taskDirectory,existing);return existing;
+        }
+        const pending=await loadPendingArtifact(taskDirectory,request.task_id);
+        const record=pending??artifactRecordSchema.parse({schema_version:1,task_id:request.task_id,path:request.path,kind:request.kind,size:input.size,sha256:input.sha256,created_at:this.#clock.now().toISOString()});
+        if(!recordMatchesRequest(record,request,input.sha256,input.size))throw new StorageFailure();
+        if(!pending)await writeAtomicJson(taskDirectory.path,PENDING_ARTIFACT_FILE,{artifact:record,schema_version:1},taskDirectory.identity,input.admit);
+        const target=await ensureArtifactTarget(taskDirectory,request.path);
+        if(await artifactTargetExists(target)){await recoverArtifactPublication(target,input.admit);await verifyStreamedArtifact(taskDirectory,record);}
+        else if(!await recoverUnpublishedArtifact(target,record,undefined,taskDirectory,input.admit))await writeArtifactAtomically(target,{size:input.size,sha256:input.sha256,chunks:input.chunks},taskDirectory,input.admit);
+        await verifyStreamedArtifact(taskDirectory,record);
+        const artifacts=[...manifest.artifacts,record].sort((a,b)=>compareText(a.path,b.path));
+        await writeAtomicJson(taskDirectory.path,ARTIFACTS_FILE,{artifacts,schema_version:1},taskDirectory.identity,input.admit);
+        await input.admit();await removePendingArtifact(taskDirectory);return record;
+      });
+    }catch(error){throw asStorageFailure(error);}});
   }
 
   async get(
@@ -511,7 +540,7 @@ async function readArtifactBytes(
 
 async function writeArtifactAtomically(
   target: ArtifactTarget,
-  bytes: Buffer,
+  bytes: Buffer | {size:number;sha256:string;chunks:AsyncIterable<Uint8Array>},
   taskDirectory: TaskDirectoryReference,
   admit?: () => Promise<void>,
 ): Promise<void> {
@@ -540,7 +569,16 @@ async function writeArtifactAtomically(
       identity = { dev: opened.dev, ino: opened.ino };
       await guard.assertStable();
       await assertOpenedFile(handle, temporaryPath, identity);
-      await handle.writeFile(bytes);
+      if(Buffer.isBuffer(bytes))await handle.writeFile(bytes);
+      else {
+        const hash=createHash("sha256");let total=0;
+        for await(const chunk of bytes.chunks){
+          if(!(chunk instanceof Uint8Array)||chunk.length<1||chunk.length>262144||total+chunk.length>bytes.size)throw new StorageFailure();
+          await admit?.();await guard.assertStable();await assertOpenedFile(handle,temporaryPath,identity);
+          await handle.writeFile(chunk);hash.update(chunk);total+=chunk.length;
+        }
+        if(total!==bytes.size||hash.digest("hex")!==bytes.sha256)throw new StorageFailure();
+      }
       await handle.sync();
       await assertOpenedFile(handle, temporaryPath, identity);
       await handle.close();
@@ -570,7 +608,7 @@ async function writeArtifactAtomically(
     }, target.directory.identity);
   } catch (error) {
     await handle?.close().catch(() => undefined);
-    if (!published && identity !== undefined && admit === undefined) {
+    if (!published && identity !== undefined && (admit === undefined || !Buffer.isBuffer(bytes))) {
       await cleanupOwnedFile(temporaryPath, identity);
     }
     throw asStorageFailure(error);
@@ -580,7 +618,7 @@ async function writeArtifactAtomically(
 async function recoverUnpublishedArtifact(
   target: ArtifactTarget,
   record: ArtifactRecord,
-  expectedBytes: Buffer,
+  expectedBytes: Buffer | undefined,
   taskDirectory: TaskDirectoryReference,
   admit?: () => Promise<void>,
 ): Promise<boolean> {
@@ -605,18 +643,12 @@ async function recoverUnpublishedArtifact(
       handle = await open(temporaryPath, constants.O_RDONLY | noFollowFlag());
       await guard.assertStable();
       await assertOpenedFile(handle, temporaryPath, before);
-      const bytes = await readFileHandleBounded(handle, MAX_ARTIFACT_BYTES);
-      await guard.assertStable();
-      await assertOpenedFile(handle, temporaryPath, before);
-      await handle.close();
-      handle = undefined;
-      if (
-        bytes.byteLength !== record.size ||
-        sha256Hex(bytes) !== record.sha256 ||
-        !bytes.equals(expectedBytes)
-      ) {
-        throw new StorageFailure();
-      }
+      if(expectedBytes){
+        const bytes=await readFileHandleBounded(handle,MAX_ARTIFACT_BYTES);
+        if(bytes.byteLength!==record.size||sha256Hex(bytes)!==record.sha256||!bytes.equals(expectedBytes))throw new StorageFailure();
+      }else await verifyStreamedHandle(handle,record,async()=>{await guard.assertStable();await assertOpenedFile(handle!,temporaryPath,before);});
+      await guard.assertStable();await assertOpenedFile(handle,temporaryPath,before);
+      await handle.close();handle=undefined;
 
       await guard.assertStable();
       await assertMissing(target.path);
@@ -818,4 +850,18 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
   const keys = Object.keys(value).sort(compareText);
   return keys.length === expected.length && keys.every((key, index) => key === [...expected].sort(compareText)[index]);
+}
+
+async function verifyStreamedHandle(handle:FileHandle,record:ArtifactRecord,verify:()=>Promise<void>){
+ const hash=createHash("sha256");let position=0;
+ if((await handle.stat()).size!==record.size)throw new StorageFailure();
+ while(position<record.size){await verify();const buffer=new Uint8Array(Math.min(65536,record.size-position));const {bytesRead}=await handle.read(buffer,0,buffer.length,position);if(bytesRead<1)throw new StorageFailure();hash.update(buffer.subarray(0,bytesRead));position+=bytesRead;}
+ await verify();if((await handle.stat()).size!==record.size||hash.digest("hex")!==record.sha256)throw new StorageFailure();
+}
+async function verifyStreamedArtifact(taskDirectory:TaskDirectoryReference,record:ArtifactRecord){
+ const target=await findArtifactTarget(taskDirectory,record.path);if(!target)throw new StorageFailure();
+ return withDirectoryGuard(target.directory.path,async guard=>{
+  const identity=await ownedRegularFile(target.path),handle=await open(target.path,constants.O_RDONLY|noFollowFlag());
+  try{await verifyStreamedHandle(handle,record,async()=>{await guard.assertStable();await assertOpenedFile(handle,target.path,identity);});}finally{await handle.close();}
+ },target.directory.identity);
 }
