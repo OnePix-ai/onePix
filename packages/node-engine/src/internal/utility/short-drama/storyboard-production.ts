@@ -1,6 +1,6 @@
 import {z} from "zod";
 import {artifactRefSchema,resourceRefSchema,productionSnapshotSchema} from "@onepix/domain";
-import {shortDramaPipelineInputSchema,resolveProductionAuthoringBindings,compileProductionReferences,canonicalCreationValue,productionPackageInputSchema,type ProductionPackageRecordV1} from "@onepix/application";
+import {shortDramaPipelineInputSchema,resolveProductionAuthoringBindings,compileProductionReferences,compileProductionStyle,canonicalCreationValue,productionPackageInputSchema,type ProductionPackageRecordV1} from "@onepix/application";
 import {imageGenerationRequestSchema,selectImageGenerationSize,type ProviderRegistryLease} from "@onepix/model-ports";
 import {inspectPng,type ProductionCanvasNormalizer} from "@onepix/media/node";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
@@ -24,9 +24,21 @@ const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationV
 export class NativeDramaStoryboardOwner {
  private readonly options:NativeDramaStoryboardOptions;
  constructor(options:NativeDramaStoryboardOptions){this.options=options;}
+ async preflight(admission:CreationAdmissionV2,signal:AbortSignal){
+  const options=this.options;if("kind"in admission.request||admission.request.pipeline_id!=="short-drama")throw Error("drama_storyboard_original_owner");
+  const input=shortDramaPipelineInputSchema.parse(admission.request.input),plan=resolveNativeDramaCapabilities(input,options.lease);signal.throwIfAborted();
+  selectImageGenerationSize({width:input.output.width,height:input.output.height},options.lease.imageConfiguration?.(input.storyboard.selection));
+  if(!options.styles&&admission.document.resource_bindings.some(row=>row.ref.kind==="style"))throw Error("production_style_owner_unavailable");
+  for(const shot of input.shots){const style=options.styles?await options.styles.resolve(admission,input.style,signal,shot.shot_id):{value:input.style??{schema_version:1 as const,locked_invariants:[]}};
+   const ids=new Set(shot.visible_instance_ids.map(id=>input.instances.find(row=>row.instance_id===id)?.asset_id));ids.add(input.layouts.find(row=>row.id===shot.layout_id)!.scene.asset_id);
+   const locked_invariants=[...style.value.locked_invariants,...input.asset_preparation.plan.assets.filter(row=>ids.has(row.definition.asset_id)).flatMap(row=>row.definition.invariants)];
+   for(const purpose of ["storyboard","shot-video"] as const)compileProductionStyle({...style.value,purpose,locked_invariants});
+  }
+  return plan;
+ }
  async produce(admission:CreationAdmissionV2,signal:AbortSignal){
   const options=this.options;if("kind"in admission.request||admission.request.pipeline_id!=="short-drama")throw Error("drama_storyboard_original_owner");
-  const input=shortDramaPipelineInputSchema.parse(admission.request.input),capabilityPlan=resolveNativeDramaCapabilities(input,options.lease);
+  const input=shortDramaPipelineInputSchema.parse(admission.request.input),capabilityPlan=await this.preflight(admission,signal);
   const current=async(active:AbortSignal)=>{active.throwIfAborted();const owner=await options.authority.resolveProducerOwner(admission.operation_id,active);if(!same(owner.parent,admission)||options.lease.snapshot.snapshot_id!==admission.provider_snapshot?.id)throw Error("drama_storyboard_original_owner");};
   await current(signal);
   const files=new NativeProductionFiles({...options,task_id:admission.task_id,admit:async()=>{if(!same(await options.originalAdmission(admission.task_id),admission))throw Error("drama_storyboard_original_owner");}}),stages=new NativeProductionStageStore({...options,admission}),screenplay=await new NativeDramaScreenplayOwner(options).resolve(admission,signal),prepared=await options.preparedAssets.prepare(admission,signal),dialogue=await options.dialogue.produce(admission,signal),bindings=await resolveProductionAuthoringBindings(input,prepared.packages,screenplay.value);

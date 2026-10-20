@@ -1,3 +1,4 @@
+import {shortDramaPipelineInputSchema} from "@onepix/application";
 import {assertLocalRepairParent,assertLocalRepairOriginalBinding,localRepairAuthorized,assertLocalRepairBinding,localRepairLink} from "./local-composition-repair.js";
 import {FileLocalCompositionRepairStore} from "@onepix/persistence";
 import {deriveLocalCompositionRepair,type LocalCompositionRepairV1,type CompositionExecutionJournal,type PipelineRunCompositionPublication} from "@onepix/application";
@@ -27,7 +28,7 @@ import { compositionSceneSchema, compositionSourceEvidenceSchema, planCompositio
 import { FfmpegMediaExecutor } from "@onepix/media/node";
 import { FileCompositionExecutionStore, FilePipelineRunCompositionStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import type { FullPipelineCompositionPort, FullPipelineCompositionRequest, FullPipelineCompositionPublication } from "@onepix/pipelines";
-import { assetBasedArtifactInventoryItemSchema, standardArtifactInventoryItemSchema } from "@onepix/pipelines/composition-sources";
+import { assetBasedArtifactInventoryItemSchema, standardArtifactInventoryItemSchema,shortDramaSourceInventoryItemSchema } from "@onepix/pipelines/composition-sources";
 import { assertInventoryArtifactIdentity, compositionDigest, verifiedCompositionBytes, type DesktopCreationCompositionAuthority } from "../media/creation-composition-authority.js";
 import { CompositionExecutionService, type CompositionExecutionServiceOptions, type AuthorizedCompositionExecution, type VerifiedCompositionPublication } from "../media/composition-execution-service.js";
 
@@ -64,6 +65,7 @@ export async function verifyPipelineSourceInventory(
 
 export interface DesktopPipelineRunCompositionPortOptions extends Omit<CompositionExecutionServiceOptions, "authority" | "store"> {
   readonly resources:CompositionExecutionServiceOptions["resources"] & Partial<Pick<import("@onepix/persistence").TaskResourceStore,"putDerivedMedia">>;
+  readonly dramaFinal?:Pick<import("../short-drama/final-sources.js").NativeDramaFinalSources,"read">;
   readonly dramaPreparation?:Pick<import("../short-drama/phase-sources.js").NativeDramaPhaseSources,"read">;
   readonly recipes?: import("./pipeline-recipe-owner.js").PipelineRecipeOwner;
   readonly styleScenes?: PipelineRunStyleScenes;
@@ -163,7 +165,13 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if (!this.options.stylePreparation) throw Error("pipeline_style_preparation_required");
     const checkpoint = await this.options.checkpoints.load(taskId);
     if (!checkpoint?.original_request || compositionDigest(checkpoint.original_request) !== checkpoint.request_sha256) throw Error("pipeline_original_recipe_request_missing");
-    const request = pipelineRequestSchema.parse(checkpoint.original_request), input = ownerSourceInput(request.input, request.pipeline_id);
+    const request = pipelineRequestSchema.parse(checkpoint.original_request);
+    if(request.pipeline_id==="short-drama"){
+      if(checkpoint.task_id!==taskId||checkpoint.pipeline_id!=="short-drama")throw Error("pipeline_original_recipe_request_invalid");
+      const input=shortDramaPipelineInputSchema.parse(request.input);if(!this.options.recipes)throw Error("pipeline_recipe_service_required");
+      const recipes=await this.options.recipes.prepare({recipe:{bundle:input.template,parameters:{}}},signal),style=await this.options.stylePreparation.prepare(taskId,signal);return{...style,recipes};
+    }
+    const input = ownerSourceInput(request.input, request.pipeline_id);
     if (!input) throw Error("pipeline_original_recipe_request_invalid");
     if (!this.options.recipes && (input.authoring?.recipe || input.authoring?.shots?.some(shot => shot.recipe))) throw Error("pipeline_recipe_service_required");
     const recipes = await this.options.recipes?.prepare(input.authoring, signal);
@@ -246,7 +254,8 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const trace = checkpoint.context.provider_snapshot;
     if (!trace || typeof trace !== "object" || Array.isArray(trace)) throw Error("pipeline_composition_provider_snapshot_missing");
     const document = videoCreationDocumentSchema.parse(request.document), selected = selectedCompositionArtifacts(document);
-    const inventorySchema = run.pipeline_id === "standard" ? standardArtifactInventoryItemSchema : assetBasedArtifactInventoryItemSchema;
+    if(run.pipeline_id==="short-drama"){if(!this.options.dramaFinal)throw Error("pipeline_composition_drama_source_authority_required");await this.options.dramaFinal.read(checkpoint,document,signal);}
+    const inventorySchema = run.pipeline_id === "standard" ? standardArtifactInventoryItemSchema : run.pipeline_id==="short-drama"?shortDramaSourceInventoryItemSchema:assetBasedArtifactInventoryItemSchema;
     if (!Array.isArray(checkpoint.context.inventory)) throw Error("pipeline_composition_inventory_missing");
     const inventory = checkpoint.context.inventory.map(item => inventorySchema.parse(item));
     assertInventoryArtifactIdentity(inventory, run.task_id, "pipeline_composition_inventory_identity_mismatch");
@@ -256,7 +265,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const records = await this.options.artifacts.list(run.task_id), sources: PipelineRunCompositionRecord["sources"] = [];
     for (const source of selected) {
       const copied=inventory.filter(item=>{
-        const proof=item.source_receipt&&materializations.get(canonicalCreationValue(item.source_receipt));
+        const proof="source_receipt"in item&&item.source_receipt&&materializations.get(canonicalCreationValue(item.source_receipt));
         return proof&&proof.selection.kind==="creation-artifact"&&same(proof.selection.original,{id:source.id,revision:source.revision})&&same(proof.selection.artifact,source.content)&&same(proof.intended.artifact,item.artifact);
       });
       const item = inventory.find(item => same(item.artifact, source.content))??copied[0];
@@ -275,7 +284,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
       const executor = new FfmpegMediaExecutor({ artifactStore: this.options.artifacts, runtime: this.options.runtime, utilityRoot: this.options.utilityRoot, inputBytes: { resolve: async ref => same(ref, item.artifact) ? verifiedCompositionBytes(this.options.artifacts, item.artifact, record, signal) : undefined } });
       const probed = await executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: item.artifact }, { taskId: run.task_id, correlationId: `correlation_${compositionDigest([id, source.id, source.revision, "probe"]).slice(0, 26)}`, signal });
       if (probed.kind !== "composition-source") throw Error("pipeline_composition_source_probe_mismatch");
-      sources.push({ original: { id: source.id, revision: source.revision, digest: source.digest }, artifact: item.artifact, record,...(copied.length?{materializations:copied.map(item=>item.source_receipt!)}:{}), evidence: historyJsonValueSchema.parse(compositionSourceEvidenceSchema.parse(probed.evidence)) });
+      sources.push({ original: { id: source.id, revision: source.revision, digest: source.digest }, artifact: item.artifact, record,...(copied.length?{materializations:copied.flatMap(item=>"source_receipt"in item&&item.source_receipt?[item.source_receipt]:[])}:{}), evidence: historyJsonValueSchema.parse(compositionSourceEvidenceSchema.parse(probed.evidence)) });
     }
     const models: import("@onepix/application").CapabilitySelection[] = [];
     const addModel = (value: unknown) => {
@@ -363,7 +372,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
         shot.effects=shot.effects.map(effect=>generation.effects.find(actual=>actual.path===effect.path&&actual.mechanism==="prompt-guidance")??effect);
       }
     }
-    return {...(report?{style_effects:report}:{}), owner_id: owner.id, artifact: result.video.artifact, path: result.video.record.path, size: result.video.record.size, probe: result.video.probe, receipt_ref: result.receipt_ref, work_ref: result.binding.work_ref };
+    return {...(report?{style_effects:report}:{}), thumbnail:{artifact:result.thumbnail.artifact,path:result.thumbnail.record.path,size:result.thumbnail.record.size,receipt_ref:result.thumbnail.receipt_ref}, owner_id: owner.id, artifact: result.video.artifact, path: result.video.record.path, size: result.video.record.size, probe: result.video.probe, receipt_ref: result.receipt_ref, work_ref: result.binding.work_ref };
   }
   /** Restore only the authenticated immutable authored work of a completed producer. */
   async readCompletedWork(taskId: string, signal: AbortSignal) {

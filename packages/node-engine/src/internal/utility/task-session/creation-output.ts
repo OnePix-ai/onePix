@@ -5,7 +5,7 @@ import { canonicalJson } from "@onepix/agent-planning";
 import { createHash } from "node:crypto";
 import { artifactRefSchema, creationDocumentSchema, type ArtifactRef, type CreationDocumentV2 } from "@onepix/domain";
 import { normalizedProbeSchema, type NormalizedProbe } from "@onepix/media";
-import { audioTranscriptionOutputSchema, standardOutputSchema, assetBasedOutputSchema, digitalHumanOutputSchema, imageToVideoOutputSchema, actionTransferOutputSchema } from "@onepix/pipelines/composition-sources";
+import { shortDramaPipelineOutputSchema,audioTranscriptionOutputSchema, standardOutputSchema, assetBasedOutputSchema, digitalHumanOutputSchema, imageToVideoOutputSchema, actionTransferOutputSchema } from "@onepix/pipelines/composition-sources";
 /** Decode only a real terminal pipeline output. Never derive an ArtifactRef from a path. */
 export function completedCreationVideo(pipeline: string, raw: unknown): {
   ref: ArtifactRef;
@@ -16,8 +16,8 @@ export function completedCreationVideo(pipeline: string, raw: unknown): {
     const probe = result.success ? normalizedProbeSchema.safeParse(result.data.probe) : undefined;
     return result.success && probe?.success ? { ref: result.data.final_video, probe: probe.data } : undefined;
   }
-  if (pipeline === "standard" || pipeline === "asset-based") {
-    const result = (pipeline === "standard" ? standardOutputSchema : assetBasedOutputSchema).safeParse(raw);
+  if (pipeline === "standard" || pipeline === "asset-based" || pipeline === "short-drama") {
+    const result = (pipeline === "standard" ? standardOutputSchema : pipeline==="short-drama"?shortDramaPipelineOutputSchema:assetBasedOutputSchema).safeParse(raw);
     return result.success ? {
       ref: result.data.final_video,
       probe: result.data.media_summary
@@ -84,8 +84,8 @@ export function completedCreationTranscription(taskId: string, rawInput: unknown
 
 /** Registered producer inventories are verified as inventories, never mislabeled as final films. */
 export function completedCreationArtifacts(pipeline: string, output: unknown): ArtifactRef[] | undefined {
-  if(pipeline==="standard"||pipeline==="asset-based"){
-    const parsed=(pipeline==="standard"?standardOutputSchema:assetBasedOutputSchema).safeParse(output);
+  if(pipeline==="standard"||pipeline==="asset-based"||pipeline==="short-drama"){
+    const parsed=(pipeline==="standard"?standardOutputSchema:pipeline==="short-drama"?shortDramaPipelineOutputSchema:assetBasedOutputSchema).safeParse(output);
     if(!parsed.success)return undefined;
     const refs=parsed.data.inventory.map(item=>item.artifact);
     return [parsed.data.final_video,...refs.filter(ref=>ref.id!==parsed.data.final_video.id)];

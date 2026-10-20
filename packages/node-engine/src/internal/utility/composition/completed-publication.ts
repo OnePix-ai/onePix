@@ -1,3 +1,4 @@
+import {shortDramaSourceInventoryItemSchema} from "@onepix/pipelines/composition-sources";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import { resolveCreationWorkspaceArtifact } from "../task-session/creation-source-adoption.js";
 import { historicalScenePolicy } from "./historical-scene-policy.js";
@@ -130,7 +131,7 @@ export class DesktopCompletedCompositionPublication {
       } else {
       const provenance = child.provenance.find(value => value.operation_id === pin.producer_operation_id);
       if (!origin || !("producer_operation_id" in origin) || !provenance || origin.producer_operation_id !== pin.producer_operation_id || origin.checkpoint_digest !== provenance.checkpoint_digest || compositionDigest(provenance.checkpoint) !== provenance.checkpoint_digest) throw Error("Completed composition original source provenance differs");
-      const checkpoint = provenance.checkpoint, inventorySchema = checkpoint.pipeline_id === "standard" ? standardArtifactInventoryItemSchema : checkpoint.pipeline_id === "asset-based" ? assetBasedArtifactInventoryItemSchema : undefined;
+      const checkpoint = provenance.checkpoint, inventorySchema = checkpoint.pipeline_id === "standard" ? standardArtifactInventoryItemSchema : checkpoint.pipeline_id === "asset-based" ? assetBasedArtifactInventoryItemSchema : checkpoint.pipeline_id==="short-drama"?shortDramaSourceInventoryItemSchema:undefined;
       if (!inventorySchema || !Array.isArray(checkpoint.context.inventory) || checkpoint.task_id !== pin.source.task_id || checkpoint.context.task_id !== pin.source.task_id) throw Error("Completed composition producer inventory missing");
       const inventory = checkpoint.context.inventory.map(value => inventorySchema.parse(value));
       assertInventoryArtifactIdentity(inventory, pin.source.task_id, "Completed composition source inventory differs");

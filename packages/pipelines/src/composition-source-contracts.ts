@@ -8,3 +8,6 @@ export { imageToVideoOutputSchema } from "./image-to-video/contracts.js";
 export { actionTransferOutputSchema } from "./action-transfer/contracts.js";
 
 export {assetPreparationPipelineOutputSchema} from "./asset-preparation/contracts.js";
+
+export {shortDramaSourceInventoryItemSchema,type ShortDramaSourceInventoryItemV1} from "./short-drama/composition-sources.js";
+export {shortDramaPipelineOutputSchema} from "./short-drama/contracts.js";

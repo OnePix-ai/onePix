@@ -32,3 +32,10 @@ it("never replaces original node facts, permits no foreign task, and rechecks th
 it.each(["task_id","operation_id","input_digest","capability"] as const)("checks the retained original request envelope %s during read-only recovery",async field=>{
  const f=setup();await f.owner.retain(f.f.admission,{kind:"shot-video",node_id:"shot_1",input_digest:digest(f.f.admission.document)},f.call,signal);const path=[...f.bytes.keys()][0]!,value=JSON.parse(new TextDecoder().decode(f.bytes.get(path)));value[field]=field==="input_digest"?"f".repeat(64):field==="task_id"?"task_foreign":field==="capability"?"image":"foreign_operation";const bytes=new TextEncoder().encode(canonicalCreationValue(value));f.bytes.set(path,bytes);Object.assign(f.rows.get(path),{size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex")});await expect(f.owner.originalRequest(f.f.admission,f.call,signal)).rejects.toThrow("production_request_missing");
 });
+it("recovers only the one original pending native video request and rejects active replacement or ambiguity",async()=>{
+ const f=setup();await f.owner.retain(f.f.admission,{kind:"shot-video",node_id:"video_S2",input_digest:digest(f.f.admission.document)},f.call,signal);
+ expect(await f.owner.request(f.f.admission,f.f.state,"recovery",undefined,signal)).toEqual(f.f.request);
+ expect(await f.owner.request(f.f.admission,f.f.state,"live",f.f.request,signal)).toEqual(f.f.request);
+ await expect(f.owner.request(f.f.admission,f.f.state,"live",{...f.f.request,prompt:"caller replacement"},signal)).rejects.toThrow("production_recovery_original_request");
+ const operation=f.f.state.operations[0]!;operation.provider_calls!.push({...operation.provider_calls![0]!,id:"provider_second",request_digest:"f".repeat(64)});await expect(f.owner.request(f.f.admission,f.f.state,"recovery",undefined,signal)).rejects.toThrow("production_recovery_original_request");
+});

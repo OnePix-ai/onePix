@@ -1,3 +1,4 @@
+import {videoGenerationRequestSchema,type VideoGenerationRequest} from "@onepix/model-ports";
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import {artifactRecordSchema,taskIdSchema} from "@onepix/domain";
@@ -15,7 +16,7 @@ interface Options {artifacts:ArtifactStore;originalAdmission(taskId:string):Prom
 export class NativeProductionRequestOwner implements CreationProductionRequestAuthority {
  private readonly options:Options;
  constructor(options:Options){this.options=options;}
- private path(call:Call){const request=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256)}).parse(call.request);return {task_id:request.task_id,path:`production/requests/${digest({capability:call.capability,correlation_id:request.correlation_id})}.json`};}
+ private path(call:Pick<Call,"request"|"capability">){const request=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256)}).parse(call.request);return {task_id:request.task_id,path:`production/requests/${digest({capability:call.capability,correlation_id:request.correlation_id})}.json`};}
  private async assertOriginal(admission:CreationAdmissionV2){
   if("kind"in admission.request||!["short-drama","asset-preparation"].includes(admission.request.pipeline_id)||admission.identity_digest!==digest(creationAdmissionIdentity(admission))||admission.input_digest!==digest(admission.request))throw Error("production_request_owner");
   const original=await this.options.originalAdmission(admission.task_id);if(!original||canonicalCreationValue(original)!==canonicalCreationValue(admission))throw Error("production_request_original_changed");
@@ -39,6 +40,20 @@ export class NativeProductionRequestOwner implements CreationProductionRequestAu
  async verifyRequest(admission:CreationAdmissionV2,state:CreationStateV2,call:Call,signal:AbortSignal){
   signal.throwIfAborted();await this.assertOriginal(admission);if(state.document.id!==admission.document.id)throw Error("production_request_owner");const value=await this.read(call,signal);if(!value)throw Error("production_request_missing");
   if(value.task_id!==admission.task_id||value.operation_id!==admission.operation_id||value.admission_digest!==admission.identity_digest||value.input_digest!==admission.input_digest||value.capability!==call.capability||value.snapshot_digest!==digest(call.snapshot)||canonicalCreationValue(value.request)!==canonicalCreationValue(call.request))throw Error("production_request_mismatch");
+ }
+ /** Resolve only a retained request matching the original operation's sole unresolved accounted call. */
+ async request(admission:CreationAdmissionV2,state:CreationStateV2,mode:"live"|"recovery",active:VideoGenerationRequest|undefined,signal:AbortSignal){
+  await this.assertOriginal(admission);signal.throwIfAborted();const fail=():never=>{throw Error("production_recovery_original_request");};
+  if(state.session.task_session_id!==admission.task_session_id||state.document.id!==admission.document.id||mode==="live"&&!active)return fail();
+  const operation=state.operations.find(row=>row.id===admission.operation_id),pending=state.operations.flatMap(row=>row.provider_calls??[]).filter(row=>row.provider_task_id===admission.task_id&&row.capability==="video"&&row.status!=="succeeded"),call=pending[0];
+  if(pending.length!==1||!call||call.status!=="unknown"||call.provider_snapshot_digest!==admission.provider_snapshot?.digest||!operation?.provider_calls?.some(row=>canonicalCreationValue(row)===canonicalCreationValue(call)))return fail();
+  const records=(await this.options.artifacts.list(admission.task_id)).filter(row=>row.path.startsWith("production/requests/"));if(records.length>512)return fail();const matches:VideoGenerationRequest[]=[];
+  for(const raw of records){const record=artifactRecordSchema.parse(raw);if(record.kind!=="production-request"||record.task_id!==admission.task_id||record.size>1_000_000)return fail();const bytes=this.options.artifacts.getVerified?await this.options.artifacts.getVerified(record):await this.options.artifacts.get(admission.task_id,record.path);if(!bytes||bytes.length!==record.size||createHash("sha256").update(bytes).digest("hex")!==record.sha256)return fail();const value=recordSchema.parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)));
+   if(value.capability!=="video"||digest(value.request)!==call.request_digest)continue;
+   const request=videoGenerationRequestSchema.parse(value.request),id=`provider_${digest({task_id:admission.task_id,capability:"video",correlation_id:request.correlation_id}).slice(0,48)}`;
+   if(value.task_id!==admission.task_id||value.operation_id!==admission.operation_id||value.admission_digest!==admission.identity_digest||value.input_digest!==admission.input_digest||value.snapshot_digest!==admission.provider_snapshot?.digest||!["shot-video","lip-sync"].includes(value.node.kind)||request.task_id!==admission.task_id||this.path({capability:"video",request}).path!==record.path||id!==call.id||active&&canonicalCreationValue(active)!==canonicalCreationValue(request))return fail();matches.push(request);
+  }
+  if(matches.length!==1)return fail();signal.throwIfAborted();return matches[0]!;
  }
  /** Recovery reads the same independently retained original request; it cannot invent a new submission. */
  async originalRequest(admission:CreationAdmissionV2,call:Call,signal:AbortSignal){await this.assertOriginal(admission);const value=await this.read(call,signal);if(!value||this.path(call).task_id!==admission.task_id||value.task_id!==admission.task_id||value.operation_id!==admission.operation_id||value.input_digest!==admission.input_digest||value.capability!==call.capability||value.admission_digest!==admission.identity_digest||value.snapshot_digest!==digest(call.snapshot))throw Error("production_request_missing");return value.request;}

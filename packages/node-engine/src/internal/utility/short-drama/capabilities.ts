@@ -1,14 +1,18 @@
 import {shortDramaPipelineInputSchema,compileProductionCapabilityPlan,assetPreparationReferenceCount,assertAssetPreparationRecipe,assertDistinctProductionVoices,type ShortDramaPipelineInputV1,type ProductionCapabilityInputV1} from "@onepix/application";
+import {compositionLimits} from "@onepix/media";
 import type {CapabilitySelection,ProductionCapabilityV1} from "@onepix/domain";
 import type {ProviderRegistryLease} from "@onepix/model-ports";
 import {productionDigest} from "./files.js";
 /** Only the retained real registry supplies characterized model/workflow semantics. */
 export function resolveNativeDramaCapabilities(raw:ShortDramaPipelineInputV1,lease:ProviderRegistryLease){
  const input=shortDramaPipelineInputSchema.parse(raw),capabilities:{selection:CapabilitySelection;descriptor:ProductionCapabilityV1}[]=[],requirements:ProductionCapabilityInputV1["requirements"]=[];
+ if(input.shots.length>compositionLimits.maxClips||input.shots.length+input.shots.reduce((count,row)=>count+row.utterance_ids.length,0)>compositionLimits.maxSources)throw Error("production_composition_capacity_unavailable");
  const capability=(selection:CapabilitySelection,kind:"image"|"video"|"speech")=>{const descriptor=lease.productionCapabilities?.(selection,kind);if(!descriptor)throw Error("production_capability_unavailable");if(!capabilities.some(row=>productionDigest(row.selection)===productionDigest(selection)&&row.descriptor.capability===kind))capabilities.push({selection,descriptor});return descriptor;};
  const asset=(id:string)=>{const row=input.asset_preparation.plan.assets.find(row=>row.definition.asset_id===id);if(!row)throw Error("drama_asset_definition_missing");return row;};
  const instance=(id:string)=>{const row=input.instances.find(row=>row.instance_id===id);if(!row)throw Error("drama_asset_instance_missing");return row;};
  const speakingRoles=input.characters.filter(row=>input.shots.some(shot=>shot.speaking_role_id===row.role_id&&shot.utterance_ids.length));assertDistinctProductionVoices(speakingRoles);
+ for(const role of speakingRoles){const voice=role.voice;if(!voice)throw Error("dialogue_voice_missing");if(voice.selection.workflow_id)throw Error("drama_speech_workflow_unavailable");const configuration=lease.speechConfiguration?.(voice.selection);if(configuration&&(voice.speed<configuration.speed.min||voice.speed>configuration.speed.max||voice.reference_audio&&!configuration.reference_audio||configuration.voice_ids!==null&&!configuration.voice_ids.includes(voice.voice_id)&&!configuration.custom_voice_id_allowed))throw Error("drama_speech_configuration_unavailable");}
+
  for(const row of input.asset_preparation.plan.assets)assertAssetPreparationRecipe(row);
  for(const row of input.asset_preparation.plan.assets)for(const node of row.nodes.filter(node=>node.kind==="generate")){
   const image=input.asset_preparation.image;if(!image)throw Error("asset_view_capability_missing");capability(image.selection,"image");const count=assetPreparationReferenceCount(row,node);

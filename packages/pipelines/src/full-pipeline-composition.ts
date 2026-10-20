@@ -11,6 +11,7 @@ export interface FullPipelineCompositionRequest {
   readonly document: VideoCreationDocumentV2;
 }
 export interface FullPipelineCompositionPublication {
+  readonly thumbnail?:{readonly artifact:ArtifactRef;readonly path:RelativeArtifactPath;readonly size:number;readonly receipt_ref:ResourceRef};
   readonly style_effects?:import("@onepix/application").StyleLocalEffectsReport;
   readonly artifact: ArtifactRef;
   readonly path: RelativeArtifactPath;

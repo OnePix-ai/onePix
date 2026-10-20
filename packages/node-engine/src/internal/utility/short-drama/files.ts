@@ -13,7 +13,7 @@ export class NativeProductionFiles {
  readonly task_id:string;
  private readonly options:Options;
  constructor(options:Options){this.options=options;this.task_id=options.task_id;}
- async readArtifact(raw:ArtifactRef,signal:AbortSignal,maximum=16*1024*1024){
+ async resolveRecord(raw:ArtifactRef,signal:AbortSignal,maximum=16*1024*1024){
   const ref=artifactRefSchema.parse(raw);signal.throwIfAborted();if(ref.task_id!==this.task_id)throw Error("production_artifact_task");
   const bound=this.options.manifest.resolve(ref),records=await this.options.artifacts.list(ref.task_id),saved=records.filter(row=>row.path===this.bindingPath(ref));
   let original=bound;
@@ -24,9 +24,14 @@ export class NativeProductionFiles {
   }
   const matches=records.filter(row=>row.kind===ref.kind&&row.sha256===ref.digest&&(!original||canonicalCreationValue(row)===canonicalCreationValue(original)));
   if(matches.length!==1)throw Error("production_artifact_record");const record=matches[0]!;if(record.task_id!==ref.task_id||record.kind!==ref.kind||record.sha256!==ref.digest||record.size<1||record.size>maximum)throw Error("production_artifact_limit");
+  signal.throwIfAborted();return record;
+ }
+ async readArtifact(raw:ArtifactRef,signal:AbortSignal,maximum=16*1024*1024){
+  const ref=artifactRefSchema.parse(raw),record=await this.resolveRecord(ref,signal,maximum);
   const bytes=this.options.artifacts.getVerified?await this.options.artifacts.getVerified(record):await this.options.artifacts.get(ref.task_id,record.path);if(!bytes||bytes.byteLength!==record.size||productionBytesDigest(bytes)!==ref.digest)throw Error("production_artifact_digest");
   this.options.manifest.bind(ref,record);signal.throwIfAborted();return {bytes,record};
  }
+
  private bindingPath(ref:ArtifactRef){return `production/media-bindings/${ref.id}-${ref.digest}.json`;}
  /** Called by an authenticated producer while the original manifest binding is still available. Readers never create authority. */
  async retainArtifact(raw:ArtifactRef,signal:AbortSignal){

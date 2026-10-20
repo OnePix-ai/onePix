@@ -30,3 +30,7 @@ it("refuses a driving receipt whose speech offset differs from the final canonic
  f.ports.prepareInputs=async(...args)=>{const value=dramaVideoPreparedInputsSchema.parse(await prepare(...args));value.driving!.value.offset_frames=0;value.driving!.receipt=json(value.driving!.value);return value;};
  await expect(new DramaVideoService(f.ports as never).produce(f.input(),signal)).rejects.toThrow("drama_video_driving_clock_mismatch");expect(f.requests).toHaveLength(0);
 });
+
+it("rejects a cached clip whose driving receipt moves canonical dialogue away from the frozen offset",async()=>{
+ const {json}=await import("../../../../packages/application/test/production-snapshot-fixture.js"),f=await dramaVideoFixture(),service=new DramaVideoService(f.ports as never),first=await service.produce(f.input("S2"),signal),changed=structuredClone(first);changed.driving!.value.offset_frames=0;changed.driving!.receipt=json(changed.driving!.value);f.retained.set(first.id,changed);await expect(service.produce(f.input("S2"),signal)).rejects.toThrow("drama_video_cached_receipt_mismatch");expect(f.requests).toHaveLength(1);
+});

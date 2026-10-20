@@ -1,3 +1,4 @@
+import type {UtilityShortDramaTaskServiceFactory} from "./short-drama/services.js";
 import {createHash} from "node:crypto";
 import type {UtilityAssetPreparationTaskServiceFactory} from "./assets/preparation-services.js";
 import {canonicalCreationValue} from "@onepix/application";
@@ -259,6 +260,7 @@ export interface UtilityPipelineExecutionDependencies {
 export interface UtilityProviderTaskExecutionDependencies {
   readonly assetAnalysisTaskServices?:UtilityAssetAnalysisTaskServiceFactory;
   readonly assetPreparationTaskServices?:UtilityAssetPreparationTaskServiceFactory;
+  readonly shortDramaTaskServices?:UtilityShortDramaTaskServiceFactory;
   readonly audioTranscriptionTaskServices?:
     UtilityAudioTranscriptionTaskServiceFactory | undefined;
   readonly actionTransferTaskServices?: UtilityActionTransferTaskServiceFactory | undefined;
@@ -780,8 +782,10 @@ function providerTaskFactory(
   | UtilityActionTransferTaskServiceFactory
   | UtilityAssetAnalysisTaskServiceFactory
   | UtilityAssetPreparationTaskServiceFactory
+  | UtilityShortDramaTaskServiceFactory
   | UtilityAudioTranscriptionTaskServiceFactory
   | undefined {
+  if(id==="short-drama"&&version==="1.0.0")return providerTasks.shortDramaTaskServices;
   if(id==="asset-preparation"&&version==="1.0.0")return providerTasks.assetPreparationTaskServices;
   if(id==="asset.analysis"&&version==="1.0.0")return providerTasks.assetAnalysisTaskServices;
   if (isStandardPipeline(id, version)) return providerTasks.standardTaskServices;

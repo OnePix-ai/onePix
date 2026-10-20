@@ -1,3 +1,4 @@
+import {shortDramaSourceInventoryItemSchema} from "@onepix/pipelines/composition-sources";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {assertProductionPhaseIntent} from "../composition/production-phase-intent.js";
 import { assertCreationAdmissionNotCancelled } from "../task-session/creation-cancellation.js";
@@ -79,7 +80,7 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
   }
   inventory(checkpoint: PipelineCheckpointV1, producer: CreationAdmissionV2) {
     if ("kind" in producer.request || checkpoint.task_id !== producer.task_id || checkpoint.pipeline_id !== producer.request.pipeline_id || checkpoint.pipeline_version !== producer.request.pipeline_version || checkpoint.request_sha256 !== producer.input_digest || checkpoint.context.task_id !== producer.task_id || checkpoint.completed_stage === null || !Array.isArray(checkpoint.context.inventory)) return fail("composition_checkpoint_mismatch");
-    const schema = checkpoint.pipeline_id === "standard" ? standardArtifactInventoryItemSchema : checkpoint.pipeline_id === "asset-based" ? assetBasedArtifactInventoryItemSchema : undefined;
+    const schema = checkpoint.pipeline_id === "standard" ? standardArtifactInventoryItemSchema : checkpoint.pipeline_id === "asset-based" ? assetBasedArtifactInventoryItemSchema : checkpoint.pipeline_id==="short-drama"?shortDramaSourceInventoryItemSchema:undefined;
     if (!schema) return fail("composition_inventory_unsupported");
     const entries = checkpoint.context.inventory.map(item => schema.parse(item));
     assertInventoryArtifactIdentity(entries, producer.task_id, "composition_inventory_identity_mismatch");

@@ -13,7 +13,7 @@ export const producerCheckpointCaptureSchema = z.object({
     identity_digest: sha256Schema,
     input_digest: sha256Schema,
     run_created_at: isoDateTimeSchema,
-    pipeline_id: z.enum(["standard", "asset-based"]),
+    pipeline_id: z.enum(["standard", "asset-based", "short-drama"]),
     pipeline_version: z.literal("1.0.0"),
   }).strict(),
   checkpoint_digest: sha256Schema,

@@ -71,8 +71,9 @@ it("captures an original producer before cleanup and admits the first adopted ch
   expect(probes).toBe(1);
 }, 30_000);
 
-it.each(["standard", "asset-based"])("preserves %s typed inventory with exact restart replay and rejects conflicting capture", async pipeline => {
+it.each(["standard", "asset-based", "short-drama"])("preserves %s typed inventory with exact restart replay and rejects conflicting capture", async pipeline => {
   const f = await fixture(pipeline), first = f.build();
+  if(pipeline==="short-drama")Object.assign(f.checkpoint.context.inventory[0]!,{generation_receipt:{schema_version:1,task_id:f.checkpoint.task_id,id:`res_${"r".repeat(26)}`,digest:"d".repeat(64)}});
   await first.checkpoints.save(f.checkpoint);
   const checkpoint = await f.raw.load(f.checkpoint.task_id), hash = compositionDigest(checkpoint);
   const capture = await first.captures.get(f.checkpoint.task_id, hash);

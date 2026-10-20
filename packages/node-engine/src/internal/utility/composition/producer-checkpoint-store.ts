@@ -28,7 +28,7 @@ export class DesktopProducerCheckpointStore implements CheckpointStore {
     await this.options.checkpoints.remove(taskId);
   }
   private async capture(checkpoint: PipelineCheckpointV1) {
-    if (!["standard", "asset-based"].includes(checkpoint.pipeline_id) || checkpoint.pipeline_version !== "1.0.0") return;
+    if (!["standard", "asset-based", "short-drama"].includes(checkpoint.pipeline_id) || checkpoint.pipeline_version !== "1.0.0") return;
     const originalRun = await this.options.authority.options.tasks.loadRun(checkpoint.task_id);
     if (!originalRun || originalRun.origin?.kind === "standalone") return;
     if (!originalRun.origin) throw Error("producer_checkpoint_origin_missing");

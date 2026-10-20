@@ -1,3 +1,6 @@
+import {DialogueDrivingAudioProcessor} from "@onepix/media/node";
+import {createUtilityShortDramaTaskServiceFactory} from "./short-drama/services.js";
+import {NativeDramaEvidenceReaders} from "./short-drama/evidence-readers.js";
 import {NativeProductionStyleOwner} from "./short-drama/style-owner.js";
 import {NativeProductionRequestOwner} from "./short-drama/request-owner.js";
 import {NativeAssetDeliveryOwner} from "./assets/delivery-owner.js";
@@ -687,7 +690,7 @@ const providerHost = new UtilityProviderHost({
 });
 const localProductionFence=createLocalProductionFence();
 const productionRequests=new NativeProductionRequestOwner({artifacts:artifactStore,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
-const providerRecovery = createCreationProviderRecovery({entry:()=>creationEntry,providers:providerHost});
+const providerRecovery = createCreationProviderRecovery({entry:()=>creationEntry,providers:providerHost,drama:productionRequests});
 const taskResourceUsageProviderHost = createTaskResourceUsageProviderHost({
   accounting:createCreationProviderAccounting({production:productionRequests,localProductionFence,entry:()=>creationEntry,resources:taskResourceStore,recovery:providerRecovery,originalArtifacts:{store:artifactStore,manifest:artifactManifest}}),
   host: providerHost,
@@ -863,6 +866,9 @@ const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory
 });
 const productionCanvas=new ProductionCanvasNormalizer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
 const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFactory({styles:{resolve:(admission,style,signal,shot,purpose)=>productionStyles.resolve(admission,style,signal,shot,purpose)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
+const shortDramaOptions={styles:{resolve:(...args:Parameters<NativeProductionStyleOwner["resolve"]>)=>productionStyles.resolve(...args)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),composition:()=>creationCompositionHost,audio:new DialogueDrivingAudioProcessor({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})};
+const shortDramaTaskServices=createUtilityShortDramaTaskServiceFactory(shortDramaOptions);
+const dramaEvidence=new NativeDramaEvidenceReaders(shortDramaOptions);
 const assetDelivery=new NativeAssetDeliveryOwner({artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
 const assetAnalysisTaskServices=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>creationEntry,resources:taskResourceStore,media:standard.media,documents:new UtilityDocumentExtraction(options.installation.documentRuntimeRoot)});
 const audioTranscriptionTaskServices =
@@ -1013,6 +1019,7 @@ const execution = new UtilityPipelineExecutionAdapter({
         audioTranscriptionTaskServices,
         assetAnalysisTaskServices,
         assetPreparationTaskServices,
+        shortDramaTaskServices,
         assetBasedTaskServices: localTaskFixtures && !providerTaskFixtures && fixtureAssetBasedTask
           ? {create(lease) {return {...assetBasedTaskServices.create(lease),services:fixtureAssetBasedTask.services};}}
           : assetBasedTaskServices,
@@ -1108,6 +1115,7 @@ const systemStylePreparation = new DesktopSystemStylePreparation({
 });
 const systemKnowledgePreparation = new DesktopSystemKnowledgePreparation({root:agentRoot,sources:compositionSources,clock});
 const creationCompositionHost = createDesktopCompositionHost({
+  dramaPreparation:dramaEvidence.preparation,dramaFinal:dramaEvidence.final,
   manualMetadata:taskSessions,localProductionFence,nativeAdmission:()=>creationEntry.recoveryAdmission(),stylePreparation: systemStylePreparation, recipeBundles: bundleLoader,
   root: agentRoot, tasksRoot, utilityRoot: mediaRoot, tasks: taskStore, workspaces: taskWorkspaceStore,
   checkpoints: checkpointStore, admissions: creationEntry.admissions, sessions: creationEntry.sessions.store,

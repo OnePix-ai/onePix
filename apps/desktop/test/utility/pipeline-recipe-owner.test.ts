@@ -24,3 +24,8 @@ it("discovers only verified caption recipes and supported explicit text paramete
  await expect(resolver.describe({list:async()=>candidates.map(row=>row.id===bundle.id?{...row,digest:"a".repeat(64)}:row)},new AbortController().signal)).rejects.toThrow();
  expect(await resolver.describe({list:async()=>candidates.filter(row=>row.id!==bundle.id)},new AbortController().signal)).toEqual([]);
 });
+it("prepares the real short-drama caption bundle through the shared original composition host",async()=>{
+ const {DesktopPipelineRunCompositionPort}=await import("../../src/utility/composition/full-pipeline-port.js"),{dramaProductionHostFixture}=await import("./drama-production-host-fixture.js"),{productionDigest}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/files.js"),f=await dramaProductionHostFixture(),admission=f.f.f.admission;if("kind"in admission.request)throw Error("pipeline");admission.request.input.template=bundle;admission.input_digest=productionDigest(admission.request);
+ const style={kind:"style",scope:{kind:"global"},id:"controlled-rendering-style",revision:1,digest:"b".repeat(64)},checkpoint={task_id:admission.task_id,pipeline_id:"short-drama",request_sha256:admission.input_digest,original_request:admission.request},port=new DesktopPipelineRunCompositionPort({checkpoints:{load:async()=>checkpoint},recipes:new recipes.PipelineRecipeOwner(new ImmutableTemplateBundleLoader(resolve("resources"))),stylePreparation:{prepare:async()=>({style})}} as never);
+ expect(await port.prepare(admission.task_id,new AbortController().signal)).toMatchObject({style,recipes:[{target_shot_id:null,recipe:{bundle,policy:"caption-recipe-v1"}}]});
+});

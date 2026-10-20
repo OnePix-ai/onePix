@@ -109,3 +109,5 @@ export {assetPreparationReferenceCount,assertAssetPreparationRecipe} from "./ass
 export {buildDramaStoryboardDocument} from "./drama-document.js";
 
 export {compileProductionVideoStyle} from "./production-references.js";
+
+export {buildDramaFinalDocument} from "./drama-final-document.js";

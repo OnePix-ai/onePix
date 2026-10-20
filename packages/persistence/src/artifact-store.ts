@@ -206,6 +206,26 @@ export class FsArtifactStore implements ArtifactStore {
     }
   }
 
+  /** Open under the task lock, then release it before a same-task resource import. All borrowed reads retain native guards and exact-record checks. */
+  async withVerifiedSource<T>(raw:ArtifactRecord,consume:(source:import("@onepix/application").ProductionMediaReaderV1)=>Promise<T>,signal:AbortSignal=new AbortController().signal):Promise<T>{
+    try{
+      const record=artifactRecordSchema.parse(raw);if(typeof consume!=="function"||record.size>MAX_ARTIFACT_BYTES)throw new StorageFailure();signal.throwIfAborted();
+      const held=await withProcessTaskLock(this.#tasksRoot,validateTaskId(record.task_id),async()=>{
+        const directory=await getExistingTaskDirectory(this.#tasksRoot,record.task_id);if(!directory)throw new StorageFailure();const saved=(await loadManifest(directory,record.task_id)).artifacts.find(row=>row.path===record.path);if(!saved||!artifactRecordsEqual(saved,record))throw new StorageFailure();
+        const target=await findArtifactTarget(directory,parsePortablePath(record.path));if(!target)throw new StorageFailure();let taskGuard:DirectoryGuard|undefined,guard:DirectoryGuard|undefined,handle:FileHandle|undefined;
+        try{taskGuard=await DirectoryGuard.tryOpen(directory.path);guard=await DirectoryGuard.tryOpen(target.directory.path);if(!taskGuard||!guard)throw new StorageFailure();const identity=await ownedRegularFile(target.path);handle=await open(target.path,constants.O_RDONLY|noFollowFlag());await taskGuard.assertStable(true);await guard.assertStable(true);await assertOpenedFile(handle,target.path,identity);return{directory,target,taskGuard,guard,handle,identity};}
+        catch(error){await handle?.close().catch(()=>undefined);await guard?.close().catch(()=>undefined);await taskGuard?.close().catch(()=>undefined);throw error;}
+      });
+      let closed=false;
+      const verify=async()=>{signal.throwIfAborted();if(closed)throw new StorageFailure();await held.taskGuard.assertStable(true);await held.guard.assertStable(true);await assertOpenedFile(held.handle,held.target.path,held.identity);if((await held.handle.stat()).size!==record.size)throw new StorageFailure();const actual=(await loadManifest(held.directory,record.task_id)).artifacts.find(row=>row.path===record.path);if(!actual||!artifactRecordsEqual(actual,record))throw new StorageFailure();};
+      try{
+        await verifyStreamedHandle(held.handle,record,verify);
+        const value=await consume({verify,stat:async()=>{await verify();return held.handle.stat();},read:async(buffer,offset,length,position)=>{await verify();if(!(buffer instanceof Uint8Array)||buffer.buffer instanceof SharedArrayBuffer||![offset,length,position].every(Number.isSafeInteger)||offset<0||length<0||length>65536||position<0||position>record.size||offset+length>buffer.length)throw new StorageFailure();const result=await held.handle.read(buffer,offset,length,position);await verify();return{bytesRead:result.bytesRead};}});
+        await verify();return value;
+      }finally{closed=true;await held.handle.close();await held.guard.close();await held.taskGuard.close();}
+    }catch(error){if(signal.aborted)throw signal.reason??error;throw asStorageFailure(error);}
+  }
+
   async #read(taskId: TaskId, path: RelativeArtifactPath, expected?: ArtifactRecord): Promise<Uint8Array | undefined> {
     try {
       const parsedTaskId = validateTaskId(taskId);

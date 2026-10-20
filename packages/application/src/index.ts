@@ -388,3 +388,5 @@ export {resolveProductionAuthoringBindings,productionPackageRecordSchema,type Pr
 export {buildDramaStoryboardDocument} from "./creation/drama-document.js";
 
 export {compileProductionVideoStyle} from "./creation/production-references.js";
+
+export {buildDramaFinalDocument} from "./creation/drama-final-document.js";

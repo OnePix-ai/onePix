@@ -1,8 +1,8 @@
 import type {PipelineStepRuntime} from "@onepix/application";
 import type {ResourceRef,PipelineCheckpointV1,PipelineReviewV1} from "@onepix/domain";
-import type {ShortDramaContextV1,ShortDramaPipelineOutputV1,ShortDramaPreparedV1,ShortDramaProducedV1} from "./contracts.js";
+import type {ShortDramaPresentationV1,ShortDramaContextV1,ShortDramaPipelineOutputV1,ShortDramaPreparedV1,ShortDramaProducedV1} from "./contracts.js";
 export interface ShortDramaPipelineServices {readonly drama:{
- preflight(context:ShortDramaContextV1,signal:AbortSignal,runtime:PipelineStepRuntime):Promise<void>;
+ preflight(context:ShortDramaContextV1,signal:AbortSignal,runtime:PipelineStepRuntime):Promise<ShortDramaPresentationV1|void>;
  resolveScreenplay(context:ShortDramaContextV1,signal:AbortSignal,runtime:PipelineStepRuntime):Promise<ResourceRef>;
  prepareAssets(context:ShortDramaContextV1,signal:AbortSignal,runtime:PipelineStepRuntime):Promise<ResourceRef>;
  synthesizeDialogue(context:ShortDramaContextV1,signal:AbortSignal,runtime:PipelineStepRuntime):Promise<ResourceRef>;

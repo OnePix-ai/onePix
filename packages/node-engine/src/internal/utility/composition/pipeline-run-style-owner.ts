@@ -1,4 +1,4 @@
-import { canonicalCreationValue, standardInputSchema, assetBasedInputSchema, readStyleSceneSources, snapshotResourceOwnerInput, unwrapResource, type PipelineRunCompositionRecord, type ResourceOwnerRepository } from "@onepix/application";
+import { shortDramaPipelineInputSchema,canonicalCreationValue, standardInputSchema, assetBasedInputSchema, readStyleSceneSources, snapshotResourceOwnerInput, unwrapResource, type PipelineRunCompositionRecord, type ResourceOwnerRepository } from "@onepix/application";
 import { resourceRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, styleSourceBodySchema, type ArtifactRef, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
 import { compositionSceneSchema, mediaLimits, type CompositionScene } from "@onepix/media";
@@ -39,8 +39,8 @@ export class PipelineRunStyleScenes {
       await verifiedCompositionBytes(this.options.artifacts, selected.artifact, selected.record, active);
       if (shot.recipe) {
         if (!this.options.recipes) throw Error("pipeline_original_recipe_service_missing");
-        const input = owner.run.pipeline_id === "standard" ? standardInputSchema.parse(owner.request.input) : assetBasedInputSchema.parse(owner.request.input);
-        const original = await this.options.recipes.prepare(input.authoring, active);
+        const authoring=owner.run.pipeline_id==="short-drama"?{recipe:{bundle:shortDramaPipelineInputSchema.parse(owner.request.input).template,parameters:{}}}:(owner.run.pipeline_id === "standard" ? standardInputSchema.parse(owner.request.input) : assetBasedInputSchema.parse(owner.request.input)).authoring;
+        const original = await this.options.recipes.prepare(authoring, active);
         const expected = original.find(item => item.target_shot_id === shot.id)?.recipe ?? original.find(item => item.target_shot_id === null)?.recipe;
         if (!same(expected, shot.recipe)) throw Error("pipeline_original_recipe_binding_mismatch");
         await this.options.recipes.verify(shot.recipe, active);

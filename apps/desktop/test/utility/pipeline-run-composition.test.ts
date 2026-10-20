@@ -145,6 +145,8 @@ it.each([{ styled: false, lostResponse: false, reusedSpeech: false }, { styled: 
       if (styled) expect(publishedBodies.filter(body => Object.hasOwn(body as object, "planes"))).toHaveLength(1);
     }
     if (!lostResponse) expect(firstProbeSourceReads).toBe(1);
+    expect(ready.thumbnail?.artifact.kind).toBe("image");
+    expect(ready.thumbnail?.artifact.task_id).toBe(taskId);
     await port.verifyPublication({ ...request, publication: ready }, new AbortController().signal);
     for (const publication of [
       { ...ready, owner_id: "pipeline_missing" },

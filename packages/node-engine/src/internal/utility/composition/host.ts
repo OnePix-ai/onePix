@@ -31,6 +31,7 @@ import { DesktopCreationCompositionPipelinePort } from "./pipeline-port.js";
 import { DesktopCompositionPreparation } from "./preparation.js";
 
 export interface DesktopCompositionHostOptions {
+  readonly dramaFinal?:Pick<import("../short-drama/final-sources.js").NativeDramaFinalSources,"read">;
   readonly dramaPreparation?:Pick<import("../short-drama/phase-sources.js").NativeDramaPhaseSources,"read">;
   readonly manualMetadata?:Pick<import("@onepix/application").TaskSessionStore,"get">;
   readonly localProductionFence?:{assertActive(taskId:string):void};
@@ -132,6 +133,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const phaseOwners=new FilePipelineRunCompositionStore(options.root),phaseJournal=new FileCreationJournalStore(options.root);
   const feedbackAuthority=new DesktopPhaseFeedbackAuthority({...options.dramaPreparation?{dramaPreparation:options.dramaPreparation}:{},owners:phaseOwners,sessions:options.sessions,journal:phaseJournal,checkpoints:options.checkpoints,creationAuthority:sourceAuthority});
   const fullPipeline = new DesktopPipelineRunCompositionPort({
+    ...(options.dramaFinal?{dramaFinal:options.dramaFinal}:{}),
     ...(options.dramaPreparation?{dramaPreparation:options.dramaPreparation}:{}),
     feedbackAuthority,...(options.manualMetadata?{manualMetadata:options.manualMetadata}:{}),...(options.localProductionFence?{localProductionFence:options.localProductionFence}:{}),...(options.nativeAdmission?{nativeAdmission:options.nativeAdmission}:{}),
     ...(recipes ? { recipes } : {}), root: options.root, tasksRoot: options.tasksRoot, tasks: options.tasks, workspaces, checkpoints: options.checkpoints,
