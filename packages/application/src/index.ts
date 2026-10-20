@@ -361,7 +361,7 @@ export {mapScreenplaySources,screenplaySourceMapSchema,type ScreenplaySourceMapI
 export {compileProductionCapabilityPlan,productionCapabilityInputSchema,productionCapabilityPlanSchema,type ProductionCapabilityInputV1,type ProductionCapabilityPlanV1} from "./creation/production-capability-plan.js";
 export {compileProductionStyle,productionStyleInputSchema,productionStyleProjectionSchema,type ProductionStyleInputV1,type ProductionStyleProjectionV1} from "./creation/production-style.js";
 
-export {AssetPreparationService,assetPreparationInputSchema,type AssetPreparationInputV1,type AssetPreparationPort,type AssetPreparationPorts,type AssetViewGenerationInputV1} from "./creation/asset-preparation.js";
+export {AssetPreparationService,assetPreparationReferenceCount,assertAssetPreparationRecipe,assetPreparationInputSchema,type AssetPreparationInputV1,type AssetPreparationPort,type AssetPreparationPorts,type AssetViewGenerationInputV1} from "./creation/asset-preparation.js";
 export {AssetSelectionService,assetSelectionCommandSchema,type AssetSelectionPort,type AssetSelectionCommandV1,type AssetSelectionPorts} from "./creation/asset-selection.js";
 
 export {compileAssetPackagePublication,hydrateAdoptedAssetPackage,type AssetPackagePublicationPorts,type AssetPackageHydrationPorts,type AssetPackagePayloadV1} from "./creation/asset-package-transport.js";
@@ -384,3 +384,7 @@ export {creationGeneratedAnalysisSourceSchema,creationAdoptedAssetAnalysisSource
 export {productionRouteSelectionSchema,productionAuthoringLayoutSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,validateShortDramaScreenplay,type AssetPreparationPipelineInputV1,type ShortDramaPipelineInputV1} from "./creation/production-input.js";
 
 export {resolveProductionAuthoringBindings,productionPackageRecordSchema,type ProductionPackageRecordV1} from "./creation/production-authoring.js";
+
+export {buildDramaStoryboardDocument} from "./creation/drama-document.js";
+
+export {compileProductionVideoStyle} from "./creation/production-references.js";

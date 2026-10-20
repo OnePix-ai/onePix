@@ -15,7 +15,7 @@ const id = z.string().min(1).max(256);
 /** Immutable identity only: mutable run status is checked separately at dispatch. */
 export const pipelineRunCompositionIdentitySchema = z.object({
   task_id: taskIdSchema, created_at: isoDateTimeSchema,
-  pipeline_id: z.enum(["standard", "asset-based"]), pipeline_version: z.literal("1.0.0"),
+  pipeline_id: z.enum(["standard", "asset-based", "short-drama"]), pipeline_version: z.literal("1.0.0"),
   provider_invocation_scope: z.enum(["direct", "agent-interactive"]), origin: taskRunOriginSchema,
 }).strict();
 export const pipelineRunCompositionSourceSchema = z.object({
@@ -65,7 +65,7 @@ export const pipelineRunCompositionRecordSchema = z.object({
       checkpoint.pipeline_id !== run.pipeline_id || checkpoint.pipeline_version !== run.pipeline_version ||
       checkpoint.request_sha256 !== v.request_digest || (v.phase.kind === "final"
         ? checkpoint.completed_stage !== "produce_assets" || checkpoint.next_stage !== "post_production" || v.variant.purpose !== "export"
-        : checkpoint.completed_stage !== "initialize_storyboard" || checkpoint.next_stage !== "prepare_production" || v.variant.purpose !== "preview" || v.variant.policy_version !== "production-phase-v1") ||
+        : checkpoint.completed_stage !== (run.pipeline_id==="short-drama"?"plan_storyboards":"initialize_storyboard") || checkpoint.next_stage !== "prepare_production" || v.variant.purpose !== "preview" || v.variant.policy_version !== "production-phase-v1") ||
       v.workspace.task_id !== run.task_id || v.sources.some(source => source.artifact.task_id !== run.task_id) ||
       v.budget.parent.id !== v.id) c.addIssue({ code: "custom", message: "pipeline_composition_original_identity_mismatch" });
   if (v.phase.kind === "final" && v.document.timeline.clips.some(clip => v.document.artifacts.some(artifact => artifact.id === clip.artifact.id && artifact.revision === clip.artifact.revision && "placeholder" in artifact && artifact.placeholder))) {

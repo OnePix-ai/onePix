@@ -103,3 +103,9 @@ export {DramaVideoService,dramaVideoInputSchema,dramaVideoReceiptSchema,dramaVid
 export {createProductionAssessment,recordHumanProductionAssessment,assessProductionCurrentness,compilePortableProductionAssessmentClaim,humanProductionAssessmentInputSchema,type HumanProductionAssessmentInputV1,type HumanProductionAssessmentPorts} from "./production-assessment.js";
 
 export {creationGeneratedAnalysisSourceSchema,creationAdoptedAssetAnalysisSourceSchema,creationProductionAnalysisSourceSchema,creationMaterializationBaseProofSchema,type CreationProductionAnalysisSource} from "./asset-analysis.js";
+
+export {assetPreparationReferenceCount,assertAssetPreparationRecipe} from "./asset-preparation.js";
+
+export {buildDramaStoryboardDocument} from "./drama-document.js";
+
+export {compileProductionVideoStyle} from "./production-references.js";

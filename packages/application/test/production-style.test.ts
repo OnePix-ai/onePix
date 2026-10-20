@@ -22,3 +22,6 @@ it("serializes optional layout fields into an exact portable composition project
  const result=compileProductionStyle({schema_version:1,purpose:"composition",layout,locked_invariants:[]});
  expect(result.consumed_projection.layout).toEqual(JSON.parse(JSON.stringify(layout)));expect(result.effects.find(x=>x.path==="layout")?.mechanism).toBe("native-parameter");
 });
+it("keeps the environment in a technical scene-wide reference instead of requesting an isolated subject background",()=>{
+ const style=compileProductionStyle({schema_version:1,purpose:"asset-view",locked_invariants:[],technical_view:{angle:"front",projection:"perspective",framing:"scene-wide"}});expect(style.prompt).toContain("Preserve the complete environment");expect(style.prompt).not.toContain("Plain background");expect(style.consumed_projection.technical_view).toMatchObject({framing:"scene-wide"});
+});

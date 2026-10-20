@@ -58,3 +58,7 @@ it.each([false,true])("keeps rough-cut still motion separate from canonical fina
  expect(plan.effective.shots[0]!.visual_motion).toEqual(explicit?{kind:"native_video"}:undefined);
  expect(prepared.shots[0]!.visual_motion).toEqual({kind:"still"});
 });
+
+it("keeps short-drama visual directions separate from canonical spoken dialogue during phase projection",()=>{
+ const prepared=creationFixture(),current=structuredClone(prepared),policy=app.defaultProductionPhasePolicy(),request_digest=digest("drama-request"),canonical={schema_version:1 as const,task_id:"task_drama",pipeline_id:"short-drama" as const,context:{},title:prepared.brief.title,objective:prepared.brief.objective,output:prepared.brief.output,narration_requested:false,shots:prepared.shots.map(shot=>({id:shot.id,text:shot.intent,duration_frames:shot.duration_frames}))},result=app.buildProductionPlan({phase_id:"phase_drama",request_digest,checkpoint_digest:digest("checkpoint"),canonical,prepared,current,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest,policy_digest:digest(policy),draft_digest:digest(prepared),targets:app.productionPhaseTargets(prepared)},parent_allowance_digest:digest("allowance"),feedback_event_ids:[]},digest);expect(result.effective.shots.every(shot=>shot.narration===undefined)).toBe(true);expect(result.effective.narration_requested).toBe(false);
+});

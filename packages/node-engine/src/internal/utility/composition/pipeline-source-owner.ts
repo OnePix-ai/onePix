@@ -75,6 +75,7 @@ export class DesktopPipelineSourceOwner {
     const owner = await this.#store.get(receipt.id), publication = await this.#store.publication(receipt.id);
     if (!owner || !publication || !same(publication.source_receipt, ref) || !same(receipt, { schema_version: 1, kind: "pipeline-source", id: owner.id, owner_digest: compositionDigest(owner) })) throw Error("pipeline_source_receipt_binding_mismatch");
     if(owner.selection.kind==="current-produced"){const result=await this.materializeProduced(owner.selection,signal,true);if(!same(result.artifact,publication.artifact))throw Error("pipeline_source_receipt_artifact_mismatch");return owner;}
+    if(owner.run.pipeline_id==="short-drama")throw Error("drama_source_requires_native_adoption");
     const verified = await this.materialize({ task_id: owner.run.task_id, pipeline_id: owner.run.pipeline_id, context: owner.checkpoint.context, phase: owner.phase, ...(owner.production_plan?{production_plan:owner.production_plan}:{}), ...(owner.feedback_derivation?{feedback_derivation:owner.feedback_derivation}:{}), kind: owner.intended.artifact.kind as "image" | "video" | "audio", source: owner.logical_selection ?? owner.selection }, signal, "read");
     if (!same(verified.artifact, publication.artifact)) throw Error("pipeline_source_receipt_artifact_mismatch");
     return owner;

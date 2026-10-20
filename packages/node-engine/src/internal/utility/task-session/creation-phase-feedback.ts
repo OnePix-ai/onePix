@@ -1,10 +1,10 @@
+import {readProductionCanonicalDraft} from "../composition/production-canonical-draft.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {verifyPipelineSpeechRequest} from "../composition/pipeline-speech-request.js";
 import {DesktopPipelineSourceOwner} from "../composition/pipeline-source-owner.js";
 import {verifyProductionResourceBindings} from "../composition/production-resource-bindings.js";
 import {assertProductionPhaseIntent} from "../composition/production-phase-intent.js";
 import {readSealedProductionPlan} from "../composition/production-plan-owner.js";
-import {pipelineProductionDraft,standardContextSchema,assetBasedContextSchema} from "@onepix/pipelines";
 import {creationAppliedResourceProof,parseCreationTurn,type CreationJournalEventV2,type CreationJournalStore,type PhaseFeedbackBinding} from "@onepix/agent-contracts";
 import {buildProductionPlan,canonicalCreationValue,phaseFeedbackStoryboardProofSchema,productionPhasePolicySchema,productionPhaseResultSchema,productionPhaseTargets,productionPhaseTargetSealSchema,type CreationProductionPhaseDerivation,type CreationStateV2} from "@onepix/application";
 import {canAdvanceCreationStage,creationDocumentSchema} from "@onepix/domain";
@@ -115,7 +115,7 @@ export class DesktopCreationPhaseFeedback {
   if(!validStatus)throw Error("production_phase_original_status_mismatch");
   await verifyProductionResourceBindings(owner,requireVideoCreationDocument(parent.document),this.options.phase.stylePreparation?.verifyChoice?(style,active)=>this.options.phase.stylePreparation!.verifyChoice!(owner.run,owner.request,style,active):undefined,signal);
   const policy=productionPhasePolicySchema.parse(owner.request.input.production_phase),target_seal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:owner.request_digest,policy_digest:compositionDigest(policy),draft_digest:owner.document_digest,targets:productionPhaseTargets(owner.document)});
-  const canonical=pipelineProductionDraft(owner.run.pipeline_id,owner.run.pipeline_id==="standard"?standardContextSchema.parse(owner.checkpoint.context):assetBasedContextSchema.parse(owner.checkpoint.context));
+  const canonical=await readProductionCanonicalDraft(owner,this.options.phase.dramaPreparation,signal);
   const rebuilt=buildProductionPlan({phase_id:phase.proof.phase_id,request_digest:parent.input_digest,checkpoint_digest:phase.proof.checkpoint_digest,canonical,prepared:owner.document,current:requireVideoCreationDocument(state.document),policy,target_seal,parent_allowance_digest:compositionDigest(state.parent_allowance??operation.authorization.parent_allowance??operation.authorization),feedback_event_ids:(phase.derivations??[]).map(row=>row.proof.feedback_event_id)},compositionDigest);
   if(!same(rebuilt,plan))throw Error("production_phase_sealed_projection_changed");
   const prepared=productionPhaseResultSchema.parse(phase.checkpoint.context.production_preparation);

@@ -1,9 +1,9 @@
+import {readProductionCanonicalDraft} from "./production-canonical-draft.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {verifyProductionResourceBindings} from "./production-resource-bindings.js";
 import {CreationProductionPhaseReviewService,canonicalCreationValue,productionPhasePolicySchema,productionPhaseTargets,productionPhaseTargetSealSchema,pipelineRunCompositionIdentitySchema,buildProductionPlan,standaloneProductionAllowanceIdentity,type CreationSessionStore,type ProductionPhaseResult,type CreationProductionPhaseAuthority} from "@onepix/application";
 import type {PipelineCheckpointV1} from "@onepix/domain";
 import {FilePipelineRunCompositionStore} from "@onepix/persistence";
-import {pipelineProductionDraft,standardContextSchema,assetBasedContextSchema} from "@onepix/pipelines";
 import {compositionDigest} from "../media/creation-composition-authority.js";
 import type {DesktopProductionPhaseOptions} from "./production-phase.js";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
@@ -18,7 +18,7 @@ export async function openDesktopProductionPhase(options:DesktopProductionPhaseS
  const store=new FilePipelineRunCompositionStore(options.root),owner=await store.get(`pipeline_${compositionDigest(identity)}_storyboard`);
  if(!owner||owner.phase.kind!=="storyboard"||!same(owner.document,result.draft)||owner.phase.phase_id!==result.phase_id)throw Error("production_phase_review_owner_missing");
  const policy=productionPhasePolicySchema.parse(owner.request.input.production_phase),target_seal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:owner.request_digest,policy_digest:compositionDigest(policy),draft_digest:owner.document_digest,targets:productionPhaseTargets(owner.document)});
- const canonical=pipelineProductionDraft(owner.run.pipeline_id,owner.run.pipeline_id==="standard"?standardContextSchema.parse(owner.checkpoint.context):assetBasedContextSchema.parse(owner.checkpoint.context));
+ const canonical=await readProductionCanonicalDraft(owner,options.dramaPreparation,signal);
  const verify=async(active:AbortSignal)=>{
   const saved=await options.checkpoints.load(run.task_id),retained=await store.get(owner.id),current=await options.tasks.loadRun(run.task_id);
   if(!saved||!same(saved,checkpoint)||checkpoint.completed_stage!=="prepare_production"||checkpoint.next_stage!=="produce_assets"||!same(checkpoint.context.production_preparation,result)||!current||!["running","awaiting_review"].includes(current.status)||!same({...current,status:run.status,review:undefined},{...run,review:undefined})||!retained||!same(retained,owner)||owner.request_digest!==checkpoint.request_sha256||!same(owner.request,checkpoint.original_request))throw Error("production_phase_review_exact_proof_mismatch");

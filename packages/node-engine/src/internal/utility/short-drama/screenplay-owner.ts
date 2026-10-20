@@ -1,0 +1,41 @@
+import {createHash} from "node:crypto";
+import {z} from "zod";
+import {resourceRefSchema,screenplaySchema,type ScreenplayV1,type ResourceRef} from "@onepix/domain";
+import {shortDramaPipelineInputSchema,validateShortDramaScreenplay,canonicalCreationValue,type ArtifactStore} from "@onepix/application";
+import type {CreationAdmissionV2} from "@onepix/agent-contracts";
+import type {TaskResourceStore} from "@onepix/persistence";
+import type {DesktopCreationCompositionAuthority} from "../media/creation-composition-authority.js";
+import type {StandardArtifactManifestRegistry} from "../standard/media-service.js";
+import {NativeProductionFiles,productionDigest} from "./files.js";
+import {NativeProductionStageStore} from "./records.js";
+const resultSchema=z.object({reference:resourceRefSchema,value:screenplaySchema,original:resourceRefSchema.optional(),source_copy:resourceRefSchema.optional()}).strict().refine(value=>Boolean(value.original)===Boolean(value.source_copy),"drama_screenplay_source_copy_required");
+interface AdoptedScreenplay {original:{reference:ResourceRef;value:ScreenplayV1};adopted:{reference:ResourceRef;value:ScreenplayV1};}
+export interface NativeDramaScreenplayOptions {artifacts:ArtifactStore;resources:TaskResourceStore;manifest:StandardArtifactManifestRegistry;originalAdmission(taskId:string):Promise<CreationAdmissionV2|undefined>;authority:Pick<DesktopCreationCompositionAuthority,"resolveProducerOwner">;retained?:{adopt(admission:CreationAdmissionV2,reference:ResourceRef,signal:AbortSignal):Promise<AdoptedScreenplay>};}
+const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
+const canonical=(script:ScreenplayV1)=>{const {source_map:_map,...body}=script;return body;};
+/** Canonical adoption has no model port. An opaque JSON reference alone never grants a source read. */
+export class NativeDramaScreenplayOwner {
+ private readonly options:NativeDramaScreenplayOptions;
+ constructor(options:NativeDramaScreenplayOptions){this.options=options;}
+ async resolve(admission:CreationAdmissionV2,signal:AbortSignal){
+  signal.throwIfAborted();if("kind"in admission.request||admission.request.pipeline_id!=="short-drama"||admission.document.work_kind!=="video")throw Error("drama_screenplay_original_owner");const input=shortDramaPipelineInputSchema.parse(admission.request.input),owner=await this.options.authority.resolveProducerOwner(admission.operation_id,signal);if(!same(owner.parent,admission))throw Error("drama_screenplay_original_owner");
+  const sealed=admission.document.production?.screenplay;if(sealed&&(input.screenplay.kind!=="retained"||!same(input.screenplay.reference,sealed)))throw Error("drama_sealed_screenplay_rewrite_denied");
+  if(input.work.id!==admission.document.id||input.work.revision!==admission.document.revision||input.work.digest!==productionDigest(admission.document))throw Error("drama_screenplay_original_work");
+  const stages=new NativeProductionStageStore({artifacts:this.options.artifacts,admission,originalAdmission:this.options.originalAdmission}),admit=async()=>{const original=await this.options.originalAdmission(admission.task_id);if(!same(original,admission))throw Error("drama_screenplay_original_owner");},files=new NativeProductionFiles({task_id:admission.task_id,artifacts:this.options.artifacts,resources:this.options.resources,manifest:this.options.manifest,admit}),cached=await stages.read("screenplay",signal);
+  if(cached){const result=resultSchema.parse(cached);if(!same(await files.readJson(result.reference,signal),result.value))throw Error("drama_screenplay_retained_bytes");
+   if(input.screenplay.kind==="inline"){if(result.original||!same(result.value,input.screenplay.value))throw Error("drama_screenplay_original_changed");}
+   else{if(!same(result.original,input.screenplay.reference)||!result.source_copy||result.source_copy.task_id!==admission.task_id||result.source_copy.digest!==input.screenplay.reference.digest)throw Error("drama_screenplay_original_changed");const source=screenplaySchema.parse(await files.readJson(result.source_copy,signal));if(!same(canonical(source),canonical(result.value)))throw Error("drama_screenplay_original_changed");}
+   validateShortDramaScreenplay(input,result.value);return result;
+  }
+  let value:ScreenplayV1,reference:ResourceRef,original:ResourceRef|undefined,sourceCopy:ResourceRef|undefined;
+  if(input.screenplay.kind==="inline"){
+   value=screenplaySchema.parse(input.screenplay.value);if(value.source_map)throw Error("drama_inline_source_map_requires_sealing");validateShortDramaScreenplay(input,value);reference=await files.putJson(value,signal);
+  }else{
+   if(!this.options.retained)throw Error("drama_screenplay_original_reader_missing");const selected=input.screenplay.reference,adoption=await this.options.retained.adopt(admission,selected,signal);value=screenplaySchema.parse(adoption.adopted.value);const source=screenplaySchema.parse(adoption.original.value);
+   if(!same(adoption.original.reference,selected)||adoption.adopted.reference.task_id!==admission.task_id||!same(canonical(source),canonical(value))||selected.digest!==productionDigestWithNewline(source)||adoption.adopted.reference.digest!==productionDigestWithNewline(value)||source.source_map&&!value.source_map||value.source_map&&value.source_map.task_id!==admission.task_id)throw Error("drama_screenplay_adoption_changed");
+   reference=resourceRefSchema.parse(adoption.adopted.reference);if(!same(await files.readJson(reference,signal),value))throw Error("drama_screenplay_retained_bytes");validateShortDramaScreenplay(input,value);original=selected;sourceCopy=await files.putJson(source,signal);if(sourceCopy.digest!==selected.digest)throw Error("drama_screenplay_original_changed");
+  }
+  const result=resultSchema.parse({reference,value,...(original?{original,source_copy:sourceCopy}:{})});await stages.retain("screenplay",result,signal);signal.throwIfAborted();return result;
+ }
+}
+function productionDigestWithNewline(value:unknown){return createHash("sha256").update(`${canonicalCreationValue(value)}\n`).digest("hex");}

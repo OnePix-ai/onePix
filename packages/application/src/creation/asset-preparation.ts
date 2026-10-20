@@ -20,10 +20,25 @@ export interface AssetPreparationPorts {
 }
 export interface AssetPreparationPort {prepare(input:AssetPreparationInputV1,signal:AbortSignal):Promise<AssetPackageV1>;}
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
-function order(input:AssetPreparationInputV1){
+function order(input:Pick<AssetPreparationInputV1,"asset">){
  const {asset}=input,seen=new Set<string>(),pending=new Set<string>(),ordered:typeof asset.nodes=[];
  if(new Set(asset.sources.map(source=>source.id)).size!==asset.sources.length||new Set(asset.nodes.map(node=>node.id)).size!==asset.nodes.length||new Set(asset.nodes.map(node=>node.angle)).size!==asset.nodes.length||asset.nodes.some(node=>!asset.recipe.required_views.includes(node.angle)))throw Error("asset_preparation_identity_conflict");
  const visit=(id:string)=>{if(seen.has(id))return;if(pending.has(id))throw Error("asset_preparation_cycle");const node=asset.nodes.find(node=>node.id===id);if(!node)throw Error("asset_preparation_dependency_missing");pending.add(id);node.depends_on.forEach(visit);pending.delete(id);seen.add(id);ordered.push(node);};asset.nodes.forEach(node=>visit(node.id));return ordered;
+}
+/** Planned physical reference count is shared by native preflight and execution, including adopted aliases. */
+export function assetPreparationReferenceCount(asset:AssetPreparationInputV1["asset"],node:AssetPreparationInputV1["asset"]["nodes"][number]):number {
+ const source=node.source_binding_id?asset.sources.find(row=>row.id===node.source_binding_id):asset.sources.find(row=>row.known_view===node.angle),refs=new Set<string>(source?[`source:${source.id}`]:[]);
+ if(node.source_binding_id&&!source)throw Error("asset_preparation_source_missing");
+ for(const id of node.depends_on){const parent=asset.nodes.find(row=>row.id===id);if(!parent)throw Error("asset_preparation_dependency_missing");const bound=parent.source_binding_id?asset.sources.find(row=>row.id===parent.source_binding_id):asset.sources.find(row=>row.known_view===parent.angle);refs.add(parent.kind!=="generate"&&bound?`source:${bound.id}`:`node:${id}`);}
+ if(node.kind==="generate"&&asset.recipe.required_views.length>1&&node.angle!==asset.recipe.required_views[0]&&!refs.size)throw Error("asset_secondary_view_reference_required");return refs.size;
+}
+/** Whole-recipe validation has no provider or storage effects and grants no source authority. */
+export function assertAssetPreparationRecipe(asset:AssetPreparationInputV1["asset"]):void {
+ order({asset});if(asset.sources.some(source=>source.asset_id!==asset.definition.asset_id||source.subject.kind==="unresolved"||!source.known_view))throw Error("asset_source_subject_or_angle_unresolved");
+ for(const angle of asset.recipe.required_views){const node=asset.nodes.find(row=>row.angle===angle),candidates=asset.sources.filter(row=>row.known_view===angle),source=node?.source_binding_id?asset.sources.find(row=>row.id===node.source_binding_id):candidates[0];
+  if(candidates.length>1&&!node?.source_binding_id)throw Error("asset_source_selection_required");if(node?.source_binding_id&&!source||node?.kind!=="generate"&&source&&source.known_view!==angle)throw Error("asset_source_view_mismatch");
+  if(node?.kind!=="generate"&&!source)throw Error("asset_missing_view_not_authorized");if(node)assetPreparationReferenceCount(asset,node);
+ }
 }
 /** Shared preparation for human, animal, object and scene assets. No current-work selection or publication occurs here. */
 export class AssetPreparationService implements AssetPreparationPort {
@@ -31,7 +46,7 @@ export class AssetPreparationService implements AssetPreparationPort {
 
  constructor(ports:AssetPreparationPorts){this.ports=ports;}
  async prepare(raw:unknown,signal:AbortSignal):Promise<AssetPackageV1>{
-  const input=assetPreparationInputSchema.parse(raw),{asset}=input,ordered=order(input);signal.throwIfAborted();
+  const input=assetPreparationInputSchema.parse(raw),{asset}=input,ordered=order(input);signal.throwIfAborted();assertAssetPreparationRecipe(asset);
   if(asset.sources.some(source=>source.asset_id!==asset.definition.asset_id||source.source.task_id!==input.task_id||source.subject.kind==="unresolved"||!source.known_view))throw Error("asset_source_subject_or_angle_unresolved");
   const required=asset.recipe.required_views;
   const sourceFor=(node:typeof asset.nodes[number])=>node.source_binding_id?asset.sources.find(source=>source.id===node.source_binding_id):asset.sources.find(source=>source.known_view===node.angle);
@@ -46,9 +61,8 @@ export class AssetPreparationService implements AssetPreparationPort {
    if(source?.known_view===node.angle)redraws.push({source,node});
    const capability=input.capability_plan?.nodes.find(item=>item.requirement.id===node.id&&item.requirement.purpose==="asset-view"&&item.requirement.subjects.includes(asset.definition.category));
    if(!capability)throw Error("asset_view_capability_missing");
-   const plannedRefs=new Set<string>();if(source)plannedRefs.add(`source:${source.id}`);
-   for(const id of node.depends_on){const parent=asset.nodes.find(candidate=>candidate.id===id)!;const parentSource=sourceFor(parent);plannedRefs.add(parent.kind!=="generate"&&parentSource?`source:${parentSource.id}`:`node:${parent.id}`);}
-   actualRequirements.push({...capability.requirement,reference_count:plannedRefs.size,requires_reference_derivation:plannedRefs.size>0});
+   const count=assetPreparationReferenceCount(asset,node);
+   actualRequirements.push({...capability.requirement,reference_count:count,requires_reference_derivation:count>0});
   }
   if(actualRequirements.length){const plan=input.capability_plan!;const capabilities=[...new Map(plan.nodes.map(node=>[canonicalCreationValue([node.requirement.selection,node.descriptor]),{selection:node.requirement.selection,descriptor:node.descriptor}])).values()];compileProductionCapabilityPlan({schema_version:1,work_kind:"asset_preparation",provider_snapshot_digest:plan.provider_snapshot_digest,planning_cost_microunits:plan.planning_cost_microunits,capabilities,requirements:actualRequirements});}
   await this.ports.assertCurrent(input,signal);

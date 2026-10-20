@@ -64,6 +64,7 @@ export async function verifyPipelineSourceInventory(
 
 export interface DesktopPipelineRunCompositionPortOptions extends Omit<CompositionExecutionServiceOptions, "authority" | "store"> {
   readonly resources:CompositionExecutionServiceOptions["resources"] & Partial<Pick<import("@onepix/persistence").TaskResourceStore,"putDerivedMedia">>;
+  readonly dramaPreparation?:Pick<import("../short-drama/phase-sources.js").NativeDramaPhaseSources,"read">;
   readonly recipes?: import("./pipeline-recipe-owner.js").PipelineRecipeOwner;
   readonly styleScenes?: PipelineRunStyleScenes;
   readonly stylePreparation?: Pick<import("../resources/system-style-preparation.js").DesktopSystemStylePreparation, "prepare"> & Partial<Pick<import("../resources/system-style-preparation.js").DesktopSystemStylePreparation,"verifyChoice" | "resolvePlan">>;

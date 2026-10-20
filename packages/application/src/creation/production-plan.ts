@@ -40,7 +40,8 @@ export function validateProductionProjection(raw:z.infer<typeof projectionInputS
    if(!selected||"placeholder" in selected&&selected.placeholder)throw Error("production_plan_placeholder_selection_denied");
    source_overrides.push({shot_id:shot.id,artifact:shot.selected_visual});
   }
-  const narration=shot.narration??original.narration??(original.text?{schema_version:1 as const,parts:[original.text]}:undefined);
+  if(canonical.pipeline_id==="short-drama"&&shot.narration!==undefined)throw Error("production_plan_drama_narration_not_canonical");
+  const narration=canonical.pipeline_id==="short-drama"?undefined:shot.narration??original.narration??(original.text?{schema_version:1 as const,parts:[original.text]}:undefined);
   if(!same(shot.narration,before.narration)&&lockedNarrationShotIds(prepared).includes(shot.id))throw Error(`production_plan_narration_locked:${shot.id}`);
   return {...original,...(narration?{narration}:{}),...(shot.intent!==before.intent?{visual_prompt:shot.intent}:{}),text:narration?.parts.join(" ")??original.text,duration_frames:shot.duration_frames,source_in_frame:clip.source_in_frame,...(!same(shot.visual_motion,before.visual_motion)&&shot.visual_motion?{visual_motion:shot.visual_motion}:{})};
  });

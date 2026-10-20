@@ -6,7 +6,7 @@ export interface FullPipelineCompositionRequest {
   readonly phase?: "storyboard";
   readonly feedback_derivation?:import("@onepix/application").PhaseFeedbackStoryboardProof;
   readonly task_id: TaskId;
-  readonly pipeline_id: "standard" | "asset-based";
+  readonly pipeline_id: "standard" | "asset-based" | "short-drama";
   readonly context: unknown;
   readonly document: VideoCreationDocumentV2;
 }

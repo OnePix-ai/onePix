@@ -1,3 +1,4 @@
+import {readProductionCanonicalDraft} from "./production-canonical-draft.js";
 import {phaseFeedbackDecisionSchema,type CreationJournalEventV2,type CreationJournalHeadV2} from "@onepix/agent-contracts";
 import {canonicalCreationValue,type PhaseFeedbackAuthorityMode,type PhaseFeedbackStoryboardProof} from "@onepix/application";
 import {compositionDigest} from "../media/creation-composition-authority.js";
@@ -31,9 +32,9 @@ export function assertFeedbackJournalApplication(proof:PhaseFeedbackStoryboardPr
 import {phaseFeedbackStoryboardProofSchema,productionPhasePolicySchema,productionPhaseTargets,productionPhaseTargetSealSchema,validateProductionProjection,type CreationSessionStore,type PipelineRunCompositionStore,type CheckpointStore} from "@onepix/application";
 import {videoCreationDocumentSchema} from "@onepix/domain";
 import type {CreationJournalStore} from "@onepix/agent-contracts";
-import {pipelineProductionDraft,standardContextSchema,assetBasedContextSchema} from "@onepix/pipelines";
 import type {DesktopCreationCompositionAuthority} from "../media/creation-composition-authority.js";
 export interface DesktopPhaseFeedbackAuthorityOptions {
+ dramaPreparation?:Pick<import("../short-drama/phase-sources.js").NativeDramaPhaseSources,"read">;
  owners:Pick<PipelineRunCompositionStore,"get">;
  sessions:CreationSessionStore;
  journal:CreationJournalStore;
@@ -75,7 +76,7 @@ export class DesktopPhaseFeedbackAuthority {
   }else if(mode!=="read")throw Error("phase_feedback_historical_read_only");
   const policy=productionPhasePolicySchema.parse(owner.request.input.production_phase),target_seal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:owner.request_digest,policy_digest:compositionDigest(policy),draft_digest:owner.document_digest,targets:productionPhaseTargets(owner.document)});
   if(compositionDigest(policy)!==proof.original.policy_digest||compositionDigest(target_seal)!==proof.original.target_seal_digest)throw Error("phase_feedback_original_policy_mismatch");
-  const canonical=pipelineProductionDraft(owner.run.pipeline_id,owner.run.pipeline_id==="standard"?standardContextSchema.parse(owner.checkpoint.context):assetBasedContextSchema.parse(owner.checkpoint.context));
+  const canonical=await readProductionCanonicalDraft(owner,o.dramaPreparation,signal);
   const previous=(phase.derivations??[]).filter(row=>row.proof.to.revision<=from.revision).map(row=>row.proof.feedback_event_id);
   const projection=validateProductionProjection({request_digest:owner.request_digest,canonical,prepared:owner.document,current:document,policy,target_seal,feedback_event_ids:[...previous,proof.binding.feedback.event_id]},compositionDigest);
   signal.throwIfAborted();return {document,checkpoint:owner.checkpoint,projection,policy,owner,parent,state,historical};

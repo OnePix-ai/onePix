@@ -31,6 +31,7 @@ import { DesktopCreationCompositionPipelinePort } from "./pipeline-port.js";
 import { DesktopCompositionPreparation } from "./preparation.js";
 
 export interface DesktopCompositionHostOptions {
+  readonly dramaPreparation?:Pick<import("../short-drama/phase-sources.js").NativeDramaPhaseSources,"read">;
   readonly manualMetadata?:Pick<import("@onepix/application").TaskSessionStore,"get">;
   readonly localProductionFence?:{assertActive(taskId:string):void};
   readonly nativeAdmission?:()=>import("@onepix/application").CreationCommitAdmission|undefined;
@@ -129,8 +130,9 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   } } });
   const completed = new DesktopCompletedCompositionPublication({ root: options.root, tasksRoot: options.tasksRoot, resources: options.resources, common });
   const phaseOwners=new FilePipelineRunCompositionStore(options.root),phaseJournal=new FileCreationJournalStore(options.root);
-  const feedbackAuthority=new DesktopPhaseFeedbackAuthority({owners:phaseOwners,sessions:options.sessions,journal:phaseJournal,checkpoints:options.checkpoints,creationAuthority:sourceAuthority});
+  const feedbackAuthority=new DesktopPhaseFeedbackAuthority({...options.dramaPreparation?{dramaPreparation:options.dramaPreparation}:{},owners:phaseOwners,sessions:options.sessions,journal:phaseJournal,checkpoints:options.checkpoints,creationAuthority:sourceAuthority});
   const fullPipeline = new DesktopPipelineRunCompositionPort({
+    ...(options.dramaPreparation?{dramaPreparation:options.dramaPreparation}:{}),
     feedbackAuthority,...(options.manualMetadata?{manualMetadata:options.manualMetadata}:{}),...(options.localProductionFence?{localProductionFence:options.localProductionFence}:{}),...(options.nativeAdmission?{nativeAdmission:options.nativeAdmission}:{}),
     ...(recipes ? { recipes } : {}), root: options.root, tasksRoot: options.tasksRoot, tasks: options.tasks, workspaces, checkpoints: options.checkpoints,
     ...execution, ...(options.stylePreparation ? { stylePreparation: options.stylePreparation } : {}), creationAuthority: sourceAuthority, sessions: options.sessions, styleScenes: new PipelineRunStyleScenes({ ...(recipes ? { recipes } : {}), styles: options.styles, artifacts: options.artifacts, resources: options.resources, attempts, render, images:new StyleImageLoader(options.files), fonts, publisher }),

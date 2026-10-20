@@ -39,3 +39,6 @@ it("preserves adopted photographs when a required generation style has no mechan
  const input=assetFixture("object",undefined,["front","left","top"]),f=preparationPorts();const art={schema_version:1,medium:"photographic",palette:"",texture:"",lighting:"",details:"",reference_images:[],native_preset:"unsupported",policy:{importance:"required",mechanisms:["native-parameter"]}};
  const result=await new AssetPreparationService(f.ports).prepare({...input,capability_plan:undefined,style:{...input.style,art}},signal);expect(f.generated).toHaveLength(0);const report=result.evidence.map(ref=>f.json.get(ref.id)).find(value=>value&&typeof value==="object"&&"kind"in value&&value.kind==="asset-style-consumption");expect(JSON.stringify(report)).toContain("not-applicable");
 });
+it("rejects independently imagined secondary views before any image generation",async()=>{
+ const input=assetFixture("human",["front","left","back"],[]),f=preparationPorts();input.asset.nodes.forEach(node=>{node.depends_on=[];});await expect(new AssetPreparationService(f.ports).prepare(input,new AbortController().signal)).rejects.toThrow("asset_secondary_view_reference_required");expect(f.generated).toHaveLength(0);
+});

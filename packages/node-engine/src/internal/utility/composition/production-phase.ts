@@ -1,3 +1,4 @@
+import {dramaStoryboardCompositionOwner} from "../short-drama/phase-owner.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {prepareRetainedAudioSources} from "./retained-audio-sources.js";
 import {allocateAutomaticAssetClock,continuitySourceSelectors,validateContinuityPreparation,type AutomaticAssetClockEvidence,type ContinuityGenerationSource} from "@onepix/application";
@@ -6,7 +7,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, applyResolvedStylePlan, deriveProductionDocument, productionPhaseTargets, productionPhaseDraftSchema, productionPhasePolicySchema, productionPhaseResultSchema, productionPhaseTargetSealSchema, pipelineRunCompositionIdentitySchema, pipelineRunCompositionRecordSchema, type ProductionPlan, type ProductionPhaseDraft, type ProductionPhaseResult, type ProductionPhasePort, type PipelineRunCompositionRecord } from "@onepix/application";
 import { artifactRefSchema, historyJsonValueSchema, pipelineRequestSchema, type ArtifactRef, type ArtifactRecord, type PipelineCheckpointV1, type PipelineReviewV1 } from "@onepix/domain";
-import { buildAuthoredWork, pipelineProductionDraft, standardContextSchema, assetBasedContextSchema } from "@onepix/pipelines";
+import { buildAuthoredWork, pipelineProductionDraft, standardContextSchema, assetBasedContextSchema,standardProviderSnapshotTraceSchema } from "@onepix/pipelines";
 import { videoCoverage,compositionSourceEvidenceSchema } from "@onepix/media";
 import { createStoryboardSource,FfmpegMediaExecutor } from "@onepix/media/node";
 import { FilePipelineRunCompositionStore } from "@onepix/persistence";
@@ -40,19 +41,19 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
   if(!this.options.resolveProduction)throw Error("production_plan_host_resolution_required");
   const prepared=productionPhaseResultSchema.parse(checkpoint.context.production_preparation),plan=await this.options.resolveProduction(checkpoint,prepared,signal);
   const proofs=validateContinuityPreparation(plan.document,prepared.continuity_sources,input.task_id),sources=new DesktopPipelineSourceOwner(this.options);
-  for(const proof of proofs)await sources.verifyGenerationSource(proof,{task_id:input.task_id,pipeline_id:input.pipeline_id,request_digest:checkpoint.request_sha256},signal);
+  for(const proof of proofs){if(input.pipeline_id==="short-drama")throw Error("production_phase_drama_original_continuity_owner_required");await sources.verifyGenerationSource(proof,{task_id:input.task_id,pipeline_id:input.pipeline_id,request_digest:checkpoint.request_sha256},signal);}
   return plan;
  }
  async prepare(raw:ProductionPhaseDraft,signal:AbortSignal):Promise<ProductionPhaseResult>{
   signal.throwIfAborted();
   const checkpoint=await this.options.checkpoints.load(raw.task_id);
-  if(!checkpoint?.original_request||checkpoint.completed_stage!=="initialize_storyboard"||checkpoint.next_stage!=="prepare_production"||!same(checkpoint.context,raw.context))throw Error("production_phase_exact_checkpoint_required");
+  if(!checkpoint?.original_request||checkpoint.completed_stage!==(checkpoint.pipeline_id==="short-drama"?"plan_storyboards":"initialize_storyboard")||checkpoint.next_stage!=="prepare_production"||!same(checkpoint.context,raw.context))throw Error("production_phase_exact_checkpoint_required");
   const input=productionPhaseDraftSchema.parse(raw),request=pipelineRequestSchema.parse(checkpoint.original_request);
-  const pipeline_id=input.pipeline_id;if(pipeline_id==="short-drama")throw Error("production_phase_drama_host_required");
+  const pipeline_id=input.pipeline_id;if(pipeline_id==="short-drama"&&!this.options.dramaPreparation)throw Error("production_phase_drama_host_required");
   if(checkpoint.request_sha256!==compositionDigest(request)||request.pipeline_id!==pipeline_id||!same(request.input,checkpoint.context.input))throw Error("production_phase_original_request_mismatch");
-  const context=pipeline_id==="standard"?standardContextSchema.parse(checkpoint.context):assetBasedContextSchema.parse(checkpoint.context);
-  if(!same(input,pipelineProductionDraft(pipeline_id,context)))throw Error("production_phase_canonical_input_mismatch");
-  const policy=productionPhasePolicySchema.parse(context.input.production_phase);
+  const drama=pipeline_id==="short-drama"?await this.options.dramaPreparation!.read(checkpoint,signal):undefined,context=pipeline_id==="standard"?standardContextSchema.parse(checkpoint.context):pipeline_id==="asset-based"?assetBasedContextSchema.parse(checkpoint.context):undefined;
+  const canonical=drama?.draft??(context&&pipeline_id!=="short-drama"?pipelineProductionDraft(pipeline_id,context):undefined);if(!canonical||!same(input,canonical))throw Error("production_phase_canonical_input_mismatch");
+  const policy=productionPhasePolicySchema.parse(request.input.production_phase);
   const run=await this.options.tasks.loadRun(input.task_id);
   if(!run||run.status!=="running"||!run.origin||run.pipeline_id!==pipeline_id)throw Error("production_phase_original_run_missing");
   const identity=pipelineRunCompositionIdentitySchema.parse({task_id:run.task_id,created_at:run.created_at,pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version,provider_invocation_scope:run.provider_invocation_scope,origin:run.origin});
@@ -61,13 +62,16 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
   const workspace_root_digest=compositionDigest({path:resolved,dev:stat.dev,ino:stat.ino});
   const original=run.origin.kind==="creation"?await this.options.creationAuthority?.resolveProducerOwner(run.origin.operation_id,signal):undefined;
   if(run.origin.kind==="creation"&&(!original||original.parent.task_id!==run.task_id||original.parent.task_session_id!==run.origin.task_session_id||!same(original.parent.request,request)))throw Error("production_phase_original_admission_mismatch");
-  const trace=context.provider_snapshot;if(!trace)throw Error("production_phase_original_provider_missing");
+  const trace=standardProviderSnapshotTraceSchema.parse(checkpoint.context.provider_snapshot);if(!trace)throw Error("production_phase_original_provider_missing");
   const id=`pipeline_${compositionDigest(identity)}_storyboard`,phase_id=`phase_${compositionDigest([identity,checkpoint.request_sha256,compositionDigest(checkpoint)]).slice(0,40)}`;
   const store=new FilePipelineRunCompositionStore(this.options.root);
   let owner=await store.get(id);
   if(owner){
    if(owner.phase.kind!=="storyboard"||owner.phase.phase_id!==phase_id||!same(owner.checkpoint,checkpoint)||!same(owner.run,identity)||owner.workspace_root_digest!==workspace_root_digest)throw Error("production_phase_original_owner_mismatch");
+  }else if(drama){
+   if(!original)throw Error("production_phase_drama_original_admission_required");owner=dramaStoryboardCompositionOwner({id,phase_id,identity,request,checkpoint,workspace,workspace_root_digest,trace,admission:original.parent,policy,prepared:drama});await store.admit(owner);
   }else{
+   if(!context||pipeline_id==="short-drama")throw Error("production_phase_drama_host_required");
    const facts:import("@onepix/pipelines").AuthoredSourceFact[]=[],sources:PipelineRunCompositionRecord["sources"]=[],maps:Extract<PipelineRunCompositionRecord["phase"],{kind:"storyboard"}>["source_map"]=[];
    const logicalCopies=new Map<string,import("@onepix/domain").CreationArtifactRevisionRef>();
    const frames:import("@onepix/pipelines").AuthoredWorkFacts["frames"][number][]=[];
@@ -137,6 +141,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
   }
   const continuity_sources:ContinuityGenerationSource[]=[];
   for(const selection of continuitySourceSelectors(owner.document)){
+   if(pipeline_id==="short-drama")throw Error("production_phase_drama_original_continuity_owner_required");
    const source=owner.document.artifacts.find(row=>row.id===selection.original.id&&row.revision===selection.original.revision);
    if(!source||source.kind!=="image"&&source.kind!=="audio")throw Error("production_continuity_original_source_missing");
    const copied=await new DesktopPipelineSourceOwner(this.options).materialize({task_id:run.task_id,pipeline_id:pipeline_id,context:checkpoint.context,phase:"storyboard",kind:source.kind,source:selection},signal);

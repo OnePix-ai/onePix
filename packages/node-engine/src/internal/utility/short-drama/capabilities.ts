@@ -1,4 +1,4 @@
-import {shortDramaPipelineInputSchema,compileProductionCapabilityPlan,assertDistinctProductionVoices,type ShortDramaPipelineInputV1,type ProductionCapabilityInputV1} from "@onepix/application";
+import {shortDramaPipelineInputSchema,compileProductionCapabilityPlan,assetPreparationReferenceCount,assertAssetPreparationRecipe,assertDistinctProductionVoices,type ShortDramaPipelineInputV1,type ProductionCapabilityInputV1} from "@onepix/application";
 import type {CapabilitySelection,ProductionCapabilityV1} from "@onepix/domain";
 import type {ProviderRegistryLease} from "@onepix/model-ports";
 import {productionDigest} from "./files.js";
@@ -9,10 +9,10 @@ export function resolveNativeDramaCapabilities(raw:ShortDramaPipelineInputV1,lea
  const asset=(id:string)=>{const row=input.asset_preparation.plan.assets.find(row=>row.definition.asset_id===id);if(!row)throw Error("drama_asset_definition_missing");return row;};
  const instance=(id:string)=>{const row=input.instances.find(row=>row.instance_id===id);if(!row)throw Error("drama_asset_instance_missing");return row;};
  const speakingRoles=input.characters.filter(row=>input.shots.some(shot=>shot.speaking_role_id===row.role_id&&shot.utterance_ids.length));assertDistinctProductionVoices(speakingRoles);
+ for(const row of input.asset_preparation.plan.assets)assertAssetPreparationRecipe(row);
  for(const row of input.asset_preparation.plan.assets)for(const node of row.nodes.filter(node=>node.kind==="generate")){
-  const image=input.asset_preparation.image;if(!image)throw Error("asset_view_capability_missing");capability(image.selection,"image");const source=node.source_binding_id?row.sources.find(item=>item.id===node.source_binding_id):row.sources.find(item=>item.known_view===node.angle),references=new Set(source?[`source:${source.id}`]:[]);
-  for(const id of node.depends_on){const parent=row.nodes.find(item=>item.id===id);if(!parent)throw Error("asset_preparation_dependency_missing");const bound=parent.source_binding_id?row.sources.find(item=>item.id===parent.source_binding_id):row.sources.find(item=>item.known_view===parent.angle);references.add(parent.kind!=="generate"&&bound?`source:${bound.id}`:`node:${id}`);}
-  requirements.push({id:node.id,purpose:"asset-view",selection:image.selection,route_id:image.route_id,subjects:[row.definition.category],reference_count:references.size,requires_reference_derivation:references.size>0,lip_sync:false,media:[]});
+  const image=input.asset_preparation.image;if(!image)throw Error("asset_view_capability_missing");capability(image.selection,"image");const count=assetPreparationReferenceCount(row,node);
+  requirements.push({id:node.id,purpose:"asset-view",selection:image.selection,route_id:image.route_id,subjects:[row.definition.category],reference_count:count,requires_reference_derivation:count>0,lip_sync:false,media:[]});
  }
  capability(input.storyboard.selection,"image");const video=capability(input.video.selection,"video"),selectedVideo=video.routes.find(row=>row.id===input.video.route_id);if(!selectedVideo)throw Error("production_route_unavailable");
  for(const shot of input.shots){

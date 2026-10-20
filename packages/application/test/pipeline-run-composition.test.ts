@@ -54,3 +54,7 @@ it("never promotes a selected labelled storyboard placeholder through a final ow
  const draft={...value,phase:{kind:"storyboard",phase_id:"phase_original",source_map:value.document.shots.map(shot=>({shot_id:shot.id,source:shot.selected_visual,treatment:shot.id===value.document.shots[0]!.id?"labelled-placeholder":"selected-source"}))},checkpoint:{...value.checkpoint,completed_stage:"initialize_storyboard",next_stage:"prepare_production"},variant:{id:"storyboard",revision:0,purpose:"preview",policy_version:"production-phase-v1"}};
  expect(application.pipelineRunCompositionRecordSchema.safeParse(draft).success).toBe(true);
 });
+
+it("retains a real short-drama preparation identity at plan_storyboards rather than a Standard placeholder checkpoint",()=>{
+ const original=fixture(),value={...original,run:{...original.run,pipeline_id:"short-drama"},request:{...original.request,pipeline_id:"short-drama"},checkpoint:{...original.checkpoint,pipeline_id:"short-drama",completed_stage:"plan_storyboards",next_stage:"prepare_production"},phase:{kind:"storyboard",phase_id:"phase_drama",source_map:original.document.shots.map(shot=>({shot_id:shot.id,source:shot.selected_visual,treatment:"selected-source"}))},variant:{id:"storyboard",revision:0,purpose:"preview",policy_version:"production-phase-v1"}};expect(application.pipelineRunCompositionRecordSchema.safeParse(value).success).toBe(true);expect(application.pipelineRunCompositionRecordSchema.safeParse({...value,checkpoint:{...value.checkpoint,completed_stage:"initialize_storyboard"}}).success).toBe(false);
+});

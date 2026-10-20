@@ -34,3 +34,10 @@ export async function compileProductionReferences(raw:unknown):Promise<Productio
  prompts.push(`Scene layout: ${canonicalCreationValue(layout)}`,`Performance: ${canonicalCreationValue(performance)}`,"Preserve subject-relative left/right and asymmetric markings. Do not mirror reference views.",style.prompt);
  return productionReferenceProjectionSchema.parse({schema_version:1,compiler_version:"production-references-1",shot_id:performance.shot_id,performance_digest:await productionValueDigest(performance),layout_digest:await productionValueDigest(layout),capability_digest:await productionValueDigest(plan.nodes[0]),selection:original.requirement.selection,adapter:original.descriptor.adapter,route_id:original.route_id,inputs,bindings,style_consumed:style.consumed_projection,prompt:prompts.filter(Boolean).join("\n"),visual_assessment:"not-assessed"});
 }
+
+const videoStyleInputSchema=productionReferenceInputSchema.omit({task_id:true,capability:true}).extend({packages:z.array(productionPackageInputSchema.omit({media:true})).max(64)});
+/** Video generation consumes its own characterized style projection, with the same exact selected asset locks. */
+export function compileProductionVideoStyle(raw:unknown){
+ const input=videoStyleInputSchema.parse(raw),same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b),definitions=[input.layout.scene.definition,...input.performance.visible_instance_ids.map(id=>{const instance=input.instances.find(row=>row.instance_id===id);if(!instance)throw Error("production_video_style_instance_missing");return instance.definition;})],assets=definitions.map(definition=>{const matches=input.packages.filter(row=>same(row.package.view_set.definition,definition));if(matches.length!==1)throw Error("production_video_style_asset_missing");return matches[0]!.definition;});
+ return compileProductionStyle({schema_version:1,...input.style,purpose:"shot-video",generation_requested:true,locked_invariants:[...new Map(assets.map(row=>[canonicalCreationValue([row.scope,row.asset_id,row.revision]),row])).values()].flatMap(row=>row.invariants)});
+}

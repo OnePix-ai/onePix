@@ -28,3 +28,7 @@ it("never replaces original node facts, permits no foreign task, and rechecks th
  await expect(f.owner.retain(f.f.admission,node,{...f.call,request:{...f.f.request,task_id:"task_foreign"}},signal)).rejects.toThrow("production_request_owner");
  f.change();await expect(f.owner.verifyRequest(f.f.admission,f.f.state,f.call,signal)).rejects.toThrow("production_request_original_changed");
 });
+
+it.each(["task_id","operation_id","input_digest","capability"] as const)("checks the retained original request envelope %s during read-only recovery",async field=>{
+ const f=setup();await f.owner.retain(f.f.admission,{kind:"shot-video",node_id:"shot_1",input_digest:digest(f.f.admission.document)},f.call,signal);const path=[...f.bytes.keys()][0]!,value=JSON.parse(new TextDecoder().decode(f.bytes.get(path)));value[field]=field==="input_digest"?"f".repeat(64):field==="task_id"?"task_foreign":field==="capability"?"image":"foreign_operation";const bytes=new TextEncoder().encode(canonicalCreationValue(value));f.bytes.set(path,bytes);Object.assign(f.rows.get(path),{size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex")});await expect(f.owner.originalRequest(f.f.admission,f.call,signal)).rejects.toThrow("production_request_missing");
+});

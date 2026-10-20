@@ -57,6 +57,7 @@ export class DesktopFeedbackStoryboardService {
     const ref={id:source.id,revision:source.revision},inherited=inheritedSource(verified.owner,document,ref);
     if(inherited){await verifiedCompositionBytes(o.artifacts,inherited.artifact,inherited.record,signal);sources.push(inherited);continue;}
     if(!o.creationAuthority?.originalSourceSelection)throw Error("phase_feedback_original_source_reader_missing");
+    if(verified.owner.run.pipeline_id==="short-drama")throw Error("drama_phase_new_source_requires_native_adoption");
     const targets=feedbackSourceTargets(document,ref),materializations=[];
     for(const target of targets){
      await o.feedbackAuthority.verify(proof,"fresh_effect",signal);

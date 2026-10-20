@@ -1,3 +1,4 @@
+import {NativeProductionStyleOwner} from "./short-drama/style-owner.js";
 import {NativeProductionRequestOwner} from "./short-drama/request-owner.js";
 import {NativeAssetDeliveryOwner} from "./assets/delivery-owner.js";
 import {createUtilityAssetPreparationTaskServiceFactory} from "./assets/preparation-services.js";
@@ -861,7 +862,7 @@ const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory
   workflows: workflowCatalog,
 });
 const productionCanvas=new ProductionCanvasNormalizer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
-const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFactory({entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
+const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFactory({styles:{resolve:(admission,style,signal,shot,purpose)=>productionStyles.resolve(admission,style,signal,shot,purpose)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
 const assetDelivery=new NativeAssetDeliveryOwner({artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
 const assetAnalysisTaskServices=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>creationEntry,resources:taskResourceStore,media:standard.media,documents:new UtilityDocumentExtraction(options.installation.documentRuntimeRoot)});
 const audioTranscriptionTaskServices =
@@ -1098,6 +1099,7 @@ const creationResourceAccess = createDesktopCreationResourceAccess({root:agentRo
   prepare:(trigger,access,signal,check)=>trigger.ref.kind==="style"?systemStylePreparation.prepareCreator(trigger,access,signal,check):systemKnowledgePreparation.prepareCreator(trigger,access,signal,check),
 }});
 const compositionSources = await creationResourceAccess.sources();
+const productionStyles=new NativeProductionStyleOwner({originalAdmission:taskId=>creationEntry.originalAdmission(taskId),styles:compositionSources.repositories.style,neutral:async signal=>{signal.throwIfAborted();const ref=(await compositionSources.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral.layout"&&header.metadata.ref.scope.kind==="global")?.metadata.ref;if(!ref)throw Error("production_style_neutral_missing");return ref;}});
 const bootstrapCompositionRuntime = await resolveFfmpegRuntime();
 const systemStylePreparation = new DesktopSystemStylePreparation({
   root: agentRoot, tasksRoot, sources: compositionSources, tasks: taskStore, workspaces: taskWorkspaceStore, checkpoints: checkpointStore,

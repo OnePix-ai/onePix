@@ -62,7 +62,7 @@ export type ProductionPhaseDraft=z.infer<typeof productionPhaseDraftSchema>;
 export type ProductionPhaseResult=z.infer<typeof productionPhaseResultSchema>;
 export interface ProductionPhasePort {
  prepareDrama?(operationId:string,signal:AbortSignal):Promise<{snapshot:ProductionSnapshotV1;reference:ResourceRef}>;
- resolveProduction?(input:{task_id:string;pipeline_id:"standard"|"asset-based";context:ProductionPhaseDraft["context"]},signal:AbortSignal):Promise<ProductionPlan>;
+ resolveProduction?(input:{task_id:string;pipeline_id:"standard"|"asset-based"|"short-drama";context:ProductionPhaseDraft["context"]},signal:AbortSignal):Promise<ProductionPlan>;
  prepare(input:ProductionPhaseDraft,signal:AbortSignal):Promise<ProductionPhaseResult>;
  reconcile(checkpoint:PipelineCheckpointV1,signal:AbortSignal):Promise<PipelineReviewV1|undefined>;
 }
