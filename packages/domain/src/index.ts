@@ -304,3 +304,10 @@ export {
   type StyleBrandSpecV1, type ResolvedStyleSlots, type StyleResolutionOrigin,
 } from "./style-assets.js";
 export {assertStyleComponentLocks,styleRequiresLocalProjection} from "./style-assets.js";
+
+export { assetIdentitySchema, assetVersionRefSchema, assetEntryPathSchema, assetEntrySchema,
+  assetVersionManifestSchema, assetRootBindingSchema, assetPublicationSchema, assetAdoptionReceiptSchema,
+  assetReferenceEdgeSchema, assetReferenceGraphSchema, assetTransferManifestSchema,
+  type AssetVersionRefV1, type AssetVersionManifestV1, type AssetVersionEntryV1, type AssetPublicationV1,
+  type AssetAdoptionReceiptV1, type AssetReferenceEdgeV1, type AssetReferenceGraphV1, type AssetTransferManifestV1,
+} from "./asset-version.js";

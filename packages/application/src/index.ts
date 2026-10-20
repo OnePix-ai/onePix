@@ -339,3 +339,5 @@ export {creationRepairRequestSchema,type CreationRepairRequest,type CreationRepa
 export {creationCompositionAnalysisSourceSchema,type CreationCompositionAnalysisSource} from "./creation/asset-analysis.js";
 
 export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLocalCompositionRepair,validateLocalCompositionRepair,type LocalCompositionRepairV1} from "./creation/local-composition-repair.js";
+
+export { assetEntryObservationSchema, validateAssetClosure, type AssetEntryObservationV1 } from "./assets/index.js";
