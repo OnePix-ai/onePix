@@ -1,0 +1,73 @@
+import { createHash } from "node:crypto";
+import { assetVersionManifestSchema, taskWorkspaceRecordSchema, type AssetPublicationV1, type AssetVersionEntryV1, type AssetVersionManifestV1 } from "@onepix/domain";
+import { canonicalCreationValue, type AssetPublicationIntentV1, type ArtifactStore, type Clock } from "@onepix/application";
+import type { FileAssetPublicationStore, ProjectOutputIntentStore, TaskWorkspaceStore } from "@onepix/persistence";
+import { canonicalNativeManifestSha256, NATIVE_FS_GUARD_MAX_PUBLICATION_BYTES } from "../../native-fs-guard/protocol.js";
+import type { WorkspacePublicationOwner } from "../task-session/workspace-publication-owner.js";
+import type { ProjectOutputPublisher } from "../project-output-publisher.js";
+
+/** The native publication owner remains the sole filesystem publisher. */
+export class NativeAssetPublicationOutput {
+ constructor(private readonly options: { store: FileAssetPublicationStore; publisher: Pick<ProjectOutputPublisher, "complete">; intents: Pick<ProjectOutputIntentStore, "load"> }) {}
+ async publish(intent: AssetPublicationIntentV1, signal: AbortSignal): Promise<AssetPublicationV1["receipt"]> {
+  signal.throwIfAborted();
+  await this.options.publisher.complete(intent.publication_task_id);
+  const proof = await this.options.intents.load(intent.publication_task_id);
+  if (!proof || proof.state !== "committed") throw Error("asset_publication_native_receipt_missing");
+  // Preserve a genuine committed outcome even if cancellation arrives after the native effect.
+  const retained_evidence = await this.options.store.retainNativeEvidence(intent.operation_id, proof);
+  return { native_manifest_digest: proof.manifest_sha256, outcome: "committed", retained_evidence };
+ }
+}
+
+const manifestBytes = (manifest: AssetVersionManifestV1) => new TextEncoder().encode(`${canonicalCreationValue(manifest)}\n`);
+const byteDigest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+function payloadSpecifications(raw: AssetVersionManifestV1) {
+ const manifest = assetVersionManifestSchema.parse(raw), bytes = manifestBytes(manifest);
+ return [...manifest.entries.map(entry => ({ relative_path: entry.path, sha256: entry.digest, byte_count: entry.byte_count })), { relative_path: "asset-manifest.v1.json", sha256: byteDigest(bytes), byte_count: bytes.byteLength }]
+  .sort((left, right) => left.relative_path < right.relative_path ? -1 : left.relative_path > right.relative_path ? 1 : 0).map((entry, index) => ({ ...entry, index }));
+}
+export function nativeAssetPayloadDigest(manifest: AssetVersionManifestV1): string {
+ return canonicalNativeManifestSha256(payloadSpecifications(manifest));
+}
+/** Prepare a new native output identity from admitted original bytes, never append to the source. */
+export class NativeAssetPublicationPayload {
+ constructor(private readonly options: {
+  artifacts: ArtifactStore; workspaces: Pick<TaskWorkspaceStore, "load" | "create">; clock: Pick<Clock, "now">;
+  source: { read(intent: AssetPublicationIntentV1, entry: AssetVersionEntryV1, signal: AbortSignal): Promise<Uint8Array> };
+  revalidate(intent: AssetPublicationIntentV1, signal: AbortSignal): Promise<void>;
+ }) {}
+ async prepare(intent: AssetPublicationIntentV1, signal: AbortSignal) {
+  const specs = payloadSpecifications(intent.manifest);
+  if (specs.reduce((sum, item) => sum + item.byte_count, 0) > NATIVE_FS_GUARD_MAX_PUBLICATION_BYTES || nativeAssetPayloadDigest(intent.manifest) !== intent.payload_digest) throw Error("asset_publication_payload_changed");
+  const admit = async () => { signal.throwIfAborted(); await this.options.revalidate(intent, signal); signal.throwIfAborted(); };
+  await admit();
+  const scope = intent.root_binding.scope;
+  const prior = await this.options.workspaces.load(intent.publication_task_id);
+  if (prior && (prior.output_policy !== scope.kind || prior.project_id !== (scope.kind === "project" ? scope.project_id : undefined))) throw Error("asset_publication_workspace_mismatch");
+  if (!prior) { const at = this.options.clock.now().toISOString(); await this.options.workspaces.create(taskWorkspaceRecordSchema.parse({ schema_version: 1, task_id: intent.publication_task_id, output_policy: scope.kind, ...(scope.kind === "project" ? { project_id: scope.project_id } : {}), display_title: intent.manifest.name.replace(/[\u0000-\u001f\u007f]/gu, " ").trim() || "Asset", created_at: at, updated_at: at })); }
+  const observations = [];
+  for (const entry of intent.manifest.entries) {
+   await admit(); const bytes = await this.options.source.read(intent, entry, signal);
+   if (bytes.byteLength !== entry.byte_count || byteDigest(bytes) !== entry.digest) throw Error("asset_publication_source_changed");
+   await this.options.artifacts.put({ task_id: intent.publication_task_id, path: entry.path, kind: entry.metadata.kind, bytes, admit });
+   observations.push({ id: entry.id, path: entry.path, digest: entry.digest, byte_count: entry.byte_count, media_type: entry.media_type });
+  }
+  await this.options.artifacts.put({ task_id: intent.publication_task_id, path: "asset-manifest.v1.json", kind: "manifest", bytes: manifestBytes(intent.manifest), admit });
+  const actual = (await this.options.artifacts.list(intent.publication_task_id)).map(record => ({ relative_path: record.path, sha256: record.sha256, byte_count: record.size })).sort((a, b) => a.relative_path < b.relative_path ? -1 : a.relative_path > b.relative_path ? 1 : 0).map((entry, index) => ({ ...entry, index }));
+  if (canonicalCreationValue(actual) !== canonicalCreationValue(specs)) throw Error("asset_publication_payload_changed");
+  await admit(); return { digest: canonicalNativeManifestSha256(actual), entries: observations };
+ }
+}
+
+/** New publication tasks are owned by their immutable asset intent plus current host admission. */
+export class AssetPublicationWorkspaceOwner {
+ constructor(private readonly options: { store: FileAssetPublicationStore; workspaces: Pick<TaskWorkspaceStore, "load">; verify(intent: AssetPublicationIntentV1): Promise<void> }) {}
+ async resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> {
+  const state = await this.options.store.loadByTask(taskId); if (!state) return undefined;
+  await this.options.verify(state.intent);
+  const workspace = taskWorkspaceRecordSchema.parse(await this.options.workspaces.load(taskId)), binding = state.intent.root_binding;
+  if (workspace.task_id !== taskId || workspace.output_policy !== binding.scope.kind || workspace.project_id !== (binding.scope.kind === "project" ? binding.scope.project_id : undefined)) throw Error("asset_publication_workspace_mismatch");
+  return { output_owner_task_id: taskId, workspace, expected_root_identity: binding.identity, expected_root_revision: binding.revision };
+ }
+}

@@ -13,6 +13,7 @@ export interface WorkspacePublicationOwner {
   readonly expected_root_revision?: number;
 }
 interface Dependencies {
+  assets?: { resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> };
   tasks: Pick<FsTaskStore, "loadRun">;
   workspaces: Pick<FsTaskWorkspaceStore, "load">;
   admissions: Pick<FileCreationAdmissionStore, "get">;
@@ -26,6 +27,8 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalCreationVa
 /** Publication consumes only immutable original run provenance, never session latest-run state. */
 export async function resolveWorkspacePublicationOwner(rawTaskId: string, dependencies: Dependencies): Promise<WorkspacePublicationOwner> {
   const taskId = taskIdSchema.parse(rawTaskId);
+  const assetOwner = await dependencies.assets?.resolve(taskId);
+  if (assetOwner) return assetOwner;
   const run = taskRunSchema.parse(await dependencies.tasks.loadRun(taskId));
   if (run.task_id !== taskId || !["running", "completed"].includes(run.status)) throw Error("workspace_publication_run_invalid");
   const workspace = taskWorkspaceRecordSchema.parse(await dependencies.workspaces.load(taskId));
@@ -64,8 +67,8 @@ export async function resolveWorkspacePublicationOwner(rawTaskId: string, depend
 }
 export class WorkspacePublicationOwnerResolver {
   readonly #dependencies: Dependencies;
-  constructor(options: { root: string; tasksRoot: string }) {
-    this.#dependencies = { journal: new FileCreationJournalStore(options.root), tasks: new FsTaskStore(options.tasksRoot), workspaces: new FsTaskWorkspaceStore(options.tasksRoot), admissions: new FileCreationAdmissionStore(options.root), sessions: new FileCreationSessionStore(options.root), owners: new FileWorkspaceOwnerStore(options.root) };
+  constructor(options: { root: string; tasksRoot: string; assets?: { resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> } }) {
+    this.#dependencies = { ...(options.assets ? { assets: options.assets } : {}), journal: new FileCreationJournalStore(options.root), tasks: new FsTaskStore(options.tasksRoot), workspaces: new FsTaskWorkspaceStore(options.tasksRoot), admissions: new FileCreationAdmissionStore(options.root), sessions: new FileCreationSessionStore(options.root), owners: new FileWorkspaceOwnerStore(options.root) };
   }
   resolve(taskId: string): Promise<WorkspacePublicationOwner> { return resolveWorkspacePublicationOwner(taskId, this.#dependencies); }
 }

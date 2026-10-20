@@ -1,0 +1,85 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { assetPublicationSchema, taskIdSchema, type AssetPublicationV1 } from "@onepix/domain";
+import { assetPublicationIntentSchema, type AssetPublicationIntentV1, type AssetPublicationStore } from "@onepix/application";
+import { canonicalAgentJson, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
+import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
+import type { ProjectOutputIntentRecordV1 } from "./project-output-intent-store.js";
+const namespace = "asset-publications-v1";
+const evidenceNamespace = "asset-native-evidence-v1";
+const hash = (value: unknown) => createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
+const stateSchema = z.object({ schema_version: z.literal(1), id: assetPublicationIntentSchema.shape.operation_id, intent: assetPublicationIntentSchema, receipt: assetPublicationSchema.optional() }).strict();
+const taskIndexSchema = z.object({ schema_version: z.literal(1), id: z.string().min(1).max(256), task_id: taskIdSchema, operation_id: assetPublicationIntentSchema.shape.operation_id }).strict();
+const taskIndexId = (taskId: string) => `task-index:${taskIdSchema.parse(taskId)}`;
+const nativeEvidenceSchema = z.object({ schema_version: z.literal(1), id: z.string().min(1).max(128), operation_id: assetPublicationIntentSchema.shape.operation_id, proof: z.object({ schema_version: z.literal(1), state: z.literal("committed"), task_id: assetPublicationSchema.shape.publication_task_id, output_owner_task_id: assetPublicationSchema.shape.publication_task_id, manifest_sha256: assetPublicationSchema.shape.payload_digest, expected_root_identity: assetPublicationSchema.shape.root_binding.shape.identity, expected_project_revision: z.number().int().safe().nonnegative(), project_id: z.string().min(1).max(128), artifact_count: z.number().int().positive(), total_bytes: z.number().int().safe().nonnegative(), attempt_id: z.string().min(1).max(128), protocol_version: z.literal("2.0"), slot: z.number().int().min(0).max(31), prepared_at: z.iso.datetime(), updated_at: z.iso.datetime() }).strict() }).strict();
+function assertIntent(value: AssetPublicationIntentV1): void {
+ if (hash(value.manifest) !== value.version.digest) throw Error("asset_publication_manifest_changed");
+}
+function assertProof(intent: AssetPublicationIntentV1, proof: z.infer<typeof nativeEvidenceSchema>["proof"]): void {
+ const projectId = intent.root_binding.scope.kind === "project" ? intent.root_binding.scope.project_id : "project_00000000000000000000000000";
+ if (proof.task_id !== intent.publication_task_id || proof.output_owner_task_id !== intent.publication_task_id || proof.manifest_sha256 !== intent.payload_digest || proof.expected_root_identity !== intent.root_binding.identity || proof.expected_project_revision !== intent.root_binding.revision || proof.project_id !== projectId) throw Error("asset_publication_native_mismatch");
+}
+/** Durable owner records and native evidence are outside deletable task histories. */
+export class FileAssetPublicationStore implements AssetPublicationStore {
+ constructor(readonly root: string) {}
+ async load(operationId: string) {
+  const id = assetPublicationIntentSchema.shape.operation_id.parse(operationId);
+  const state = await readCreationContextEvidence(this.root, namespace, id, value => stateSchema.parse(value), value => value.id);
+  if (!state) return undefined;
+  assertIntent(state.intent);
+  if (state.id !== state.intent.operation_id) throw Error("asset_publication_identity_conflict");
+  if (state.receipt) await this.assertReceipt(state.intent, state.receipt);
+  return state;
+ }
+ async loadByTask(taskId: string) {
+  const id = taskIndexId(taskId);
+  const index = await readCreationContextEvidence(this.root, namespace, id, value => taskIndexSchema.parse(value), value => value.id);
+  if (!index) return undefined;
+  if (index.id !== id || index.task_id !== taskId) throw Error("asset_publication_task_conflict");
+  const state = await this.load(index.operation_id);
+  if (!state || state.intent.publication_task_id !== taskId) throw Error("asset_publication_task_conflict");
+  return state;
+ }
+ async createIntent(raw: AssetPublicationIntentV1) {
+  const intent = assetPublicationIntentSchema.parse(raw); assertIntent(intent);
+  return withAgentRecordLease(this.root, namespace, intent.operation_id, async () => {
+   const prior = await this.load(intent.operation_id);
+   if (prior && canonicalAgentJson(prior.intent) !== canonicalAgentJson(intent)) throw Error("asset_publication_identity_conflict");
+   const index = taskIndexSchema.parse({ schema_version: 1, id: taskIndexId(intent.publication_task_id), task_id: intent.publication_task_id, operation_id: intent.operation_id });
+   const existing = await readCreationContextEvidence(this.root, namespace, index.id, value => taskIndexSchema.parse(value), value => value.id);
+   if (existing && canonicalAgentJson(existing) !== canonicalAgentJson(index)) throw Error("asset_publication_task_conflict");
+   const state = prior ?? stateSchema.parse({ schema_version: 1, id: intent.operation_id, intent });
+   if (!prior) await writeAgentRecord(this.root, namespace, state.id, state, undefined, { createOnly: true });
+   if (!existing) await writeAgentRecord(this.root, namespace, index.id, index, undefined, { createOnly: true });
+   return state;
+  });
+ }
+ async retainNativeEvidence(operationId: string, raw: ProjectOutputIntentRecordV1) {
+  return withAgentRecordLease(this.root, namespace, operationId, async () => {
+   const state = await this.load(operationId); if (!state) throw Error("asset_publication_intent_missing");
+   const record = nativeEvidenceSchema.parse({ schema_version: 1, id: `native_${hash({ operationId, proof: raw })}`, operation_id: operationId, proof: raw });
+   assertProof(state.intent, record.proof);
+   const prior = await readCreationContextEvidence(this.root, evidenceNamespace, record.id, value => nativeEvidenceSchema.parse(value), value => value.id);
+   if (prior && hash(prior) !== hash(record)) throw Error("asset_publication_identity_conflict");
+   if (!prior) await writeAgentRecord(this.root, evidenceNamespace, record.id, record, undefined, { createOnly: true });
+   return { record_id: record.id, digest: hash(record) };
+  });
+ }
+ private async assertReceipt(intent: AssetPublicationIntentV1, publication: AssetPublicationV1) {
+  for (const key of ["operation_id", "publication_task_id", "source_task_id", "source_work", "version", "root_binding", "payload_digest"] as const) if (canonicalAgentJson(publication[key]) !== canonicalAgentJson(intent[key])) throw Error("asset_publication_identity_conflict");
+  const ref = publication.receipt.retained_evidence;
+  const evidence = await readCreationContextEvidence(this.root, evidenceNamespace, ref.record_id, value => nativeEvidenceSchema.parse(value), value => value.id);
+  if (!evidence || evidence.operation_id !== intent.operation_id || hash(evidence) !== ref.digest) throw Error("asset_publication_evidence_missing");
+  assertProof(intent, evidence.proof);
+  if (publication.receipt.native_manifest_digest !== intent.payload_digest) throw Error("asset_publication_native_mismatch");
+ }
+ async commitReceipt(operationId: string, raw: AssetPublicationV1) {
+  const publication = assetPublicationSchema.parse(raw);
+  return withAgentRecordLease(this.root, namespace, operationId, async () => {
+   const prior = await this.load(operationId); if (!prior) throw Error("asset_publication_intent_missing");
+   await this.assertReceipt(prior.intent, publication);
+   if (prior.receipt) { if (canonicalAgentJson(prior.receipt) !== canonicalAgentJson(publication)) throw Error("asset_publication_identity_conflict"); return prior.receipt; }
+   await writeAgentRecord(this.root, namespace, operationId, stateSchema.parse({ ...prior, receipt: publication })); return publication;
+  });
+ }
+}

@@ -170,3 +170,4 @@ export {readNativeWorkspaceRegistration,registerNativeGlobalWorkspace,initialize
 export {FileStylePreviewCaseStore,type StylePreviewCaseCacheRecord} from "./style-preview-case-store.js";
 
 export {FileLocalCompositionRepairStore} from "./local-composition-repair-store.js";
+export { FileAssetPublicationStore } from "./asset-publication-store.js";

@@ -341,3 +341,4 @@ export {creationCompositionAnalysisSourceSchema,type CreationCompositionAnalysis
 export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLocalCompositionRepair,validateLocalCompositionRepair,type LocalCompositionRepairV1} from "./creation/local-composition-repair.js";
 
 export { assetEntryObservationSchema, validateAssetClosure, type AssetEntryObservationV1 } from "./assets/index.js";
+export { AssetPublicationService, assetPublishRequestSchema, assetPublicationIntentSchema, type AssetPublicationPort, type AssetPublishRequestV1, type AssetPublicationIntentV1, type AssetPublicationStateV1, type AssetPublicationStore, type AssetPublicationDependencies } from "./assets/index.js";
