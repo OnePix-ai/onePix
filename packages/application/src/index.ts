@@ -355,3 +355,5 @@ export {assertAssetMediaRoute,assetMediaLimits,assetMediaKindForMime,type AssetM
 export type {ProductionMediaReaderV1,ProductionMediaImportInputV1} from "./assets/contracts.js";
 
 export {AssetCatalogService,assetCatalogQuerySchema,assetCatalogEntrySchema,assetCatalogItemSchema,assetCatalogPageSchema,type AssetCatalogPort,type AssetCatalogQueryV1,type AssetCatalogPageV1,type AssetCatalogItemV1,type AssetCatalogEntryV1,type AssetCatalogDependencies,type AssetCatalogStore} from "./assets/catalog-service.js";
+
+export {mapScreenplaySources,screenplaySourceMapSchema,type ScreenplaySourceMapInputV1,type ScreenplaySourceMapV1} from "./creation/screenplay-source-map.js";

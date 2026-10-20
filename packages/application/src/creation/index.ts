@@ -78,3 +78,5 @@ export {continuityGenerationOutcomeSchema,type ContinuityGenerationOutcome,conti
 export {creationRepairChangeSchema,deriveCreationRepairDocument,type CreationRepairChange} from "./repair-document.js";
 
 export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLocalCompositionRepair,validateLocalCompositionRepair,type LocalCompositionRepairV1} from "./local-composition-repair.js";
+
+export {mapScreenplaySources,screenplaySourceMapSchema,type ScreenplaySourceMapInputV1,type ScreenplaySourceMapV1} from "./screenplay-source-map.js";

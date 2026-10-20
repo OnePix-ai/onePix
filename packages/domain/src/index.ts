@@ -313,3 +313,9 @@ export { assetIdentitySchema, assetVersionRefSchema, assetEntryPathSchema, asset
 } from "./asset-version.js";
 
 export {assetCatalogQuerySchema,type AssetCatalogQueryV1} from "./asset-version.js";
+
+export {productionIdSchema,productionRevisionRefSchema,assetDefinitionRefSchema,assetViewAngleSchema,assetDefinitionSchema,assetCropRegionSchema,assetSourceBindingSchema,assetViewRecipeSchema,assetViewSchema,assetViewSetSchema,assetPackageSchema,assetInstanceSchema,productionVoiceSchema,productionPositionSchema,instanceStateSchema,sceneLayoutSchema,assetPreparationPlanSchema,type AssetViewAngleV1,type AssetDefinitionV1,type AssetSourceBindingV1,type AssetViewV1,type AssetViewSetV1,type AssetPackageV1,type AssetInstanceV1,type CharacterBindingV1,type InstanceStateV1,type SceneLayoutV1,type AssetPreparationPlanV1,characterBindingSchema} from "./production-assets.js";
+
+export {screenplaySchema,dialogueUtteranceSchema,type ScreenplayV1,type DialogueUtteranceV1} from "./screenplay.js";
+
+export {dialogueAudioBindingSchema,shotPerformanceSchema,productionSnapshotSchema,episodeProductionSchema,type DialogueAudioBindingV1,type ShotPerformanceV1,type ProductionSnapshotV1,type EpisodeProductionV1} from "./episode-production.js";
