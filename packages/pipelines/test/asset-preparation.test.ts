@@ -20,3 +20,7 @@ it.each(["success","missing-view","foreign-task","interrupted"] as const)("deliv
  if(variant==="interrupted"){await expect(execute()).rejects.toThrow("delivery interrupted");expect(checkpoint?.next_stage).toBe("finalize");}
  const completed=await execute(variant==="interrupted");expect(pipelineRunResultSchema.safeParse(completed).success).toBe(true);if(completed.status!=="completed")throw Error("expected asset completion");expect(completed.output).toEqual(output);expect(completed.output).not.toHaveProperty("final_video");expect(calls.filter(call=>call==="prepare")).toHaveLength(1);expect(assetPackageSchema.safeParse(packages[0]).success).toBe(true);
 });
+it("retains the original provider snapshot identity in an asset checkpoint",async()=>{
+ const f=assetFixture(),input={schema_version:1,work:f.work,plan:{schema_version:1,id:"prepare",revision:0,assets:[f.asset],publish:false},width:1024,height:1024,projection:"orthographic",framing:"full-subject",style:f.style},trace={provider_snapshot_id:`provider_snapshot_${"a".repeat(64)}`,provider_snapshot_sha256:"a".repeat(64)};
+ const definition=createAssetPreparationDefinition({provider_snapshot:trace as never});expect((await definition.createContext(definition.inputSchema.parse(input),{taskId} as never)).provider_snapshot).toEqual(trace);
+});

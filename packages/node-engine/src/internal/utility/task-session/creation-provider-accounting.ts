@@ -1,4 +1,3 @@
-import { requireVideoCreationDocument } from "@onepix/domain";
 import {workflowSubmitRequestSchema,workflowSubmissionSchema} from "@onepix/model-ports";
 import {speechSynthesisResultSchema,videoGenerationResultSchema,imageGenerationResultSchema} from "@onepix/model-ports";
 import {artifactRecordSchema,artifactRefSchema,historyJsonValueSchema} from "@onepix/domain";
@@ -70,7 +69,8 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   const inputSelected=same(defaults[input.capability]??null,request.selection)||selectedByInput(admission.request.input,request.selection)||["image","video","workflow"].includes(input.capability)&&visualIdentity!==undefined&&same(visualIdentity,request.selection);
   const speechCorrelation=/^correlation_([a-z0-9]{24})sp$/u.exec(request.correlation_id);
   const frame=speechCorrelation?Number.parseInt(admission.request.pipeline_id==="asset-based"?speechCorrelation[1]!.slice(0,12):speechCorrelation[1]!,36):-1;
-  const shot=Number.isSafeInteger(frame)?requireVideoCreationDocument(admission.document).shots[frame]:undefined,pin=requireVideoCreationDocument(admission.document).continuity?.voice_pins.find(pin=>pin.id===shot?.continuity?.voice_pin_id);
+  const voiceDocument=["standard","asset-based"].includes(admission.request.pipeline_id)&&admission.document.work_kind==="video"?admission.document:undefined;
+  const shot=Number.isSafeInteger(frame)?voiceDocument?.shots[frame]:undefined,pin=voiceDocument?.continuity?.voice_pins.find(pin=>pin.id===shot?.continuity?.voice_pin_id);
   const originalVoice=(input.capability==="speech"||input.capability==="workflow")&&["standard","asset-based"].includes(admission.request.pipeline_id)&&pin!==undefined&&(pin.locked||same(pin.selection,request.selection));
   if(!inputSelected&&(!originalVoice||!entry.dependencies.productionPhase?.verifyVoice))throw Error("creation_provider_selection_not_admitted");
   let owner:CreationAdmissionV2=admission;

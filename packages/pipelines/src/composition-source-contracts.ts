@@ -6,3 +6,5 @@ export { audioTranscriptionOutputSchema } from "./transcription/contracts.js";
 export { digitalHumanOutputSchema } from "./digital-human/contracts.js";
 export { imageToVideoOutputSchema } from "./image-to-video/contracts.js";
 export { actionTransferOutputSchema } from "./action-transfer/contracts.js";
+
+export {assetPreparationPipelineOutputSchema} from "./asset-preparation/contracts.js";

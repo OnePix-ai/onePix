@@ -1,3 +1,7 @@
+import {NativeProductionRequestOwner} from "./short-drama/request-owner.js";
+import {NativeAssetDeliveryOwner} from "./assets/delivery-owner.js";
+import {createUtilityAssetPreparationTaskServiceFactory} from "./assets/preparation-services.js";
+import {AssetImageTransformer,ProductionCanvasNormalizer} from "@onepix/media/node";
 import {createCreatorAssetCommands} from "./assets/commands.js";
 import {createLocalProductionRecovery,createLocalProductionFence} from "./task-session/local-production-recovery.js";
 import {currentCreationIntent} from "./task-session/creation-intent.js";
@@ -681,9 +685,10 @@ const providerHost = new UtilityProviderHost({
   },
 });
 const localProductionFence=createLocalProductionFence();
+const productionRequests=new NativeProductionRequestOwner({artifacts:artifactStore,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
 const providerRecovery = createCreationProviderRecovery({entry:()=>creationEntry,providers:providerHost});
 const taskResourceUsageProviderHost = createTaskResourceUsageProviderHost({
-  accounting:createCreationProviderAccounting({localProductionFence,entry:()=>creationEntry,resources:taskResourceStore,recovery:providerRecovery,originalArtifacts:{store:artifactStore,manifest:artifactManifest}}),
+  accounting:createCreationProviderAccounting({production:productionRequests,localProductionFence,entry:()=>creationEntry,resources:taskResourceStore,recovery:providerRecovery,originalArtifacts:{store:artifactStore,manifest:artifactManifest}}),
   host: providerHost,
   recorder: taskResourceUsageRecorder,
 });
@@ -855,6 +860,9 @@ const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory
   standardTaskServices: standard.taskServices,
   workflows: workflowCatalog,
 });
+const productionCanvas=new ProductionCanvasNormalizer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
+const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFactory({entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
+const assetDelivery=new NativeAssetDeliveryOwner({artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
 const assetAnalysisTaskServices=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>creationEntry,resources:taskResourceStore,media:standard.media,documents:new UtilityDocumentExtraction(options.installation.documentRuntimeRoot)});
 const audioTranscriptionTaskServices =
   createUtilityAudioTranscriptionTaskServiceFactory({
@@ -1003,6 +1011,7 @@ const execution = new UtilityPipelineExecutionAdapter({
           : actionTransferTaskServices,
         audioTranscriptionTaskServices,
         assetAnalysisTaskServices,
+        assetPreparationTaskServices,
         assetBasedTaskServices: localTaskFixtures && !providerTaskFixtures && fixtureAssetBasedTask
           ? {create(lease) {return {...assetBasedTaskServices.create(lease),services:fixtureAssetBasedTask.services};}}
           : assetBasedTaskServices,
@@ -1069,7 +1078,7 @@ const coreCoordinator = new DefaultTaskCoordinator({
 });
 const coordinator=new OwnedTaskCoordinator({ownership:executionOwnership,coordinator:coreCoordinator,tasks:taskStore,clock});
 const taskSessions = new FileTaskSessionStore(agentRoot);
-const creationEntry = new DesktopCreationEntry({ownership:executionOwnership,analysis:{verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
+const creationEntry = new DesktopCreationEntry({ownership:executionOwnership,production:{verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
   analysisSnapshot:async()=>{const lease=providerHost.retainCurrent();try{return lease.snapshot;}finally{lease.release();}},root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);}},savedSnapshots:providerSnapshotStore,resources:{get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style){return creationResourceAccess.observe(taskSession,signal,style);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
 creationEntry.dependencies.providerRecovery = providerRecovery;
 if(fixtureCapabilities)appendFileSync(join(layout.cacheRoot,"product-entry-runtime-bindings.jsonl"),JSON.stringify({

@@ -6,10 +6,10 @@ type Context=z.infer<typeof assetPreparationContextSchema>&JsonObject;
 type Output=AssetPreparationPipelineOutputV1&JsonObject;
 export type AssetPreparationDefinition=PipelineDefinition<AssetPreparationPipelineInputV1,Context,Output,AssetPreparationPipelineServices>;
 const context=(value:unknown)=>assetPreparationContextSchema.parse(value) as Context;
-export function createAssetPreparationDefinition():AssetPreparationDefinition {
+export function createAssetPreparationDefinition(options:{provider_snapshot?:import("../standard/contracts.js").StandardProviderSnapshotTrace}={}):AssetPreparationDefinition {
  const retryPolicy={decide:()=>({retry:false as const})};
  return {id:"asset-preparation",version:"1.0.0",inputSchema:assetPreparationPipelineInputSchema,contextSchema:{parse:context},outputSchema:{parse:raw=>assetPreparationPipelineOutputSchema.parse(raw) as Output},
- createContext:async(input,runtime)=>context({schema_version:1,task_id:runtime.taskId,input,normalized_sources:null,packages:null,output:null,verified:false}),
+ createContext:async(input,runtime)=>context({schema_version:1,task_id:runtime.taskId,provider_snapshot:options.provider_snapshot??null,input,normalized_sources:null,packages:null,output:null,verified:false}),
  buildResult:async state=>{if(!state.verified)throw Error("asset_preparation_result_not_verified");return assetPreparationPipelineOutputSchema.parse(state.output) as Output;},
  afterCheckpoint:(checkpoint,services,signal)=>services.assets.afterCheckpoint?.(checkpoint,signal)??Promise.resolve(undefined),
  steps:[

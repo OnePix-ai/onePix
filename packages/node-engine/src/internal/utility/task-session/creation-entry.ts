@@ -29,6 +29,7 @@ export interface DesktopCreationEntryDependencies {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
     verifySource?(admission:CreationAdmissionV2,source:import("@onepix/application").CreationProductionAnalysisSource,signal:AbortSignal,mode:"current"|"historical"):Promise<{source:import("@onepix/application").CreationProductionAnalysisSource;bytes:Uint8Array;mediaType:string}>;
     verify(admission:CreationAdmissionV2,output:unknown):Promise<import("@onepix/application").CreationAssetAnalysisEvidence>};
+  production?:{verifyAsset(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2>};
   analysisSnapshot?:()=>Promise<ProviderConfigSnapshot|undefined>;
   sourceTasksRoot?: string;
   clock: {
@@ -140,6 +141,7 @@ export class DesktopCreationEntry {
             if (!(await this.completedTranscription(admission))) throw Error("creation_transcription_output_unavailable");
             return undefined;
           }
+          if (!("kind" in admission.request) && admission.request.pipeline_id === "asset-preparation") {const completed=await this.completedAsset(admission);if(!completed)throw Error("creation_asset_output_unavailable");return completed.document;}
           const output = await this.completedVideo(admission);
           if (!output) throw Error("creation_final_output_unavailable");
           let original = admission.document;
@@ -293,6 +295,7 @@ export class DesktopCreationEntry {
       provider_receipt: admission.task_id,
       artifacts: []
     };
+    const asset=await this.completedAsset(admission);if(asset)return{status:"succeeded",provider_receipt:admission.task_id,artifacts:asset.previews};
     const output = await this.completedVideo(admission);
     if (!output) return {
       status: "unknown",
@@ -303,6 +306,12 @@ export class DesktopCreationEntry {
       provider_receipt: admission.task_id,
       artifacts: admission.source.kind === "stage" ? await this.completedArtifacts(admission) ?? [output.ref] : [output.ref]
     };
+  }
+  private async completedAsset(admission:CreationAdmissionV2){
+    if("kind"in admission.request||admission.request.pipeline_id!=="asset-preparation")return undefined;
+    const run=await this.dependencies.tasks.loadRun(admission.task_id);if(run?.status!=="completed"||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id)return undefined;
+    const events=await this.dependencies.events?.read(admission.task_id),terminal=events?.findLast(event=>event.kind==="pipeline"&&event.event.type==="pipeline.completed");if(terminal?.kind!=="pipeline"||terminal.event.type!=="pipeline.completed"||!this.dependencies.production)throw Error("creation_asset_terminal_authority_missing");
+    const {assetPreparationPipelineOutputSchema}=await import("@onepix/pipelines/composition-sources"),output=assetPreparationPipelineOutputSchema.parse(terminal.event.output),document=await this.dependencies.production.verifyAsset(admission,output,new AbortController().signal);if(document.work_kind!=="asset_preparation"||document.id!==admission.document.id)throw Error("creation_asset_terminal_work_mismatch");return {document,previews:output.previews};
   }
   async completedAnalysis(admission:CreationAdmissionV2){
     if("kind" in admission.request||admission.request.pipeline_id!=="asset.analysis"||!this.dependencies.analysis)return undefined;
@@ -333,6 +342,7 @@ export class DesktopCreationEntry {
   }
   private async completedArtifacts(admission: CreationAdmissionV2) {
     if("kind" in admission.request)return undefined;
+    if(admission.request.pipeline_id==="asset-preparation")return(await this.completedAsset(admission))?.previews;
     if(this.isLocal(admission)){const output=await this.completedVideo(admission);return output?[output.ref]:undefined;}
     const run=await this.dependencies.tasks.loadRun(admission.task_id);
     if(run?.status!=="completed"||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id)return undefined;
