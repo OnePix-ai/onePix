@@ -1,3 +1,6 @@
+import {createHash} from "node:crypto";
+import {canonicalCreationValue,type CheckpointStore} from "@onepix/application";
+import {pipelineCheckpointSchema} from "@onepix/domain";
 import {
   batchActivitySchema,
   desktopBatchCreateInputSchema,
@@ -4403,6 +4406,7 @@ function providerTaskLease(
 }
 
 function providerExecutionAdapter(options: {
+  readonly checkpoints?:Pick<CheckpointStore,"load">;
   readonly bindings?: {
     completeTask(taskId: TaskId): Promise<void>;
   };
@@ -4515,6 +4519,7 @@ function providerExecutionAdapter(options: {
     },
     registry: { get: () => ({ id: "shared-standard" }) },
     services: {},
+    ...(options.checkpoints?{checkpoints:options.checkpoints}:{}),
     taskRuns: { loadRun: async () => options.run },
   });
 }
@@ -4599,3 +4604,28 @@ it("keeps original provider snapshot and bindings while a pipeline waits for rev
   expect(lifecycle).not.toContain("complete-bindings");
   expect(lifecycle).not.toContain("remove");
 });
+
+function retainedCreationCheckpoint(){
+ const taskId="task_original_local_remainder",snapshot=providerTaskSnapshot(14),request=STANDARD_REQUEST,at="2026-10-19T00:00:00.000Z";
+ const run:TaskRunV1={schema_version:1,task_id:taskId,pipeline_id:"standard",pipeline_version:"1.0.0",status:"failed",created_at:at,updated_at:at,provider_invocation_scope:"direct",origin:{kind:"creation",operation_id:"original",task_session_id:`task_session_${"a".repeat(26)}`}};
+ const checkpoint=pipelineCheckpointSchema.parse({schema_version:1,task_id:taskId,pipeline_id:"standard",pipeline_version:"1.0.0",original_request:request,request_sha256:createHash("sha256").update(canonicalCreationValue(request)).digest("hex"),context:{task_id:taskId,input:request.input,provider_snapshot:{provider_snapshot_id:snapshot.snapshot_id,provider_snapshot_sha256:snapshot.snapshot_id.slice("provider_snapshot_".length)}},external_task_refs:{},completed_stage:"produce_assets",next_stage:"post_production",updated_at:at});
+ return {taskId,snapshot,request,run,checkpoint};
+}
+it("keeps the exact creation snapshot after all providers complete but local post-production fails, then resumes it",async()=>{
+ const f=retainedCreationCheckpoint(),lifecycle:string[]=[];let saved:ProviderConfigSnapshot|undefined;
+ const adapter=providerExecutionAdapter({lifecycle,run:f.run,checkpoints:{load:async()=>f.checkpoint},failureAt:"runner",save:async(_id,value)=>{saved=value;},load:async()=>saved,remove:async()=>{lifecycle.push("remove");saved=undefined;},restore:async(value)=>{lifecycle.push(`restore-original:${value.snapshot_id}`);return providerTaskLease(value,lifecycle);}});
+ expect((await adapter.start(f.taskId,f.request,{onEvent:async()=>{}})).status).toBe("failed");expect(saved).toEqual(f.snapshot);expect(lifecycle).not.toContain("remove");
+ expect((await adapter.resume(f.taskId,{onEvent:async()=>{}},f.request)).status).toBe("completed");expect(lifecycle).toContain(`restore-original:${f.snapshot.snapshot_id}`);expect(saved).toBeUndefined();expect(lifecycle.at(-1)).toBe("remove");
+});
+it.each(["absent","foreign-task","foreign-pipeline","foreign-snapshot","invalid-request","terminal","standalone","cancelled","completed"] as const)("cleans provider snapshots for %s without granting creation checkpoint retention",async defect=>{
+ const f=retainedCreationCheckpoint(),lifecycle:string[]=[];
+ if(defect==="foreign-task")f.checkpoint.task_id="task_another";
+ if(defect==="foreign-pipeline")f.checkpoint.pipeline_id="asset-based";
+ if(defect==="foreign-snapshot")(f.checkpoint.context.provider_snapshot as Record<string,unknown>).provider_snapshot_id=`provider_snapshot_${"a".repeat(64)}`;
+ if(defect==="invalid-request")f.checkpoint.request_sha256="b".repeat(64);
+ if(defect==="terminal")f.checkpoint.next_stage=null;
+ if(defect==="standalone")delete f.run.origin;
+ const adapter=providerExecutionAdapter({lifecycle,run:f.run,checkpoints:{load:async()=>defect==="absent"?undefined:f.checkpoint},failureAt:"runner",...(defect==="completed"?{execute:async()=>({output:null})}:defect==="cancelled"?{execute:async()=>{throw {code:"TASK_CANCELLED",message:"Cancelled",retryable:false};}}:{})});
+ await adapter.start(f.taskId,f.request,{onEvent:async()=>{}});expect(lifecycle.at(-1)).toBe("remove");
+});
+it("preserves a failed creation snapshot when its original checkpoint cannot be read",async()=>{const f=retainedCreationCheckpoint(),lifecycle:string[]=[];const adapter=providerExecutionAdapter({lifecycle,run:f.run,checkpoints:{load:async()=>{throw Error("unreadable checkpoint");}},failureAt:"runner"});expect((await adapter.start(f.taskId,f.request,{onEvent:async()=>{}})).status).toBe("failed");expect(lifecycle).not.toContain("remove");});

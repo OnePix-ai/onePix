@@ -8,6 +8,7 @@ export function createDeferredFullPipelineCompositionPort(resolve:()=>FullPipeli
   verifyPublication(request,signal){const host=resolve();if(!host?.verifyPublication)throw Error("Original-run publication verifier is not initialized");return host.verifyPublication(request,signal);},
   resolveStylePlan(request,signal){const host=resolve();if(!host?.resolveStylePlan)throw Error("Original-run style plan resolver is not initialized");return host.resolveStylePlan(request,signal);},
   recordStyleExecution(request,signal){const host=resolve();if(!host?.recordStyleExecution)throw Error("Original-run style execution owner is not initialized");return host.recordStyleExecution(request,signal);},
+  resolveFinalTiming(request,signal){const host=resolve();if(!host?.resolveFinalTiming)throw Error("Original-run final timing owner is not initialized");return host.resolveFinalTiming(request,signal);},
   compose(request,signal){const host=resolve();if(!host)throw Error("Original-run composition host is not initialized");return host.compose(request,signal);},
  };
 }

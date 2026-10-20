@@ -242,6 +242,53 @@ export class CreationOperationService {
     op.provider_calls=[...(op.provider_calls??[]),call];await assertBudget(state,grant);
     await this.commit(state,op);return {dispatch:true,call};
   }
+  /** Authorizes observation of an existing accepted job, never another submit/reservation. */
+  async authorizeProviderCallRecovery(raw:z.infer<typeof creationProviderCallInputSchema>, verify:(state:CreationStateV1,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>):Promise<CreationProviderCallV1>{
+    const checked=await this.providerRecovery(raw,verify,false);return checked.call;
+  }
+  /** A trusted original-job proof may reconcile a stopped worker's false terminal result. */
+  async beginAcceptedProviderRecovery(raw:z.infer<typeof creationProviderCallInputSchema>, verify:(state:CreationStateV1,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>):Promise<CreationOperationV1>{
+    const {state,operation}=await this.providerRecovery(raw,verify,true);
+    const previous=operation.outcome;
+    operation.status="running";
+    operation.outcome={status:"running",...(operation.provider_receipt?{provider_receipt:operation.provider_receipt}:{}),...(previous?.actual_cost_microunits===undefined?{}:{actual_cost_microunits:previous.actual_cost_microunits})};
+    return this.commit(state,operation);
+  }
+  /** Reopens only local remainder work after every original provider result is durable. */
+  async beginCompletedProviderRecovery(raw:{task_session_id:string;operation_id:string;provider_task_id:string},verify:(state:CreationStateV1,operation:CreationOperationV1)=>Promise<void>):Promise<CreationOperationV1>{
+    const input=parse(creationProviderCallInputSchema.pick({task_session_id:true,operation_id:true,provider_task_id:true}),raw),state=await this.state(input.task_session_id),operation=this.operation(state,input.operation_id),calls=operation.provider_calls;
+    if(!operation.dispatched_at||operation.cancel_requested_at||operation.provider_receipt!==input.provider_task_id||!["failed","unknown","running","dispatched"].includes(operation.status)||!calls?.length||calls.some(call=>call.provider_task_id!==input.provider_task_id||call.status!=="succeeded"||!call.result_ref)||state.operations.some(value=>value.id!==operation.id&&value.provider_calls?.some(call=>call.provider_task_id===input.provider_task_id)))throw new CreationSessionError("AUTHORIZATION_DENIED");
+    await this.recoveryAuthority(state,operation);await verify(state,operation);await checkCreationCommitAdmission(this.admission);
+    if((await this.state(input.task_session_id)).revision!==state.revision)throw new CreationSessionError("REVISION_CONFLICT");
+    if(["running","dispatched"].includes(operation.status))return operation;
+    const previous=operation.outcome;operation.status="running";
+    operation.outcome={status:"running",provider_receipt:operation.provider_receipt,...(previous?.actual_cost_microunits===undefined?{}:{actual_cost_microunits:previous.actual_cost_microunits})};
+    return this.commit(state,operation);
+  }
+  private async providerRecovery(raw:z.infer<typeof creationProviderCallInputSchema>,verify:(state:CreationStateV1,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>,reopen:boolean){
+    const input=parse(creationProviderCallInputSchema,raw),state=await this.state(input.task_session_id),operation=this.operation(state,input.operation_id);
+    const call=operation.provider_calls?.find(value=>value.id===input.call_id);
+    if(input.capability!=="video"||!call||call.status!=="unknown"||!operation.dispatched_at||operation.cancel_requested_at||!(reopen?["failed","unknown"]:["running","dispatched"]).includes(operation.status))throw new CreationSessionError("AUTHORIZATION_DENIED");
+    const {task_session_id:_session,operation_id:_operation,call_id:_call,...identity}=input;
+    const {id:_id,status:_status,created_at:_created,updated_at:_updated,result_ref:_result,actual_cost_microunits:_cost,...saved}=call;
+    if(canonicalCreationValue(identity)!==canonicalCreationValue(saved))throw new CreationSessionError("OPERATION_ID_REUSED");
+    await this.recoveryAuthority(state,operation);await verify(state,operation,call);await checkCreationCommitAdmission(this.admission);
+    if((await this.state(input.task_session_id)).revision!==state.revision)throw new CreationSessionError("REVISION_CONFLICT");
+    return {state,operation,call};
+  }
+  private async recoveryAuthority(state:CreationStateV1,operation:CreationOperationV1){
+    let projected=preparation(operation);
+    if(operation.document_revision!==state.document.revision||operation.stage!==state.session.current_stage||canonicalCreationValue(operation.resource_versions)!==canonicalCreationValue(state.document.resource_bindings)){
+      if(!this.verifyProviderPhase||state.production_phase?.proof.pipeline_operation_id!==operation.id||state.production_phase.proof.original_document_revision!==operation.document_revision)throw new CreationSessionError("INVALID_STATE");
+      const plan=await this.verifyProviderPhase(state,operation);
+      const currentDigest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(state.document))))).map(value=>value.toString(16).padStart(2,"0")).join("");
+      if(canonicalCreationValue(plan)!==canonicalCreationValue(state.production_phase.production)||canonicalCreationValue(plan.document)!==canonicalCreationValue(state.document)||plan.work.revision!==state.document.revision||plan.work.id!==state.document.id||plan.work.digest!==currentDigest)throw new CreationSessionError("AUTHORIZATION_DENIED");
+      projected={...projected,stage:state.session.current_stage,document_revision:state.document.revision,resource_versions:plan.document.resource_bindings};
+    }
+    const grant=await this.admit(state,projected);
+    if(grant.grant_digest!==operation.authorization.grant_digest||grant.allowance_owner_digest!==operation.authorization.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
+    await assertBudget(state,grant);
+  }
   /** Late original responses may settle after cancellation; they never authorize another call. */
   async settleProviderCall(raw:z.infer<typeof creationProviderCallSettlementSchema>):Promise<CreationProviderCallV1>{
     const input=parse(creationProviderCallSettlementSchema,raw);

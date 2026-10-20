@@ -3,9 +3,12 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { artifactRefSchema } from "@onepix/domain";
-import { planComposition, type CompositionPlanInput } from "../src/index.js";
+import { compositionSampleBoundary, planComposition, type CompositionPlanInput } from "../src/index.js";
 import { context, digest, harness, imageBytes, imagePlan, rasterBytes, taskId } from "./composition-fixture.js";
 import { compositionGraph, mediaFilter, fitFilter } from "../src/node/composition-graph.js";
+import { executeComposition } from "../src/node/composition-execution.js";
+import type { CompositionIO } from "../src/node/composition-inspection.js";
+import type { ArtifactStore } from "@onepix/application";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -351,6 +354,42 @@ it("retains the entire 1.75-second narration tail and pads its last partial fram
  await expect(h.executor.execute(forged,context)).rejects.toMatchObject({diagnostic:{code:"MEDIA_INPUT_INVALID"}});
  expect(h.records).toHaveLength(1);
 },60_000);
+
+it.each([
+ {frames:53,fps:{numerator:30,denominator:1}},
+ {frames:257,fps:{numerator:30,denominator:1}},
+ {frames:53,fps:{numerator:30000,denominator:1001}},
+ {frames:53,fps:{numerator:2100030000,denominator:70071001}},
+])("preserves the exact AAC content interval on a nonmillisecond movie clock ($frames frames, $fps)",async({frames,fps})=>{
+ const h=await harness();roots.push(h.root);
+ const image=imageBytes([30,60,90]),raw:CompositionPlanInput=imagePlan([image],fps);h.values.set(raw.sources[0]!.artifact.digest,image);
+ raw.document.brief.output.duration_frames=frames;raw.document.shots[0]!.duration_frames=frames;raw.document.timeline.clips[0]!.duration_frames=frames;
+ const sourceSamples=frames===257?410112:84000;
+ const generated=await h.run(["-f","lavfi","-i",`sine=frequency=440:sample_rate=48000:duration=${frames===257?"8.544":"1.75"}`,"-c:a","pcm_s16le"],"wav");
+ const source=Buffer.from(generated.bytes),artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"n".repeat(26)}`,task_id:taskId,kind:"audio",digest:digest(source)});h.values.set(artifact.digest,source);
+ const inspected=await h.executor.execute({kind:"probe",operation:"collect_stable_probe",inspection:"composition",media:artifact},context);
+ if(inspected.kind!=="composition-source"||inspected.evidence.kind!=="audio")throw Error("Expected exact narration source");
+ expect(inspected.evidence.audio.samples).toBe(sourceSamples);
+ raw.document.artifacts.push({id:"whole_voice",revision:0,kind:"audio",digest:artifact.digest,content:artifact,dependencies:[]});
+ raw.sources.push({original:{id:"whole_voice",revision:0,digest:artifact.digest},artifact,evidence:inspected.evidence});
+ raw.document.audio_tracks=[{id:"voice",role:"narration",locked:true,clips:[{id:"voice_clip",artifact:{id:"whole_voice",revision:0},start_frame:0,duration_frames:frames,source_in_frame:0,gain:1,narration_binding:{schema_version:1,shot_id:raw.document.shots[0]!.id,parts:["Entire voice."]}}]}];
+ const result=await h.executor.execute(planComposition({document:raw.document,sources:raw.sources,output:raw.output}),context);
+ if(result.kind!=="composition-artifact"||!result.evidence.audio)throw Error("Expected verified AAC composition");
+ const samples=compositionSampleBoundary(frames,fps),audio=result.evidence.audio,pcm=h.capturedPcms.get(audio.pre_encode_digest)!;
+ expect(result.evidence.video.frames).toBe(frames);
+ expect(audio.content_samples).toBe(samples);expect(audio.pre_encode_samples).toBe(samples);
+ expect(audio.decoded_samples-audio.terminal_padding_samples).toBe(samples);expect(audio.terminal_padding_samples).toBeGreaterThanOrEqual(0);expect(audio.terminal_padding_samples).toBeLessThan(1024);
+ expect(pcm.length).toBe(samples*8);expect(rms(pcm,sourceSamples-1024,sourceSamples)).toBeGreaterThan(0.01);
+ expect(pcm.subarray(sourceSamples*8).every(byte=>byte===0)).toBe(true);expect(h.values.get(artifact.digest)).toEqual(source);
+},60_000);
+
+it("rejects a valid frame-rate ratio whose exact movie clock exceeds the muxer's integer capacity before reading sources",async()=>{
+ const raw=imagePlan([imageBytes([30,60,90])],{numerator:2147483647,denominator:71582788});
+ let reads=0;
+ const io={snapshot:async()=>{reads++;throw Error("Unexpected source read before clock validation");}} as unknown as CompositionIO;
+ await expect(executeComposition(raw.job,io,{} as ArtifactStore)).rejects.toMatchObject({code:"LIMIT",affected_ids:[raw.document.id],message:expect.stringContaining("movie clock")});
+ expect(reads).toBe(0);
+});
 
 it("measures gain-envelope interpolation and endpoint holds in controlled PCM", async () => {
   const h = await harness(); roots.push(h.root);

@@ -313,6 +313,7 @@ export { productionPhasePolicySchema, defaultProductionPhasePolicy, productionPh
 export { CreationProductionPhaseReviewService, creationProductionPhaseProofSchema, creationProductionPhasePublicationSchema, type CreationProductionPhaseProof, type CreationProductionPhaseAuthority, type CreationProductionPhaseDerivation } from "./creation/production-phase-review.js";
 
 export { deriveProductionDocument } from "./creation/production-document.js";
+export { finalProductionTimingSchema, finalProductionTimingContext, deriveFinalProductionClock, type FinalProductionTimingV1, type FinalProductionClock } from "./creation/final-production-timing.js";
 
 export { validateProductionProjection, buildProductionPlan, productionPlanSchema, type ProductionPlan } from "./creation/production-plan.js";
 
@@ -336,3 +337,5 @@ export {creationRepairChangeSchema,deriveCreationRepairDocument,type CreationRep
 export {CreationRepairService,type CreationRepairAuthority} from "./creation/repair-service.js";
 export {creationRepairRequestSchema,type CreationRepairRequest,type CreationRepairAttempt} from "./creation/repair-contracts.js";
 export {creationCompositionAnalysisSourceSchema,type CreationCompositionAnalysisSource} from "./creation/asset-analysis.js";
+
+export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLocalCompositionRepair,validateLocalCompositionRepair,type LocalCompositionRepairV1} from "./creation/local-composition-repair.js";

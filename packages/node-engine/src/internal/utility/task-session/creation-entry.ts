@@ -13,7 +13,7 @@ import { canonicalJson } from "@onepix/agent-planning";
 import { adoptCompletedMedia, completedCreationArtifacts, adoptCompletedVideo, completedCreationVideo, completedCreationTranscription } from "./creation-output.js";
 import { createHash } from "node:crypto";
 import { CreationController } from "@onepix/agent-execution";
-import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, CreationOperationService, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort } from "@onepix/application";
+import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, standardInputSchema, CreationOperationService, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort } from "@onepix/application";
 import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
 import { defaultCreationLocalToolPolicy, creationPlanInputSchema, type CreationPlanningAttemptV1, type CreationAdmissionV1, type CreationPlanInput } from "@onepix/agent-contracts";
@@ -42,7 +42,9 @@ export interface DesktopCreationEntryDependencies {
   };
   events?: Pick<EventJournalPort, "read">;
   composition?: Pick<DesktopCompletedCompositionPublication, "verify">;
-  productionPhase?: {verifyVoice?(admission:CreationAdmissionV1,state:import("@onepix/application").CreationStateV1,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;verify(admission:CreationAdmissionV1,state:import("@onepix/application").CreationStateV1,mode:"live"|"terminal",signal:AbortSignal):Promise<import("@onepix/application").ProductionPlan>};
+  productionPhase?: {verifyVoice?(admission:CreationAdmissionV1,state:import("@onepix/application").CreationStateV1,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;verify(admission:CreationAdmissionV1,state:import("@onepix/application").CreationStateV1,mode:"live"|"terminal"|"recovery",signal:AbortSignal):Promise<import("@onepix/application").ProductionPlan>};
+  providerRecovery?: {resumeOwner(admission:CreationAdmissionV1,signal:AbortSignal):Promise<void>};
+  localProductionRecovery?: {resumeOwner(admission:CreationAdmissionV1,signal:AbortSignal):Promise<void>};
   phaseResume?: (sessionId:import("@onepix/domain").TaskSessionId,state:import("@onepix/application").CreationStateV1,signal:AbortSignal)=>Promise<void>;
   phasePreview?: (sessionId:import("@onepix/domain").TaskSessionId,revision:number,artifact:ArtifactRef,signal:AbortSignal)=>Promise<boolean>;
   quality?:Pick<import("../composition/creation-quality.js").DesktopCreationQuality,"completed"|"current">&Partial<Pick<import("../composition/creation-quality.js").DesktopCreationQuality,"analysisSource"|"verifyAnalysisSource"|"publishAnalysis">>;
@@ -696,7 +698,14 @@ export class DesktopCreationEntry {
     if (!admission) throw Error("creation_original_operation_unavailable");
     if (expectedSessionId !== undefined && admission.task_session_id !== expectedSessionId) throw Error("admission_owner_mismatch");
     // Join the original yielded execution before requesting the same coordinator run.
-    await this.#completion.get(taskId);
+    try {
+      await this.#completion.get(taskId);
+    } catch (error) {
+      const stopped = await this.dependencies.tasks.loadRun(taskId);
+      // The durable stopped run is still authenticated below. A rejected prior
+      // worker must not bypass recovery, or authorize a still-running worker.
+      if (!stopped || !["failed", "interrupted"].includes(stopped.status)) throw error;
+    }
     const waiting=await this.dependencies.tasks.loadRun(taskId);
     if(waiting?.status==="awaiting_review"){
       const state=await this.sessions.get(admission.task_session_id),phase=state?.production_phase,proof=phase?.proof;
@@ -714,9 +723,39 @@ export class DesktopCreationEntry {
     const originalPipeline = (admission.source.kind === "direct" || admission.source.kind === "stage") && pipelineRequestSchema.safeParse(admission.request).success;
     if ((this.isLocal(admission) || originalPipeline) && !preparedStage) {
       const state = await this.sessions.get(admission.task_session_id);
-      const original = state?.operations.find(operation => operation.id === admission.operation_id);
+      let original = state?.operations.find(operation => operation.id === admission.operation_id);
+      let run = await this.dependencies.tasks.loadRun(taskId);
+      // Completed providers require a local-only proof and execution fence;
+      // accepted unknown video jobs retain their independent recovery proof.
+      const completedProviders = !!original?.provider_calls?.length &&
+        original.provider_calls.some(call=>call.capability==="video") &&
+        original.provider_calls.every(call=>call.status==="succeeded"&&call.result_ref);
+      // Eligibility only selects the proof port; it never grants recovery. Other
+      // running interrupted workflows retain their ordinary kernel resume path.
+      const input = completedProviders && !("kind" in admission.request) && admission.request.pipeline_id === "standard"
+        ? standardInputSchema.safeParse(admission.request.input) : undefined;
+      const automaticManual = input?.success && admission.source.kind === "direct" &&
+        !admission.batch_parent && !admission.batch_budget_owner && state?.session.execution_policy.mode === "direct" &&
+        !admission.document.shots.length && !admission.document.timeline.clips.length && !admission.document.artifacts.length && !admission.document.audio_tracks.length && !admission.document.continuity &&
+        input.data.authoring?.narration === true && input.data.authoring.visual_kind === "video" && !input.data.authoring.output && !input.data.authoring.shots?.length && !input.data.authoring.effect_tracks?.length && input.data.bgm.mode === "none" &&
+        input.data.speech?.mode === "direct" && !("mode" in input.data.visual) && !input.data.visual.workflow_id &&
+        (await this.dependencies.metadata.get(admission.task_session_id))?.kind === "manual";
+      if (completedProviders && !automaticManual && original && ["failed","unknown"].includes(original.status)) throw Error("creation_original_operation_not_resumable");
+      const acceptedVideo = original?.provider_calls?.some(call=>call.capability==="video"&&call.status==="unknown") === true;
+      // Only these retained-media families need the new recovery authority.
+      // Other unknown operations keep their original outcome reconciliation.
+      if (original?.dispatched_at && !original.cancel_requested_at && !this.isLocal(admission) &&
+          (automaticManual || acceptedVideo) && ["failed", "unknown", "running", "dispatched"].includes(original.status) && run && ["failed", "interrupted"].includes(run.status) &&
+          !await this.cancelled(admission)) {
+        const recovery = completedProviders ? this.dependencies.localProductionRecovery : this.dependencies.providerRecovery;
+        if (!recovery) throw Error(completedProviders ? "creation_local_production_recovery_unavailable" : "creation_provider_recovery_unavailable");
+        await recovery.resumeOwner(admission, this.dependencies.resources?.signal ?? new AbortController().signal);
+        original = (await this.sessions.get(admission.task_session_id))?.operations.find(operation => operation.id === admission.operation_id);
+        run = await this.dependencies.tasks.loadRun(taskId);
+        if (!original?.dispatched_at || !["running","dispatched"].includes(original.status) || original.cancel_requested_at || await this.cancelled(admission)) throw Error("creation_original_operation_not_resumable");
+        if (!run || !["failed", "interrupted"].includes(run.status) || run.origin?.kind !== "creation" || run.origin.operation_id !== admission.operation_id || run.origin.task_session_id !== admission.task_session_id) throw Error("creation_original_run_not_resumable");
+      }
       if (!original || !original.dispatched_at || original.cancel_requested_at || ["cancelled", "succeeded", "failed"].includes(original.status) || await this.cancelled(admission)) throw Error("creation_original_operation_not_resumable");
-      const run = await this.dependencies.tasks.loadRun(taskId);
       if (run?.status === "completed" || run?.status === "cancelled") throw Error("creation_original_run_not_resumable");
       // UNKNOWN is reconciled through the original lookup below; it is never a new dispatch.
       // UNKNOWN alone never dispatches. An exact stopped run proves that the

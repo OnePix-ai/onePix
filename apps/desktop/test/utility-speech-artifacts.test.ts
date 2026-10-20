@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {FsArtifactStore} from "@onepix/persistence";
 
 import type { ArtifactStore } from "@onepix/application";
 import type { ArtifactRecord } from "@onepix/domain";
@@ -12,6 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createUtilityEdgeSpeechProbe,
+  createUtilitySpeechArtifactWriter,
   createUtilityWorkflowSpeechFinalizer,
 } from
   "../src/utility/speech/artifacts.js";
@@ -21,6 +26,36 @@ const CORRELATION_ID = "correlation_01j00000000000000000000000";
 const SOURCE_BYTES = new Uint8Array([1, 2, 3, 4]);
 const SOURCE_DIGEST = createHash("sha256").update(SOURCE_BYTES).digest("hex");
 const SOURCE_PATH = "workflow/audio-source.mp3";
+
+it("validates a per-write artifact identity before any publication",async()=>{const artifacts=store(),ids={nextArtifactId:vi.fn(()=>"not/a-valid-artifact")},writer=createUtilitySpeechArtifactWriter(artifacts,ids);await expect(writer.write({bytes:SOURCE_BYTES,format:"wav",kind:"audio",task_id:TASK_ID},new AbortController().signal)).rejects.toThrow();expect(ids.nextArtifactId).toHaveBeenCalledOnce();expect(artifacts.put).not.toHaveBeenCalled();});
+
+it.each([false,true])("publishes separate real speech records for identical bytes (explicit IDs=%s)",async explicit=>{
+ const root=await mkdtemp(join(tmpdir(),"onepix-speech-write-"));try{
+  const artifacts=new FsArtifactStore(join(root,"tasks"),{now:()=>new Date("2026-10-20T00:00:00Z")});let sequence=0;
+  const ids=explicit?{nextArtifactId:()=>`art_${String(++sequence).padStart(26,"0")}`}:undefined,writer=createUtilitySpeechArtifactWriter(artifacts,ids),request={bytes:new Uint8Array(SOURCE_BYTES),format:"wav" as const,kind:"audio" as const,task_id:TASK_ID};
+  const a=await writer.write(request,new AbortController().signal),b=await writer.write(request,new AbortController().signal),records=await artifacts.list(TASK_ID);
+  expect(a.id).not.toBe(b.id);expect(a.digest).toBe(b.digest);expect(records).toHaveLength(2);
+  expect(records.map(record=>record.path).sort()).toEqual([`speech/${a.id}.wav`,`speech/${b.id}.wav`].sort());
+  for(const record of records)expect(new Uint8Array((await artifacts.getVerified(record))!)).toEqual(SOURCE_BYTES);
+  if(explicit)expect(sequence).toBe(2);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
+it("repeats real workflow normalization of identical bytes through the exact trusted source record",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"onepix-workflow-speech-"));try{
+  const artifacts=new FsArtifactStore(join(root,"tasks"),{now:()=>new Date("2026-10-20T00:00:00Z")}),source=await artifacts.put({bytes:SOURCE_BYTES,kind:"audio",task_id:TASK_ID,path:SOURCE_PATH});let sequence=0;
+  const finalizer=createUtilityWorkflowSpeechFinalizer({artifactStore:artifacts,ids:{nextArtifactId:()=>`art_${String(++sequence).padStart(26,"0")}`},resolveSourceArtifact:()=>source,processor:{process:async(request:{bytes:Uint8Array})=>({bytes:new Uint8Array(request.bytes),format:"wav",channels:1,sample_rate:24000,duration_seconds:1})} as unknown as VerifiedSpeechAudioProcessor});
+  const a=await finalizer.finalize(input(),new AbortController().signal);await expect(finalizer.finalize(input(),new AbortController().signal)).resolves.toMatchObject({artifact:{digest:a.artifact.digest}});
+  expect(await artifacts.list(TASK_ID)).toHaveLength(3);expect(new Uint8Array((await artifacts.getVerified(source))!)).toEqual(SOURCE_BYTES);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
+it.each(["foreign-task","digest","metadata","missing","duplicate"] as const)("rejects an invalid trusted workflow source %s without falling back to a matching SHA",async defect=>{
+ const source=record(),artifactStore=store({records:defect==="duplicate"?[source,source]:[source]}),process=vi.fn();
+ const bound=defect==="foreign-task"?{...source,task_id:"task_foreign"}:defect==="digest"?{...source,sha256:"f".repeat(64)}:defect==="metadata"?{...source,created_at:"2026-08-03T00:00:01.000Z"}:defect==="missing"?{...source,path:"workflow/missing.mp3"}:source;
+ const finalizer=createUtilityWorkflowSpeechFinalizer({artifactStore,ids:{nextArtifactId:vi.fn()},resolveSourceArtifact:()=>bound,processor:{process} as unknown as VerifiedSpeechAudioProcessor});
+ await expect(finalizer.finalize(input(),new AbortController().signal)).rejects.toThrow("Workflow Speech artifact finalization failed");expect(process).not.toHaveBeenCalled();expect(artifactStore.put).not.toHaveBeenCalled();
+});
 
 const SOURCE_ARTIFACT: GenerationArtifactRef = {
   digest: SOURCE_DIGEST,
@@ -151,7 +186,7 @@ describe("Utility Workflow Speech artifact finalizer", () => {
     expect(artifactStore.put).toHaveBeenCalledWith({
       bytes: verified,
       kind: "audio",
-      path: `speech/${digest}.wav`,
+      path: "speech/art_01j00000000000000000000001.wav",
       task_id: TASK_ID,
     });
     expect(result).toEqual({

@@ -1761,8 +1761,8 @@ it("injects the same original-run composition owner into default, standard snaps
 it.each([false,true])("keeps actual Speech publication identity and refuses ambiguous fresh outputs (ambiguous=%s)",async ambiguous=>{
  const fixture=utilityStandardFixture({fixtureCapabilities:false});let index=0;
  const lease=providerLease(22,"Same audio",{synthesize:async request=>{
-  const id=`art_${String(++index).padStart(26,"0")}`,record=await fixture.artifactStore.put({task_id:request.task_id,kind:"audio",path:`speech/${id}.wav`,bytes:new Uint8Array([1,2,3])});
-  if(ambiguous&&index===2)await fixture.artifactStore.put({task_id:request.task_id,kind:"audio",path:`speech/another-${id}.wav`,bytes:new Uint8Array([1,2,3])});
+  const id=`art_${String(++index).padStart(26,"0")}`,record=await fixture.artifactStore.put({task_id:request.task_id,kind:"audio",path:`${ambiguous?"unbound-speech":"speech"}/${id}.wav`,bytes:new Uint8Array([1,2,3])});
+  if(ambiguous&&index===2)await fixture.artifactStore.put({task_id:request.task_id,kind:"audio",path:`unbound-speech/another-${id}.wav`,bytes:new Uint8Array([1,2,3])});
   return {adapter:{id:"fixture",version:"1.0.0"},artifact:{schema_version:1,id,kind:"audio",task_id:request.task_id,digest:record.sha256},channels:1,diagnostics:[],duration_seconds:0.25,format:"wav",sample_rate:24000};
  }});
  const services=fixture.taskServices.create(lease.lease).services;
@@ -1771,4 +1771,61 @@ it.each([false,true])("keeps actual Speech publication identity and refuses ambi
  if(ambiguous){await expect(pending).rejects.toThrow("Artifact manifest correlation failed");expect(index).toBe(2);return;}
  const second=await pending;
  expect(first.artifact.digest).toBe(second.artifact.digest);expect(first.path).not.toBe(second.path);expect(second.path).toBe(`speech/${second.artifact.id}.wav`);expect(index).toBe(2);
+});
+
+it("correlates overlapping same-byte Speech writes by their own publication identities",async()=>{
+ const fixture=utilityStandardFixture({fixtureCapabilities:false});
+ let entered=0,written=0;let begin!:()=>void,finish!:()=>void;
+ const allEntered=new Promise<void>(resolve=>{begin=resolve;}),allWritten=new Promise<void>(resolve=>{finish=resolve;});
+ const lease=providerLease(23,"Overlapping speech",{synthesize:async request=>{
+  const id=`art_${String(++entered).padStart(26,"0")}`;if(entered===2)begin();await allEntered;
+  const record=await fixture.artifactStore.put({task_id:request.task_id,kind:"audio",path:`speech/${id}.wav`,bytes:new Uint8Array([1,2,3])});
+  if(++written===2)finish();await allWritten;
+  return {adapter:{id:"fixture",version:"1.0.0"},artifact:{schema_version:1,id,kind:"audio",task_id:request.task_id,digest:record.sha256},channels:1,diagnostics:[],duration_seconds:0.25,format:"wav",sample_rate:24000};
+ }});
+ const services=fixture.taskServices.create(lease.lease).services;
+ const call=(key:string)=>services.assets.synthesizeSpeech({...speechRequest("Same narration",lease.speechSelection),correlation_id:`correlation_${key.repeat(26)}`},new AbortController().signal);
+ const [first,second]=await Promise.all([call("a"),call("b")]);
+ expect(first.artifact.digest).toBe(second.artifact.digest);expect(first.artifact.id).not.toBe(second.artifact.id);
+ expect(first.path).toBe(`speech/${first.artifact.id}.wav`);expect(second.path).toBe(`speech/${second.artifact.id}.wav`);
+ expect(await fixture.artifactStore.list(taskId)).toHaveLength(2);
+});
+
+it("rejects an already bound Speech ref returned by a new call without an actual write",async()=>{
+ const fixture=utilityStandardFixture({fixtureCapabilities:false});let output:unknown,dispatches=0;
+ const lease=providerLease(24,"Stale speech",{synthesize:async request=>{
+  dispatches++;
+  if(output)return structuredClone(output) as Awaited<ReturnType<SpeechSynthesisPort["synthesize"]>>;
+  const id=`art_${"a".repeat(26)}`,record=await fixture.artifactStore.put({task_id:request.task_id,kind:"audio",path:`speech/${id}.wav`,bytes:new Uint8Array([1,2,3])});
+  output={adapter:{id:"fixture",version:"1.0.0"},artifact:{schema_version:1,id,kind:"audio",task_id:request.task_id,digest:record.sha256},channels:1,diagnostics:[],duration_seconds:0.25,format:"wav",sample_rate:24000};
+  return structuredClone(output) as Awaited<ReturnType<SpeechSynthesisPort["synthesize"]>>;
+ }});
+ const services=fixture.taskServices.create(lease.lease).services;
+ await services.assets.synthesizeSpeech(speechRequest("Original",lease.speechSelection),new AbortController().signal);
+ await expect(services.assets.synthesizeSpeech({...speechRequest("New call",lease.speechSelection),correlation_id:`correlation_${"b".repeat(26)}`},new AbortController().signal)).rejects.toThrow("Artifact manifest correlation failed");
+ expect(dispatches).toBe(2);expect(await fixture.artifactStore.list(taskId)).toHaveLength(1);
+});
+
+it.each(["digest","kind"] as const)("rejects a wrong canonical Speech %s instead of accepting an unrelated fresh match",async fault=>{
+ const fixture=utilityStandardFixture({fixtureCapabilities:false}),id=`art_${"a".repeat(26)}`;
+ await fixture.artifactStore.put({task_id:taskId,kind:fault==="kind"?"video":"audio",path:`speech/${id}.wav`,bytes:new Uint8Array(fault==="digest"?[9,9,9]:[1,2,3])});
+ const lease=providerLease(25,"Wrong canonical speech",{synthesize:async request=>{
+  const record=await fixture.artifactStore.put({task_id:request.task_id,kind:"audio",path:`speech/art_${"b".repeat(26)}.wav`,bytes:new Uint8Array([1,2,3])});
+  return {adapter:{id:"fixture",version:"1.0.0"},artifact:{schema_version:1,id,kind:"audio",task_id:request.task_id,digest:record.sha256},channels:1,diagnostics:[],duration_seconds:0.25,format:"wav",sample_rate:24000};
+ }});
+ await expect(fixture.taskServices.create(lease.lease).services.assets.synthesizeSpeech(speechRequest("New speech",lease.speechSelection),new AbortController().signal)).rejects.toThrow("Artifact manifest correlation failed");
+});
+
+it("rejects conflicting records occupying one canonical Speech identity",async()=>{
+ const fixture=utilityStandardFixture({fixtureCapabilities:false}),id=`art_${"a".repeat(26)}`;
+ const list=fixture.artifactStore.list.bind(fixture.artifactStore);
+ vi.spyOn(fixture.artifactStore,"list").mockImplementation(async ownedTask=>{
+  const records=await list(ownedTask),source=records.find(record=>record.path===`speech/${id}.wav`);
+  return source?[...records,artifactRecordSchema.parse({...source,kind:"video"})]:records;
+ });
+ const lease=providerLease(26,"Conflicting canonical speech",{synthesize:async request=>{
+  const record=await fixture.artifactStore.put({task_id:request.task_id,kind:"audio",path:`speech/${id}.wav`,bytes:new Uint8Array([1,2,3])});
+  return {adapter:{id:"fixture",version:"1.0.0"},artifact:{schema_version:1,id,kind:"audio",task_id:request.task_id,digest:record.sha256},channels:1,diagnostics:[],duration_seconds:0.25,format:"wav",sample_rate:24000};
+ }});
+ await expect(fixture.taskServices.create(lease.lease).services.assets.synthesizeSpeech(speechRequest("Conflicting metadata",lease.speechSelection),new AbortController().signal)).rejects.toThrow("Artifact manifest correlation failed");
 });

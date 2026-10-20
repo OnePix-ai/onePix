@@ -1,10 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash,randomBytes } from "node:crypto";
+import {speechArtifactPath} from "./artifact-record.js";
 
 import type { ArtifactStore } from "@onepix/application";
 import {
   artifactRecordSchema,
   artifactRefSchema,
   relativeArtifactPathSchema,
+  type ArtifactRef,
+  type ArtifactRecord,
 } from "@onepix/domain";
 import {
   MAX_SPEECH_AUDIO_BYTES,
@@ -114,9 +117,14 @@ export function createUtilitySpeechArtifactWriter(
       }
       const bytes = new Uint8Array(input.bytes);
       const digest = createHash("sha256").update(bytes).digest("hex");
-      const path = relativeArtifactPathSchema.parse(
-        `speech/${digest}.${input.format}`,
-      );
+      const artifact = artifactRefSchema.parse({
+        digest,
+        id: nextArtifactId === undefined
+          ? `art_${randomBytes(13).toString("hex")}`
+          : Reflect.apply(nextArtifactId.method,nextArtifactId.owner,[]),
+        kind:"audio",schema_version:1,task_id:input.task_id,
+      });
+      const path = relativeArtifactPathSchema.parse(speechArtifactPath(artifact.id,input.format));
       const record = artifactRecordSchema.parse(await store.put({
         bytes,
         kind: input.kind,
@@ -132,15 +140,6 @@ export function createUtilitySpeechArtifactWriter(
       ) {
         throw new TypeError("Speech artifact publication is invalid");
       }
-      const artifact = artifactRefSchema.parse({
-        digest: record.sha256,
-        id: nextArtifactId === undefined
-          ? `art_${record.sha256.slice(0, 26)}`
-          : Reflect.apply(nextArtifactId.method, nextArtifactId.owner, []),
-        kind: "audio" as const,
-        schema_version: 1,
-        task_id: input.task_id,
-      });
       if (artifact.kind !== "audio") {
         throw new TypeError("Speech artifact publication is invalid");
       }
@@ -159,6 +158,8 @@ export function createUtilityWorkflowSpeechFinalizer(options: {
   readonly artifactStore: ArtifactStore;
   readonly ids: Pick<UtilityStandardIds, "nextArtifactId">;
   readonly processor: VerifiedSpeechAudioProcessor;
+  /** Trusted host binding; any supplied record must match its complete current native manifest entry. */
+  readonly resolveSourceArtifact?: (artifact:ArtifactRef)=>ArtifactRecord|undefined;
 }): WorkflowSpeechArtifactFinalizerPort {
   if (
     options === null ||
@@ -172,6 +173,8 @@ export function createUtilityWorkflowSpeechFinalizer(options: {
   const store = pinArtifactStore(options.artifactStore);
   const processor = options.processor;
   const process = processor.process;
+  const resolveSourceArtifact=options.resolveSourceArtifact;
+  if(resolveSourceArtifact!==undefined&&typeof resolveSourceArtifact!=="function")throw new TypeError(FINALIZATION_FAILED);
   const writer = createUtilitySpeechArtifactWriter(options.artifactStore, options.ids);
 
   return Object.freeze({
@@ -196,21 +199,21 @@ export function createUtilityWorkflowSpeechFinalizer(options: {
           artifactRecordSchema.parse(record)
         );
         throwIfAborted(signal);
-        const matches = records.filter((record) =>
-          record.task_id === input.task_id &&
-          record.kind === "audio" &&
-          record.sha256 === artifact.digest
-        );
+        const boundValue=resolveSourceArtifact?.(artifactRefSchema.parse(artifact)),bound=boundValue===undefined?undefined:artifactRecordSchema.parse(boundValue);
+        const matches = bound===undefined?records.filter((record) =>
+          record.task_id === input.task_id && record.kind === "audio" && record.sha256 === artifact.digest
+        ):records.filter(record=>JSON.stringify(record)===JSON.stringify(bound));
         const record = matches[0];
         if (
           matches.length !== 1 ||
           record === undefined ||
+          record.task_id !== input.task_id || record.kind !== "audio" || record.sha256 !== artifact.digest ||
           record.size <= 0 ||
           record.size > MAX_SPEECH_AUDIO_BYTES
         ) {
           throw new TypeError(FINALIZATION_FAILED);
         }
-        const stored = await store.get(input.task_id, record.path);
+        const stored = store.getVerified?await store.getVerified(record):await store.get(input.task_id, record.path);
         throwIfAborted(signal);
         if (
           !(stored instanceof Uint8Array) ||
@@ -274,6 +277,7 @@ export function createUtilityWorkflowSpeechFinalizer(options: {
 
 function pinArtifactStore(store: ArtifactStore): {
   readonly get: ArtifactStore["get"];
+  readonly getVerified: ArtifactStore["getVerified"];
   readonly list: ArtifactStore["list"];
   readonly put: ArtifactStore["put"];
 } {
@@ -289,7 +293,10 @@ function pinArtifactStore(store: ArtifactStore): {
   const get = store.get;
   const list = store.list;
   const put = store.put;
+  const getVerified=store.getVerified;
+  if(getVerified!==undefined&&typeof getVerified!=="function")throw new TypeError("Speech artifact store is invalid");
   return Object.freeze({
+    getVerified:getVerified===undefined?undefined:(record:ArtifactRecord)=>Reflect.apply(getVerified,store,[record]),
     get: (...args: Parameters<ArtifactStore["get"]>) =>
       Reflect.apply(get, store, args),
     list: (...args: Parameters<ArtifactStore["list"]>) =>

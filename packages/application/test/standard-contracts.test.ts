@@ -283,6 +283,53 @@ describe("Standard Application contracts", () => {
     expect(noMusic.bgm).toEqual({ mode: "none", music: null, volume: 0 });
   });
 
+  it.each([visualSelection, { mode: "none" }])("defaults omitted visual bounds only in normalized input: %j", (visual) => {
+    const draft = standardDraftInputSchema.parse({
+      schema_version: 2,
+      mode: "fixed",
+      text: "A brief story.",
+      speech: { mode: "direct", selection: speechSelection },
+      text_selection: textSelection,
+      visual,
+    });
+    expect(draft.visual).not.toHaveProperty("min_prompt_words");
+    expect(draft.visual).not.toHaveProperty("max_prompt_words");
+    const normalized = createStandardInput(draft, { defaultTemplate: reviewedImageDefaultRef });
+
+    expect(standardInputSchema.parse({ ...normalized, visual }).visual).toEqual({
+      ...visual,
+      min_prompt_words: 30,
+      max_prompt_words: 60,
+    });
+  });
+
+  it.each([visualSelection, { mode: "none" }])("preserves explicit normalized visual bounds and their validation: %j", (visual) => {
+    const input = createStandardInput(v2Draft({ mode: "fixed", text: "A brief story." }), {
+      defaultTemplate: reviewedImageDefaultRef,
+    });
+    for (const [bounds, expected] of [
+      [{ min_prompt_words: 0, max_prompt_words: 0 }, { min_prompt_words: 0, max_prompt_words: 0 }],
+      [{ min_prompt_words: 2, max_prompt_words: 4 }, { min_prompt_words: 2, max_prompt_words: 4 }],
+      [{ min_prompt_words: 0 }, { min_prompt_words: 0, max_prompt_words: 60 }],
+      [{ max_prompt_words: 90 }, { min_prompt_words: 30, max_prompt_words: 90 }],
+    ]) {
+      expect(standardInputSchema.parse({ ...input, visual: { ...visual, ...bounds } }).visual).toEqual({
+        ...visual,
+        ...expected,
+      });
+    }
+    for (const bounds of [
+      { min_prompt_words: -1 },
+      { max_prompt_words: 10_001 },
+      { min_prompt_words: 5, max_prompt_words: 4 },
+      { min_prompt_words: 61 },
+      { max_prompt_words: 29 },
+      { extra: true },
+    ]) {
+      expect(standardInputSchema.safeParse({ ...input, visual: { ...visual, ...bounds } }).success).toBe(false);
+    }
+  });
+
   it("exports a strict generate configuration for Batch", () => {
     expect(standardGenerateConfigurationSchema.parse(v2Configuration({
       n_scenes: 1,

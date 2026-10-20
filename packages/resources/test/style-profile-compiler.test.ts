@@ -7,6 +7,8 @@ import { FileResourceAttachmentStore } from "../../persistence/src/resource-atta
 import { validateTemplateParameters } from "../src/template-bundle/parameters.js";
 import { StyleFontLoader } from "../src/node/style-font-loader.js";
 import { prepareStyleScene } from "../src/node/style-profile-compiler.js";
+import { StylePlanePublisher } from "../src/node/style-plane-publisher.js";
+import { ImmutableTemplateBundleLoader } from "../src/node/bundle-loader.js";
 
 import { styleProfileBodySchema, defaultStyleLayout, defaultStyleBrand, type StyleSourceBody } from "@onepix/domain";
 import { resourceContentDigest } from "../../persistence/src/resource-owner-store.js";
@@ -161,64 +163,22 @@ it("uses content-height paired panels only when the pinned typography explicitly
   } }, loader)).rejects.toThrow(/Locked/u);
 });
 
-it("preserves the exact original manifests and files for an already pinned custom profile", async () => {
-  const prepared = await prepareStyleScene(context, source(), scene(), await fonts());
-  expect(prepared.text_planes.map(plane => ({ role: plane.role, digest: plane.manifest.digest, files: plane.files.map(file => file.record) }))).toEqual([
-  {
-    "role": "title",
-    "digest": "ebc1c4830b7fda07612527ca1f3df71fa208d6c9c05ac630c33e7fdf5977f6f4",
-    "files": [
-      {
-        "path": "index.html",
-        "mediaType": "text/html",
-        "license": "Apache-2.0",
-        "sha256": "9e0d2deec84534edc6265452205043da70313c9525bb10f57e0d8c9f74f17487",
-        "size": 187
-      },
-      {
-        "path": "styles/text.css",
-        "mediaType": "text/css",
-        "license": "Apache-2.0",
-        "sha256": "4257ecf44de3479e1093e32ecec8a1b630197c8602ed0428561f554443842a10",
-        "size": 606
-      },
-      {
-        "path": "fonts/a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547.woff2",
-        "mediaType": "font/woff2",
-        "license": "OFL-1.1",
-        "sha256": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
-        "size": 7779480
-      }
-    ]
-  },
-  {
-    "role": "caption",
-    "digest": "63eb808676cba9707cae692c1c76b1ca243b116067179fbd9caf576e0543b232",
-    "files": [
-      {
-        "path": "index.html",
-        "mediaType": "text/html",
-        "license": "Apache-2.0",
-        "sha256": "dc233c29a212ddff1e67311d351b7f82301ae4a87e27e302564d93935088750f",
-        "size": 189
-      },
-      {
-        "path": "styles/text.css",
-        "mediaType": "text/css",
-        "license": "Apache-2.0",
-        "sha256": "ae07530c1dd87bd43c9a96322c4a09d4b801f546e211e4a0fce6eeca1ff3cf31",
-        "size": 606
-      },
-      {
-        "path": "fonts/a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547.woff2",
-        "mediaType": "font/woff2",
-        "license": "OFL-1.1",
-        "sha256": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
-        "size": 7779480
-      }
-    ]
+it("publishes deterministic controlled planes whose parameters bind the complete requested text", async () => {
+  const loader = await fonts();
+  const prepared = await prepareStyleScene(context, source(), scene(), loader);
+  const repeated = await prepareStyleScene(context, source(), scene(), loader);
+  const managedRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-style-bundles-"))); roots.push(managedRoot);
+  const publisher = new StylePlanePublisher(managedRoot), bundles = new ImmutableTemplateBundleLoader(managedRoot);
+  for (const [index, plane] of prepared.text_planes.entries()) {
+    expect(repeated.text_planes[index]!.manifest).toEqual(plane.manifest);
+    const bundle = await publisher.publish(plane);
+    expect(await publisher.publish(repeated.text_planes[index]!)).toEqual(bundle);
+    const loaded = await bundles.load(bundle.id, bundle.version, bundle.digest);
+    expect(loaded.manifest).toEqual(plane.manifest);
+    expect(validateTemplateParameters(loaded.manifest.parameters, { [plane.role]: plane.content })).toEqual({ [plane.role]: scene()[plane.role] });
+    expect(() => validateTemplateParameters(loaded.manifest.parameters, { [plane.role]: "truncated" })).toThrow();
+    expect(loaded.manifest.fonts.map(font => font.path)).toEqual([`fonts/${scDigest}.woff2`]);
   }
-]);
 });
 
 it("binds an exact brand logo attachment to layout geometry without treating it as a generation reference",async()=>{

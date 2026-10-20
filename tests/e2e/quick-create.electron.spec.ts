@@ -413,7 +413,8 @@ async function capabilityOperationCount(
 }
 
 test("runs Quick Create through the production desktop pipeline", async ({}, testInfo) => {
-  test.setTimeout(240_000);
+  // Allow four sequential creations, including intentional failure, cancellation, and crash recovery.
+  test.setTimeout(360_000);
   let electronApp: ElectronApplication | undefined;
   const stderrChunks: Buffer[] = [];
   let stderrBytes = 0;

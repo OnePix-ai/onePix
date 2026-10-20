@@ -168,3 +168,5 @@ export type {ProviderBindingCommitGuard, ProviderBindingCommitLeasePort, Provide
 export {readNativeWorkspaceRegistration,registerNativeGlobalWorkspace,initializeNativeGlobalWorkspace,NativeWorkspaceRegistrationUnavailable} from "./native-workspace-registration.js";
 
 export {FileStylePreviewCaseStore,type StylePreviewCaseCacheRecord} from "./style-preview-case-store.js";
+
+export {FileLocalCompositionRepairStore} from "./local-composition-repair-store.js";

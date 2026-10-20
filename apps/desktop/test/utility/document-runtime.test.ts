@@ -3,6 +3,7 @@ import {textPdf,docx} from "./document-fixtures.js";
 import {mkdtemp,realpath,writeFile,readFile,mkdir,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
+import {createHash} from "node:crypto";
 import {buildDocumentRuntime} from "../../src/build/document-runtime.js";
 import type {DocumentWorkerEvent} from "../../src/utility/document-runtime.js";
 let runtime:string;
@@ -58,6 +59,17 @@ it("explicitly refuses a real encrypted PDF and waits for worker exit",async()=>
 
 it("bounds manifest bytes before parsing runtime setup",async()=>{
  const path=join(runtime,"manifest.json"),original=await readFile(path);try{await writeFile(path,Buffer.concat([original,Buffer.alloc(1048576,32)]));await expect(verifyDocumentRuntime(runtime,new AbortController().signal)).rejects.toThrow("document_runtime_manifest_limit");}finally{await writeFile(path,original);}expect(events).toEqual([]);
+});
+it.each(["digest","bytes"] as const)("retains exact rejected runtime %s evidence without launching a document worker",async field=>{
+ const manifestPath=join(runtime,"manifest.json"),originalManifest=await readFile(manifestPath),manifest=JSON.parse(originalManifest.toString("utf8")),path="worker.mjs",filePath=join(runtime,path),original=await readFile(filePath),file=manifest.files.find((file:{path:string})=>file.path===path)!;
+ const changed=Buffer.from(original);if(field==="digest")changed[0]=changed[0]!^1;else file.bytes++;
+ try{
+  if(field==="digest")await writeFile(filePath,changed);else await writeFile(manifestPath,JSON.stringify(manifest));
+  let failure:unknown;try{await verifyDocumentRuntime(runtime,new AbortController().signal);}catch(error){failure=error;}
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure).toMatchObject({message:"document_runtime_digest_mismatch",cause:{schema_version:1,path,expected:{bytes:file.bytes,sha256:file.sha256},observed:{bytes:changed.length,sha256:createHash("sha256").update(changed).digest("hex")}}});
+  expect(events).toEqual([]);
+ }finally{await writeFile(filePath,original);await writeFile(manifestPath,originalManifest);}
 });
 it("refuses unlisted runtime directories without recursively walking them",async()=>{
  const path=join(runtime,"unexpected");await mkdir(path);try{await expect(verifyDocumentRuntime(runtime,new AbortController().signal)).rejects.toThrow("document_runtime_unlisted_asset");}finally{await rm(path,{recursive:true});}expect(events).toEqual([]);

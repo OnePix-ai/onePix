@@ -1,5 +1,6 @@
 /** Pure persisted source and terminal codecs; does not load pipeline definitions or executors. */
 export { standardArtifactInventoryItemSchema, standardOutputSchema } from "./standard/contracts.js";
+export { standardAuthoredWork } from "./standard/authored-work.js";
 export { assetBasedArtifactInventoryItemSchema, assetBasedOutputSchema } from "./asset-based/contracts.js";
 export { audioTranscriptionOutputSchema } from "./transcription/contracts.js";
 export { digitalHumanOutputSchema } from "./digital-human/contracts.js";

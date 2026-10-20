@@ -329,3 +329,5 @@ export { agentPlanningOwnerProofSchema, agentPlanningResearchOwnerSchema, type A
 export { planningAttachmentImportFailureCodeSchema, planningAttachmentImportFailureSchema } from "./planning-attachments.js";
 
 export { phaseFeedbackBindingSchema,phaseFeedbackDecisionSchema,phaseFeedbackSlotSchema,type PhaseFeedbackBinding,type PhaseFeedbackDecision,type PhaseFeedbackSlot } from "./creation-phase-feedback.js";
+
+export { creationOutputDiagnosticSchema, creationOutputFeedbackSchema, creationOutputRepairSchema, type CreationOutputDiagnostic, type CreationOutputFeedback, type CreationOutputRepair } from "./creation-output-feedback.js";

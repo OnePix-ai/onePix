@@ -1,3 +1,4 @@
+import {localCompositionRepairLinkSchema} from "./local-composition-repair.js";
 import {phaseFeedbackStoryboardProofSchema} from "./phase-feedback-storyboard.js";
 import {productionPlanSchema} from "./production-plan.js";
 import { z } from "zod";
@@ -98,7 +99,7 @@ export interface PipelineRunCompositionStore {
   admit(record: PipelineRunCompositionRecord): Promise<PipelineRunCompositionRecord>;
 }
 
-export const pipelineRunCompositionPublicationSchema = z.object({ schema_version: z.literal(1), id, owner_digest: sha256Schema, receipt_ref: resourceRefSchema }).strict();
+export const pipelineRunCompositionPublicationSchema = z.object({ schema_version: z.literal(1), id, owner_digest: sha256Schema, receipt_ref: resourceRefSchema, local_repair:localCompositionRepairLinkSchema.optional() }).strict();
 export type PipelineRunCompositionPublication = z.infer<typeof pipelineRunCompositionPublicationSchema>;
 
 /** Immutable phase child for original runs without a CreationSession owner. */

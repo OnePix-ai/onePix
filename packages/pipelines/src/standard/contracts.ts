@@ -1,5 +1,6 @@
 import {styleLocalEffectsReportSchema,continuityGenerationOutcomeSchema, resolvedStylePlanSchema} from "@onepix/application";
 import {productionPlanSchema} from "@onepix/application";
+import {finalProductionTimingSchema} from "@onepix/application";
 import { productionPhaseResultSchema } from "@onepix/application";
 import {
   canonicalCreationValue, standardInputSchema,
@@ -214,6 +215,7 @@ export const standardProviderSnapshotTraceSchema = z.object({
 );
 
 export const standardContextSchema = z.object({
+  final_timing: finalProductionTimingSchema.optional(),
   resolved_style_plan: resolvedStylePlanSchema.optional(),
   continuity_results:z.array(continuityGenerationOutcomeSchema).max(1088).optional(),
   production_plan:productionPlanSchema.optional(),

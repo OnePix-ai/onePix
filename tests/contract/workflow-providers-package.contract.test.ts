@@ -51,6 +51,7 @@ describe("Workflow providers production package policy", () => {
     expect(inputs).toContain("packages/model-ports/src/provider/snapshot-id.ts");
     expect(inputs.some((path) => path.includes("node_modules"))).toBe(false);
     const forbiddenInputs = new Set([
+      "packages/agent-contracts/src/creation-output-failure.ts",
       "packages/contracts/src/index.ts",
       "packages/contracts/src/ipc.ts",
       "packages/contracts/src/utility.ts",

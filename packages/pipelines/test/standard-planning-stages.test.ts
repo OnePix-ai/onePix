@@ -386,6 +386,36 @@ describe("Standard planning stages", () => {
     expect(context.visual_prompts).toEqual(["first visual", "second visual"]);
   });
 
+  it("plans a video with default prompt bounds when the normalized request omits them", async () => {
+    const prompt = "A cartoon dancer in a bright studio moves left and right with smooth full body steps while the steady camera shows the entire clean stage under soft lighting with clear colors and continuous motion";
+    const fixture = planningFixture({
+      template_category: "video",
+      n_scenes: 1,
+      generatedNarrations: ["A dancer moves."],
+      generatedVisualPrompts: [prompt],
+    });
+    let context = await setupEnvironment({
+      ...fixture.input,
+      authoring: { schema_version: 1, narration: false, visual_kind: "video" },
+      speech: null,
+      visual: { ...visualSelection, model_id: "video-reviewed" },
+    }, fixture.services, signal, fixture.runtime);
+    context = await generateContent(context, fixture.services, signal);
+    context = await determineTitle(context, fixture.services, signal);
+    context = await planVisuals(context, fixture.services, signal);
+
+    expect(context.visual_prompts).toEqual([prompt]);
+    expect(fixture.calls.visualPrompts).toEqual([{
+      task_id: taskId,
+      category: "video",
+      max_words: 60,
+      min_words: 30,
+      narrations: ["A dancer moves."],
+      selection: textSelection,
+      source_text: "A short source.",
+    }]);
+  });
+
   it("keeps obsolete template prefixes out of authored provider prompts", async () => {
     const prefixed = planningFixture({ visual_prefix: "Immutable: " });
     const unprefixed = planningFixture({ visual_prefix: "Clean: " });

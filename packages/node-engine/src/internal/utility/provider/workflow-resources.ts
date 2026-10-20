@@ -7,6 +7,8 @@ import {
   artifactRecordSchema,
   artifactRefSchema,
   relativeArtifactPathSchema,
+  type ArtifactRecord,
+  type ArtifactRef,
 } from "@onepix/domain";
 import {
   intendedArtifactSchema,
@@ -19,6 +21,7 @@ import {
   MediaProcessSupervisor,
   NodeDownloadHttpPort,
   VerifiedDownloadAdapter,
+  MAX_SPEECH_AUDIO_BYTES,
   type DownloadDnsResolver,
   type DownloadImageDecodeContext,
   type DownloadHttpPort,
@@ -50,6 +53,7 @@ import {
 import type {
   UtilityDirectMediaOutputRetriever,
 } from "./direct-media-resources.js";
+import type {StandardArtifactManifestRegistry} from "../standard/media-service.js";
 
 const MAX_WORKFLOW_RESOURCE_BYTES = 64 * 1024 * 1024;
 
@@ -69,7 +73,8 @@ export interface UtilityTaskResourceStorePort {
 }
 
 export interface ComfyUiWorkflowResultMaterializerOptions {
-  readonly artifactStore: Pick<ArtifactStore, "put">;
+  readonly artifactStore: Pick<ArtifactStore, "put"> & Partial<WorkflowArtifactReadStore>;
+  readonly artifactManifest?: Pick<StandardArtifactManifestRegistry,"bind">;
   readonly ids: {
     nextArtifactId(): string;
   };
@@ -88,6 +93,8 @@ export interface RunningHubProviderOutputDownloader {
 }
 
 export interface RunningHubWorkflowResultMaterializerOptions {
+  readonly artifactStore?: WorkflowArtifactReadStore;
+  readonly artifactManifest?: Pick<StandardArtifactManifestRegistry,"bind">;
   readonly createDownloader: (context: {
     readonly correlationId: string;
     readonly signal: AbortSignal;
@@ -295,6 +302,7 @@ export function createVerifiedProviderOutputDownloaderFactory(
 export function createRunningHubWorkflowResultMaterializer(
   options: RunningHubWorkflowResultMaterializerOptions,
 ): WorkflowResultMaterializer {
+  const publish=createWorkflowArtifactPublication(options.artifactStore,options.artifactManifest);
   return Object.freeze({
     async materialize(
       input: Parameters<WorkflowResultMaterializer["materialize"]>[0],
@@ -302,7 +310,7 @@ export function createRunningHubWorkflowResultMaterializer(
     ) {
       if (!(signal instanceof AbortSignal) || signal.aborted) throw abortReason(signal);
       const taskId = generationTaskIdSchema.parse(input.task_id);
-      extensionForMime(input.content_type, input.kind);
+      const extension=extensionForMime(input.content_type, input.kind);
       if (typeof input.url !== "string" || input.url.length < 1 || input.url.length > 4_096) {
         throw new TypeError("RunningHub output URL is invalid");
       }
@@ -335,6 +343,7 @@ export function createRunningHubWorkflowResultMaterializer(
       }
       const artifact = generationArtifactRefSchema.parse(artifactValue);
       assertArtifactMatchesOutput(artifact, output);
+      await publish?.(artifact,`media/${artifact.id}.${extension}`,signal);
       return artifact;
     },
   });
@@ -365,6 +374,7 @@ function runningHubOutputRejected(correlationId: string): ProviderOperationError
 export function createComfyUiWorkflowResultMaterializer(
   options: ComfyUiWorkflowResultMaterializerOptions,
 ): ComfyUiWorkflowResultMaterializer {
+  const publish=createWorkflowArtifactPublication(options.artifactStore,options.artifactManifest);
   return Object.freeze({
     async materialize(
       input: Parameters<ComfyUiWorkflowResultMaterializer["materialize"]>[0],
@@ -409,9 +419,39 @@ export function createComfyUiWorkflowResultMaterializer(
         record.size !== bytes.byteLength ||
         record.task_id !== taskId
       ) throw new TypeError("ComfyUI artifact publication is invalid");
-      return artifactRefSchema.parse({ ...artifact, digest });
+      const published=artifactRefSchema.parse({ ...artifact, digest });
+      await publish?.(published,path,signal,record);
+      return published;
     },
   });
+}
+
+type WorkflowArtifactReadStore=Pick<ArtifactStore,"list"|"get"|"getVerified">;
+
+/** A raw workflow output is bound only to its exact current native publication. */
+function createWorkflowArtifactPublication(
+  store:Partial<WorkflowArtifactReadStore>|undefined,
+  manifest:Pick<StandardArtifactManifestRegistry,"bind">|undefined,
+){
+  if(manifest===undefined)return undefined;
+  if(!store||typeof store.list!=="function"||typeof store.get!=="function"||
+    store.getVerified!==undefined&&typeof store.getVerified!=="function"||
+    !manifest||typeof manifest.bind!=="function")throw new TypeError("Workflow artifact publication dependencies are invalid");
+  const list=store.list,get=store.get,getVerified=store.getVerified,bind=manifest.bind;
+  return async(artifact:ArtifactRef,path:string,signal:AbortSignal,expected?:ArtifactRecord)=>{
+    if(signal.aborted)throw abortReason(signal);
+    const records=(await list.call(store,artifact.task_id)).map(record=>artifactRecordSchema.parse(record));
+    if(signal.aborted)throw abortReason(signal);
+    const matches=records.filter(record=>record.path===path),record=matches[0];
+    if(matches.length!==1||!record||record.task_id!==artifact.task_id||record.kind!==artifact.kind||
+      record.sha256!==artifact.digest||record.size<=0||record.size>(artifact.kind==="audio"?MAX_SPEECH_AUDIO_BYTES:mediaLimits.downloadBytes)||
+      expected!==undefined&&JSON.stringify(record)!==JSON.stringify(expected))throw new TypeError("Workflow artifact publication is invalid");
+    const bytes=getVerified?await getVerified.call(store,record):await get.call(store,artifact.task_id,record.path);
+    if(signal.aborted)throw abortReason(signal);
+    if(!(bytes instanceof Uint8Array)||bytes.byteLength!==record.size||
+      createHash("sha256").update(bytes).digest("hex")!==artifact.digest)throw new TypeError("Workflow artifact publication is invalid");
+    bind.call(manifest,artifact,record);
+  };
 }
 
 export function createUtilityWorkflowResourceResolver(

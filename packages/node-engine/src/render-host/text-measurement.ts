@@ -36,47 +36,83 @@ export function measureTextFields(
     if (matches.length !== 1 || !(element instanceof HTMLElement) || element.textContent !== parameters[field]) {
       throw new TypeError("Measured text field must have exactly one unchanged bound target");
     }
-    const content = element.textContent;
-    const style = getComputedStyle(element);
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const bounds = [...range.getClientRects()].map(rectangle);
-    if (bounds.length > 256) throw new TypeError("Measured text exceeds the layout evidence limit");
-    const box = rectangle(element.getBoundingClientRect());
-    let visible = bounds.some((rect) => rect.width > 0 && rect.height > 0);
-    let overflow = bounds.some((rect) => outside(rect, { x: 0, y: 0, ...canvas }, true, true));
-    for (let owner: HTMLElement | null = element; owner !== null; owner = owner.parentElement) {
-      const computed = getComputedStyle(owner);
-      if (computed.display === "none" || computed.visibility !== "visible" ||
-          computed.contentVisibility === "hidden" || Number(computed.opacity) === 0) {
-        visible = false;
+    const measure = () => measureTextField(element, field, canvas);
+    let measured = measure();
+    const fitPolicy = element.getAttribute("data-onepix-fit");
+    if (fitPolicy !== null) {
+      const minSize = Number(element.getAttribute("data-onepix-fit-min-size"));
+      const maxLines = Number(element.getAttribute("data-onepix-fit-max-lines"));
+      const originalSize = measured.font.size_px;
+      // This policy belongs to controlled caption planes, and can only reduce
+      // their glyph size within the compiler's bounded readable range.
+      if (field !== "caption" || fitPolicy !== "caption-font-1" ||
+          !Number.isInteger(originalSize) || originalSize < 1 || originalSize > 256 ||
+          !Number.isInteger(minSize) || minSize < Math.min(originalSize, Math.max(Math.ceil(originalSize / 2), Math.ceil(24 * canvas.width / 1080))) || minSize > originalSize ||
+          !Number.isInteger(maxLines) || maxLines < 1 || maxLines > 8) {
+        throw new TypeError("Measured caption fit policy is invalid");
       }
-      const clipsX = clips(computed.overflowX);
-      const clipsY = clips(computed.overflowY);
-      if (clipsX || clipsY) {
-        const frame = rectangle(owner.getBoundingClientRect());
-        // client geometry excludes borders and scrollbars from the clipping area.
-        const clip = {
-          x: frame.x + owner.clientLeft, y: frame.y + owner.clientTop,
-          width: owner.clientWidth, height: owner.clientHeight,
-        };
-        if (bounds.some((rect) => outside(rect, clip, clipsX, clipsY))) overflow = true;
+      for (let size = originalSize - 1; size >= minSize && (measured.overflow || lineCount(measured.bounds) > maxLines); size -= 1) {
+        element.style.fontSize = `${size}px`;
+        measured = measure();
       }
     }
-    return {
-      field, content, bounds, box,
-      font: {
-        family: style.fontFamily,
-        size_px: Number.parseFloat(style.fontSize),
-        weight: style.fontWeight,
-        // Loaded CSS faces are observed here; fallback glyph coverage is not inferred.
-        ready: document.fonts.status === "loaded" && document.fonts.check(
-          style.font || `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`, content,
-        ),
-      },
-      visible, overflow,
-    };
+    return measured;
   });
+}
+
+function lineCount(bounds: RenderTextMeasurement["bounds"]): number {
+  const rows: RenderTextMeasurement["box"][] = [];
+  for (const rect of bounds.filter(rect => rect.height > 0)) {
+    if (!rows.some(row => Math.abs(row.y - rect.y) <= 1 && Math.abs(row.height - rect.height) <= 1)) rows.push(rect);
+  }
+  return rows.length;
+}
+
+function measureTextField(
+  element: HTMLElement,
+  field: string,
+  canvas: { readonly width: number; readonly height: number },
+): RenderTextMeasurement {
+  const content = element.textContent ?? "";
+  const style = getComputedStyle(element);
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  const bounds = [...range.getClientRects()].map(rectangle);
+  if (bounds.length > 256) throw new TypeError("Measured text exceeds the layout evidence limit");
+  const box = rectangle(element.getBoundingClientRect());
+  let visible = bounds.some((rect) => rect.width > 0 && rect.height > 0);
+  let overflow = bounds.some((rect) => outside(rect, { x: 0, y: 0, ...canvas }, true, true));
+  for (let owner: HTMLElement | null = element; owner !== null; owner = owner.parentElement) {
+    const computed = getComputedStyle(owner);
+    if (computed.display === "none" || computed.visibility !== "visible" ||
+        computed.contentVisibility === "hidden" || Number(computed.opacity) === 0) {
+      visible = false;
+    }
+    const clipsX = clips(computed.overflowX);
+    const clipsY = clips(computed.overflowY);
+    if (clipsX || clipsY) {
+      const frame = rectangle(owner.getBoundingClientRect());
+      // client geometry excludes borders and scrollbars from the clipping area.
+      const clip = {
+        x: frame.x + owner.clientLeft, y: frame.y + owner.clientTop,
+        width: owner.clientWidth, height: owner.clientHeight,
+      };
+      if (bounds.some((rect) => outside(rect, clip, clipsX, clipsY))) overflow = true;
+    }
+  }
+  return {
+    field, content, bounds, box,
+    font: {
+      family: style.fontFamily,
+      size_px: Number.parseFloat(style.fontSize),
+      weight: style.fontWeight,
+      // Loaded CSS faces are observed here; fallback glyph coverage is not inferred.
+      ready: document.fonts.status === "loaded" && document.fonts.check(
+        style.font || `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`, content,
+      ),
+    },
+    visible, overflow,
+  };
 }
 
 function rectangle(rect: DOMRect): RenderTextMeasurement["box"] {

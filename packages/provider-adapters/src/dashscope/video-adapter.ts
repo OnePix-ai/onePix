@@ -116,6 +116,7 @@ export interface DashScopeVideoAdapterDependencies {
   ) => Promise<AsyncDirectMediaFailureObservation>;
   readonly poll_interval_ms: number;
   readonly recovery?: DirectMediaTaskRecovery;
+  readonly recovery_cancel_mode?: "local-only";
   readonly resources: DirectMediaResourceResolver;
   readonly sleeper: AsyncDirectMediaRetry["sleeper"];
   readonly snapshot: ProviderConfigSnapshot;
@@ -190,6 +191,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       ? await this.#requestBody(request, parameters, signal, deadlineAtMs)
       : undefined;
     const materialized = await executeAsyncDirectMedia<DashScopeVideoProviderResult>({
+      ...(recovery !== undefined && this.#dependencies.recovery_cancel_mode === "local-only" ? { local_cancel_only: true as const } : {}),
       execution: recovery === undefined ? {
         bind_input: (accepted) => ({
           credential_ref: this.#profile.credential_ref!,

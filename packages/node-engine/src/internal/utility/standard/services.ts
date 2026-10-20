@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {speechArtifactRecordCandidates} from "../speech/artifact-record.js";
 import { mkdir } from "node:fs/promises";
 
 import type {
@@ -709,8 +710,9 @@ function createAssets(dependencies: {
       const artifact = artifactRefSchema.parse(result.artifact);
       const records=(await awaitAbortable(dependencies.artifactStore.list(artifact.task_id),signal)).map(record=>artifactRecordSchema.parse(record));
       const identity=(record:ArtifactRecord)=>JSON.stringify(record),previous=new Set(before.map(identity));
-      const matches=records.filter(record=>record.task_id===artifact.task_id&&record.kind===artifact.kind&&record.sha256===artifact.digest),fresh=matches.filter(record=>!previous.has(identity(record))),bound=dependencies.artifactManifest.resolve(artifact);
-      const observed=fresh.length===1&&(!bound||identity(fresh[0]!)===identity(bound))?fresh[0]:fresh.length===0&&bound&&matches.some(record=>identity(record)===identity(bound))?bound:undefined;
+      const matches=speechArtifactRecordCandidates(records,artifact,result.format),fresh=matches.filter(record=>!previous.has(identity(record))),bound=dependencies.artifactManifest.resolve(artifact);
+      const restored=dependencies.artifactManifest.consumeRestoredProviderResult(providerResult,artifact);
+      const observed=fresh.length===1&&(!bound||identity(fresh[0]!)===identity(bound))?fresh[0]:fresh.length===0&&restored&&matches.length===1&&identity(matches[0]!)===identity(restored)?restored:undefined;
       if(!observed)throw new TypeError("Artifact manifest correlation failed");
       const record = await exactArtifactRecord(dependencies.artifactStore,artifact,signal,observed.path);
       dependencies.artifactManifest.bind(artifact, record);

@@ -153,3 +153,14 @@ it("never refunds an original unknown time reservation after journal restoration
  expect(head.continuation!.execution_time!.charged_ms).toBe(60);
  expect(()=>reduceCreationJournal(head,event(4,{type:"execution.time.settle",...run,call_event_id:"event:1",elapsed_ms:0}))).toThrow();
 });
+
+it("binds a corrective retry's safe feedback to its active received request", () => {
+  const head = reduceCreationJournal(reduceCreationJournal(undefined, start), request(1));
+  const retry = { type: "model.retry", continuation_id: "run:1", request_event_id: "event:1", reason: "Correct received output", output_repair: { message_event_id: "user:1", context_digest: "a".repeat(64), trusted_sequence: 0, feedback: { schema_version: 1, failed_request_event_id: "wrong:request", issues: [{ code: "invalid_type", path: ["document", "revision"] }] } } };
+  expect(() => reduceCreationJournal(head, event(2, retry))).toThrow();
+  const corrected = reduceCreationJournal(head, event(2, { ...retry, output_repair: { ...retry.output_repair, feedback: { ...retry.output_repair.feedback, failed_request_event_id: "event:1" } } }));
+  expect(corrected.continuation).toMatchObject({ model_calls: 1 });
+  expect(corrected.continuation!.active_request).toBeUndefined();
+  const failed = reduceCreationJournal(head, event(2, { type: "model.failure", continuation_id: "run:1", request_event_id: "event:1", message: "Invalid" }));
+  expect(() => reduceCreationJournal(failed, event(3, { ...retry, output_repair: { ...retry.output_repair, feedback: { ...retry.output_repair.feedback, failed_request_event_id: "event:1" } } }))).toThrow();
+});

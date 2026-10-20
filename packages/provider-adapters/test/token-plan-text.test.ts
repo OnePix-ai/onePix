@@ -314,6 +314,35 @@ describe("Token Plan Text adapter", () => {
       });
   });
 
+  it.each(["text", "json"] as const)("accepts documented null audio and tool fields in a %s reply", async response_format => {
+    // Alibaba's Chat response may explicitly include these absent modalities.
+    // https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions/
+    const response = structuredClone(fixture.standard) as Record<string, any>;
+    response.choices[0].message = {
+      role: "assistant", content: response_format === "json" ? '{"ready":true}' : "Token Plan ready.",
+      audio: null, function_call: null, tool_calls: null,
+    };
+    const { adapter } = adapterFor(response);
+    await expect(adapter.generate({ ...REQUEST, response_format }, new AbortController().signal))
+      .resolves.toEqual({
+        adapter: { id: "aliyun-token-plan", version: "1.0.0" }, diagnostics: [], response_format,
+        response: response_format === "json" ? { ready: true } : "Token Plan ready.",
+        usage: { input_tokens: 6, output_tokens: 4, total_tokens: 10 },
+      });
+  });
+
+  it.each([
+    ["audio", { data: "unrequested audio" }],
+    ["function_call", { name: "unrequested", arguments: "{}" }],
+    ["tool_calls", [{ id: "unrequested", type: "function", function: { name: "execute", arguments: "{}" } }]],
+  ])("rejects non-null %s data in a text-only reply", async (field, value) => {
+    const response = structuredClone(fixture.standard) as Record<string, any>;
+    response.choices[0].message[field as string] = value;
+    const { adapter } = adapterFor(response);
+    await expect(adapter.generate(REQUEST, new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
+  });
+
   it("reports an unsupported JSON selection as a configure failure before dispatch", async () => {
     const selected = { ...MODEL, model_id: "auto", output_modalities: ["text" as const] };
     const profile = { ...PROFILE, models: [selected] };

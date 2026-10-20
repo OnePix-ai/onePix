@@ -1,4 +1,4 @@
-import type { PipelineStepRuntime } from "@onepix/application";
+import type { JsonObject, PipelineStepRuntime } from "@onepix/application";
 import { standardContextSchema, type StandardContextV1 } from "../contracts.js";
 import type { StandardServices } from "../services.js";
 import { standardAuthoredWork } from "../authored-work.js";
@@ -7,8 +7,10 @@ import { parseStandardProducedContext, parseStandardPostProducedContext } from "
 const failure = Object.freeze({ code: "WORKFLOW_FAILED" as const, message: "Standard post-production failed", retryable: false });
 export async function postProduction(value: StandardContextV1, services: StandardServices, signal: AbortSignal, runtime: PipelineStepRuntime): Promise<StandardContextV1> {
   try {
-    const context = parseStandardProducedContext(value, runtime, failure);
+    const produced = parseStandardProducedContext(value, runtime, failure);
     if (!services.composition) throw Error("Standard requires original-owner common composition service");
+    const timing = await services.composition.resolveFinalTiming?.({ task_id: produced.task_id, pipeline_id: "standard", context: produced as unknown as JsonObject }, signal);
+    const context = standardContextSchema.parse({ ...produced, ...(timing ? { final_timing: timing } : {}) });
     const document = standardAuthoredWork(context);
     const final = await services.composition.compose({ task_id: context.task_id, pipeline_id: "standard", context, document }, signal);
     await runtime.emitProgress(1);

@@ -86,6 +86,8 @@ export type AsyncDirectMediaFailureObservation = Extract<
 >;
 
 export interface AsyncDirectMediaRequest<Result> {
+  /** Observation of an accepted job never remotely cancels or detaches its receipt. */
+  readonly local_cancel_only?: true;
   readonly execution: AsyncDirectMediaExecution;
   readonly failure_context: AsyncDirectMediaFailureContext;
   readonly materialize: (

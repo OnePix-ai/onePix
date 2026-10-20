@@ -531,7 +531,7 @@ describe("Speech providers offline runtime integration", () => {
     });
     const records = await artifactStore.list(taskComfy);
     const published = records.find(({ sha256 }) => sha256 === result.artifact.digest);
-    expect(published?.path).toBe(`speech/${result.artifact.digest}.wav`);
+    expect(published?.path).toBe(`speech/${result.artifact.id}.wav`);
     expect(await artifactStore.get(taskComfy, published!.path)).toEqual(
       expect.objectContaining({ byteLength: expect.any(Number) }),
     );

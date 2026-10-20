@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   appendFile,
   cp,
+  lstat,
   mkdtemp,
   mkdir,
   open,
@@ -449,6 +450,73 @@ async function removeArchiveFixture(fixture: ArchiveFixture): Promise<void> {
     rm(fixture.fixtureRoot, { force: true, recursive: true }),
     rm(fixture.archiveSource, { force: true, recursive: true }),
   ]);
+}
+
+async function documentRuntimeDigestDiagnostic(sourceRoot: string, packagedRoot: string) {
+  type FileDiagnostic = {
+    path: string;
+    bytes?: number;
+    sha256?: string;
+    stat?: { size: number; mtimeMs: number; ctimeMs: number; ino: number; dev: number; mode: number; nlink: number };
+    error?: string;
+  };
+  const inspectFile = async (path: string, maxBytes: number): Promise<{ report: FileDiagnostic; content?: Buffer }> => {
+    const report: FileDiagnostic = { path };
+    try {
+      const metadata = await lstat(path);
+      report.stat = {
+        size: metadata.size, mtimeMs: metadata.mtimeMs, ctimeMs: metadata.ctimeMs,
+        ino: metadata.ino, dev: metadata.dev, mode: metadata.mode, nlink: metadata.nlink,
+      };
+      if (!metadata.isFile() || await realpath(path) !== resolve(path) || metadata.size > maxBytes) {
+        report.error = "not_regular_physical_file_or_exceeds_bound";
+        return { report };
+      }
+      const content = await readFile(path);
+      report.bytes = content.length;
+      report.sha256 = createHash("sha256").update(content).digest("hex");
+      return { report, content };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      report.error = typeof code === "string" && /^[A-Z0-9_]+$/u.test(code) ? code : "unreadable";
+      return { report };
+    }
+  };
+  const inspect = async (root: string) => {
+    const manifest = await inspectFile(join(root, "manifest.json"), 1024 * 1024);
+    const files: { path: string; expected: { bytes: number; sha256: string }; actual: FileDiagnostic; matches: boolean }[] = [];
+    let error: string | undefined;
+    try {
+      const parsed = JSON.parse(manifest.content?.toString("utf8") ?? "") as { files?: unknown };
+      if (!Array.isArray(parsed.files) || parsed.files.length > 1024) throw new Error();
+      let remainingBytes = 256 * 1024 * 1024;
+      for (const value of parsed.files) {
+        const file = value as { path?: unknown; bytes?: unknown; sha256?: unknown } | null;
+        if (!file || typeof file.path !== "string" ||
+          !/^[A-Za-z0-9_.@+-]+(?:\/[A-Za-z0-9_.@+-]+)*$/u.test(file.path) ||
+          file.path.split("/").some((part) => part === "." || part === "..") ||
+          typeof file.bytes !== "number" || !Number.isSafeInteger(file.bytes) || file.bytes <= 0 ||
+          typeof file.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(file.sha256)) throw new Error();
+        const actual = (await inspectFile(join(root, file.path), Math.min(100 * 1024 * 1024, remainingBytes))).report;
+        remainingBytes -= actual.stat?.size ?? 0;
+        files.push({
+          path: file.path, expected: { bytes: file.bytes, sha256: file.sha256 }, actual,
+          matches: actual.bytes === file.bytes && actual.sha256 === file.sha256,
+        });
+        if (remainingBytes < 0) throw new Error();
+      }
+    } catch {
+      error = "manifest_unreadable_invalid_or_exceeds_bound";
+    }
+    return { root, manifest: manifest.report, files, ...(error ? { error } : {}) };
+  };
+  const source = await inspect(sourceRoot);
+  const packaged = await inspect(packagedRoot);
+  return {
+    source, packaged,
+    manifestsMatch: source.manifest.sha256 !== undefined &&
+      source.manifest.bytes === packaged.manifest.bytes && source.manifest.sha256 === packaged.manifest.sha256,
+  };
 }
 
 async function createAgentSkillTreeFixture(): Promise<AgentSkillTreeFixture> {
@@ -2612,8 +2680,39 @@ ${cleanupScript}
     }
   }, 60_000);
 
+  it("reports document runtime digest mismatches without printing file contents", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-runtime-digest-diagnostic-")));
+    const sourceRoot = join(root, "source");
+    const packagedRoot = join(root, "packaged");
+    try {
+      await mkdir(sourceRoot);
+      await writeFile(join(sourceRoot, "worker.js"), "abc");
+      await writeFile(join(sourceRoot, "manifest.json"), JSON.stringify({
+        files: [{
+          path: "worker.js",
+          bytes: 3,
+          sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        }],
+      }));
+      await cp(sourceRoot, packagedRoot, { recursive: true });
+      await writeFile(join(packagedRoot, "worker.js"), "abd");
+
+      const diagnostic = await documentRuntimeDigestDiagnostic(sourceRoot, packagedRoot);
+      expect(diagnostic).toMatchObject({
+        manifestsMatch: true,
+        source: { files: [{ path: "worker.js", matches: true, actual: { bytes: 3 } }] },
+        packaged: { files: [{ path: "worker.js", matches: false, actual: { bytes: 3 } }] },
+      });
+      expect(JSON.stringify(diagnostic)).not.toContain('"abc"');
+      expect(JSON.stringify(diagnostic)).not.toContain('"abd"');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("ignores parent-directory text inside JavaScript comments", async () => {
     const fixture = await createArchiveFixture();
+    let retainFixture = false;
     try {
       await installArchiveMainChunk(fixture, [
         "/**",
@@ -2623,13 +2722,27 @@ ${cleanupScript}
         "export {};",
       ].join("\n"));
 
-      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
-        cwd: repositoryRoot,
-      })).resolves.toMatchObject({
-        stdout: expect.stringContaining("Verified 1 app.asar archive"),
-      });
+      try {
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).resolves.toMatchObject({
+          stdout: expect.stringContaining("Verified 1 app.asar archive"),
+        });
+      } catch (error) {
+        retainFixture = true;
+        console.error("Retained package comment fixture:", fixture);
+        try {
+          console.error(JSON.stringify(await documentRuntimeDigestDiagnostic(
+            join(repositoryRoot, "apps", "desktop", "out", "document-runtime"),
+            join(packagedResourcesRoot(fixture.fixtureRoot), "document-runtime"),
+          ), null, 2));
+        } catch {
+          console.error("Document runtime digest diagnostic unavailable; fixture retained.");
+        }
+        throw error;
+      }
     } finally {
-      await removeArchiveFixture(fixture);
+      if (!retainFixture) await removeArchiveFixture(fixture);
     }
   }, 60_000);
 

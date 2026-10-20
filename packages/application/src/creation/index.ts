@@ -66,6 +66,7 @@ export { productionPhasePolicySchema, defaultProductionPhasePolicy, productionPh
 export { CreationProductionPhaseReviewService, creationProductionPhaseProofSchema, creationProductionPhasePublicationSchema, type CreationProductionPhaseProof, type CreationProductionPhaseAuthority,creationProductionPhaseDerivationSchema,type CreationProductionPhaseDerivation } from "./production-phase-review.js";
 
 export { deriveProductionDocument } from "./production-document.js";
+export { finalProductionTimingSchema, finalProductionTimingContext, deriveFinalProductionClock, type FinalProductionTimingV1, type FinalProductionClock } from "./final-production-timing.js";
 
 export { validateProductionProjection, buildProductionPlan, productionPlanSchema, type ProductionPlan } from "./production-plan.js";
 export {creationWorkSourceSelectorSchema,type CreationWorkSourceSelector,creationArtifactSourceSelectionSchema,assertOriginalCreationSourceTarget,type CreationArtifactSourceSelection} from "./creation-artifact-source.js";
@@ -75,3 +76,5 @@ export {phaseFeedbackStoryboardProofSchema,type PhaseFeedbackStoryboardProof,typ
 export {continuityGenerationOutcomeSchema,type ContinuityGenerationOutcome,continuityGenerationSourceSchema,continuitySourceSelectors,validateContinuityPreparation,type ContinuityGenerationSource} from "./continuity-generation.js";
 
 export {creationRepairChangeSchema,deriveCreationRepairDocument,type CreationRepairChange} from "./repair-document.js";
+
+export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLocalCompositionRepair,validateLocalCompositionRepair,type LocalCompositionRepairV1} from "./local-composition-repair.js";

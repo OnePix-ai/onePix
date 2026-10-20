@@ -1,8 +1,19 @@
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+
+const namespaceReadBoundary = vi.hoisted(() => ({
+  beforeDirectoryLstat: undefined as undefined | ((path: string) => Promise<void>),
+}));
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, lstat: async (...args: Parameters<typeof actual.lstat>) => {
+    await namespaceReadBoundary.beforeDirectoryLstat?.(String(args[0]));
+    return actual.lstat(...args);
+  } };
+});
 import { z } from "zod";
 import { systemResourceBindingSchema, unwrapResource, type SystemResourceAvailability } from "@onepix/application";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
@@ -38,6 +49,24 @@ function gate() {
   const promise = new Promise<void>(done => { resolve = done; });
   return { promise, resolve };
 }
+function interleaveNamespaceEntry(directory: string, mutate: () => Promise<void>) {
+  const original = atomic.DirectoryGuard.prototype.assertStable;
+  let armed = false, mutated = false;
+  const observer = vi.spyOn(atomic.DirectoryGuard.prototype, "assertStable").mockImplementation(function (this: atomic.DirectoryGuard, allowEntryChurn = false) {
+    if (!armed && this.identityToken().realPath === directory) {
+      armed = true;
+      // Keep the real fstat snapshot, then mutate before the pathname lstat.
+      namespaceReadBoundary.beforeDirectoryLstat = async target => {
+        if (target !== directory) return;
+        namespaceReadBoundary.beforeDirectoryLstat = undefined;
+        await mutate();
+        mutated = true;
+      };
+    }
+    return original.call(this, allowEntryChurn);
+  });
+  return { didRun: () => mutated, restore: () => { namespaceReadBoundary.beforeDirectoryLstat = undefined; observer.mockRestore(); } };
+}
 function observeEnsures() {
   const original = atomic.ensureTasksRoot;
   const calls: { path: string; elapsed_ms: number; outcome: "ok" | "error" }[] = [];
@@ -53,6 +82,7 @@ function observeEnsures() {
   return { calls, restore: () => spy.mockRestore() };
 }
 afterEach(() => {
+  namespaceReadBoundary.beforeDirectoryLstat = undefined;
   vi.restoreAllMocks();
   configureAgentRecordLeasePort(testRecordLeasePort);
 });
@@ -81,6 +111,42 @@ const ownerReads: readonly {
   { label: "source owner", namespace: "pipeline-source-materializations-v1", key: "owner", read: path => new FilePipelineSourceStore(path).get("owner") },
   { label: "terminal owner", namespace: "pipeline-terminal-captures-v1", key: "owner", read: path => new FilePipelineTerminalStore(path).get("owner") },
 ];
+
+it.each(["admit", "lookup"] as const)("discovers an existing style budget during legitimate directory entry churn for %s", async operation => {
+  const path = await root(), directory = join(path, "style-render-attempts-v1");
+  const store = new FileStyleRenderAttemptStore(path);
+  await store.admit(renderBudget);
+  const recordPath = join(directory, recordFileName(renderBudget.id)), originalBytes = await readFile(recordPath), before = await lstat(directory);
+  const boundary = interleaveNamespaceEntry(directory, () => mkdir(join(directory, "concurrent-publication")));
+  try {
+    if (operation === "admit") await expect(store.admit(renderBudget)).resolves.toEqual(renderBudget);
+    else await expect(store.lookup(renderBudget, "missing-plane", "b".repeat(64))).resolves.toBeUndefined();
+    expect(boundary.didRun()).toBe(true);
+    const after = await lstat(directory);
+    expect({ dev: after.dev, ino: after.ino }).toEqual({ dev: before.dev, ino: before.ino });
+    expect(await readFile(recordPath)).toEqual(originalBytes);
+    expect((await readdir(directory)).some(name => name.endsWith(".bad"))).toBe(false);
+  } finally { boundary.restore(); }
+});
+
+it.each(["replacement", "symlink"] as const)("rejects namespace %s during initial discovery while preserving both records", async replacement => {
+  const path = await root(), foreign = await root();
+  await seed(path); await seed(foreign);
+  const directory = join(path, namespace), foreignDirectory = join(foreign, namespace), retained = join(path, "retained-original");
+  const originalBytes = await readFile(originalPath(path)), foreignBytes = await readFile(originalPath(foreign));
+  const boundary = interleaveNamespaceEntry(directory, async () => {
+    await rename(directory, retained);
+    if (replacement === "replacement") await rename(foreignDirectory, directory);
+    else await symlink(foreignDirectory, directory, "dir");
+  });
+  try {
+    await expect(read(path)).rejects.toThrow();
+    expect(boundary.didRun()).toBe(true);
+    expect(await readFile(join(retained, recordFileName("owner")))).toEqual(originalBytes);
+    expect(await readFile(join(replacement === "replacement" ? directory : foreignDirectory, recordFileName("owner")))).toEqual(foreignBytes);
+    expect((await readdir(directory)).some(name => name.endsWith(".bad"))).toBe(false);
+  } finally { boundary.restore(); }
+});
 
 it.each(ownerReads)("does not create owner namespaces while reading missing $label", async owner => {
   for (const path of [await root(), join(await root(), "missing-root")]) {
@@ -111,13 +177,20 @@ it.each(ownerReads)("pins the original $label namespace across its quarantine sc
   await mkdir(directory); await mkdir(foreignDirectory);
   const bytes = Buffer.from("foreign directory bytes must remain unchanged");
   await writeFile(join(foreignDirectory, "foreign.json"), bytes);
-  const lookup = atomic.getExistingTasksRoot;
+  const open = atomic.DirectoryGuard.tryOpen;
   let replaced = false;
-  vi.spyOn(atomic, "getExistingTasksRoot").mockImplementation(async target => {
-    const original = await lookup(target);
+  vi.spyOn(atomic.DirectoryGuard, "tryOpen").mockImplementation(async (target, expected) => {
+    const original = await open(target, expected);
     if (target === directory && !replaced) {
-      expect(original).toBeDefined(); replaced = true;
-      await rename(directory, join(path, "saved-original")); await rename(foreignDirectory, directory);
+      expect(original).toBeDefined();
+      const close = original!.close.bind(original);
+      vi.spyOn(original!, "close").mockImplementation(async () => {
+        await close();
+        if (!replaced) {
+          replaced = true;
+          await rename(directory, join(path, "saved-original")); await rename(foreignDirectory, directory);
+        }
+      });
     }
     return original;
   });
@@ -198,9 +271,9 @@ it.each((["read", "list"] as const).flatMap(operation => (["before", "after"] as
 it.each(["read", "list", "reference"] as const)("rejects a missing %s when callback exit falls between lookup and the public return", async operation => {
   const path = await root(), outer = "creation-source-adoptions-v1";
   const releaseCallback = gate(), closing = gate(), releaseClose = gate();
-  const lookup = atomic.getExistingTasksRoot;
-  const observer = vi.spyOn(atomic, "getExistingTasksRoot").mockImplementation(async directory => {
-    const result = await lookup(directory);
+  const open = atomic.DirectoryGuard.tryOpen;
+  const observer = vi.spyOn(atomic.DirectoryGuard, "tryOpen").mockImplementation(async (directory, expected) => {
+    const result = await open(directory, expected);
     if (directory === join(path, namespace)) {
       expect(result).toBeUndefined();
       // Resolve the owner before the helper continuation. The helper's check runs

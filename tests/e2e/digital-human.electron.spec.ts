@@ -382,6 +382,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await selectRole(page, "character");
     await replaceText(page, "Narration", "A custom avatar narration.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 2);
     await selectGeneratedVersion(page, 2);
     expect(await terminalStatus(page)).toBe("Completed");
 
@@ -393,6 +394,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Narration", "");
     const textCallsBeforeGeneration = await operationCount(profilePath, "text.generate");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
+    await waitForInitializedTask(app, profilePath, 3);
     await selectGeneratedVersion(page, 3);
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await operationCount(profilePath, "text.generate"))

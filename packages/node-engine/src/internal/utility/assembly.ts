@@ -1,3 +1,4 @@
+import {createLocalProductionRecovery,createLocalProductionFence} from "./task-session/local-production-recovery.js";
 import {currentCreationIntent} from "./task-session/creation-intent.js";
 import {createDeferredFullPipelineCompositionPort} from "./composition/deferred-full-pipeline-port.js";
 import {PipelineRecipeOwner} from "./composition/pipeline-recipe-owner.js";
@@ -15,6 +16,7 @@ import {UtilityDocumentExtraction} from "./document-runtime.js";
 import {originalCreationAnalysisScope} from "./task-session/creation-analysis-authority.js";
 import {createUtilityAssetAnalysisTaskServiceFactory,verifyCreationAnalysis} from "./task-session/creation-asset-analysis.js";
 import {createCreationProviderAccounting} from "./task-session/creation-provider-accounting.js";
+import {createCreationProviderRecovery} from "./task-session/creation-provider-recovery.js";
 import { createCreatorSourceCommands, resolveCreationWorkspaceArtifact } from "./task-session/creation-source-adoption.js";
 import { NullMemoryStore } from "@onepix/memory";
 import type { BrowserResearchBridgeClient } from "./agent/browser-research-client.js";
@@ -439,6 +441,7 @@ const workflowSpeechFinalizer = createUtilityWorkflowSpeechFinalizer({
   artifactStore,
   ids: standardIds,
   processor: speechAudioProcessor,
+  resolveSourceArtifact:artifact=>artifactManifest.resolve(artifact),
 });
 const taskResourceResolver = {
   async resolve(reference: Parameters<TaskResourceStore["resolve"]>[0], signal: AbortSignal) {
@@ -467,6 +470,8 @@ const workflowBindings = new WorkflowTaskBindingStore(
   new FsWorkflowTaskBindingPersistence(tasksRoot, bindingCommitLease),
 );
 const runningHubMaterializer = createRunningHubWorkflowResultMaterializer({
+  artifactStore,
+  artifactManifest,
   createDownloader: createVerifiedProviderOutputDownloaderFactory({
     artifactStore,
     resolveRuntime: resolveFfmpegRuntime,
@@ -639,6 +644,7 @@ const providerHost = new UtilityProviderHost({
       return Object.freeze({
         materializer: createComfyUiWorkflowResultMaterializer({
           artifactStore,
+          artifactManifest,
           ids: standardIds,
           transport,
         }),
@@ -651,8 +657,10 @@ const providerHost = new UtilityProviderHost({
       publishUtilityWorkflowMappings(layout.root, mappings),
   },
 });
+const localProductionFence=createLocalProductionFence();
+const providerRecovery = createCreationProviderRecovery({entry:()=>creationEntry,providers:providerHost});
 const taskResourceUsageProviderHost = createTaskResourceUsageProviderHost({
-  accounting:createCreationProviderAccounting({entry:()=>creationEntry,resources:taskResourceStore}),
+  accounting:createCreationProviderAccounting({localProductionFence,entry:()=>creationEntry,resources:taskResourceStore,recovery:providerRecovery,originalArtifacts:{store:artifactStore,manifest:artifactManifest}}),
   host: providerHost,
   recorder: taskResourceUsageRecorder,
 });
@@ -997,7 +1005,7 @@ const execution = new UtilityPipelineExecutionAdapter({
   registry,
   resourceUsage: taskResourceUsageRecorder,
   services: standard.services,
-  taskRuns: taskStore,
+  taskRuns: taskStore,checkpoints:checkpointStore,
 });
 const taskEventPublisher = createUtilityTaskEventPublisher(utilityPort, clock);
 
@@ -1040,6 +1048,7 @@ const coordinator=new OwnedTaskCoordinator({ownership:executionOwnership,coordin
 const taskSessions = new FileTaskSessionStore(agentRoot);
 const creationEntry = new DesktopCreationEntry({ownership:executionOwnership,analysis:{verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
   analysisSnapshot:async()=>{const lease=providerHost.retainCurrent();try{return lease.snapshot;}finally{lease.release();}},root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);}},savedSnapshots:providerSnapshotStore,resources:{get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style){return creationResourceAccess.observe(taskSession,signal,style);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
+creationEntry.dependencies.providerRecovery = providerRecovery;
 if(fixtureCapabilities)appendFileSync(join(layout.cacheRoot,"product-entry-runtime-bindings.jsonl"),JSON.stringify({
   assembly_diagnostic_fixture:productEntryAssemblyDiagnostic!==undefined,
   composition_admit_only_fixture:productEntryAssemblyDiagnostic!==undefined&&process.env.ONEPIX_PRODUCT_ENTRY_ADMIT_ONLY==="1",
@@ -1065,7 +1074,7 @@ const systemStylePreparation = new DesktopSystemStylePreparation({
 });
 const systemKnowledgePreparation = new DesktopSystemKnowledgePreparation({root:agentRoot,sources:compositionSources,clock});
 const creationCompositionHost = createDesktopCompositionHost({
-  stylePreparation: systemStylePreparation, recipeBundles: bundleLoader,
+  manualMetadata:taskSessions,localProductionFence,nativeAdmission:()=>creationEntry.recoveryAdmission(),stylePreparation: systemStylePreparation, recipeBundles: bundleLoader,
   root: agentRoot, tasksRoot, utilityRoot: mediaRoot, tasks: taskStore, workspaces: taskWorkspaceStore,
   checkpoints: checkpointStore, admissions: creationEntry.admissions, sessions: creationEntry.sessions.store,
   artifacts: artifactStore, resources: taskResourceStore, runtime: bootstrapCompositionRuntime, runtimeResolver: resolveFfmpegRuntime,
@@ -1074,6 +1083,7 @@ const creationCompositionHost = createDesktopCompositionHost({
 });
 creationCompositionHostPort = creationCompositionHost.pipeline;
 fullPipelineCompositionPort = creationCompositionHost.fullPipeline;
+creationEntry.dependencies.localProductionRecovery=createLocalProductionRecovery({entry:()=>creationEntry,production:creationCompositionHost.fullPipeline,fence:localProductionFence});
 productionPhasePort = creationCompositionHost.productionPhase;
 creationEntry.dependencies.composition = productEntryCompletionDiagnostic?{verify:(parent,output,signal)=>productEntryCompletionDiagnostic.run("composition.verify",()=>creationCompositionHost.completed.verify(parent,output,signal),{task_id:parent.task_id})}:creationCompositionHost.completed;
 creationEntry.dependencies.quality = creationCompositionHost.quality;

@@ -102,14 +102,15 @@ export class DesktopCreationPhaseFeedback {
   await this.verifyProduction(parent,state,"live",signal);
  }
  /** Shared read-only fence for provider dispatch and original terminal adoption. */
- async verifyProduction(parent:import("@onepix/agent-contracts").CreationAdmissionV1,expected:CreationStateV1,mode:"live"|"terminal",signal:AbortSignal){
+ async verifyProduction(parent:import("@onepix/agent-contracts").CreationAdmissionV1,expected:CreationStateV1,mode:"live"|"terminal"|"recovery",signal:AbortSignal){
   const state=await this.options.phase.sessions.get(parent.task_session_id),phase=state?.production_phase;
   if(!state||!phase?.production||!phase.checkpoint||!same(state,expected))throw Error("production_phase_current_state_missing");
   const sealed=await readSealedProductionPlan(this.options.phase,parent.task_id,signal),{owner,plan}=sealed;
   const original=await this.options.phase.creationAuthority!.resolveProducerOwner(parent.operation_id,signal,mode==="terminal");
   const operation=state.operations.find(value=>value.id===parent.operation_id);
   if(!sealed.creation||!same(sealed.creation.state,state)||!same(original.parent,parent)||!same(plan.document,state.document)||plan.work.digest!==compositionDigest(state.document)||phase.proof.original_document_revision!==parent.document.revision||phase.proof.pipeline_operation_id!==parent.operation_id||!operation||operation.document_revision!==parent.document.revision||operation.cancel_requested_at||owner.checkpoint_digest!==compositionDigest(owner.checkpoint)||owner.document_digest!==compositionDigest(owner.document)||!same(owner.request,parent.request)||owner.snapshots.creation?.admission_digest!==compositionDigest(parent))throw Error("production_phase_sealed_authority_mismatch");
-  if(mode==="live"?original.run.status!=="running"||!["running","dispatched"].includes(operation.status):original.run.status!=="completed"||operation.status!=="succeeded"||operation.outcome?.status!=="succeeded")throw Error("production_phase_original_status_mismatch");
+  const validStatus=mode==="live"?original.run.status==="running"&&["running","dispatched"].includes(operation.status):mode==="recovery"?["failed","interrupted"].includes(original.run.status)&&["failed","unknown","running","dispatched"].includes(operation.status):original.run.status==="completed"&&operation.status==="succeeded"&&operation.outcome?.status==="succeeded";
+  if(!validStatus)throw Error("production_phase_original_status_mismatch");
   await verifyProductionResourceBindings(owner,parent.document,this.options.phase.stylePreparation?.verifyChoice?(style,active)=>this.options.phase.stylePreparation!.verifyChoice!(owner.run,owner.request,style,active):undefined,signal);
   const policy=productionPhasePolicySchema.parse(owner.request.input.production_phase),target_seal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:owner.request_digest,policy_digest:compositionDigest(policy),draft_digest:owner.document_digest,targets:productionPhaseTargets(owner.document)});
   const canonical=pipelineProductionDraft(owner.run.pipeline_id,owner.run.pipeline_id==="standard"?standardContextSchema.parse(owner.checkpoint.context):assetBasedContextSchema.parse(owner.checkpoint.context));
@@ -118,7 +119,7 @@ export class DesktopCreationPhaseFeedback {
   const prepared=productionPhaseResultSchema.parse(phase.checkpoint.context.production_preparation);
   const draft=JSON.parse(new TextDecoder().decode((await this.options.phase.resources.resolve(prepared.draft_ref,signal)).bytes)),assessment=JSON.parse(new TextDecoder().decode((await this.options.phase.resources.resolve(prepared.assessment_ref,signal)).bytes));
   if(!same(draft,owner.document)||assessment.kind!=="production-phase-assessment"||assessment.phase_id!==phase.proof.phase_id||assessment.owner_id!==owner.id||assessment.owner_digest!==compositionDigest(owner)||!same(assessment.target_seal,target_seal))throw Error("production_phase_original_evidence_changed");
-  if(prepared.status==="ready"&&!await this.verifyPreview(parent.task_session_id,phase.proof.prepared_document_revision,prepared.proxy,signal))throw Error("production_phase_original_preview_missing");
+  if(prepared.status==="ready"&&!await this.verifyPreview(parent.task_session_id,phase.proof.prepared_document_revision,prepared.proxy,signal,mode==="recovery"))throw Error("production_phase_original_preview_missing");
   for(const row of phase.derivations??[])await this.verifyDerivation(row.proof,state,signal);
   if(state.session.pending_review)throw Error("production_phase_current_confirmation_required");
   if(!canAdvanceCreationStage(state.session.execution_policy,"rough_cut",state.document.revision)){
@@ -138,7 +139,7 @@ export class DesktopCreationPhaseFeedback {
   if(!same(await this.options.phase.sessions.get(sessionId),expected))throw Error("phase_resume_current_state_changed");
  }
  /** Read-only membership is tied to the immutable producing work and actual native publication. */
- async verifyPreview(sessionId:import("@onepix/domain").TaskSessionId,revision:number,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<boolean>{
+ async verifyPreview(sessionId:import("@onepix/domain").TaskSessionId,revision:number,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal,acceptedRecovery=false):Promise<boolean>{
   signal.throwIfAborted();
   const state=await this.options.phase.sessions.get(sessionId),phase=state?.production_phase;
   if(!state||!phase?.checkpoint)return false;
@@ -151,7 +152,7 @@ export class DesktopCreationPhaseFeedback {
   if(!owner||owner.phase.kind!=="storyboard"||owner.run.origin.kind!=="creation"||owner.run.origin.task_session_id!==sessionId||!document||document.id!==state.document.id||document.revision!==revision||!same(document,owner.document)||compositionDigest(document)!==(derived?.proof.to.digest??phase.proof.prepared_document_digest)||compositionDigest(phase.checkpoint)!==phase.proof.checkpoint_digest)throw Error("phase_preview_producing_work_mismatch");
   if(derived)await this.verifyDerivation(derived.proof,state,signal);
   else if(prepared.status!=="ready"||prepared.owner_id!==owner.id||phase.proof.owner_digest!==compositionDigest(owner))throw Error("phase_preview_original_owner_mismatch");
-  const publication=await this.options.phase.composition.readStoryboardPublication(owner.id,signal);
+  const publication=acceptedRecovery?await this.options.phase.composition.readStoryboardPublication(owner.id,signal,"accepted-recovery"):await this.options.phase.composition.readStoryboardPublication(owner.id,signal);
   if(!same(publication.artifact,artifact)||!derived&&prepared.status==="ready"&&!same(publication.receipt_ref,prepared.receipt_ref))throw Error("phase_preview_publication_mismatch");
   return true;
  }

@@ -38,6 +38,7 @@ export function ResourceSettingsEditor({
   const [collection, setCollection] = useState<ResourceRevisionRef | undefined>(record && "collection" in record.body ? record.body.collection : selectedCollection);
   const [documentBase, setDocumentBase] = useState(record);
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
   const [loadingText, setLoadingText] = useState(kind === "document" && !!record);
   const [error, setError] = useState<string>();
   const [history, setHistory] = useState<ResourceRevisionRef[]>();
@@ -59,7 +60,8 @@ export function ResourceSettingsEditor({
     if ("collection" in record.body) setCollection(record.body.collection);
   };
   useEffect(() => {
-    if (!dirty) loadValues();
+    // A committed input event can precede this render's passive hydration.
+    if (!dirtyRef.current) loadValues();
   }, [record]);
   useEffect(() => {
     const epoch = ++generation.current;
@@ -103,6 +105,7 @@ export function ResourceSettingsEditor({
     };
   }, [api, documentBase]);
   const changed = (update: () => void) => {
+    dirtyRef.current = true;
     setDirty(true);
     update();
   };
@@ -149,6 +152,7 @@ export function ResourceSettingsEditor({
       return;
     }
     if (await mutate(scope, action)) {
+      dirtyRef.current = false;
       setDirty(false);
       onSaved();
     }
@@ -250,6 +254,7 @@ export function ResourceSettingsEditor({
     {kind === "document" ? <label>{t("knowledge.collections")}<select className="library-control" disabled={locked || busy} value={collection ? JSON.stringify(collection) : ""} onChange={event => changed(() => setCollection(event.currentTarget.value ? JSON.parse(event.currentTarget.value) : undefined))}><option value="">{t("resourceSettings.chooseCollection")}</option>{collection && !collections.some(item => JSON.stringify(item.descriptor.ref) === JSON.stringify(collection)) ? <option value={JSON.stringify(collection)}>{collection.id} @{collection.revision}</option> : null}{collections.map(item => <option key={JSON.stringify(item.descriptor.ref)} value={JSON.stringify(item.descriptor.ref)}>{item.descriptor.name} @{item.descriptor.ref.revision}</option>)}</select></label> : null}
     {error ? <p role="alert">{error}</p> : null}
     {dirty && record && base && (base.ref.digest !== record.descriptor.ref.digest || base.state_revision !== record.descriptor.state_revision) ? <div className="library-conflict" role="alert"><p>{t("resourceSettings.changed")}</p><button className="secondary-button library-control" type="button" onClick={() => setBase(record.descriptor)}>{t("memory.keepDraft")}</button><button className="secondary-button library-control" type="button" onClick={() => {
+        dirtyRef.current = false;
         setDirty(false);
         loadValues();
       }}>{t("memory.useCurrent")}</button></div> : null}

@@ -60,6 +60,30 @@ export interface StandardMediaServiceDependencies {
 
 export class StandardArtifactManifestRegistry {
   readonly #records = new Map<string, ArtifactRecord>();
+  readonly #restoredProviderResults = new WeakMap<object,{artifact:ArtifactRef;record:ArtifactRecord}>();
+
+  /** Issued only after the saved succeeded provider proof and durable bytes are authenticated. */
+  restoreProviderResult(output:object,artifactValue:ArtifactRef,recordValue:ArtifactRecord):void {
+    const artifact=artifactRefSchema.parse(artifactValue),record=artifactRecordSchema.parse(recordValue);
+    if(artifact.task_id!==record.task_id||artifact.kind!==record.kind||artifact.digest!==record.sha256)throw new TypeError("Artifact replay proof is invalid");
+    this.#restoredProviderResults.set(output,{artifact,record});
+  }
+
+  /** The accounting wrapper alone transfers a proof across its successful schema parse. */
+  transferRestoredProviderResult(from:unknown,to:unknown):void {
+    if(!from||typeof from!=="object")return;
+    const proof=this.#restoredProviderResults.get(from);if(!proof)return;
+    this.#restoredProviderResults.delete(from);
+    if(!to||typeof to!=="object"||refIdentity(artifactRefSchema.parse((to as {artifact?:unknown}).artifact))!==refIdentity(proof.artifact))throw new TypeError("Artifact replay transfer is invalid");
+    this.#restoredProviderResults.set(to,proof);
+  }
+
+  consumeRestoredProviderResult(output:unknown,artifact:ArtifactRef):ArtifactRecord|undefined {
+    if(!output||typeof output!=="object")return undefined;
+    const proof=this.#restoredProviderResults.get(output);this.#restoredProviderResults.delete(output);
+    if(proof&&refIdentity(proof.artifact)!==refIdentity(artifact))throw new TypeError("Artifact replay result changed");
+    return proof?.record;
+  }
 
   bind(artifactValue: ArtifactRef, recordValue: ArtifactRecord): void {
     const artifact = artifactRefSchema.parse(artifactValue);

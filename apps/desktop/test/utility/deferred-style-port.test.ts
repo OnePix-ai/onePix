@@ -5,6 +5,13 @@ import {buildResolvedStylePlan} from "@onepix/application";
 import {stylePlanInputFixture,stylePlanDigest} from "../../../../packages/application/test/style-plan-fixture.js";
 import {createDeferredFullPipelineCompositionPort} from "../../../../packages/node-engine/src/internal/utility/composition/deferred-full-pipeline-port.js";
 
+it("forwards only the original late-bound local final timing owner",async()=>{
+ let host:FullPipelineCompositionPort|undefined;const port=createDeferredFullPipelineCompositionPort(()=>host),request={task_id:"task_timing",pipeline_id:"standard" as const,context:{original:true}},signal=new AbortController().signal;
+ expect(()=>port.resolveFinalTiming(request,signal)).toThrow(/not initialized/u);
+ const resolve=vi.fn(async()=>undefined);host={compose:async()=>{throw Error("Unrelated effect");},resolveFinalTiming:resolve};
+ expect(await port.resolveFinalTiming(request,signal)).toBeUndefined();expect(resolve).toHaveBeenCalledExactlyOnceWith(request,signal);
+});
+
 it("retains style planning and actual request evidence across late production host initialization",async()=>{
  let host:FullPipelineCompositionPort|undefined;
  const port=createDeferredFullPipelineCompositionPort(()=>host),input=stylePlanInputFixture(),plan=buildResolvedStylePlan(input,stylePlanDigest),signal=new AbortController().signal;

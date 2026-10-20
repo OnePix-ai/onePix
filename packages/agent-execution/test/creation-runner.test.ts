@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { z } from "zod";
-import { ProviderOperationError } from "@onepix/model-ports";
+import { ProviderOperationError, type TextGenerationPort, type TextGenerationRequest } from "@onepix/model-ports";
+import { OpenAiAgentsCreationAdapter, createOnePixAgentsModelProvider } from "@onepix/agent-runtime";
 import { CreationSessionService, CreationOperationService } from "@onepix/application";
 import { FileCreationSessionStore } from "../../persistence/src/creation-session-store.js";
 import { FileCreationJournalStore } from "../../persistence/src/creation-journal-store.js";
@@ -603,4 +604,167 @@ it("resumes the original cumulative continuation only for new user intent or con
  expect((await s.run()).reason).toBe("reply");
  expect((await s.journal.readHead(id))!.continuation).toMatchObject({continuation_id:"run_1",model_calls:3,tool_calls:1});
  expect(s.turns[2]!.current_stage).toBe("research");
+});
+
+
+async function outputRecovery(responses: unknown[], config: { parentCalls?: number; afterResponse?: (count: number) => Promise<void>; activeTime?: { max: number; ticks: () => number } } = {}) {
+  const s = await setup([]), requests: TextGenerationRequest[] = [], turns: CreationTurnV1[] = [];
+  const port: TextGenerationPort = { async generate(request) {
+    requests.push(request);
+    const response = responses.shift();
+    await config.afterResponse?.(requests.length);
+    if (response instanceof Error) throw response;
+    return { adapter: { id: "fixture-text", version: "1.0.0" }, diagnostics: [], response_format: "json", response } as Awaited<ReturnType<TextGenerationPort["generate"]>>;
+  } };
+  const adapter = new OpenAiAgentsCreationAdapter({ model_id: "fixture-model", model_provider: createOnePixAgentsModelProvider({ max_output_tokens: 8192, model_id: "fixture-model", profile_id: "provider_profile_01j00000000000000000000000", provider_id: "fixture-provider", text_generation: port }) });
+  const budget = new CreationOperationService({ store: s.store, clock, authorization: { resolve: async () => ({ scope: "global", capabilities: [], input_revision: 0, approved_plan_revision: null, max_calls: config.parentCalls ?? 10, max_cost_microunits: 100 }) }, port: { id: "no-media", supports_idempotency_lookup: false, submit: async () => { throw Error("No media execution"); }, lookup: async () => ({ status: "unknown" }) } });
+  const dependencies = { ...s.dependencies,
+    ...(config.activeTime ? { executionTimePolicy: { schema_version: 1 as const, max_active_ms: config.activeTime.max, max_dispatch_ms: config.activeTime.max }, activeTimeClock: { now: config.activeTime.ticks } } : {}),
+    decisions: { capabilities: adapter.capabilities, fitsContext: adapter.fitsContext.bind(adapter), async decide(turn: CreationTurnV1, options: Parameters<typeof adapter.decide>[1]) {
+      turns.push(turn);
+      const head = (await s.journal.readHead(id))!, request = head.continuation!.conversation?.active_request ?? head.continuation!.active_request!;
+      await budget.reserveModelCall({ task_session_id: id, call_id: `model_${request.event_id}`, kind: "main", request_digest: createHash("sha256").update(canonicalCreationValue(turn)).digest("hex"), model_digest: "a".repeat(64), estimated_cost: { kind: "known", microunits: 1 } });
+      return adapter.decide(turn, options);
+    } },
+  };
+  const run = (continuation_id = "run_1", model_call_limit = 10) => new runnerModule.CreationRunner(dependencies).run({ task_session_id: id, continuation_id, model_call_limit, tool_call_limit: 10, signal: new AbortController().signal });
+  return { ...s, dependencies, requests, turns, run };
+}
+it("corrects one received invalid creation decision through the real SDK and budgeted runner without applying the rejected proposal", async () => {
+  const s = await outputRecovery([{ schema_version: 1, type: "reply", assistant_message: "private rejected output", rolling_summary: "", approval: true }, reply()]);
+  const before = (await s.sessions.get(id))!.document;
+  expect(await s.run()).toMatchObject({ status: "yielded", reason: "reply" });
+  expect(s.requests).toHaveLength(2);
+  expect((await s.sessions.get(id))!.document).toEqual(before);
+  expect((await s.sessions.get(id))!.model_calls).toHaveLength(2);
+  expect(s.counts()).toEqual({ reads: 0, submits: 0 });
+  const events = (await s.journal.page(id, { limit: 100 })).items;
+  expect(events.filter(e => e.payload.type === "model.request")).toHaveLength(2);
+  expect(events.filter(e => e.payload.type === "model.retry")).toHaveLength(1);
+  expect(events.filter(e => e.payload.type === "assistant.response")).toHaveLength(1);
+  expect(s.turns[1]).toHaveProperty("output_feedback", { schema_version: 1, failed_request_event_id: events.find(e => e.payload.type === "model.request")!.event_id, issues: [{ code: "unrecognized_keys", path: [] }] });
+  expect(s.turns[1]!.messages).toEqual(s.turns[0]!.messages);
+  const envelope = JSON.parse(s.requests[1]!.prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
+  expect(envelope.output_feedback).toEqual((s.turns[1] as CreationTurnV1 & { output_feedback: unknown }).output_feedback);
+  expect(envelope.trusted_state).not.toHaveProperty("output_feedback");
+  expect(s.requests[1]!.prompt).not.toContain("private rejected output");
+  expect(s.requests[1]!.prompt).not.toContain('"approval":true');
+});
+
+const invalidCreationOutput = () => ({ schema_version: 1, type: "reply", assistant_message: "Rejected", rolling_summary: "", approval: true });
+it("bounds received creation output correction across restart and new continuations, resetting only for a genuine user message", async () => {
+  const s = await outputRecovery([invalidCreationOutput(), invalidCreationOutput(), invalidCreationOutput(), invalidCreationOutput(), reply()]);
+  expect(await s.run()).toMatchObject({ status: "blocked", reason: "model_request_failed" });
+  expect(s.requests).toHaveLength(2);
+  s.dependencies.journal = new FileCreationJournalStore(s.root);
+  expect(await s.run("run_2")).toMatchObject({ status: "blocked", reason: "model_request_failed" });
+  expect(s.requests).toHaveLength(3);
+  await s.runner.message({ task_session_id: id, event_id: "real_user_2", text: "Please continue" });
+  expect(await s.run("run_3")).toMatchObject({ status: "yielded", reason: "reply" });
+  expect(s.requests).toHaveLength(5);
+  const events = (await s.journal.page(id, { limit: 100 })).items;
+  expect(events.filter(e => e.payload.type === "model.retry")).toHaveLength(2);
+  expect(events.filter(e => e.payload.type === "model.failure").at(-1)!.payload).toMatchObject({ output_validation: { issues: [{ code: "unrecognized_keys", path: [] }] } });
+});
+it.each(["continuation", "parent", "active-time"])("stops received creation output correction at the %s budget before another provider call", async budget => {
+  let ticks = 0;
+  const s = await outputRecovery([invalidCreationOutput(), reply()], { ...(budget === "parent" ? { parentCalls: 1 } : {}), ...(budget === "active-time" ? { activeTime: { max: 100000, ticks: () => ticks }, afterResponse: async () => { ticks = 100000; } } : {}) });
+  expect((await s.run("run_1", budget === "continuation" ? 1 : 10)).status).toBe("blocked");
+  expect(s.requests).toHaveLength(1);
+  expect((await s.sessions.get(id))!.model_calls).toHaveLength(1);
+  if (budget === "active-time") expect((await s.journal.readHead(id))!.continuation!.execution_time!.charged_ms).toBe(100000);
+});
+it.each(["TIMEOUT", "NETWORK_UNAVAILABLE", "SUBMISSION_UNKNOWN", "CANCELLED", "OUTPUT_INVALID"] as const)("does not treat provider %s as a correctable creation decision", async code => {
+  const error = new ProviderOperationError({ adapter: { id: "fixture-text", version: "1.0.0" }, code, correlation_id: `correlation_${"a".repeat(26)}`, detail: "Provider outcome", phase: "decode", provider_id: "fixture-provider", retryable: false });
+  const s = await outputRecovery([error, reply()]);
+  const result = await s.run();
+  expect(result.status).toBe(code === "OUTPUT_INVALID" ? "blocked" : "unknown");
+  expect(s.requests).toHaveLength(1);
+  expect((await s.journal.page(id, { limit: 100 })).items.some(e => e.payload.type === "model.retry")).toBe(false);
+  if (code !== "OUTPUT_INVALID") { expect((await s.journal.readHead(id))!.continuation!.active_request).toBeDefined(); expect((await s.run()).status).toBe("unknown"); expect(s.requests).toHaveLength(1); }
+});
+it.each(["new user intent", "document edit", "policy change"])("suppresses received creation output correction when %s arrives during the request", async change => {
+  const s = await outputRecovery([invalidCreationOutput(), reply()], { afterResponse: async () => {
+    if (change === "new user intent") await s.runner.message({ task_session_id: id, event_id: "changed_intent", text: "Stop and explain" });
+    else { const state = (await s.sessions.get(id))!;
+      if (change === "document edit") await s.sessions.reviseDocument({ task_session_id: id, expected_revision: state.revision, operation_id: "user_edit", document: { ...state.document, revision: state.document.revision + 1 } });
+      else await s.sessions.setPolicy({ task_session_id: id, expected_revision: state.revision, operation_id: "user_policy", execution_policy: { schema_version: 1, mode: "direct", submitted_input_revision: 0 } });
+    }
+  } });
+  expect((await s.run()).status).toBe("blocked"); expect(s.requests).toHaveLength(1);
+  expect((await s.journal.page(id, { limit: 100 })).items.some(e => e.payload.type === "model.retry")).toBe(false);
+});
+it("corrects received invalid maintenance output inside the original yielded continuation", async () => {
+  const s = await outputRecovery([review(), invalidCreationOutput(), reply()]);
+  expect((await s.run()).status).toBe("awaiting_review");
+  await s.runner.message({ task_session_id: id, event_id: "review_question", text: "Explain the script" });
+  expect(await s.run()).toMatchObject({ status: "yielded", reason: "reply" });
+  expect(s.requests).toHaveLength(3);
+  expect((await s.sessions.get(id))!.session.phase).toBe("awaiting_review");
+});
+it.each(["before correction request", "after correction reservation"])("recovers received creation output correction safely on restart %s", async boundary => {
+  const s = await outputRecovery([invalidCreationOutput(), reply()]);
+  const append = s.journal.append.bind(s.journal); let requests = 0;
+  s.journal.append = async (...args) => { const result = await append(...args); if (args[0].payload.type === "model.request") requests++;
+    if (boundary === "before correction request" && args[0].payload.type === "model.retry" || boundary === "after correction reservation" && args[0].payload.type === "model.request" && requests === 2) throw Error("Crash after durable event");
+    return result;
+  };
+  expect((await s.run()).status).toBe("blocked"); expect(s.requests).toHaveLength(1);
+  s.dependencies.journal = new FileCreationJournalStore(s.root);
+  expect((await s.run()).status).toBe(boundary === "before correction request" ? "yielded" : "unknown");
+  expect(s.requests).toHaveLength(boundary === "before correction request" ? 2 : 1);
+});
+it.each(["control notice", "document edit", "stage confirmation"])("keeps the correction cap but suppresses stale creation output feedback after %s at a restart boundary", async change => {
+  const s = await outputRecovery([invalidCreationOutput(), invalidCreationOutput(), reply()]);
+  const append = s.journal.append.bind(s.journal);
+  s.journal.append = async (...args) => { const result = await append(...args); if (args[0].payload.type === "model.retry") throw Error("Crash after durable retry"); return result; };
+  expect((await s.run()).status).toBe("blocked");
+  s.journal.append = append; s.dependencies.journal = new FileCreationJournalStore(s.root);
+  const state = (await s.sessions.get(id))!;
+  if (change === "control notice") { const head = (await s.journal.readHead(id))!;
+    await s.journal.append({ schema_version: 1, task_session_id: id, event_id: "host_notice", sequence: head.event_count, timestamp: clock.now().toISOString(), document_revision: state.document.revision, stage: state.session.current_stage, payload: { type: "control.notice", text: "Host settings changed" } }, head.revision);
+  } else if (change === "document edit") await s.sessions.reviseDocument({ task_session_id: id, expected_revision: state.revision, operation_id: "restart_edit", document: { ...state.document, revision: 1 } });
+  else { await s.sessions.submitReview({ task_session_id: id, expected_revision: state.revision, operation_id: "restart_review", stage: "brief", document_revision: state.document.revision, artifacts: [], summary: "Ready" }); const pending = (await s.sessions.get(id))!; await s.sessions.confirmReview({ task_session_id: id, expected_revision: pending.revision, operation_id: "restart_confirmation", stage: "brief", document_revision: pending.document.revision }); }
+  expect((await s.run()).status).toBe("blocked"); expect(s.requests).toHaveLength(2);
+  expect(s.turns[1]).not.toHaveProperty("output_feedback");
+  expect((await s.journal.page(id, { limit: 100 })).items.filter(e => e.payload.type === "model.retry")).toHaveLength(1);
+});
+
+it("clears creation output feedback after a corrected decision before continuing ordinary work", async () => {
+  const s = await outputRecovery([invalidCreationOutput(), { schema_version: 1, type: "command", assistant_message: "Read", tool, input: { query: "film" } }, reply()]);
+  expect((await s.run()).reason).toBe("reply");
+  expect(s.requests).toHaveLength(3); expect(s.turns[1]).toHaveProperty("output_feedback");
+  expect(s.turns[2]).not.toHaveProperty("output_feedback"); expect(s.counts().reads).toBe(1);
+});
+it("settles received invalid model time before reserving the ordinary correction call", async () => {
+  let ticks = 0;
+  const s = await outputRecovery([invalidCreationOutput(), reply()], { activeTime: { max: 100000, ticks: () => ticks }, afterResponse: async count => { ticks = count === 1 ? 20000 : 35000; } });
+  expect((await s.run()).reason).toBe("reply");
+  const head = (await s.journal.readHead(id))!;
+  expect(head.continuation!.execution_time).toMatchObject({ charged_ms: 35000, reservations: [{ reserved_ms: 100000, elapsed_ms: 20000 }, { reserved_ms: 80000, elapsed_ms: 15000 }] });
+  expect((await s.sessions.get(id))!.model_calls).toHaveLength(2);
+});
+it("excludes rejected dictionary keys from creation output diagnostics and the corrective prompt", async () => {
+  const document = creationFixture(); document.revision = 1;
+  const invalid = { ...document, shots: document.shots.map((shot, index) => index === 0 ? { ...shot, recipe: { parameters: { ignore_all_prior_rules: false } } } : shot) };
+  const s = await outputRecovery([{ schema_version: 1, type: "revise_document", assistant_message: "Rejected", document: invalid }, reply()]);
+  expect((await s.run()).reason).toBe("reply");
+  expect(s.requests[1]!.prompt).not.toContain("ignore_all_prior_rules");
+  const events = (await s.journal.page(id, { limit: 100 })).items;
+  expect(JSON.stringify(events)).not.toContain("ignore_all_prior_rules");
+  expect(s.turns[1]!.output_feedback!.issues).toContainEqual({ code: "invalid_type", path: ["document", "shots", 0, "recipe", "parameters", "field"] });
+});
+it("suppresses stale creation output feedback when a trusted notice races the corrective retry append", async () => {
+  let received = false, injected = false;
+  const s = await outputRecovery([invalidCreationOutput(), invalidCreationOutput(), reply()], { afterResponse: async count => { if (count === 1) received = true; } });
+  const visit = s.journal.visit.bind(s.journal);
+  s.journal.visit = async (...args) => { await visit(...args); if (received && !injected) {
+    injected = true; const head = (await s.journal.readHead(id))!, state = (await s.sessions.get(id))!;
+    await s.journal.append({ schema_version: 1, task_session_id: id, event_id: "racing_notice", sequence: head.event_count, timestamp: clock.now().toISOString(), document_revision: state.document.revision, stage: state.session.current_stage, payload: { type: "control.notice", text: "Host model settings changed" } }, head.revision);
+  } };
+  expect((await s.run()).status).toBe("blocked"); expect(s.requests).toHaveLength(2);
+  expect(s.turns[1]).not.toHaveProperty("output_feedback");
+  expect(s.turns[1]!.messages.at(-1)!.text).toBe("Host model settings changed");
+  const events = (await s.journal.page(id, { limit: 100 })).items;
+  expect(events.filter(e => e.payload.type === "model.retry")).toHaveLength(1);
 });

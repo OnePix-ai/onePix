@@ -1,3 +1,4 @@
+import { creationOutputDiagnosticSchema, creationOutputRepairSchema } from "./creation-output-feedback.js";
 import {creationExecutionTimePolicySchema} from "./creation-local-tools.js";
 import { phaseFeedbackPayloadSchemas,phaseFeedbackSlotSchema } from "./creation-phase-feedback.js";
 import { creationAppliedResourceProofsSchema, creationResourceContextIssuesSchema } from "./creation-port.js";
@@ -47,9 +48,9 @@ const payload = z.discriminatedUnion("type", [
   z.object({ type:z.literal("auxiliary.model.reserve"), ...conversational, action_event_id:id, operation_id:id, call:creationAuxiliaryModelCallSchema }).strict(),
   z.object({ type: z.literal("model.decision"), ...conversational, request_event_id: id, decision: creationDecisionSchema }).strict(),
   ...(["model.failure", "model.unknown"] as const).map(
-    (type) => z.object({ type: z.literal(type), ...conversational, request_event_id: id, message: text }).strict(),
+    (type) => z.object({ type: z.literal(type), ...conversational, request_event_id: id, message: text, ...(type === "model.failure" ? { output_validation: creationOutputDiagnosticSchema.optional() } : {}) }).strict(),
   ),
-  z.object({ type: z.literal("model.retry"), ...conversational, request_event_id: id, reason: text }).strict(),
+  z.object({ type: z.literal("model.retry"), ...conversational, request_event_id: id, reason: text, output_repair: creationOutputRepairSchema.optional() }).strict(),
   z.object({ type: z.literal("action.intent"), ...conversational, decision_event_id: id, operation_id: id }).strict(),
   z.object({ type: z.literal("action.observation"), ...conversational, action_event_id: id, operation_id: id, status: z.enum(["running", "unknown", "succeeded", "failed"]), output: json }).strict(),
   z.object({ type: z.literal("application.receipt"), ...conversational, action_event_id: id, operation_id: id, receipt_revision: integer }).strict(),
@@ -252,6 +253,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV1 | undefine
       case "model.decision": case "model.failure": case "model.unknown": case "model.retry": {
         const request = lane.active_request;
         requireTransition(request !== undefined && request.event_id === p.request_event_id);
+        if (p.type === "model.retry" && p.output_repair) requireTransition(p.output_repair.feedback.failed_request_event_id === request.event_id && event.document_revision === request.document_revision && event.stage === request.stage);
         if (p.type === "model.decision") {
           requireTransition(event.document_revision === request.document_revision && event.stage === request.stage);
           lane.active_decision = { event_id: event.event_id, action_status: "pending", type: p.decision.type, document_revision: event.document_revision, stage: event.stage };

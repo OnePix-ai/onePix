@@ -17,6 +17,8 @@ import {
 } from "@onepix/contracts";
 import {
   ProviderOperationError,
+  videoGenerationRequestSchema, videoGenerationResultSchema,
+  type VideoGenerationRequest, type VideoGenerationResult,
   providerFailureSchema,
   type CredentialResolverPort,
   type ProviderConfigSnapshot,
@@ -44,6 +46,7 @@ import {
   runningHubSourceWorkflowDigest,
   refreshRunningHubWorkflow,
   verifyProviderConfigSnapshot,
+  verifyDirectMediaTaskRecovery, canonicalProviderJson,
   type CompiledRunningHubWorkflowSource,
   type ComfyUiTransportPort,
   type ComfyUiWorkflowResultMaterializer,
@@ -132,6 +135,7 @@ export interface UtilityDirectMediaRegistrationInput {
   readonly http: ProviderHttpTransport;
   readonly profile: SafeProviderProfileV4;
   readonly recovery?: DirectMediaTaskRecovery;
+  readonly recovery_cancel_mode?: "local-only";
   readonly realtime?: TokenPlanRealtimeAdapterDependencies;
   readonly snapshot: ProviderConfigSnapshot;
   readonly speech?: {
@@ -139,6 +143,12 @@ export interface UtilityDirectMediaRegistrationInput {
     readonly http: DirectTtsHttpTransport;
     readonly retriever?: DirectSpeechAudioRetrieverPort;
   };
+}
+
+export interface AcceptedVideoRecovery {
+  readonly binding_digest: string;
+  execute(signal: AbortSignal): Promise<VideoGenerationResult>;
+  close(): void;
 }
 
 export interface UtilityDirectMediaHostDependencies {
@@ -597,6 +607,48 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     }
   }
 
+  /** A required original binding is never replaced by a new/current registry. */
+  async prepareAcceptedVideoRecovery(input: { snapshot: ProviderConfigSnapshot; request: VideoGenerationRequest; scope: ProviderInvocationScope }, signal: AbortSignal): Promise<AcceptedVideoRecovery> {
+    this.#assertAvailable(); signal.throwIfAborted();
+    const snapshot = verifyProviderConfigSnapshot(input.snapshot), request = videoGenerationRequestSchema.parse(input.request);
+    const raw = await this.#dependencies.directMedia?.recover(request.task_id, snapshot);
+    if (!raw) throw new UtilityProviderHostError("CONFIG_INVALID");
+    const recovery = verifyDirectMediaTaskRecovery(raw), identity = recovery.identity;
+    const profile = snapshot.profiles.find(value => value.profile_id === request.selection.profile_id);
+    const model = profile?.models.find(value => value.model_id === request.selection.model_id);
+    if (!profile || profile.endpoint.kind !== "https" || !model || request.selection.workflow_id || identity.task_id !== request.task_id || identity.snapshot_id !== snapshot.snapshot_id ||
+      identity.profile_id !== request.selection.profile_id || identity.provider_id !== request.selection.provider_id || identity.model_id !== request.selection.model_id ||
+      identity.model_version !== model.version || recovery.registry_snapshot.snapshot_id !== snapshot.snapshot_id || recovery.state === "detached" ||
+      recovery.protocol.capability !== "video" || recovery.protocol.submission !== "async-task" ||
+      !["token-plan-video", "dashscope-video"].includes(recovery.protocol.operation) || recovery.operation !== undefined && recovery.operation !== recovery.protocol.operation ||
+      canonicalProviderJson(recovery.profile.value) !== canonicalProviderJson(profile) || canonicalProviderJson(recovery.model.value) !== canonicalProviderJson(model)) {
+      throw new UtilityProviderHostError("CONFIG_INVALID");
+    }
+    const originalHttp = createHttpTransport(this.#dependencies);
+    const readOnlyHttp = {
+      request: (value: Parameters<ProviderHttpTransport["request"]>[0], active: AbortSignal) => {
+        const target = "target" in value ? new URL(value.target) : new URL(value.path, value.origin);
+        if (value.method !== "GET" || target.origin !== profile.endpoint.origin || target.pathname !== `/api/v1/tasks/${encodeURIComponent(identity.external_task_ref)}` || target.search || target.hash) {
+          throw new UtilityProviderHostError("CONFIG_INVALID");
+        }
+        return originalHttp.request(value, active);
+      },
+      consumeStream: async () => { throw new UtilityProviderHostError("CONFIG_INVALID"); },
+    } as unknown as ProviderHttpTransport;
+    signal.throwIfAborted();
+    const candidate = buildRegistry(snapshot, { ...this.#dependencies, createHttpTransport: () => readOnlyHttp }, Object.freeze([]), recovery, true);
+    const lease = this.#trackLease(this.#manager.restore(candidate.registry, input.scope));
+    let closed = false;
+    const close = () => { if (!closed) { closed = true; lease.release(); } };
+    return Object.freeze({ binding_digest: recovery.binding_digest, close,
+      async execute(active: AbortSignal) {
+        if (closed) throw new UtilityProviderHostError("CONFIG_INVALID");
+        try { active.throwIfAborted(); return videoGenerationResultSchema.parse(await lease.resolveVideo(request.selection).generate(request, active)); }
+        finally { close(); }
+      },
+    });
+  }
+
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
@@ -718,6 +770,7 @@ function buildRegistry(
   runningHubMappings: readonly RunningHubWorkflowBundle[] =
     dependencies.workflows?.catalog.runningHubMappings ?? Object.freeze([]),
   directRecovery?: DirectMediaTaskRecovery,
+  recoveryLocalOnly = false,
 ): RegistryBundle {
   const snapshot = verifyProviderConfigSnapshot(snapshotValue);
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
@@ -918,6 +971,7 @@ function buildRegistry(
         http,
         profile,
         ...(directRecovery === undefined ? {} : { recovery: directRecovery }),
+        ...(recoveryLocalOnly ? { recovery_cancel_mode: "local-only" as const } : {}),
         ...(directRealtime === undefined ? {} : { realtime: directRealtime }),
         snapshot,
         ...(directSpeech === undefined ? {} : { speech: directSpeech }),

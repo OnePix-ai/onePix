@@ -1,0 +1,118 @@
+import { createHash } from "node:crypto";
+import { canonicalCreationValue, checkCreationCommitAdmission, compileStylePrompt, CreationOperationService, CreationSessionError, standardInputSchema, type CreationStateV1 } from "@onepix/application";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, type CreationAdmissionV1 } from "@onepix/agent-contracts";
+import { videoGenerationRequestSchema, type ProviderConfigSnapshot, type VideoGenerationRequest } from "@onepix/model-ports";
+import { standardContextSchema } from "@onepix/pipelines";
+import type { AcceptedVideoRecovery, UtilityProviderHost } from "../provider/host.js";
+import type { DesktopCreationEntry } from "./creation-entry.js";
+import { assertCreationAdmissionNotCancelled } from "./creation-cancellation.js";
+
+const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
+const fail = (): never => { throw Error("creation_accepted_video_recovery_denied"); };
+export interface AcceptedVideoCallInput { snapshot: ProviderConfigSnapshot; request: unknown; task_session_id: string; operation_id: string; }
+export interface CreationProviderRecovery {
+  prepareCall(input: AcceptedVideoCallInput, signal: AbortSignal): Promise<AcceptedVideoRecovery>;
+  resumeOwner(admission: CreationAdmissionV1, signal: AbortSignal): Promise<void>;
+}
+
+/** Reconstruct only the one direct Standard video shape whose accepted job can be unambiguously associated. */
+export function reconstructAcceptedStandardVideoRequest(state: CreationStateV1, taskId: string): VideoGenerationRequest {
+  const phase = state.production_phase, plan = phase?.production;
+  if (!phase?.checkpoint || !plan || plan.effective.pipeline_id !== "standard" || plan.effective.task_id !== taskId || plan.effective.shots.length !== 1 ||
+    plan.document.shots.length !== 1 || plan.document.continuity || plan.source_overrides.length) return fail();
+  const context = standardContextSchema.parse(phase.checkpoint.context), input = standardInputSchema.parse(context.input), shot = plan.effective.shots[0]!;
+  if (input.mode !== "generate" || input.n_scenes !== 1 || input.authoring?.visual_kind !== "video" || input.authoring.shots || "mode" in input.visual ||
+    "workflow_id" in input.visual && input.visual.workflow_id || context.storyboard?.frames.length !== 1 || !shot.visual_prompt) return fail();
+  return videoGenerationRequestSchema.parse({ task_id: taskId, correlation_id: `correlation_${"0".repeat(24)}vi`,
+    height: plan.effective.output.height, width: plan.effective.output.width, inputs: [], parameters: {},
+    prompt: compileStylePrompt(shot.visual_prompt, context.resolved_style_plan, shot.id),
+    selection: { provider_id: input.visual.provider_id, profile_id: input.visual.profile_id, model_id: input.visual.model_id } });
+}
+
+/** No new generation, budget grant, or binding mutation is available through this owner. */
+export function createCreationProviderRecovery(options: { entry: () => DesktopCreationEntry; providers: Pick<UtilityProviderHost, "prepareAcceptedVideoRecovery"> }): CreationProviderRecovery {
+  const native = async (signal: AbortSignal) => { signal.throwIfAborted(); await checkCreationCommitAdmission(options.entry().recoveryAdmission()); signal.throwIfAborted(); };
+  const read = async (taskId: string, expectedSession: string, expectedOperation: string, signal: AbortSignal, activeRequest?: VideoGenerationRequest) => {
+    await native(signal);
+    const entry = options.entry(), admission = await entry.originalAdmission(taskId), run = await entry.dependencies.tasks.loadRun(taskId);
+    if (!admission || !run || admission.task_session_id !== expectedSession || admission.operation_id !== expectedOperation || admission.task_id !== taskId ||
+      !["direct","stage"].includes(admission.source.kind) || admission.batch_parent || admission.batch_budget_owner || "kind" in admission.request || !["standard","asset-based"].includes(admission.request.pipeline_id) ||
+      admission.identity_digest !== hash(creationAdmissionIdentity(admission)) || admission.input_digest !== hash(admission.request) || run.origin?.kind !== "creation" ||
+      run.origin.operation_id !== admission.operation_id || run.origin.task_session_id !== admission.task_session_id || run.pipeline_id !== admission.request.pipeline_id || run.pipeline_version !== admission.request.pipeline_version) return fail();
+    const [state, metadata, workspace, initial, taskMetadata, snapshot, head] = await Promise.all([
+      entry.sessions.get(expectedSession), entry.dependencies.metadata.get(expectedSession), entry.dependencies.workspaces.load(taskId),
+      entry.sessions.store.getDocument(expectedSession, admission.document.revision), entry.dependencies.tasks.loadMetadata(taskId),
+      entry.dependencies.savedSnapshots?.loadForTask(taskId), entry.journal.readHead(expectedSession),
+    ]);
+    const operation = state?.operations.find(value => value.id === expectedOperation);
+    const stopped = run.status === "failed" || run.status === "interrupted";
+    if (!state || !metadata || !workspace || !same(initial, admission.document) || !operation?.dispatched_at || operation.cancel_requested_at ||
+      operation.provider_id !== "desktop_pipeline" || operation.input_digest !== admission.input_digest || !same(operation.authorization, creationAdmissionAuthorization(admission)) ||
+      state.session.scope !== admission.scope || state.session.project_id !== admission.project_id || state.session.phase !== "working" || state.session.pending_review ||
+      metadata.output_policy !== workspace.output_policy || metadata.project_id !== workspace.project_id || workspace.output_policy !== admission.scope || workspace.project_id !== admission.project_id ||
+      !taskMetadata || taskMetadata.created_at !== run.created_at || !same(taskMetadata.input, admission.request.input) || !snapshot || !admission.provider_snapshot ||
+      snapshot.snapshot_id !== admission.provider_snapshot.id || hash(snapshot) !== admission.provider_snapshot.digest ||
+      stopped && (metadata.kind !== "manual" || admission.source.kind !== "direct" || admission.request.pipeline_id !== "standard" || head?.continuation ||
+        state.session.execution_policy.mode !== "direct" || state.session.execution_policy.submitted_input_revision !== operation.document_revision)) return fail();
+    await assertCreationAdmissionNotCancelled(admission, entry.journal);
+    const cancellation = `control_${hash(`cancel_${hash(taskId).slice(0, 40)}`)}`;
+    await entry.journal.visit(expectedSession, event => { if (event.event_id === cancellation && event.payload.type === "control.notice") fail(); });
+    const mode = stopped ? "recovery" : "live";
+    if (stopped ? !["failed", "unknown", "running", "dispatched"].includes(operation.status) : run.status !== "running" || !["running", "dispatched"].includes(operation.status)) return fail();
+    if (!entry.dependencies.productionPhase) return fail();
+    const plan = await entry.dependencies.productionPhase.verify(admission, state, mode, signal);
+    if (!same(plan, state.production_phase?.production)) return fail();
+    const request = stopped ? reconstructAcceptedStandardVideoRequest(state, taskId) : activeRequest;
+    if(!request||request.task_id!==taskId)return fail();
+    const calls = state.operations.flatMap(value => value.provider_calls ?? []).filter(call => call.provider_task_id === taskId && call.capability === "video");
+    const call = calls[0], callId = `provider_${hash({ task_id: taskId, capability: "video", correlation_id: request.correlation_id }).slice(0, 48)}`;
+    if (calls.length !== 1 || !call || !operation.provider_calls?.some(value => same(value, call)) || call.id !== callId || call.status !== "unknown" ||
+      call.request_digest !== hash(request) || call.provider_snapshot_digest !== hash(snapshot) ||
+      state.operations.flatMap(value => value.provider_calls ?? []).some(value => value.provider_task_id === taskId && value.id !== callId && value.status !== "succeeded")) return fail();
+    await native(signal);
+    return { entry, admission, run, state, operation, snapshot, request, call, plan, mode, head, metadata, workspace };
+  };
+  const callInput = (owner: Awaited<ReturnType<typeof read>>) => {
+    const { id: call_id, status: _status, created_at: _created, updated_at: _updated, result_ref: _result, actual_cost_microunits: _cost, ...identity } = owner.call;
+    return { task_session_id: owner.admission.task_session_id, operation_id: owner.admission.operation_id, call_id, ...identity };
+  };
+  const prepareCall = async (input: AcceptedVideoCallInput, signal: AbortSignal) => {
+    const request = videoGenerationRequestSchema.parse(input.request), owner = await read(request.task_id, input.task_session_id, input.operation_id, signal, request);
+    if (!same(request, owner.request) || !same(input.snapshot, owner.snapshot)) return fail();
+    const prepared = await options.providers.prepareAcceptedVideoRecovery({ snapshot: owner.snapshot, request: owner.request, scope: owner.run.provider_invocation_scope ?? "direct" }, signal);
+    try {
+      await native(signal);
+      if (!same(await owner.entry.sessions.get(owner.admission.task_session_id), owner.state) || !same(await owner.entry.dependencies.tasks.loadRun(request.task_id), owner.run)) return fail();
+      return prepared;
+    } catch (error) { prepared.close(); throw error; }
+  };
+  return { prepareCall, async resumeOwner(admission, signal) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const owner = await read(admission.task_id, admission.task_session_id, admission.operation_id, signal);
+      if (!same(owner.admission, admission) || owner.mode !== "recovery") return fail();
+      const reopen = owner.operation.status === "failed" || owner.operation.status === "unknown";
+      const service = new CreationOperationService({ admission: owner.entry.recoveryAdmission(), store: owner.entry.sessions.store, clock: owner.entry.dependencies.clock,
+        port: { id: "desktop_pipeline", supports_idempotency_lookup: false, submit: async () => fail(), lookup: async () => ({ status: "unknown" }) },
+        authorization: { resolve: async () => ({ scope: admission.scope, ...(admission.project_id ? { project_id: admission.project_id } : {}), capabilities: ["standard"], ...creationAdmissionAuthorization(admission) }) },
+        verifyProviderPhase: async (state) => owner.entry.dependencies.productionPhase!.verify(admission, state, "recovery", signal) });
+      try {
+        const verify = async () => {
+          const prepared = await prepareCall({ snapshot: owner.snapshot, request: owner.request, task_session_id: admission.task_session_id, operation_id: admission.operation_id }, signal);
+          prepared.close(); await native(signal);
+        };
+        if (reopen) await service.beginAcceptedProviderRecovery(callInput(owner), verify);
+        else await service.authorizeProviderCallRecovery(callInput(owner), verify);
+        await native(signal);
+        const [state,run,currentAdmission,metadata,workspace,snapshot,head]=await Promise.all([owner.entry.sessions.get(admission.task_session_id),owner.entry.dependencies.tasks.loadRun(admission.task_id),owner.entry.originalAdmission(admission.task_id),owner.entry.dependencies.metadata.get(admission.task_session_id),owner.entry.dependencies.workspaces.load(admission.task_id),owner.entry.dependencies.savedSnapshots?.loadForTask(admission.task_id),owner.entry.journal.readHead(admission.task_session_id)]);
+        const current=state?.operations.find(value=>value.id===admission.operation_id);
+        if(!state||state.revision!==owner.state.revision+(reopen?1:0)||!current||current.status!==(reopen?"running":owner.operation.status)||current.status==="running"&&current.outcome?.status!=="running"||current.cancel_requested_at||!same(current.provider_calls,owner.operation.provider_calls)||!same(state.document,owner.state.document)||!same(state.parent_allowance,owner.state.parent_allowance)||!same(run,owner.run)||!same(currentAdmission,admission)||!same(metadata,owner.metadata)||!same(workspace,owner.workspace)||!same(snapshot,owner.snapshot)||!same(head,owner.head))return fail();
+        await assertCreationAdmissionNotCancelled(admission,owner.entry.journal);
+        const retained=await options.providers.prepareAcceptedVideoRecovery({snapshot:owner.snapshot,request:owner.request,scope:owner.run.provider_invocation_scope??"direct"},signal);retained.close();
+        await native(signal);return;
+      } catch (error) {
+        if (!(error instanceof CreationSessionError) || error.code !== "REVISION_CONFLICT" || attempt === 7) throw error;
+      }
+    }
+  } };
+}

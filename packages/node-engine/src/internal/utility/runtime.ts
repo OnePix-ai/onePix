@@ -1,3 +1,5 @@
+import {createHash} from "node:crypto";
+import {canonicalCreationValue} from "@onepix/application";
 import type {UtilityAssetAnalysisTaskServiceFactory} from "./task-session/creation-asset-analysis.js";
 import {
   batchActivitySchema,
@@ -21,6 +23,7 @@ import {
 } from "@onepix/contracts";
 
 import type {
+  CheckpointStore,
   BatchCreateOutputV1,
   BatchItemV1,
   JsonValue,
@@ -33,6 +36,7 @@ import type {
   TaskEventPublisherPort,
 } from "@onepix/application";
 import {
+  pipelineCheckpointSchema,pipelineRequestSchema,
   onePixErrorCodeSchema,
   onePixErrorRecordSchema,
   providerInvocationScopeSchema,
@@ -229,6 +233,7 @@ export interface UtilityLocalPipelineTask {
 }
 type SelectedUtilityTask = { readonly kind: "local"; readonly task: UtilityLocalPipelineTask } | { readonly kind: "provider"; readonly factory: NonNullable<ReturnType<typeof providerTaskFactory>> };
 export interface UtilityPipelineExecutionDependencies {
+  readonly checkpoints?:Pick<CheckpointStore,"load">;
   readonly clock: UtilityClock;
   readonly createRunner: (observer: PipelineExecutionObserver) => UtilityPipelineRunnerPort;
   readonly localTasks?: {
@@ -575,6 +580,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     let lease: ProviderRegistryLease | undefined;
     let leasedSnapshot: ProviderConfigSnapshot | undefined;
     let cleanupRecovery = !resume;
+    let runnerStarted=false,failedAfterRunner=false;
 
     try {
       let taskDefinition = selected.kind === "local" ? selected.task.definition : undefined;
@@ -645,6 +651,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
         taskId,
       };
       cleanupRecovery = true;
+      runnerStarted=true;
       const result = resumeRunner
         ? await runner.resume(request)
         : await runner.run(request);
@@ -661,6 +668,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
         return Object.freeze({status: "interrupted", error: taskInterrupted});
       }
       const normalized = normalizePipelineFailure(error, controller.signal);
+      failedAfterRunner=runnerStarted&&normalized.code!=="TASK_CANCELLED";
       if (!state.terminalSeen) {
         await trackingObserver.onEvent({
           event: {
@@ -693,7 +701,8 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
                   taskId,
                   leasedSnapshot,
                 );
-            if (!preserveSnapshot && !this.#retainedProviderSnapshots.has(taskId)) {
+            const preserveCheckpoint=failedAfterRunner&&leasedSnapshot!==undefined&&await hasRecoverableCreationCheckpoint(this.#dependencies,taskId,leasedSnapshot);
+            if (!preserveSnapshot && !preserveCheckpoint && !this.#retainedProviderSnapshots.has(taskId)) {
               await providerTasks.snapshots.removeForTask(taskId);
             }
           }
@@ -721,6 +730,22 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
   ): Promise<PipelineExecutionOutcome> {
     return this.#failedBeforeRunner(observer, pipelineNotFound);
   }
+}
+
+/** A failed local remainder still needs its exact original registry lease on restart. */
+async function hasRecoverableCreationCheckpoint(dependencies:UtilityPipelineExecutionDependencies,taskId:TaskId,snapshot:ProviderConfigSnapshot):Promise<boolean>{
+ if(!dependencies.checkpoints)return false;
+ try{
+  const run=await dependencies.taskRuns.loadRun(taskId);
+  if(!run||run.task_id!==taskId||run.origin?.kind!=="creation"||!["standard","asset-based"].includes(run.pipeline_id)||["cancelled","completed"].includes(run.status))return false;
+  const parsed=pipelineCheckpointSchema.safeParse(await dependencies.checkpoints.load(taskId));if(!parsed.success)return false;
+  const checkpoint=parsed.data,request=pipelineRequestSchema.safeParse(checkpoint.original_request),trace=checkpoint.context.provider_snapshot;
+  if(!request.success||checkpoint.task_id!==taskId||checkpoint.pipeline_id!==run.pipeline_id||checkpoint.pipeline_version!==run.pipeline_version||request.data.pipeline_id!==run.pipeline_id||request.data.pipeline_version!==run.pipeline_version||checkpoint.next_stage===null||checkpoint.completed_stage===null||checkpoint.context.task_id!==taskId||checkpoint.context.input===undefined||canonicalCreationValue(checkpoint.context.input)!==canonicalCreationValue(request.data.input)||checkpoint.request_sha256!==createHash("sha256").update(canonicalCreationValue(request.data)).digest("hex")||!trace||typeof trace!=="object"||Array.isArray(trace))return false;
+  return trace.provider_snapshot_id===snapshot.snapshot_id&&trace.provider_snapshot_sha256===snapshot.snapshot_id.slice("provider_snapshot_".length);
+ }catch{
+  // An unreadable original checkpoint must not destroy its only retained configuration.
+  return true;
+ }
 }
 
 async function hasRecoverableProviderTask(

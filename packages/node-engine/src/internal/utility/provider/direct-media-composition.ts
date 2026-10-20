@@ -162,6 +162,7 @@ function createRegistration(
           dependencies.observations.observeFailure(value),
         poll_interval_ms: dependencies.poll_interval_ms,
         ...(recovery === undefined ? {} : { recovery }),
+        ...(input.recovery_cancel_mode === undefined ? {} : { recovery_cancel_mode: input.recovery_cancel_mode }),
         resources: dependencies.resources,
         sleeper: dependencies.sleeper,
         snapshot,
@@ -196,6 +197,7 @@ function createRegistration(
     bindings,
   );
   const asyncDependencies = {
+    ...(input.recovery_cancel_mode === undefined ? {} : { recovery_cancel_mode: input.recovery_cancel_mode }),
     observe_failure: (value: AsyncDirectMediaFailureObservationInput) =>
       dependencies.observations.observeFailure(value),
     poll_interval_ms: dependencies.poll_interval_ms,

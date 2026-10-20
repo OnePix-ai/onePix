@@ -239,6 +239,11 @@ async function prepareTextPlane(
   const { width, height } = scene.output;
   const weight = role === "title" ? rules.typography.title_weight : 400;
   const size = role === "title" ? rules.typography.title_size_px : rules.typography.body_size_px;
+  const captionFit = role === "caption" && !profile.body.locked_rules.includes("typography") ? {
+    policy: "caption-font-1",
+    min_size_px: Math.min(size, Math.max(Math.ceil(size / 2), Math.ceil(24 * width / 1080))),
+    max_lines: rules.caption.max_lines,
+  } : undefined;
   const inset = textInset(size);
   const panel = rules.typography.panel;
   const panelCss = panel === undefined ? "" :
@@ -259,13 +264,14 @@ async function prepareTextPlane(
   const add = (path: string, bytes: Uint8Array, mediaType: TemplateFileRecord["mediaType"], license = "Apache-2.0") => {
     files.push({ bytes: new Uint8Array(bytes), record: { path: parseLogicalPath(path), mediaType, license, sha256: hash(bytes), size: bytes.byteLength } });
   };
-  add("index.html", new TextEncoder().encode(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><link rel="stylesheet" href="./styles/text.css"></head><body><div class="text" data-onepix-field="${role}"></div></body></html>`), "text/html");
+  const fitAttributes = captionFit === undefined ? "" : ` data-onepix-fit="${captionFit.policy}" data-onepix-fit-min-size="${captionFit.min_size_px}" data-onepix-fit-max-lines="${captionFit.max_lines}"`;
+  add("index.html", new TextEncoder().encode(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><link rel="stylesheet" href="./styles/text.css"></head><body><div class="text" data-onepix-field="${role}"${fitAttributes}></div></body></html>`), "text/html");
   add("styles/text.css", new TextEncoder().encode(css), "text/css");
   for (const [index, font] of fonts.entries()) {
     const path = fontDescriptors[index]!.path;
     if (!files.some(file => file.record.path === path)) add(path, font.bytes, font.media_type, font.license);
   }
-  const identity = hash(canonicalJson({ profile: profile.metadata.ref, scene, rules, role, region, fonts: fonts.map(font => font.digest) }));
+  const identity = hash(canonicalJson({ profile: profile.metadata.ref, scene, rules, role, region, fonts: fonts.map(font => font.digest), ...(captionFit === undefined ? {} : { caption_fit: captionFit }) }));
   const descriptor = {
     schemaVersion: 1, id: `onepix.${width}x${height}.style-${identity}`, version: "1.0.0",
     digest: "0".repeat(64), displayName: `${profile.metadata.name}: ${role}`, hidden: true,

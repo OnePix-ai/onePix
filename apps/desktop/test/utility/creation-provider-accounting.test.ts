@@ -15,6 +15,32 @@ import {creationModelFixture} from "./creation-model-fixture.js";
 import {installCleanupNativeEvidence,runCleanupOwnerOperation} from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 const clock={now:()=>new Date("2026-10-01T00:00:00.000Z")};
 const forbidden=():never=>{throw Error("Unrelated effect");};
+it.each(["text","speech","video","image","workflow"])("blocks %s accounting before any owner read or reservation during local-only resume",async capability=>{
+ let entered=false;
+ const accounting=createCreationProviderAccounting({entry:()=>{entered=true;return forbidden();},resources:{} as TaskResourceStore,localProductionFence:{assertProviderAllowed:()=>{throw Error("local_production_provider_forbidden");}}});
+ await expect(accounting.run({capability,snapshot:{} as never,request:{task_id:"task_local_only",correlation_id:"local-only",selection:{profile_id:"original",provider_id:"original",model_id:"original"}}},new AbortController().signal,async()=>forbidden())).rejects.toThrow("local_production_provider_forbidden");expect(entered).toBe(false);
+});
+it("settles an accepted original video on stage retry without another dispatch or reservation",async()=>{
+ const evidence=await installCleanupNativeEvidence("accepted-video-accounting");
+ await runCleanupOwnerOperation(evidence,async signal=>{
+  const root=evidence.path,tasksRoot=join(root,"tasks"),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),resources=new TaskResourceStore(tasksRoot);
+  const initial=creationModelFixture({decide:forbidden,capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true}).state.current,{snapshot_id:_snapshot,...body}=initial,selection=initial.agent_defaults.planning!;
+  const snapshot=createProviderConfigSnapshot({...body,defaults:{},agent_defaults:{},profiles:body.profiles.map(profile=>({...profile,models:profile.models.map(model=>({...model,capabilities:["video" as const],output_modalities:["video" as const]}))}))});
+  const taskId="task_original_accepted_video",at=clock.now().toISOString();
+  await workspaces.create({schema_version:1,task_id:taskId,display_title:"Accepted video",output_policy:"global",created_at:at,updated_at:at});
+  const entry=new DesktopCreationEntry({root,clock,tasks,workspaces,metadata,artifacts:{list:async()=>[],get:async()=>undefined},snapshots:{retainForTasks:async()=>({snapshot,activate:async()=>{},release:async()=>{}})},kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{const accepted=(async()=>{const run={schema_version:1 as const,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running" as const,origin:options?.origin,provider_invocation_scope:"direct" as const,created_at:at,updated_at:at};await tasks.saveRun(run);await new FileTaskMetadataInitializer(tasksRoot).initialize({run,request,scope:{kind:"global"}});})();return {accepted,completion:accepted};}}});
+  await entry.start(taskId,pipelineRequestSchema.parse({schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{selection}}));
+  let dispatches=0,recoveries=0;
+  const output={observed:"original accepted job"},accounting=createCreationProviderAccounting({entry:()=>entry,resources,recovery:{prepareCall:async()=>({binding_digest:"e".repeat(64),execute:async()=>{recoveries++;return output as never;},close(){}})}});
+  const input={capability:"video",snapshot,request:{task_id:taskId,correlation_id:`correlation_${"0".repeat(24)}vi`,selection}};
+  await expect(accounting.run(input,signal,async()=>{dispatches++;throw Error("Original poll deadline");})).rejects.toThrow("Original poll deadline");
+  const admission=(await entry.originalAdmission(taskId))!,before=(await entry.sessions.get(admission.task_session_id))!,call=before.operations[0]!.provider_calls![0]!;
+  expect(await accounting.run(input,signal,async()=>{dispatches++;throw Error("Duplicate submit");})).toEqual(output);
+  const after=(await entry.sessions.get(admission.task_session_id))!;
+  expect(dispatches).toBe(1);expect(recoveries).toBe(1);expect(after.operations[0]!.provider_calls).toHaveLength(1);
+  expect(after.operations[0]!.provider_calls![0]).toMatchObject({id:call.id,request_digest:call.request_digest,status:"succeeded"});expect(after.parent_allowance).toEqual(before.parent_allowance);
+ },{deadline_ms:90000});
+},110000);
 it("charges actual wrapped calls to the admitted one-click owner and reprojects only saved success",async()=>{
  const evidence=await installCleanupNativeEvidence("provider-accounting",{evidence_root:resolve(".superpowers/sdd/2026-09-07-creation-resource-integration/asset-understanding/provider-fixtures")});
  await runCleanupOwnerOperation(evidence,async signal=>{

@@ -1,5 +1,5 @@
 import { authoredEffects } from "./pipeline-effects.js";
-import { canonicalCreationValue, type PipelineAuthoring, type StandardInputV2 } from "@onepix/application";
+import { canonicalCreationValue, type FinalProductionClock, type PipelineAuthoring, type StandardInputV2 } from "@onepix/application";
 import { creationDocumentSchema, type ArtifactRef, type CreationDocumentV1, type ResourceRevisionRef } from "@onepix/domain";
 import type { NormalizedProbe } from "@onepix/media";
 import { authoredMusic } from "./pipeline-music.js";
@@ -31,6 +31,7 @@ export interface AuthoredWorkFacts {
   readonly bgm: StandardInputV2["bgm"];
   readonly inventory: Parameters<typeof authoredEffects>[2];
   readonly authoring?: PipelineAuthoring | undefined;
+  readonly final_clock?: FinalProductionClock | undefined;
   readonly narration_fit?: {
     readonly kind: "automatic-asset-clock";
     readonly protected_tracks: readonly CreationDocumentV1["audio_tracks"][number][];
@@ -38,6 +39,8 @@ export interface AuthoredWorkFacts {
 }
 /** Shared pure translation: producer adapters supply facts, never a second timing/audio policy. */
 export function buildAuthoredWork(input: AuthoredWorkFacts): CreationDocumentV1 {
+  const output = input.final_clock?.output ?? input.plan.output;
+  if (input.final_clock && (input.final_clock.shots.length !== input.plan.shots.length || input.final_clock.shots.some((shot, index) => shot.id !== input.plan.shots[index]?.id) || input.plan.shots.some(shot => shot.source_audio))) throw Error("final_timing_builder_target_mismatch");
   const artifacts: CreationDocumentV1["artifacts"] = [];
   const shots: CreationDocumentV1["shots"] = [];
   const clips: CreationDocumentV1["timeline"]["clips"] = [];
@@ -70,18 +73,24 @@ export function buildAuthoredWork(input: AuthoredWorkFacts): CreationDocumentV1 
   for (const frame of input.frames) {
     const authored = input.plan.shots[frame.index]!;
     if (!authored || !["image", "video"].includes(frame.visual.artifact.kind)) throw Error("Authored selected visual is missing");
-    const visualRef = add(frame.visual), duration = authored.duration_frames, shotId = authored.id;
+    const timing = input.final_clock?.shots[frame.index];
+    const visualRef = add(frame.visual), duration = timing?.duration_frames ?? authored.duration_frames, shotId = authored.id;
     const recipe = input.recipes?.find(item => item.target_shot_id === shotId)?.recipe ?? input.recipes?.find(item => item.target_shot_id === null)?.recipe;
     shots.push({ ...(recipe ? { recipe, caption: recipe.caption ?? frame.narration } : frame.graphicCaption ? { caption: frame.narration } : {}), id: shotId, intent: frame.narration, duration_frames: duration, candidates: [visualRef], selected_visual: visualRef, visual_motion: authored.visual_motion ?? { kind: frame.visual.artifact.kind === "video" ? "native_video" : "still" }, locked: { visual: false, duration: false, caption: false } });
-    clips.push({ id: `clip_${frame.index}`, shot_id: shotId, artifact: visualRef, start_frame: start, duration_frames: duration, source_in_frame: authored.source_in_frame ?? 0 });
+    let visualStart = start;
+    for (const [part, range] of (timing?.visual_ranges ?? [{ duration_frames: duration, source_in_frame: authored.source_in_frame ?? 0 }]).entries()) {
+      clips.push({ id: `clip_${frame.index}${part ? `_part_${part}` : ""}`, shot_id: shotId, artifact: visualRef, start_frame: visualStart, duration_frames: range.duration_frames, source_in_frame: range.source_in_frame });
+      visualStart += range.duration_frames;
+    }
+    if (visualStart !== start + duration) throw Error("final_timing_builder_range_mismatch");
     if (authored.source_audio) sourceTracks.push({ id: `source_${shotId}`, role: "source", locked: authored.source_audio.locked, clips: [{ id: `source_clip_${shotId}`, artifact: visualRef, start_frame: start, duration_frames: duration, source_in_frame: authored.source_in_frame ?? 0, gain: authored.source_audio.gain }] });
     if (frame.speech) {
       const speech = frame.speech, ref = add(speech);
       if (!speech.probe?.streams.some(stream => stream.codec_type === "audio")) throw Error("Narration requires original measured audio evidence");
-      const measuredFrames = speech.probe.format.duration * input.plan.output.fps.numerator / input.plan.output.fps.denominator;
-      const speechFrames = input.narration_fit ? Math.ceil(measuredFrames) : Math.floor(measuredFrames);
-      const voiceStart = input.narration_fit ? Math.min(start, input.plan.output.duration_frames - speechFrames) : start;
-      if (speechFrames < 1 || voiceStart < 0 || voiceStart + speechFrames > input.plan.output.duration_frames) throw Error("Narration exceeds authored output; extend the clock or revise narration");
+      const measuredFrames = speech.probe.format.duration * output.fps.numerator / output.fps.denominator;
+      const speechFrames = timing?.speech_frames ?? (input.narration_fit ? Math.ceil(measuredFrames) : Math.floor(measuredFrames));
+      const voiceStart = input.narration_fit ? Math.min(start, output.duration_frames - speechFrames) : start;
+      if (speechFrames < 1 || voiceStart < 0 || voiceStart + speechFrames > output.duration_frames) throw Error("Narration exceeds authored output; extend the clock or revise narration");
       if (input.narration_fit) {
         const prior = narration.at(-1);
         const protectedClips = input.narration_fit.protected_tracks.filter(track => track.role === "narration" && track.locked).flatMap(track => track.clips);
@@ -93,10 +102,10 @@ export function buildAuthoredWork(input: AuthoredWorkFacts): CreationDocumentV1 
     }
     start += duration;
   }
-  const effects = authoredEffects(input.authoring, input.plan.output, input.inventory);
-  const music = authoredMusic(input.bgm, input.plan.output, input.inventory);
+  const effects = authoredEffects(input.authoring, output, input.inventory);
+  const music = authoredMusic(input.bgm, output, input.inventory);
   return creationDocumentSchema.parse({ schema_version: 1, id: `work_${input.taskId}`, revision: 0,
-    brief: { title: input.title, objective: input.objective, language: "zh-CN", output: input.plan.output }, artifacts: [...artifacts, ...music.artifacts, ...effects.artifacts], shots, timeline: { clips },
+    brief: { title: input.title, objective: input.objective, language: "zh-CN", output }, artifacts: [...artifacts, ...music.artifacts, ...effects.artifacts], shots, timeline: { clips },
     audio_tracks: [...(narration.length ? [{ id: "narration", role: "narration", locked: true, clips: narration }] : []), ...sourceTracks, ...music.tracks, ...effects.tracks], resource_bindings: input.style ? [{ ref: input.style }] : [],
   });
 }

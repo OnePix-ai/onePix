@@ -57,6 +57,14 @@ const visualUseSchema = z.union([
   visualSelectionSchema,
   noProviderVisualSchema,
 ]);
+const normalizedVisualPromptFields = {
+  max_prompt_words: visualPromptFields.max_prompt_words.default(60),
+  min_prompt_words: visualPromptFields.min_prompt_words.default(30),
+};
+const normalizedVisualUseSchema = z.union([
+  visualSelectionSchema.safeExtend(normalizedVisualPromptFields),
+  noProviderVisualSchema.safeExtend(normalizedVisualPromptFields),
+]);
 
 const draftBgmSchema = z.object({
   mode: z.enum(["loop", "truncate", "none"]).optional(),
@@ -120,7 +128,7 @@ const normalizedCommonFields = {
   text_selection: textSelectionSchema,
   title: boundedNonBlankText(200).optional(),
   video_fps: z.number().int().min(1).max(120),
-  visual: visualUseSchema,
+  visual: normalizedVisualUseSchema,
 };
 
 export const standardGenerateConfigurationSchema = z.object({

@@ -1,6 +1,6 @@
 import {workflowSubmitRequestSchema,workflowSubmissionSchema} from "@onepix/model-ports";
-import {speechSynthesisResultSchema,videoGenerationResultSchema} from "@onepix/model-ports";
-import {historyJsonValueSchema} from "@onepix/domain";
+import {speechSynthesisResultSchema,videoGenerationResultSchema,imageGenerationResultSchema} from "@onepix/model-ports";
+import {artifactRecordSchema,artifactRefSchema,historyJsonValueSchema} from "@onepix/domain";
 import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
@@ -12,11 +12,28 @@ import type {TaskProviderAccounting} from "../task-resource-usage.js";
 import type {DesktopCreationEntry} from "./creation-entry.js";
 import {assertCreationAdmissionNotCancelled} from "./creation-cancellation.js";
 import {currentCreationIntent} from "./creation-intent.js";
-export interface CreationProviderAccountingOptions {entry:()=>DesktopCreationEntry;resources:TaskResourceStore;}
+import type {CreationProviderRecovery} from "./creation-provider-recovery.js";
+import type {AcceptedVideoRecovery} from "../provider/host.js";
+import type {ArtifactStore} from "@onepix/application";
+import type {StandardArtifactManifestRegistry} from "../standard/media-service.js";
+import {speechArtifactRecordCandidates} from "../speech/artifact-record.js";
+export interface CreationProviderAccountingOptions {entry:()=>DesktopCreationEntry;resources:TaskResourceStore;recovery?:Pick<CreationProviderRecovery,"prepareCall">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const requestOwner=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256),selection:z.object({profile_id:z.string(),provider_id:z.string(),model_id:z.string(),workflow_id:z.string().optional()}).strict()});
 const resultSchema=z.object({schema_version:z.literal(1),kind:z.literal("creation-provider-result"),call_id:z.string(),request_digest:z.string(),provider_task_id:taskIdSchema,provider_snapshot_digest:z.string(),output:z.json()}).strict();
+async function verifiedOriginalArtifact(store:NonNullable<CreationProviderAccountingOptions["originalArtifacts"]>["store"],capability:string,raw:unknown,taskId:string,before?:readonly import("@onepix/domain").ArtifactRecord[]){
+ const speech=capability==="speech"?speechSynthesisResultSchema.parse(raw):undefined;
+ const output=speech??(capability==="image"?imageGenerationResultSchema.parse(raw):videoGenerationResultSchema.parse(raw)),artifact=artifactRefSchema.parse(output.artifact);
+ if(artifact.task_id!==taskId||artifact.kind!==(capability==="speech"?"audio":capability)||output.diagnostics.length)throw Error("creation_provider_artifact_mismatch");
+ const records=(await store.list(artifact.task_id)).map(record=>artifactRecordSchema.parse(record)),matches=speech?speechArtifactRecordCandidates(records,artifact,speech.format):records.filter(record=>record.task_id===artifact.task_id&&record.kind===artifact.kind&&record.sha256===artifact.digest);
+ const candidates=before?matches.filter(record=>!before.some(previous=>previous.path===record.path||same(previous,record))):matches;
+ if(candidates.length!==1)throw Error(before?"creation_provider_artifact_not_fresh":"creation_provider_artifact_ambiguous");
+ const record=candidates[0]!;
+ const bytes=store.getVerified?await store.getVerified(record):await store.get(record.task_id,record.path);
+ if(!bytes||bytes.byteLength!==record.size||createHash("sha256").update(bytes).digest("hex")!==artifact.digest)throw Error("creation_provider_artifact_unavailable");
+ return {artifact,record};
+}
 function selectedByInput(input:unknown,selection:unknown):boolean {
  if(input===null||typeof input!=="object")return false;
  if(same(input,selection))return true;
@@ -24,9 +41,10 @@ function selectedByInput(input:unknown,selection:unknown):boolean {
 }
 /** The live retained kernel run owns internal calls, independently of its closed tool cursor. */
 export function createCreationProviderAccounting(options:CreationProviderAccountingOptions):TaskProviderAccounting {
- return {async run<T>(input:Parameters<TaskProviderAccounting["run"]>[0],signal:AbortSignal,dispatch:()=>Promise<T>):Promise<T>{
+ return {transferResultProof:(from,to)=>options.originalArtifacts?.manifest.transferRestoredProviderResult(from,to),async run<T>(input:Parameters<TaskProviderAccounting["run"]>[0],signal:AbortSignal,dispatch:()=>Promise<T>):Promise<T>{
   signal.throwIfAborted();
-  const entry=options.entry(),request=requestOwner.parse(input.request),run=await entry.dependencies.tasks.loadRun(request.task_id);
+  const request=requestOwner.parse(input.request);options.localProductionFence?.assertProviderAllowed(request.task_id);
+  const entry=options.entry(),run=await entry.dependencies.tasks.loadRun(request.task_id);
   if(!run||run.task_id!==request.task_id||!run.origin)throw Error("creation_provider_run_missing");
   if(run.origin.kind==="standalone"){
    if(run.status!=="running"||!await entry.dependencies.tasks.loadMetadata(run.task_id)||!await entry.dependencies.workspaces.load(run.task_id))throw Error("creation_provider_standalone_invalid");
@@ -104,29 +122,49 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    return {scope:owner.scope,...(owner.project_id?{project_id:owner.project_id}:{}),capabilities:[operation.capability],...creationAdmissionAuthorization(owner)};
   };
   await authority(false);
+  const service=new CreationOperationService({admission:entry.recoveryAdmission(),verifyProviderPhase:async(state,operation)=>{if(operation.id!==owner.operation_id||!entry.dependencies.productionPhase)throw Error("creation_provider_phase_authority_missing");return entry.dependencies.productionPhase.verify(owner,state,"live",signal);},store:entry.sessions.store,clock:entry.dependencies.clock,authorization:{resolve:async()=>authority(true)},port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_provider_outer_submit_forbidden");},lookup:async()=>({status:"unknown"})}});
+  const callInput={task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,...identity};
+  const originalCall=(await entry.sessions.get(owner.task_session_id))?.operations.find(value=>value.id===owner.operation_id)?.provider_calls?.find(call=>call.id===callId);
+  let recovered:AcceptedVideoRecovery|undefined;
+  if(input.capability==="video"&&originalCall?.status==="unknown"&&options.recovery){
+   if(admission.batch_parent||admission.batch_budget_owner)throw Error("creation_accepted_video_recovery_denied");
+   for(let attempt=0;attempt<8;attempt++)try{
+    await service.authorizeProviderCallRecovery(callInput,async()=>{recovered=await options.recovery!.prepareCall({snapshot:input.snapshot,request:input.request,task_session_id:owner.task_session_id,operation_id:owner.operation_id},signal);});break;
+   }catch(error){recovered?.close();recovered=undefined;if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}
+   if(!recovered)throw Error("creation_accepted_video_recovery_denied");
+  }
+  // An accepted job is already charged. Never reserve a model call or provider call for observation.
+  if(!recovered){
   if(admission.batch_budget_owner){
    const proof=admission.batch_budget_owner,root=await entry.initializations.get(proof.task_session_id);
    if(!root||root.identity_digest!==proof.identity_digest||root.kind!=="manual"||root.manual_draft?.kind!=="batch"||root.scope!==admission.scope||root.project_id!==admission.project_id)throw Error("creation_batch_budget_owner_invalid");
    await entry.reserveModelCall({task_session_id:root.task_session_id,call_id:callId,kind:"batch_provider",request_digest:identity.request_digest,model_digest:snapshotDigest,estimated_cost:identity.estimated_cost},root,admission.budget);
   }
-  const service=new CreationOperationService({admission:entry.recoveryAdmission(),verifyProviderPhase:async(state,operation)=>{if(operation.id!==owner.operation_id||!entry.dependencies.productionPhase)throw Error("creation_provider_phase_authority_missing");return entry.dependencies.productionPhase.verify(owner,state,"live",signal);},store:entry.sessions.store,clock:entry.dependencies.clock,authorization:{resolve:async()=>authority(true)},port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_provider_outer_submit_forbidden");},lookup:async()=>({status:"unknown"})}});
   let reservation:Awaited<ReturnType<typeof service.reserveProviderCall>>|undefined;
-  for(let attempt=0;attempt<8;attempt++)try{reservation=await service.reserveProviderCall({task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,...identity});break;}catch(error){if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}
+  for(let attempt=0;attempt<8;attempt++)try{reservation=await service.reserveProviderCall(callInput);break;}catch(error){if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}
   if(!reservation)throw Error("creation_provider_reservation_conflict");
   if(!reservation.dispatch){
    const saved=await options.resources.resolve(reservation.call.result_ref!,signal),proof=resultSchema.parse(JSON.parse(new TextDecoder().decode(saved.bytes)));
    if(proof.call_id!==callId||proof.request_digest!==identity.request_digest||proof.provider_task_id!==run.task_id||proof.provider_snapshot_digest!==snapshotDigest)throw Error("creation_provider_result_mismatch");
-   await authority(false);return proof.output as T;
+   await authority(false);
+   if(options.originalArtifacts&&["speech","image","video"].includes(input.capability)){
+    const {store,manifest}=options.originalArtifacts,{artifact,record}=await verifiedOriginalArtifact(store,input.capability,proof.output,run.task_id);
+    await authority(false);signal.throwIfAborted();manifest.restoreProviderResult(proof.output as object,artifact,record);
+   }
+   return proof.output as T;
+  }
   }
   const settlement={task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,request_digest:identity.request_digest};
   try{
    await authority(true);signal.throwIfAborted();
-   const output=await dispatch();
+   const before=!recovered&&options.originalArtifacts&&["speech","image","video"].includes(input.capability)?(await options.originalArtifacts.store.list(run.task_id)).map(record=>artifactRecordSchema.parse(record)):undefined;
+   const output=recovered?await recovered.execute(signal) as T:await dispatch();
+   if(options.originalArtifacts&&["speech","image","video"].includes(input.capability))await verifiedOriginalArtifact(options.originalArtifacts.store,input.capability,output,run.task_id,before);
    // Retain an observed original response even when the caller cancelled while it ran.
    const proof=resultSchema.parse({schema_version:1,kind:"creation-provider-result",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,output});
    const result_ref=await options.resources.putJson(run.task_id,proof);
    await service.settleProviderCall({...settlement,status:"succeeded",result_ref});return output;
-  }catch(error){await service.settleProviderCall({...settlement,status:"unknown"}).catch(()=>undefined);throw error;}
+  }catch(error){await service.settleProviderCall({...settlement,status:"unknown"}).catch(()=>undefined);throw error;}finally{recovered?.close();}
  }};
 }
 

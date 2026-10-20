@@ -1,3 +1,4 @@
+import { creationOutputFeedbackSchema } from "./creation-output-feedback.js";
 import { providerSnapshotIdSchema } from "@onepix/model-ports/provider-snapshot-id";
 import { agentCapabilityCatalogSchema, agentExecutionModelSelectionsSchema } from "./session.js";
 import { creationResourceContextIssuesSchema } from "./creation-port.js";
@@ -99,6 +100,7 @@ export const creationTurnSchema = z.object({
   task_session_id: taskSessionIdSchema,
   scope: z.enum(["global", "project"]),
   project_id: projectIdSchema.optional(),
+  output_feedback: creationOutputFeedbackSchema.optional(),
   current_stage: creationStageSchema,
   phase: z.enum(["working", "awaiting_review", "completed"]),
   execution_policy: executionPolicySchema,

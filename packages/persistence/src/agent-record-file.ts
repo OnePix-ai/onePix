@@ -283,8 +283,21 @@ async function existingNamespaceForLookup(root: string, namespace: string, rawEx
   if (expected !== undefined) return existingNamespaceForRead(root, namespace, expected);
   const held = assertReadNamespaceActive(root, namespace);
   if (held !== undefined) return existingNamespaceForRead(root, namespace, { ...held.reference.identity });
-  const directory = await getExistingTasksRoot(namespacePath(root, namespace));
-  // A missing path cannot turn an expired parent operation into a successful read.
+  const path = namespacePath(root, namespace);
+  const guard = await DirectoryGuard.tryOpen(path);
+  if (guard === undefined) {
+    assertReadNamespaceActive(root, namespace);
+    return undefined;
+  }
+  let directory: TaskDirectoryReference;
+  try {
+    // Atomic record writers may add/remove entries in this existing namespace.
+    // Discovery pins its directory object; record reads validate their own file.
+    await guard.assertStable(true);
+    assertReadNamespaceActive(root, namespace);
+    directory = { path, identity: guard.identityToken() };
+  } finally { await guard.close(); }
+  // Closing this short-lived guard may also cross the parent callback's exit.
   assertReadNamespaceActive(root, namespace);
   return directory;
 }

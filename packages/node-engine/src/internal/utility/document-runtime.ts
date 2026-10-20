@@ -38,7 +38,10 @@ export async function verifyDocumentRuntime(directory:string,signal:AbortSignal,
  let entries=0;const found=new Set<string>();
  const scan=async(directory:string,prefix:string):Promise<void>=>{check();for await(const entry of await opendir(directory)){check();if(++entries>1030)throw Error("document_runtime_tree_limit");const name=prefix+entry.name,path=join(directory,entry.name),metadata=await lstat(path);check();if(metadata.isSymbolicLink()||await realpath(path)!==path)throw Error("document_runtime_symlink");check();if(metadata.isDirectory()){if(prefix||!runtimeDirectories.has(name))throw Error("document_runtime_unlisted_asset");await scan(path,name+"/");}else if(name!=="manifest.json"){if(!metadata.isFile()||!names.has(name))throw Error("document_runtime_unlisted_asset");found.add(name);}}};
  await scan(root,"");if(found.size!==names.size)throw Error("document_runtime_asset_missing");
- for(const file of manifest.files){const observed=await read(join(root,file.path),file.bytes);if(observed.bytes!==file.bytes||observed.digest!==file.sha256)throw Error("document_runtime_digest_mismatch");}
+ for(const file of manifest.files){
+  const observed=await read(join(root,file.path),file.bytes);
+  if(observed.bytes!==file.bytes||observed.digest!==file.sha256)throw Error("document_runtime_digest_mismatch",{cause:{schema_version:1,path:file.path,expected:{bytes:file.bytes,sha256:file.sha256},observed:{bytes:observed.bytes,sha256:observed.digest}}});
+ }
  check();return root;
 }
 export class UtilityDocumentExtraction implements DocumentExtractionPort {

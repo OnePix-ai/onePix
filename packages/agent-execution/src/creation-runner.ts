@@ -1,7 +1,9 @@
 import {CreationPhaseFeedbackRunner,type CreationPhaseFeedbackPort} from "./creation-phase-feedback.js";
 import { ProviderOperationError } from "@onepix/model-ports";
+import { CreationDecisionOutputFailure } from "@onepix/agent-contracts/creation-output-failure";
 import { creationAppliedResourceProof, type CreationResourceContextIssue } from "@onepix/agent-contracts";
 import {
+  type CreationOutputRepair,
   preflightSafeJsonValue, parseCreationAppliedResources, parseCreationDecision, parseCreationTurn,
   creationJournalEventSchema, type CreationJournalEventV1, type CreationJournalStore,
   type CreationDecisionPort, type CreationDecisionV1, type CreationTurnV1,
@@ -74,6 +76,10 @@ function boundedOutput(value: unknown) {
 async function digest(value: unknown): Promise<string> {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical(value))))).map(b => b.toString(16).padStart(2, "0")).join("");
 }
+function outputContext(state: CreationStateV1) {
+  return { document: state.document, scope: state.session.scope, project_id: state.session.project_id ?? null,
+    current_stage: state.session.current_stage, phase: state.session.phase, execution_policy: state.session.execution_policy };
+}
 async function scan(journal: CreationJournalStore, id: TaskSessionId, visit: (event: Event) => void): Promise<void> {
   if (journal.visit) { await journal.visit(id, visit); return; }
   let cursor: number | undefined;
@@ -98,9 +104,17 @@ async function history(journal: CreationJournalStore, id: TaskSessionId) {
   let pendingCatalogRequest: { id: string; revision: number } | undefined;
   let currentTool: Command["tool"] = { id: "creation.application", version: "1.0.0" };
   let essentialBytes = 0; let recentBytes = 0; let userCount = 0;
+  let latestUser: Event | undefined; let trustedSequence = -1;
+  let outputRepair: CreationOutputRepair | undefined; let repairRequest: string | undefined; let feedbackPending = false;
   const size = (e: Event) => new TextEncoder().encode(JSON.stringify(e)).byteLength;
   await scan(journal, id, event => {
     const p = event.payload;
+    if (p.type === "user.message" || p.type === "control.notice") trustedSequence = event.sequence;
+    if (p.type === "control.notice") feedbackPending = false;
+    if (p.type === "user.message") { latestUser = event; outputRepair = undefined; repairRequest = undefined; feedbackPending = false; }
+    if (p.type === "model.retry" && p.output_repair && p.output_repair.message_event_id === latestUser?.event_id) { outputRepair = p.output_repair; feedbackPending = true; repairRequest = undefined; }
+    if (p.type === "model.request" && feedbackPending) repairRequest = event.event_id;
+    if ((p.type === "model.decision" || p.type === "model.failure") && p.request_event_id === repairRequest) feedbackPending = false;
     if (p.type === "model.request") pendingCatalogRequest = { id: event.event_id, revision: p.resource_catalog.through_revision };
     if (p.type === "model.decision" && p.request_event_id === pendingCatalogRequest?.id) acknowledgedCatalogRevision = pendingCatalogRequest.revision;
     if (p.type === "model.decision") currentTool = p.decision.type === "command" ? p.decision.tool : { id: "creation.application", version: "1.0.0" };
@@ -129,7 +143,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId) {
       recentBytes -= size(oldest.shift()!);
     }
   });
-  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, acknowledgedCatalogRevision };
+  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending };
 }
 /** Used inside the trusted deterministic-media adapter, never accepts a replacement model payload. */
 export async function resolveCreationOperationPayload(journal: CreationJournalStore, sessions: CreationSessionService, taskSessionId: TaskSessionId, operationId: string) {
@@ -368,7 +382,7 @@ export class CreationRunner {
         }
         if (lane.active_request) return { status: "unknown", reason: "model_reply_unknown" };
         if(!conversationId&&this.#d.phaseFeedback&&lane.active_action){const result=await new CreationPhaseFeedbackRunner({...this.#d,port:this.#d.phaseFeedback!}).run(input);if(result)return result;}
-        const { events, operationTools, acknowledgedCatalogRevision } = await history(this.#d.journal, id);
+        const { events, operationTools, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending } = await history(this.#d.journal, id);
         if (lane.active_decision) {
           const event = events.find(e => e.event_id === lane.active_decision!.event_id)!;
           if (event.payload.type !== "model.decision") throw new Error("decision_missing");
@@ -460,7 +474,7 @@ export class CreationRunner {
             observations.set(observation.operation_id, { operation_id: observation.operation_id, tool, status: observation.status, output: observation.output });
           }
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
-          turn = parseCreationTurn({ schema_version: 1, task_session_id: id, scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: state.document,
+          turn = parseCreationTurn({ schema_version: 1, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: state.document,
             messages, review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
               confirmations: state.session.confirmations.map(({ summary: _summary, ...ref }) => ref),
@@ -506,7 +520,25 @@ export class CreationRunner {
           }
           if (error instanceof ProviderOperationError && ["CONFIG_INVALID","CAPABILITY_UNAVAILABLE","AUTHENTICATION_FAILED","PERMISSION_DENIED","RATE_LIMITED","QUOTA_EXCEEDED","UPSTREAM_REJECTED","OUTPUT_INVALID","OUTPUT_REJECTED"].includes(error.failure.code)) {
             await timing?.settle();
-            await append(id, {type:"model.failure",...run,request_event_id:request.event.event_id,message:`Model request failed: ${error.failure.code}`},request.event);
+            if (error instanceof CreationDecisionOutputFailure && latestUser && !outputRepair && !input.signal.aborted) {
+              const current = await this.state(id), currentHead = await this.#d.journal.readHead(id);
+              const currentContinuation = currentHead?.continuation, currentLane = conversationId ? currentContinuation?.conversation : currentContinuation;
+              const currentHistory = await history(this.#d.journal, id);
+              const time = currentContinuation?.execution_time;
+              const sameContext = currentHistory.trustedSequence === trustedSequence && currentHistory.latestUser?.event_id === latestUser.event_id &&
+                canonical(current.document) === canonical(state.document) && current.session.scope === state.session.scope && current.session.project_id === state.session.project_id &&
+                current.session.current_stage === state.session.current_stage && current.session.phase === state.session.phase && canonical(current.session.execution_policy) === canonical(state.session.execution_policy);
+              if (sameContext && !currentHistory.outputRepair && currentContinuation && (conversationId ? currentContinuation.status !== "cancelled" && currentContinuation.conversation?.conversation_id === conversationId : currentContinuation.status === "active") && currentContinuation.continuation_id === input.continuation_id && currentLane?.active_request?.event_id === request.event.event_id &&
+                  (currentContinuation.model_call_limit === null || currentContinuation.model_calls < currentContinuation.model_call_limit) &&
+                  (!time || time.policy.max_active_ms === null || time.charged_ms < time.policy.max_active_ms)) {
+                // model.retry closes the known rejected request. The next loop must reserve a new ordinary call.
+                await append(id, { type: "model.retry", ...run, request_event_id: request.event.event_id, reason: "Correct one received invalid decision",
+                  output_repair: { message_event_id: latestUser.event_id, context_digest: await digest(outputContext(state)), trusted_sequence: trustedSequence, feedback: { ...error.diagnostic, failed_request_event_id: request.event.event_id } } }, request.event);
+                continue;
+              }
+            }
+            await append(id, {type:"model.failure",...run,request_event_id:request.event.event_id,message:`Model request failed: ${error.failure.code}`,
+              ...(error instanceof CreationDecisionOutputFailure ? { output_validation: error.diagnostic } : {})},request.event);
             if (!conversationId) await append(id,{type:"continuation.yield",...run,reason:"model_request_failed"});
             return {status:"blocked",reason:"model_request_failed"};
           }

@@ -200,7 +200,7 @@ export class StandardVisualService {
     ) {
       throw generationFailure;
     }
-    return this.#published(result.artifact, before, signal);
+    return this.#published(result.artifact, before, signal, providerResult);
   }
 
   async generateVideo(
@@ -244,7 +244,7 @@ export class StandardVisualService {
     ) {
       throw generationFailure;
     }
-    return this.#published(result.artifact, before, signal);
+    return this.#published(result.artifact, before, signal, providerResult);
   }
 
   async submitWorkflow(
@@ -393,6 +393,7 @@ export class StandardVisualService {
     artifactValue: ArtifactRef,
     before: readonly ArtifactRecord[],
     signal: AbortSignal,
+    providerResult?:unknown,
   ): Promise<StandardPublishedArtifact> {
     const artifact = artifactRefSchema.parse(artifactValue);
     const records = (await awaitAbortable(
@@ -412,11 +413,12 @@ export class StandardVisualService {
     const fresh = publishedMatches.length === 1
       ? publishedMatches[0]
       : undefined;
+    const restored=this.#artifactManifest.consumeRestoredProviderResult(providerResult,artifact);
     const record =
       fresh !== undefined &&
         (bound === undefined || sameArtifactRecord(fresh, bound))
         ? fresh
-        : undefined;
+        : publishedMatches.length===0&&restored!==undefined&&matches.length===1&&sameArtifactRecord(matches[0]!,restored)?restored:undefined;
     if (record === undefined) throw generationFailure;
     this.#artifactManifest.bind(artifact, record);
     return Object.freeze({

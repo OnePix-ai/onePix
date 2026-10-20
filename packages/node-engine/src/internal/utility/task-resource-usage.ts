@@ -463,6 +463,7 @@ export class AgentTaskResourceUsageRecorder {
 }
 
 export interface TaskProviderAccounting {
+  transferResultProof?(from:unknown,to:unknown):void;
   run<T>(input:{capability:string;request:unknown;snapshot:ProviderConfigSnapshot;speech_configuration?:import("@onepix/model-ports").SpeechConfiguration|undefined;workflow_reference_inputs?:import("@onepix/model-ports").WorkflowReferenceInputs|undefined},signal:AbortSignal,dispatch:()=>Promise<T>):Promise<T>;
 }
 type AccountedProviderCall=<T>(capability:string,request:unknown,signal:AbortSignal,dispatch:()=>Promise<T>,parse:(value:unknown)=>T)=>Promise<T>;
@@ -507,11 +508,11 @@ function wrapLease(
     const selected=capability=== "speech"||speechWorkflow?capabilitySelectionSchema.parse((request as {selection:unknown}).selection):undefined;
     const speech_configuration=selected?lease.speechConfiguration?.(selected):undefined;
     const workflow_reference_inputs=speechWorkflow&&selected?lease.workflowReferenceInputs?.(selected):undefined;
-    return parse(await accounting.run({capability,request,snapshot:lease.snapshot,...(speech_configuration?{speech_configuration}:{}),...(workflow_reference_inputs?{workflow_reference_inputs}:{})},signal,async()=>{
+    const original=await accounting.run({capability,request,snapshot:lease.snapshot,...(speech_configuration?{speech_configuration}:{}),...(workflow_reference_inputs?{workflow_reference_inputs}:{})},signal,async()=>{
     const owner=request as {task_id:TaskId;correlation_id:string};
     await recorder.startGeneration({...generationKeys(capability,owner.task_id,owner.correlation_id),task_id:owner.task_id,token_applicable:capability==="text"||capability==="vision"});
     return parse(await dispatch());
-  }));};
+  });const parsed=parse(original);accounting.transferResultProof?.(original,parsed);return parsed;};
   const wrapped: ProviderRegistryLease = {
     catalog: lease.catalog,
     defaults: lease.defaults,

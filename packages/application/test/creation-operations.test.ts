@@ -2,7 +2,7 @@ import { mkdtemp, rm, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { creationDocumentSchema } from "@onepix/domain";
+import { creationDocumentSchema,resourceRefSchema } from "@onepix/domain";
 import { CreationSessionService } from "../src/creation/session-service.js";
 import { CreationOperationService, type CreationOperationAuthorization, type CreationOperationPort } from "../src/creation/operation-service.js";
 import { FileCreationSessionStore } from "../../persistence/src/creation-session-store.js";
@@ -17,6 +17,86 @@ afterEach(async () => {
     if(process.env.ONEPIX_ASSET_EVIDENCE_ROOT)await cp(root,resolve(process.env.ONEPIX_ASSET_EVIDENCE_ROOT,root.split("/").pop()!),{recursive:true});
     await rm(root,{recursive:true,force:true});
   }
+});
+
+it("authorizes observation of the exact unknown video reservation without consuming another call", async () => {
+  const f = await setup({ submit: async () => ({ status: "running", provider_receipt: "original" }) });
+  f.setGrant({ scope: "global", capabilities: ["image.generate"], input_revision: 0, approved_plan_revision: null,
+    max_calls: 1, max_cost_microunits: 100 });
+  await f.operations.prepare(f.request); await f.operations.execute(await f.command());
+  const call = { task_session_id: id, operation_id: f.request.operation_id, call_id: "original-video", provider_task_id: "task_original_video",
+    capability: "video", request_digest: "c".repeat(64), provider_snapshot_digest: "d".repeat(64), estimated_cost: { kind: "known" as const, microunits: 0 } };
+  await f.operations.reserveProviderCall(call);
+  await f.operations.settleProviderCall({ task_session_id: id, operation_id: call.operation_id, call_id: call.call_id, request_digest: call.request_digest, status: "unknown" });
+  const before = (await f.store.get(id))!;
+  const observed = await f.operations.authorizeProviderCallRecovery(call, async () => {});
+  expect(observed.id).toBe("original-video");
+  expect(await f.store.get(id)).toEqual(before);
+  await expect(f.operations.reserveProviderCall(call)).rejects.toThrow("creation_provider_outcome_unknown");
+  await expect(f.operations.authorizeProviderCallRecovery({ ...call, request_digest: "e".repeat(64) }, async () => {})).rejects.toThrow();
+});
+
+it("reopens only the authenticated original stopped provider owner while preserving its receipt and costs", async () => {
+  const f = await setup({ submit: async () => ({ status: "running", provider_receipt: "original", actual_cost_microunits: 20 }) });
+  await f.operations.prepare(f.request); await f.operations.execute(await f.command());
+  const call = { task_session_id: id, operation_id: f.request.operation_id, call_id: "original-video", provider_task_id: "task_original_video",
+    capability: "video", request_digest: "c".repeat(64), provider_snapshot_digest: "d".repeat(64), estimated_cost: { kind: "known" as const, microunits: 0 } };
+  await f.operations.reserveProviderCall(call); await f.operations.settleProviderCall({ task_session_id: id, operation_id: call.operation_id, call_id: call.call_id, request_digest: call.request_digest, status: "unknown" });
+  await f.operations.recordOutcome({ ...await f.command(), outcome: { status: "failed", provider_receipt: "original", actual_cost_microunits: 20 } });
+  const previous = (await f.store.get(id))!.operations[0]!;
+  const result = await f.operations.beginAcceptedProviderRecovery(call, async () => {});
+  expect(result).toMatchObject({ status: "running", provider_receipt: "original", observed_cost_microunits: 20,
+    outcome: { status: "running", provider_receipt: "original", actual_cost_microunits: 20 } });
+  expect(result.provider_calls).toEqual(previous.provider_calls);
+});
+
+it.each(["text", "cancelled", "succeeded", "revoked", "over-budget", "proof-denied"] as const)("does not authorize accepted-job recovery for %s evidence", async mode => {
+  const f=await setup({submit:async()=>({status:"running",provider_receipt:"original"})});
+  await f.operations.prepare(f.request);await f.operations.execute(await f.command());
+  const call={task_session_id:id,operation_id:f.request.operation_id,call_id:"original-video",provider_task_id:"task_original_video",capability:mode==="text"?"text":"video",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"known" as const,microunits:0}};
+  await f.operations.reserveProviderCall(call);await f.operations.settleProviderCall({task_session_id:id,operation_id:call.operation_id,call_id:call.call_id,request_digest:call.request_digest,status:"unknown"});
+  if(mode==="cancelled")await f.operations.cancel(await f.command());
+  if(mode==="succeeded")await f.operations.recordOutcome({...await f.command(),outcome:{status:"succeeded",provider_receipt:"original"}});
+  if(mode==="revoked")f.setGrant(undefined);
+  if(mode==="over-budget")f.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:0,max_cost_microunits:100});
+  const before=await f.store.get(id),verify=vi.fn(async()=>{if(mode==="proof-denied")throw Error("original_binding_unavailable");});
+  await expect(f.operations.authorizeProviderCallRecovery(call,verify)).rejects.toBeDefined();
+  expect(await f.store.get(id)).toEqual(before);
+  if(mode!=="proof-denied")expect(verify).not.toHaveBeenCalled();
+});
+
+it.each(["cancel", "terminal"] as const)("does not overwrite a concurrent %s while reopening an accepted owner",async mode=>{
+  const f=await setup({submit:async()=>({status:"running",provider_receipt:"original"})});
+  await f.operations.prepare(f.request);await f.operations.execute(await f.command());
+  const call={task_session_id:id,operation_id:f.request.operation_id,call_id:"original-video",provider_task_id:"task_original_video",capability:"video",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"known" as const,microunits:0}};
+  await f.operations.reserveProviderCall(call);await f.operations.settleProviderCall({task_session_id:id,operation_id:call.operation_id,call_id:call.call_id,request_digest:call.request_digest,status:"unknown"});
+  await f.operations.recordOutcome({...await f.command(),outcome:{status:"unknown",provider_receipt:"original"}});
+  await expect(f.operations.beginAcceptedProviderRecovery(call,async()=>{
+    if(mode==="cancel")await f.operations.cancel(await f.command());
+    else await f.operations.recordOutcome({...await f.command(),outcome:{status:"succeeded",provider_receipt:"original",artifacts:[creationFixture().artifacts[0]!.content]}});
+  })).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+  expect((await f.store.get(id))!.operations[0]).toMatchObject(mode==="cancel"?{status:"cancelled"}:{status:"succeeded"});
+});
+
+it("reopens only the completed-provider original owner for local post-production without changing its ledger or charge",async()=>{
+ const f=await setup({submit:async()=>({status:"running",provider_receipt:"task_original_video",actual_cost_microunits:20})});
+ await f.operations.prepare(f.request);await f.operations.execute(await f.command());
+ const call={task_session_id:id,operation_id:f.request.operation_id,call_id:"original-video",provider_task_id:"task_original_video",capability:"video",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"known" as const,microunits:0}};
+ await f.operations.reserveProviderCall(call);await f.operations.settleProviderCall({task_session_id:id,operation_id:call.operation_id,call_id:call.call_id,request_digest:call.request_digest,status:"succeeded",result_ref:resourceRefSchema.parse({schema_version:1,id:`res_${"a".repeat(26)}`,task_id:call.provider_task_id,digest:"e".repeat(64)})});
+ await f.operations.recordOutcome({...await f.command(),outcome:{status:"failed",provider_receipt:call.provider_task_id,actual_cost_microunits:20}});
+ const before=(await f.store.get(id))!,verify=vi.fn(async()=>{}),command={task_session_id:id,operation_id:call.operation_id,provider_task_id:call.provider_task_id};
+ const operation=await f.operations.beginCompletedProviderRecovery(command,verify);
+ expect(operation).toMatchObject({status:"running",outcome:{status:"running",provider_receipt:call.provider_task_id,actual_cost_microunits:20},observed_cost_microunits:20});expect(operation.provider_calls).toEqual(before.operations[0]!.provider_calls);
+ expect((await f.store.get(id))!.parent_allowance).toEqual(before.parent_allowance);expect(verify).toHaveBeenCalledTimes(1);
+ const reopened=await f.store.get(id);await f.operations.beginCompletedProviderRecovery(command,verify);expect(await f.store.get(id)).toEqual(reopened);
+});
+
+it.each(["unknown-call","foreign-task","cancelled","proof-denied"] as const)("refuses local completed-provider recovery for %s",async mode=>{
+ const f=await setup({submit:async()=>({status:"running",provider_receipt:"task_original_video"})});await f.operations.prepare(f.request);await f.operations.execute(await f.command());
+ const call={task_session_id:id,operation_id:f.request.operation_id,call_id:"original-video",provider_task_id:"task_original_video",capability:"video",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"known" as const,microunits:0}};
+ await f.operations.reserveProviderCall(call);await f.operations.settleProviderCall({task_session_id:id,operation_id:call.operation_id,call_id:call.call_id,request_digest:call.request_digest,status:mode==="unknown-call"?"unknown":"succeeded",...(mode==="unknown-call"?{}:{result_ref:resourceRefSchema.parse({schema_version:1,id:`res_${"a".repeat(26)}`,task_id:call.provider_task_id,digest:"e".repeat(64)})})});
+ if(mode==="cancelled")await f.operations.cancel(await f.command());else await f.operations.recordOutcome({...await f.command(),outcome:{status:"failed",provider_receipt:call.provider_task_id}});
+ const before=await f.store.get(id);await expect(f.operations.beginCompletedProviderRecovery({task_session_id:id,operation_id:call.operation_id,provider_task_id:mode==="foreign-task"?"task_foreign":call.provider_task_id},async()=>{if(mode==="proof-denied")throw Error("local_checkpoint_unavailable");})).rejects.toBeDefined();expect(await f.store.get(id)).toEqual(before);
 });
 
 async function setup(options: Partial<CreationOperationPort> = {}) {

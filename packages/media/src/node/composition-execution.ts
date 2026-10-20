@@ -16,9 +16,24 @@ import { mediaLimits } from "../contracts/policy.js";
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
+function movieTimescale(job: CompositionJob): string {
+  const gcd = (left: bigint, right: bigint): bigint => {
+    while (right) [left, right] = [right, left % right];
+    return left;
+  };
+  const fps = job.output_spec.fps, numerator = BigInt(fps.numerator), denominator = BigInt(fps.denominator);
+  const reduced = numerator / gcd(numerator, denominator);
+  // MP4 edit-list durations use the movie clock. Millisecond ticks can shorten
+  // AAC content even while its audio track retains a 48 kHz time base.
+  const scale = 48000n / gcd(48000n, reduced) * reduced;
+  if (scale > 2147483647n) throw new CompositionError("LIMIT", [job.work.id], "Exact movie clock exceeds the muxer's integer capacity");
+  return String(scale);
+}
+
 export async function executeComposition(job: CompositionJob, io: CompositionIO, store: ArtifactStore, hook?: VerifiedMediaOutputHook) {
   const expected = planComposition({ document: job.document, sources: job.sources, scenes: job.scenes, output: job.output });
   if (canonical(expected) !== canonical(job)) throw new CompositionError("INVALID", [job.work.id], "Composition numeric fields differ from the admitted document");
+  const movieClock = movieTimescale(job);
   const inputs = new Map<string, CompositionInput>(); const freshSources = [];
   let sourceBytes = 0;
   for (const source of job.sources) {
@@ -106,8 +121,10 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
     for (let offset = 0; offset < pcm.length; offset += 4) if (!Number.isFinite(pcm.readFloatLE(offset))) throw new CompositionError("OUTPUT_INVALID", job.audio.map(clip => clip.id), "Controlled PCM contains a nonfinite sample");
     controlledAudio = { path, samples, digest: hash(pcm) };
   }
+  // The graph already supplies the finite exact video interval. A -frames:v
+  // output limit can stop the transcode before the final AAC packet is drained.
   const argv = [...built.argv, ...(controlledAudio ? ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", controlledAudio.path] : []), "-filter_complex_script", graphPath, "-map", "[vout]", ...(controlledAudio ? ["-map", `${built.inputCount}:a:0`, "-c:a", "aac", "-ar", "48000", "-ac", "2"] : ["-an"]),
-    "-frames:v", String(job.output_spec.duration_frames), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-video_track_timescale", String(job.output_spec.fps.numerator), "-movflags", "+faststart"];
+    "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-video_track_timescale", String(job.output_spec.fps.numerator), "-movie_timescale", movieClock, "-movflags", "+faststart"];
   const path = await compositionProcess(io, argv, "mp4");
   const inspection = await new FfmpegProbeAdapter(io.runner).inspect(path, { correlationId: io.context.correlationId, cwd: io.workspace.work, signal: io.context.signal, countFrames: true });
   const video = inspection.probe.streams.find(stream => stream.codec_type === "video"); const audioStreams = inspection.probe.streams.filter(stream => stream.codec_type === "audio");

@@ -27,6 +27,7 @@ export class FilePipelineRunCompositionStore implements PipelineRunCompositionSt
   }
   async complete(raw: PipelineRunCompositionPublication) {
     const value = pipelineRunCompositionPublicationSchema.parse(raw), owner = await this.get(value.id);
+    if (value.local_repair&&owner?.phase.kind!=="final")throw Error("pipeline_local_repair_final_owner_required");
     if (!owner || digest(owner) !== value.owner_digest || value.receipt_ref.task_id !== owner.run.task_id) throw Error("pipeline_composition_publication_owner_mismatch");
     await withAgentRecordLease(this.root, namespace, `publication:${value.id}`, async () => {
       const previous = await this.getPublication(value.id);

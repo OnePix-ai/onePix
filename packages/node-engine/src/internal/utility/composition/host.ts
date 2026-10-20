@@ -31,6 +31,9 @@ import { DesktopCreationCompositionPipelinePort } from "./pipeline-port.js";
 import { DesktopCompositionPreparation } from "./preparation.js";
 
 export interface DesktopCompositionHostOptions {
+  readonly manualMetadata?:Pick<import("@onepix/application").TaskSessionStore,"get">;
+  readonly localProductionFence?:{assertActive(taskId:string):void};
+  readonly nativeAdmission?:()=>import("@onepix/application").CreationCommitAdmission|undefined;
   readonly root: string;
   readonly tasksRoot: string;
   readonly utilityRoot: string;
@@ -128,7 +131,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const phaseOwners=new FilePipelineRunCompositionStore(options.root),phaseJournal=new FileCreationJournalStore(options.root);
   const feedbackAuthority=new DesktopPhaseFeedbackAuthority({owners:phaseOwners,sessions:options.sessions,journal:phaseJournal,checkpoints:options.checkpoints,creationAuthority:sourceAuthority});
   const fullPipeline = new DesktopPipelineRunCompositionPort({
-    feedbackAuthority,
+    feedbackAuthority,...(options.manualMetadata?{manualMetadata:options.manualMetadata}:{}),...(options.localProductionFence?{localProductionFence:options.localProductionFence}:{}),...(options.nativeAdmission?{nativeAdmission:options.nativeAdmission}:{}),
     ...(recipes ? { recipes } : {}), root: options.root, tasksRoot: options.tasksRoot, tasks: options.tasks, workspaces, checkpoints: options.checkpoints,
     ...execution, ...(options.stylePreparation ? { stylePreparation: options.stylePreparation } : {}), creationAuthority: sourceAuthority, sessions: options.sessions, styleScenes: new PipelineRunStyleScenes({ ...(recipes ? { recipes } : {}), styles: options.styles, artifacts: options.artifacts, resources: options.resources, attempts, render, images:new StyleImageLoader(options.files), fonts, publisher }),
   });

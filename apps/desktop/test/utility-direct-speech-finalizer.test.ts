@@ -95,7 +95,7 @@ describe("Utility direct Speech audio finalizer", () => {
     expect(artifactStore.put).toHaveBeenCalledWith({
       bytes: VERIFIED_BYTES,
       kind: "audio",
-      path: `speech/${digest}.wav`,
+      path: "speech/art_01j00000000000000000000001.wav",
       task_id: TASK_ID,
     });
     expect(processorBytes).toEqual(new Uint8Array(SOURCE_BYTES.byteLength));
