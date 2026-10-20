@@ -5,3 +5,5 @@ export { AssetAdoptionService, assetAdoptionRequestSchema, assetAdoptionAdmissio
 export { compileAssetScopeTransform } from "./scope-transform.js";
 export { AssetLifecycleService, type AssetReferenceStore, type AssetRetentionPort, type AssetLifecycleStateV1 } from "./lifecycle-service.js";
 export {AssetLocationService,assetLocationBindingSchema,assetRootRebindRequestSchema,type AssetLocationPort,type AssetLocationStatusV1,type AssetRootRebindRequestV1,type AssetLocationBindingV1,type AssetLocationDependencies} from "./location-service.js";
+
+export {AssetTransferService,compileMediaAssetManifest,assetExportRequestSchema,assetImportRequestSchema,type AssetTransferPort,type AssetTransferDependencies,type AssetTransferEvidenceV1,type AssetExportRequestV1,type AssetImportRequestV1,type AssetImportPlanV1} from "./transfer-service.js";

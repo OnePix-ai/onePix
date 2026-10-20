@@ -347,3 +347,5 @@ export { compileAssetScopeTransform } from "./assets/index.js";
 export { AssetLifecycleService, type AssetReferenceStore, type AssetRetentionPort, type AssetLifecycleStateV1 } from "./assets/index.js";
 
 export {AssetLocationService,assetLocationBindingSchema,assetRootRebindRequestSchema,type AssetLocationPort,type AssetLocationStatusV1,type AssetRootRebindRequestV1,type AssetLocationBindingV1,type AssetLocationDependencies} from "./assets/location-service.js";
+
+export {AssetTransferService,compileMediaAssetManifest,assetExportRequestSchema,assetImportRequestSchema,type AssetTransferPort,type AssetTransferDependencies,type AssetTransferEvidenceV1,type AssetExportRequestV1,type AssetImportRequestV1,type AssetImportPlanV1} from "./assets/transfer-service.js";
