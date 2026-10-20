@@ -37,18 +37,47 @@ async function current(options:Options,admission:CreationAdmissionV2,signal:Abor
  }
  signal.throwIfAborted();
 }
-async function source(options:Options,admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,signal:AbortSignal){
- const entry=options.entry();await current(options,admission,signal);
- if(input.source.kind==="composition-publication"){
-  if(input.mode!=="video")throw Error("analysis_media_mode_mismatch");
-  const verified=await entry.dependencies.quality?.verifyAnalysisSource?.(input.source,requireVideoCreationDocument(admission.document),signal);
-  if(!verified||verified.source.proof.task_session_id!==admission.task_session_id||verified.bytes.byteLength>input.limits.max_source_bytes)throw Error("analysis_source_proof_mismatch");
-  return {composition:verified};
+async function source(options:Options,admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,signal:AbortSignal,mode:"current"|"historical"="historical"){
+ const entry=options.entry();await current(options,admission,signal,mode==="current");
+ const read=async(raw:CreationAssetAnalysisInput["source"]):Promise<{bytes:Uint8Array;mediaType:string;resource?:import("@onepix/domain").ResourceRef}>=>{
+  if(raw.kind==="generated-publication"||raw.kind==="asset-version-adoption"){
+   const verified=await entry.dependencies.analysis?.verifySource?.(admission,raw,signal,mode);
+   if(!verified||!same(raw,verified.source)||verified.source.proof.task_session_id!==admission.task_session_id)throw Error("analysis_source_proof_mismatch");
+   return {bytes:verified.bytes,mediaType:verified.mediaType};
+  }
+  if(raw.kind==="composition-publication"){
+   if(input.mode!=="video")throw Error("analysis_media_mode_mismatch");
+   const verified=await entry.dependencies.quality?.verifyAnalysisSource?.(raw,requireVideoCreationDocument(admission.document),signal);
+   if(!verified||verified.source.proof.task_session_id!==admission.task_session_id)throw Error("analysis_source_proof_mismatch");
+   return {bytes:verified.bytes,mediaType:verified.mediaType};
+  }
+  if(raw.kind==="workspace-document"){
+   const proof=await resolveCreationDocumentSource(entry,admission.task_session_id,raw.proof.import_operation_id,raw.proof.resource,signal);
+   if(!same(proof,raw.proof)||input.mode!=="document")throw Error("analysis_source_proof_mismatch");
+   const stored=await options.resources.resolve(proof.resource,signal);return{bytes:stored.bytes,mediaType:stored.mediaType,resource:proof.resource};
+  }
+  const receipt=await resolveCreationWorkspaceArtifact({root:entry.dependencies.root,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},admission.task_session_id,raw.artifact);
+  if(!receipt||receipt.id!==raw.origin.id||hash(receipt)!==raw.origin.receipt_digest||receipt.source.work_id!==admission.document.id)throw Error("analysis_source_proof_mismatch");
+  const stored=await options.resources.resolve(receipt.source.resource,signal);return{bytes:stored.bytes,mediaType:stored.mediaType,resource:receipt.source.resource};
+ };
+ const sources=[input.source,...input.comparisons.map(row=>row.source)],result=[];let total=0;
+ for(const [index,raw] of sources.entries()){
+  const value=await read(raw),kind=assetMediaKindForMime(value.mediaType);total+=value.bytes.byteLength;
+  if(total>input.limits.max_source_bytes||index>0&&kind!=="image")throw Error("analysis_comparison_source_limit");
+  assertAssetMediaRoute({kind,media_type:value.mediaType,byte_count:value.bytes.byteLength,purpose:"analysis",consumers:[{id:"creation-analysis-materialization",max_bytes:Math.min(input.limits.max_source_bytes,kind==="document"?20*1024*1024:16*1024*1024),media_types:[value.mediaType],streaming:false}]});
+  result.push(value);
  }
- if(input.source.kind==="workspace-document"){const proof=await resolveCreationDocumentSource(entry,admission.task_session_id,input.source.proof.import_operation_id,input.source.proof.resource,signal);if(!same(proof,input.source.proof)||proof.byte_count>input.limits.max_source_bytes||input.mode!=="document")throw Error("analysis_source_proof_mismatch");return {source:proof};}
- const receipt=await resolveCreationWorkspaceArtifact({root:entry.dependencies.root,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},admission.task_session_id,input.source.artifact);
- if(!receipt||receipt.id!==input.source.origin.id||hash(receipt)!==input.source.origin.receipt_digest||receipt.source.work_id!==admission.document.id||receipt.source.byte_count>input.limits.max_source_bytes)throw Error("analysis_source_proof_mismatch");
- return receipt;
+ return result;
+}
+async function verifyMaterialization(options:Options,admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,raw:CreationMaterializationProof,signal:AbortSignal){
+ const proof=creationMaterializationProofSchema.parse(raw),items=[proof,...proof.comparisons.map(row=>row.proof)],expected=[input.source,...input.comparisons.map(row=>row.source)];
+ if(proof.comparisons.length!==input.comparisons.length||proof.comparisons.some((row,i)=>row.role!==input.comparisons[i]!.role||row.purpose!==input.comparisons[i]!.purpose))throw Error("analysis_comparison_proof_mismatch");
+ let total=0;for(const [index,item] of items.entries()){
+  if(!same(item.source,expected[index])||item.target.task_id!==admission.task_id||item.task_session_id!==admission.task_session_id||item.work_id!==admission.document.id||item.role!=="analysis-input")throw Error("analysis_materialization_mismatch");
+  const value=await options.resources.resolve(item.target,signal);total+=value.size;
+  if(value.size!==item.byte_count||value.mediaType!==item.media_type||total>input.limits.max_source_bytes)throw Error("analysis_materialization_mismatch");
+ }
+ return proof;
 }
 function request(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMaterializationProof){
  if(!input.selection)throw Error("analysis_provider_unavailable");
@@ -57,7 +86,7 @@ function request(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMa
  throw Error("analysis_adapter_unavailable");
 }
 function transcriptionEvidence(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMaterializationProof,resultRef:import("@onepix/domain").ResourceRef,result:import("@onepix/model-ports").AudioTranscriptionResult){
- return creationAssetAnalysisEvidenceSchema.parse({schema_version:1,task_id:taskId,input_digest:hash(input),source:proof,mode:"transcription",provider_result_refs:[resultRef],text:result.transcript,description:result.transcript.slice(0,16384),basis:"transcription",confidence:"unknown",coverage:{kind:"untimed-audio",complete:true},diagnostics:result.diagnostics.map(value=>JSON.stringify(value)).slice(0,32),adapter:result.adapter});
+ return creationAssetAnalysisEvidenceSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),source:proof,mode:"transcription",provider_result_refs:[resultRef],text:result.transcript,description:result.transcript.slice(0,16384),basis:"transcription",confidence:"unknown",coverage:{kind:"untimed-audio",complete:true},diagnostics:result.diagnostics.map(value=>JSON.stringify(value)).slice(0,32),adapter:result.adapter});
 }
 export async function verifyCreationAnalysis(options:Options,admission:CreationAdmissionV2,raw:unknown,signal:AbortSignal=new AbortController().signal){
  const input=creationAssetAnalysisInputSchema.parse(admission.request.input),output=creationAssetAnalysisOutputSchema.parse(raw);
@@ -65,8 +94,7 @@ export async function verifyCreationAnalysis(options:Options,admission:CreationA
  await original(options,admission.task_id,input);await source(options,admission,input,signal);
  const saved=await options.resources.resolve(output.result_ref,signal),evidence=creationAssetAnalysisEvidenceSchema.parse(JSON.parse(new TextDecoder().decode(saved.bytes)));
  if(evidence.task_id!==admission.task_id||evidence.input_digest!==output.input_digest||evidence.mode!==input.mode||!same(evidence.source.source,input.source)||evidence.source.task_session_id!==admission.task_session_id||evidence.source.work_id!==admission.document.id)throw Error("analysis_evidence_mismatch");
- const materialized=await options.resources.resolve(evidence.source.target,signal);
- if(materialized.size!==evidence.source.byte_count||materialized.mediaType!==evidence.source.media_type)throw Error("analysis_materialization_mismatch");
+ await verifyMaterialization(options,admission,input,evidence.source,signal);
  if(input.mode==="vision"){await verifyCreationImageEvidence(options,admission,input,evidence,signal);await current(options,admission,signal);return evidence;}
  if(input.mode==="video"){await verifyCreationVideoEvidence(options,admission,input,evidence,signal);await current(options,admission,signal);return evidence;}
  if(input.mode==="document"){await verifyCreationDocumentEvidence(options,admission,input,evidence,signal);await current(options,admission,signal);return evidence;}
@@ -83,23 +111,23 @@ export function createUtilityAssetAnalysisTaskServiceFactory(options:Options){
  return {create(lease:ProviderRegistryLease){
  const analysis:CreationAssetAnalysisPort={
   async materialize(taskId,raw,signal){
-   const input=creationAssetAnalysisInputSchema.parse(raw);const remaining=Math.min(input.limits.max_duration_ms,Date.parse(input.deadline)-options.entry().dependencies.clock.now().getTime());if(remaining<=0)throw Error("analysis_deadline_expired");signal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);const admission=await original(options,taskId,input),receipt=await source(options,admission,input,signal);
+   const input=creationAssetAnalysisInputSchema.parse(raw);const remaining=Math.min(input.limits.max_duration_ms,Date.parse(input.deadline)-options.entry().dependencies.clock.now().getTime());if(remaining<=0)throw Error("analysis_deadline_expired");signal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);const admission=await original(options,taskId,input),sources=await source(options,admission,input,signal,"current");
    const entry=options.entry(),run=await entry.dependencies.tasks.loadRun(taskId),metadata=await entry.dependencies.tasks.loadMetadata(taskId),workspace=await entry.dependencies.workspaces.load(taskId);
    if(run?.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||!metadata||!same(metadata.input,input)||metadata.created_at!==run.created_at||workspace?.output_policy!==admission.scope||workspace.project_id!==admission.project_id)throw Error("analysis_target_task_unowned");
-   const sourceMedia="composition" in receipt?{byte_count:receipt.composition.bytes.byteLength,media_type:receipt.composition.mediaType}:"media_type" in receipt.source?receipt.source:await options.resources.withStream(receipt.source.resource,async stream=>{for await(const _chunk of stream.chunks){signal.throwIfAborted();}return{byte_count:stream.size,media_type:stream.mediaType};},signal);
-   const mediaKind=assetMediaKindForMime(sourceMedia.media_type);
-   assertAssetMediaRoute({kind:mediaKind,media_type:sourceMedia.media_type,byte_count:sourceMedia.byte_count,purpose:"analysis",consumers:[{id:"creation-analysis-materialization",max_bytes:Math.min(input.limits.max_source_bytes,mediaKind==="document"?20*1024*1024:16*1024*1024),media_types:[sourceMedia.media_type],streaming:false}]});
-   const admit=()=>current(options,admission,signal,true);await admit();
-   const target="composition" in receipt?await options.resources.putDerivedMedia(taskId,{bytes:receipt.composition.bytes,mediaType:receipt.composition.mediaType,displayName:"Original composed review input"},admit,signal):await options.resources.copyInto(taskId,receipt.source.resource,admit,signal),bytes=await options.resources.resolve(target,signal);
-   return creationMaterializationProofSchema.parse({schema_version:1,source:input.source,target,task_session_id:admission.task_session_id,work_id:admission.document.id,role:"analysis-input",byte_count:bytes.size,media_type:bytes.mediaType});
+   const admit=()=>current(options,admission,signal,true),proofs:import("@onepix/application").CreationMaterializationProof["comparisons"][number]["proof"][]=[];
+   for(const [index,value] of sources.entries()){
+    await admit();const target=value.resource?await options.resources.copyInto(taskId,value.resource,admit,signal):await options.resources.putDerivedMedia(taskId,{bytes:value.bytes,mediaType:value.mediaType,displayName:index===0?"Original review input":`Comparison ${index}`},admit,signal),bytes=await options.resources.resolve(target,signal);
+    proofs.push({schema_version:2 as const,source:index===0?input.source:input.comparisons[index-1]!.source,target,task_session_id:admission.task_session_id,work_id:admission.document.id,role:"analysis-input" as const,byte_count:bytes.size,media_type:bytes.mediaType});
+   }
+   return creationMaterializationProofSchema.parse({...proofs[0],comparisons:input.comparisons.map((item,i)=>({role:item.role,purpose:item.purpose,proof:proofs[i+1]}))});
   },
   async analyze(taskId,input,proof,signal){
-   const admission=await original(options,taskId,input);await source(options,admission,input,signal);await current(options,admission,signal,true);
+   const admission=await original(options,taskId,input);await source(options,admission,input,signal,"current");await verifyMaterialization(options,admission,input,proof,signal);await current(options,admission,signal,true);
    const remaining=Math.min(input.limits.max_duration_ms,Date.parse(input.deadline)-options.entry().dependencies.clock.now().getTime());if(remaining<=0)throw Error("analysis_deadline_expired");
    if(input.mode==="document"||input.mode==="video"||input.mode==="vision"){
     const bounded=AbortSignal.any([signal,AbortSignal.timeout(remaining)]),admit=()=>current(options,admission,bounded,true);
     const evidence=await (input.mode==="document"?analyzeCreationDocument:input.mode==="vision"?analyzeCreationImage:analyzeCreationVideo)(options,lease,admission,input,proof,admit,bounded);
-    const result_ref=await options.resources.putJson(taskId,evidence,bounded,admit);return creationAssetAnalysisOutputSchema.parse({schema_version:1,task_id:taskId,input_digest:hash(input),result_ref});
+    const result_ref=await options.resources.putJson(taskId,evidence,bounded,admit);return creationAssetAnalysisOutputSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),result_ref});
    }
    if(input.mode==="transcription"&&!proof.media_type.startsWith("audio/"))throw Error("analysis_media_mode_mismatch");
    const expected=request(taskId,input,proof),bounded=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);
@@ -109,7 +137,7 @@ export function createUtilityAssetAnalysisTaskServiceFactory(options:Options){
    if(call?.status!=="succeeded"||!call.result_ref)throw Error("analysis_provider_result_unproven");
    const evidence=transcriptionEvidence(taskId,input,proof,call.result_ref,result),admit=()=>current(options,admission,bounded,true);
    await admit();const result_ref=await options.resources.putJson(taskId,evidence,bounded,admit);await admit();
-   return creationAssetAnalysisOutputSchema.parse({schema_version:1,task_id:taskId,input_digest:hash(input),result_ref});
+   return creationAssetAnalysisOutputSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),result_ref});
   },
   async verify(taskId,input,output,signal){return verifyCreationAnalysis(options,await original(options,taskId,input),output,signal);},
  };

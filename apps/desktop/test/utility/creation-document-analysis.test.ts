@@ -73,7 +73,7 @@ it.each(["pdf","docx","scanned","cancelled"] as const)("analyzes a real imported
   const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){
    for(const observation of turn.observations){const value=observation.output as Record<string,unknown>;if(value?.status==="committed"&&typeof value.operation_id==="string"){importId=value.operation_id;importedResource=value.resource;}}
    if(turnIndex===2){const value=turn.observations.find(item=>item.tool.id==="creation.asset.analyze")?.output as Record<string,unknown>|undefined;expect(value).toMatchObject({mode:"document",result_ref:expect.any(Object),text:expect.stringContaining(format==="scanned"?"Actual scanned":"onePix")});receivedAnalysis=true;}
-   const input=turnIndex===1?{schema_version:1,document:importedResource,import_operation_id:importId,mode:"document",question:"Read the document and describe scanned pages."}:{schema_version:1,root_id:"root_global",operation:"import",path:filename,expected_sha256:sourceDigest};
+   const input=turnIndex===1?{schema_version:2,document:importedResource,import_operation_id:importId,mode:"document",question:"Read the document and describe scanned pages."}:{schema_version:1,root_id:"root_global",operation:"import",path:filename,expected_sha256:sourceDigest};
    const tool={id:turnIndex===1?"creation.asset.analyze":"workspace.import",version:"1.0.0"};
    if(turnIndex++<2)return parseCreationDecision({schema_version:2,type:"command",tool,input,assistant_message:"Understand the actual document source"});
    return {schema_version:2,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};

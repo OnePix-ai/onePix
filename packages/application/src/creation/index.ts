@@ -55,7 +55,7 @@ export {
 export { compositionRequestSchema, compositionAdmissionSchema, compositionSourcePinSchema, compositionPublicationSchema, compositionProbeReceiptSchema, compositionStylePinSchema, compositionVariantSchema, selectedCompositionArtifacts, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionSourcePin, type CompositionPublication, type CompositionProbeReceipt, type CompositionProbeValue, type CreationCompositionStore, type CreationCompositionAuthority, type CreationCompositionSourcePort } from "./composition-contracts.js";
 export { CreationCompositionService } from "./composition-service.js";
 export { canonicalCreationValue } from "./contracts.js";
-export {qualityRenderInputs,qualityWorkCorresponds,qualityRepairInput} from "./quality-inputs.js";
+export {qualityRenderInputs,qualityAssetInputs,qualityWorkInputs,qualityWorkCorresponds,qualityRepairInput} from "./quality-inputs.js";
 export {CreationQualityService} from "./quality-service.js";
 export {creationQualityPublicationSchema,publishCreationQualitySchema,type CreationQualityReportStore,type CreationQualityAuthority} from "./quality-contracts.js";
 
@@ -99,3 +99,7 @@ export {sealProductionSnapshot,productionSnapshotInputSchema,type ProductionSnap
 export {diffProductionDependencies,type ProductionImpactV1} from "./production-dependencies.js";
 
 export {DramaVideoService,dramaVideoInputSchema,dramaVideoReceiptSchema,dramaVideoBundleSchema,dramaVideoPreparedInputsSchema,type DramaVideoPort,type DramaVideoPorts,type DramaVideoInputV1,type DramaVideoReceiptV1,type DramaVideoBundleV1,type DramaVideoPreparedInputsV1,type DramaVideoRequestV1} from "./drama-video.js";
+
+export {createProductionAssessment,recordHumanProductionAssessment,assessProductionCurrentness,compilePortableProductionAssessmentClaim,humanProductionAssessmentInputSchema,type HumanProductionAssessmentInputV1,type HumanProductionAssessmentPorts} from "./production-assessment.js";
+
+export {creationGeneratedAnalysisSourceSchema,creationAdoptedAssetAnalysisSourceSchema,creationProductionAnalysisSourceSchema,creationMaterializationBaseProofSchema,type CreationProductionAnalysisSource} from "./asset-analysis.js";

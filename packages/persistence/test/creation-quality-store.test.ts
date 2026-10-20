@@ -6,16 +6,16 @@ import {join} from "node:path";
 import {createHash} from "node:crypto";
 import * as persistence from "../src/index.js";
 import * as app from "@onepix/application";
-import {creationQualityReportSchema,type CreationQualityReportV1} from "@onepix/domain";
+import {creationQualityReportSchema,type CreationQualityReportV2} from "@onepix/domain";
 import {creationFixture} from "../../application/test/creation-fixture.js";
 
 const id=`task_session_${"a".repeat(26)}`;
 const hash=(value:unknown)=>createHash("sha256").update(app.canonicalCreationValue(value)).digest("hex");
-function report(){const doc=creationFixture();return creationQualityReportSchema.parse({schema_version:1,id:"quality_exact",task_session_id:id,work:{id:doc.id,revision:0,digest:hash(doc),render_input_digest:hash(app.qualityRenderInputs(doc))},stage:"final",policy_version:"quality-v1",created_at:"2026-10-01T00:00:00.000Z",origin:{operation_id:"original",admission_digest:"a".repeat(64),receipt:{schema_version:1,task_id:"task_quality",id:`res_${"b".repeat(26)}`,digest:"b".repeat(64)}},artifacts:[{schema_version:1,task_id:"task_quality",id:`art_${"c".repeat(26)}`,kind:"video",digest:"c".repeat(64)}],findings:[{id:"vision",category:"visual-content",source:"model-judgment",status:"unavailable",targets:[{kind:"work",id:doc.id}],evidence:[],coverage:{kind:"unavailable",reason:"Vision not admitted"},uncertainty:"unknown",explanation:"Manual review available",remedies:[]}]});}
+function report(){const doc=creationFixture();return creationQualityReportSchema.parse({subject:"video",schema_version:2,id:"quality_exact",task_session_id:id,work:{id:doc.id,revision:0,digest:hash(doc),render_input_digest:hash(app.qualityRenderInputs(doc))},stage:"final",policy_version:"quality-v2",created_at:"2026-10-01T00:00:00.000Z",origin:{operation_id:"original",admission_digest:"a".repeat(64),receipt:{schema_version:1,task_id:"task_quality",id:`res_${"b".repeat(26)}`,digest:"b".repeat(64)}},artifacts:[{schema_version:1,task_id:"task_quality",id:`art_${"c".repeat(26)}`,kind:"video",digest:"c".repeat(64)}],findings:[{id:"vision",category:"visual-content",source:"model-judgment",status:"unavailable",targets:[{kind:"work",id:doc.id}],evidence:[],coverage:{kind:"unavailable",reason:"Vision not admitted"},uncertainty:"unknown",explanation:"Manual review available",remedies:[]}]});}
 async function setup(){
  const root=await mkdtemp(join(tmpdir(),"onepix-quality-unit-")),sessions=new persistence.FileCreationSessionStore(root);
  await new app.CreationSessionService({store:sessions,clock:{now:()=>new Date("2026-10-01T00:00:00.000Z")}}).create({task_session_id:id,scope:"global",document:creationFixture(),execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},resource_catalog_revision:0});
- const Store=(persistence as unknown as {FileCreationQualityStore:new(root:string)=>{get(id:string):Promise<CreationQualityReportV1|undefined>;save(report:CreationQualityReportV1):Promise<CreationQualityReportV1>}}).FileCreationQualityStore;
+ const Store=(persistence as unknown as {FileCreationQualityStore:new(root:string)=>{get(id:string):Promise<CreationQualityReportV2|undefined>;save(report:CreationQualityReportV2):Promise<CreationQualityReportV2>}}).FileCreationQualityStore;
  expect(Store,"reports require immutable JSON ownership").toBeTypeOf("function");
  return {root,sessions,reports:new Store(root)};
 }

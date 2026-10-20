@@ -1,17 +1,17 @@
-import {creationQualityFindingSchema,type ArtifactRef,type VideoCreationDocumentV2,type CreationQualityFindingV1,type CreationQualityTargetV1} from "@onepix/domain";
+import {creationQualityFindingSchema,type ArtifactRef,type VideoCreationDocumentV2,type CreationQualityFindingV2,type CreationQualityTargetV2} from "@onepix/domain";
 import {compositionEvidenceSchema,compositionSceneSchema,type CompositionEvidence,type CompositionScene} from "../contracts/composition.js";
 
 /** Facts from an authenticated composition publication. This does not authenticate receipts or call providers. */
-export function assessCompositionQuality(input:{document:VideoCreationDocumentV2;artifact:ArtifactRef;evidence:CompositionEvidence;scenes:readonly CompositionScene[]}):CreationQualityFindingV1[]{
+export function assessCompositionQuality(input:{document:VideoCreationDocumentV2;artifact:ArtifactRef;evidence:CompositionEvidence;scenes:readonly CompositionScene[]}):CreationQualityFindingV2[]{
  const {document,artifact}=input,evidence=compositionEvidenceSchema.parse(input.evidence),scenes=input.scenes.map(scene=>compositionSceneSchema.parse(scene));
  if(evidence.work.id!==document.id||evidence.work.revision!==document.revision||artifact.kind!=="video")throw Error("quality_composition_work_mismatch");
- const findings:CreationQualityFindingV1[]=[],spec=document.brief.output,whole={kind:"work" as const,id:document.id},clock={numerator:spec.fps.denominator,denominator:spec.fps.numerator};
+ const findings:CreationQualityFindingV2[]=[],spec=document.brief.output,whole={kind:"work" as const,id:document.id},clock={numerator:spec.fps.denominator,denominator:spec.fps.numerator};
  const complete={kind:"complete" as const,examined_frames:evidence.video.frames,total_frames:evidence.video.frames,unobserved:false as const,truncated:false as const};
- const add=(value:CreationQualityFindingV1)=>findings.push(creationQualityFindingSchema.parse(value));
- const fact=(id:string,category:CreationQualityFindingV1["category"],status:CreationQualityFindingV1["status"],explanation:string,targets:CreationQualityTargetV1[]=[whole]):CreationQualityFindingV1=>({id,category,source:"hard-check",status,targets,evidence:[artifact],coverage:complete,uncertainty:"none",explanation,remedies:[]});
+ const add=(value:CreationQualityFindingV2)=>findings.push(creationQualityFindingSchema.parse(value));
+ const fact=(id:string,category:CreationQualityFindingV2["category"],status:CreationQualityFindingV2["status"],explanation:string,targets:CreationQualityTargetV2[]=[whole]):CreationQualityFindingV2=>({id,category,source:"hard-check",status,targets,evidence:[artifact],coverage:complete,uncertainty:"none",explanation,remedies:[]});
  const profile=evidence.video.width===spec.width&&evidence.video.height===spec.height&&evidence.video.fps.numerator*spec.fps.denominator===spec.fps.numerator*evidence.video.fps.denominator&&Math.abs(evidence.video.frames-spec.duration_frames)<=spec.duration_tolerance_frames;
  add(fact("output_profile","output-profile",profile?"pass":"fail",profile?"Published frame count, dimensions and frame rate match the authored output.":"Published frame count, dimensions or frame rate differ from the authored output."));
- let end=0;const holes:CreationQualityTargetV1[]=[];
+ let end=0;const holes:CreationQualityTargetV2[]=[];
  for(const clip of document.timeline.clips){if(clip.start_frame!==end||clip.duration_frames<1)holes.push({kind:"clip",id:clip.id});end=clip.start_frame+clip.duration_frames;}
  if(end!==spec.duration_frames)holes.push(whole);
  add(fact("timeline_extent","timeline",holes.length?"fail":"pass",holes.length?"The authored visual cores do not cover the exact output extent.":"Every authored visual core touches the next and covers the exact output extent.",holes.length?holes:[whole]));

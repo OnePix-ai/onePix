@@ -40,6 +40,7 @@ export const agentStoreNamespaces = Object.freeze([
   "task-session-composition-history",
   "creation-sessions-v1", "creation-sessions-v2",
   "creation-quality-reports-v1",
+  "creation-quality-reports-v2",
   "creation-admissions-v1", "creation-admissions-v2",
   "creation-task-admissions-v1", "creation-task-admissions-v2",
   "creation-compositions-v1",

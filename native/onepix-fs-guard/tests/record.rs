@@ -316,13 +316,13 @@ fn quality_report_namespace_keeps_exact_directory_authority_and_serial_lease() {
     std::fs::create_dir(&root).unwrap();
     let root = std::fs::canonicalize(root).unwrap();
     eprintln!("quality retained scratch={}", root.display());
-    let directory = root.join("creation-quality-reports-v1");
+    let directory = root.join("creation-quality-reports-v2");
     std::fs::create_dir(&directory).unwrap();
     let acquire = |namespace: &str| frame(json!({"schema_version":2,"type":"acquire","namespace":namespace}));
     let mut original = Session::new(&directory, platform::open_root(&directory).unwrap());
-    assert_eq!(original.handle(acquire("creation-quality-reports-v1")).unwrap().unwrap()["type"], "acquired");
+    assert_eq!(original.handle(acquire("creation-quality-reports-v2")).unwrap().unwrap()["type"], "acquired");
     let mut racing = Session::new(&directory, platform::open_root(&directory).unwrap());
-    assert_eq!(racing.handle(acquire("creation-quality-reports-v1")).unwrap_err(), "record_busy");
+    assert_eq!(racing.handle(acquire("creation-quality-reports-v2")).unwrap_err(), "record_busy");
     let mut mismatched = Session::new(&directory, platform::open_root(&directory).unwrap());
     assert_eq!(mismatched.handle(acquire("creation-sessions-v1")).unwrap_err(), "record_authority_invalid");
     let mut foreign = Session::new(&directory, platform::open_root(&directory).unwrap());

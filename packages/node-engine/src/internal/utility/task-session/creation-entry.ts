@@ -25,7 +25,10 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value
 export interface DesktopCreationEntryDependencies {
   ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
   root: string;
-  analysis?: {verify(admission:CreationAdmissionV2,output:unknown):Promise<import("@onepix/application").CreationAssetAnalysisEvidence>};
+  analysis?: {
+    source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
+    verifySource?(admission:CreationAdmissionV2,source:import("@onepix/application").CreationProductionAnalysisSource,signal:AbortSignal,mode:"current"|"historical"):Promise<{source:import("@onepix/application").CreationProductionAnalysisSource;bytes:Uint8Array;mediaType:string}>;
+    verify(admission:CreationAdmissionV2,output:unknown):Promise<import("@onepix/application").CreationAssetAnalysisEvidence>};
   analysisSnapshot?:()=>Promise<ProviderConfigSnapshot|undefined>;
   sourceTasksRoot?: string;
   clock: {

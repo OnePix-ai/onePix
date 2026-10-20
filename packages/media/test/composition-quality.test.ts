@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {artifactRefSchema,resourceRefSchema,type CreationQualityFindingV1} from "@onepix/domain";
+import {artifactRefSchema,resourceRefSchema,type CreationQualityFindingV2} from "@onepix/domain";
 import {creationFixture} from "../../domain/test/creation-fixture.js";
 import * as media from "../src/index.js";
 const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"v".repeat(26)}`,task_id:"task_quality",kind:"video",digest:"b".repeat(64)});
@@ -13,7 +13,7 @@ function fixture(){
  })]}));
  return {document,evidence,scenes,artifact};
 }
-function assess(input:ReturnType<typeof fixture>):CreationQualityFindingV1[]{const fn=(media as unknown as {assessCompositionQuality:(input:unknown)=>CreationQualityFindingV1[]}).assessCompositionQuality;expect(fn).toBeTypeOf("function");return fn(input);}
+function assess(input:ReturnType<typeof fixture>):CreationQualityFindingV2[]{const fn=(media as unknown as {assessCompositionQuality:(input:unknown)=>CreationQualityFindingV2[]}).assessCompositionQuality;expect(fn).toBeTypeOf("function");return fn(input);}
 it("checks every exact rendered cue and marks missing measurement coverage instead of passing",()=>{
  const input=fixture(),findings=assess(input),text=findings.filter(row=>row.category==="text-bounds");expect(text).toHaveLength(4);expect(text.every(row=>row.status==="pass")).toBe(true);expect(text[3]!.interval).toEqual({time_base:{numerator:1,denominator:30},start_pts:"400",end_pts:"600"});
  input.scenes[2]!.layers=[{kind:"media"}];expect(assess(input).find(row=>row.targets.some(target=>target.id==="caption:shot_3"))?.status).toBe("not-covered");

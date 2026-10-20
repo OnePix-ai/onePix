@@ -285,7 +285,7 @@ export { knowledgeOriginSchema, knowledgeUsageSchema, knowledgeEvidenceSourceSch
 export {creationAnalysisModeSchema,creationAnalysisLimitsSchema,creationAnalysisRequestAuthorizationSchema,DEFAULT_CREATION_ANALYSIS_LIMITS,type CreationAnalysisLimitsV1} from "./creation-analysis.js";
 export {creationAnalysisScopeSchema,type CreationAnalysisScopeV1} from "./creation-analysis-scope.js";
 export {assetAnalysisPipelineStages} from "./pipeline.js";
-export {creationQualityReportSchema,creationQualityFindingSchema,creationQualityCoverageSchema,creationQualityIntervalSchema,creationQualityTargetSchema,creationQualityRemedySchema,type CreationQualityReportV1,type CreationQualityFindingV1,type CreationQualityTargetV1,type CreationQualityRemedyV1} from "./creation-quality.js";
+export {creationQualityReportSchema,creationQualityFindingSchema,creationQualityCoverageSchema,creationQualityIntervalSchema,creationQualityTargetSchema,creationQualityRemedySchema,type CreationQualityReportV2,type CreationQualityFindingV2,type CreationQualityTargetV2,type CreationQualityRemedyV2} from "./creation-quality.js";
 
 export {creationShotNarrationSchema,lockedNarrationShotIds} from "./creation.js";
 
@@ -337,3 +337,7 @@ export {productionCapabilitySchema,type ProductionCapabilityV1} from "./producti
 export {productionReferenceProjectionSchema,type ProductionReferenceProjectionV1} from "./production-references.js";
 
 export {productionDependencySchema,type ProductionDependencyV1} from "./episode-production.js";
+
+export {creationQualityReportCommonSchema,videoCreationQualityReportSchema,assetCreationQualityReportSchema,requireVideoCreationQualityReport,type VideoCreationQualityReportV2,type AssetCreationQualityReportV2} from "./creation-quality.js";
+
+export {productionAssessmentSchema,productionAssessmentSubjectSchema,productionHumanRecordLocatorSchema,type ProductionAssessmentV1,type ProductionAssessmentSubjectV1} from "./production-assessment.js";

@@ -273,7 +273,7 @@ export { summarizeStyleExecution,styleLocalEffectsReportSchema, type StyleLocalE
 
 export { compositionRequestSchema, compositionAdmissionSchema, compositionSourcePinSchema, compositionPublicationSchema, compositionProbeReceiptSchema, compositionStylePinSchema, compositionVariantSchema, selectedCompositionArtifacts, CreationCompositionService, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionSourcePin, type CompositionPublication, type CompositionProbeReceipt, type CompositionProbeValue, type CreationCompositionStore, type CreationCompositionAuthority, type CreationCompositionSourcePort } from "./creation/index.js";
 export { canonicalCreationValue } from "./creation/index.js";
-export {qualityRenderInputs,qualityWorkCorresponds,qualityRepairInput,CreationQualityService,creationQualityPublicationSchema,publishCreationQualitySchema,type CreationQualityReportStore,type CreationQualityAuthority} from "./creation/index.js";
+export {qualityRenderInputs,qualityAssetInputs,qualityWorkInputs,qualityWorkCorresponds,qualityRepairInput,CreationQualityService,creationQualityPublicationSchema,publishCreationQualitySchema,type CreationQualityReportStore,type CreationQualityAuthority} from "./creation/index.js";
 export { compositionExecutionIntentSchema, compositionExecutionBudgetSchema, compositionExecutionVariantSchema, compositionThumbnailPolicySchema, compositionExecutionBindingSchema, compositionExecutionAttemptSchema, compositionExecutionJournalSchema, type CompositionExecutionIntent, type CompositionExecutionBudget, type CompositionExecutionVariant, type CompositionThumbnailPolicy, type CompositionExecutionBinding, type CompositionExecutionAttempt, type CompositionExecutionJournal, type CompositionExecutionStage, type CompositionExecutionStore } from "./creation/composition-execution-contracts.js";
 
 export { type TaskInitializationPort } from "./task-coordinator.js";
@@ -376,3 +376,7 @@ export {sealProductionSnapshot,productionSnapshotInputSchema,type ProductionSnap
 export {diffProductionDependencies,type ProductionImpactV1} from "./creation/production-dependencies.js";
 
 export {DramaVideoService,dramaVideoInputSchema,dramaVideoReceiptSchema,dramaVideoBundleSchema,dramaVideoPreparedInputsSchema,type DramaVideoPort,type DramaVideoPorts,type DramaVideoInputV1,type DramaVideoReceiptV1,type DramaVideoBundleV1,type DramaVideoPreparedInputsV1,type DramaVideoRequestV1} from "./creation/drama-video.js";
+
+export {createProductionAssessment,recordHumanProductionAssessment,assessProductionCurrentness,compilePortableProductionAssessmentClaim,humanProductionAssessmentInputSchema,type HumanProductionAssessmentInputV1,type HumanProductionAssessmentPorts} from "./creation/production-assessment.js";
+
+export {creationGeneratedAnalysisSourceSchema,creationAdoptedAssetAnalysisSourceSchema,creationProductionAnalysisSourceSchema,creationMaterializationBaseProofSchema,type CreationProductionAnalysisSource} from "./creation/asset-analysis.js";

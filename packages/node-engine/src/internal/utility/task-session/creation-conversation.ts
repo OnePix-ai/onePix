@@ -44,7 +44,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2): T
     : undefined;
   if (!visible) return undefined;
   return taskConversationEventSchema.parse({
-    schema_version: 2, task_session_id: event.task_session_id,
+    schema_version: 1, task_session_id: event.task_session_id,
     creation:{event_id:event.event_id,document_revision:event.document_revision,stage:event.stage},
     event_id: `task_session_event_${createHash("sha256").update(JSON.stringify(event.event_id)).digest("hex").slice(0, 26)}`,
     sequence: event.sequence, timestamp: event.timestamp, payload: visible,

@@ -41,7 +41,7 @@ common	packages/domain/src/index.ts
 video-only	packages/media/src/contracts/composition.ts
 video-only	packages/media/src/planning/composition-quality.ts
 video-only	packages/media/src/planning/composition.ts
-video-only	packages/node-engine/src/internal/utility/composition/creation-quality.ts
+common	packages/node-engine/src/internal/utility/composition/creation-quality.ts
 video-only	packages/node-engine/src/internal/utility/composition/full-pipeline-port.ts
 video-only	packages/node-engine/src/internal/utility/composition/historical-scene-policy.ts
 video-only	packages/node-engine/src/internal/utility/composition/phase-feedback-authority.ts

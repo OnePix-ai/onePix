@@ -2,7 +2,7 @@ import type {Translate} from "../../localization/core.js";
 import {useI18n} from "../../localization/LocaleProvider.js";
 import { useEffect, useState } from "react";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
-import { previewMediaExtensions, type ArtifactRef, type PreviewRef, type CreationEdit, type CreationQualityTargetV1, type CreationQualityFindingV1 } from "@onepix/domain";
+import { previewMediaExtensions, type ArtifactRef, type PreviewRef, type CreationEdit, type CreationQualityTargetV2, type CreationQualityFindingV2 } from "@onepix/domain";
 import type {OnePixApi} from "../../../../preload/api.js";
 import type { TaskSessionApi } from "../../../../preload/task-session-api.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
@@ -76,13 +76,13 @@ export function CreationPreview({
   </details>;
 }
 type CreationDocument = Extract<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;
-function qualityCategoryLabels(t:Translate): Record<CreationQualityFindingV1["category"], string> {return {
+function qualityCategoryLabels(t:Translate): Record<CreationQualityFindingV2["category"], string> {return {
   "output-profile": t("creation.work.category.output-profile"), timeline: t("creation.work.category.timeline"), "text-bounds": t("creation.work.category.text-bounds"),
   "placeholder-copy": t("creation.work.category.placeholder-copy"), "blank-frames": t("creation.work.category.blank-frames"), "visual-content": t("creation.work.category.visual-content"),
   continuity: t("creation.work.category.continuity"), "voice-configuration": t("creation.work.category.voice-configuration"), "audio-content": t("creation.work.category.audio-content"),
   "source-claims": t("creation.work.category.source-claims"), script: t("creation.work.category.script"), capability: t("creation.work.category.capability")
 };}
-function qualityTargetLabel(doc: CreationDocument, target: CreationQualityTargetV1,t:Translate): string {
+function qualityTargetLabel(doc: CreationDocument, target: CreationQualityTargetV2,t:Translate): string {
   if (target.kind === "work" && target.id === doc.id) return t("creation.work.whole");
   if (target.kind === "shot") {
     const index = doc.shots.findIndex(shot => shot.id === target.id);

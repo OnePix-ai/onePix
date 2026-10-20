@@ -1,20 +1,20 @@
-import {requireVideoCreationDocument} from "@onepix/domain";
-import {creationQualityReportSchema,type CreationQualityReportV1} from "@onepix/domain";
+import {creationQualityReportSchema,type CreationQualityReportV2} from "@onepix/domain";
 import {canonicalCreationValue,creationStateSchema,CreationSessionError,type CreationSessionStore} from "./contracts.js";
 import {publishCreationQualitySchema,type CreationQualityAuthority,type CreationQualityReportStore} from "./quality-contracts.js";
-import {qualityRenderInputs,qualityWorkCorresponds} from "./quality-inputs.js";
+import {qualityWorkInputs,qualityWorkCorresponds} from "./quality-inputs.js";
 import type {z} from "zod";
 
 type CreationQualityServiceOptions={sessions:CreationSessionStore;reports:CreationQualityReportStore;authority:CreationQualityAuthority;digest:(value:unknown)=>string};
 export class CreationQualityService {
  readonly options:CreationQualityServiceOptions;
  constructor(options:CreationQualityServiceOptions){this.options=options;}
- private async correspondence(report:CreationQualityReportV1,signal:AbortSignal){
-  const {sessions,digest,authority}=this.options,state=await sessions.get(report.task_session_id),saved=await sessions.getDocument(report.task_session_id,report.work.revision),rendered=saved?requireVideoCreationDocument(saved):undefined;
-  if(!state||!rendered||rendered.id!==report.work.id||digest(rendered)!==report.work.digest||digest(qualityRenderInputs(rendered))!==report.work.render_input_digest)throw Error("quality_work_identity_mismatch");
-  signal.throwIfAborted();const proof=await authority.verify(report,rendered,requireVideoCreationDocument(state.document),signal);
+ private async correspondence(report:CreationQualityReportV2,signal:AbortSignal){
+  const {sessions,digest,authority}=this.options,state=await sessions.get(report.task_session_id),saved=await sessions.getDocument(report.task_session_id,report.work.revision),rendered=saved;
+  if(!state||!rendered||rendered.id!==report.work.id||digest(rendered)!==report.work.digest||(report.subject==="video"?rendered.work_kind!=="video":rendered.work_kind!=="asset_preparation")||digest(qualityWorkInputs(rendered))!==(report.subject==="video"?report.work.render_input_digest:report.work.asset_input_digest))throw Error("quality_work_identity_mismatch");
+  signal.throwIfAborted();const proof=await authority.verify(report,rendered,state.document,signal);
   if(!report.artifacts.some(artifact=>canonicalCreationValue(artifact)===canonicalCreationValue(proof.selected_output)))throw Error("quality_output_selector_mismatch");
-  return {state,proof,current:qualityWorkCorresponds(rendered,requireVideoCreationDocument(state.document),proof.derived_outputs)};
+  if(report.subject==="asset-package"&&canonicalCreationValue(proof.selected_package)!==canonicalCreationValue(report.asset_package))throw Error("quality_asset_package_selector_mismatch");
+  return {state,proof,current:qualityWorkCorresponds(rendered,state.document,proof.derived_outputs)};
  }
  async publish(raw:z.infer<typeof publishCreationQualitySchema>,signal:AbortSignal=new AbortController().signal){
   const input=publishCreationQualitySchema.parse(raw),report=input.report;
