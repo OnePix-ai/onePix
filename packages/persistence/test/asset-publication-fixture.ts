@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { AssetPublicationService, assetPublicationIntentSchema } from "@onepix/application";
-import { taskRunSchema, type AssetPublicationV1 } from "@onepix/domain";
+import { taskRunSchema, type AssetPublicationV1, type NativeFileIdentity } from "@onepix/domain";
 import { FsArtifactStore, FsProjectOutputIntentStore, FsProjectRepository, FsTaskWorkspaceStore, FsTaskStore } from "../src/index.js";
 import { FileAssetPublicationStore } from "../src/asset-publication-store.js";
 import { FileAssetReferenceStore } from "../src/asset-reference-store.js";
@@ -12,13 +12,14 @@ import { NativeAssetPublicationOutput, NativeAssetPublicationPayload, nativeAsse
 import { ProjectOutputPublisher } from "../../node-engine/src/internal/utility/project-output-publisher.js";
 import { NativeFsGuardClient } from "../../node-engine/src/internal/native-fs-guard/client.js";
 import { nativeFsGuardRuntimeTargetSchema } from "../../node-engine/src/internal/native-fs-guard/manifest.js";
+import type {NativeSourceClient} from "../../node-engine/src/internal/native-fs-guard/source-client.js";
 import { productEntryNativeFixture } from "../../../tests/support/product-entry-native-fixture.js";
 import { assetAdoptionFixture, assetFixtureHash } from "../../application/test/asset-adoption-fixture.js";
 
 const at = "2026-10-20T00:00:00.000Z", clock = { now: () => new Date(at) };
 export async function publishedAssetFixture():Promise<{
  fixture:ReturnType<typeof assetAdoptionFixture>;root:string;tasksRoot:string;scopeRoot:string;artifacts:FsArtifactStore;tasks:FsTaskStore;workspaces:FsTaskWorkspaceStore;
- publications:FileAssetPublicationStore;references:FileAssetReferenceStore;publication:AssetPublicationV1;reader:NativeAssetPackageReader;retention:AssetRetentionOwner;native:Awaited<ReturnType<typeof productEntryNativeFixture>>;
+ publications:FileAssetPublicationStore;references:FileAssetReferenceStore;publication:AssetPublicationV1;reader:NativeAssetPackageReader;retention:AssetRetentionOwner;native:{globalRootIdentity:NativeFileIdentity;nativeSource:NativeSourceClient};
 }> {
  const fixture = assetAdoptionFixture(), root = await realpath(await mkdtemp(join(tmpdir(), "onepix-asset-retention-"))), tasksRoot = join(root,"tasks"), scopeRoot = join(root,"workspace"), leaseRoot = join(root,"leases");
  await mkdir(scopeRoot); await mkdir(leaseRoot);
