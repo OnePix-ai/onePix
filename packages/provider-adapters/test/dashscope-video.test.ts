@@ -22,6 +22,7 @@ import {
   directMediaMaterializedResultSchema,
   directMediaTaskIdentityKey,
   ProviderConcurrencyRegistry,
+  ImmutableProviderRegistrySnapshot,
   transitionDirectMediaTaskRecovery,
   type DirectMediaMaterializationRequest,
   type DirectMediaMaterializedResult,
@@ -768,6 +769,8 @@ describe("DashScope Video adapter", () => {
 
     expect(registration.descriptor.capabilities).toEqual(["video"]);
     expect(registration.directMediaBindings).toHaveLength(5);
+    const registry=new ImmutableProviderRegistrySnapshot({concurrency:new ProviderConcurrencyRegistry(new TestClock()),http:{} as never,invocation_scopes_by_profile:{[selectedProfile.profile_id]:["agent-interactive","direct"]},registrations:[registration],snapshot:snapshot(selectedProfile)});
+    expect(registry.productionCapabilities({provider_id:"dashscope",profile_id:selectedProfile.profile_id,model_id:I2V_MODEL_ID},"video")?.routes[1]?.id).toBe("first-frame-driving-audio");
     expect(registration.createVideo).toBeTypeOf("function");
     expect(() => createDashScopeRegistration(
       selectedProfile,

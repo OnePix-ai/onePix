@@ -1,3 +1,4 @@
+import {openAiImageProductionCapability} from "./production-capability.js";
 import {openAiImageConfiguration} from "./configuration.js";
 import {
   safeProviderProfileV4Schema,
@@ -133,6 +134,7 @@ export function createOpenAiImageRegistration(
     }),
     directMediaBindings: pinnedBindings,
     image_configurations:{[MODEL_ID]:openAiImageConfiguration},
+    production_capabilities:{[MODEL_ID]:openAiImageProductionCapability},
     dispose() {},
     models: pinnedProfile.models,
     profile_id: pinnedProfile.profile_id,

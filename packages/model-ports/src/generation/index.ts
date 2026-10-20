@@ -101,3 +101,4 @@ export {
   type WorkflowSubmitRequest,
 } from "./workflow.js";
 export {styleExecutionCapabilitiesSchema,type StyleExecutionCapabilitiesV1} from "./style-execution.js";
+export {productionCapabilitySchema,type ProductionCapabilityV1} from "./production-capability.js";

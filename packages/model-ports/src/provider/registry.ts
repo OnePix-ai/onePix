@@ -40,6 +40,7 @@ export interface ProviderRegistrySnapshot {
   resolveTranscription(selection: CapabilitySelection): AudioTranscriptionPort;
   resolveVision(selection: CapabilitySelection): VisionAnalysisPort;
   resolveImage(selection: CapabilitySelection): ImageGenerationPort;
+  productionCapabilities?(selection:CapabilitySelection,capability:"image"|"video"|"speech"):import("../generation/production-capability.js").ProductionCapabilityV1|undefined;
   imageConfiguration?(selection:CapabilitySelection):import("../generation/image-configuration.js").ImageGenerationConstraints|undefined;
   imageInputRoles?(selection:CapabilitySelection):readonly "reference_image"[];
   videoInputRoles(

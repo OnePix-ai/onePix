@@ -1,3 +1,4 @@
+import {dashScopeProductionCapability} from "./production-capability.js";
 import { safeProviderProfileV4Schema, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
@@ -113,6 +114,7 @@ export function createDashScopeRegistration(profile: SafeProviderProfileV4, bind
     } } : {}),
     descriptor: Object.freeze({ adapter: ADAPTER, capabilities, config_schema_version: 1 as const, display_name: pinned.display_name, provider_id: pinned.provider_id, transport_kinds: Object.freeze(["https"] as const) }),
     directMediaBindings: pinnedBindings,
+    production_capabilities:Object.fromEntries(pinned.models.flatMap(model=>{const descriptor=dashScopeProductionCapability(model.model_id,model.version);return descriptor?[[model.model_id,descriptor]]:[];})),
     dispose() {},
     models: pinned.models,
     profile_id: pinned.profile_id,

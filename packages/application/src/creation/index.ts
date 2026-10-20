@@ -80,3 +80,6 @@ export {creationRepairChangeSchema,deriveCreationRepairDocument,type CreationRep
 export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLocalCompositionRepair,validateLocalCompositionRepair,type LocalCompositionRepairV1} from "./local-composition-repair.js";
 
 export {mapScreenplaySources,screenplaySourceMapSchema,type ScreenplaySourceMapInputV1,type ScreenplaySourceMapV1} from "./screenplay-source-map.js";
+
+export {compileProductionCapabilityPlan,productionCapabilityInputSchema,productionCapabilityPlanSchema,type ProductionCapabilityInputV1,type ProductionCapabilityPlanV1} from "./production-capability-plan.js";
+export {compileProductionStyle,productionStyleProjectionSchema,type ProductionStyleInputV1,type ProductionStyleProjectionV1} from "./production-style.js";

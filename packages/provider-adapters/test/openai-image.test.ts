@@ -590,6 +590,9 @@ describe("OpenAI Image registration", () => {
       snapshot,
     });
     expect(registry.resolveImage(REQUEST.selection)).toBeInstanceOf(OpenAiImageAdapter);
+    expect(registry.productionCapabilities(REQUEST.selection,"image")?.routes[0]?.inputs[0]?.max).toBe(16);
+    const lease=registry.retain();expect(lease.productionCapabilities?.(REQUEST.selection,"image")).toEqual(registry.productionCapabilities(REQUEST.selection,"image"));lease.release();
+    expect(()=>lease.productionCapabilities?.(REQUEST.selection,"image")).toThrow();
   });
 });
 

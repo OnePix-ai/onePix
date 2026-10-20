@@ -1,3 +1,4 @@
+import {productionCapabilitySchema,type ProductionCapabilityV1} from "@onepix/model-ports";
 import {imageGenerationConstraintsSchema,type ImageGenerationConstraints} from "@onepix/model-ports";
 import {workflowReferenceInputsSchema,type WorkflowReferenceInputs} from "@onepix/model-ports";
 import {speechConfigurationSchema,type SpeechConfiguration} from "@onepix/model-ports";
@@ -60,6 +61,7 @@ export interface ProviderAdapterRegistration {
   readonly connection: ProviderConnectionCapability;
   readonly descriptor: ProviderDescriptor;
   readonly workflow_reference_inputs?:Readonly<Record<string,WorkflowReferenceInputs>>;
+  readonly production_capabilities?:Readonly<Record<string,ProductionCapabilityV1>>;
   readonly image_configurations?:Readonly<Record<string,ImageGenerationConstraints>>;
   readonly speech_configurations?:Readonly<Record<string,SpeechConfiguration>>;
   readonly directMediaBindings?: readonly DirectMediaModelBinding[];
@@ -124,6 +126,7 @@ export interface ImmutableProviderRegistrySnapshotOptions {
 }
 
 interface FrozenRegistration {
+  readonly production_capabilities:Readonly<Record<string,ProductionCapabilityV1>>;
   readonly workflow_reference_inputs:Readonly<Record<string,WorkflowReferenceInputs>>;
   readonly image_configurations:Readonly<Record<string,ImageGenerationConstraints>>;
   readonly speech_configurations:Readonly<Record<string,SpeechConfiguration>>;
@@ -395,6 +398,14 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     }));
   }
 
+  productionCapabilities(selection:CapabilitySelection,capability:"image"|"video"|"speech"){return this.#productionCapabilities("direct",selection,capability);}
+  #productionCapabilities(scope:ProviderInvocationScope,selection:CapabilitySelection,capability:"image"|"video"|"speech"):ProductionCapabilityV1|undefined{
+    this.#assertUsable();const resolved=this.#resolve(scope,selection),factory=capability==="image"?resolved?.registration.createImage:capability==="video"?resolved?.registration.createVideo:resolved?.registration.createSpeech;
+    if(selection.workflow_id||!canResolveCapability(resolved,capability,factory))throw unavailable(selection,resolved);
+    const descriptor=resolved.registration.production_capabilities[resolved.model.model_id];if(descriptor?.capability===capability)return descriptor;
+    const speech=capability==="speech"?resolved.registration.speech_configurations[resolved.model.model_id]:undefined;if(!speech)return undefined;
+    return productionCapabilitySchema.parse({schema_version:1,mapping_version:"production-routes-1",adapter:resolved.model.adapter,model_id:resolved.model.model_id,model_version:resolved.model.version,capability:"speech",routes:[{id:"speech",subjects:["human","animal","object","scene","other"],inputs:speech.reference_audio?[{role:"reference_audio",min:0,max:1,media_types:["audio/wav","audio/mpeg","audio/mp4"],max_bytes:16*1024*1024,streaming:false}]:[],max_total_bytes:16*1024*1024,reference_derivation:false,lip_sync:"none",duration_seconds:[],voices:speech.voice_ids??[],custom_voice_ids:speech.custom_voice_id_allowed}]});
+  }
   imageConfiguration(selection:CapabilitySelection){return this.#imageConfiguration("direct",selection);}
   #imageConfiguration(scope:ProviderInvocationScope,selection:CapabilitySelection):ImageGenerationConstraints|undefined{
     this.#assertUsable();const resolved=this.#resolve(scope,selection),factory=resolved?.registration.createImage;
@@ -539,6 +550,7 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
         assertLeaseUsable();
         return this.#resolveVideo(scope, selection);
       },
+      productionCapabilities:(selection:CapabilitySelection,capability:"image"|"video"|"speech")=>{assertLeaseUsable();return this.#productionCapabilities(scope,selection,capability);},
       imageConfiguration:(selection:CapabilitySelection)=>{assertLeaseUsable();return this.#imageConfiguration(scope,selection);},
       imageInputRoles:(selection:CapabilitySelection)=>{assertLeaseUsable();return this.#imageInputRoles(scope,selection);},
       videoInputRoles: (selection: CapabilitySelection) => {
@@ -804,6 +816,11 @@ function createRegistrations(
       models[model.model_id] = model;
     }
 
+    const production_capabilities=Object.create(null) as Record<string,ProductionCapabilityV1>;
+    for(const [modelId,raw]of Object.entries(registration.production_capabilities??{})){
+      const value=productionCapabilitySchema.parse(raw),model=models[modelId];if(!model||model.model_id!==value.model_id||model.version!==value.model_version||model.adapter.id!==value.adapter.id||model.adapter.version!==value.adapter.version||!model.capabilities.includes(value.capability)||!registration[value.capability==="image"?"createImage":value.capability==="video"?"createVideo":"createSpeech"])throw invalidConfiguration();
+      production_capabilities[modelId]=freezeValue(value) as ProductionCapabilityV1;
+    }Object.freeze(production_capabilities);
     const image_configurations=Object.create(null) as Record<string,ImageGenerationConstraints>;
     for(const [modelId,raw] of Object.entries(registration.image_configurations??{})){
       if(!models[modelId]?.capabilities.includes("image")||!registration.createImage)throw invalidConfiguration();
@@ -868,6 +885,7 @@ function createRegistrations(
 
     registrations[profileId] = Object.freeze({
       workflow_reference_inputs,
+      production_capabilities,
       image_configurations,
       speech_configurations,
       connection,
