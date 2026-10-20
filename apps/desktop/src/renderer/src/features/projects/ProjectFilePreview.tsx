@@ -159,7 +159,16 @@ export function ProjectFilePreview({
           </button>
         </div>
       ) : preview === undefined ? null : preview.kind === "text" ? (
-        <pre className="project-file-text-preview">{preview.text}</pre>
+        <>
+          {preview.asset_summary?<div className="file-preview-state" aria-label={t("assets.file.summary")}>
+            <strong>{preview.asset_summary.name}</strong>
+            <span>{t("assets.file.declaredViews",{count:preview.asset_summary.declared_views})}</span>
+            <span>{t("assets.file.unverified")}</span>
+            <span>{t(preview.asset_summary.assessment==="imported-claim"?"assets.file.importedAssessment":"assets.file.unassessed")}</span>
+          </div>:null}
+          <pre className="project-file-text-preview">{preview.text}</pre>
+          {preview.truncated?<p className="muted">{t("assets.file.truncated")}</p>:null}
+        </>
       ) : preview.kind === "unsupported" ? (
         <div className="file-preview-state">
           <ImageOff aria-hidden="true" size={16} />

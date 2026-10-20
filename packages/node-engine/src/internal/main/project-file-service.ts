@@ -1,3 +1,4 @@
+import {summarizeAssetManifest} from "@onepix/contracts";
 import type { NativeSourceClient, NativeSourceReader } from "../native-fs-guard/source-client.js";
 import { nativeFileIdentitySchema, type NativeFileIdentity } from "@onepix/domain";
 import { workspaceRelativePathSchema } from "@onepix/agent-contracts";
@@ -507,7 +508,9 @@ export class ProjectFileService {
       const extension = extname(node.label).toLowerCase();
       const mediaType = previewMediaType(extension);
       if (TEXT_EXTENSIONS.has(extension)) {
-        if (node.size === undefined || node.size > MAX_TEXT_PREVIEW_BYTES) {
+        const assetManifest=node.label==="asset-manifest.v1.json"||node.label==="asset-transfer.v1.json";
+        const maximum=assetManifest?1_000_000:MAX_TEXT_PREVIEW_BYTES;
+        if (node.size === undefined || node.size > maximum) {
           return projectFilePreviewSchema.parse({
             kind: "unsupported",
             label: node.label,
@@ -515,7 +518,7 @@ export class ProjectFileService {
             schema_version: 1,
           });
         }
-        const opened = await this.#openNode(node, root, MAX_TEXT_PREVIEW_BYTES);
+        const opened = await this.#openNode(node, root, maximum);
         try {
           const bytes = await readExact(opened.handle, opened.identity.size);
           await this.#assertOpenIdentity(opened, node);
@@ -533,7 +536,9 @@ export class ProjectFileService {
             label: node.label,
             node_id: node.nodeId,
             schema_version: 1,
-            text,
+            ...(assetManifest?(()=>{try{const parsed:unknown=JSON.parse(text),summary=summarizeAssetManifest(node.label==="asset-transfer.v1.json"&&parsed&&typeof parsed==="object"?Reflect.get(parsed,"manifest"):parsed);return summary?{asset_summary:summary}:{};}catch{return{};}})():{}),
+            ...(text.length>MAX_TEXT_PREVIEW_BYTES?{truncated:true}:{}),
+            text:text.slice(0,MAX_TEXT_PREVIEW_BYTES),
           });
         } catch (error) {
           if (error instanceof ProjectFileServiceError) throw error;

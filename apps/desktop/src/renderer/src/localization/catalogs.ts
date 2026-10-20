@@ -1,4 +1,11 @@
 export const enUS = Object.freeze({
+  "assets.file.manifest":"Asset manifest",
+  "assets.file.summary":"Asset package summary",
+  "assets.file.declaredViews":"Declared views: {count}",
+  "assets.file.unverified":"Media completeness, reuse and consumer support require verification.",
+  "assets.file.unassessed":"Not assessed",
+  "assets.file.importedAssessment":"Imported assessment claim; not locally accepted",
+  "assets.file.truncated":"Preview truncated; original file is unchanged.",
   "creation.work.preview": "View {kind} preview",
   "creation.work.media.image": "image",
   "creation.work.media.audio": "audio",
@@ -1415,6 +1422,13 @@ export const enUS = Object.freeze({
 export type MessageKey = keyof typeof enUS;
 
 export const zhCN = Object.freeze({
+  "assets.file.manifest":"资产清单",
+  "assets.file.summary":"资产包摘要",
+  "assets.file.declaredViews":"声明视图：{count}",
+  "assets.file.unverified":"媒体完整性、可采用性及消费者支持仍需核验。",
+  "assets.file.unassessed":"尚未评估",
+  "assets.file.importedAssessment":"外部评估声明，尚未本地验收",
+  "assets.file.truncated":"预览已截断，原文件保持不变。",
   "creation.work.preview": "查看{kind}预览",
   "creation.work.media.image": "图像",
   "creation.work.media.audio": "音频",

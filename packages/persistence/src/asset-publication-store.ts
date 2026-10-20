@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { assetPublicationSchema, taskIdSchema, type AssetPublicationV1 } from "@onepix/domain";
-import { assetLocationBindingSchema, type AssetLocationBindingV1, assetPublicationIntentSchema, type AssetPublicationIntentV1, type AssetPublicationStore } from "@onepix/application";
-import { canonicalAgentJson, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
+import {assetCatalogEntrySchema, assetLocationBindingSchema, type AssetLocationBindingV1, assetPublicationIntentSchema, type AssetPublicationIntentV1, type AssetPublicationStore } from "@onepix/application";
+import { canonicalAgentJson, listAgentRecords, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
 import { FileAssetReferenceStore } from "./asset-reference-store.js";
 import type { ProjectOutputIntentRecordV1 } from "./project-output-intent-store.js";
@@ -23,6 +23,20 @@ function assertProof(intent: AssetPublicationIntentV1, proof: z.infer<typeof nat
 /** Durable owner records and native evidence are outside deletable task histories. */
 export class FileAssetPublicationStore implements AssetPublicationStore {
  constructor(readonly root: string) {}
+ async listRetained(scope:AssetPublicationV1["version"]["scope"]) {
+  const records=await listAgentRecords(this.root,namespace,(raw)=>{
+   const id=z.object({id:z.string()}).passthrough().parse(raw).id;
+   if(id.startsWith("catalog:")){z.object({schema_version:z.literal(1),id:z.string(),revision:z.number().int().safe().nonnegative(),entries:z.array(assetCatalogEntrySchema).max(2048)}).strict().parse(raw);return{id};}
+   if(id.startsWith("location:")){z.object({id:z.string(),location:assetLocationBindingSchema}).strict().parse(raw);return{id};}
+   if(id.startsWith("task-index:")){taskIndexSchema.parse(raw);return{id};}
+   const state=stateSchema.parse(raw);assertIntent(state.intent);return{id,state};
+  },record=>record.id,undefined,undefined,8192);
+  if(records.length>8192)throw Error("asset_catalog_capacity");
+  const result=[];
+  for(const record of records){if(!("state"in record)||!record.state||!record.state.receipt||canonicalAgentJson(record.state.receipt.version.scope)!==canonicalAgentJson(scope))continue;
+   const state=await this.load(record.id);if(state?.receipt)result.push({publication:state.receipt,manifest:state.intent.manifest});
+  }return result;
+ }
  async findPublication(version: AssetPublicationV1["version"]): Promise<AssetPublicationV1> {
   const edges = await new FileAssetReferenceStore(this.root).forVersion(version);
   const origin = edges.find(edge => edge.relation === "publication");

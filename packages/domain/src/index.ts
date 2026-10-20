@@ -311,3 +311,5 @@ export { assetIdentitySchema, assetVersionRefSchema, assetEntryPathSchema, asset
   type AssetVersionRefV1, type AssetVersionManifestV1, type AssetVersionEntryV1, type AssetPublicationV1,
   type AssetAdoptionReceiptV1, type AssetReferenceEdgeV1, type AssetReferenceGraphV1, type AssetTransferManifestV1,
 } from "./asset-version.js";
+
+export {assetCatalogQuerySchema,type AssetCatalogQueryV1} from "./asset-version.js";

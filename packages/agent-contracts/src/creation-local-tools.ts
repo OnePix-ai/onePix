@@ -14,6 +14,8 @@ const legacy = z.object({
     version: z.literal("1.0.0"),
   }).strict()).max(9).optional(),
   source_mutations: z.array(z.object({ id: z.enum(["creation.source.adopt","creation.source.refresh"]), version: z.literal("1.0.0") }).strict()).max(2).optional(),
+  asset_mutations:z.array(z.object({id:z.enum(["assets.adopt","assets.archive","assets.rebind"]),version:z.literal("1.0.0")}).strict()).max(3).optional(),
+  asset_access:z.object({read_global:z.boolean(),write_global:z.boolean()}).strict().optional(),
   quality_mutations: z.array(z.object({id:z.literal("creation.quality.repair"),version:z.literal("1.0.0")}).strict()).max(1).optional(),
   max_tool_calls: z.number().int().min(1).max(64),
   max_time_ms: z.number().int().min(1).max(600_000),
@@ -35,6 +37,8 @@ const hostPolicy = policy.parse({
   resource_mutations: ["resources.style.mutate", "resources.knowledge.mutate", "resources.memory.mutate", "resources.skill.mutate", "resources.skill.trial", "resources.skill.prove"].map(id => ({ id, version: "1.0.0" })),
   workspace_mutations: ["workspace.write", "workspace.patch", "workspace.mkdir", "workspace.copy", "workspace.move", "workspace.trash", "workspace.restore", "workspace.import", "workspace.export"].map(id => ({ id, version: "1.0.0" })),
   source_mutations: [{ id: "creation.source.adopt", version: "1.0.0" },{ id: "creation.source.refresh", version: "1.0.0" }],
+  asset_mutations:["assets.adopt","assets.archive","assets.rebind"].map(id=>({id,version:"1.0.0"})),
+  asset_access:{read_global:true,write_global:false},
   quality_mutations: [{id:"creation.quality.repair",version:"1.0.0"}],
   max_tool_calls: null,
   max_time_ms: 300_000,
@@ -49,3 +53,5 @@ for (const ref of hostPolicy.quality_mutations ?? []) Object.freeze(ref);
 Object.freeze(hostPolicy.quality_mutations);
 if(hostPolicy.schema_version===2)Object.freeze(hostPolicy.active_time);
 export const defaultCreationLocalToolPolicy: CreationLocalToolPolicy = Object.freeze(hostPolicy);
+
+for(const ref of hostPolicy.asset_mutations??[])Object.freeze(ref);Object.freeze(hostPolicy.asset_mutations);Object.freeze(hostPolicy.asset_access);

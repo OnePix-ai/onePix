@@ -1,3 +1,4 @@
+import {assetFileSummarySchema} from "./asset-ui.js";
 import { z } from "zod";
 import {
   projectIdSchema,
@@ -63,6 +64,8 @@ export const projectFilePageSchema = z.object({
 export const projectFilePreviewSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("text"),
+    asset_summary:assetFileSummarySchema.optional(),
+    truncated:z.boolean().optional(),
     label: projectFileLabelSchema,
     node_id: projectNodeIdSchema,
     schema_version: z.literal(1),

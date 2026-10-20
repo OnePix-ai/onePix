@@ -173,3 +173,5 @@ export {FileLocalCompositionRepairStore} from "./local-composition-repair-store.
 export { FileAssetPublicationStore } from "./asset-publication-store.js";
 export { FileAssetAdoptionStore } from "./asset-adoption-store.js";
 export { FileAssetReferenceStore } from "./asset-reference-store.js";
+
+export {FileAssetCatalogStore} from "./asset-catalog-store.js";

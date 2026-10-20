@@ -1,0 +1,55 @@
+import {expect,it,vi} from "vitest";
+import {mkdtemp,realpath} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {AssetCatalogService} from "@onepix/application";
+import {FileAssetCatalogStore} from "@onepix/persistence";
+import {AssetCatalogOwner} from "../../../../packages/node-engine/src/internal/utility/assets/catalog-owner.js";
+import {assetAdoptionFixture,assetFixtureHash} from "../../../../packages/application/test/asset-adoption-fixture.js";
+import {publishedAssetFixture} from "../../../../packages/persistence/test/asset-publication-fixture.js";
+const signal=new AbortController().signal;
+it("catalog never leaks other projects or merges duplicate names and pages item 51",async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-catalog-"))),store=new FileAssetCatalogStore(root),projectA={kind:"project" as const,project_id:`project_${"a".repeat(26)}`},projectB={kind:"project" as const,project_id:`project_${"b".repeat(26)}`};
+ const publications=new Map<string,ReturnType<typeof assetAdoptionFixture>["publication"]>();
+ for(let index=0;index<52;index++){
+  const fixture=assetAdoptionFixture(index===51?projectB:projectA),manifest={...fixture.manifest,asset:{...fixture.manifest.asset,asset_id:`asset_${index}`}},publication={...fixture.publication,version:{...manifest.asset,digest:assetFixtureHash(manifest)}};
+  publications.set(publication.version.digest,publication);await store.select(publication,manifest,index===51?0:index,signal);
+ }
+ const scopes=vi.fn(async()=>[projectA]),verify=vi.fn(async version=>{const publication=publications.get(version.digest);if(!publication)throw Error("missing_publication");return publication;});
+ const owner=new AssetCatalogOwner({store,scopes,publication:verify,status:async()=>({status:"available" as const}),assessment:async()=>"unassessed" as const});
+ const service=new AssetCatalogService(owner);
+ const page=await service.query({schema_version:1,name:"Cup",limit:50,cursor:null,required_views:[]},signal);
+ expect(page.items).toHaveLength(50);expect(page.cursor).not.toBeNull();expect(page.items.every(item=>item.version.scope.kind==="project"&&item.version.scope.project_id===projectA.project_id)).toBe(true);
+ expect(new Set(page.items.map(item=>item.version.asset_id)).size).toBe(50);expect(page.items[0]?.assessment).toBe("unassessed");
+ const next=await service.query({schema_version:1,name:"Cup",limit:50,cursor:page.cursor,required_views:[]},signal);expect(next.items).toHaveLength(1);
+ await expect(service.query({schema_version:1,name:"changed",limit:50,cursor:page.cursor,required_views:[]},signal)).rejects.toThrow("asset_catalog_cursor_changed");
+ expect(scopes).toHaveBeenCalled();
+});
+it("a catalog projection never establishes publication authority and real published packages are independently checked",async()=>{
+ const t=await publishedAssetFixture(),store=new FileAssetCatalogStore(t.root);
+ await store.select(t.publication,t.fixture.manifest,0,signal);
+ const owner=new AssetCatalogOwner({store,scopes:async()=>[{kind:"global"}],publication:version=>t.publications.findPublication(version),status:async version=>{await t.reader.verifyPublication(await t.publications.findPublication(version),signal);return{status:"available"};},assessment:async()=>"unassessed"});
+ const page=await new AssetCatalogService(owner).query({schema_version:1,limit:50,cursor:null,required_views:["front","back"]},signal);
+ expect(page.items[0]).toMatchObject({exists:true,views_complete:false,adoptable:true,assessment:"unassessed",selected:true});
+ const changed={...t.fixture.manifest,asset:{...t.fixture.manifest.asset,asset_id:"unpublished"}};
+ const forged={...t.publication,version:{...t.publication.version,asset_id:"unpublished",digest:assetFixtureHash(changed)}};
+ await store.select(forged,changed,1,signal);
+ const result=await new AssetCatalogService(owner).query({schema_version:1,limit:50,cursor:null,required_views:[]},signal);
+ expect(result.items.some(item=>item.version.asset_id==="unpublished")).toBe(false);
+});
+
+it("rebuild indexes only retained publication proofs and never invents the selected revision",async()=>{
+ const t=await publishedAssetFixture(),store=new FileAssetCatalogStore(t.root),rows=await t.publications.listRetained({kind:"global"});
+ expect(rows).toHaveLength(1);await store.rebuild({kind:"global"},rows,signal);
+ const first=await store.list({kind:"global"});expect(first.entries[0]?.selected).toBe(false);expect(first.revision).toBe(0);
+ await store.rebuild({kind:"global"},await t.publications.listRetained({kind:"global"}),signal);
+ expect((await store.list({kind:"global"})).revision).toBe(first.revision);
+ await expect(store.select(t.publication,t.fixture.manifest,0,signal)).resolves.toBeUndefined();
+});
+
+it("bounds record enumeration before parsing publication bodies",async()=>{
+ const t=await publishedAssetFixture(),parse=vi.fn(()=>{throw Error("body_must_not_be_read");});
+ const {listAgentRecords}=await import("../../../../packages/persistence/src/agent-record-file.js");
+ await expect(listAgentRecords(t.root,"asset-publications-v1",parse,()=>"unused",undefined,undefined,1)).rejects.toThrow("record_list_limit");
+ expect(parse).not.toHaveBeenCalled();
+});

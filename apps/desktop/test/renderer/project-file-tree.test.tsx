@@ -197,3 +197,9 @@ describe("ProjectFileTree", () => {
     });
   });
 });
+
+it("marks an asset manifest within the existing file row and preserves its selection callback",async()=>{
+ const file=node("p","asset-manifest.v1.json","file"),onSelect=vi.fn(),listFiles=vi.fn(async()=>page(PROJECT_SCOPE,[file]));
+ render(localized(<ProjectFileTree api={{listFiles}} scope={PROJECT_SCOPE} onSelect={onSelect}/>));
+ await screen.findByText("资产清单");await userEvent.click(screen.getByText("asset-manifest.v1.json"));expect(onSelect).toHaveBeenCalledWith(file);
+});

@@ -476,6 +476,7 @@ export async function listAgentRecords<T>(
   recordIdentifier: (record: T) => string | readonly string[],
   expectedDirectory?: DirectoryIdentityToken,
   cache?: AgentRecordParseCache<T>,
+  maximumRecords?:number,
 ): Promise<readonly T[]> {
   const directory = await existingNamespaceForLookup(root, namespace, expectedDirectory);
   assertReadNamespaceActive(root, namespace);
@@ -486,7 +487,9 @@ export async function listAgentRecords<T>(
   const records: T[] = [];
   try {
     assertReadNamespaceActive(root, namespace);
-    for (const entry of await readdir(directory.path, { withFileTypes: true })) {
+    const entries=await readdir(directory.path,{withFileTypes:true});
+    if(maximumRecords!==undefined&&(!Number.isSafeInteger(maximumRecords)||maximumRecords<1||entries.filter(entry=>recordFilePattern.test(entry.name)).length>maximumRecords))throw new AgentStoreError("record_list_limit");
+    for (const entry of entries) {
       assertReadNamespaceActive(root, namespace);
       if (!recordFilePattern.test(entry.name)) continue;
       const read = async () => {

@@ -237,6 +237,7 @@ function FileBranch({
                 </>
               ) : <File aria-hidden="true" size={15} />}
               <span>{node.label}</span>
+              {node.label==="asset-manifest.v1.json"||node.label==="asset-transfer.v1.json"?<small className="muted">{t("assets.file.manifest")}</small>:null}
             </button>
             {permissions ? <div className="workspace-file-permission-checks">
               {(["read", "write"] as const).map(dimension => <label key={dimension} title={t(dimension === "read" ? "workspace.files.readPath" : "workspace.files.writePath", { path: node.relative_path })}>

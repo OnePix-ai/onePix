@@ -147,7 +147,7 @@ export {
 export { CreationController, type CreationControllerDependencies, type CreationPlanApprovalIntent } from "./creation-controller.js";
 export { CreationAuxiliaryModelCalls, type CreationAuxiliaryModelCallsOptions } from "./creation-auxiliary-model-calls.js";
 
-export { createHostWorkspaceCommandDefinitions, type HostWorkspaceCommandPort } from "./host-workspace-commands.js";
+export { createHostAssetCommandDefinitions,createHostWorkspaceCommandDefinitions, type HostWorkspaceCommandPort } from "./host-workspace-commands.js";
 
 export {type CreationPhaseFeedbackPort,type CreationPhaseFeedbackReceipt} from "./creation-phase-feedback.js";
 

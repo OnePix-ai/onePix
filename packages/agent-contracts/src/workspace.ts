@@ -1,4 +1,4 @@
-import { nativeFileIdentitySchema } from "@onepix/domain";
+import {assetCatalogQuerySchema,assetVersionRefSchema,assetRootBindingSchema,resourceScopeSchema, nativeFileIdentitySchema } from "@onepix/domain";
 import { z } from "zod";
 import { resourceRefSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 
@@ -136,3 +136,13 @@ export type WorkspaceMutationReceiptV1 = z.infer<typeof workspaceMutationReceipt
 
 export const workspaceOutputOwnerRefSchema = z.object({ schema_version: z.literal(1), task_session_id: taskSessionIdSchema, task_id: taskIdSchema, original_sha256: digest }).strict();
 export type WorkspaceOutputOwnerRefV1 = z.infer<typeof workspaceOutputOwnerRefSchema>;
+
+export const assetWorkspaceCommandSchema=z.discriminatedUnion("operation",[
+ z.object({schema_version:z.literal(1),operation:z.literal("query"),query:assetCatalogQuerySchema}).strict(),
+ z.object({schema_version:z.literal(1),operation:z.literal("adopt"),version:assetVersionRefSchema}).strict(),
+ z.object({schema_version:z.literal(1),operation:z.literal("archive"),version:assetVersionRefSchema}).strict(),
+ z.object({schema_version:z.literal(1),operation:z.literal("rebind"),version:assetVersionRefSchema,expected_revision:z.number().int().safe().nonnegative()}).strict(),
+]);
+export type AssetWorkspaceCommandV1=z.infer<typeof assetWorkspaceCommandSchema>;
+export const assetWorkspaceAdmissionSchema=z.object({schema_version:z.literal(1),task_session_id:taskSessionIdSchema,task_id:taskIdSchema,action_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u),action_digest:digest,request_digest:digest,work:z.object({id:z.string().min(1).max(128),revision:z.number().int().safe().nonnegative(),digest}).strict(),target_scope:resourceScopeSchema,target_root:assetRootBindingSchema,source_scopes:z.array(resourceScopeSchema).max(32),source_root:assetRootBindingSchema.optional(),owner_digest:digest,grant_revision:z.number().int().safe().nonnegative()}).strict();
+export type AssetWorkspaceAdmissionV1=z.infer<typeof assetWorkspaceAdmissionSchema>;

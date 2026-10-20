@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   AgentCommandRegistry,
   createWorkspaceCommandDefinitions,
+  createHostAssetCommandDefinitions,
   type AgentAutonomyPolicyV1,
   type AgentTaskV1,
   type AgentWorkspacePort,
@@ -334,4 +335,12 @@ describe("Agent workspace command boundary", () => {
       "remove:archive/script.md:false",
     ]);
   });
+});
+
+it("registers bounded asset commands separately from single-root generic workspace copies",()=>{
+ const commands=createHostAssetCommandDefinitions({execute:async()=>({schema_version:1}),lookup:async()=>undefined});
+ expect(commands.map(command=>command.id)).toEqual(["assets.query","assets.adopt","assets.archive","assets.rebind"]);
+ const query=commands[0]!;expect(query.inputSchema.safeParse({schema_version:1,operation:"query",query:{schema_version:1,limit:51}}).success).toBe(false);
+ expect(query.inputSchema.safeParse({schema_version:1,operation:"query",query:{schema_version:1},root_path:"/other-project"}).success).toBe(false);
+ expect(commands[1]!.idempotency).toBe("keyed");
 });

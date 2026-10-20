@@ -1,0 +1,39 @@
+import {createHash} from "node:crypto";
+import {z} from "zod";
+import {assetPublicationSchema,assetVersionManifestSchema,sameResourceScope,type AssetPublicationV1,type AssetVersionManifestV1,type ResourceScope} from "@onepix/domain";
+import {assetCatalogEntrySchema,type AssetCatalogStore} from "@onepix/application";
+import {canonicalAgentJson,withAgentRecordLease,writeAgentRecord} from "./agent-record-file.js";
+import {readCreationContextEvidence} from "./creation-context-evidence-file.js";
+const namespace="asset-publications-v1",hash=(v:unknown)=>createHash("sha256").update(canonicalAgentJson(v)).digest("hex");
+const stateSchema=z.object({schema_version:z.literal(1),id:z.string(),revision:z.number().int().safe().nonnegative(),entries:z.array(assetCatalogEntrySchema).max(2048)}).strict();
+/** A rebuildable projection; every query still requires the independent publication and scope authority. */
+export class FileAssetCatalogStore implements AssetCatalogStore {
+ constructor(readonly root:string){}
+ async list(scope:ResourceScope){const id=`catalog:${hash(scope)}`,state=await readCreationContextEvidence(this.root,namespace,id,v=>stateSchema.parse(v),v=>v.id);if(state?.entries.some(entry=>!sameResourceScope(entry.version.scope,scope)))throw Error("asset_catalog_scope_corrupt");return state??{revision:0,entries:[]};}
+ async rebuild(scope:ResourceScope,rows:readonly {publication:AssetPublicationV1;manifest:AssetVersionManifestV1}[],signal:AbortSignal){
+  const id=`catalog:${hash(scope)}`;
+  await withAgentRecordLease(this.root,namespace,id,async()=>{
+   const before=await this.list(scope),entries=[...before.entries];
+   for(const {publication:raw,manifest:rawManifest}of rows){
+    signal.throwIfAborted();const publication=assetPublicationSchema.parse(raw),manifest=assetVersionManifestSchema.parse(rawManifest);
+    if(!sameResourceScope(scope,publication.version.scope)||hash(manifest)!==publication.version.digest)throw Error("asset_catalog_manifest_mismatch");
+    if(entries.some(entry=>hash(entry.version)===hash(publication.version)))continue;
+    entries.push(assetCatalogEntrySchema.parse({version:publication.version,name:manifest.name,kind:manifest.content.kind,view_ids:manifest.content.kind==="subject"?manifest.content.view_entry_ids:[],publication_operation_id:publication.operation_id,media:manifest.entries.map(entry=>({kind:entry.metadata.kind,media_type:entry.media_type,byte_count:entry.byte_count})),selected:false}));
+   }
+   if(entries.length!==before.entries.length)await writeAgentRecord(this.root,namespace,id,stateSchema.parse({schema_version:1,id,revision:before.revision,entries}));
+  });
+ }
+ async select(raw:AssetPublicationV1,rawManifest:AssetVersionManifestV1,expectedRevision:number,signal:AbortSignal):Promise<void>{
+  const publication=assetPublicationSchema.parse(raw),manifest=assetVersionManifestSchema.parse(rawManifest);
+  if(hash(manifest)!==publication.version.digest||!sameResourceScope(manifest.asset.scope,publication.version.scope)||manifest.asset.asset_id!==publication.version.asset_id||manifest.asset.revision!==publication.version.revision)throw Error("asset_catalog_manifest_mismatch");
+  const id=`catalog:${hash(publication.version.scope)}`;
+  await withAgentRecordLease(this.root,namespace,id,async()=>{
+   signal.throwIfAborted();const before=await this.list(publication.version.scope);
+   if(before.entries.some(entry=>hash(entry.version)===hash(publication.version)&&entry.selected))return;
+   if(before.revision!==expectedRevision)throw Error("asset_catalog_revision_conflict");
+   const row=assetCatalogEntrySchema.parse({version:publication.version,name:manifest.name,kind:manifest.content.kind,view_ids:manifest.content.kind==="subject"?manifest.content.view_entry_ids:[],publication_operation_id:publication.operation_id,media:manifest.entries.map(entry=>({kind:entry.metadata.kind,media_type:entry.media_type,byte_count:entry.byte_count})),selected:true});
+   const entries=before.entries.filter(entry=>hash(entry.version)!==hash(row.version)).map(entry=>entry.version.asset_id===row.version.asset_id?{...entry,selected:false}:entry);entries.push(row);
+   await writeAgentRecord(this.root,namespace,id,stateSchema.parse({schema_version:1,id,revision:before.revision+1,entries}));
+  });
+ }
+}

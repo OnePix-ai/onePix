@@ -1,3 +1,4 @@
+import {createCreatorAssetCommands} from "./assets/commands.js";
 import {createLocalProductionRecovery,createLocalProductionFence} from "./task-session/local-production-recovery.js";
 import {currentCreationIntent} from "./task-session/creation-intent.js";
 import {createDeferredFullPipelineCompositionPort} from "./composition/deferred-full-pipeline-port.js";
@@ -291,7 +292,7 @@ export interface NodeCreationHostOptions {
   adapters(context:{layout:ReturnType<typeof createOnePixUserDataLayoutFromRoot>;clock:{now():Date};artifactStore:FsArtifactStore;taskResourceStore:TaskResourceStore;bundleLoader:CompositeTemplateBundleLoader;providerRemovals:ProviderRemovalReservationBarrier}):Promise<{
     render:Pick<UtilityRenderBridgeClient,"render">;
     credentials:Pick<ProviderCredentialBridgeClient,"resolve"> & {assertSnapshot?(snapshot:import("@onepix/model-ports").ProviderConfigSnapshot):void};
-    workspace:Pick<WorkspaceBridgeClient,"describe"|"skillGrant"|"execute"|"lookup"|"sourceRefresh"|"sourceAdmission">;
+    workspace:Pick<WorkspaceBridgeClient,"describe"|"skillGrant"|"execute"|"lookup"|"sourceRefresh"|"sourceAdmission"> & Partial<Pick<WorkspaceBridgeClient,"assetAdmission">>;
     browser:Pick<BrowserResearchBridgeClient,"open"|"read"|"find"|"follow"|"close"|"creator">;
     search:Pick<ExternalSearchBridgeClient,"search"|"searchAdmitted"|"available">;
   }>;
@@ -1439,7 +1440,7 @@ creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory
       ids: { ...standardIds, nextTaskId: () => `task_${randomBytes(13).toString("hex")}` },
       publicationSignal: creatorResourcePublication.signal,
     }));
-    return [...createCreatorQualityCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,quality:creationCompositionHost.quality,scope:creationCompositionHost.repairScope.resolve.bind(creationCompositionHost.repairScope)}),...createCreatorSourceCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,resources:taskResourceStore,artifacts:artifactStore,sourceRefresh:(request,signal)=>creatorWorkspace.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>creatorWorkspace.sourceAdmission(request,signal)}),...resourceCommands, ...workspaceCommands,...(options.availableResearch===false?[]:createCreatorResearchCommands(binding,browserResearch)),createCreationComposeCommand(),createCreationAnalysisCommand(),createPipelineCommandDefinition({async start(){throw new Error("creation_operation_required");}})];
+    return [...(creatorWorkspace.assetAdmission?createCreatorAssetCommands({root:agentRoot,binding,bridge:{assetAdmission:creatorWorkspace.assetAdmission.bind(creatorWorkspace)},packages:assetPackages,resources:taskResourceStore,artifacts:artifactStore}):[]),...createCreatorQualityCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,quality:creationCompositionHost.quality,scope:creationCompositionHost.repairScope.resolve.bind(creationCompositionHost.repairScope)}),...createCreatorSourceCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,resources:taskResourceStore,artifacts:artifactStore,sourceRefresh:(request,signal)=>creatorWorkspace.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>creatorWorkspace.sourceAdmission(request,signal)}),...resourceCommands, ...workspaceCommands,...(options.availableResearch===false?[]:createCreatorResearchCommands(binding,browserResearch)),createCreationComposeCommand(),createCreationAnalysisCommand(),createPipelineCommandDefinition({async start(){throw new Error("creation_operation_required");}})];
   },
   verifyArtifact: createCreationArtifactVerifier({entry:creationEntry,workspaces:taskWorkspaceStore,artifacts:artifactStore,manifest:artifactManifest,
     workspace:(id,ref)=>resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),

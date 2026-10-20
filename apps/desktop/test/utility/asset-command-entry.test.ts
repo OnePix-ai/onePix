@@ -1,0 +1,42 @@
+import {expect,it} from "vitest";
+import {join} from "node:path";
+import {publishedAssetFixture} from "../../../../packages/persistence/test/asset-publication-fixture.js";
+import {loadCurrentScriptToVideoSkill} from "../../../../tests/support/current-planning-skill.js";
+import {FileTaskSessionStore,FsProjectRepository,TaskResourceStore,FileAssetCatalogStore} from "@onepix/persistence";
+import {ProjectFileService} from "../../src/main/project-file-service.js";
+import {ProjectPreviewProtocol} from "../../src/main/project-preview-protocol.js";
+import {WorkspaceAuthority} from "../../src/main/workspace-authority.js";
+import {DesktopCreationEntry} from "../../src/utility/task-session/creation-entry.js";
+import {CreationTaskSessionService} from "../../src/utility/task-session/creation-service.js";
+import {DesktopCreationRunnerFactory} from "../../src/utility/task-session/creation-runner-factory.js";
+import {creationModelFixture} from "./creation-model-fixture.js";
+import {createCreatorAssetCommands} from "../../../../packages/node-engine/src/internal/utility/assets/commands.js";
+const forbidden=():never=>{throw Error("unrelated paid effect");};
+it("the normal creator queries and adopts a published version through original Main action authority",async()=>{
+ const t=await publishedAssetFixture(),clock={now:()=>new Date("2026-10-20T00:00:00.000Z")},resources=new TaskResourceStore(t.tasksRoot),projects=new FsProjectRepository(join(t.root,"projects")),metadata=new FileTaskSessionStore(t.root);
+ await new FileAssetCatalogStore(t.root).select(t.publication,t.fixture.manifest,0,new AbortController().signal);
+ const files=new ProjectFileService({...t.native,globalWorkspaceRoot:t.scopeRoot,projects,resources,previewProtocol:new ProjectPreviewProtocol({...t.native,globalWorkspaceRoot:t.scopeRoot,projects}),agentDocuments:{ingest:forbidden,deleteIfOwned:async()=>false},shell:{openPath:async()=>""}});
+ const authority=new WorkspaceAuthority({root:t.root,tasksRoot:t.tasksRoot,files,now:()=>clock.now().getTime()});
+ const entry=new DesktopCreationEntry({root:t.root,sourceTasksRoot:t.tasksRoot,clock,metadata,tasks:t.tasks,workspaces:t.workspaces,artifacts:t.artifacts,kernel:{cancel:async()=>{},startWithAcceptance:forbidden},snapshots:{retainForTasks:forbidden}});
+ const service=new CreationTaskSessionService({entry,clock,metadata,planner:{approve:forbidden,cancel:forbidden,get:forbidden,plan:forbidden,recoverGenerate:forbidden,reject:forbidden}}),id=`task_session_${"a".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Reuse a cup",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["creation.compose"],budget:{max_calls:10,cost_policy:{kind:"unknown_allowed"}}}});
+ let index=0,chosen=t.publication.version;
+ const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){
+  for(const observation of turn.observations){const value=observation.output as {items?:{version:typeof chosen}[]};if(value?.items?.[0])chosen=value.items[0].version;}
+  if(index++===0)return{schema_version:1,type:"command",tool:{id:"assets.query",version:"1.0.0"},input:{schema_version:1,operation:"query",query:{schema_version:1,name:"Cup",limit:50,cursor:null,required_views:[]}},assistant_message:"Find the selected asset"};
+  if(index===2)return{schema_version:1,type:"command",tool:{id:"assets.adopt",version:"1.0.0"},input:{schema_version:1,operation:"adopt",version:chosen},assistant_message:"Adopt the exact published version"};
+  return{schema_version:1,type:"reply",assistant_message:"Asset adopted",rolling_summary:"Reused a cup"};
+ }});
+ const skill=await loadCurrentScriptToVideoSkill();
+ entry.controller.dependencies.runners=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{await authority.describe(id);return createCreatorAssetCommands({root:t.root,binding,bridge:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal)},packages:t.reader,resources,artifacts:t.artifacts});}});
+ await entry.controller.send({task_session_id:id,event_id:"reuse_asset",text:"Find Cup and adopt its exact version"});
+ await entry.controller.continue({task_session_id:id,continuation_id:"asset_run",model_call_limit:5,tool_call_limit:5,signal:new AbortController().signal});
+ const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await entry.journal.visit(id,event=>events.push(event));
+ const observations=events.flatMap(event=>event.payload.type==="action.observation"?[event.payload]:[]);
+ expect(observations[0]).toMatchObject({status:"succeeded",output:{items:[{version:t.publication.version,assessment:"unassessed"}]}});
+ expect(observations[1]).toMatchObject({status:"succeeded",output:{version:t.publication.version,entries:expect.any(Array)}});
+ const receipt=observations[1]!.output as unknown as import("@onepix/domain").AssetAdoptionReceiptV1;
+ expect(receipt.entries.every(entry=>entry.target.task_id===receipt.target_task_id&&entry.target.task_id!==t.publication.publication_task_id)).toBe(true);
+ const grant=await authority.viewGrant(id);await authority.updateGrant(id,grant.revision,[],true);
+ await expect(authority.assetAdmission({session_id:id,action_id:"invented_action",command:{schema_version:1,operation:"adopt",version:chosen}},new AbortController().signal)).rejects.toThrow();
+},180000);

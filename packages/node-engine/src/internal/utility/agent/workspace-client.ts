@@ -16,6 +16,7 @@ export class WorkspaceBridgeClient {
   readonly #close = () => this.dispose();
   attach(generation: string, port: WorkspaceMessagePort) { this.dispose(); this.#generation = generation; this.#port = port; port.on("message", this.#message); port.on("close", this.#close); port.start(); }
   dispose() { for (const pending of this.#pending.values()) { pending.dispose(); pending.reject(Error("workspace_generation_closed")); } this.#pending.clear(); this.#port?.off("message", this.#message); this.#port?.off("close", this.#close); this.#port?.close(); this.#port = undefined; this.#generation = undefined; }
+  assetAdmission(request:{session_id:string;action_id:string;command:import("@onepix/agent-contracts").AssetWorkspaceCommandV1;read_version?:import("@onepix/domain").AssetVersionRefV1|undefined},signal:AbortSignal):Promise<unknown>{return this.#request({kind:"asset-admission",...request},signal);}
   sourceAdmission(request: {session_id:string;action_id:string;import_operation_id:string}, signal: AbortSignal): Promise<unknown> { return this.#request({kind:"source-admission",...request},signal); }
   sourceRefresh(request:{session_id:string;action_id:string;adoption_id:string;expected_revision:number},signal:AbortSignal):Promise<unknown>{return this.#request({kind:"source-refresh",...request},signal);}
   describe(session_id: string, signal: AbortSignal): Promise<unknown> { return this.#request({ kind: "describe", session_id }, signal); }

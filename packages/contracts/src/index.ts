@@ -371,3 +371,5 @@ export { skillTrialStatusSchema, type SkillTrialStatus, settingsResourceRequestS
 export { workspaceGrantViewSchema, workspaceFilesChangedSchema, type WorkspaceGrantViewV1 } from "./workspace-ui.js";
 
 export { creatorResearchRequestSchema, creatorResearchBridgeInputSchema, creatorResearchResultSchema, type CreatorResearchRequestV1, type CreatorResearchResultV1 } from "./creator-research.js";
+
+export {assetFileSummarySchema,summarizeAssetManifest,type AssetFileSummaryV1} from "./asset-ui.js";

@@ -122,3 +122,6 @@ export const assetTransferManifestSchema = z.object({
   if (value.source_version.asset_id !== value.manifest.asset.asset_id || value.source_version.revision !== value.manifest.asset.revision || !sameResourceScope(value.source_version.scope, value.manifest.asset.scope) || value.evidence_claims.some(proof => !value.manifest.entries.some(entry => entry.id === proof.entry_id && entry.role === "evidence"))) ctx.addIssue({ code: "custom", message: "asset_transfer_identity_mismatch" });
 });
 export type AssetTransferManifestV1 = z.infer<typeof assetTransferManifestSchema>;
+
+export const assetCatalogQuerySchema=z.object({schema_version:z.literal(1),name:z.string().max(128).optional(),kind:z.enum(["media","subject"]).optional(),required_views:z.array(z.string().min(1).max(128)).max(16).default([]),limit:z.number().int().min(1).max(50).default(50),cursor:z.string().max(2048).nullable().default(null)}).strict();
+export type AssetCatalogQueryV1=z.infer<typeof assetCatalogQuerySchema>;
