@@ -1,3 +1,4 @@
+import {resolveCaptionRecipeOverrides} from "@onepix/application";
 import { creationSceneBudget, creationSceneText } from "./creation-scene-policy.js";
 import type { PipelineRecipeOwner } from "../composition/pipeline-recipe-owner.js";
 import { z } from "zod";
@@ -90,7 +91,7 @@ export class CreationStyleSceneOwner {
         schema_version: 1, task_id: admission.task_id, shot_id: shot.id,
         output: { width: admission.output.width, height: admission.output.height }, media: publication.artifact,
         title, caption, layout: shot.recipe ? { kind: "regions", recipe: shot.recipe.layout } : { kind: "automatic" },
-        ...(shot.recipe ? { overrides: shot.recipe.overrides } : {}),
+        ...(shot.recipe ? { overrides: resolveCaptionRecipeOverrides(shot.recipe,profile.body,components.map(source=>({ref:source.metadata.ref,body:source.body}))) } : {}),
         ...(components.length ? { style_sources: components } : {}),
         ...(slots ? { components: slots } : {}),
       });

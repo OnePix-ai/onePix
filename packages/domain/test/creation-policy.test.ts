@@ -26,3 +26,6 @@ describe("creation execution policy", () => {
     expect(executionPolicySchema.safeParse(p).success).toBe(false);
   });
 });
+it.each(["asset-preparation","short-drama"] as const)("retains explicit %s capability within the same creation policy and budget",capability=>{
+ const authorization={schema_version:1,execution_policy:{mode:"direct"},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose",capability],budget:{max_calls:16,cost_policy:{kind:"unknown_allowed"}}};expect(creationAuthorizationSchema.parse(authorization)).toEqual(authorization);expect(creationAuthorizationSchema.safeParse({...authorization,capabilities:["unregistered-producer"]}).success).toBe(false);
+});

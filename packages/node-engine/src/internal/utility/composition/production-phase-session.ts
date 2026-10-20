@@ -63,7 +63,7 @@ export function createDesktopProductionPhaseReview(options:DesktopProductionPhas
  const review=async(checkpoint:PipelineCheckpointV1,result:ProductionPhaseResult,signal:AbortSignal)=>{
   const binding=await openDesktopProductionPhase(options,checkpoint,result,signal);if(!binding.creation)return undefined;
   const {creation,owner}=binding,state=await options.sessions.get(creation.original.parent.task_session_id);if(!state)throw Error("production_phase_review_session_missing");
-  const disposition=await creation.service.publish({task_session_id:state.session.task_session_id,expected_revision:state.revision,phase:creation.proof,checkpoint,document:owner.document,artifacts:owner.document.shots.flatMap(shot=>shot.selected_visual?[shot.selected_visual]:[]),...(result.status==="ready"?{preview:result.proxy}:{}),summary:result.status==="ready"?`Storyboard preview is ready.${result.missing_audio?` ${result.missing_audio}.`:""} Vision and transcription are not covered by local assessment.`:result.reason},signal);
+  const disposition=await creation.service.publish({stage:owner.run.pipeline_id==="short-drama"?"storyboard":"rough_cut",task_session_id:state.session.task_session_id,expected_revision:state.revision,phase:creation.proof,checkpoint,document:owner.document,artifacts:owner.document.shots.flatMap(shot=>shot.selected_visual?[shot.selected_visual]:[]),...(result.status==="ready"?{preview:result.proxy}:{}),summary:result.status==="ready"?`Storyboard preview is ready.${result.missing_audio?` ${result.missing_audio}.`:""} Vision and transcription are not covered by local assessment.`:result.reason},signal);
   if(result.status==="ready")await publishCurrentProductionQuality(options,owner,state.session.task_session_id,signal);
   return disposition;
  };

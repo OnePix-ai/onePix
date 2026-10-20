@@ -1,3 +1,4 @@
+import {resolveCaptionRecipeOverrides} from "@onepix/application";
 import { shortDramaPipelineInputSchema,canonicalCreationValue, standardInputSchema, assetBasedInputSchema, readStyleSceneSources, snapshotResourceOwnerInput, unwrapResource, type PipelineRunCompositionRecord, type ResourceOwnerRepository } from "@onepix/application";
 import { resourceRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, styleSourceBodySchema, type ArtifactRef, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
@@ -49,7 +50,7 @@ export class PipelineRunStyleScenes {
       const components = await readStyleSceneSources(context, profile, slots, this.options.styles);
       const title = (shot.recipe?.title ?? (first === shot.id ? owner.document.brief.title : "")) || null, caption = shot.caption || null;
       return { budget, context, profile,
-        scene: styleSceneInputSchema.parse({ schema_version: 1, task_id: owner.run.task_id, shot_id: shot.id, output: { width: owner.document.brief.output.width, height: owner.document.brief.output.height }, media: selected.artifact, title, caption, ...(slots ? { components: slots } : {}), ...(components.length ? { style_sources: components } : {}), layout: shot.recipe ? { kind: "regions", recipe: shot.recipe.layout } : { kind: "automatic" }, ...(shot.recipe ? { overrides: shot.recipe.overrides } : {}) }),
+        scene: styleSceneInputSchema.parse({ schema_version: 1, task_id: owner.run.task_id, shot_id: shot.id, output: { width: owner.document.brief.output.width, height: owner.document.brief.output.height }, media: selected.artifact, title, caption, ...(slots ? { components: slots } : {}), ...(components.length ? { style_sources: components } : {}), layout: shot.recipe ? { kind: "regions", recipe: shot.recipe.layout } : { kind: "automatic" }, ...(shot.recipe ? { overrides: resolveCaptionRecipeOverrides(shot.recipe,profile.body,components.map(source=>({ref:source.metadata.ref,body:source.body}))) } : {}) }),
         work: { id: owner.document.id, revision: owner.document.revision, digest: owner.document_digest },
         timings: { ...(title ? { title: { start_frame: 0, duration_frames: shot.duration_frames } } : {}), ...(caption ? { caption: shot.caption_timing ?? { start_frame: 0, duration_frames: shot.duration_frames } } : {}) },
       };

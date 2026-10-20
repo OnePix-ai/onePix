@@ -1,3 +1,4 @@
+import {creationStageSchema} from "./creation-policy.js";
 import { z } from "zod";
 
 import { artifactRefSchema, sha256Schema } from "./media-ref.js";
@@ -102,7 +103,7 @@ export const pipelineRequestSchema = z
 export const pipelineReviewSchema = z.object({
   schema_version: z.literal(1),
   phase_id: z.string().min(1).max(128),
-  stage: z.literal("rough_cut"),
+  stage: creationStageSchema,
   work: z.object({ id: z.string().min(1).max(128), revision: z.number().int().safe().min(0) }).strict(),
   request_digest: sha256Schema,
   checkpoint_digest: sha256Schema,

@@ -110,7 +110,7 @@ export function NewTaskWorkspace({
         authorization:()=>{
           const settings=configurationRef.current;
           if(!settings.ready||!settings.configuration)throw Error("Task settings unavailable");
-          return {schema_version:1,execution_policy:{mode:"direct"},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose"],budget:{max_calls:settings.configuration.max_calls,cost_policy:settings.configuration.cost_policy}};
+          return {schema_version:1,execution_policy:{mode:"direct"},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose","asset-preparation","short-drama"],budget:{max_calls:settings.configuration.max_calls,cost_policy:settings.configuration.cost_policy}};
         },
         ...(existingManualSession === undefined ? {} : { existing: existingManualSession }),
         persisted: (taskSessionId) => {

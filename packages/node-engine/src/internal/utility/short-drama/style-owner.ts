@@ -3,7 +3,7 @@ import {productionStyleInputSchema,readStyleDependencies,requireOwnerScope,unwra
 import {creationAdmissionIdentity,type CreationAdmissionV2} from "@onepix/agent-contracts";
 import {productionDigest} from "./files.js";
 type StyleInput=NonNullable<AssetPreparationPipelineInputV1["style"]>;
-export interface NativeProductionStyleResolution {value:StyleInput;sources:ResourceRevisionRef[];root?:ResourceRevisionRef;}
+export interface NativeProductionStyleResolution {value:StyleInput;sources:ResourceRevisionRef[];root?:ResourceRevisionRef;composition_fields?:Array<"brand"|"layout">;}
 interface Options {originalAdmission(taskId:string):Promise<CreationAdmissionV2|undefined>;styles:Pick<ResourceOwnerRepository<StyleSourceBody>,"readRevision">;neutral(signal:AbortSignal):Promise<ResourceRevisionRef>;}
 const schema=productionStyleInputSchema.omit({purpose:true,technical_view:true,generation_requested:true});
 /** Reads exact selected resource revisions, with no current-head/default substitution or generation permission. */
@@ -28,6 +28,6 @@ export class NativeProductionStyleOwner {
    const applicable=slot==="layout"?purpose==="composition":slot==="camera"?purpose==="storyboard"||purpose==="shot-video":slot==="art"?purpose!=="composition":true,selected=findStyleComponent(ref,slot,snapshots).spec;if(applicable&&authoring[slot]!==undefined&&productionDigest(authoring[slot])!==productionDigest(selected))throw Error("production_style_selected_component_conflict");
    if(slot==="art")value.art=findStyleComponent(ref,slot,snapshots).spec;else if(slot==="brand")value.brand=findStyleComponent(ref,slot,snapshots).spec;else if(slot==="camera")value.camera=findStyleComponent(ref,slot,snapshots).spec;else value.layout=findStyleComponent(ref,slot,snapshots).spec;
   }
-  signal.throwIfAborted();if(productionDigest(await this.options.originalAdmission(admission.task_id))!==productionDigest(admission))throw Error("production_style_original_owner");return{value:schema.parse(value),sources:sources.map(row=>row.metadata.ref),root:binding.ref};
+  signal.throwIfAborted();if(productionDigest(await this.options.originalAdmission(admission.task_id))!==productionDigest(admission))throw Error("production_style_original_owner");return{value:schema.parse(value),sources:sources.map(row=>row.metadata.ref),root:binding.ref,composition_fields:(["brand","layout"] as const).filter(slot=>Boolean(slots[slot].ref))};
  }
 }

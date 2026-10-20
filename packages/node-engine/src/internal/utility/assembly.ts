@@ -1,3 +1,4 @@
+import {NativeProducerStageReviews} from "./short-drama/stage-reviews.js";
 import {DialogueDrivingAudioProcessor} from "@onepix/media/node";
 import {createUtilityShortDramaTaskServiceFactory} from "./short-drama/services.js";
 import {NativeDramaEvidenceReaders} from "./short-drama/evidence-readers.js";
@@ -865,10 +866,11 @@ const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory
   workflows: workflowCatalog,
 });
 const productionCanvas=new ProductionCanvasNormalizer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
-const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFactory({styles:{resolve:(admission,style,signal,shot,purpose)=>productionStyles.resolve(admission,style,signal,shot,purpose)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
-const shortDramaOptions={styles:{resolve:(...args:Parameters<NativeProductionStyleOwner["resolve"]>)=>productionStyles.resolve(...args)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),composition:()=>creationCompositionHost,audio:new DialogueDrivingAudioProcessor({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})};
+const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFactory({afterCheckpoint:(checkpoint,signal)=>producerStageReviews.reconcile(checkpoint,signal),styles:{resolve:(admission,style,signal,shot,purpose)=>productionStyles.resolve(admission,style,signal,shot,purpose)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
+const shortDramaOptions={stageReview:{reconcile:(checkpoint:import("@onepix/domain").PipelineCheckpointV1,signal:AbortSignal)=>producerStageReviews.reconcile(checkpoint,signal)},styles:{resolve:(...args:Parameters<NativeProductionStyleOwner["resolve"]>)=>productionStyles.resolve(...args)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),composition:()=>creationCompositionHost,audio:new DialogueDrivingAudioProcessor({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})};
 const shortDramaTaskServices=createUtilityShortDramaTaskServiceFactory(shortDramaOptions);
 const dramaEvidence=new NativeDramaEvidenceReaders(shortDramaOptions);
+const producerStageReviews=new NativeProducerStageReviews({...shortDramaOptions,drama:dramaEvidence});
 const assetDelivery=new NativeAssetDeliveryOwner({artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
 const assetAnalysisTaskServices=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>creationEntry,resources:taskResourceStore,media:standard.media,documents:new UtilityDocumentExtraction(options.installation.documentRuntimeRoot)});
 const audioTranscriptionTaskServices =
@@ -1127,6 +1129,7 @@ creationCompositionHostPort = creationCompositionHost.pipeline;
 fullPipelineCompositionPort = creationCompositionHost.fullPipeline;
 creationEntry.dependencies.localProductionRecovery=createLocalProductionRecovery({entry:()=>creationEntry,production:creationCompositionHost.fullPipeline,fence:localProductionFence});
 productionPhasePort = creationCompositionHost.productionPhase;
+creationEntry.dependencies.producerStageResume=(id,state,signal)=>producerStageReviews.verifyResume(id,state,signal);
 creationEntry.dependencies.composition = productEntryCompletionDiagnostic?{verify:(parent,output,signal)=>productEntryCompletionDiagnostic.run("composition.verify",()=>creationCompositionHost.completed.verify(parent,output,signal),{task_id:parent.task_id})}:creationCompositionHost.completed;
 creationEntry.dependencies.quality = creationCompositionHost.quality;
  creationCompositionHost.quality.options.readAnalysis=createQualityAnalysisReader(creationEntry);

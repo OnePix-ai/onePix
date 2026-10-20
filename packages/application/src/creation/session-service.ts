@@ -64,6 +64,7 @@ function replaceDocument(state: CreationStateV2, document: CreationDocumentV2): 
   state.undo_stack.push(state.document.revision);
   state.redo_stack = [];
   state.document = document;
+  delete state.pipeline_stage_review;
   state.session.phase = "working";
   delete state.session.pending_review;
 }
@@ -236,7 +237,8 @@ export class CreationSessionService {
     }
     const phase=state.production_phase;
     const confirmingOriginalPhase=kind==="confirm_review"&&phase&&state.session.pending_review?.id===phase.review.id&&state.document.revision===phase.review.document_revision&&state.operations.filter(operation=>["prepared","dispatched","running","unknown"].includes(operation.status)).every(operation=>operation.id===phase.proof.pipeline_operation_id&&["dispatched","running"].includes(operation.status)&&!operation.cancel_requested_at);
-    if(!confirmingOriginalPhase)assertIdle(state);
+    const stageProof=state.pipeline_stage_review,stageOperation=stageProof&&state.operations.find(row=>row.id===stageProof.operation_id),confirmingProducerStage=kind==="confirm_review"&&stageProof&&state.session.pending_review?.id===stageProof.phase_id&&state.session.pending_review.stage===stageProof.stage&&state.document.id===stageProof.work.id&&state.document.revision===stageProof.work.revision&&stageOperation?.capability===stageProof.pipeline_id&&stageOperation.input_digest===stageProof.request_digest&&["dispatched","running"].includes(stageOperation.status)&&!stageOperation.cancel_requested_at&&state.operations.filter(row=>["prepared","dispatched","running","unknown"].includes(row.status)).every(row=>row.id===stageOperation.id);
+    if(!confirmingOriginalPhase&&!confirmingProducerStage)assertIdle(state);
     await change(state);
     state.revision++;
     state.session.updated_at = this.clock.now().toISOString();
@@ -375,7 +377,7 @@ export class CreationSessionService {
     return this.mutate("confirm_review", input, state => {
       const review = state.session.pending_review;
       const phase=state.production_phase,original=phase&&state.operations.find(value=>value.id===phase.proof.pipeline_operation_id);
-      if(phase&&review?.stage==="rough_cut"&&(!original||!["dispatched","running"].includes(original.status)||original.cancel_requested_at))throw new CreationSessionError("REVIEW_CONFLICT");
+      if(phase&&review?.id===phase.review.id&&(!original||!["dispatched","running"].includes(original.status)||original.cancel_requested_at))throw new CreationSessionError("REVIEW_CONFLICT");
       if (!review || review.stage !== input.stage || review.document_revision !== input.document_revision || state.document.revision !== input.document_revision) {
         throw new CreationSessionError("REVIEW_CONFLICT");
       }

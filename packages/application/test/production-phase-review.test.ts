@@ -12,7 +12,7 @@ async function setup(mode:"interactive"|"direct"="interactive"){
  const sessions=new app.CreationSessionService({store,clock:{now:()=>new Date(now)}});
  await sessions.create({task_session_id:id,scope:"global",document:creationFixture(),execution_policy:mode==="direct"?{schema_version:1,mode,submitted_input_revision:0}:{schema_version:1,mode},resource_catalog_revision:0});
  const initial=(await store.get(id))!;initial.operations.push({id:"original",capability:"standard",status:"running",outcome:{status:"running"},stage:"brief",document_revision:0,input_revision:0,input_digest:digest,provider_id:"desktop_pipeline",resource_versions:initial.document.resource_bindings,estimated_cost:{kind:"unknown"},authorization:{input_revision:0,approved_plan_revision:null,max_calls:10,max_cost_microunits:100},created_at:now,updated_at:now,dispatched_at:now});initial.revision++;await store.save(initial,0);
- const document={...creationFixture(),revision:1},phase={schema_version:1,pipeline_operation_id:"original",task_id:"task_original",phase_id:"phase_original",request_digest:digest,checkpoint_digest:digest,original_document_revision:0,prepared_document_revision:1,prepared_document_digest:digest,owner_id:"owner_original",owner_digest:digest};
+ const document={...creationFixture(),revision:1},phase={schema_version:1 as const,pipeline_operation_id:"original",task_id:"task_original",phase_id:"phase_original",request_digest:digest,checkpoint_digest:digest,original_document_revision:0,prepared_document_revision:1,prepared_document_digest:digest,owner_id:"owner_original",owner_digest:digest};
  return {store,sessions,document,phase,get:()=>store.get(id)};
 }
 
@@ -112,4 +112,9 @@ it("still refuses rough-cut confirmation after its original operation settles",a
  await service.publish({task_session_id:id,expected_revision:1,phase:h.phase as app.CreationProductionPhaseProof,document:h.document,summary:"Ready",artifacts:[]},new AbortController().signal);
  const state=(await h.get())!,previous=state.revision;state.operations[0]!.status="failed";state.operations[0]!.outcome={status:"failed"};state.revision++;await h.store.save(state,previous);
  await expect(h.sessions.confirmReview({task_session_id:id,expected_revision:state.revision,operation_id:"late_rough_confirm",stage:"rough_cut",document_revision:1})).rejects.toMatchObject({code:"REVIEW_CONFLICT"});
+});
+it.each([undefined,"storyboard"] as const)("reviews short-drama preparation as the actual storyboard stage with automatic interval %s",async automatic=>{
+ const h=await setup(),state=(await h.get())!;state.operations[0]!.capability="short-drama";state.session.execution_policy={schema_version:1,mode:"interactive",...(automatic?{auto_advance_through:automatic}:{})};state.revision++;await h.store.save(state,1);
+ const service=new app.CreationProductionPhaseReviewService({sessions:h.store,clock:{now:()=>new Date(now)},authority:{verify:async()=>{}},digest:()=>digest}),result=await service.publish({task_session_id:id,expected_revision:2,phase:h.phase,document:h.document,stage:"storyboard",summary:"Real formal storyboards",artifacts:[]},new AbortController().signal);
+ expect((await h.get())!.session.current_stage).toBe("storyboard");if(automatic){expect(result).toBeUndefined();expect((await h.get())!.session.pending_review).toBeUndefined();}else{expect(result?.stage).toBe("storyboard");const waiting=(await h.get())!;await h.sessions.confirmReview({task_session_id:id,expected_revision:waiting.revision,operation_id:"storyboard_user_confirm",stage:"storyboard",document_revision:1});expect(await service.disposition({task_session_id:id,phase:h.phase},new AbortController().signal)).toBeUndefined();}
 });

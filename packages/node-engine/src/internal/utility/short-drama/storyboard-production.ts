@@ -29,10 +29,11 @@ export class NativeDramaStoryboardOwner {
   const input=shortDramaPipelineInputSchema.parse(admission.request.input),plan=resolveNativeDramaCapabilities(input,options.lease);signal.throwIfAborted();
   selectImageGenerationSize({width:input.output.width,height:input.output.height},options.lease.imageConfiguration?.(input.storyboard.selection));
   if(!options.styles&&admission.document.resource_bindings.some(row=>row.ref.kind==="style"))throw Error("production_style_owner_unavailable");
-  for(const shot of input.shots){const style=options.styles?await options.styles.resolve(admission,input.style,signal,shot.shot_id):{value:input.style??{schema_version:1 as const,locked_invariants:[]}};
+  for(const shot of input.shots)for(const purpose of ["storyboard","shot-video","composition"] as const){
+   const style=options.styles?await options.styles.resolve(admission,input.style,signal,shot.shot_id,purpose):{value:input.style??{schema_version:1 as const,locked_invariants:[]},composition_fields:[] as Array<"brand"|"layout">};
+   if(purpose==="composition")for(const field of ["brand","layout"] as const)if(input.style?.[field]&&!style.composition_fields?.includes(field))throw Error("production_style_composition_binding_unavailable");
    const ids=new Set(shot.visible_instance_ids.map(id=>input.instances.find(row=>row.instance_id===id)?.asset_id));ids.add(input.layouts.find(row=>row.id===shot.layout_id)!.scene.asset_id);
-   const locked_invariants=[...style.value.locked_invariants,...input.asset_preparation.plan.assets.filter(row=>ids.has(row.definition.asset_id)).flatMap(row=>row.definition.invariants)];
-   for(const purpose of ["storyboard","shot-video"] as const)compileProductionStyle({...style.value,purpose,locked_invariants});
+   const locked_invariants=[...style.value.locked_invariants,...input.asset_preparation.plan.assets.filter(row=>ids.has(row.definition.asset_id)).flatMap(row=>row.definition.invariants)];compileProductionStyle({...style.value,purpose,locked_invariants});
   }
   return plan;
  }

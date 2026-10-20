@@ -307,3 +307,5 @@ export { buildAuthoredWork, type AuthoredWorkFacts, type AuthoredSourceFact } fr
 export {createAssetPreparationDefinition,assetPreparationPipelineInputSchema,assetPreparationPipelineOutputSchema,type AssetPreparationDefinition,type AssetPreparationPipelineInputV1,type AssetPreparationPipelineOutputV1,type AssetPreparationPipelineServices} from "./asset-preparation/index.js";
 
 export * from "./short-drama/index.js";
+
+export {assetPreparationContextSchema} from "./asset-preparation/contracts.js";

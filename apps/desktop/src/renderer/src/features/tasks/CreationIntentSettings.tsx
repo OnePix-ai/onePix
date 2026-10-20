@@ -3,7 +3,7 @@ import type {TaskConfigurationV1,TaskSessionDetailViewV1} from "@onepix/contract
 import {useEffect,useRef,useState} from "react";
 import {TaskCreationControls,type TaskCreationMode} from "./TaskCreationControls.js";
 
-const defaultCapabilities:CreationAuthorizationV1["capabilities"]=["creation.compose","standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","asset.analysis"];
+const defaultCapabilities:CreationAuthorizationV1["capabilities"]=["creation.compose","standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","asset-preparation","short-drama","asset.analysis"];
 export interface CreationIntentOptions {
  mode:TaskCreationMode;
  capabilities:CreationAuthorizationV1["capabilities"];

@@ -46,7 +46,7 @@ export const creationAuthorizationSchema = z.object({
     z.object({mode:z.literal("interactive"),auto_advance_through:creationStageSchema.optional()}).strict(),
   ]),
   analysis:creationAnalysisRequestAuthorizationSchema.optional(),
-  capabilities: z.array(z.enum(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "creation.compose", "asset.analysis"])).min(1).max(8),
+  capabilities: z.array(z.enum(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "creation.compose", "asset.analysis", "asset-preparation", "short-drama"])).min(1).max(10),
   budget: z.object({ max_calls: z.number().int().safe().min(1).nullable(), cost_policy: creationCostPolicySchema }).strict(),
 }).strict().refine(value=>value.capabilities.includes("asset.analysis") === (value.analysis!==undefined),"analysis_authorization_required");
 export type CreationAuthorizationV1 = z.infer<typeof creationAuthorizationSchema>;

@@ -69,7 +69,7 @@ describe("NewAgentTaskComposer", () => {
     await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use my local material");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
-    expect(createAgent.mock.calls[0]![0]).toMatchObject({creation_authorization:{capabilities:expect.arrayContaining(["asset.analysis"]),budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}},research_authorization:{connectors:[],budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed"}}}});
+    expect(createAgent.mock.calls[0]![0]).toMatchObject({creation_authorization:{capabilities:expect.arrayContaining(["asset.analysis","asset-preparation","short-drama"]),budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}},research_authorization:{connectors:[],budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed"}}}});
   });
 
   it("uses persisted task limits and only grants configured enabled search connectors",async()=>{
