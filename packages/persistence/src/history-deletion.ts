@@ -1,3 +1,4 @@
+import type { AssetRetentionPort } from "@onepix/application";
 import { randomBytes } from "node:crypto";
 import {
   lstat,
@@ -50,6 +51,7 @@ export interface HistoryDeletionFileSystem {
 }
 
 export interface HistoryDeletionOptions {
+  readonly retention?: Pick<AssetRetentionPort, "withHistoryDeletion">;
   readonly cleanup?: HistoryDeletionRepositoryCleanup;
   readonly filesystem?: Partial<HistoryDeletionFileSystem>;
   readonly index?: HistoryDeletionIndex;
@@ -83,6 +85,7 @@ const nodeFileSystem: HistoryDeletionFileSystem = {
 };
 
 export class FsHistoryDeletion {
+  readonly #retention: Pick<AssetRetentionPort, "withHistoryDeletion"> | undefined;
   readonly #cleanup: HistoryDeletionRepositoryCleanup | undefined;
   readonly #deleted = new Set<TaskId>();
   readonly #deletionWarnings = new Set<TaskId>();
@@ -95,6 +98,7 @@ export class FsHistoryDeletion {
   constructor(tasksRoot: string, options: HistoryDeletionOptions = {}) {
     this.#tasksRoot = validateTasksRoot(tasksRoot);
     this.#cleanup = options.cleanup;
+    this.#retention = options.retention;
     this.#filesystem = { ...nodeFileSystem, ...options.filesystem };
     this.#index = options.index ?? new FsHistoryRepository(this.#tasksRoot);
     this.#nextTrashId = options.nextTrashId ?? (() => randomBytes(16).toString("hex"));
@@ -109,7 +113,7 @@ export class FsHistoryDeletion {
         return deletedResult(taskId, this.#deletionWarnings.has(taskId));
       }
       let committedTrash: string | undefined;
-      await withProcessRootLock(this.#tasksRoot, DELETE_LOCK_SCOPE, () =>
+      const remove = () => withProcessRootLock(this.#tasksRoot, DELETE_LOCK_SCOPE, () =>
         withProcessTaskLock(this.#tasksRoot, taskId, async () => {
           if (this.#deleted.has(taskId)) return;
           signal.throwIfAborted();
@@ -144,6 +148,8 @@ export class FsHistoryDeletion {
           }
         })
       );
+      if (this.#retention) await this.#retention.withHistoryDeletion(taskId, signal, remove);
+      else await remove();
       if (committedTrash !== undefined) {
         const cleanupWarning = await this.#cleanupRepositoryRecords(taskId);
         if (cleanupWarning) this.#deletionWarnings.add(taskId);

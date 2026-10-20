@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { createHash } from "node:crypto";
+import { FileAssetReferenceStore } from "./asset-reference-store.js";
 import { assetAdoptionReceiptSchema, type AssetAdoptionReceiptV1 } from "@onepix/domain";
 import { assetAdoptionAdmissionSchema, type AssetAdoptionAdmissionV1, type AssetAdoptionEntryV1, type AssetAdoptionStore } from "@onepix/application";
 import { canonicalAgentJson, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
@@ -41,6 +43,7 @@ export class FileAssetAdoptionStore implements AssetAdoptionStore {
    if (state.receipt) { if (!same(state.receipt, receipt)) throw Error("asset_adoption_identity_conflict"); return state.receipt; }
    const request = state.admission.request;
    if (receipt.id !== id || receipt.target_task_id !== request.target_task_id || !same(receipt.version, request.version) || !same(receipt.target_work, request.target_work) || !same(receipt.target_scope, request.target_scope) || receipt.source_authorization_digest !== state.admission.source_authorization_digest || receipt.target_admission_digest !== state.admission.target_admission_digest) throw Error("asset_adoption_identity_conflict");
+   await new FileAssetReferenceStore(this.root).addEdges([{ id: `ref_${createHash("sha256").update(canonicalAgentJson({ id, receipt })).digest("hex").slice(0,40)}`, from: { kind: "task-snapshot", id, scope: receipt.target_scope, task_id: receipt.target_task_id }, to: receipt.version, relation: "snapshot" }]);
    await writeAgentRecord(this.root, namespace, id, schema.parse({ ...state, receipt })); return receipt;
   });
  }

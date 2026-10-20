@@ -4,6 +4,7 @@ import { assetPublicationSchema, taskIdSchema, type AssetPublicationV1 } from "@
 import { assetPublicationIntentSchema, type AssetPublicationIntentV1, type AssetPublicationStore } from "@onepix/application";
 import { canonicalAgentJson, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
+import { FileAssetReferenceStore } from "./asset-reference-store.js";
 import type { ProjectOutputIntentRecordV1 } from "./project-output-intent-store.js";
 const namespace = "asset-publications-v1";
 const evidenceNamespace = "asset-native-evidence-v1";
@@ -78,6 +79,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
   return withAgentRecordLease(this.root, namespace, operationId, async () => {
    const prior = await this.load(operationId); if (!prior) throw Error("asset_publication_intent_missing");
    await this.assertReceipt(prior.intent, publication);
+   await new FileAssetReferenceStore(this.root).addEdges([publication.source_task_id, publication.publication_task_id].map(taskId => ({ id: `ref_${hash({ operationId, taskId }).slice(0,40)}`, from: { kind: "publication" as const, id: operationId, scope: publication.version.scope, task_id: taskId }, to: publication.version, relation: "publication" as const })));
    if (prior.receipt) { if (canonicalAgentJson(prior.receipt) !== canonicalAgentJson(publication)) throw Error("asset_publication_identity_conflict"); return prior.receipt; }
    await writeAgentRecord(this.root, namespace, operationId, stateSchema.parse({ ...prior, receipt: publication })); return publication;
   });

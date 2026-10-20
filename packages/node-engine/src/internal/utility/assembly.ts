@@ -3,6 +3,10 @@ import {currentCreationIntent} from "./task-session/creation-intent.js";
 import {createDeferredFullPipelineCompositionPort} from "./composition/deferred-full-pipeline-port.js";
 import {PipelineRecipeOwner} from "./composition/pipeline-recipe-owner.js";
 import {createProductEntryAssemblyDiagnostic} from "./product-entry-assembly-diagnostic.js";
+import {FileAssetReferenceStore, FileAssetPublicationStore} from "@onepix/persistence";
+import {NativeSourceClient} from "../native-fs-guard/source-client.js";
+import {NativeAssetPackageReader} from "./assets/package-reader.js";
+import {AssetRetentionOwner} from "./assets/retention-owner.js";
 import {readNativeWorkspaceRegistration} from "@onepix/persistence";
 import {NativeProviderBindingCommitLease} from "./provider/binding-commit-lease.js";
 import {createProductEntryTransportFixture} from "./provider/product-entry-transport-fixture.js";
@@ -371,10 +375,28 @@ const agentTaskResourceUsageRecorder = new AgentTaskResourceUsageRecorder({
   epoch_id: taskResourceUsageEpochId,
   store: taskResourceUsageStore,
 });
+const assetPublications = new FileAssetPublicationStore(agentRoot);
+const assetReferences = new FileAssetReferenceStore(agentRoot);
+const assetSource = new NativeSourceClient(new NativeFsGuardResolver({
+  executionMode, platform: process.platform, resourcesRoot: nativeFsGuardResourcesRoot,
+  target: nativeFsGuardTarget(process.platform, process.arch),
+}));
+const assetPackages = new NativeAssetPackageReader({ source: assetSource, locate: async publication => {
+  if (publication.version.scope.kind === "project") {
+    const project = await projectRepository.get(publication.version.scope.project_id);
+    if (!project?.root_identity) throw Error("asset_root_unbound");
+    return { path: project.root_path, identity: project.root_identity, revision: project.revision };
+  }
+  const registration = await readNativeWorkspaceRegistration(agentRoot);
+  if (!registration || registration.root_path !== layout.workspaceRoot) throw Error("asset_root_unbound");
+  return { path: registration.root_path, identity: registration.root_identity, revision: 0 };
+} });
+const assetRetention = new AssetRetentionOwner({ references: assetReferences, publications: assetPublications, closure: assetPackages });
 const historyService = createDesktopHistoryService(
   historyRepository,
   new HistoryExportService(tasksRoot, historyRepository),
   new FsHistoryDeletion(tasksRoot, {
+    retention: assetRetention,
     cleanup: {
       deleteResourceUsage: (taskId) => taskResourceUsageStore.delete(taskId),
       deleteWorkspace: (taskId) => taskWorkspaceStore.delete(taskId),
@@ -1486,7 +1508,7 @@ return {
     const executionResult=await Promise.allSettled([executionOwnership.settle()]);
     creatorResourcePublication.abort(new Error("host_shutdown"));
     settingsResourcePublication.abort(new Error("host_shutdown"));
-    const results=await Promise.allSettled([systemStylePreparation.close(),systemKnowledgePreparation.close()]);
+    const results=await Promise.allSettled([systemStylePreparation.close(),systemKnowledgePreparation.close(),assetSource.dispose()]);
     if([...executionResult,...results].some(result=>result.status==="rejected")||originalResults?.some(result=>result.status==="rejected"))throw Error("node_host_drain_failed");
   },
 };

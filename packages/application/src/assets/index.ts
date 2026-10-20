@@ -3,3 +3,4 @@ export { validateAssetClosure } from "./manifest.js";
 export { AssetPublicationService, assetPublishRequestSchema, assetPublicationIntentSchema, type AssetPublicationPort, type AssetPublishRequestV1, type AssetPublicationIntentV1, type AssetPublicationStateV1, type AssetPublicationStore, type AssetPublicationDependencies } from "./publication-service.js";
 export { AssetAdoptionService, assetAdoptionRequestSchema, assetAdoptionAdmissionSchema, type AssetAdoptionPort, type AssetAdoptionRequestV1, type AssetAdoptionAdmissionV1, type AssetAdoptionEntryV1, type AssetAdoptionStateV1, type AssetAdoptionStore, type AssetAdoptionDependencies } from "./adoption-service.js";
 export { compileAssetScopeTransform } from "./scope-transform.js";
+export { AssetLifecycleService, type AssetReferenceStore, type AssetRetentionPort, type AssetLifecycleStateV1 } from "./lifecycle-service.js";
