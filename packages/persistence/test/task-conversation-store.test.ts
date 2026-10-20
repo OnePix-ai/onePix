@@ -27,7 +27,7 @@ function event(sequence: number, suffix: string): TaskConversationEventV1 {
   return taskConversationEventSchema.parse({
     event_id: `task_session_event_${suffix.repeat(26)}`,
     payload: { message: `message ${sequence}`, type: "user.message" },
-    schema_version: 1,
+    schema_version: 2,
     sequence,
     task_session_id: taskSessionId,
     timestamp: `2026-09-02T00:00:0${sequence}.000Z`,

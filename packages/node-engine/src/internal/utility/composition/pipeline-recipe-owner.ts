@@ -1,8 +1,8 @@
 import {creationAuthoringRecipeSchema,type CreationAuthoringRecipeV1} from "@onepix/agent-contracts";
 import { canonicalCreationValue, pipelineRecipeAvailable, type PipelineAuthoring } from "@onepix/application";
-import { creationShotRecipeSchema, type CreationDocumentV1 } from "@onepix/domain";
+import { creationShotRecipeSchema, type VideoCreationDocumentV2 } from "@onepix/domain";
 import type { ImmutableTemplateBundleLoader, ImmutableTemplateCatalog } from "@onepix/resources/node";
-type Recipe = NonNullable<CreationDocumentV1["shots"][number]["recipe"]>;
+type Recipe = NonNullable<VideoCreationDocumentV2["shots"][number]["recipe"]>;
 /** Typed semantic migration, bound to a verified immutable original bundle. No HTML rendering. */
 export class PipelineRecipeOwner {
   constructor(readonly loader: Pick<ImmutableTemplateBundleLoader, "load">) {}

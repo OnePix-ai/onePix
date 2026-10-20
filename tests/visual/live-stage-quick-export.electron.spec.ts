@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {copyHistoricalProfile} from "../support/historical-profile.js";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, appendFile, readdir } from "node:fs/promises";
@@ -58,7 +59,7 @@ test("opens the file panel to save the existing quick continuation video and con
     await writeFile(info.outputPath("entry-detail.json"), JSON.stringify(detail, null, 2));
     expect(detail.creation_document!.revision).toBe(7);
     expect(detail.creation?.pending_review?.id).toBe("2a40c026-2e7c-4efa-a6b4-0073dafd2fe6");
-    expect(detail.creation_document!.shots.map(shot => shot.id)).toEqual(["video", "source", "graphic"]);
+    expect(requireVideoCreationDocument(detail.creation_document!).shots.map(shot => shot.id)).toEqual(["video", "source", "graphic"]);
     const index = detail.creation_document!.artifacts.findIndex(artifact => artifact.kind !== "text" && artifact.content.task_id === taskId && artifact.content.digest === videoDigest);
     expect(index).toBeGreaterThanOrEqual(0);
     if (!await page.locator(".creation-work").evaluate(element => (element as HTMLDetailsElement).open)) await page.locator(".creation-work > summary").click();

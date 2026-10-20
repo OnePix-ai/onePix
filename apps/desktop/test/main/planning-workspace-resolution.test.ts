@@ -88,7 +88,7 @@ test("workspace ownership reads actual metadata twice per call without requiring
     expect(ids).toEqual([f.original.task_session_id, f.original.task_session_id]);
     expect(first).toMatchObject({ scope: { kind: "global" }, task_session_id: f.original.task_session_id });
     // No aggregate/journal is seeded: ownership is established by the canonical metadata record.
-    expect(await readdir(f.root)).not.toContain("creation-journals-v1");
+    expect(await readdir(f.root)).not.toContain("creation-journals-v2");
     expect(await resolvePlanningWorkspace(f.dependencies, f.request, new AbortController().signal)).toEqual(first);
     expect(ids).toEqual(Array(4).fill(f.original.task_session_id));
 

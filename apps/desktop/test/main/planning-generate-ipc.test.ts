@@ -195,7 +195,7 @@ test("actual Main generate seals the original task trigger and empty receipt sel
 
     // Retain the actual original companion bytes as corrupt/absent proof; a new operation cannot erase pending identity.
     const attemptKey = `attempt_${createHash("sha256").update(unknownTrigger.idempotency_key).digest("hex")}`;
-    const attemptPath = join(root, "creation-planning-v1", recordFileName(attemptKey));
+    const attemptPath = join(root, "creation-planning-v2", recordFileName(attemptKey));
     const retainedBytes = await readFile(attemptPath);
     await rename(attemptPath, `${attemptPath}.bad`);
     expect(await readFile(`${attemptPath}.bad`)).toEqual(retainedBytes);

@@ -18,7 +18,7 @@ function detail(status: "running" | "completed" | "failed" = "running", id = ID)
     created_at: TIME, updated_at: TIME, display_title: "Current composition", output_policy: "global",
     phase: status === "running" ? "running" : "conversing", agent_attempt_ids: [], conversation: [],
     runs: [{ task_id: TASK, ordinal: 1, selected: true, status, artifact_available: status === "completed", updated_at: TIME }],
-    creation: { schema_version: 1, task_session_id: id, creation_id: "current-work", aggregate_revision: status === "running" ? 5 : 6,
+    creation: { schema_version: 2, task_session_id: id, creation_id: "current-work", aggregate_revision: status === "running" ? 5 : 6,
       document_revision: status === "completed" ? 3 : 2, current_stage: "brief", current_mode: "direct",
       phase: status === "completed" ? "completed" : "working", recoverable_status: { code: status === "completed" ? "completed" : "working", label: status === "completed" ? "Creation completed" : "Creation in progress" },
       artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } },

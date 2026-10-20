@@ -5,40 +5,40 @@ import { creationAppliedResourceProof, type CreationResourceContextIssue } from 
 import {
   type CreationOutputRepair,
   preflightSafeJsonValue, parseCreationAppliedResources, parseCreationDecision, parseCreationTurn,
-  creationJournalEventSchema, type CreationJournalEventV1, type CreationJournalStore,
-  type CreationDecisionPort, type CreationDecisionV1, type CreationTurnV1,
+  creationJournalEventSchema, type CreationJournalEventV2, type CreationJournalStore,
+  type CreationDecisionPort, type CreationDecisionV2, type CreationTurnV2,
   type CreationAppliedResourceV1,
 } from "@onepix/agent-contracts";
 import {
   CreationSessionError,
-  type CreationSessionService, type CreationOperationService, type CreationStateV1,
+  type CreationSessionService, type CreationOperationService, type CreationStateV2,
   type PrepareCreationOperationInput,
 } from "@onepix/application";
 import { resourceChangesPageSchema, sameResourceScope, type ResourceChangesPage, artifactRefSchema, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import type { AgentCommandRequestV1 } from "./contracts.js";
 import { type AgentCommandRegistry, type AgentCommandRunContext, type AgentCommandReconciliation } from "./command-registry.js";
 
-type Event = CreationJournalEventV1;
-type Command = Extract<CreationDecisionV1, { type: "command" }>;
+type Event = CreationJournalEventV2;
+type Command = Extract<CreationDecisionV2, { type: "command" }>;
 class CreationActionAdmissionError extends Error {
   constructor(reason: "stale_candidate" | "action_not_owned") { super(reason); }
 }
 export interface CreationResourceContextPort {
   /** Return one bounded real catalog page after the last model-acknowledged scanned revision. */
-  resolve(state: CreationStateV1, afterCatalogRevision: number): Promise<{
+  resolve(state: CreationStateV2, afterCatalogRevision: number): Promise<{
     catalog: ResourceChangesPage;
     applied_resources: readonly CreationAppliedResourceV1[];
     diagnostics?: readonly CreationResourceContextIssue[];
-    source_links?:CreationTurnV1["source_links"];
-    execution_inputs?:CreationTurnV1["execution_inputs"];
+    source_links?:CreationTurnV2["source_links"];
+    execution_inputs?:CreationTurnV2["execution_inputs"];
   }>;
 }
 export interface CreationContextBudgetPort {
   /** Pure measurement of the actual adapter prompt, including envelope/instructions overhead. */
-  fits(turn: CreationTurnV1, resources: readonly CreationAppliedResourceV1[]): boolean;
+  fits(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): boolean;
 }
 export interface CreationRunnerDependencies {
-  messageEvidence?(state:CreationStateV1,events:readonly CreationJournalEventV1[]):Promise<ReadonlyMap<string,NonNullable<CreationTurnV1["messages"][number]["source_evidence"]>>>;
+  messageEvidence?(state:CreationStateV2,events:readonly CreationJournalEventV2[]):Promise<ReadonlyMap<string,NonNullable<CreationTurnV2["messages"][number]["source_evidence"]>>>;
   phaseFeedback?:CreationPhaseFeedbackPort;
   executionTimePolicy?:import("@onepix/agent-contracts").CreationExecutionTimePolicy;
   activeTimeClock?:{now():number};
@@ -46,12 +46,12 @@ export interface CreationRunnerDependencies {
   conversationModelDigest?: string;
   sessions: CreationSessionService; operations: CreationOperationService; journal: CreationJournalStore;
   registry: AgentCommandRegistry; decisions: CreationDecisionPort;
-  authorization: { resolve(state: CreationStateV1, signal: AbortSignal,
+  authorization: { resolve(state: CreationStateV2, signal: AbortSignal,
     purpose: { kind: "context" } | { kind: "command"; phase: "lookup" | "dispatch"; operation_id: string; tool: Command["tool"] }
   ): Promise<AgentCommandRunContext> };
   resources: CreationResourceContextPort; context: CreationContextBudgetPort;
   artifacts: { verify(taskSessionId: TaskSessionId, reference: ArtifactRef): Promise<unknown> };
-  generation: { project?(operationId:string):Promise<unknown>; prepare(command: Command, state: CreationStateV1, binding: { operation_id: string; continuation_id: string; action: Event; decision: Event }): Promise<Pick<PrepareCreationOperationInput, "capability" | "input_revision" | "estimated_cost" | "input_digest" | "command_input_digest" | "admission_digest">> };
+  generation: { project?(operationId:string):Promise<unknown>; prepare(command: Command, state: CreationStateV2, binding: { operation_id: string; continuation_id: string; action: Event; decision: Event }): Promise<Pick<PrepareCreationOperationInput, "capability" | "input_revision" | "estimated_cost" | "input_digest" | "command_input_digest" | "admission_digest">> };
   clock: { now(): Date };
 }
 export interface CreationRunInput {
@@ -76,7 +76,7 @@ function boundedOutput(value: unknown) {
 async function digest(value: unknown): Promise<string> {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical(value))))).map(b => b.toString(16).padStart(2, "0")).join("");
 }
-function outputContext(state: CreationStateV1) {
+function outputContext(state: CreationStateV2) {
   return { document: state.document, scope: state.session.scope, project_id: state.session.project_id ?? null,
     current_stage: state.session.current_stage, phase: state.session.phase, execution_policy: state.session.execution_policy };
 }
@@ -166,12 +166,12 @@ export async function resolveCreationOperationPayload(journal: CreationJournalSt
 export class CreationRunner {
   readonly #d: CreationRunnerDependencies;
   constructor(dependencies: CreationRunnerDependencies) { this.#d = dependencies; }
-  private async state(id: TaskSessionId): Promise<CreationStateV1> {
+  private async state(id: TaskSessionId): Promise<CreationStateV2> {
     const state = await this.#d.sessions.get(id); if (!state) throw new Error("creation_session_missing"); return state;
   }
   private async append(id: TaskSessionId, payload: Event["payload"], binding?: Pick<Event,"document_revision"|"stage">, eventId?: string, conversationId?: string) {
     const head = await this.#d.journal.readHead(id); const state = await this.state(id);
-    return this.#d.journal.append(creationJournalEventSchema.parse({ schema_version: 1, task_session_id: id,
+    return this.#d.journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id,
       event_id: eventId ?? crypto.randomUUID(), sequence: head?.event_count ?? 0,
       timestamp: this.#d.clock.now().toISOString(), document_revision: binding?.document_revision ?? state.document.revision,
       stage: binding?.stage ?? state.session.current_stage, payload: conversationId ? {...payload, conversation_id:conversationId} : payload }), head?.revision ?? null);
@@ -452,7 +452,7 @@ export class CreationRunner {
         const resources = await this.#d.resources.resolve(state, cursor);
         const fresh = await this.state(id); const freshHead = await this.#d.journal.readHead(id);
         if (fresh.revision !== state.revision || freshHead?.revision !== head?.revision) continue;
-        let turn: CreationTurnV1; let applied: readonly CreationAppliedResourceV1[];
+        let turn: CreationTurnV2; let applied: readonly CreationAppliedResourceV1[];
         try {
           const catalog = resourceChangesPageSchema.parse(resources.catalog);
           const catalogScope = state.session.project_id ? {kind:"project" as const,project_id:state.session.project_id} : {kind:"global" as const};
@@ -460,13 +460,13 @@ export class CreationRunner {
           applied = parseCreationAppliedResources(resources.applied_resources);
           const userEvents=events.filter(event=>event.payload.type==="user.message").slice(-8);
           const sources=await this.#d.messageEvidence?.(state,userEvents)??new Map();
-          const messageFor=(event:Event):CreationTurnV1["messages"][number]=>{
+          const messageFor=(event:Event):CreationTurnV2["messages"][number]=>{
             if(event.payload.type!=="user.message"&&event.payload.type!=="control.notice")throw Error("creation_message_projection_mismatch");
             const source=event.payload.type==="user.message"?sources.get(event.event_id):undefined;
             return {role:"user",text:event.payload.text,previews:[],...(source?{source_evidence:source}:{})};
           };
-          const messages: CreationTurnV1["messages"] = events.flatMap(e => e.payload.type === "user.message" || e.payload.type === "control.notice" ? [messageFor(e)] : []);
-          const observations = new Map<string, CreationTurnV1["observations"][number]>();
+          const messages: CreationTurnV2["messages"] = events.flatMap(e => e.payload.type === "user.message" || e.payload.type === "control.notice" ? [messageFor(e)] : []);
+          const observations = new Map<string, CreationTurnV2["observations"][number]>();
           for (const e of events) if (e.payload.type === "action.observation") {
             const observation = e.payload;
             const tool = operationTools.get(observation.operation_id);
@@ -474,7 +474,7 @@ export class CreationRunner {
             observations.set(observation.operation_id, { operation_id: observation.operation_id, tool, status: observation.status, output: observation.output });
           }
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
-          turn = parseCreationTurn({ schema_version: 1, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: state.document,
+          turn = parseCreationTurn({ schema_version: 2, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: state.document,
             messages, review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
               confirmations: state.session.confirmations.map(({ summary: _summary, ...ref }) => ref),
@@ -488,7 +488,7 @@ export class CreationRunner {
             if (e.payload.type !== "assistant.response") continue;
             selected.add(e.event_id);
             try {
-              const candidate = parseCreationTurn({ ...turn, messages: events.flatMap<CreationTurnV1["messages"][number]>(entry => {
+              const candidate = parseCreationTurn({ ...turn, messages: events.flatMap<CreationTurnV2["messages"][number]>(entry => {
                 const payload = entry.payload;
                 if (payload.type === "user.message" || payload.type === "control.notice") return [messageFor(entry)];
                 if (payload.type === "assistant.response" && selected.has(entry.event_id)) return [{ role: "assistant" as const, text: payload.text, previews: payload.verified_previews }];
@@ -498,7 +498,7 @@ export class CreationRunner {
             } catch { selected.delete(e.event_id); }
           }
         } catch { if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "context_limit" }); return { status: "blocked", reason: "context_limit" }; }
-        const request = await this.#d.journal.append(creationJournalEventSchema.parse({ schema_version: 1, task_session_id: id,
+        const request = await this.#d.journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id,
           event_id: crypto.randomUUID(), sequence: head!.event_count, timestamp: this.#d.clock.now().toISOString(),
           document_revision: state.document.revision, stage: state.session.current_stage,
           payload: { type: "model.request", ...run, ...(conversationId?{conversation_id:conversationId}:{}), resource_catalog: turn.resource_catalog, resource_context_issues: turn.resource_context_issues, applied_resources: applied.map(creationAppliedResourceProof) } }), head!.revision);
@@ -509,7 +509,7 @@ export class CreationRunner {
           continue;
         }
         const timing=await this.reserveTime(execution,request.event,"model");
-        let decision: CreationDecisionV1;
+        let decision: CreationDecisionV2;
         try { decision = parseCreationDecision(await this.#d.decisions.decide(turn, { signal: timing?.signal??input.signal, applied_resources: applied })); }
         catch (error) {
           if(error instanceof CreationSessionError&&error.code==="BUDGET_EXCEEDED"){

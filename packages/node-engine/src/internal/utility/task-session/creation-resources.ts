@@ -6,7 +6,7 @@ import { TaskBoundSkillRuntime, SkillResourceOwner, ResourceSelectionResolver, t
 import type { createDesktopCreationResourceSources } from "../resources/sources.js";
 import { z } from "zod";
 import { resourceRevisionRefSchema, sha256Schema, sameResourceScope } from "@onepix/domain";
-import { resolveStyleSelection, styleComponentTypes, styleSourceRevisionSchema, type StyleSourceRevision, type CreationDocumentV1 } from "@onepix/domain";
+import { resolveStyleSelection, styleComponentTypes, styleSourceRevisionSchema, type StyleSourceRevision, type CreationDocumentV2 } from "@onepix/domain";
 const trialSourceSchema=z.object({trial_id:z.string().min(1).max(128).regex(/^trial_[a-zA-Z0-9_-]+$/u),candidate_ref:resourceRevisionRefSchema.refine(ref=>ref.kind==="skill"),state_revision:z.number().int().nonnegative(),page_digest:sha256Schema}).strict();
 export interface CreationResourceBoundary {
   /** Trusted pre-runtime pinning never adopts executable method pages. */
@@ -40,7 +40,7 @@ export interface CreationResolvedResources {
   readonly styleSelection?: StyleSelection;
 }
 /** Pins only exact Style revisions already resolved by the trusted creation source reader. */
-export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[], exactPins:readonly ResourceRevisionRef[]=[], root?:ResourceRevisionRef):CreationDocumentV1["resource_bindings"]{
+export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[], exactPins:readonly ResourceRevisionRef[]=[], root?:ResourceRevisionRef):CreationDocumentV2["resource_bindings"]{
   if(root){const dependencies=[...exactPins,...pages.filter(page=>page.ref.kind==="style").map(page=>page.ref)].filter(ref=>!sameResourceRevision(root,ref));return [{ref:root,...(dependencies.length?{dependencies:dependencies.filter((ref,i)=>dependencies.findIndex(other=>sameResourceRevision(other,ref))===i)}:{})}];}
   const seen=new Set<string>();
   return [...exactPins,...pages.filter(page=>page.ref.kind==="style").map(page=>page.ref)].flatMap(ref=>{
@@ -51,17 +51,17 @@ export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[]
   });
 }
 /** The original read-only observation freezes the exact closure before preparation. */
-export function creationStyleBindingsFromIntent(intent:CreationResourceSelectionIntent):CreationDocumentV1["resource_bindings"] {
+export function creationStyleBindingsFromIntent(intent:CreationResourceSelectionIntent):CreationDocumentV2["resource_bindings"] {
  const refs=[...(intent.style_pins??[]),...intent.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]),...(intent.rendering_fallback?[intent.rendering_fallback]:[])];
  return creationStyleBindings([],refs,intent.style_root);
 }
-export function creationStyleBindingsCoverIntent(actual:CreationDocumentV1["resource_bindings"],intent:CreationResourceSelectionIntent):boolean {
+export function creationStyleBindingsCoverIntent(actual:CreationDocumentV2["resource_bindings"],intent:CreationResourceSelectionIntent):boolean {
  const expected=creationStyleBindingsFromIntent(intent);
  const styles=actual.filter(binding=>binding.ref.kind==="style");
  return styles.length===expected.length&&expected.every(binding=>styles.some(value=>!value.target_shot_id&&sameResourceRevision(value.ref,binding.ref)&&(binding.dependencies??[]).every(ref=>value.dependencies?.some(pin=>sameResourceRevision(pin,ref)))));
 }
 /** A fresh style choice replaces the previous resolved components atomically with its root. */
-export function rebindCreationStyles(document:CreationDocumentV1, ready:CreationResolvedResources):CreationDocumentV1 {
+export function rebindCreationStyles(document:CreationDocumentV2, ready:CreationResolvedResources):CreationDocumentV2 {
   const bindings=creationStyleBindings(ready.pages,ready.stylePins,ready.styleRoot);
   const previous=document.resource_bindings.filter(binding=>!binding.target_shot_id&&binding.ref.kind==="style");
   const unchanged=previous.length===1&&bindings.length===1&&sameResourceRevision(previous[0]!.ref,bindings[0]!.ref);
@@ -69,7 +69,7 @@ export function rebindCreationStyles(document:CreationDocumentV1, ready:Creation
   const selection=ready.styleSelection??(unchanged?oldSelection:undefined);
   return {...rest,resource_bindings:bindings,...(selection?{style_selection:selection}:{})};
 }
-export function retainedCreationStyleRoot(previous:TaskSessionV1,next:TaskSessionV1,document:CreationDocumentV1):ResourceRevisionRef|undefined {
+export function retainedCreationStyleRoot(previous:TaskSessionV1,next:TaskSessionV1,document:CreationDocumentV2):ResourceRevisionRef|undefined {
   const before=currentTaskComposition(previous.agent_composition)?.source_selections.style;
   const after=currentTaskComposition(next.agent_composition)?.source_selections.style;
   if(canonicalCreationValue(before??null)!==canonicalCreationValue(after??null))return;

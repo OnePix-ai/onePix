@@ -5,18 +5,18 @@ import {resolveActivatedCreationIntent} from "../creation-intent-authority.js";
 import { creationModelIdentitySchema } from "../creation-model-identity.js";
 import { verifyCreationConversationAction } from "@onepix/agent-execution";
 import { createHash, randomBytes } from "node:crypto";
-import { classifyCreationSourceBytes, creationSourceAffectedShots, creationSourceRefreshInputSchema, creationSourceRefreshSchema, creationSourceAdoptInputSchema, creationSourceAdmissionSchema, canonicalCreationValue, type CreationStateV1 } from "@onepix/application";
+import { classifyCreationSourceBytes, creationSourceAffectedShots, creationSourceRefreshInputSchema, creationSourceRefreshSchema, creationSourceAdoptInputSchema, creationSourceAdmissionSchema, canonicalCreationValue, type CreationStateV2 } from "@onepix/application";
 import { taskSessionIdSchema, taskIdSchema, type TaskSessionId } from "@onepix/domain";
-import { reduceCreationJournal, creationInitializationSchema, creationAdmissionSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, workspacePrefixContains, workspacePathAllows, workspaceGrantPathPolicy, type WorkspacePathPermissionV1, type CreationJournalEventV1, type CreationJournalHeadV1, type CreationInitializationV1, type CreationAdmissionV1, type CreationIntentGrantV1, type WorkspaceOperation, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
+import { reduceCreationJournal, creationInitializationSchema, creationAdmissionSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, workspacePrefixContains, workspacePathAllows, workspaceGrantPathPolicy, type WorkspacePathPermissionV1, type CreationJournalEventV2, type CreationJournalHeadV2, type CreationInitializationV2, type CreationAdmissionV2, type CreationIntentGrantV2, type WorkspaceOperation, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
 import { FileCreationModelPinStore, FileCreationSourceAdoptionStore, FileWorkspaceOperationStore, FileSkillEvaluationTrialStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, FileTaskSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore, type WorkspaceOwnerV1 } from "@onepix/persistence";
 import type { ProjectFileService } from "./project-file-service.js";
 import type { WorkspaceHostBinding, WorkspaceHostRequest, NativeWorkspaceHistoryProof,NativeWorkspaceSetupDescriptor,NativeWorkspaceSetupGuard,NativeWorkspaceSetupProof } from "./workspace-host.js";
 
 const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 type Phase = "execute" | "commit" | "lookup";
-type Action = CreationJournalEventV1 & { payload: Extract<CreationJournalEventV1["payload"], { type: "action.intent" }> };
+type Action = CreationJournalEventV2 & { payload: Extract<CreationJournalEventV2["payload"], { type: "action.intent" }> };
 /** A v2 grant uses the already charged original dispatch; lookup never renews it. */
-export function workspaceActionExpiresAt(original: CreationInitializationV1 | CreationAdmissionV1 | CreationIntentGrantV1, start: CreationJournalEventV1, action: Action, events: readonly CreationJournalEventV1[], head: CreationJournalHeadV1 | undefined, phase: Phase, now: number): string {
+export function workspaceActionExpiresAt(original: CreationInitializationV2 | CreationAdmissionV2 | CreationIntentGrantV2, start: CreationJournalEventV2, action: Action, events: readonly CreationJournalEventV2[], head: CreationJournalHeadV2 | undefined, phase: Phase, now: number): string {
   const policy = original.local_tool_policy;
   if (policy?.schema_version !== 2) return new Date(Date.parse(start.timestamp) + (policy?.max_time_ms ?? 300000)).toISOString();
   let continuation = head?.continuation;
@@ -25,8 +25,8 @@ export function workspaceActionExpiresAt(original: CreationInitializationV1 | Cr
     const recordedStart = events[start.sequence], recordedAction = events[action.sequence];
     if (!head || events.length > 10000 || !recordedStart || !recordedAction || start.sequence >= action.sequence ||
         canonicalCreationValue(recordedStart) !== canonicalCreationValue(start) || canonicalCreationValue(recordedAction) !== canonicalCreationValue(action)) throw Error("workspace_time_binding_mismatch");
-    let reconstructed: CreationJournalHeadV1 | undefined;
-    let originalHead: CreationJournalHeadV1 | undefined;
+    let reconstructed: CreationJournalHeadV2 | undefined;
+    let originalHead: CreationJournalHeadV2 | undefined;
     const ids = new Set<string>(), runs = new Set<string>(), operations = new Set<string>();
     for (const event of events) {
       if (ids.has(event.event_id)) throw Error("workspace_time_binding_mismatch");
@@ -62,7 +62,7 @@ export function workspaceActionExpiresAt(original: CreationInitializationV1 | Cr
   }
   return new Date(expires).toISOString();
 }
-export function assertWorkspaceJournalAction(request: Pick<WorkspaceHostRequest, "action_id" | "command">, events: readonly CreationJournalEventV1[], state: CreationStateV1, head: CreationJournalHeadV1 | undefined, phase: Phase): Action {
+export function assertWorkspaceJournalAction(request: Pick<WorkspaceHostRequest, "action_id" | "command">, events: readonly CreationJournalEventV2[], state: CreationStateV2, head: CreationJournalHeadV2 | undefined, phase: Phase): Action {
   const action = events.find(event => event.event_id === request.action_id);
   if (action?.payload.type !== "action.intent") throw Error("workspace_action_mismatch");
   const actionPayload = action.payload;
@@ -117,7 +117,7 @@ export class WorkspaceAuthority {
   async #original(id: TaskSessionId) {
     const state = await this.#sessions.get(id), metadata = await this.#metadata.get(id);
     if (!state || !metadata) throw Error("workspace_owner_missing");
-    let original: CreationInitializationV1 | CreationAdmissionV1 | undefined = await this.#initializations.get(id);
+    let original: CreationInitializationV2 | CreationAdmissionV2 | undefined = await this.#initializations.get(id);
     let source: "initialization" | "admission" = "initialization";
     if (!original) { source = "admission"; for (const operation of state.operations) { original = await this.#admissions.get(operation.id); if (original) break; } }
     if (!original || original.task_session_id !== id || state.session.scope !== original.scope || state.session.project_id !== original.project_id || metadata.project_id !== original.project_id || state.document.id !== original.document.id) throw Error("workspace_owner_mismatch");
@@ -131,7 +131,7 @@ export class WorkspaceAuthority {
     return { original, source, state, metadata };
   }
   /** Exact activated execution intent is distinct from the immutable source/root owner. */
-  async #executionOriginal(id:TaskSessionId,action:Action,events:readonly CreationJournalEventV1[],original:CreationInitializationV1|CreationAdmissionV1){
+  async #executionOriginal(id:TaskSessionId,action:Action,events:readonly CreationJournalEventV2[],original:CreationInitializationV2|CreationAdmissionV2){
     if(!events.some(event=>event.payload.type==="continuation.start"&&event.payload.continuation_id===action.payload.continuation_id))throw Error("workspace_action_mismatch");
     const intent=await resolveActivatedCreationIntent({root:this.options.root,journal:this.#journal,initializations:this.#initializations,admissions:this.#admissions},id,action.payload.continuation_id);
     return intent?.grant??original;
@@ -203,7 +203,7 @@ export class WorkspaceAuthority {
     const id = taskSessionIdSchema.parse(request.session_id), owner = phase === "execute" ? await this.#owner(id) : await this.#prepareOwner(id, false, false);
     const { original, state } = await this.#original(id);
     const head = await this.#journal.readHead(id);
-    const events: CreationJournalEventV1[] = [];
+    const events: CreationJournalEventV2[] = [];
     await this.#journal.visit(id, event => { if (events.length >= 10000) throw Error("workspace_journal_limit"); events.push(event); });
     const action = assertWorkspaceJournalAction(request, events, state, head, phase);
     const execution=await this.#executionOriginal(id,action,events,original);
@@ -297,7 +297,7 @@ export class WorkspaceAuthority {
     const {original,state}=await this.#original(id),head=await this.#journal.readHead(id),policy=original.local_tool_policy;
     if(!head)throw Error("asset_action_stale");
     if(owner.revoked||owner.source_read_revoked||command.operation!=="query"&&!policy?.asset_mutations?.some(ref=>ref.id===`assets.${command.operation}`))throw Error("asset_scope_denied");
-    const events:CreationJournalEventV1[]=[];await this.#journal.visit(id,event=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(event);});
+    const events:CreationJournalEventV2[]=[];await this.#journal.visit(id,event=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(event);});
     const action=events.find(event=>event.event_id===request.action_id);if(action?.payload.type!=="action.intent")throw Error("asset_action_mismatch");
     const payload=action.payload,decision=events.find(event=>event.event_id===payload.decision_event_id);
     if(decision?.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!==`assets.${command.operation}`||decision.payload.decision.tool.version!=="1.0.0"||hash(assetWorkspaceCommandSchema.parse(decision.payload.decision.input))!==hash(command))throw Error("asset_action_mismatch");
@@ -336,7 +336,7 @@ export class WorkspaceAuthority {
     const id=taskSessionIdSchema.parse(request.session_id),owner=await this.#sourceOwner(id);
     const {original,state}=await this.#original(id),head=await this.#journal.readHead(id);
     if(owner.revoked||!original.local_tool_policy?.source_mutations?.some(v=>v.id==="creation.source.adopt"))throw Error("source_adoption_not_authorized");
-    const events:CreationJournalEventV1[]=[];await this.#journal.visit(id,e=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(e);});
+    const events:CreationJournalEventV2[]=[];await this.#journal.visit(id,e=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(e);});
     const action=events.find(e=>e.event_id===request.action_id);
     if(action?.payload.type!=="action.intent")throw Error("source_adoption_action_mismatch");
     const actionPayload=action.payload,decision=events.find(e=>e.event_id===actionPayload.decision_event_id);
@@ -368,7 +368,7 @@ export class WorkspaceAuthority {
     const id=taskSessionIdSchema.parse(request.session_id),owner=await this.#prepareOwner(id,false,false),{original,state}=await this.#original(id),head=await this.#journal.readHead(id);
     if(owner.revoked||!original.local_tool_policy?.source_mutations?.some(v=>v.id==="creation.source.refresh"))throw Error("source_refresh_not_authorized");
     const input=creationSourceRefreshInputSchema.parse({schema_version:1,adoption_id:request.adoption_id,expected_revision:request.expected_revision});
-    const events:CreationJournalEventV1[]=[];await this.#journal.visit(id,e=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(e);});
+    const events:CreationJournalEventV2[]=[];await this.#journal.visit(id,e=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(e);});
     const action=events.find(e=>e.event_id===request.action_id);
     if(action?.payload.type!=="action.intent")throw Error("source_refresh_action_mismatch");
     const actionPayload=action.payload,decision=events.find(e=>e.event_id===actionPayload.decision_event_id);

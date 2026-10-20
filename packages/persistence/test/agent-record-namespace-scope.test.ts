@@ -32,7 +32,7 @@ import { FilePipelineRunCompositionStore } from "../src/pipeline-run-composition
 import { FilePipelineSourceStore } from "../src/pipeline-source-store.js";
 import { FilePipelineTerminalStore } from "../src/pipeline-terminal-store.js";
 
-const namespace = "creation-journals-v1";
+const namespace = "creation-journals-v2";
 const recordSchema = z.object({ id: z.literal("owner"), value: z.string() }).strict();
 const read = (root: string, ns = namespace, expected?: atomic.DirectoryIdentityToken) =>
   readAgentRecord(root, ns, "owner", value => recordSchema.parse(value), value => value.id, expected);

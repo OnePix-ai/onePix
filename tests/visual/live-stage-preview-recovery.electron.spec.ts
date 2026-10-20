@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {copyHistoricalProfile} from "../support/historical-profile.js";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, appendFile, readdir } from "node:fs/promises";
@@ -98,7 +99,7 @@ test("recovers the original saved review decision and plays and exports its exis
       return;
     }
     expect(detail.creation_document!.revision).toBe(17);
-    expect(detail.creation_document!.shots.map(shot => shot.id)).toEqual(["video", "source", "graphic"]);
+    expect(requireVideoCreationDocument(detail.creation_document!).shots.map(shot => shot.id)).toEqual(["video", "source", "graphic"]);
     const index = detail.creation_document!.artifacts.findIndex(artifact => artifact.kind !== "text" && artifact.content.task_id === taskId && artifact.content.digest === videoDigest);
     expect(index).toBeGreaterThanOrEqual(0);
     if (!await page.locator(".creation-work").evaluate(element => (element as HTMLDetailsElement).open)) await page.locator(".creation-work > summary").click();

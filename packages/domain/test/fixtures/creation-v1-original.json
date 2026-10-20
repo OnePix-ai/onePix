@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "id": "work_1",
+  "revision": 0,
+  "brief": {
+    "title": "Silent film",
+    "objective": "Show three scenes",
+    "language": "zh-CN",
+    "output": {
+      "schema_version": 1,
+      "width": 1080,
+      "height": 1920,
+      "fps": {
+        "numerator": 30,
+        "denominator": 1
+      },
+      "duration_frames": 600,
+      "duration_tolerance_frames": 0
+    }
+  },
+  "shots": [
+    {
+      "id": "shot_1",
+      "intent": "A scene",
+      "duration_frames": 200,
+      "candidates": [
+        {
+          "id": "image_a",
+          "revision": 0
+        },
+        {
+          "id": "image_b",
+          "revision": 0
+        }
+      ],
+      "selected_visual": {
+        "id": "image_a",
+        "revision": 0
+      },
+      "locked": {
+        "visual": false,
+        "duration": false,
+        "caption": false
+      }
+    },
+    {
+      "id": "shot_2",
+      "intent": "A scene",
+      "duration_frames": 200,
+      "candidates": [
+        {
+          "id": "image_a",
+          "revision": 0
+        },
+        {
+          "id": "image_b",
+          "revision": 0
+        }
+      ],
+      "selected_visual": {
+        "id": "image_b",
+        "revision": 0
+      },
+      "locked": {
+        "visual": false,
+        "duration": false,
+        "caption": false
+      }
+    },
+    {
+      "id": "shot_3",
+      "intent": "A scene",
+      "duration_frames": 200,
+      "candidates": [
+        {
+          "id": "local_video",
+          "revision": 0
+        }
+      ],
+      "selected_visual": {
+        "id": "local_video",
+        "revision": 0
+      },
+      "locked": {
+        "visual": false,
+        "duration": false,
+        "caption": false
+      }
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "image_a",
+      "revision": 0,
+      "kind": "image",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dependencies": [],
+      "content": {
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "id": "art_00000000000000000000000000",
+        "kind": "image",
+        "schema_version": 1,
+        "task_id": "task_fixture"
+      }
+    },
+    {
+      "id": "image_b",
+      "revision": 0,
+      "kind": "image",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dependencies": [],
+      "content": {
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "id": "art_00000000000000000000000001",
+        "kind": "image",
+        "schema_version": 1,
+        "task_id": "task_fixture"
+      }
+    },
+    {
+      "id": "local_video",
+      "revision": 0,
+      "kind": "video",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dependencies": [],
+      "content": {
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "id": "art_00000000000000000000000002",
+        "kind": "video",
+        "schema_version": 1,
+        "task_id": "task_fixture"
+      }
+    }
+  ],
+  "timeline": {
+    "clips": [
+      {
+        "id": "clip_1",
+        "shot_id": "shot_1",
+        "artifact": {
+          "id": "image_a",
+          "revision": 0
+        },
+        "start_frame": 0,
+        "duration_frames": 200,
+        "source_in_frame": 0
+      },
+      {
+        "id": "clip_2",
+        "shot_id": "shot_2",
+        "artifact": {
+          "id": "image_b",
+          "revision": 0
+        },
+        "start_frame": 200,
+        "duration_frames": 200,
+        "source_in_frame": 0
+      },
+      {
+        "id": "clip_3",
+        "shot_id": "shot_3",
+        "artifact": {
+          "id": "local_video",
+          "revision": 0
+        },
+        "start_frame": 400,
+        "duration_frames": 200,
+        "source_in_frame": 0
+      }
+    ]
+  },
+  "audio_tracks": [],
+  "resource_bindings": [
+    {
+      "ref": {
+        "id": "style_1",
+        "kind": "style",
+        "scope": {
+          "kind": "global"
+        },
+        "revision": 0,
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "target_shot_id": "shot_1"
+    }
+  ]
+}

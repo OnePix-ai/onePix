@@ -1,5 +1,5 @@
 import type { StandardInputV2 } from "@onepix/application";
-import type { ArtifactRef, CreationDocumentV1, OutputSpecV1, ResourceRef } from "@onepix/domain";
+import type { ArtifactRef, VideoCreationDocumentV2, OutputSpecV1, ResourceRef } from "@onepix/domain";
 import { compositionLimits, type NormalizedProbe } from "@onepix/media";
 import type { FullPipelineCompositionPort } from "./full-pipeline-composition.js";
 export async function materializePipelineMusic(context: { task_id: string; input: { bgm: StandardInputV2["bgm"] } }, pipeline_id: "standard" | "asset-based", port: FullPipelineCompositionPort | undefined, signal: AbortSignal) {
@@ -17,7 +17,7 @@ export function authoredMusic(bgm: StandardInputV2["bgm"], output: OutputSpecV1,
   if (items.length !== 1 || !item?.source_receipt || !item.probe?.streams.some(stream => stream.codec_type === "audio") || item.artifact.kind !== "audio") throw Error("Original music evidence missing");
   const duration = Math.floor(item.probe.format.duration * output.fps.numerator / output.fps.denominator);
   if (duration < 1) throw Error("Music is shorter than one authored frame");
-  const ref = { id: "music", revision: 0 }, clips: CreationDocumentV1["audio_tracks"][number]["clips"] = [];
+  const ref = { id: "music", revision: 0 }, clips: VideoCreationDocumentV2["audio_tracks"][number]["clips"] = [];
   for (let start = 0; start < output.duration_frames; start += duration) {
     if (clips.length >= compositionLimits.maxAudioClips) throw Error("Music looping exceeds finite composition capacity");
     clips.push({ id: `music_${clips.length}`, artifact: ref, start_frame: start, duration_frames: Math.min(duration, output.duration_frames - start), source_in_frame: 0, gain: bgm.volume });

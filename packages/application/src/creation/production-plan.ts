@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { lockedNarrationShotIds,creationDocumentSchema, creationArtifactRevisionRefSchema, sha256Schema } from "@onepix/domain";
+import { lockedNarrationShotIds,videoCreationDocumentSchema, creationArtifactRevisionRefSchema, sha256Schema } from "@onepix/domain";
 import { productionPhaseDraftSchema, productionPhaseTargets, type ProductionPhaseDraft } from "./production-phase.js";
 import { productionPhasePolicySchema, productionPhaseTargetSealSchema } from "./production-phase-policy.js";
 import { canonicalCreationValue } from "./contracts.js";
@@ -9,11 +9,11 @@ export const productionPlanSchema=z.object({
  schema_version:z.literal(1),phase_id:id,request_digest:sha256Schema,checkpoint_digest:sha256Schema,
  policy_digest:sha256Schema,target_seal_digest:sha256Schema,parent_allowance_digest:sha256Schema,
  prepared_document_digest:sha256Schema,work:z.object({id,revision:z.number().int().nonnegative(),digest:sha256Schema}).strict(),
- feedback_event_ids:z.array(id).max(64),effective:productionPhaseDraftSchema,document:creationDocumentSchema,
+ feedback_event_ids:z.array(id).max(64),effective:productionPhaseDraftSchema,document:videoCreationDocumentSchema,
  source_overrides:z.array(z.object({shot_id:id,artifact:creationArtifactRevisionRefSchema}).strict()).max(64),
 }).strict();
 export type ProductionPlan=z.infer<typeof productionPlanSchema>;
-const inputSchema=z.object({phase_id:id,request_digest:sha256Schema,checkpoint_digest:sha256Schema,canonical:productionPhaseDraftSchema,prepared:creationDocumentSchema,current:creationDocumentSchema,policy:productionPhasePolicySchema,target_seal:productionPhaseTargetSealSchema,parent_allowance_digest:sha256Schema,feedback_event_ids:z.array(id).max(64)}).strict();
+const inputSchema=z.object({phase_id:id,request_digest:sha256Schema,checkpoint_digest:sha256Schema,canonical:productionPhaseDraftSchema,prepared:videoCreationDocumentSchema,current:videoCreationDocumentSchema,policy:productionPhasePolicySchema,target_seal:productionPhaseTargetSealSchema,parent_allowance_digest:sha256Schema,feedback_event_ids:z.array(id).max(64)}).strict();
 /** Pure projection after the host authenticates current feedback and original target authority. */
 const projectionInputSchema=inputSchema.omit({phase_id:true,checkpoint_digest:true,parent_allowance_digest:true});
 export function validateProductionProjection(raw:z.infer<typeof projectionInputSchema>,digest:(value:unknown)=>string){

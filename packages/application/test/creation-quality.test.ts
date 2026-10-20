@@ -3,10 +3,10 @@ import {expect,it} from "vitest";
 import {createHash} from "node:crypto";
 import * as application from "../src/creation/index.js";
 import {creationFixture} from "./creation-fixture.js";
-import {artifactRefSchema,type CreationDocumentV1,type ArtifactRef} from "@onepix/domain";
+import {artifactRefSchema,type VideoCreationDocumentV2,type ArtifactRef} from "@onepix/domain";
 
 const api=()=>{
- const value=application as unknown as {qualityRenderInputs:(document:CreationDocumentV1)=>unknown;qualityWorkCorresponds:(rendered:CreationDocumentV1,current:CreationDocumentV1,derived:readonly ArtifactRef[])=>boolean;qualityRepairInput:(document:CreationDocumentV1,category:string,target:{kind:string;id:string})=>unknown};
+ const value=application as unknown as {qualityRenderInputs:(document:VideoCreationDocumentV2)=>unknown;qualityWorkCorresponds:(rendered:VideoCreationDocumentV2,current:VideoCreationDocumentV2,derived:readonly ArtifactRef[])=>boolean;qualityRepairInput:(document:VideoCreationDocumentV2,category:string,target:{kind:string;id:string})=>unknown};
  expect(value.qualityWorkCorresponds,"quality must authenticate derived inventory correspondence").toBeTypeOf("function");
  return value;
 };
@@ -54,7 +54,7 @@ it("isolates placeholder text from same-shot title and layout while retaining la
  shot.caption="Example caption";
  shot.recipe=creationShotRecipeSchema.parse({schema_version:1,policy:"caption-recipe-v1",bundle:{id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"f".repeat(64)},parameters:{},title:"Example title",layout:{id:"fixture",description:"Measured recipe",regions:{media:{x:0,y:0,width:1,height:1},title:{x:0.1,y:0.1,width:0.8,height:0.2}},layers:["media","title"]},overrides:{}});
  const caption={kind:"cue",id:"caption:shot_1"},title={kind:"cue",id:"title:shot_1"};
- const input=(doc:CreationDocumentV1,category:string,target=caption)=>digest(api().qualityRepairInput(doc,category,target));
+ const input=(doc:VideoCreationDocumentV2,category:string,target=caption)=>digest(api().qualityRepairInput(doc,category,target));
  const next=structuredClone(original);next.shots[0]!.recipe!.title="New title";
  expect(input(next,"placeholder-copy")).toBe(input(original,"placeholder-copy"));
  expect(input(next,"placeholder-copy",title)).not.toBe(input(original,"placeholder-copy",title));

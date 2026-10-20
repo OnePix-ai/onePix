@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -546,9 +547,9 @@ it("continues the real creator loop and switches future review policy without fa
       },
       async decide(turn) {
         calls++;
-        if(turn.phase === "awaiting_review") return {schema_version:1,type:"revise_document",assistant_message:`Actual correction ${turn.document.revision+1}`,document:{...turn.document,revision:turn.document.revision+1,shots:turn.document.shots.map((shot,index)=>index?shot:{...shot,caption:`Actual correction ${turn.document.revision+1}`})}};
+        if(turn.phase === "awaiting_review") return {schema_version:2,type:"revise_document",assistant_message:`Actual correction ${turn.document.revision+1}`,document:{...turn.document,revision:turn.document.revision+1,shots:requireVideoCreationDocument(turn.document).shots.map((shot,index)=>index?shot:{...shot,caption:`Actual correction ${turn.document.revision+1}`})}};
         return {
-          schema_version: 1,
+          schema_version: 2,
           type: "submit_review",
           assistant_message: "Preview",
           stage: turn.current_stage,
@@ -645,7 +646,7 @@ it("continues the real creator loop and switches future review policy without fa
   expect(after.document).toEqual(before.document);
   expect(calls).toBe(7);
   expect(after.document.revision).toBe(3);
-  expect(after.document.shots[0]!.caption).toBe("Actual correction 3");
+  expect(requireVideoCreationDocument(after.document).shots[0]!.caption).toBe("Actual correction 3");
   expect((await journal.readHead(id))!.continuation).toMatchObject({continuation_id:"real_run_0",model_calls:7,tool_calls:7});
 },90000);
 it("cancels a submitted operation as pending provider cancellation and retains late costs", async () => {
@@ -789,7 +790,7 @@ it("replays immutable initialization after work changes and rejects reused ident
     }
   });
   await controller.create(input);
-  expect((await sessions.get(id))?.document.shots[2]?.caption).toBe("Changed");
+  expect(requireVideoCreationDocument((await sessions.get(id))?.document).shots[2]?.caption).toBe("Changed");
   await expect(controller.create({
     ...input,
     initial_message: "Different"

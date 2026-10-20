@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {z} from "zod";
 import {standardContextSchema} from "@onepix/pipelines";
 import {verifyFinalProductionTiming} from "../../../../packages/node-engine/src/internal/utility/composition/final-production-timing.js";
@@ -21,7 +22,7 @@ it.each(["checkpoint","work","bytes","incomplete-call","intent","closed","existi
   if(defect==="incomplete-call")f.state.operations[0]!.provider_calls![0]!.status="unknown";
   if(defect==="intent")f.intent.mockRejectedValue(Error("production_phase_unconsumed_intent"));
   if(defect==="closed")f.state.session.phase="completed";
-  if(defect==="existing-work")f.admission.document.shots.push(structuredClone(f.state.document.shots[0]!));
+  if(defect==="existing-work")requireVideoCreationDocument(f.admission.document).shots.push(structuredClone(requireVideoCreationDocument(f.state.document).shots[0]!));
   const port=new DesktopPipelineRunCompositionPort(f.options);
   await expect(async()=>port.resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:f.checkpoint.context},new AbortController().signal)).rejects.toBeDefined();
   expect(f.probe).not.toHaveBeenCalled();expect(f.puts).not.toHaveBeenCalled();
@@ -62,7 +63,7 @@ it.each(["image","workflow-speech","workflow-visual","explicit"] as const)("leav
   if(mode==="image")context.input.authoring!.visual_kind="image";
   if(mode==="workflow-visual"&&!("mode" in context.input.visual))context.input.visual.workflow_id="workflow.original";
   if(mode==="workflow-speech")context.input.speech={mode:"workflow",selection:{profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"original",model_id:"original",workflow_id:"workflow.original"},reference_audio:null,speed:1,voice_id:"original"} as never;
-  if(mode==="explicit")context.input.authoring!.output=f.state.document.brief.output;
+  if(mode==="explicit")context.input.authoring!.output=requireVideoCreationDocument(f.state.document).brief.output;
   const timing=await new DesktopPipelineRunCompositionPort(f.options).resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:JSON.parse(JSON.stringify(context))},new AbortController().signal);
   expect(timing).toBeUndefined();expect(f.native).not.toHaveBeenCalled();expect(f.probe).not.toHaveBeenCalled();expect(f.puts).not.toHaveBeenCalled();
  }finally{await f.close();}

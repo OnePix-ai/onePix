@@ -2,13 +2,13 @@ import { readdir } from "node:fs/promises";
 import { taskSessionIdSchema } from "@onepix/domain";
 import {
   CreationJournalError, creationJournalEventSchema, creationJournalHeadSchema, reduceCreationJournal,
-  type CreationJournalEventV1, type CreationJournalHeadV1, type CreationJournalStore,
+  type CreationJournalEventV2, type CreationJournalHeadV2, type CreationJournalStore,
   type CreationJournalAppendResult, type CreationJournalPage, type CreationJournalPageQuery,
 } from "@onepix/agent-contracts";
 import { DirectoryGuard, MAX_JSON_BYTES } from "./atomic-json.js";
 import { agentRecordNamespaceReference, recordFileName, canonicalAgentJson, readAgentRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 
-const namespace = "creation-journals-v1";
+const namespace = "creation-journals-v2";
 const headId = (task: string) => `${task}:head`;
 const eventId = (task: string, sequence: number) => `${task}:event:${sequence}`;
 function assertRecordFits(record: unknown) {
@@ -38,8 +38,8 @@ async function readEvent(root: string, task: string, sequence: number) {
   return event;
 }
 /** Fresh guarded reads in finite batches; ordered replay still validates every event and the complete head. */
-async function inspectHistory(root: string, task: string, head: CreationJournalHeadV1, visitor?: (event: CreationJournalEventV1, head: CreationJournalHeadV1) => void) {
-  let reconstructed: CreationJournalHeadV1 | undefined;
+async function inspectHistory(root: string, task: string, head: CreationJournalHeadV2, visitor?: (event: CreationJournalEventV2, head: CreationJournalHeadV2) => void) {
+  let reconstructed: CreationJournalHeadV2 | undefined;
   const ids = new Set<string>();
   const runs = new Set<string>();
   const operations = new Set<string>();
@@ -70,7 +70,7 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
 export class FileCreationJournalStore implements CreationJournalStore {
   readonly root: string;
   constructor(root: string) { this.root = root; }
-  async readHead(rawTask: string): Promise<CreationJournalHeadV1 | undefined> {
+  async readHead(rawTask: string): Promise<CreationJournalHeadV2 | undefined> {
     const task = taskSessionIdSchema.parse(rawTask);
     return withAgentRecordLease(this.root, namespace, task, async () => {
       const head = await readHead(this.root, task);
@@ -78,7 +78,7 @@ export class FileCreationJournalStore implements CreationJournalStore {
       return head;
     });
   }
-  async append(rawEvent: CreationJournalEventV1, expectedRevision: number | null): Promise<CreationJournalAppendResult> {
+  async append(rawEvent: CreationJournalEventV2, expectedRevision: number | null): Promise<CreationJournalAppendResult> {
     // Must detach synchronously before the first await, including while waiting on CAS lease.
     const parsed = creationJournalEventSchema.safeParse(rawEvent);
     if (!parsed.success) throw new CreationJournalError(parsed.error.issues.some((issue) => issue.message === "journal_event_too_large") ? "journal_event_too_large" : "journal_invalid");
@@ -105,7 +105,7 @@ export class FileCreationJournalStore implements CreationJournalStore {
       return { appended: true, event, head: next };
     });
   }
-  async visit(rawTask: string, visitor: (event: Readonly<CreationJournalEventV1>) => void): Promise<void> {
+  async visit(rawTask: string, visitor: (event: Readonly<CreationJournalEventV2>) => void): Promise<void> {
     const task = taskSessionIdSchema.parse(rawTask);
     await withAgentRecordLease(this.root, namespace, task, async () => {
       const head = await readHead(this.root, task);
@@ -130,7 +130,7 @@ export class FileCreationJournalStore implements CreationJournalStore {
     return withAgentRecordLease(this.root, namespace, task, async () => {
       const head = await readHead(this.root, task);
       if (!head) return { items: [] };
-      const items: CreationJournalEventV1[] = [];
+      const items: CreationJournalEventV2[] = [];
       await inspectHistory(this.root, task, head, (event) => { if (event.sequence > after && items.length < limit) items.push(event); });
       const last = items.at(-1)?.sequence;
       return { items, ...(last !== undefined && last + 1 < head.event_count ? { next_cursor: last } : {}) };

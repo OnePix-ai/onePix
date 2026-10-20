@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { projectCreationJournalPage } from "@onepix/agent-execution";
-import { creationJournalEventSchema, type CreationJournalEventV1, type CreationJournalStore } from "@onepix/agent-contracts";
+import { creationJournalEventSchema, type CreationJournalEventV2, type CreationJournalStore } from "@onepix/agent-contracts";
 import { taskConversationEventSchema, taskSessionIdSchema, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
 import type { TaskConversationPage, TaskConversationPageQuery, TaskConversationStore } from "@onepix/application";
 
@@ -23,7 +23,7 @@ function modelFailure(message: string): ConversationFailure {
     ...(Object.hasOwn(modelFailures, code) ? modelFailures[code]! : { code: "WORKFLOW_FAILED", reason: "model_request_failed", retryable: false }) };
 }
 
-export function isCreationConversationEvent(event: CreationJournalEventV1): boolean {
+export function isCreationConversationEvent(event: CreationJournalEventV2): boolean {
   const p=event.payload;
   return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" ||
     p.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(p.text) ||
@@ -32,7 +32,7 @@ export function isCreationConversationEvent(event: CreationJournalEventV1): bool
 }
 
 /** Shared by page presentation and original-message evidence; internal notices are not user messages. */
-export function projectCreationConversationEvent(raw: CreationJournalEventV1): TaskConversationEventV1 | undefined {
+export function projectCreationConversationEvent(raw: CreationJournalEventV2): TaskConversationEventV1 | undefined {
   const event = creationJournalEventSchema.parse(raw), payload = event.payload;
   // Internal control text contains authority data and is deliberately not displayed.
   const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text}).items[0];
@@ -44,7 +44,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV1): T
     : undefined;
   if (!visible) return undefined;
   return taskConversationEventSchema.parse({
-    schema_version: 1, task_session_id: event.task_session_id,
+    schema_version: 2, task_session_id: event.task_session_id,
     creation:{event_id:event.event_id,document_revision:event.document_revision,stage:event.stage},
     event_id: `task_session_event_${createHash("sha256").update(JSON.stringify(event.event_id)).digest("hex").slice(0, 26)}`,
     sequence: event.sequence, timestamp: event.timestamp, payload: visible,

@@ -1,6 +1,6 @@
 import { canonicalCreationValue, snapshotResourceOwnerInput, type CreationSessionService } from "@onepix/application";
 import { sha256Schema } from "@onepix/domain";
-import { CreationJournalError, creationAuxiliaryModelReservationSchema, creationJournalEventSchema, type CreationAuxiliaryModelReservation, type CreationJournalEventV1, type CreationJournalStore } from "@onepix/agent-contracts";
+import { CreationJournalError, creationAuxiliaryModelReservationSchema, creationJournalEventSchema, type CreationAuxiliaryModelReservation, type CreationJournalEventV2, type CreationJournalStore } from "@onepix/agent-contracts";
 
 export interface CreationAuxiliaryModelCallsOptions {
   readonly journal:CreationJournalStore;
@@ -12,7 +12,7 @@ export interface CreationAuxiliaryModelCallsOptions {
   readonly authorize:(request:CreationAuxiliaryModelReservation,signal:AbortSignal,purpose:"reserve"|"lookup")=>Promise<void>;
 }
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
-function originalRequest(event:CreationJournalEventV1) {
+function originalRequest(event:CreationJournalEventV2) {
   const p=event.payload;
   if(p.type!=="auxiliary.model.reserve") throw Error("creation_auxiliary_call_conflict");
   return creationAuxiliaryModelReservationSchema.parse({schema_version:1,task_session_id:event.task_session_id,document_revision:event.document_revision,stage:event.stage,continuation_id:p.continuation_id,...(p.conversation_id?{conversation_id:p.conversation_id}:{}),action_event_id:p.action_event_id,operation_id:p.operation_id,call:p.call});
@@ -33,8 +33,8 @@ export class CreationAuxiliaryModelCalls {
     signal.throwIfAborted();await this.#d.authorize(request,signal,purpose);signal.throwIfAborted();
   }
   async #find(request:CreationAuxiliaryModelReservation,key:string,signal:AbortSignal) {
-    let found:CreationJournalEventV1|undefined;
-    const accept=(event:Readonly<CreationJournalEventV1>)=>{
+    let found:CreationJournalEventV2|undefined;
+    const accept=(event:Readonly<CreationJournalEventV2>)=>{
       signal.throwIfAborted();
       if(event.event_id!==key)return;
       if(found || !same(originalRequest(event),request)) throw Error("creation_auxiliary_call_conflict");
@@ -77,7 +77,7 @@ export class CreationAuxiliaryModelCalls {
       await this.#authorize(request,signal,"reserve");
       await this.#d.reserveSharedCall?.(request,key,signal);
       const {schema_version:_version,task_session_id,document_revision,stage,...payload}=request;
-      const event=creationJournalEventSchema.parse({schema_version:1,task_session_id,event_id:key,sequence:head.event_count,timestamp:this.#d.clock.now().toISOString(),document_revision,stage,payload:{type:"auxiliary.model.reserve",...payload}});
+      const event=creationJournalEventSchema.parse({schema_version:2,task_session_id,event_id:key,sequence:head.event_count,timestamp:this.#d.clock.now().toISOString(),document_revision,stage,payload:{type:"auxiliary.model.reserve",...payload}});
       signal.throwIfAborted();
       try {
         const result=await this.#d.journal.append(event,head.revision);

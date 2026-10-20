@@ -1,3 +1,4 @@
+import {requireVideoCreationDocument} from "@onepix/domain";
 import {creationQualityReportSchema,type CreationQualityReportV1} from "@onepix/domain";
 import {canonicalCreationValue,creationStateSchema,CreationSessionError,type CreationSessionStore} from "./contracts.js";
 import {publishCreationQualitySchema,type CreationQualityAuthority,type CreationQualityReportStore} from "./quality-contracts.js";
@@ -9,11 +10,11 @@ export class CreationQualityService {
  readonly options:CreationQualityServiceOptions;
  constructor(options:CreationQualityServiceOptions){this.options=options;}
  private async correspondence(report:CreationQualityReportV1,signal:AbortSignal){
-  const {sessions,digest,authority}=this.options,state=await sessions.get(report.task_session_id),rendered=await sessions.getDocument(report.task_session_id,report.work.revision);
+  const {sessions,digest,authority}=this.options,state=await sessions.get(report.task_session_id),saved=await sessions.getDocument(report.task_session_id,report.work.revision),rendered=saved?requireVideoCreationDocument(saved):undefined;
   if(!state||!rendered||rendered.id!==report.work.id||digest(rendered)!==report.work.digest||digest(qualityRenderInputs(rendered))!==report.work.render_input_digest)throw Error("quality_work_identity_mismatch");
-  signal.throwIfAborted();const proof=await authority.verify(report,rendered,state.document,signal);
+  signal.throwIfAborted();const proof=await authority.verify(report,rendered,requireVideoCreationDocument(state.document),signal);
   if(!report.artifacts.some(artifact=>canonicalCreationValue(artifact)===canonicalCreationValue(proof.selected_output)))throw Error("quality_output_selector_mismatch");
-  return {state,proof,current:qualityWorkCorresponds(rendered,state.document,proof.derived_outputs)};
+  return {state,proof,current:qualityWorkCorresponds(rendered,requireVideoCreationDocument(state.document),proof.derived_outputs)};
  }
  async publish(raw:z.infer<typeof publishCreationQualitySchema>,signal:AbortSignal=new AbortController().signal){
   const input=publishCreationQualitySchema.parse(raw),report=input.report;

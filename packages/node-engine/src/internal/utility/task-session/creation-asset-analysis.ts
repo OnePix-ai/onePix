@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {analyzeCreationImage,verifyCreationImageEvidence} from "./creation-image-analysis.js";
 import {assertCreationAdmissionNotCancelled} from "./creation-cancellation.js";
 import {currentCreationIntent} from "./creation-intent.js";
@@ -10,7 +11,7 @@ import {assertAssetMediaRoute,assetMediaKindForMime,canonicalCreationValue,creat
 import {createAssetAnalysisDefinition} from "@onepix/pipelines";
 import {audioTranscriptionRequestSchema,audioTranscriptionResultSchema,type ProviderRegistryLease} from "@onepix/model-ports";
 import {FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
-import type {CreationAdmissionV1} from "@onepix/agent-contracts";
+import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 import type {DesktopCreationEntry} from "./creation-entry.js";
 import {resolveCreationWorkspaceArtifact} from "./creation-source-adoption.js";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -23,7 +24,7 @@ async function original(options:Options,taskId:string,input:CreationAssetAnalysi
  if(!same(input.selection,scope.selections[input.mode==="transcription"?"transcription":"vision"]))throw Error("analysis_selection_changed");
  return admission;
 }
-async function current(options:Options,admission:CreationAdmissionV1,signal:AbortSignal,live=false){
+async function current(options:Options,admission:CreationAdmissionV2,signal:AbortSignal,live=false){
  signal.throwIfAborted();const entry=options.entry(),state=await entry.sessions.get(admission.task_session_id),owner=await new FileWorkspaceOwnerStore(entry.dependencies.root).get(admission.task_session_id);
  if(!state||!owner||owner.revoked||owner.original_sha256!==admission.workspace_output_owner?.original_sha256||state.document.id!==admission.document.id||state.session.scope!==admission.scope||state.session.project_id!==admission.project_id||owner.scope.kind!==admission.scope||owner.scope.kind==="project"&&owner.scope.project_id!==admission.project_id)throw Error("analysis_work_access_denied");
  if(live){
@@ -36,11 +37,11 @@ async function current(options:Options,admission:CreationAdmissionV1,signal:Abor
  }
  signal.throwIfAborted();
 }
-async function source(options:Options,admission:CreationAdmissionV1,input:CreationAssetAnalysisInput,signal:AbortSignal){
+async function source(options:Options,admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,signal:AbortSignal){
  const entry=options.entry();await current(options,admission,signal);
  if(input.source.kind==="composition-publication"){
   if(input.mode!=="video")throw Error("analysis_media_mode_mismatch");
-  const verified=await entry.dependencies.quality?.verifyAnalysisSource?.(input.source,admission.document,signal);
+  const verified=await entry.dependencies.quality?.verifyAnalysisSource?.(input.source,requireVideoCreationDocument(admission.document),signal);
   if(!verified||verified.source.proof.task_session_id!==admission.task_session_id||verified.bytes.byteLength>input.limits.max_source_bytes)throw Error("analysis_source_proof_mismatch");
   return {composition:verified};
  }
@@ -58,7 +59,7 @@ function request(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMa
 function transcriptionEvidence(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMaterializationProof,resultRef:import("@onepix/domain").ResourceRef,result:import("@onepix/model-ports").AudioTranscriptionResult){
  return creationAssetAnalysisEvidenceSchema.parse({schema_version:1,task_id:taskId,input_digest:hash(input),source:proof,mode:"transcription",provider_result_refs:[resultRef],text:result.transcript,description:result.transcript.slice(0,16384),basis:"transcription",confidence:"unknown",coverage:{kind:"untimed-audio",complete:true},diagnostics:result.diagnostics.map(value=>JSON.stringify(value)).slice(0,32),adapter:result.adapter});
 }
-export async function verifyCreationAnalysis(options:Options,admission:CreationAdmissionV1,raw:unknown,signal:AbortSignal=new AbortController().signal){
+export async function verifyCreationAnalysis(options:Options,admission:CreationAdmissionV2,raw:unknown,signal:AbortSignal=new AbortController().signal){
  const input=creationAssetAnalysisInputSchema.parse(admission.request.input),output=creationAssetAnalysisOutputSchema.parse(raw);
  if(output.task_id!==admission.task_id||output.input_digest!==hash(input))throw Error("analysis_output_mismatch");
  await original(options,admission.task_id,input);await source(options,admission,input,signal);

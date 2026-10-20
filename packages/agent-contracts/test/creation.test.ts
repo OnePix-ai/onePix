@@ -1,13 +1,13 @@
 import { catalogFixture } from "./creation-catalog-fixture.js";
 import { describe, expect, it } from "vitest";
-import { creationDocumentSchema } from "@onepix/domain";
+import { videoCreationDocumentSchema } from "@onepix/domain";
 
 import { parseCreationDecision, parseCreationTurn } from "../src/creation.js";
 
 const tool = { id: "workspace.read-text", version: "1.0.0" };
 function document() {
-  return creationDocumentSchema.parse({
-    schema_version: 1, id: "work-demo", revision: 0,
+  return videoCreationDocumentSchema.parse({
+    schema_version: 2, work_kind: "video", id: "work-demo", revision: 0,
     brief: { title: "介绍", objective: "用已有素材制作介绍", language: "zh-CN", output: {
       schema_version: 1, width: 640, height: 360,
       fps: { numerator: 30, denominator: 1 }, duration_frames: 90, duration_tolerance_frames: 0,
@@ -18,7 +18,7 @@ function document() {
 function turn() {
   return {
     resource_context_issues: [],
-    schema_version: 1, task_session_id: `task_session_${"a".repeat(26)}`,
+    schema_version: 2, task_session_id: `task_session_${"a".repeat(26)}`,
     scope: "global", current_stage: "research", phase: "working",
     execution_policy: { schema_version: 1, mode: "interactive" }, document: document(),
     messages: [{ role: "user", text: "阅读素材/介绍.md，并参考 https://example.org/intro", previews: [] }],
@@ -43,26 +43,26 @@ describe("creation decision contract", () => {
 
   it.each(["actor", "approval", "execution_policy", "scope", "expected_revision", "operation_id"])(
     "rejects a model-supplied %s field", (key) => {
-      expect(() => parseCreationDecision({ schema_version: 1, type: "command", assistant_message: "读取", tool, input: {}, [key]: "invented" })).toThrow();
+      expect(() => parseCreationDecision({ schema_version: 2, type: "command", assistant_message: "读取", tool, input: {}, [key]: "invented" })).toThrow();
     },
   );
 
   it.each(["confirm_review", "approve", "set_policy", "execute_code", "plan"])(
     "does not interpret %s as an authorized creator action", (type) => {
-      expect(() => parseCreationDecision({ schema_version: 1, type, assistant_message: "done" })).toThrow();
+      expect(() => parseCreationDecision({ schema_version: 2, type, assistant_message: "done" })).toThrow();
     },
   );
 
   it("rejects malformed work references and duplicate review references", () => {
     const invalid = document();
     invalid.artifacts.push({ id: "script", revision: 0, kind: "text", content: "Script", digest: "b".repeat(64), dependencies: [{ id: "missing", revision: 0 }] });
-    expect(() => parseCreationDecision({ schema_version: 1, type: "revise_document", assistant_message: "Update", document: invalid })).toThrow();
+    expect(() => parseCreationDecision({ schema_version: 2, type: "revise_document", assistant_message: "Update", document: invalid })).toThrow();
     const ref = { id: "script", revision: 0 };
-    expect(() => parseCreationDecision({ schema_version: 1, type: "submit_review", assistant_message: "Review", stage: "script", document_revision: 0, artifacts: [ref, ref], summary: "Ready" })).toThrow();
+    expect(() => parseCreationDecision({ schema_version: 2, type: "submit_review", assistant_message: "Review", stage: "script", document_revision: 0, artifacts: [ref, ref], summary: "Ready" })).toThrow();
   });
 
   it("bounds UTF-8 messages, generic data, total input and recursive depth", () => {
-    const command = { schema_version: 1, type: "command", assistant_message: "Read", tool, input: {} as unknown };
+    const command = { schema_version: 2, type: "command", assistant_message: "Read", tool, input: {} as unknown };
     expect(() => parseCreationDecision({ ...command, assistant_message: "字".repeat(6000) })).toThrow();
     expect(() => parseCreationDecision({ ...command, input: { content: "x".repeat(256 * 1024 + 1) } })).toThrow();
     let nested: unknown = "leaf";
@@ -70,13 +70,13 @@ describe("creation decision contract", () => {
     expect(() => parseCreationDecision({ ...command, input: nested })).toThrow();
     const large = document();
     large.artifacts = Array.from({ length: 8 }, (_, i) => ({ id: `text-${i}`, revision: 0, kind: "text" as const, content: "x".repeat(150000), digest: "b".repeat(64), dependencies: [] }));
-    expect(() => parseCreationDecision({ schema_version: 1, type: "revise_document", assistant_message: "Update", document: large })).toThrow();
+    expect(() => parseCreationDecision({ schema_version: 2, type: "revise_document", assistant_message: "Update", document: large })).toThrow();
   });
 
   it("rejects accessors, cycles and nonfinite JSON without invoking getters", () => {
     let reads = 0;
     const input = { get path() { reads += 1; return "secret"; } };
-    const value = { schema_version: 1, type: "command", assistant_message: "Read", tool, input };
+    const value = { schema_version: 2, type: "command", assistant_message: "Read", tool, input };
     expect(() => parseCreationDecision(value)).toThrow();
     expect(reads).toBe(0);
     const cycle: Record<string, unknown> = {};
@@ -130,5 +130,5 @@ it("bounds host review-state projection and refuses model-supplied approval stat
   const confirmation = { id: "review_1", stage: "brief", document_revision: 0, artifacts: [], confirmed_at: "2026-09-07T00:00:00Z" };
   expect(parseCreationTurn({ ...turn(), review_state: { confirmations: [confirmation] } }).review_state?.confirmations).toEqual([confirmation]);
   expect(() => parseCreationTurn({ ...turn(), review_state: { confirmations: Array(65).fill(confirmation) } })).toThrow();
-  expect(() => parseCreationDecision({ schema_version: 1, type: "reply", assistant_message: "approved", rolling_summary: "", review_state: { confirmations: [confirmation] } })).toThrow();
+  expect(() => parseCreationDecision({ schema_version: 2, type: "reply", assistant_message: "approved", rolling_summary: "", review_state: { confirmations: [confirmation] } })).toThrow();
 });

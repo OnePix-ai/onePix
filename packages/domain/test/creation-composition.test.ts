@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { creationDocumentSchema } from "@onepix/domain";
+import { videoCreationDocumentSchema } from "@onepix/domain";
 import { creationFixture } from "./creation-fixture.js";
 
 const motion = { kind: "image_pan_zoom", interpolation: "linear", from: { center_x: 0.5, center_y: 0.5, zoom: 1 }, to: { center_x: 0.6, center_y: 0.5, zoom: 2 } };
@@ -8,7 +8,7 @@ function authored() {
   const base = creationFixture();
   return { ...base, shots: base.shots.map((shot, i) => i === 0 ? { ...shot, visual_requirement: { motion: "required", description: "推进到人物的眼睛" }, visual_motion: structuredClone(motion), caption: "你好，世界！ <&> 🎬", caption_timing: { start_frame: 10, duration_frames: 170 } } : shot), timeline: { ...base.timeline, transitions: [structuredClone(transition)] } };
 }
-function sound(): domain.CreationDocumentV1 {
+function sound(): domain.VideoCreationDocumentV2 {
   const base = creationFixture();
   return { ...base, audio_tracks: [
     { id: "voice", role: "narration", locked: false, clips: [{ id: "voice_clip", artifact: { id: "local_video", revision: 0 }, start_frame: 50, duration_frames: 100, source_in_frame: 0, gain: 1 }] },
@@ -18,9 +18,9 @@ function sound(): domain.CreationDocumentV1 {
 
 describe("creation composition authoring", () => {
   it("accepts required image motion and retains one caption authority", () => {
-    const parsed = creationDocumentSchema.parse(authored());
+    const parsed = videoCreationDocumentSchema.parse(authored());
     expect(parsed.shots[0]).toMatchObject({ visual_motion: motion, caption: "你好，世界！ <&> 🎬", caption_timing: { start_frame: 10, duration_frames: 170 } });
-    expect(creationDocumentSchema.safeParse(creationFixture()).success).toBe(true);
+    expect(videoCreationDocumentSchema.safeParse(creationFixture()).success).toBe(true);
   });
   it.each([
     ["still", (work: ReturnType<typeof authored>) => { Object.assign(work.shots[0]!, { visual_motion: { kind: "still" } }); }],
@@ -32,29 +32,29 @@ describe("creation composition authoring", () => {
     ["orphan caption timing", (work: ReturnType<typeof authored>) => { delete work.shots[0]!.caption; }],
   ] as const)("rejects %s", (_name, mutate) => {
     const work = authored(); mutate(work);
-    expect(creationDocumentSchema.safeParse(work).success).toBe(false);
+    expect(videoCreationDocumentSchema.safeParse(work).success).toBe(false);
   });
   it("accepts both incoming and outgoing transition windows around an internal clip", () => {
     const work = authored();
     work.timeline.transitions.push({ ...transition, id: "fade_2", left_clip_id: "clip_2", right_clip_id: "clip_3", duration_frames: 7 });
-    expect(creationDocumentSchema.safeParse(work).success).toBe(true);
+    expect(videoCreationDocumentSchema.safeParse(work).success).toBe(true);
   });
   it.each([
     ["missing", { right_clip_id: "absent" }], ["nonadjacent", { right_clip_id: "clip_3" }],
     ["reversed", { left_clip_id: "clip_2", right_clip_id: "clip_1" }], ["window outside cores", { duration_frames: 401 }],
   ])("rejects %s transition boundary", (_name, update) => {
     const work = authored(); Object.assign(work.timeline.transitions[0]!, update);
-    expect(creationDocumentSchema.safeParse(work).success).toBe(false);
+    expect(videoCreationDocumentSchema.safeParse(work).success).toBe(false);
   });
   it("rejects overlapping transition windows and duplicate boundaries", () => {
     const work = authored(); work.timeline.transitions[0]!.duration_frames = 300;
     work.timeline.transitions.push({ ...transition, id: "fade_2", left_clip_id: "clip_2", right_clip_id: "clip_3", duration_frames: 300 });
-    expect(creationDocumentSchema.safeParse(work).success).toBe(false);
+    expect(videoCreationDocumentSchema.safeParse(work).success).toBe(false);
     work.timeline.transitions = [transition, { ...transition, id: "duplicate_boundary" }];
-    expect(creationDocumentSchema.safeParse(work).success).toBe(false);
+    expect(videoCreationDocumentSchema.safeParse(work).success).toBe(false);
   });
   it("accepts independent clip envelopes, fades and explicit dialogue ducking", () => {
-    expect(creationDocumentSchema.parse(sound()).audio_tracks[1]).toMatchObject({ ducking: { source_track_ids: ["voice"], gain: 0.25 }, clips: [{ fade_in_frames: 10, fade_out_frames: 20, gain_envelope: [{ frame: 0, gain: 0.5 }, { frame: 200, gain: 1 }, { frame: 400, gain: 0.5 }] }] });
+    expect(videoCreationDocumentSchema.parse(sound()).audio_tracks[1]).toMatchObject({ ducking: { source_track_ids: ["voice"], gain: 0.25 }, clips: [{ fade_in_frames: 10, fade_out_frames: 20, gain_envelope: [{ frame: 0, gain: 0.5 }, { frame: 200, gain: 1 }, { frame: 400, gain: 0.5 }] }] });
   });
   it.each([
     ["gain overflow", (work: ReturnType<typeof sound>) => { work.audio_tracks[0]!.clips[0]!.gain = 4.01; }],
@@ -69,14 +69,14 @@ describe("creation composition authoring", () => {
     ["cycle", (work: ReturnType<typeof sound>) => { work.audio_tracks[1]!.role = "source"; work.audio_tracks[0]!.ducking = { ...work.audio_tracks[1]!.ducking!, source_track_ids: ["music"] }; }],
   ] as const)("rejects audio %s", (_name, mutate) => {
     const work = sound(); mutate(work);
-    expect(creationDocumentSchema.safeParse(work).success).toBe(false);
+    expect(videoCreationDocumentSchema.safeParse(work).success).toBe(false);
   });
 });
 
 // Exercise the public authoring API; missing exports/edits must fail before implementation.
 import * as domain from "@onepix/domain";
 import type { CreationEdit } from "@onepix/domain";
-const editWork = (work: unknown, edit: unknown) => domain.applyCreationEdit(creationDocumentSchema.parse(work), edit as CreationEdit);
+const editWork = (work: unknown, edit: unknown) => domain.applyCreationEdit(videoCreationDocumentSchema.parse(work), edit as CreationEdit);
 
 describe("explicit composition edits", () => {
   it("computes odd frame windows and independent dual source handles", () => {
@@ -103,7 +103,7 @@ describe("explicit composition edits", () => {
     { type: "trim_visual_clip", clip_id: "clip_1", source_in_frame: 2, duration_frames: 190 },
     { type: "remove_visual_clip", clip_id: "clip_1" },
   ])("names affected transitions for $type and fails atomically", edit => {
-    const work = creationDocumentSchema.parse(authored()); const before = structuredClone(work);
+    const work = videoCreationDocumentSchema.parse(authored()); const before = structuredClone(work);
     expect(() => editWork(work, { ...edit, expected_revision: 0 })).toThrow(expect.objectContaining({ code: "DEPENDENCY_CONFLICT", affected_ids: ["fade_1"] }));
     expect(work).toEqual(before);
   });
@@ -130,11 +130,11 @@ describe("explicit composition edits", () => {
     next.shots[0]!.locked.visual = true;
     expect(() => editWork(next, { type: "remove_transition", expected_revision: 1, transition_id: "fade_1" })).toThrow(expect.objectContaining({ code: "LOCKED" }));
     expect(() => editWork(next, { type: "set_visual_treatment", expected_revision: 1, shot_id: "shot_1", visual_requirement: null, visual_motion: motion })).toThrow(expect.objectContaining({ code: "LOCKED" }));
-    const captioned = creationDocumentSchema.parse(authored()); captioned.shots[0]!.locked.caption = true;
+    const captioned = videoCreationDocumentSchema.parse(authored()); captioned.shots[0]!.locked.caption = true;
     expect(() => editWork(captioned, { type: "set_caption_timing", expected_revision: 0, shot_id: "shot_1", timing: null })).toThrow(expect.objectContaining({ code: "LOCKED" }));
   });
   it("protects a locked music track from edits or removal of its dialogue trigger", () => {
-    const work = creationDocumentSchema.parse(sound()); work.audio_tracks[1]!.locked = true;
+    const work = videoCreationDocumentSchema.parse(sound()); work.audio_tracks[1]!.locked = true;
     const changed = structuredClone(work.audio_tracks[0]!); changed.clips[0]!.gain = 0.2;
     expect(() => editWork(work, { type: "upsert_audio_track", expected_revision: 0, track: changed })).toThrow(expect.objectContaining({ code: "LOCKED", affected_ids: ["music"] }));
     expect(() => editWork(work, { type: "remove_audio_track", expected_revision: 0, track_id: "voice" })).toThrow(expect.objectContaining({ code: "LOCKED", affected_ids: ["music"] }));
@@ -144,7 +144,7 @@ describe("explicit composition edits", () => {
 });
 
 it("switches a required visual strategy and boundary dependencies in the same explicit selection", () => {
-  const work = creationDocumentSchema.parse(authored());
+  const work = videoCreationDocumentSchema.parse(authored());
   work.shots[0]!.candidates.push({ id: "local_video", revision: 0 });
   const before = structuredClone(work);
   const next = editWork(work, { type: "select_visual", expected_revision: 0, shot_id: "shot_1", artifact: { id: "local_video", revision: 0 }, visual_motion: { kind: "native_video" }, transition_edits: [{ type: "upsert", transition }] });
@@ -155,7 +155,7 @@ it("switches a required visual strategy and boundary dependencies in the same ex
 });
 
 it("protects transitive dialogue dependencies while permitting lock metadata changes", () => {
-  const work = creationDocumentSchema.parse(sound());
+  const work = videoCreationDocumentSchema.parse(sound());
   const narrator = structuredClone(work.audio_tracks[0]!); narrator.id = "narrator"; narrator.clips[0]!.id = "narrator_clip";
   work.audio_tracks.unshift(narrator);
   work.audio_tracks[1]!.ducking = { source_track_ids: ["narrator"], ranges: [{ start_frame: 50, duration_frames: 100 }], gain: 0.5, attack_frames: 5, release_frames: 5 };
@@ -166,7 +166,7 @@ it("protects transitive dialogue dependencies while permitting lock metadata cha
 });
 
 it("removes a visual clip only with explicit dependent removal and retains caption/media authority", () => {
-  const work = creationDocumentSchema.parse(authored());
+  const work = videoCreationDocumentSchema.parse(authored());
   const next = editWork(work, { type: "remove_visual_clip", expected_revision: 0, clip_id: "clip_1", transition_edits: [{ type: "remove", transition_id: "fade_1" }] });
   expect(next.timeline.clips.map(clip => [clip.id, clip.start_frame])).toEqual([["clip_2", 200], ["clip_3", 400]]);
   expect(next.shots[0]).toEqual(work.shots[0]);

@@ -27,7 +27,7 @@ async function fixture(pipeline = "standard") {
     const operation_id = `direct_${compositionDigest(task_id).slice(0, 40)}`;
     const request = { schema_version: 1 as const, pipeline_id: kind, pipeline_version: "1.0.0", input: { topic: "Original producer" } };
     const input = { operation_id, task_id, task_session_id, scope: "global" as const, input_revision: document.revision, document, resource_catalog_revision: 0, request, resources: [], models: [], budget: { max_calls: 1, max_cost_microunits: 0 }, estimated_cost: { kind: "known" as const, microunits: 0 } };
-    const admission = creationAdmissionSchema.parse({ ...input, schema_version: 1, source: { kind: "direct" }, identity_digest: compositionDigest({ kind: "direct", ...input }), input_digest: compositionDigest(request), intent_journal_revision: null, admitted_at: clock.now().toISOString() });
+    const admission = creationAdmissionSchema.parse({ ...input, schema_version: 2, source: { kind: "direct" }, identity_digest: compositionDigest({ kind: "direct", ...input }), input_digest: compositionDigest(request), intent_journal_revision: null, admitted_at: clock.now().toISOString() });
     await admissions.save(admission);
     await new CreationSessionService({ store: sessions, clock }).create({ task_session_id, scope: "global", document, resource_catalog_revision: 0, execution_policy: { schema_version: 1, mode: "direct", submitted_input_revision: document.revision } });
     const operations = new CreationOperationService({ store: sessions, clock, authorization: { resolve: async () => ({ scope: "global", capabilities: [kind], ...creationAdmissionAuthorization(admission) }) }, port: { id: "desktop_pipeline", supports_idempotency_lookup: false, submit: async () => { throw Error("No generation allowed"); }, lookup: async () => undefined } });
@@ -164,7 +164,7 @@ it.each(["wrong-digest", "changed-run", "changed-admission", "scope", "cancelled
   if (fault === "changed-run") await f.tasks.saveRun({ ...(await f.tasks.loadRun(producer.task_id))!, created_at: "2026-09-07T00:00:00.000Z" });
   if (fault === "changed-admission") {
     const { writeAgentRecord } = await import("../../../../packages/persistence/src/agent-record-file.js");
-    await writeAgentRecord(f.owners, "creation-admissions-v1", producer.operation_id, { ...producer, admitted_at: "2026-09-07T00:00:00.000Z" });
+    await writeAgentRecord(f.owners, "creation-admissions-v2", producer.operation_id, { ...producer, admitted_at: "2026-09-07T00:00:00.000Z" });
   }
   if (fault === "scope") {
     const path = join(f.tasksRoot, producer.task_id, "workspace.json");

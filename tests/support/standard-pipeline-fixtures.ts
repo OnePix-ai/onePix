@@ -13,8 +13,8 @@ import {
 } from "@onepix/application";
 import {
   artifactRefSchema,
-  creationDocumentSchema, pipelineCheckpointSchema, pipelineStages,
-  type CreationDocumentV1, type PipelineCheckpointV1,
+  videoCreationDocumentSchema, pipelineCheckpointSchema, pipelineStages,
+  type VideoCreationDocumentV2, type PipelineCheckpointV1,
   resourceRefSchema,
   templateBundleRefSchema,
   type PipelineEventV1,
@@ -530,7 +530,7 @@ function canonicalContext(raw: unknown): ProductionPhaseDraft {
     production_source_context: _source, ...original } = standardContextSchema.parse(raw);
   return productionPhaseDraftSchema.parse(pipelineProductionDraft("standard", standardContextSchema.parse(original)));
 }
-function logicalDraft(canonical: ProductionPhaseDraft): CreationDocumentV1 {
+function logicalDraft(canonical: ProductionPhaseDraft): VideoCreationDocumentV2 {
   let start = 0;
   const artifacts = canonical.shots.map((shot, index) => {
     const hash = digest({ kind: "logical-placeholder", task_id: canonical.task_id, shot_id: shot.id });
@@ -539,7 +539,7 @@ function logicalDraft(canonical: ProductionPhaseDraft): CreationDocumentV1 {
         id: `art_${String(index).padStart(26, "0")}`, kind: "image", digest: hash }),
       placeholder: { schema_version: 1, kind: "storyboard", phase_id: PHASE_ID } };
   });
-  return creationDocumentSchema.parse({ schema_version: 1, id: `work_${canonical.task_id}`, revision: 0,
+  return videoCreationDocumentSchema.parse({ schema_version: 2, work_kind: "video", id: `work_${canonical.task_id}`, revision: 0,
     brief: { title: canonical.title, objective: canonical.objective, language: "zh-CN", output: canonical.output }, artifacts,
     shots: canonical.shots.map((shot, index) => {
       const visual = { id: artifacts[index]!.id, revision: 0 };
@@ -634,7 +634,7 @@ export function validateCurrentComposition(evidence: CurrentFixtureEvidence, req
   requireSame(context.input, evidence.saved!.original_request!.input, "composition_original_input");
   requireSame(context.narrations, canonical.shots.map(shot => shot.text), "composition_narrations");
   requireSame(context.visual_prompts, canonical.shots.map(shot => shot.visual_prompt ?? null), "composition_prompts");
-  const doc = creationDocumentSchema.parse(request.document), before = evidence.prepared.draft;
+  const doc = videoCreationDocumentSchema.parse(request.document), before = evidence.prepared.draft;
   requireSame(doc.brief, before.brief, "composition_brief");
   if (doc.id !== before.id || doc.revision !== before.revision + 1 || doc.shots.length !== canonical.shots.length ||
       doc.timeline.clips.length !== canonical.shots.length || context.task_id !== taskId || context.title !== canonical.title) throw Error("fixture_composition_work_identity_mismatch");
@@ -652,7 +652,7 @@ export function validateCurrentComposition(evidence: CurrentFixtureEvidence, req
     return item;
   };
   let start = 0;
-  const narrationClips: CreationDocumentV1["audio_tracks"][number]["clips"] = [];
+  const narrationClips: VideoCreationDocumentV2["audio_tracks"][number]["clips"] = [];
   for (const [index, original] of canonical.shots.entries()) {
     const source = generated.filter(row => frameIndexFromRecord(row) === index);
     const speech = source.find(row => row.operation === "speech.publish");
@@ -684,7 +684,7 @@ export function validateCurrentComposition(evidence: CurrentFixtureEvidence, req
       ...(visualResult.probe ? { probe: visualResult.probe } : {}) });
     start += original.duration_frames;
   }
-  const tracks: CreationDocumentV1["audio_tracks"] = [{ id: "narration", role: "narration", locked: true, clips: narrationClips }];
+  const tracks: VideoCreationDocumentV2["audio_tracks"] = [{ id: "narration", role: "narration", locked: true, clips: narrationClips }];
   const musicCalls = evidence.requests.filter(row => row.operation === "music.materialize"), bgm = context.input.bgm;
   if (bgm.mode === "none") { if (musicCalls.length) throw Error("fixture_unselected_music"); }
   else {
@@ -692,7 +692,7 @@ export function validateCurrentComposition(evidence: CurrentFixtureEvidence, req
     const music = musicCalls[0]!.result as FullPipelineMaterializedSource;
     const selected = artifactByContent(music.artifact), ref = { id: selected.id, revision: selected.revision };
     requireSame(ref, {id: `${PHASE_ID}_final_music`, revision: 0}, "music_work_ref");
-    const clips: CreationDocumentV1["audio_tracks"][number]["clips"] = [];
+    const clips: VideoCreationDocumentV2["audio_tracks"][number]["clips"] = [];
     for (let position = 0; position < canonical.output.duration_frames; position += 60) {
       clips.push({ id: `music_${clips.length}`, artifact: ref, start_frame: position,
         duration_frames: Math.min(60, canonical.output.duration_frames - position), source_in_frame: 0, gain: bgm.volume });

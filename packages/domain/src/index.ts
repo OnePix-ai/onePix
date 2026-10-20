@@ -179,7 +179,9 @@ export {
   creationArtifactRevisionRefSchema,
   outputSpecSchema,
   type CreationArtifactRevisionRef,
-  type CreationDocumentV1,
+  type CreationDocumentV2,
+  type VideoCreationDocumentV2,type AssetPreparationDocumentV2,type SeriesCreationDocumentV2,
+  videoCreationDocumentSchema,assetPreparationDocumentSchema,seriesCreationDocumentSchema,creationCommonWorkSchema,creationCommonBriefSchema,creationResourceBindingsSchema,creationApplicableStages,
   type OutputSpecV1,
 } from "./creation.js";
 export {
@@ -319,3 +321,7 @@ export {productionIdSchema,productionRevisionRefSchema,assetDefinitionRefSchema,
 export {screenplaySchema,dialogueUtteranceSchema,type ScreenplayV1,type DialogueUtteranceV1} from "./screenplay.js";
 
 export {dialogueAudioBindingSchema,shotPerformanceSchema,productionSnapshotSchema,episodeProductionSchema,type DialogueAudioBindingV1,type ShotPerformanceV1,type ProductionSnapshotV1,type EpisodeProductionV1} from "./episode-production.js";
+
+export {readHistoricalCreation,type HistoricalCreationProjectionV1} from "./creation-history.js";
+
+export {requireVideoCreationDocument} from "./creation.js";

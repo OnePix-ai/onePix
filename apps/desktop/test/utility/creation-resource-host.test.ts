@@ -170,7 +170,7 @@ it("assembles original creator memory evidence in the actual resource host befor
   const sessions = new FileTaskSessionStore(f.root), journal = new FileCreationJournalStore(f.root);
   await sessions.save(taskSessionSchema.parse({ schema_version: 1, task_session_id: task, kind: "agent", display_title: "长期偏好", phase: "draft", revision: 0, created_at: timestamp, updated_at: timestamp, output_policy: "global", agent_session_ids: [], run_task_ids: [] }), null);
   const originalId = "remember:original", message = "请记住：以后使用简洁的字幕。";
-  await journal.append(creationJournalEventSchema.parse({ schema_version: 1, task_session_id: task, event_id: originalId, sequence: 0, timestamp, document_revision: 1, stage: "brief", payload: { type: "user.message", text: message } }), null);
+  await journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: originalId, sequence: 0, timestamp, document_revision: 1, stage: "brief", payload: { type: "user.message", text: message } }), null);
   const visibleId = `task_session_event_${createHash("sha256").update(JSON.stringify(originalId)).digest("hex").slice(0, 26)}`;
   const source = await f.host.memoryEvidence.describe(access, task, visibleId);
   expect(source).toMatchObject({ task_session_id: task, event_id: visibleId, digest: createHash("sha256").update(message).digest("hex") });

@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { TaskSessionDetailViewV1, TaskSessionSubscriptionEventV1 } from "@onepix/contracts";
-import { artifactRefSchema, creationDocumentSchema } from "@onepix/domain";
+import { artifactRefSchema, videoCreationDocumentSchema } from "@onepix/domain";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
 import type { OnePixApi, TaskEvent } from "../../src/preload/api.js";
 import type { TaskSessionApi } from "../../src/preload/task-session-api.js";
@@ -19,7 +19,7 @@ function detail(aggregate = 1): TaskSessionDetailViewV1 {
    schema_version: 1, task_session_id: ID, event_id: `event_${sequence}`, sequence,
    timestamp: "2026-09-02T00:00:00.000Z", payload: { type: "user.message", message: `Feedback ${sequence}` },
   })),
-  creation: { schema_version: 1, task_session_id: ID, creation_id: "work", aggregate_revision: aggregate,
+  creation: { schema_version: 2, task_session_id: ID, creation_id: "work", aggregate_revision: aggregate,
    document_revision: aggregate, current_stage: "script", current_mode: "interactive", phase: "working",
    recoverable_status: { code: "working", label: "Creation in progress" }, artifact_previews: { items: [], offset: 0, total_count: 0 },
    confirmations: { items: [], offset: 0, total_count: 0 } },
@@ -114,7 +114,7 @@ it.each(["preview", "confirmation", "pending artifacts", "confirmed artifacts"] 
   let receive!: (event: TaskSessionSubscriptionEventV1) => void;
   const first = detail(2);
   const creation = first.creation!;
-  const cursor = { schema_version: 1 as const, task_session_id: ID, aggregate_revision: 2, document_revision: 2, next_index: 0 };
+  const cursor = { schema_version: 2 as const, task_session_id: ID, aggregate_revision: 2, document_revision: 2, next_index: 0 };
   const review = { id: "review-2", stage: "script" as const, document_revision: 2, artifacts: { items: [], offset: 0, total_count: 1, next_cursor: { ...cursor, review_id: "review-2" } } };
   if (kind === "preview") creation.artifact_previews = { items: [], offset: 0, total_count: 1, next_cursor: cursor };
   if (kind === "confirmation") creation.confirmations = { items: [], offset: 0, total_count: 1, next_cursor: cursor };
@@ -152,7 +152,7 @@ it("refreshes a terminal run until its exact final film is adopted without a ses
  const initial = { ...detail(), runs: [{ task_id: task, ordinal: 1, selected: true, status: "running" as const, artifact_available: false, updated_at: detail().updated_at }] };
  const pending = { ...detail(2), runs: [{ ...initial.runs[0]!, status: "completed" as const, artifact_available: true }] };
  const work = creationFixture();
- const completed = { ...pending, creation_document: creationDocumentSchema.parse({ ...work, id: "work", revision: 2, artifacts: [...work.artifacts, { id: "final", revision: 0, kind: "video", digest: final.digest, content: final, dependencies: [] }] }) };
+ const completed = { ...pending, creation_document: videoCreationDocumentSchema.parse({ ...work, id: "work", revision: 2, artifacts: [...work.artifacts, { id: "final", revision: 0, kind: "video", digest: final.digest, content: final, dependencies: [] }] }) };
  const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(initial).mockResolvedValueOnce(pending).mockResolvedValue(completed);
  const effect = vi.fn(async () => { throw Error("unexpected effect"); });
  const api = { get, subscribe: () => () => undefined, send: effect, approve: effect, generate: effect } as unknown as TaskSessionApi;

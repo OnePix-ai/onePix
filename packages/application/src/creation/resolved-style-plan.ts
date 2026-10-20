@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { styleExecutionSummarySchema,artifactRefSchema, resourceRefSchema, creationVisualMotionSchema, creationDocumentSchema, findStyleComponent, resolveStyleSelection, resourceRevisionRefSchema, resourceScopeSchema, sameResourceRevision, sha256Schema, styleSelectionSchema, styleSourceRevisionSchema, type StyleAssetBodyV2, type StyleSelection, type ResolvedStyleSlots, type CreationDocumentV1 } from "@onepix/domain";
+import { styleExecutionSummarySchema,artifactRefSchema, resourceRefSchema, creationVisualMotionSchema, videoCreationDocumentSchema, findStyleComponent, resolveStyleSelection, resourceRevisionRefSchema, resourceScopeSchema, sameResourceRevision, sha256Schema, styleSelectionSchema, styleSourceRevisionSchema, type StyleAssetBodyV2, type StyleSelection, type ResolvedStyleSlots, type VideoCreationDocumentV2 } from "@onepix/domain";
 import { requireOwnerScope } from "../resources/owner-service.js";
 
 export const styleEffectSchema = z.object({
@@ -135,7 +135,7 @@ export function stylePlanComponents(plan: ResolvedStylePlanV1, shotId: string): 
   if (!shot) throw Error("Style plan has no original stable shot");
   return Object.fromEntries(Object.entries(shot.slots).map(([slot, value]) => [slot, value.ref ? { ...value.ref, kind: "style" } : null]));
 }
-export function applyResolvedStylePlan(document: CreationDocumentV1, plan: ResolvedStylePlanV1 | undefined): CreationDocumentV1 {
+export function applyResolvedStylePlan(document: VideoCreationDocumentV2, plan: ResolvedStylePlanV1 | undefined): VideoCreationDocumentV2 {
   if (!plan) return document;
   const transitions=[...(document.timeline.transitions??[])];
   const clips=[...document.timeline.clips].sort((a,b)=>a.start_frame-b.start_frame);
@@ -148,14 +148,14 @@ export function applyResolvedStylePlan(document: CreationDocumentV1, plan: Resol
     const common={id:`style_transition_${index}`,left_clip_id:left.id,right_clip_id:right.id};
     transitions.push(style.transition==="cut"?{...common,kind:"cut",duration_frames:0}:{...common,kind:"crossfade",duration_frames:frames});
   }
-  return creationDocumentSchema.parse({ ...document,timeline:{...document.timeline,...(transitions.length?{transitions}:{})}, style_selection: pinnedStyleSelection(plan), resource_bindings: resolvedStyleResourceBindings(document.resource_bindings, plan) });
+  return videoCreationDocumentSchema.parse({ ...document,timeline:{...document.timeline,...(transitions.length?{transitions}:{})}, style_selection: pinnedStyleSelection(plan), resource_bindings: resolvedStyleResourceBindings(document.resource_bindings, plan) });
 }
 export function pinnedStyleSelection(plan: ResolvedStylePlanV1): StyleSelection {
   if(plan.sources.find(source=>sameResourceRevision(source.metadata.ref,plan.root))?.body.schema_version===1)return {schema_version:1,preset:{...plan.root,kind:"style"}};
   const pins = Object.fromEntries(Object.entries(plan.task_slots).map(([key, value]) => [key, value.ref ? { ...value.ref, kind: "style" } : null]));
   return styleSelectionSchema.parse({ ...plan.selection, components: pins, shots: plan.shots.map(shot => ({ shot_id: shot.shot_id, components: stylePlanComponents(plan, shot.shot_id) })) });
 }
-export function resolvedStyleResourceBindings(bindings: CreationDocumentV1["resource_bindings"], plan: ResolvedStylePlanV1): CreationDocumentV1["resource_bindings"] {
+export function resolvedStyleResourceBindings(bindings: VideoCreationDocumentV2["resource_bindings"], plan: ResolvedStylePlanV1): VideoCreationDocumentV2["resource_bindings"] {
   const binding = bindings.find(value => value.ref.kind === "style" && value.target_shot_id === undefined);
   if (binding && !sameResourceRevision(binding.ref, plan.root)) throw Error("Style plan differs from the original rendering binding");
   const resolved = { ref: plan.root, dependencies: plan.sources.map(source => source.metadata.ref).filter(ref => !sameResourceRevision(ref, plan.root)) };

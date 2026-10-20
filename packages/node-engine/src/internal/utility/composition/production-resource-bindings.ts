@@ -1,9 +1,9 @@
 import {canonicalCreationValue,resolvedStylePlanSchema,resolvedStyleResourceBindings,pinnedStyleSelection,type PipelineRunCompositionRecord} from "@onepix/application";
 import {compositionDigest} from "../media/creation-composition-authority.js";
-import {resourceRevisionRefSchema,type CreationDocumentV1,type ResourceRevisionRef} from "@onepix/domain";
+import {resourceRevisionRefSchema,type VideoCreationDocumentV2,type ResourceRevisionRef} from "@onepix/domain";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 /** Only the original prepared global style may augment the admitted work's pins. */
-export async function verifyProductionResourceBindings(owner:PipelineRunCompositionRecord,original:CreationDocumentV1,verifyChoice:((style:ResourceRevisionRef,signal:AbortSignal)=>Promise<void>)|undefined,signal:AbortSignal){
+export async function verifyProductionResourceBindings(owner:PipelineRunCompositionRecord,original:VideoCreationDocumentV2,verifyChoice:((style:ResourceRevisionRef,signal:AbortSignal)=>Promise<void>)|undefined,signal:AbortSignal){
  signal.throwIfAborted();let expected=[...original.resource_bindings];const raw=owner.checkpoint.context.prepared_style;
  if(raw!==undefined){
   const style=resourceRevisionRefSchema.parse(raw),existing=expected.find(binding=>binding.ref.kind==="style"&&binding.target_shot_id===undefined);

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { canonicalCreationValue, checkCreationCommitAdmission, compileStylePrompt, CreationOperationService, CreationSessionError, standardInputSchema, type CreationStateV1 } from "@onepix/application";
-import { creationAdmissionAuthorization, creationAdmissionIdentity, type CreationAdmissionV1 } from "@onepix/agent-contracts";
+import { canonicalCreationValue, checkCreationCommitAdmission, compileStylePrompt, CreationOperationService, CreationSessionError, standardInputSchema, type CreationStateV2 } from "@onepix/application";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, type CreationAdmissionV2 } from "@onepix/agent-contracts";
 import { videoGenerationRequestSchema, type ProviderConfigSnapshot, type VideoGenerationRequest } from "@onepix/model-ports";
 import { standardContextSchema } from "@onepix/pipelines";
 import type { AcceptedVideoRecovery, UtilityProviderHost } from "../provider/host.js";
@@ -13,11 +13,11 @@ const fail = (): never => { throw Error("creation_accepted_video_recovery_denied
 export interface AcceptedVideoCallInput { snapshot: ProviderConfigSnapshot; request: unknown; task_session_id: string; operation_id: string; }
 export interface CreationProviderRecovery {
   prepareCall(input: AcceptedVideoCallInput, signal: AbortSignal): Promise<AcceptedVideoRecovery>;
-  resumeOwner(admission: CreationAdmissionV1, signal: AbortSignal): Promise<void>;
+  resumeOwner(admission: CreationAdmissionV2, signal: AbortSignal): Promise<void>;
 }
 
 /** Reconstruct only the one direct Standard video shape whose accepted job can be unambiguously associated. */
-export function reconstructAcceptedStandardVideoRequest(state: CreationStateV1, taskId: string): VideoGenerationRequest {
+export function reconstructAcceptedStandardVideoRequest(state: CreationStateV2, taskId: string): VideoGenerationRequest {
   const phase = state.production_phase, plan = phase?.production;
   if (!phase?.checkpoint || !plan || plan.effective.pipeline_id !== "standard" || plan.effective.task_id !== taskId || plan.effective.shots.length !== 1 ||
     plan.document.shots.length !== 1 || plan.document.continuity || plan.source_overrides.length) return fail();

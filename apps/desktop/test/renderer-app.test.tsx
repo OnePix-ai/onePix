@@ -1106,7 +1106,7 @@ it("edits a manual work through the shared editor and conversation surface witho
     schema_version: 1, task_session_id: id, kind: "manual", phase: "idle", display_title: "Original manual work", output_policy: "global",
     revision: 4, created_at: "2026-10-05T00:00:00.000Z", updated_at: "2026-10-05T00:00:00.000Z", agent_attempt_ids: [], conversation: [],
     manual_draft: {kind: "motion", prompt: "Original camera movement"}, runs: [{task_id: "task_original_manual", ordinal: 1, selected: true, status: "completed", artifact_available: true, updated_at: "2026-10-05T00:00:00.000Z"}],
-    creation: {schema_version: 1, task_session_id: id, creation_id: "work_original_manual", aggregate_revision: 2, document_revision: 3, current_stage: "final", current_mode: "direct", phase: "working", recoverable_status: {code: "ready_to_continue", label: "Ready to continue"}, artifact_previews: {items: [], offset: 0, total_count: 0}, confirmations: {items: [], offset: 0, total_count: 0}},
+    creation: {schema_version: 2, task_session_id: id, creation_id: "work_original_manual", aggregate_revision: 2, document_revision: 3, current_stage: "final", current_mode: "direct", phase: "working", recoverable_status: {code: "ready_to_continue", label: "Ready to continue"}, artifact_previews: {items: [], offset: 0, total_count: 0}, confirmations: {items: [], offset: 0, total_count: 0}},
   });
   const listeners = new Set<Parameters<OnePixApi["taskSession"]["subscribe"]>[1]>();
   const creationNewIntent = vi.fn<OnePixApi["taskSession"]["creationNewIntent"]>(async () => { current = {...current, kind: "agent", phase: "conversing", revision: current.revision + 1}; return current; });

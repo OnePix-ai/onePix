@@ -1,10 +1,11 @@
+import {FileHistoricalCreationStore} from "./creation-history-store.js";
 import { readdir } from "node:fs/promises";
 import { creationDocumentSchema, taskSessionIdSchema, type TaskSessionId } from "@onepix/domain";
 import {
   creationStateSchema,
   checkCreationCommitAdmission,
   type CreationCommitAdmission,
-  type CreationStateV1,
+  type CreationStateV2,
   type CreationSessionStore,
 } from "@onepix/application";
 import {
@@ -16,8 +17,8 @@ import {
   withAgentRecordLease,
   writeAgentRecord,
 } from "./agent-record-file.js";
-const sessions = "creation-sessions-v1";
-const documents = "creation-documents-v1";
+const sessions = "creation-sessions-v2";
+const documents = "creation-documents-v2";
 function parseSnapshot(value: unknown) {
   if (value === null || typeof value !== "object" || Array.isArray(value) || Object.keys(value).sort().join(",") !== "document,task_session_id") {
     throw new AgentStoreError("invalid_document_snapshot");
@@ -43,15 +44,17 @@ export class FileCreationSessionStore implements CreationSessionStore {
     this.root = root;
     this.ownedAdmission = ownedAdmission;
   }
+  getHistorical(raw:TaskSessionId){return new FileHistoricalCreationStore(this.root).get(raw);}
   async get(raw: TaskSessionId) {
     const id = taskSessionIdSchema.parse(raw);
     const directory = await getExistingAgentRecordNamespaceReference(this.root, sessions);
-    if (directory === undefined) return undefined;
+    if (directory === undefined) {if(await this.getHistorical(id))throw new AgentStoreError("historical_creation_read_only");return undefined;}
     const prefix = recordFileName(id) + ".";
     if ((await readdir(directory.path)).some(name => name.startsWith(prefix) && name.endsWith(".bad"))) {
       throw new AgentStoreError("record_quarantined");
     }
-    return readAgentRecord(this.root, sessions, id, value => creationStateSchema.parse(value), state => state.session.task_session_id, directory.identity);
+    const current=await readAgentRecord(this.root, sessions, id, value => creationStateSchema.parse(value), state => state.session.task_session_id, directory.identity);
+    if(!current&&await this.getHistorical(id))throw new AgentStoreError("historical_creation_read_only");return current;
   }
   async getDocument(raw: TaskSessionId, revision: number) {
     const id = taskSessionIdSchema.parse(raw);
@@ -66,7 +69,7 @@ export class FileCreationSessionStore implements CreationSessionStore {
     }
     return snapshot.document;
   }
-  async save(raw: CreationStateV1, expectedRevision: number | null, admission?: CreationCommitAdmission): Promise<boolean> {
+  async save(raw: CreationStateV2, expectedRevision: number | null, admission?: CreationCommitAdmission): Promise<boolean> {
     const originalAdmission = admission ?? this.ownedAdmission?.();
     const publication = originalAdmission ? {
       check: () => checkCreationCommitAdmission(originalAdmission),

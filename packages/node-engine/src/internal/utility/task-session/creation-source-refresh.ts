@@ -3,7 +3,7 @@ import {z} from "zod";
 import {canonicalCreationValue,creationSourceRefreshInputSchema,creationSourceRefreshSchema,type CreationSourceRefresh} from "@onepix/application";
 import {FileCreationSourceAdoptionStore} from "@onepix/persistence";
 import type {AgentCommandDefinition} from "@onepix/agent-execution";
-import type {CreationJournalEventV1} from "@onepix/agent-contracts";
+import type {CreationJournalEventV2} from "@onepix/agent-contracts";
 import {verifyCreationSourceAdoption,type CreationSourceCommandOptions} from "./creation-source-adoption.js";
 const hash=(v:unknown)=>createHash("sha256").update(canonicalCreationValue(v)).digest("hex");
 const publicObservation=(value:CreationSourceRefresh)=>{const {action_id:_action,action_digest:_actionDigest,request_digest:_request,grant_revision:_grant,...output}=value;return {...output,snapshot:"retained-immutable",refresh_history_location:"creation-source-adoptions-v1"};};
@@ -27,7 +27,7 @@ export function createSourceRefreshCommand(options:CreationSourceCommandOptions)
   const observation=await store.getRefresh(input.adoption_id,input.expected_revision+1,signal);
   signal.throwIfAborted();if(Date.now()>=deadline)throw Error("source_refresh_read_deadline");
   if(!observation)return {status:"unknown",output:{reason:"source_refresh_incomplete"}};
-  let action:CreationJournalEventV1|undefined;await entry.journal.visit(options.taskSessionId,event=>{if(event.event_id===observation.action_id)action=event;});
+  let action:CreationJournalEventV2|undefined;await entry.journal.visit(options.taskSessionId,event=>{if(event.event_id===observation.action_id)action=event;});
   if(!action||action.payload.type!=="action.intent"||hash(action)!==observation.action_digest||hash(input)!==observation.request_digest||hash(context.request)!==hash({schema_version:1,command_id:`cmd_${action.event_id.replaceAll("-","")}`,task_id:`agtask_${hash(options.taskSessionId).slice(0,32)}`,command:{id:"creation.source.refresh",version:"1.0.0"},input,idempotency_key:hash({task_session_id:options.taskSessionId,operation_id:action.payload.operation_id})})||context.task.id!==context.request.task_id)throw Error("source_refresh_original_conflict");
   await verify(input.adoption_id,signal);signal.throwIfAborted();if(Date.now()>=deadline)throw Error("source_refresh_read_deadline");
   return {status:"succeeded",output:publicObservation(observation)};

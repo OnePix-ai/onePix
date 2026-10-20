@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {artifactRefSchema,creationArtifactRevisionRefSchema,sha256Schema,type CreationDocumentV1} from "@onepix/domain";
+import {artifactRefSchema,creationArtifactRevisionRefSchema,sha256Schema,type VideoCreationDocumentV2} from "@onepix/domain";
 import {compositionRequestSchema} from "./composition-contracts.js";
 import {canonicalCreationValue} from "./canonical-value.js";
 import type {ProductionPlan} from "./production-plan.js";
@@ -24,10 +24,10 @@ export type CreationArtifactSourceSelection=z.infer<typeof creationArtifactSourc
 export const creationWorkSourceSelectorSchema=z.object({kind:z.literal("creation-work"),original:creationArtifactRevisionRefSchema,target:creationArtifactSourceSelectionSchema.shape.target}).strict();
 export type CreationWorkSourceSelector=z.infer<typeof creationWorkSourceSelectorSchema>;
 /** The host must authenticate the projection before calling this pure selection check. */
-export function assertOriginalCreationSourceTarget(selection:CreationArtifactSourceSelection,original:CreationDocumentV1,derived?:{projection:Pick<ProductionPlan,"document"|"feedback_event_ids"|"source_overrides">;allowSourceSelection:boolean}){
+export function assertOriginalCreationSourceTarget(selection:CreationArtifactSourceSelection,original:VideoCreationDocumentV2,derived?:{projection:Pick<ProductionPlan,"document"|"feedback_event_ids"|"source_overrides">;allowSourceSelection:boolean}){
  const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b),ref=selection.original,target=selection.target;
  if(target.role==="continuity"){
-  const assertPin=(document:CreationDocumentV1)=>{
+  const assertPin=(document:VideoCreationDocumentV2)=>{
    const shot=document.shots.find(row=>row.id===target.shot_id);
    if(!shot)throw Error("creation_source_continuity_target_missing");
    if(target.input_role==="reference_audio"){

@@ -1,6 +1,6 @@
-import type { CreationAdmissionV1, CreationJournalStore } from "@onepix/agent-contracts";
+import type { CreationAdmissionV2, CreationJournalStore } from "@onepix/agent-contracts";
 /** Cancellation is relative to an immutable explicit grant, never cleared by a later ordinary send. */
-export async function assertCreationAdmissionNotCancelled(admission: Pick<CreationAdmissionV1, "source" | "task_session_id" | "intent_journal_revision" | "batch_parent">, journal: Pick<CreationJournalStore, "visit"> | undefined) {
+export async function assertCreationAdmissionNotCancelled(admission: Pick<CreationAdmissionV2, "source" | "task_session_id" | "intent_journal_revision" | "batch_parent">, journal: Pick<CreationJournalStore, "visit"> | undefined) {
   const source = admission.source;
   if (source.kind === "stage" && !journal?.visit) throw Error("creation_original_journal_missing");
   // A journal revision N contains events 0 through N-1. Only an explicit

@@ -1,5 +1,5 @@
 import {withProductEntryObserver,closeProductEntryServer} from "./product-entry-observer.cjs";
-import {creationDocumentSchema} from "@onepix/domain";
+import {videoCreationDocumentSchema} from "@onepix/domain";
 import {roughCutMaintenance} from "./product-entry-roughcut.js";
 import {entryResearch} from "./product-entry-research.js";
 import {originalAgentPipelineProposal} from "./product-entry-agent-command.js";
@@ -79,17 +79,17 @@ export async function listenProductEntryPipelineModel(log:string, options: {fail
     else if(user.includes("Maintain the source resource and file during this rough-cut")){operation="ROUGH_CUT_MAINTENANCE";content=JSON.stringify(roughcut.decide(envelope));}
     else if(user.includes("Research the original dynamic library source")){if(!research)throw Error("Original research fixture unavailable");operation="ROUGH_CUT_RESEARCH";content=JSON.stringify(research.decide(envelope));}
     else if(envelope.trusted_state.execution_policy.mode==="interactive"){
-     operation="INTERACTIVE_CONVERSATION";const document=creationDocumentSchema.parse(envelope.current_document),stage=envelope.trusted_state.current_stage;
+     operation="INTERACTIVE_CONVERSATION";const document=videoCreationDocumentSchema.parse(envelope.current_document),stage=envelope.trusted_state.current_stage;
      if(stage==="script"&&!document.artifacts.some(row=>row.id==="entry_script")){
-      const script="Keep the original source date and offer a concrete source-checking next step.";document.revision++;document.artifacts.push({id:"entry_script",revision:0,kind:"text",content:script,digest:createHash("sha256").update(script).digest("hex"),dependencies:[]});content=JSON.stringify({schema_version:1,type:"revise_document",assistant_message:script,document});
-     }else if(["brief","research","script"].includes(stage))content=JSON.stringify({schema_version:1,type:"submit_review",assistant_message:`Review the original ${stage}`,stage,document_revision:document.revision,artifacts:document.artifacts.map(row=>({id:row.id,revision:row.revision})),summary:`Current ${stage} version`});
+      const script="Keep the original source date and offer a concrete source-checking next step.";document.revision++;document.artifacts.push({id:"entry_script",revision:0,kind:"text",content:script,digest:createHash("sha256").update(script).digest("hex"),dependencies:[]});content=JSON.stringify({schema_version:2,type:"revise_document",assistant_message:script,document});
+     }else if(["brief","research","script"].includes(stage))content=JSON.stringify({schema_version:2,type:"submit_review",assistant_message:`Review the original ${stage}`,stage,document_revision:document.revision,artifacts:document.artifacts.map(row=>({id:row.id,revision:row.revision})),summary:`Current ${stage} version`});
      else content=JSON.stringify(originalAgentPipelineProposal(envelope,"A silent portrait source-preserving video with two distinct scenes. Use the discovered caption recipe on the source scene and automatic Style layout for the next step.",true));
     }
     else if(envelope.trusted_state.execution_policy.mode==="direct"){
      operation="AGENT_DIRECT_CONVERSATION";
-     if(envelope.evidence.observations.some((row:{tool:{id:string}})=>row.tool.id==="pipeline.execute"))content=JSON.stringify({schema_version:1,type:"reply",assistant_message:"The original pipeline result is recorded.",rolling_summary:"Retain the original pipeline operation and media."});
+     if(envelope.evidence.observations.some((row:{tool:{id:string}})=>row.tool.id==="pipeline.execute"))content=JSON.stringify({schema_version:2,type:"reply",assistant_message:"The original pipeline result is recorded.",rolling_summary:"Retain the original pipeline operation and media."});
      else content=JSON.stringify(originalAgentPipelineProposal(envelope,user));
-    }else{operation="PLAN_CONVERSATION";content=JSON.stringify({schema_version:1,type:"reply",assistant_message:"The creation request is recorded for the exact plan review.",rolling_summary:"Prepare a plan from this concrete request."});}
+    }else{operation="PLAN_CONVERSATION";content=JSON.stringify({schema_version:2,type:"reply",assistant_message:"The creation request is recorded for the exact plan review.",rolling_summary:"Prepare a plan from this concrete request."});}
    }else{
     if(!operation)throw Error("unexpected_original_model_operation");
     content=operation==="DIGITAL_HUMAN_PRODUCT_SCRIPT_V1"?"onePix source camera keeps the original record clear. Verify the source before sharing your next story.":operation==="STANDARD_NARRATIONS_V1"?JSON.stringify(["A clear source fact leads to a useful next step.",...(interactive?["Compare the preserved original date before sharing the source."]:[])]):operation==="STANDARD_TITLE_V1"?"Source facts in onePix":JSON.stringify(controlledVisualPrompts(interactive));

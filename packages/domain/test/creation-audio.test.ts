@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   applyCreationEdit,
-  creationDocumentSchema,
+  videoCreationDocumentSchema,
   type CreationAudioTrack,
-  type CreationDocumentV1,
+  type VideoCreationDocumentV2,
 } from "@onepix/domain";
 import { creationFixture } from "./creation-fixture.js";
 
@@ -19,7 +19,7 @@ function track(id = "source"): CreationAudioTrack {
   };
 }
 
-function withSound(): CreationDocumentV1 {
+function withSound(): VideoCreationDocumentV2 {
   return { ...creationFixture(), audio_tracks: [track()] };
 }
 
@@ -27,7 +27,7 @@ describe("creation sound edits", () => {
   it("keeps source sound independent and permits music without narration", () => {
     const work = withSound();
     work.audio_tracks.push({ ...track("music"), role: "music" });
-    const parsed = creationDocumentSchema.parse(work);
+    const parsed = videoCreationDocumentSchema.parse(work);
     expect(parsed.audio_tracks.map(value => value.role)).toEqual(["source", "music"]);
     expect(parsed.audio_tracks[0]!.clips[0]).toMatchObject({
       artifact: { id: "local_video", revision: 0 }, start_frame: 20, source_in_frame: 50,

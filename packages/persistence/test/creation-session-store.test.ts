@@ -1,10 +1,11 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { mkdtemp, rm, writeFile, symlink, readFile, readdir, lstat, rename, mkdir } from "node:fs/promises";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import * as agentRecords from "../src/agent-record-file.js";
-import { creationDocumentSchema, type CreationAudioTrack } from "@onepix/domain";
+import { videoCreationDocumentSchema, type CreationAudioTrack } from "@onepix/domain";
 import { CreationSessionService, CreationOperationService, type CreationOperationPort } from "@onepix/application";
 import { FileCreationSessionStore } from "../src/creation-session-store.js";
 import {
@@ -38,7 +39,7 @@ async function setup() {
   const state = await service.create({
     task_session_id: id,
     scope: "global",
-    document: creationDocumentSchema.parse(creationFixture()),
+    document: videoCreationDocumentSchema.parse(creationFixture()),
     execution_policy: {
       schema_version: 1,
       mode: "interactive"
@@ -74,7 +75,7 @@ it("reads current creation state and immutable snapshots without initializing pe
 });
 it("rejects replacement of the session directory between quarantine inspection and record reading", async () => {
   const { root, store } = await setup();
-  const directory = join(root, "creation-sessions-v1"), name = recordFileName(id);
+  const directory = join(root, "creation-sessions-v2"), name = recordFileName(id);
   const original = await readFile(join(directory, name));
   const originalRead = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).readdir;
   let replaced = false;
@@ -97,7 +98,7 @@ it("rejects replacement of the session directory between quarantine inspection a
 });
 it("refuses recovery admission lost during actual native aggregate publication without changing original bytes", async()=>{
  const {root,store,state}=await setup(),control=new AbortController(),entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
- const path=join(root,"creation-sessions-v1",recordFileName(id)),before=await readFile(path);
+ const path=join(root,"creation-sessions-v2",recordFileName(id)),before=await readFile(path);
  const admission={signal:control.signal,verify:async()=>{entered.resolve();await release.promise;control.signal.throwIfAborted();}};
  const original=store.save({...state,revision:1},0,admission);void original.catch(()=>{});await entered.promise;
  control.abort(Error("original owner lost"));release.resolve();await expect(original).rejects.toThrow();
@@ -107,7 +108,7 @@ it("refuses expired recovery admission before a new document and permits the sam
  const {root,store,state}=await setup(),control=new AbortController();control.abort(Error("owner expired"));
  const next={...state,revision:1,document:{...state.document,revision:1}};
  await expect(store.save(next,0,{signal:control.signal,verify:async()=>{control.signal.throwIfAborted();}})).rejects.toThrow();
- expect(await readdir(join(root,"creation-documents-v1"))).not.toContain(recordFileName(`${id}:1`));
+ expect(await readdir(join(root,"creation-documents-v2"))).not.toContain(recordFileName(`${id}:1`));
  expect(await store.get(id)).toEqual(state);
  expect(await store.save(next,0,{signal:new AbortController().signal,verify:async()=>{}})).toBe(true);
 });
@@ -176,14 +177,14 @@ it("restores exact audio contents and locks through undo and redo after restart"
     await restarted[action](command(expectedRevision, `${action}-${expectedRevision}`));
     const current = (await restarted.get(id))!;
     expect(current.document.revision).toBe(expectedRevision + 1);
-    expect(current.document.audio_tracks).toEqual([{
+    expect(requireVideoCreationDocument(current.document).audio_tracks).toEqual([{
       ...track, locked, clips: [{ ...track.clips[0]!, gain }],
     }]);
     expect(current.document.artifacts).toEqual(lockedSnapshot!.artifacts);
-    expect(current.document.timeline).toEqual(lockedSnapshot!.timeline);
+    expect(requireVideoCreationDocument(current.document).timeline).toEqual(requireVideoCreationDocument(lockedSnapshot!).timeline);
   }
   expect(await restoredStore.getDocument(id, 2)).toEqual(lockedSnapshot);
-  expect(lockedSnapshot!.audio_tracks[0]).toMatchObject({ locked: true, clips: [{ gain: 0.5 }] });
+  expect(requireVideoCreationDocument(lockedSnapshot!).audio_tracks[0]).toMatchObject({ locked: true, clips: [{ gain: 0.5 }] });
 });
 it("keeps history over 1MiB in separate snapshots and supports undo", async () => {
   const { store, service } = await setup();
@@ -207,14 +208,14 @@ it("keeps history over 1MiB in separate snapshots and supports undo", async () =
   });
   const state = (await store.get(id))!;
   expect(state.document.revision).toBe(8);
-  expect(state.document.shots[2]!.caption?.[0]).toBe("5");
+  expect(requireVideoCreationDocument(state.document).shots[2]!.caption?.[0]).toBe("5");
   expect(state.undo_stack.every(Number.isInteger)).toBe(true);
   const history = await Promise.all(Array.from({ length: 8 }, (_, revision) => store.getDocument(id, revision)));
   expect(history.reduce((bytes, document) => bytes + Buffer.byteLength(JSON.stringify(document)), 0)).toBeGreaterThan(1048576);
 });
 it("hides and replaces orphan snapshots while keeping committed snapshots immutable", async () => {
   const { root, store, state } = await setup();
-  const orphan = creationDocumentSchema.parse({
+  const orphan = videoCreationDocumentSchema.parse({
     ...state.document,
     revision: 1,
     brief: {
@@ -222,7 +223,7 @@ it("hides and replaces orphan snapshots while keeping committed snapshots immuta
       title: "orphan"
     }
   });
-  await writeAgentRecord(root, "creation-documents-v1", `${id}:1`, {
+  await writeAgentRecord(root, "creation-documents-v2", `${id}:1`, {
     task_session_id: id,
     document: orphan
   });
@@ -257,7 +258,7 @@ it("isolates input before awaits, rejects corrupt state and leaves external syml
   next.document.brief.title = "caller mutation";
   expect(await saving).toBe(true);
   expect((await store.get(id))?.document.brief.title).toBe("Silent film");
-  const path = join(root, "creation-sessions-v1", recordFileName(id));
+  const path = join(root, "creation-sessions-v2", recordFileName(id));
   await writeFile(path, "corrupt");
   await expect(store.save({
     ...state,
@@ -271,13 +272,13 @@ it("isolates input before awaits, rejects corrupt state and leaves external syml
 });
 it("recovers interrupted guarded writes without discarding current state", async () => {
   const { root, store, state } = await setup();
-  await writeFile(join(root, "creation-sessions-v1", "interrupted.tmp"), "partial");
+  await writeFile(join(root, "creation-sessions-v2", "interrupted.tmp"), "partial");
   expect((await recoverInterruptedAgentStoreWrites(root)).quarantined).toBe(1);
   expect(await store.get(id)).toEqual(state);
 });
 it("isolates unknown recovery links once without following them or moving prior isolation", async () => {
   const { root, store, state } = await setup();
-  const directory = join(root, "creation-sessions-v1");
+  const directory = join(root, "creation-sessions-v2");
   const outside = join(root, "original-source.txt");
   await writeFile(outside, "original-source");
   await symlink(outside, join(directory, "unknown-link"));
@@ -297,7 +298,7 @@ it("isolates unknown recovery links once without following them or moving prior 
 });
 it("never recreates a quarantined session as absent", async () => {
   const { root, store, state } = await setup();
-  await writeFile(join(root, "creation-sessions-v1", recordFileName(id)), "corrupt");
+  await writeFile(join(root, "creation-sessions-v2", recordFileName(id)), "corrupt");
   await expect(store.get(id)).rejects.toThrow();
   await expect(store.save(state, null)).rejects.toThrow();
 });
@@ -349,12 +350,12 @@ it("persists composition edits and restores their exact fields with undo/redo af
   const { root, service } = await setup();
   const initial = (await service.get(id))!;
   const document = structuredClone(initial.document); document.revision = 1;
-  document.shots[0]!.caption = "一素：中文 <&> 🎬";
-  document.shots[0]!.caption_timing = { start_frame: 10, duration_frames: 170 };
-  document.shots[0]!.visual_requirement = { motion: "required", description: "推进" };
-  document.shots[0]!.visual_motion = { kind: "image_pan_zoom", interpolation: "linear", from: { center_x: 0.5, center_y: 0.5, zoom: 1 }, to: { center_x: 0.5, center_y: 0.5, zoom: 2 } };
-  document.timeline.transitions = [{ id: "fade", kind: "crossfade", left_clip_id: "clip_1", right_clip_id: "clip_2", duration_frames: 5 }];
-  document.audio_tracks = [
+  requireVideoCreationDocument(document).shots[0]!.caption = "一素：中文 <&> 🎬";
+  requireVideoCreationDocument(document).shots[0]!.caption_timing = { start_frame: 10, duration_frames: 170 };
+  requireVideoCreationDocument(document).shots[0]!.visual_requirement = { motion: "required", description: "推进" };
+  requireVideoCreationDocument(document).shots[0]!.visual_motion = { kind: "image_pan_zoom", interpolation: "linear", from: { center_x: 0.5, center_y: 0.5, zoom: 1 }, to: { center_x: 0.5, center_y: 0.5, zoom: 2 } };
+  requireVideoCreationDocument(document).timeline.transitions = [{ id: "fade", kind: "crossfade", left_clip_id: "clip_1", right_clip_id: "clip_2", duration_frames: 5 }];
+  requireVideoCreationDocument(document).audio_tracks = [
     { id: "voice", role: "narration", locked: false, clips: [{ id: "voice_clip", artifact: { id: "local_video", revision: 0 }, start_frame: 10, duration_frames: 100, source_in_frame: 5, gain: 1 }] },
     { id: "music", role: "music", locked: true, clips: [{ id: "music_clip", artifact: { id: "local_video", revision: 0 }, start_frame: 0, duration_frames: 600, source_in_frame: 0, gain: 0.5, fade_in_frames: 10, fade_out_frames: 20, gain_envelope: [{ frame: 0, gain: 0.5 }, { frame: 600, gain: 1 }] }], ducking: { source_track_ids: ["voice"], ranges: [{ start_frame: 5, duration_frames: 110 }], gain: 0.25, attack_frames: 5, release_frames: 5 } },
   ];
@@ -362,11 +363,11 @@ it("persists composition edits and restores their exact fields with undo/redo af
   await service.reviseDocument({ ...command(0, "author"), document });
   await service.edit({ ...command(1, "retime-caption"), edit: { type: "set_caption_timing", expected_revision: 1, shot_id: "shot_1", timing: { start_frame: 20, duration_frames: 160 } } });
   const restarted = new CreationSessionService({ store: new FileCreationSessionStore(root), clock: { now: () => new Date("2026-09-07T01:00:00Z") } });
-  expect((await restarted.get(id))!.document.shots[0]!.caption_timing).toEqual({ start_frame: 20, duration_frames: 160 });
+  expect(requireVideoCreationDocument((await restarted.get(id))!.document).shots[0]!.caption_timing).toEqual({ start_frame: 20, duration_frames: 160 });
   await restarted.undo(command(2, "undo"));
   expect((await restarted.get(id))!.document).toEqual({ ...document, revision: 3 });
   await restarted.redo(command(3, "redo"));
   const restored = (await restarted.get(id))!.document;
-  expect(restored).toEqual({ ...document, revision: 4, shots: document.shots.map((shot, i) => i === 0 ? { ...shot, caption_timing: { start_frame: 20, duration_frames: 160 } } : shot) });
+  expect(restored).toEqual({ ...document, revision: 4, shots: requireVideoCreationDocument(document).shots.map((shot, i) => i === 0 ? { ...shot, caption_timing: { start_frame: 20, duration_frames: 160 } } : shot) });
   expect(await new FileCreationSessionStore(root).getDocument(id, 1)).toEqual(document);
 });

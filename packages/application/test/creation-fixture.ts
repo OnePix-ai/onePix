@@ -1,11 +1,11 @@
-import { artifactRefSchema, type CreationDocumentV1 } from "@onepix/domain";
-export function creationFixture(): CreationDocumentV1 {
+import { artifactRefSchema, type VideoCreationDocumentV2 } from "@onepix/domain";
+export function creationFixture(): VideoCreationDocumentV2 {
   const refs = ["image_a", "image_b", "local_video"].map((id) => ({
     id,
     revision: 0
   }));
   return {
-    schema_version: 1,
+    schema_version: 2, work_kind: "video",
     id: "work_1",
     revision: 0,
     brief: {

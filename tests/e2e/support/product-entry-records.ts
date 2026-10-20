@@ -6,7 +6,7 @@ import {join} from "node:path";
 export async function originalCreationRecords(profile:string){
  const root=join(profile,"home/.onepix/runtime-v1/data/agent");
  const records:Record<string,{sha256:string;record:unknown}>={};
- for(const directory of ["creation-initializations-v1","creation-model-pins-v1","creation-journals-v1"]){
+ for(const directory of ["creation-initializations-v2","creation-model-pins-v1","creation-journals-v2"]){
   const names=(await readdir(join(root,directory))).filter(name=>name.endsWith(".json"));
   if(!names.length)throw Error(`Original ${directory} records are missing`);
   for(const name of names){

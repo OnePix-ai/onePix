@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
-import { artifactRefSchema, creationDocumentSchema, type ArtifactRecord, type ArtifactRef, type ResourceRef } from "@onepix/domain";
+import { artifactRefSchema, videoCreationDocumentSchema, type ArtifactRecord, type ArtifactRef, type ResourceRef } from "@onepix/domain";
 import { creationFixture } from "../../domain/test/creation-fixture.js";
 import { FfmpegMediaExecutor } from "../src/node/media-executor.js";
 import { FfmpegRuntimeResolver } from "../src/node/runtime-resolver.js";
@@ -63,6 +63,6 @@ export function imagePlan(bytes: Uint8Array[], fps = { numerator: 30, denominato
     const png = PNG.sync.read(Buffer.from(bytes));
     return { original: { id: original.id, revision: 0, digest: artifact.digest }, artifact, evidence: { kind: "image" as const, width: png.width, height: png.height, orientation: 1, pixel_digest: digest(png.data) } };
   });
-  const document = creationDocumentSchema.parse(work);
+  const document = videoCreationDocumentSchema.parse(work);
   return { document, sources, output, job: planComposition({ document, sources, output }) };
 }

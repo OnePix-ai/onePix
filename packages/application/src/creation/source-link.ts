@@ -1,6 +1,6 @@
 import { nativeFileIdentitySchema } from "@onepix/domain";
 import {z} from "zod";
-import {sha256Schema,relativeArtifactPathSchema,taskSessionIdSchema,type CreationDocumentV1,type ArtifactRef} from "@onepix/domain";
+import {sha256Schema,relativeArtifactPathSchema,taskSessionIdSchema,type CreationDocumentV2,type ArtifactRef} from "@onepix/domain";
 const id=z.string().min(1).max(128);
 export const creationSourceIdentitySchema=z.discriminatedUnion("kind",[
  z.object({kind:z.literal("native-file-id"),identity:nativeFileIdentitySchema}).strict(),
@@ -15,7 +15,8 @@ export const creationSourceRefreshSchema=z.object({
 }).strict();
 export type CreationSourceRefresh=z.infer<typeof creationSourceRefreshSchema>;
 /** Derived from this work's exact content references; this is not a second timeline. */
-export function creationSourceAffectedShots(document:CreationDocumentV1,artifact:ArtifactRef):string[]{
+export function creationSourceAffectedShots(document:CreationDocumentV2,artifact:ArtifactRef):string[]{
+ if(document.work_kind!=="video")return[];
  const keys=new Set(document.artifacts.filter(v=>v.kind!=="text"&&v.content.id===artifact.id&&v.content.task_id===artifact.task_id&&v.content.digest===artifact.digest).map(v=>`${v.id}:${v.revision}`));
  const audioClips=document.audio_tracks.flatMap(track=>track.clips).filter(clip=>keys.has(`${clip.artifact.id}:${clip.artifact.revision}`));
  return document.shots.filter(shot=>[...shot.candidates,...(shot.selected_visual?[shot.selected_visual]:[])].some(ref=>keys.has(`${ref.id}:${ref.revision}`))||document.timeline.clips.some(clip=>clip.shot_id===shot.id&&(keys.has(`${clip.artifact.id}:${clip.artifact.revision}`)||audioClips.some(audio=>audio.start_frame<clip.start_frame+clip.duration_frames&&clip.start_frame<audio.start_frame+audio.duration_frames)))).map(shot=>shot.id);

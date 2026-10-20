@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { artifactRefSchema, creationDocumentSchema, historyJsonValueSchema, resourceRefSchema, resourceRevisionRefSchema, relativeArtifactPathSchema, resourceScopeSchema, sha256Schema, taskIdSchema, isoDateTimeSchema } from "@onepix/domain";
+import { artifactRefSchema, videoCreationDocumentSchema, historyJsonValueSchema, resourceRefSchema, resourceRevisionRefSchema, relativeArtifactPathSchema, resourceScopeSchema, sha256Schema, taskIdSchema, isoDateTimeSchema } from "@onepix/domain";
 const id=z.string().min(1).max(256);
 const bytes=(max:number)=>z.number().int().positive().max(max);
 export const compositionExecutionIntentSchema=z.object({execution_id:id,owner:z.union([z.object({kind:z.enum(["creation","representative"]),admission_id:id}).strict(),z.object({kind:z.literal("pipeline-run"),admission_id:id,task_id:taskIdSchema,run_created_at:isoDateTimeSchema,request_digest:sha256Schema}).strict()])}).strict();
@@ -10,7 +10,7 @@ export const compositionThumbnailPolicySchema=z.object({output:intended.refine(v
 export const compositionExecutionVariantSchema=z.object({id,revision:z.number().int().nonnegative(),purpose:z.enum(["preview","export"]),policy_version:id}).strict();
 /** Immutable host binding. Numeric/media payloads are additionally parsed by the media host. */
 export const compositionExecutionBindingSchema=z.object({schema_version:z.literal(1),intent:compositionExecutionIntentSchema,owner_digest:sha256Schema,task_id:taskIdSchema,scope:resourceScopeSchema,
- document:creationDocumentSchema,document_digest:sha256Schema,work_ref:resourceRefSchema,variant:compositionExecutionVariantSchema,
+ document:videoCreationDocumentSchema,document_digest:sha256Schema,work_ref:resourceRefSchema,variant:compositionExecutionVariantSchema,
  sources:z.array(historyJsonValueSchema).max(48),source_receipts:z.array(resourceRefSchema).min(1).max(256),scenes:z.array(historyJsonValueSchema).max(64),scene_receipts:z.array(resourceRefSchema).max(256),styles:z.array(resourceRevisionRefSchema.refine(v=>v.kind==="style")).max(64),
  inputs:z.array(z.union([artifactRefSchema,resourceRefSchema])).min(1).max(256),output_path:relativeArtifactPathSchema,thumbnail_path:relativeArtifactPathSchema,output:intended.refine(v=>v.kind==="video"),thumbnail:compositionThumbnailPolicySchema,job_ref:resourceRefSchema,job_digest:sha256Schema,budget:compositionExecutionBudgetSchema,
 }).strict().superRefine((v,c)=>{

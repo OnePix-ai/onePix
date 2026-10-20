@@ -1,9 +1,9 @@
-import { artifactRefSchema, type CreationDocumentV1 } from "@onepix/domain";
+import { artifactRefSchema, type VideoCreationDocumentV2 } from "@onepix/domain";
 
-export function creationFixture(): CreationDocumentV1 {
+export function creationFixture(): VideoCreationDocumentV2 {
   const refs = ["image_a", "image_b", "local_video"].map((id) => ({ id, revision: 0 }));
   return {
-    schema_version: 1, id: "work_1", revision: 0,
+    schema_version: 2, work_kind: "video", id: "work_1", revision: 0,
     brief: { title: "Silent film", objective: "Show three scenes", language: "zh-CN", output: {
       schema_version: 1, width: 1080, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: 600, duration_tolerance_frames: 0,
     } },

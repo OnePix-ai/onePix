@@ -96,7 +96,7 @@ export const creationExecutionInputsSchema = z.object({
 export type CreationExecutionInputsV1=z.infer<typeof creationExecutionInputsSchema>;
 
 export const creationTurnSchema = z.object({
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   task_session_id: taskSessionIdSchema,
   scope: z.enum(["global", "project"]),
   project_id: projectIdSchema.optional(),
@@ -145,7 +145,7 @@ export const creationTurnSchema = z.object({
 });
 
 const decisionFields = {
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   assistant_message: text(16_384),
 };
 
@@ -182,13 +182,13 @@ export const creationDecisionSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
-export type CreationTurnV1 = z.infer<typeof creationTurnSchema>;
-export type CreationDecisionV1 = z.infer<typeof creationDecisionSchema>;
+export type CreationTurnV2 = z.infer<typeof creationTurnSchema>;
+export type CreationDecisionV2 = z.infer<typeof creationDecisionSchema>;
 
-export function parseCreationTurn(value: unknown): CreationTurnV1 {
+export function parseCreationTurn(value: unknown): CreationTurnV2 {
   return creationTurnSchema.parse(jsonSnapshot(value, 2 * 1024 * 1024));
 }
 
-export function parseCreationDecision(value: unknown): CreationDecisionV1 {
+export function parseCreationDecision(value: unknown): CreationDecisionV2 {
   return creationDecisionSchema.parse(jsonSnapshot(value, 1024 * 1024));
 }

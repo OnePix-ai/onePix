@@ -1,4 +1,4 @@
-import {canonicalCreationValue,productionPhasePolicySchema,productionPhaseResultSchema,productionPhaseTargetSealSchema,productionPhaseTargets,type CreationStateV1} from "@onepix/application";
+import {canonicalCreationValue,productionPhasePolicySchema,productionPhaseResultSchema,productionPhaseTargetSealSchema,productionPhaseTargets,type CreationStateV2} from "@onepix/application";
 import type {FilePipelineRunCompositionStore,TaskResourceStore} from "@onepix/persistence";
 import type {CreationResourceExecution} from "../task-session/creation-runner-factory.js";
 import type {DesktopCreationCompositionAuthority} from "../media/creation-composition-authority.js";
@@ -7,7 +7,7 @@ const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationV
 /** Read the immutable original phase authorization; neither current targets nor new action names expand it. */
 export class DesktopCreationRepairScope {
  constructor(readonly options:{owners:Pick<FilePipelineRunCompositionStore,"get">;resources:Pick<TaskResourceStore,"resolve">;authority:Pick<DesktopCreationCompositionAuthority,"resolveProducerOwner">}){}
- async resolve(owned:CreationResourceExecution,state:CreationStateV1,signal:AbortSignal){
+ async resolve(owned:CreationResourceExecution,state:CreationStateV2,signal:AbortSignal){
   signal.throwIfAborted();await owned.revalidate();
   const phase=state.production_phase,checkpoint=phase?.checkpoint,operation=state.operations.find(row=>row.id===phase?.proof.pipeline_operation_id);
   if(!phase||!checkpoint||!operation||operation.status!=="succeeded"||operation.cancel_requested_at||state.session.task_session_id!==owned.task_session_id||state.document.id!==owned.original.document.id)throw Error("repair_original_phase_missing");

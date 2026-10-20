@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {test,expect} from "@playwright/test";
 import {randomUUID,createHash} from "node:crypto";
 import {mkdir,readFile,writeFile,stat} from "node:fs/promises";
@@ -44,7 +45,7 @@ test("fresh current-form Main and Utility admit actual three-source setup before
    if(selected?.status==="failed")throw Error(`Actual operation failed before intentional stop: ${JSON.stringify(selected)}`);
    return false;
   },{timeout:420000,intervals:[1000,3000]}).toBe(true),model.failure.then(error=>{throw error;})]);
-  const selected=detail!.runs.find(run=>run.selected)!;expect(detail!.project_id).toBe(registered.project_id);expect(model.imports.size).toBe(3);expect(model.adopted.size).toBe(3);expect(detail!.creation_document?.shots).toHaveLength(3);expect(detail!.creation_document?.brief.output.duration_frames).toBe(3);
+  const selected=detail!.runs.find(run=>run.selected)!;expect(detail!.project_id).toBe(registered.project_id);expect(model.imports.size).toBe(3);expect(model.adopted.size).toBe(3);expect(requireVideoCreationDocument(detail!.creation_document!)?.shots).toHaveLength(3);expect(requireVideoCreationDocument(detail!.creation_document!).brief.output.duration_frames).toBe(3);
   const rows=await observations(diagnosticPath);expect(rows).toContainEqual(expect.objectContaining({task_id:selected.task_id,stage:"composition.admit",status:"started"}));expect(rows).toContainEqual(expect.objectContaining({task_id:selected.task_id,stage:"composition.admit",status:"completed"}));expect(rows).toContainEqual(expect.objectContaining({task_id:selected.task_id,stage:"composition.reconcile",status:"failed",intentional_test_stop:true}));expect(rows.filter(row=>row.stage==="composition.admit"&&row.status==="failed")).toHaveLength(0);
   const tasksRoot=join(entry.profile,"home/.onepix/runtime-v1/data/tasks"),checkpoint=await new FsCheckpointStore(tasksRoot).load(selected.task_id),actualRun=await new FsTaskStore(tasksRoot).loadRun(selected.task_id);expect(checkpoint).toMatchObject({completed_stage:"setup_environment",next_stage:"post_production"});
   const context=creationCompositionContextSchema.parse(checkpoint!.context);expect(context.admitted).toBe(true);expect(actualRun?.status).toBe("failed");

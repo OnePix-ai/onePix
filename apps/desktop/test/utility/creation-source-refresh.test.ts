@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { loadCurrentScriptToVideoSkill } from "../../../../tests/support/current-planning-skill.js";
 import {tmpdir} from "node:os";
 import {NativeSourceClient} from "../../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
@@ -51,8 +52,8 @@ it.each(["changes","replacement","snapshot-corrupt"] as const)("refreshes %s wit
    if(turnIndex===5){const grant=await authority.viewGrant(id);await authority.updateGrant(id,grant.revision,[],false,true);await rename(globalRoot,join(root,"offline"));readsAtRevocation=sourceReads;}
    const input=turnIndex>=2?{schema_version:1,adoption_id:adoptionId,expected_revision:turnIndex-2}:turnIndex===0?{schema_version:1,root_id:"root_global",operation:"import",path:"candidate.png",expected_sha256:sourceDigest}:{schema_version:1,import_operation_id:importId};
    const tool={id:turnIndex>=2?"creation.source.refresh":turnIndex===0?"workspace.import":"creation.source.adopt",version:"1.0.0"};
-   if(turnIndex++<6)return {schema_version:1,type:"command",tool,input,assistant_message:"Use the observed local source"};
-   return {schema_version:1,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
+   if(turnIndex++<6)return {schema_version:2,type:"command",tool,input,assistant_message:"Use the observed local source"};
+   return {schema_version:2,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
   }});
   const skill=await loadCurrentScriptToVideoSkill();
   const runner=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{
@@ -62,7 +63,7 @@ it.each(["changes","replacement","snapshot-corrupt"] as const)("refreshes %s wit
   entry.controller.dependencies.runners=runner;
   await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:"Use candidate.png in this work"});
   await entry.controller.continue({task_session_id:id,continuation_id:"source_run",model_call_limit:8,tool_call_limit:8,signal});
-  const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await entry.journal.visit(id,event=>events.push(event));
+  const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>events.push(event));
   const observations=events.filter(event=>event.payload.type==="action.observation").map(event=>(event.payload as Extract<typeof event.payload,{type:"action.observation"}>));
   expect(observations[0]).toMatchObject({status:"succeeded",output:{status:"committed",resource:{digest:sourceDigest}}});
   expect(observations[1],"The real imported ResourceRef needs a host adoption receipt, not an invented producer").toMatchObject({status:"succeeded",output:{schema_version:1,artifact:{kind:"image",digest:sourceDigest},origin:{workspace_adoption:{id:expect.any(String),receipt_digest:expect.any(String)}}}});
@@ -83,10 +84,10 @@ it.each(["changes","replacement","snapshot-corrupt"] as const)("refreshes %s wit
   await entry.controller.send({task_session_id:id,event_id:"inspect_saved_sources",text:"Report the saved source status without reading the external directory."});
   await entry.controller.continue({task_session_id:id,continuation_id:"fresh_saved_source_turn",model_call_limit:2,tool_call_limit:1,signal});
   if(scenario==="snapshot-corrupt"){
-   const state=(await entry.sessions.get(id))!,document=structuredClone(state.document);document.revision++;document.brief.output.duration_frames=30;
+   const state=(await entry.sessions.get(id))!,document=structuredClone(state.document);document.revision++;requireVideoCreationDocument(document).brief.output.duration_frames=30;
    document.artifacts=[{id:"selected_source",revision:0,kind:"image",digest:adopted.artifact.digest,dependencies:[],content:adopted.artifact}];
-   document.shots=[{id:"shot_selected",intent:"Use the proven retained source",duration_frames:30,candidates:[{id:"selected_source",revision:0}],selected_visual:{id:"selected_source",revision:0},locked:{visual:false,duration:false,caption:false}}];
-   document.timeline={clips:[{id:"selected_clip",shot_id:"shot_selected",artifact:{id:"selected_source",revision:0},start_frame:0,duration_frames:30,source_in_frame:0}]};
+   requireVideoCreationDocument(document).shots=[{id:"shot_selected",intent:"Use the proven retained source",duration_frames:30,candidates:[{id:"selected_source",revision:0}],selected_visual:{id:"selected_source",revision:0},locked:{visual:false,duration:false,caption:false}}];
+   requireVideoCreationDocument(document).timeline={clips:[{id:"selected_clip",shot_id:"shot_selected",artifact:{id:"selected_source",revision:0},start_frame:0,duration_frames:30,source_in_frame:0}]};
    await entry.sessions.reviseDocument({task_session_id:id,operation_id:"select_proven_retained_source",expected_revision:state.revision,document});
   }
   const detail=await service.get({schema_version:1,task_session_id:id});

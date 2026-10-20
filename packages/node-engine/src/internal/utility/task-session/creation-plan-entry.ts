@@ -1,7 +1,7 @@
 import {originalCreationAnalysisScope} from "./creation-analysis-authority.js";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { agentApprovalDecisionV1Schema, type AgentApprovalDecisionV1, type AgentSessionV1, type AgentPlanBundleV1, type CreationPlanInput, type CreationPlanningAttemptV1, type CreationAdmissionV1 } from "@onepix/agent-contracts";
+import { agentApprovalDecisionV1Schema, type AgentApprovalDecisionV1, type AgentSessionV1, type AgentPlanBundleV1, type CreationPlanInput, type CreationPlanningAttemptV2, type CreationAdmissionV2 } from "@onepix/agent-contracts";
 import { canonicalJson, parseAgentExecutionRequest, reduceAgentSession } from "@onepix/agent-planning";
 import { pipelineRequestSchema, taskSessionSchema, type TaskId, type TaskSessionId } from "@onepix/domain";
 import type { AgentUtilitySessionRepository } from "../agent/service.js";
@@ -25,8 +25,8 @@ export interface DesktopCreationPlanEntryDependencies {
   };
   delegate: Pick<DesktopAgentExecutionStartPort, "start">;
   batch: {
-    lookup(admission: CreationAdmissionV1): Promise<unknown>;
-    cancel(admission: CreationAdmissionV1): Promise<unknown>;
+    lookup(admission: CreationAdmissionV2): Promise<unknown>;
+    cancel(admission: CreationAdmissionV2): Promise<unknown>;
   };
 }
 /** Existing planning metadata remains inspectable; only the shared operation owner may start media. */
@@ -35,7 +35,7 @@ export class DesktopCreationPlanEntry {
   readonly #prepared = new Map<string, {
     input: CreationPlanInput;
     session: AgentSessionV1;
-    origin?: CreationPlanningAttemptV1;
+    origin?: CreationPlanningAttemptV2;
   }>();
   constructor(dependencies: DesktopCreationPlanEntryDependencies) {
     this.dependencies = dependencies;

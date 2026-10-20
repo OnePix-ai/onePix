@@ -19,7 +19,7 @@ import { PNG } from "pngjs";
 import { open, mkdir, writeFile, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createStandardInput, createAssetBasedInput, assetBasedInputSchema, DefaultTaskCoordinator, selectedCompositionArtifacts } from "@onepix/application";
-import { artifactRefSchema, creationDocumentSchema, pipelineRequestSchema, templateBundleRefSchema } from "@onepix/domain";
+import { artifactRefSchema, videoCreationDocumentSchema, pipelineRequestSchema, templateBundleRefSchema } from "@onepix/domain";
 import { FsBatchSummaryStore, FileAgentSessionStore, FileTaskSessionStore, FsEventStore, FileProducerCheckpointStore, FsArtifactStore, FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, TaskResourceStore, FileCreationAdmissionStore, FileCreationSessionStore, FilePipelineRunCompositionStore, FileCompositionExecutionStore } from "@onepix/persistence";
 import { PipelineRunner, assetBasedContextSchema } from "@onepix/pipelines";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
@@ -228,7 +228,7 @@ export async function runFullPipelineFixture(options: { resourcesRoot: string; m
       if (!session || !admission) throw Error("repair_original_session_missing");
       const callsBefore = { textCalls, visionCalls }, originalWorkDigest = compositionDigest(owner.document);
       const replacement = owner.document.shots[1]!.selected_visual;
-      const revised = creationDocumentSchema.parse({ ...owner.document, id: session.document.id, revision: session.document.revision + 1,
+      const revised = videoCreationDocumentSchema.parse({ ...owner.document, id: session.document.id, revision: session.document.revision + 1,
         artifacts: [...session.document.artifacts.filter(item => !owner.document.artifacts.some(source => source.id === item.id)), ...owner.document.artifacts],
         shots: owner.document.shots.map((shot, index) => index ? shot : { ...shot, candidates: [...shot.candidates, replacement], selected_visual: replacement, visual_motion: { kind: "native_video" } }),
         timeline: { clips: owner.document.timeline.clips.map((clip, index) => index ? clip : { ...clip, artifact: replacement }) },

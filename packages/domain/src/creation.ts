@@ -1,3 +1,6 @@
+import {assetPreparationPlanSchema} from "./production-assets.js";
+import {episodeProductionSchema,shotPerformanceSchema} from "./episode-production.js";
+import {resourceRefSchema} from "./media-ref.js";
 import { z } from "zod";
 import { styleSelectionSchema } from "./style-assets.js";
 import { styleLayoutRecipeSchema, styleRuleOverridesSchema } from "./style-profile.js";
@@ -85,6 +88,7 @@ export const creationShotRecipeSchema = z.object({
 }).strict();
 export const creationShotNarrationSchema=z.object({schema_version:z.literal(1),parts:z.array(z.string().min(1).max(20000)).max(5)}).strict();
 const shotSchema = z.object({
+  performance:shotPerformanceSchema.optional(),
   narration: creationShotNarrationSchema.optional(),
   continuity: creationShotContinuitySchema.optional(),
   recipe: creationShotRecipeSchema.optional(),
@@ -103,37 +107,21 @@ const shotSchema = z.object({
     caption: z.boolean(),
   }).strict(),
 }).strict();
-const documentShape = z.object({
-  continuity: creationContinuitySchema.optional(),
-  schema_version: z.literal(1),
-  id: identity,
-  revision: safeFrame,
-  brief: z.object({
-    title: z.string(),
-    objective: z.string(),
-    language: z.string().min(1),
-    output: outputSpecSchema,
-  }).strict(),
-  shots: z.array(shotSchema),
-  artifacts: z.array(artifactSchema),
-  timeline: z.object({
-    clips: z.array(z.object({ ...clipFields, shot_id: identity }).strict()),
-    transitions: z.array(creationTransitionSchema).optional(),
-  }).strict(),
-  audio_tracks: z.array(creationAudioTrackSchema),
-  resource_bindings: z.array(z.object({
-    ref: resourceRevisionRefSchema,
-    target_shot_id: identity.optional(),
-    dependencies: z.array(resourceRevisionRefSchema).max(64).optional(),
-  }).strict()),
-  style_selection: styleSelectionSchema.optional(),
+export const creationResourceBindingsSchema=z.array(z.object({ref:resourceRevisionRefSchema,target_shot_id:identity.optional(),dependencies:z.array(resourceRevisionRefSchema).max(64).optional()}).strict());
+export const creationCommonBriefSchema=z.object({title:z.string(),objective:z.string(),language:z.string().min(1)}).strict();
+export const creationCommonWorkSchema=z.object({schema_version:z.literal(2),id:identity,revision:safeFrame,brief:creationCommonBriefSchema,artifacts:z.array(artifactSchema),resource_bindings:creationResourceBindingsSchema,style_selection:styleSelectionSchema.optional()}).strict();
+const documentShape=creationCommonWorkSchema.extend({
+ work_kind:z.literal("video"),continuity:creationContinuitySchema.optional(),production:episodeProductionSchema.optional(),
+ brief:creationCommonBriefSchema.extend({output:outputSpecSchema}).strict(),shots:z.array(shotSchema),
+ timeline:z.object({clips:z.array(z.object({...clipFields,shot_id:identity}).strict()),transitions:z.array(creationTransitionSchema).optional()}).strict(),
+ audio_tracks:z.array(creationAudioTrackSchema),
 }).strict();
 
 function refKey(ref: CreationArtifactRevisionRef): string {
   return JSON.stringify([ref.id, ref.revision]);
 }
 
-export const creationDocumentSchema = documentShape.superRefine((doc, ctx) => {
+export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) => {
   const issue = (message: string) => ctx.addIssue({ code: "custom", message });
   const unique = (ids: string[], label: string) => {
     if (new Set(ids).size !== ids.length) {
@@ -348,13 +336,33 @@ export const creationDocumentSchema = documentShape.superRefine((doc, ctx) => {
     }
   }
 });
-export type CreationDocumentV1 = z.infer<typeof creationDocumentSchema>;
+export type VideoCreationDocumentV2=z.infer<typeof videoCreationDocumentSchema>;
+function commonArtifactIssues(doc:z.infer<typeof creationCommonWorkSchema>,ctx:z.RefinementCtx){
+ const keys=new Set<string>(),states=new Map<string,number>(),byKey=new Map(doc.artifacts.map(artifact=>[refKey(artifact),artifact]));
+ const issue=()=>ctx.addIssue({code:"custom",message:"creation_common_artifact_invalid"});
+ for(const artifact of doc.artifacts){const key=refKey(artifact);if(keys.has(key))issue();keys.add(key);if(artifact.kind!=="text"&&(artifact.content.kind!==artifact.kind||artifact.content.digest!==artifact.digest))issue();for(const dep of artifact.dependencies)if(!byKey.has(refKey(dep)))issue();}
+ for(const root of keys){const stack:{key:string;exit:boolean}[]=[{key:root,exit:false}];while(stack.length){const current=stack.pop()!;if(current.exit){states.set(current.key,2);continue;}if(states.get(current.key)===2)continue;if(states.get(current.key)===1){issue();continue;}states.set(current.key,1);stack.push({key:current.key,exit:true});for(const dep of byKey.get(current.key)?.dependencies??[])stack.push({key:refKey(dep),exit:false});}}
+ if(doc.resource_bindings.some(binding=>binding.target_shot_id!==undefined))ctx.addIssue({code:"custom",message:"nonvideo_work_has_no_shot_target"});
+}
+export const assetPreparationDocumentSchema=creationCommonWorkSchema.extend({work_kind:z.literal("asset_preparation"),preparation:assetPreparationPlanSchema.optional(),packages:z.array(resourceRefSchema).max(64)}).strict().superRefine(commonArtifactIssues);
+export const seriesCreationDocumentSchema=creationCommonWorkSchema.extend({work_kind:z.literal("series"),series:z.object({manifest:resourceRefSchema.optional(),plan:resourceRefSchema.optional(),run:resourceRefSchema.optional(),delivery:resourceRefSchema.optional()}).strict()}).strict().superRefine(commonArtifactIssues);
+export const creationDocumentSchema=z.discriminatedUnion("work_kind",[videoCreationDocumentSchema,assetPreparationDocumentSchema,seriesCreationDocumentSchema]);
+export type AssetPreparationDocumentV2=z.infer<typeof assetPreparationDocumentSchema>;
+export type SeriesCreationDocumentV2=z.infer<typeof seriesCreationDocumentSchema>;
+export type CreationDocumentV2=z.infer<typeof creationDocumentSchema>;
+export function creationApplicableStages(kind:CreationDocumentV2["work_kind"]):readonly ("brief"|"research"|"script"|"storyboard"|"assets"|"rough_cut"|"final")[]{return kind==="asset_preparation"?["brief","storyboard","final"]:["brief","research","script","storyboard","assets","rough_cut","final"];}
+
 
 /** Derived source metadata; authority and immutable snapshot verification remain with their original owners. */
 export const creationSourceLinkViewSchema=z.object({adoption_id:z.string().regex(/^adoption_[a-f0-9]{26}$/u),path:z.string().min(1).max(4096),original_path:z.string().max(4096).optional(),status:z.enum(["not-refreshed","unchanged","changed","missing","unresolved","permission-revoked","snapshot-unavailable"]),refresh_revision:z.number().int().safe().min(0),checked_at:z.iso.datetime({offset:true}).optional(),affected_shots:z.array(z.string().min(1).max(128)).max(256),artifact:artifactRefSchema.optional(),snapshot_status:z.enum(["retained","unavailable"])}).strict();
 export type CreationSourceLinkView=z.infer<typeof creationSourceLinkViewSchema>;
 
 /** A locked narration clip protects each shot whose authored interval it overlaps. */
-export function lockedNarrationShotIds(document:CreationDocumentV1):readonly string[]{
+export function lockedNarrationShotIds(document:VideoCreationDocumentV2):readonly string[]{
  return document.timeline.clips.filter(shot=>document.audio_tracks.some(track=>track.role==="narration"&&track.locked&&track.clips.some(audio=>audio.start_frame<shot.start_frame+shot.duration_frames&&shot.start_frame<audio.start_frame+audio.duration_frames))).map(clip=>clip.shot_id);
+}
+
+/** Explicit boundary for consumers whose contract is a video timeline. */
+export function requireVideoCreationDocument(document:CreationDocumentV2|undefined):VideoCreationDocumentV2 {
+ if(!document||document.work_kind!=="video")throw Error("video_creation_document_required");return document;
 }

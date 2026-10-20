@@ -1,5 +1,5 @@
 import type { CreationCompositionAdmission } from "@onepix/application";
-import type { CreationDocumentV1 } from "@onepix/domain";
+import type { VideoCreationDocumentV2 } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
 import { mediaLimits } from "@onepix/media";
 import { compositionDigest } from "./creation-composition-authority.js";
@@ -8,7 +8,7 @@ import { compositionDigest } from "./creation-composition-authority.js";
 // supplies its own title on each selected shot; captions always come from current work.
 const policy = Object.freeze({ id: "creation-style-v2", title: "verified_recipe_or_first_visual_shot", caption: "current_work", layout: "verified_recipe_or_automatic" });
 
-export function creationSceneText(document: CreationDocumentV1, shot: CreationDocumentV1["shots"][number]) {
+export function creationSceneText(document: VideoCreationDocumentV2, shot: VideoCreationDocumentV2["shots"][number]) {
   const first = document.timeline.clips[0]?.shot_id;
   const title = (shot.recipe?.title ?? (first === shot.id ? document.brief.title : "")) || null;
   const caption = shot.caption || null;

@@ -46,8 +46,8 @@ const ownerNamespaces = new Set([
   "style-preview-operations-v1",
 ]);
 const aggregateNamespaces = new Set([
-  "creation-task-admissions-v1",
-  "creation-sessions-v1",
+  "creation-task-admissions-v1", "creation-task-admissions-v2",
+  "creation-sessions-v1", "creation-sessions-v2",
   "managed-library-document-projections",
   "producer-final-checkpoints-v1",
   "task-sessions",

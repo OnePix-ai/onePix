@@ -1,4 +1,4 @@
-import type { ArtifactRef, CreationDocumentV1, RelativeArtifactPath, ResourceRef, ResourceRevisionRef, TaskId } from "@onepix/domain";
+import type { ArtifactRef, VideoCreationDocumentV2, RelativeArtifactPath, ResourceRef, ResourceRevisionRef, TaskId } from "@onepix/domain";
 import type { NormalizedProbe } from "@onepix/media";
 import type { FinalProductionTimingV1, JsonObject } from "@onepix/application";
 /** Original full pipeline invokes this within its current run, never another coordinator task. */
@@ -8,7 +8,7 @@ export interface FullPipelineCompositionRequest {
   readonly task_id: TaskId;
   readonly pipeline_id: "standard" | "asset-based";
   readonly context: unknown;
-  readonly document: CreationDocumentV1;
+  readonly document: VideoCreationDocumentV2;
 }
 export interface FullPipelineCompositionPublication {
   readonly style_effects?:import("@onepix/application").StyleLocalEffectsReport;
@@ -24,8 +24,8 @@ export interface FullPipelineCompositionPort {
   /** Read-only original-source measurement; the host owns the retained receipt and new-work authority. */
   resolveFinalTiming?(request: { readonly task_id: string; readonly pipeline_id: "standard"; readonly context: JsonObject }, signal: AbortSignal): Promise<FinalProductionTimingV1 | undefined>;
   recordStyleExecution?(request: { readonly task_id: TaskId; readonly shot_id: string; readonly plan_digest: string; readonly request_kind: "image" | "video" | "workflow"; readonly request: unknown; readonly artifact: ArtifactRef;readonly publication:{readonly path:RelativeArtifactPath;readonly size:number} }, signal: AbortSignal): Promise<ResourceRef>;
-  resolveStylePlan?(request: { readonly task_id: TaskId; readonly pipeline_id: "standard" | "asset-based"; readonly context: unknown; readonly shots: readonly { readonly id: string; readonly kind: "image" | "video" | "graphic"; readonly existing: boolean; readonly locked: boolean; readonly visual_motion?: import("@onepix/domain").CreationDocumentV1["shots"][number]["visual_motion"] }[] }, signal: AbortSignal): Promise<import("@onepix/application").ResolvedStylePlanV1>;
-  prepare?(taskId: TaskId, signal: AbortSignal): Promise<{ readonly style: ResourceRevisionRef; readonly recipes?: readonly { readonly target_shot_id: string | null; readonly recipe: NonNullable<CreationDocumentV1["shots"][number]["recipe"]> }[] }>;
+  resolveStylePlan?(request: { readonly task_id: TaskId; readonly pipeline_id: "standard" | "asset-based"; readonly context: unknown; readonly shots: readonly { readonly id: string; readonly kind: "image" | "video" | "graphic"; readonly existing: boolean; readonly locked: boolean; readonly visual_motion?: import("@onepix/domain").VideoCreationDocumentV2["shots"][number]["visual_motion"] }[] }, signal: AbortSignal): Promise<import("@onepix/application").ResolvedStylePlanV1>;
+  prepare?(taskId: TaskId, signal: AbortSignal): Promise<{ readonly style: ResourceRevisionRef; readonly recipes?: readonly { readonly target_shot_id: string | null; readonly recipe: NonNullable<VideoCreationDocumentV2["shots"][number]["recipe"]> }[] }>;
   materialize?(request: FullPipelineMaterializeRequest, signal: AbortSignal): Promise<FullPipelineMaterializedSource>;
   /** Read the original terminal owner and receipt; this must never admit or render. */
   verifyPublication?(request: Omit<FullPipelineCompositionRequest, "context"> & { readonly publication: FullPipelineCompositionPublication }, signal: AbortSignal): Promise<void>;

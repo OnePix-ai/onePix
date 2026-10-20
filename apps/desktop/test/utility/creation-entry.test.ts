@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {createHash,randomUUID} from "node:crypto";
 import {creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {canonicalCreationValue} from "@onepix/application";
@@ -672,7 +673,7 @@ it("settles the original typed transcription receipt across restart without comp
   });
   expect(state.document.revision).toBe(0);
   expect(state.session.phase).not.toBe("completed");
-  expect(state.document.timeline.clips).toEqual([]);
+  expect(requireVideoCreationDocument(state.document).timeline.clips).toEqual([]);
   expect(state.document.artifacts).toEqual([]);
   await new entry.DesktopCreationEntry(dependencies).start(task_id, request);
   expect(starts).toBe(1);
@@ -808,7 +809,7 @@ it("refuses authentic admission against standalone completion without artifact o
  const root=await mkdtemp(join(tmpdir(),"desktop-completed-no-verifier-"));roots.push(root);
  const {creationAdmissionSchema}=await import("@onepix/agent-contracts"),{creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
  const document=creationFixture(),task_id="task_no_verifier";
- const raw=creationAdmissionSchema.parse({schema_version:1,operation_id:"original",task_id,task_session_id:`task_session_${"s".repeat(26)}`,scope:"global",document,input_revision:document.revision,resource_catalog_revision:0,request:{schema_version:1,pipeline_id:"creation.compose",pipeline_version:"1.0.0",input:{}},resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},estimated_cost:{kind:"known",microunits:0},source:{kind:"direct"},input_digest:"a".repeat(64),identity_digest:"b".repeat(64),admitted_at:"2026-09-08T00:00:00Z",intent_journal_revision:null});
+ const raw=creationAdmissionSchema.parse({schema_version:2,operation_id:"original",task_id,task_session_id:`task_session_${"s".repeat(26)}`,scope:"global",document,input_revision:document.revision,resource_catalog_revision:0,request:{schema_version:1,pipeline_id:"creation.compose",pipeline_version:"1.0.0",input:{}},resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},estimated_cost:{kind:"known",microunits:0},source:{kind:"direct"},input_digest:"a".repeat(64),identity_digest:"b".repeat(64),admitted_at:"2026-09-08T00:00:00Z",intent_journal_revision:null});
  const input_digest=createHash("sha256").update(canonicalCreationValue(raw.request)).digest("hex"),pinned={...raw,input_digest},admission=creationAdmissionSchema.parse({...pinned,identity_digest:createHash("sha256").update(canonicalCreationValue(creationAdmissionIdentity(pinned))).digest("hex")});
  const forbidden=()=>{throw Error("No fallback authority");};
  const current=new entry.DesktopCreationEntry({root,clock:{now:()=>new Date("2026-09-08T00:00:00Z")},metadata:new FileTaskSessionStore(root),workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>({schema_version:1,task_id,pipeline_id:"creation.compose",pipeline_version:"1.0.0",provider_invocation_scope:"direct",status:"completed",created_at:"2026-09-08T00:00:00Z",updated_at:"2026-09-08T00:00:00Z"}),loadMetadata:async()=>forbidden()},events:{read:async()=>[{schema_version:1,task_id,journal_sequence:0,kind:"pipeline",event:{schema_version:1,sequence:0,timestamp:"2026-09-08T00:00:00Z",type:"pipeline.completed",output:{claimed:"done"}}}]},artifacts:{list:async()=>forbidden(),get:async()=>forbidden()},snapshots:{retainForTasks:async()=>forbidden()},kernel:{startWithAcceptance:()=>forbidden(),cancel:async()=>forbidden()}});

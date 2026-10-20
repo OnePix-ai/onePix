@@ -1,5 +1,5 @@
 import { canonicalCreationValue, type PipelineAuthoring } from "@onepix/application";
-import type { ArtifactRef, CreationDocumentV1, OutputSpecV1, ResourceRef } from "@onepix/domain";
+import type { ArtifactRef, VideoCreationDocumentV2, OutputSpecV1, ResourceRef } from "@onepix/domain";
 import type { NormalizedProbe } from "@onepix/media";
 import type { FullPipelineCompositionPort } from "./full-pipeline-composition.js";
 type Inventory = { readonly operation: string; readonly artifact: ArtifactRef; readonly probe?: NormalizedProbe | undefined; readonly source_receipt?: ResourceRef | undefined; readonly effect_source?: ResourceRef | undefined };
@@ -21,7 +21,7 @@ export async function materializePipelineEffects(context: { task_id: string; inp
 export function authoredEffects(authoring: PipelineAuthoring | undefined, output: OutputSpecV1, inventory: readonly Inventory[]) {
   const items = inventory.filter(item => item.operation === "effect"), sources = selectedEffectSources(authoring);
   if (items.length !== sources.length) throw Error("Effect source inventory does not match authored inputs");
-  const artifacts: CreationDocumentV1["artifacts"] = [];
+  const artifacts: VideoCreationDocumentV2["artifacts"] = [];
   const selected = new Map<string, { ref: { id: string; revision: number }; frames: number }>();
   for (const [index, source] of sources.entries()) {
     const matches = items.filter(item => canonicalCreationValue(item.effect_source) === canonicalCreationValue(source));
@@ -31,7 +31,7 @@ export function authoredEffects(authoring: PipelineAuthoring | undefined, output
     artifacts.push({ ...ref, kind: "audio", digest: item.artifact.digest, content: item.artifact, dependencies: [] });
     selected.set(canonicalCreationValue(source), { ref, frames: Math.floor(item.probe.format.duration * output.fps.numerator / output.fps.denominator) });
   }
-  const tracks: CreationDocumentV1["audio_tracks"] = (authoring?.effect_tracks ?? []).map(track => ({ id: track.id, role: "effect", locked: track.locked, clips: track.clips.map(clip => {
+  const tracks: VideoCreationDocumentV2["audio_tracks"] = (authoring?.effect_tracks ?? []).map(track => ({ id: track.id, role: "effect", locked: track.locked, clips: track.clips.map(clip => {
     const source = selected.get(canonicalCreationValue(clip.source))!;
     if (clip.source_in_frame + clip.duration_frames > source.frames || clip.start_frame + clip.duration_frames > output.duration_frames) throw Error("Effect trim exceeds its original source or output clock");
     return { id: clip.id, artifact: source.ref, start_frame: clip.start_frame, duration_frames: clip.duration_frames, source_in_frame: clip.source_in_frame, gain: clip.gain };

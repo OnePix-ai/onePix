@@ -127,7 +127,7 @@ describe("TaskSessionRoute", () => {
   function roughCutWaiting(): TaskSessionDetailViewV1 {
     return {...detail(), phase:"running", agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},
       runs:[{task_id:"task_original_phase",ordinal:1,selected:true,status:"awaiting_review",artifact_available:false,updated_at:"2026-09-02T00:00:02.000Z"}],
-      creation:{schema_version:1,task_session_id:ID,creation_id:"work_original",aggregate_revision:7,document_revision:3,current_stage:"rough_cut",current_mode:"interactive",phase:"awaiting_review",recoverable_status:{code:"awaiting_stage_review",label:"Stage review required"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0},pending_review:{id:"original_phase",stage:"rough_cut",document_revision:3,artifacts:{items:[],offset:0,total_count:0}}}};
+      creation:{schema_version:2,task_session_id:ID,creation_id:"work_original",aggregate_revision:7,document_revision:3,current_stage:"rough_cut",current_mode:"interactive",phase:"awaiting_review",recoverable_status:{code:"awaiting_stage_review",label:"Stage review required"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0},pending_review:{id:"original_phase",stage:"rough_cut",document_revision:3,artifacts:{items:[],offset:0,total_count:0}}}};
   }
   it("permits ordinary maintenance at the original rough-cut review without generating or confirming",async()=>{
     const current=roughCutWaiting(), h=renderRoute(vi.fn(),current);
@@ -227,8 +227,8 @@ describe("TaskSessionRoute", () => {
     const current = detail();
     current.conversation = [];
     current.runs = [{ task_id: `task_${"a".repeat(26)}`, ordinal: 1, selected: true, artifact_available: true, status: "completed", updated_at: current.updated_at }];
-    current.creation = { schema_version: 1, task_session_id: ID, creation_id: "work_completed", aggregate_revision: 7, document_revision: 1, current_stage: "final", current_mode: "plan_review", phase: "completed", recoverable_status: { code: "completed", label: "Creation completed" }, artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } };
-    current.creation_document = { id: "work_completed", schema_version: 1, revision: 1, shots: [], audio_tracks: [], artifacts: [], timeline: { clips: [] }, resource_bindings: [], brief: { title: "Completed", objective: "Completed", language: "zh-CN", output: { schema_version: 1, width: 1080, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: 1, duration_tolerance_frames: 0 } } };
+    current.creation = { schema_version: 2, task_session_id: ID, creation_id: "work_completed", aggregate_revision: 7, document_revision: 1, current_stage: "final", current_mode: "plan_review", phase: "completed", recoverable_status: { code: "completed", label: "Creation completed" }, artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } };
+    current.creation_document = { id: "work_completed", schema_version: 2, work_kind: "video", revision: 1, shots: [], audio_tracks: [], artifacts: [], timeline: { clips: [] }, resource_bindings: [], brief: { title: "Completed", objective: "Completed", language: "zh-CN", output: { schema_version: 1, width: 1080, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: 1, duration_tolerance_frames: 0 } } };
     renderRoute(vi.fn(), current);
     await screen.findByRole("textbox", {name:"对话消息"});
     expect(screen.queryByText("继续修改", {exact:true})).toBeNull();
@@ -237,7 +237,7 @@ describe("TaskSessionRoute", () => {
   });
 
   it("uses the one existing model control and sends its saved choice as a new creation intent",async()=>{
-    const current={...detail(),agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation:{schema_version:1 as const,task_session_id:ID,creation_id:"work_current",aggregate_revision:7,document_revision:1,current_stage:"brief" as const,current_mode:"interactive" as const,phase:"working" as const,recoverable_status:{code:"ready_to_continue" as const,label:"Ready to continue" as const},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}};
+    const current={...detail(),agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation:{schema_version:2 as const,task_session_id:ID,creation_id:"work_current",aggregate_revision:7,document_revision:1,current_stage:"brief" as const,current_mode:"interactive" as const,phase:"working" as const,recoverable_status:{code:"ready_to_continue" as const,label:"Ready to continue" as const},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}};
     const h=renderRoute(vi.fn(),current);
     await userEvent.click(await screen.findByRole("button",{name:"模型设置"}));
     const planning=screen.getByRole("combobox",{name:"规划"}) as HTMLSelectElement;

@@ -11,7 +11,7 @@ it.each(["complete", "result_only", "agent_only", "agent_only_changed_identity",
   try {
     const store = new persistence.FileCreationPlanningStore(root);
     const attempt = {
-      schema_version: 1 as const,
+      schema_version: 2 as const,
       operation_id: "generate_1",
       task_session_id: `task_session_${"a".repeat(26)}`,
       scope: "global" as const,
@@ -31,7 +31,7 @@ it.each(["complete", "result_only", "agent_only", "agent_only_changed_identity",
       request_digest: "b".repeat(64)
     })).rejects.toThrow("planning_identity_conflict");
     const binding = {
-      schema_version: 1 as const,
+      schema_version: 2 as const,
       attempt,
       agent_session_id: `agt_${"b".repeat(32)}`,
       bundle_digest: "b".repeat(64),
@@ -42,25 +42,25 @@ it.each(["complete", "result_only", "agent_only", "agent_only_changed_identity",
     const resultKey = `result_${createHash("sha256").update(attempt.operation_id).digest("hex")}`;
     const agentKey = `agent_${createHash("sha256").update(binding.agent_session_id).digest("hex")}`;
     if (publication === "misnamed_result") {
-      await writeAgentRecord(root, "creation-planning-v1", "wrong_result_identifier", binding);
+      await writeAgentRecord(root, "creation-planning-v2", "wrong_result_identifier", binding);
       await expect(store.getBinding(binding.agent_session_id)).rejects.toThrow("record_quarantined");
       return;
     }
     if (publication === "changed_origin") {
-      await writeAgentRecord(root, "creation-planning-v1", resultKey, { ...binding, attempt: { ...attempt, journal_revision: 3 } });
+      await writeAgentRecord(root, "creation-planning-v2", resultKey, { ...binding, attempt: { ...attempt, journal_revision: 3 } });
       await expect(store.getBinding(binding.agent_session_id)).rejects.toThrow("planning_origin_mismatch");
       expect(await store.getAttempt(attempt.operation_id)).toEqual(attempt);
       return;
     }
     if (publication === "conflicting_result") {
-      await writeAgentRecord(root, "creation-planning-v1", resultKey, binding);
-      await writeAgentRecord(root, "creation-planning-v1", agentKey, { ...binding, bundle_digest: "e".repeat(64) });
+      await writeAgentRecord(root, "creation-planning-v2", resultKey, binding);
+      await writeAgentRecord(root, "creation-planning-v2", agentKey, { ...binding, bundle_digest: "e".repeat(64) });
       await expect(store.getBinding(binding.agent_session_id)).rejects.toThrow("planning_identity_conflict");
       await expect(store.getResult(attempt.operation_id)).rejects.toThrow("planning_identity_conflict");
       return;
     }
     if (publication === "complete") await store.saveBinding(binding);
-    else await writeAgentRecord(root, "creation-planning-v1", publication === "result_only" ? resultKey : agentKey, binding);
+    else await writeAgentRecord(root, "creation-planning-v2", publication === "result_only" ? resultKey : agentKey, binding);
     const restarted = new persistence.FileCreationPlanningStore(root);
     expect(await restarted.getResult(attempt.operation_id)).toEqual(binding);
     expect(await restarted.getBinding(binding.agent_session_id)).toEqual(binding);
@@ -69,14 +69,14 @@ it.each(["complete", "result_only", "agent_only", "agent_only_changed_identity",
       const otherId = `agt_${"f".repeat(32)}`;
       const otherKey = `agent_${createHash("sha256").update(otherId).digest("hex")}`;
       await expect(restarted.saveBinding({ ...binding, agent_session_id: otherId })).rejects.toThrow("planning_identity_conflict");
-      expect(await readAgentRecord(root, "creation-planning-v1", agentKey, value => value, () => agentKey)).toEqual(binding);
-      expect(await readAgentRecord(root, "creation-planning-v1", resultKey, value => value, () => resultKey)).toBeUndefined();
-      expect(await readAgentRecord(root, "creation-planning-v1", otherKey, value => value, () => otherKey)).toBeUndefined();
+      expect(await readAgentRecord(root, "creation-planning-v2", agentKey, value => value, () => agentKey)).toEqual(binding);
+      expect(await readAgentRecord(root, "creation-planning-v2", resultKey, value => value, () => resultKey)).toBeUndefined();
+      expect(await readAgentRecord(root, "creation-planning-v2", otherKey, value => value, () => otherKey)).toBeUndefined();
       expect(await restarted.getResult(attempt.operation_id)).toEqual(binding);
     }
     await restarted.saveBinding(binding);
-    expect(await readAgentRecord(root, "creation-planning-v1", resultKey, value => value, () => resultKey)).toEqual(binding);
-    expect(await readAgentRecord(root, "creation-planning-v1", agentKey, value => value, () => agentKey)).toEqual(binding);
+    expect(await readAgentRecord(root, "creation-planning-v2", resultKey, value => value, () => resultKey)).toEqual(binding);
+    expect(await readAgentRecord(root, "creation-planning-v2", agentKey, value => value, () => agentKey)).toEqual(binding);
     await expect(restarted.saveBinding({
       ...binding,
       bundle_digest: "e".repeat(64)

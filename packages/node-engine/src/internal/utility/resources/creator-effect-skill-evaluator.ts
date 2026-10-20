@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, unwrapResource } from "@onepix/application";
-import { creationResearchImportSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, type CreationJournalEventV1 } from "@onepix/agent-contracts";
+import { creationResearchImportSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { sameResourceRevision } from "@onepix/domain";
 import { browserObservationSchema, webSearchResultPageSchema } from "@onepix/research";
 import { FileCreationModelPinStore, FileCreationResearchStore, FileSkillEvaluationTrialStore, FileWorkspaceOperationStore, FileWorkspaceOwnerStore, type SkillEvaluationTrialAdmission } from "@onepix/persistence";
@@ -11,7 +11,7 @@ import { creationModelIdentitySchema } from "../agent/runtime-factory.js";
 
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
-type Event=CreationJournalEventV1;
+type Event=CreationJournalEventV2;
 type Sources=Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
 type Pair={request:Event;decision:Event;action:Event;observation:Event};
 export interface CreatorEffectEvidencePorts {

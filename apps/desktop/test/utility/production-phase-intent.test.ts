@@ -21,7 +21,7 @@ it("consumes only a completed maintenance conversation bound to the original pen
  const run={continuation_id:"continuation",conversation_id:"maintenance"};
  h.append({type:"conversation.start",...run,binding:{outer_action:{event_id:outer.event_id,operation_id:h.parent.operation_id,digest:hash(outer)},message_event_id:user.event_id,message_sequence:user.sequence,message_digest:hash(user),state_revision:2,work_digest:hash(state.document),scope_digest:hash({scope:"global",project_id:null}),review_digest:hash(state.session.pending_review),policy_digest:hash("policy"),model_digest:h.parent.source.model_digest,phase:"awaiting_review"}},2);
  const request=h.append({type:"model.request",...run,resource_catalog:catalogFixture(0),applied_resources:[]},2);
- const decision=h.append({type:"model.decision",...run,request_event_id:request.event_id,decision:{schema_version:1,type:"reply",assistant_message:"The preview is unchanged",rolling_summary:"Answered"}},2);
+ const decision=h.append({type:"model.decision",...run,request_event_id:request.event_id,decision:{schema_version:2,type:"reply",assistant_message:"The preview is unchanged",rolling_summary:"Answered"}},2);
  h.append({type:"assistant.response",...run,decision_event_id:decision.event_id,text:"The preview is unchanged",verified_previews:[]},2);
  expect(()=>api.assertProductionPhaseIntent(h.parent as never,state as never,h.events,h.head())).toThrow("production_phase_unconsumed_intent");
  h.append({type:"conversation.finish",...run,reason:"reply"},2);

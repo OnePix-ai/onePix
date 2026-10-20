@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, readStyleDependencies, requireOwnerScope, snapshotResourceOwnerInput, unwrapResource, type ArtifactStore, type ResourceMutationContext, type ResourceOwnerRepository } from "@onepix/application";
-import { stylePreviewCaseSchema,type StylePreviewCase,artifactRefSchema, creationDocumentSchema, isoDateTimeSchema, resourceOperationIdSchema, resourceRevisionRefSchema, resourceScopeSchema, type ArtifactRecord, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
+import { stylePreviewCaseSchema,type StylePreviewCase,artifactRefSchema, videoCreationDocumentSchema, isoDateTimeSchema, resourceOperationIdSchema, resourceRevisionRefSchema, resourceScopeSchema, type ArtifactRecord, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRenderBudgetSchema, type StylePreviewTaskAdmission } from "@onepix/library-management";
 import { mediaLimits } from "@onepix/media";
 import type { FileStylePreviewTaskOwner, TaskResourceStore } from "@onepix/persistence";
@@ -84,8 +84,8 @@ export class StyleRepresentativeSceneOwner {
       ...(components.length ? { style_sources: components } : {}),
     });
     const selected = { id: "representative_source", revision: 0 };
-    const document = creationDocumentSchema.parse({
-      schema_version: 1, id: `style_preview_${admission.task_id}`, revision: 0,
+    const document = videoCreationDocumentSchema.parse({
+      schema_version: 2, work_kind: "video", id: `style_preview_${admission.task_id}`, revision: 0,
       brief: { title: sourcePolicy.title, objective: "预览此样式在固定示例场景中的表现", language: "zh-CN", output: { schema_version: 1, ...scene.output, fps: sourcePolicy.fps, duration_frames: sourcePolicy.duration_frames, duration_tolerance_frames: 0 } },
       shots: [{ id: scene.shot_id, intent: "固定示例场景", duration_frames: sourcePolicy.duration_frames, caption: sourcePolicy.caption, candidates: [selected], selected_visual: selected, locked: { visual: false, duration: false, caption: false } }],
       artifacts: [{ ...selected, kind: "image", digest: media.digest, dependencies: [], content: media }],

@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {DesktopStylePreviewCases} from "./style-preview-cases.js";
 import {CreationResourcePreparationUnavailable} from "./preparation-unavailable.js";
 import { canonicalCreationValue, resolvedStylePlanSchema, buildResolvedStylePlan, readStyleDependencies, pipelineAuthoringSchema, pipelineRunCompositionIdentitySchema, pipelineStyleChoiceSchema, resourceOwnerResult, systemStylePreparationSchema, unwrapResource, type CheckpointStore, type ResourceMutationContext, type SystemStylePreparation, type TaskStore } from "@onepix/application";
@@ -182,7 +183,7 @@ export class DesktopSystemStylePreparation {
     const neutral = (await this.options.sources.inventory.headers()).find(header => header.metadata.ref.id === "onepix-neutral.layout")?.metadata.ref;
     if (!neutral) throw Error("style_plan_neutral_layout_missing");
     await read(neutral);
-    const shots = input.shots.map(shot => ({ ...shot, locked: shot.locked || Boolean(parent?.parent.document.shots.find(original => original.id === shot.id)?.locked.visual) }));
+    const shots = input.shots.map(shot => ({ ...shot, locked: shot.locked || Boolean(parent&&requireVideoCreationDocument(parent.parent.document).shots.find(original => original.id === shot.id)?.locked.visual) }));
     const snapshot = resolvedStylePlanSchema.shape.provider_snapshot.parse(checkpoint.context.provider_snapshot);
     const plan = buildResolvedStylePlan({ task_id: input.task_id, request_digest: checkpoint.request_sha256, scope, root, selection, neutral, sources, shots, ...(snapshot ? {provider_snapshot:snapshot}:{}) }, compositionDigest);
     signal.throwIfAborted();

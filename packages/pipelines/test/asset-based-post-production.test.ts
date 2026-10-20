@@ -300,7 +300,7 @@ describe("AssetBased post-production and definition", () => {
 });
 
 it("routes the actual asset final step through common composition using selected material and independent voice", async () => {
-  let work: import("@onepix/domain").CreationDocumentV1 | undefined;
+  let work: import("@onepix/domain").VideoCreationDocumentV2 | undefined;
   const final = artifact("art_000000000000000000000000fn", "video", "f");
   const services: AssetBasedPostProductionServices = { media: { concat: async () => { throw Error("Obsolete concat"); }, mixBgm: async () => { throw Error("Obsolete mixBgm"); }, probe: async () => { throw Error("Common publication already verifies media"); } }, composition: { compose: async request => {
     work = request.document;

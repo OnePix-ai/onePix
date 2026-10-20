@@ -2,9 +2,9 @@ import { sourcePage } from "./creation-source-fixture.js";
 import { creationAppliedResourceProof } from "../src/creation-port.js";
 import { catalogFixture } from "./creation-catalog-fixture.js";
 import { describe, expect, it } from "vitest";
-import { creationJournalEventSchema, reduceCreationJournal, type CreationJournalEventV1 } from "../src/creation-journal.js";
+import { creationJournalEventSchema, reduceCreationJournal, type CreationJournalEventV2 } from "../src/creation-journal.js";
 const task = `task_session_${"a".repeat(26)}`;
-const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 1, task_session_id: task, event_id: `event:${sequence}`, sequence, timestamp: "2026-09-07T00:00:00Z", document_revision: 1, stage: "brief", payload });
+const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `event:${sequence}`, sequence, timestamp: "2026-09-07T00:00:00Z", document_revision: 1, stage: "brief", payload });
 const start = event(0, { type: "continuation.start", continuation_id: "run:1", model_call_limit: 2, tool_call_limit: 1 });
 const request = (sequence: number) => event(sequence, { type: "model.request", continuation_id: "run:1", resource_catalog: catalogFixture(4), applied_resources: [creationAppliedResourceProof(sourcePage())] });
 it("retains unlimited cumulative model and time accounting past the old call and reservation ceilings",()=>{
@@ -41,7 +41,7 @@ describe("creator journal admission", () => {
   });
   it("pins decisions to exactly one request and actions to their immutable decision", () => {
     let head = reduceCreationJournal(reduceCreationJournal(undefined, start), request(1));
-    const decision = event(2, { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 1, type: "command", assistant_message: "go", tool: { id: "test.tool", version: "1.0.0" }, input: { prompt: "original" } } });
+    const decision = event(2, { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 2, type: "command", assistant_message: "go", tool: { id: "test.tool", version: "1.0.0" }, input: { prompt: "original" } } });
     head = reduceCreationJournal(head, decision);
     expect(() => reduceCreationJournal(head, { ...decision, event_id: "again", sequence: 3 })).toThrow();
     const intent = event(3, { type: "action.intent", continuation_id: "run:1", decision_event_id: "event:2", operation_id: "op:1" });
@@ -55,12 +55,12 @@ describe("creator journal admission", () => {
     expect(head.continuation?.active_action).toBeUndefined();
   });
 });
-export type JournalTestEvent = CreationJournalEventV1;
+export type JournalTestEvent = CreationJournalEventV2;
 it("requires pinned request/action revisions and keeps the prior head detached", () => {
   const started = reduceCreationJournal(undefined, start);
   const pending = reduceCreationJournal(started, request(1));
   expect(started.continuation?.model_calls).toBe(0);
-  const reply = event(2, { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 1, type: "reply", assistant_message: "done", rolling_summary: "summary" } });
+  const reply = event(2, { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 2, type: "reply", assistant_message: "done", rolling_summary: "summary" } });
   expect(() => reduceCreationJournal(pending, { ...reply, document_revision: 2 })).toThrow();
   const decided = reduceCreationJournal(pending, reply);
   const responded = reduceCreationJournal(decided, event(3, { type: "assistant.response", continuation_id: "run:1", decision_event_id: "event:2", text: "done", verified_previews: [] }));
@@ -78,7 +78,7 @@ it("trusted cancellation retains counted history and allows a new continuation",
 });
 it("publishes a review decision's verified previews after its terminal receipt without another model call", () => {
   let head = reduceCreationJournal(reduceCreationJournal(undefined, start), request(1));
-  head = reduceCreationJournal(head, event(2, { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 1, type: "submit_review", assistant_message: "Please review", stage: "brief", document_revision: 1, artifacts: [], summary: "Brief ready" } }));
+  head = reduceCreationJournal(head, event(2, { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 2, type: "submit_review", assistant_message: "Please review", stage: "brief", document_revision: 1, artifacts: [], summary: "Brief ready" } }));
   const response = (sequence: number) => event(sequence, { type: "assistant.response", continuation_id: "run:1", decision_event_id: "event:2", text: "Please review", verified_previews: [] });
   expect(() => reduceCreationJournal(head, response(3))).toThrow();
   const intent = event(3, { type: "action.intent", continuation_id: "run:1", decision_event_id: "event:2", operation_id: "review:1" });
@@ -98,7 +98,7 @@ it("admits auxiliary model debits only inside the exact active command and origi
   let head=reduceCreationJournal(reduceCreationJournal(undefined,start),request(1));
   const payload={type:"auxiliary.model.reserve",continuation_id:"run:1",action_event_id:"event:3",operation_id:"op:1",call:{auxiliary_task_id:`task_${"b".repeat(26)}`,evaluation_operation_id:"resource_operation_fixture",call_id:"case_0_execute",authorization_digest:"a".repeat(64),model_digest:"b".repeat(64),request_digest:"c".repeat(64)}};
   expect(()=>reduceCreationJournal(head,event(2,payload))).toThrow();
-  head=reduceCreationJournal(head,event(2,{type:"model.decision",continuation_id:"run:1",request_event_id:"event:1",decision:{schema_version:1,type:"command",assistant_message:"Evaluate",tool:{id:"resources.skill.mutate",version:"1.0.0"},input:{}}}));
+  head=reduceCreationJournal(head,event(2,{type:"model.decision",continuation_id:"run:1",request_event_id:"event:1",decision:{schema_version:2,type:"command",assistant_message:"Evaluate",tool:{id:"resources.skill.mutate",version:"1.0.0"},input:{}}}));
   head=reduceCreationJournal(head,event(3,{type:"action.intent",continuation_id:"run:1",decision_event_id:"event:2",operation_id:"op:1"}));
   expect(()=>reduceCreationJournal(head,event(4,{...payload,operation_id:"wrong"}))).toThrow();
   expect(()=>reduceCreationJournal(head,{...event(4,payload),document_revision:2})).toThrow();
@@ -123,7 +123,7 @@ it("does not let a conversation finish before an actual assistant reply or relea
  head=reduceCreationJournal(head,event(3,{type:"conversation.start",continuation_id:"run:1",conversation_id:"talk",binding}));
  expect(()=>reduceCreationJournal(head,event(4,{type:"conversation.finish",continuation_id:"run:1",conversation_id:"talk",reason:"claimed reply"}))).toThrow();
  head=reduceCreationJournal(head,event(4,{...request(4).payload,conversation_id:"talk"}));
- head=reduceCreationJournal(head,event(5,{type:"model.decision",continuation_id:"run:1",conversation_id:"talk",request_event_id:"event:4",decision:{schema_version:1,type:"command",assistant_message:"Read",tool:{id:"resources.read",version:"1.0.0"},input:{}}}));
+ head=reduceCreationJournal(head,event(5,{type:"model.decision",continuation_id:"run:1",conversation_id:"talk",request_event_id:"event:4",decision:{schema_version:2,type:"command",assistant_message:"Read",tool:{id:"resources.read",version:"1.0.0"},input:{}}}));
  head=reduceCreationJournal(head,event(6,{type:"action.intent",continuation_id:"run:1",conversation_id:"talk",decision_event_id:"event:5",operation_id:"read-original"}));
  head=reduceCreationJournal(head,event(7,{type:"action.observation",continuation_id:"run:1",conversation_id:"talk",action_event_id:"event:6",operation_id:"read-original",status:"unknown",output:null}));
  expect(()=>reduceCreationJournal(head,event(8,{type:"conversation.finish",continuation_id:"run:1",conversation_id:"talk",reason:"claimed reply"}))).toThrow();

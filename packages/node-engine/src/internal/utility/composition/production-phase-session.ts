@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {verifyProductionResourceBindings} from "./production-resource-bindings.js";
 import {CreationProductionPhaseReviewService,canonicalCreationValue,productionPhasePolicySchema,productionPhaseTargets,productionPhaseTargetSealSchema,pipelineRunCompositionIdentitySchema,buildProductionPlan,standaloneProductionAllowanceIdentity,type CreationSessionStore,type ProductionPhaseResult,type CreationProductionPhaseAuthority} from "@onepix/application";
 import type {PipelineCheckpointV1} from "@onepix/domain";
@@ -35,8 +36,8 @@ export async function openDesktopProductionPhase(options:DesktopProductionPhaseS
   await verify(active);
   if(!same(current,proof)||state.session.task_session_id!==original.parent.task_session_id||state.session.scope!==original.parent.scope||state.session.project_id!==original.parent.project_id||state.production_phase&&!same(state.production_phase.checkpoint,checkpoint))throw Error("production_phase_review_exact_proof_mismatch");
  },...(options.verifyDerivation?{verifyDerivation:options.verifyDerivation}:{}),verifyPlan:async(plan,state,active)=>{
-  await verifyProductionResourceBindings(owner,original.parent.document,options.stylePreparation?.verifyChoice?(style,active)=>options.stylePreparation!.verifyChoice!(owner.run,owner.request,style,active):undefined,active);
-  await verify(active);const operation=state.operations.find(value=>value.id===original.parent.operation_id),expected=planFor(state.document,compositionDigest(state.parent_allowance??operation?.authorization.parent_allowance??operation?.authorization),(state.production_phase?.derivations??[]).map(row=>row.proof.feedback_event_id));
+  await verifyProductionResourceBindings(owner,requireVideoCreationDocument(original.parent.document),options.stylePreparation?.verifyChoice?(style,active)=>options.stylePreparation!.verifyChoice!(owner.run,owner.request,style,active):undefined,active);
+  await verify(active);const operation=state.operations.find(value=>value.id===original.parent.operation_id),expected=planFor(requireVideoCreationDocument(state.document),compositionDigest(state.parent_allowance??operation?.authorization.parent_allowance??operation?.authorization),(state.production_phase?.derivations??[]).map(row=>row.proof.feedback_event_id));
   if(!same(plan,expected))throw Error("production_phase_sealed_plan_mismatch");
  }}});
  return {owner,store,verify,planFor,creation:{original,proof,service}};
@@ -70,7 +71,7 @@ export function createDesktopProductionPhaseReview(options:DesktopProductionPhas
   const binding=await openDesktopProductionPhase(options,checkpoint,result,signal),{creation,owner}=binding;
   if(creation){
    const state=await options.sessions.get(creation.original.parent.task_session_id);if(!state)throw Error("production_plan_session_missing");
-   const operation=state.operations.find(value=>value.id===creation.proof.pipeline_operation_id),plan=state.production_phase?.production??binding.planFor(state.document,compositionDigest(state.parent_allowance??operation?.authorization.parent_allowance??operation?.authorization),(state.production_phase?.derivations??[]).map(row=>row.proof.feedback_event_id));
+   const operation=state.operations.find(value=>value.id===creation.proof.pipeline_operation_id),plan=state.production_phase?.production??binding.planFor(requireVideoCreationDocument(state.document),compositionDigest(state.parent_allowance??operation?.authorization.parent_allowance??operation?.authorization),(state.production_phase?.derivations??[]).map(row=>row.proof.feedback_event_id));
    return creation.service.sealProduction({task_session_id:state.session.task_session_id,expected_revision:state.revision,plan},signal);
   }
   const plan=binding.planFor(owner.document,compositionDigest(standaloneProductionAllowanceIdentity(owner)),[]),record={schema_version:1 as const,owner_id:owner.id,owner_digest:compositionDigest(owner),checkpoint,checkpoint_digest:compositionDigest(checkpoint),plan,plan_digest:compositionDigest(plan)};

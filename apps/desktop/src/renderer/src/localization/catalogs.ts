@@ -1,4 +1,8 @@
 export const enUS = Object.freeze({
+  "creation.work.historyReadOnly":"Historical work is read-only. Original files and media are preserved.",
+  "creation.work.kind.asset":"Asset preparation",
+  "creation.work.kind.series":"Series production",
+  "creation.work.packageCount":"Asset packages: {count}",
   "assets.file.manifest":"Asset manifest",
   "assets.file.summary":"Asset package summary",
   "assets.file.declaredViews":"Declared views: {count}",
@@ -1422,6 +1426,10 @@ export const enUS = Object.freeze({
 export type MessageKey = keyof typeof enUS;
 
 export const zhCN = Object.freeze({
+  "creation.work.historyReadOnly":"历史作品仅供查看，原始文件和媒体已保留。",
+  "creation.work.kind.asset":"通用资产准备",
+  "creation.work.kind.series":"剧集制作",
+  "creation.work.packageCount":"资产包：{count}",
   "assets.file.manifest":"资产清单",
   "assets.file.summary":"资产包摘要",
   "assets.file.declaredViews":"声明视图：{count}",

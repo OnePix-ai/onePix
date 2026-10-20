@@ -1,8 +1,8 @@
 import {canonicalCreationValue,deriveFinalProductionClock,deriveProductionDocument,finalProductionTimingSchema,productionPlanSchema,type FinalProductionTimingV1,type PipelineAuthoring,type ProductionPlan} from "@onepix/application";
-import {lockedNarrationShotIds,creationDocumentSchema,type CreationArtifactRevisionRef,type CreationDocumentV1} from "@onepix/domain";
+import {lockedNarrationShotIds,videoCreationDocumentSchema,type CreationArtifactRevisionRef,type VideoCreationDocumentV2} from "@onepix/domain";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 /** Final facts join the sealed work; physical copies retain their immutable logical originals. */
-export function finalProductionWork(raw:CreationDocumentV1,sealed:ProductionPlan|undefined,_prepared?:CreationDocumentV1,timing?:{proof:FinalProductionTimingV1;authoring?:PipelineAuthoring|undefined}):CreationDocumentV1{
+export function finalProductionWork(raw:VideoCreationDocumentV2,sealed:ProductionPlan|undefined,_prepared?:VideoCreationDocumentV2,timing?:{proof:FinalProductionTimingV1;authoring?:PipelineAuthoring|undefined}):VideoCreationDocumentV2{
  if(timing&&!sealed)throw Error("final_timing_original_plan_required");
  if(!sealed)return raw;
  const plan=productionPlanSchema.parse(sealed),before=plan.document;
@@ -39,7 +39,7 @@ export function finalProductionWork(raw:CreationDocumentV1,sealed:ProductionPlan
   const narration=locked.has(shot.id)?current.narration:plan.effective.shots[index]!.narration;
   return {...base,intent:current.intent,...(narration?{narration}:{}),...(caption!==undefined?{caption}:{}),...(current.caption_timing?{caption_timing:current.caption_timing}:{}),...(current.recipe?{recipe:current.recipe}:{})};
  });
- const document=creationDocumentSchema.parse({...raw,brief:{...before.brief,title:plan.effective.title,objective:plan.effective.objective,...(clock?{output:clock.output}:{})},shots,resource_bindings:before.resource_bindings});
+ const document=videoCreationDocumentSchema.parse({...raw,brief:{...before.brief,title:plan.effective.title,objective:plan.effective.objective,...(clock?{output:clock.output}:{})},shots,resource_bindings:before.resource_bindings});
  const expected=plan.effective.shots.map(shot=>({shot_id:shot.id,parts:shot.narration?.parts.length===0?[]:plan.effective.pipeline_id==="standard"?[shot.text]:shot.narration?.parts??[shot.text]}));
  const required=before.shots.filter(shot=>!locked.has(shot.id)&&(shot.narration?.parts.length===0||_prepared&&!same(shot.narration,_prepared.shots.find(original=>original.id===shot.id)?.narration))).map(shot=>shot.id);
  return deriveProductionDocument(before,document,`${plan.phase_id}_final`,copies,{expected,required});

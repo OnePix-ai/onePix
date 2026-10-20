@@ -22,7 +22,7 @@ import {
   pipelineRunCompositionRecordSchema, selectedCompositionArtifacts,
   type CheckpointStore, type PipelineRunCompositionRecord, type TaskStore,
 } from "@onepix/application";
-import { creationDocumentSchema, historyJsonValueSchema, pipelineRequestSchema, type ResourceRef, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
+import { videoCreationDocumentSchema, historyJsonValueSchema, pipelineRequestSchema, type ResourceRef, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import { compositionSceneSchema, compositionSourceEvidenceSchema, planComposition, type CompositionScene } from "@onepix/media";
 import { FfmpegMediaExecutor } from "@onepix/media/node";
 import { FileCompositionExecutionStore, FilePipelineRunCompositionStore, type TaskWorkspaceStore } from "@onepix/persistence";
@@ -244,7 +244,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if (originalCreation && !same(originalCreation.parent.request, originalRequest)) throw Error("pipeline_composition_original_creation_mismatch");
     const trace = checkpoint.context.provider_snapshot;
     if (!trace || typeof trace !== "object" || Array.isArray(trace)) throw Error("pipeline_composition_provider_snapshot_missing");
-    const document = creationDocumentSchema.parse(request.document), selected = selectedCompositionArtifacts(document);
+    const document = videoCreationDocumentSchema.parse(request.document), selected = selectedCompositionArtifacts(document);
     const inventorySchema = run.pipeline_id === "standard" ? standardArtifactInventoryItemSchema : assetBasedArtifactInventoryItemSchema;
     if (!Array.isArray(checkpoint.context.inventory)) throw Error("pipeline_composition_inventory_missing");
     const inventory = checkpoint.context.inventory.map(item => inventorySchema.parse(item));
@@ -376,7 +376,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if(!terminal||!execution||!same(original.owner,owner)||terminal.owner_digest!==compositionDigest(owner)||!same(execution.binding.document,owner.document)||execution.binding.document_digest!==compositionDigest(owner.document))throw Error("pipeline_completed_work_binding_mismatch");
     const common=new CompositionExecutionService({...this.options,store:this.#executions,authority:{resolve:async()=>{throw Error("completed_work_is_readonly");}}});
     await common.verifyPublished(execution.binding,terminal.receipt_ref,signal);
-    return creationDocumentSchema.parse(owner.document);
+    return videoCreationDocumentSchema.parse(owner.document);
   }
   /** Read a retained storyboard through its immutable original owner, including completed history. */
   async readStoryboardPublication(ownerId:string,signal:AbortSignal,mode:"current"|"accepted-recovery"="current"){

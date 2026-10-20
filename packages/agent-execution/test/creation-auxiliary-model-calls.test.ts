@@ -21,11 +21,11 @@ async function setup(limit=3) {
   const journal=new FileCreationJournalStore(root);
   const append=async(payload:unknown)=>{
     const head=await journal.readHead(id);
-    return journal.append(creationJournalEventSchema.parse({schema_version:1,task_session_id:id,event_id:`event:${head?.event_count??0}`,sequence:head?.event_count??0,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload}),head?.revision??null);
+    return journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`event:${head?.event_count??0}`,sequence:head?.event_count??0,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload}),head?.revision??null);
   };
   await append({type:"continuation.start",continuation_id:"original",model_call_limit:limit,tool_call_limit:2});
   await append({type:"model.request",continuation_id:"original",resource_catalog:catalogFixture(),applied_resources:[]});
-  await append({type:"model.decision",continuation_id:"original",request_event_id:"event:1",decision:{schema_version:1,type:"command",assistant_message:"Evaluate",tool:{id:"resources.skill.mutate",version:"1.0.0"},input:{}}});
+  await append({type:"model.decision",continuation_id:"original",request_event_id:"event:1",decision:{schema_version:2,type:"command",assistant_message:"Evaluate",tool:{id:"resources.skill.mutate",version:"1.0.0"},input:{}}});
   await append({type:"action.intent",continuation_id:"original",decision_event_id:"event:2",operation_id:"creator-action"});
   const request={schema_version:1 as const,task_session_id:id,continuation_id:"original",action_event_id:"event:3",operation_id:"creator-action",document_revision:state.document.revision,stage:state.session.current_stage,call:{auxiliary_task_id:`task_${"b".repeat(26)}`,evaluation_operation_id:"resource_operation_original",call_id:"case_0_execute",authorization_digest:hash("original host grant"),model_digest:hash("original model"),request_digest:hash("original example")}};
   const authorize=async(value:typeof request,signal:AbortSignal,purpose:"reserve"|"lookup")=>{
@@ -107,7 +107,7 @@ it("charges nested waiting-review validation to the original shared model budget
  const binding={message_event_id:user.event.event_id,message_sequence:user.event.sequence,message_digest:hash(user.event),state_revision:state.revision,work_digest:hash(state.document),scope_digest:hash({scope:"global",project_id:null}),review_digest:hash(state.session.pending_review),policy_digest:hash(state.session.execution_policy),model_digest:hash("model"),phase:"awaiting_review"};
  await f.append({type:"conversation.start",continuation_id:"original",conversation_id:"nested",binding});
  const request=await f.append({type:"model.request",continuation_id:"original",conversation_id:"nested",resource_catalog:catalogFixture(),applied_resources:[]});
- const decision=await f.append({type:"model.decision",continuation_id:"original",conversation_id:"nested",request_event_id:request.event.event_id,decision:{schema_version:1,type:"command",assistant_message:"Validate",tool:{id:"resources.skill.mutate",version:"1.0.0"},input:{}}});
+ const decision=await f.append({type:"model.decision",continuation_id:"original",conversation_id:"nested",request_event_id:request.event.event_id,decision:{schema_version:2,type:"command",assistant_message:"Validate",tool:{id:"resources.skill.mutate",version:"1.0.0"},input:{}}});
  const action=await f.append({type:"action.intent",continuation_id:"original",conversation_id:"nested",decision_event_id:decision.event.event_id,operation_id:"nested-validation"});
  const reservation={...f.request,conversation_id:"nested",action_event_id:action.event.event_id,operation_id:"nested-validation"};
  const receipt=await f.calls.reserve(reservation,signal);

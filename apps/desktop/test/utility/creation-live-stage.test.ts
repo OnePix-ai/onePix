@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { loadCurrentScriptToVideoSkill } from "../../../../tests/support/current-planning-skill.js";
 import {createProviderConfigSnapshot} from "@onepix/provider-adapters/snapshot";
 import {speechConfigurationSchema,speechSynthesisResultSchema} from "@onepix/model-ports";
@@ -27,7 +28,7 @@ import { createCreationComposeCommand } from "../../src/utility/task-session/cre
 import { createCreationCompositionDefinition } from "@onepix/pipelines/creation-composition";
 import { DesktopCreationTaskInitializer } from "../../src/utility/task-session/creation-task-initializer.js";
 import { WorkspacePublicationOwnerResolver } from "../../src/utility/task-session/workspace-publication-owner.js";
-import { creationAdmissionIdentity, parseCreationDecision, type CreationDecisionV1 } from "@onepix/agent-contracts";
+import { creationAdmissionIdentity, parseCreationDecision, type CreationDecisionV2 } from "@onepix/agent-contracts";
 import { mkdtemp, rm, readFile, mkdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -42,7 +43,7 @@ import { FsProjectRepository, FsProjectOutputIntentStore, TaskResourceStore, FsA
 import { PipelineRunner, createStandardDefinition, standardProviderSnapshotTraceSchema, type StandardServices } from "@onepix/pipelines";
 
 import { SkillResourceOwner } from "@onepix/library-management";
-import { creationDocumentSchema, artifactRefSchema, templateBundleRefSchema, type PipelineRequestV1 } from "@onepix/domain";
+import { videoCreationDocumentSchema, artifactRefSchema, templateBundleRefSchema, type PipelineRequestV1 } from "@onepix/domain";
 import { DesktopProducerCheckpointStore } from "../../src/utility/composition/producer-checkpoint-store.js";
 import { DesktopPipelineTerminalOwner } from "../../src/utility/composition/pipeline-terminal-owner.js";
 import { DesktopCreationCompositionAuthority, compositionDigest } from "../../src/utility/media/creation-composition-authority.js";
@@ -80,7 +81,7 @@ describe.sequential("live stage and common composition with one original owner",
   if(context.task.result?.state==="fail"){failed=true;phaseController.abort(Error("Media test failed"));}
   while(pending.size)await Promise.allSettled([...pending]);
   console.info("media-phase-settled",JSON.stringify({case:context.task.name,root,failed,timings}));
-  if(failed&&root){const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await new FileCreationJournalStore(root).visit(`task_session_${"x".repeat(26)}`,event=>events.push(event));console.info("media-retained-original-journal",JSON.stringify(events.map(event=>({event_id:event.event_id,sequence:event.sequence,payload:event.payload}))));}
+  if(failed&&root){const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await new FileCreationJournalStore(root).visit(`task_session_${"x".repeat(26)}`,event=>events.push(event));console.info("media-retained-original-journal",JSON.stringify(events.map(event=>({event_id:event.event_id,sequence:event.sequence,payload:event.payload}))));}
   if(deadlineFired)throw Error("Bounded media phase expired; original promises settled and evidence retained");
  },20000);
  afterAll(async()=>{while(pending.size)await Promise.allSettled([...pending]);await closeStyle?.();if(root&&!failed)await rm(root,{recursive:true,force:true});});
@@ -97,12 +98,12 @@ describe.sequential("live stage and common composition with one original owner",
   const publication=new ProjectOutputPublisher({globalRootIdentity:async()=>(await productEntryNativeFixture(globalRoot)).globalRootIdentity,globalWorkspaceRoot:globalRoot,outputOwner:new WorkspacePublicationOwnerResolver({root,tasksRoot}),artifacts,intents:new FsProjectOutputIntentStore(tasksRoot,clock),nativeClient:new NativeFsGuardClient({executionMode:"development",leaseRoot,resourcesRoot:resolve(".cache/native-fs-guard",target),target}),projects,workspaces});
   const template = templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)});
   const input = createStandardInput({schema_version:2,mode:"fixed",text:"光影之间，看见故事。",title:"山河 · 一素",split_mode:"line",speech:{mode:"direct",selection},text_selection:selection,visual:{mode:"none"}}, {defaultTemplate:template});
-  const command = parseCreationDecision({schema_version:1 as const,type:"command" as const,tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input},assistant_message:"Generate this stage"});
+  const command = parseCreationDecision({schema_version:2 as const,type:"command" as const,tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input},assistant_message:"Generate this stage"});
   if(command.type!=="command")throw Error("Command fixture required");
-  let decisions: CreationDecisionV1[] = [command],trialId="",validateAfterCompose=false,claimFirstCompose=false;
+  let decisions: CreationDecisionV2[] = [command],trialId="",validateAfterCompose=false,claimFirstCompose=false;
   let preparedCase:{example_id:string;check_id:string;input_digest:string}|undefined;
   let providerCalls = 0, starts = 0, resumes = 0, decisionCalls=0; let kernelError: unknown, compositionError: unknown;const resourceFailures:string[]=[];
-  const model = creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async turn=>{decisionCalls++;for(const item of turn.observations){const output=item.output;if(typeof output==="object"&&output!==null&&"trial_id" in output&&typeof output.trial_id==="string"){trialId=output.trial_id;if("cases" in output&&Array.isArray(output.cases)){const exact=output.cases.find((value:unknown)=>typeof value==="object"&&value!==null&&"example_id" in value&&value.example_id==="selected-preview"&&"check_id" in value&&value.check_id==="video");if(typeof exact==="object"&&exact!==null&&"input_digest" in exact&&typeof exact.input_digest==="string")preparedCase={example_id:"selected-preview",check_id:"video",input_digest:exact.input_digest};}}}const next=decisions.shift();if(next){if(claimFirstCompose&&next.type==="command"&&next.tool.id==="creation.compose"){expect(preparedCase).toBeDefined();claimFirstCompose=false;return parseCreationDecision({...next,skill_trial:{schema_version:1,trial_id:trialId,example_id:preparedCase!.example_id,check_id:preparedCase!.check_id,input_digest:preparedCase!.input_digest}});}return next;}if(validateAfterCompose&&trialId){validateAfterCompose=false;return parseCreationDecision({schema_version:1,type:"command",tool:{id:"resources.skill.mutate",version:"1.0.0"},input:{schema_version:1,action:"validate",identity:{kind:"skill",id:"media.compose.trial",scope:{kind:"global"}},expected_revision:0,expected_state_revision:0,trial_id:trialId,reason:"Validate original composed preview"},assistant_message:"Validate retained composition"});}return {schema_version:1,type:"reply",assistant_message:"Stage ready",rolling_summary:"Stage ready"};}});
+  const model = creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async turn=>{decisionCalls++;for(const item of turn.observations){const output=item.output;if(typeof output==="object"&&output!==null&&"trial_id" in output&&typeof output.trial_id==="string"){trialId=output.trial_id;if("cases" in output&&Array.isArray(output.cases)){const exact=output.cases.find((value:unknown)=>typeof value==="object"&&value!==null&&"example_id" in value&&value.example_id==="selected-preview"&&"check_id" in value&&value.check_id==="video");if(typeof exact==="object"&&exact!==null&&"input_digest" in exact&&typeof exact.input_digest==="string")preparedCase={example_id:"selected-preview",check_id:"video",input_digest:exact.input_digest};}}}const next=decisions.shift();if(next){if(claimFirstCompose&&next.type==="command"&&next.tool.id==="creation.compose"){expect(preparedCase).toBeDefined();claimFirstCompose=false;return parseCreationDecision({...next,skill_trial:{schema_version:1,trial_id:trialId,example_id:preparedCase!.example_id,check_id:preparedCase!.check_id,input_digest:preparedCase!.input_digest}});}return next;}if(validateAfterCompose&&trialId){validateAfterCompose=false;return parseCreationDecision({schema_version:2,type:"command",tool:{id:"resources.skill.mutate",version:"1.0.0"},input:{schema_version:1,action:"validate",identity:{kind:"skill",id:"media.compose.trial",scope:{kind:"global"}},expected_revision:0,expected_state_revision:0,trial_id:trialId,reason:"Validate original composed preview"},assistant_message:"Validate retained composition"});}return {schema_version:2,type:"reply",assistant_message:"Stage ready",rolling_summary:"Stage ready"};}});
   const runtime = await new FfmpegRuntimeResolver().resolve({isPackaged:false,repositoryRoot:new URL("../../../..",import.meta.url).pathname});
   const manifest = new StandardArtifactManifestRegistry(), media = new StandardMediaService({artifactManifest:manifest,artifactStore:artifacts,utilityRoot:root,runtimeResolver:async()=>runtime});
   const publish = async(task_id:string,bytes:Uint8Array,kind:"image"|"audio",path:string)=>{
@@ -259,7 +260,7 @@ describe.sequential("live stage and common composition with one original owner",
   const draftResource=await timed("original-draft-resource",()=>phaseResources.resolve(preparation.draft_ref,signal()));
   expect(JSON.parse(Buffer.from(draftResource.bytes).toString("utf8"))).toStrictEqual(reviewed.document);
   const policy=productionPhasePolicySchema.parse(storyboardOwner.request.input.production_phase);
-  const targetSeal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:admission.input_digest,policy_digest:compositionDigest(policy),draft_digest:storyboardOwner.document_digest,targets:productionPhaseTargets(reviewed.document)});
+  const targetSeal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:admission.input_digest,policy_digest:compositionDigest(policy),draft_digest:storyboardOwner.document_digest,targets:productionPhaseTargets(requireVideoCreationDocument(reviewed.document))});
   const assessmentResource=await timed("original-assessment-resource",()=>phaseResources.resolve(preparation.assessment_ref,signal()));
   expect(JSON.parse(Buffer.from(assessmentResource.bytes).toString("utf8"))).toStrictEqual({schema_version:1,kind:"production-phase-assessment",phase_id:phase.proof.phase_id,owner_id:storyboardOwner.id,owner_digest:compositionDigest(storyboardOwner),target_seal:targetSeal,work:{id:reviewed.document.id,revision:reviewed.document.revision,digest:compositionDigest(reviewed.document)},assessment:{kind:"local-authored-storyboard",script:"exact-canonical-text",vision:"not-covered",transcription:"not-covered",provider_analysis:policy.assessment.mode==="local"?"not-authorized":"pending-original-allowance"},missing_audio:"Narration has not been synthesized"});
   const storyboardPublication=await timed("original-storyboard-publication",()=>host.fullPipeline.readStoryboardPublication(storyboardOwner.id,signal()));
@@ -319,9 +320,9 @@ describe.sequential("live stage and common composition with one original owner",
   if(!completedVideo||!completedMedia||!producedState.production_phase?.production)throw Error("Missing actual final video/inventory/plan");
   expect(completedVideo.ref.task_id).toBe(admission.task_id);
   expect(finalReviewState.document).toStrictEqual(adoptCompletedMedia(adoptCompletedVideo({...completedWork,revision:producedState.production_phase.production.work.revision},completedVideo.ref,completedVideo.probe),completedMedia));
-  expect(finalReviewState.document.shots).toStrictEqual(completedWork.shots);
-  expect(finalReviewState.document.timeline).toStrictEqual(completedWork.timeline);
-  expect(finalReviewState.document.audio_tracks).toStrictEqual(completedWork.audio_tracks);
+  expect(requireVideoCreationDocument(finalReviewState.document).shots).toStrictEqual(completedWork.shots);
+  expect(requireVideoCreationDocument(finalReviewState.document).timeline).toStrictEqual(completedWork.timeline);
+  expect(requireVideoCreationDocument(finalReviewState.document).audio_tracks).toStrictEqual(completedWork.audio_tracks);
   expect(decisionCalls).toBe(1);expect(starts).toBe(1);expect(resumes).toBe(1);expect(providerCalls).toBe(1);
   // Reconcile the submitted original action and ACK; retain final review unconfirmed.
   await timed("reconcile-original-action",()=>service().creationContinue({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"u".repeat(26)}`,expected_revision:finalReviewState.revision,document_revision:finalReviewState.document.revision},signal()));
@@ -383,7 +384,7 @@ describe.sequential("live stage and common composition with one original owner",
   composePhase=async()=>{
   // A real USER edit owns unlocking; the Agent cannot discard protected narration.
   const lockedState=(await entry.sessions.get(id))!,lockedWork=lockedState.document;
-  const narrationTrack=lockedWork.audio_tracks.find(track=>track.role==="narration");
+  const narrationTrack=requireVideoCreationDocument(lockedWork).audio_tracks.find(track=>track.role==="narration");
   if(!narrationTrack||!narrationTrack.locked)throw Error("Original locked narration required");
   const unlockId=`task_session_operation_${"l".repeat(26)}`;
   await timed("user-unlock-original-narration",()=>service().creationEdit({schema_version:1,task_session_id:id,operation_id:unlockId,
@@ -391,14 +392,14 @@ describe.sequential("live stage and common composition with one original owner",
    edit:{type:"set_audio_lock",expected_revision:lockedWork.revision,track_id:narrationTrack.id,locked:false}},signal()));
   const unlocked=(await entry.sessions.get(id))!,work=unlocked.document;
   expect(unlocked.revision).toBe(lockedState.revision+1);expect(work.revision).toBe(lockedWork.revision+1);
-  expect(work).toStrictEqual({...lockedWork,revision:lockedWork.revision+1,audio_tracks:lockedWork.audio_tracks.map(track=>track.id===narrationTrack.id?{...track,locked:false}:track)});
+  expect(work).toStrictEqual({...lockedWork,revision:lockedWork.revision+1,audio_tracks:requireVideoCreationDocument(lockedWork).audio_tracks.map(track=>track.id===narrationTrack.id?{...track,locked:false}:track)});
   expect(unlocked.receipts.slice(0,lockedState.receipts.length)).toStrictEqual(lockedState.receipts);
   expect(unlocked.receipts).toHaveLength(lockedState.receipts.length+1);
   expect(unlocked.receipts.at(-1)).toMatchObject({schema_version:1,operation_id:unlockId,revision:unlocked.revision,document_revision:work.revision,phase:"working"});
   expect(unlocked.session.execution_policy).toStrictEqual(lockedState.session.execution_policy);
   expect(unlocked.operations).toStrictEqual(lockedState.operations);expect(unlocked.session.pending_review).toBeUndefined();
   expect(starts).toBe(1);expect(resumes).toBe(1);expect(providerCalls).toBe(1);
-  const selected=work.shots[0]?.selected_visual;
+  const selected=requireVideoCreationDocument(work).shots[0]?.selected_visual;
   if(!selected)throw Error("Original selected final visual required");
   const selectedSources=work.artifacts.filter(item=>item.id===selected.id&&item.revision===selected.revision);
   const [source]=selectedSources;
@@ -447,7 +448,7 @@ describe.sequential("live stage and common composition with one original owner",
   const authored=imagePlan([imageBytes([40,90,130],160,90)]).document;
   authored.id=work.id;authored.revision=work.revision+1;authored.brief.title="";authored.resource_bindings=[];
   authored.artifacts=[...work.artifacts,{...source!,id:authored.artifacts[0]!.id}];
-  decisions=[{schema_version:1,type:"revise_document",document:creationDocumentSchema.parse(authored),assistant_message:"Adopt the verified frame"},{schema_version:1,type:"command",tool:{id:"resources.skill.trial",version:"1.0.0"},input:{schema_version:1,ref:candidateRef},assistant_message:"Trial this exact composition method"},{schema_version:1,type:"command",tool:{id:"creation.compose",version:"1.0.0"},input:{purpose:"preview"},assistant_message:"Compose the selected work"}];
+  decisions=[{schema_version:2,type:"revise_document",document:videoCreationDocumentSchema.parse(authored),assistant_message:"Adopt the verified frame"},{schema_version:2,type:"command",tool:{id:"resources.skill.trial",version:"1.0.0"},input:{schema_version:1,ref:candidateRef},assistant_message:"Trial this exact composition method"},{schema_version:2,type:"command",tool:{id:"creation.compose",version:"1.0.0"},input:{purpose:"preview"},assistant_message:"Compose the selected work"}];
   validateAfterCompose=true;claimFirstCompose=true;
   await timed("compose.send",async()=>service().send({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"q".repeat(26)}`,expected_revision:(await metadata.get(id))!.revision,message:"Use the generated image in a silent one-second preview"},signal()));
   await Promise.all(completions);
@@ -455,14 +456,14 @@ describe.sequential("live stage and common composition with one original owner",
   const revisionReceipt=revised.receipts.find(receipt=>receipt.document_revision===authored.revision&&receipt.operation_id!==unlockId);
   expect(revisionReceipt).toBeDefined();
   if(!revisionReceipt)throw Error("Actual Agent document revision receipt required");
-  expect(await entry.sessions.store.getDocument(id,authored.revision)).toStrictEqual(creationDocumentSchema.parse(authored));
+  expect(await entry.sessions.store.getDocument(id,authored.revision)).toStrictEqual(videoCreationDocumentSchema.parse(authored));
   expect((await entry.journal.page(id,{limit:100})).items.some(event=>event.payload.type==="application.receipt"&&event.payload.operation_id===revisionReceipt?.operation_id&&event.payload.receipt_revision===revisionReceipt.revision)).toBe(true);
   expect(revised.session.execution_policy).toStrictEqual(lockedState.session.execution_policy);
   expect(starts,JSON.stringify({resourceFailures,events:(await entry.journal.page(id,{limit:100})).items.map(item=>item.payload.type)})).toBe(2);
   const composeOperation=(await entry.sessions.get(id))!.operations.find(op=>op.capability==="creation.compose")!;
   expect(composeOperation).toBeDefined();
   const compositionAdmission=await entry.admissions.get(composeOperation.id);
-  expect(compositionAdmission!.document.timeline.clips,JSON.stringify((await entry.journal.page(id,{limit:100})).items)).toHaveLength(1);
+  expect(requireVideoCreationDocument(compositionAdmission!.document).timeline.clips,JSON.stringify((await entry.journal.page(id,{limit:100})).items)).toHaveLength(1);
   expect((await new WorkspacePublicationOwnerResolver({root,tasksRoot}).resolve(compositionAdmission!.task_id)).output_owner_task_id).toBe(ownerTask);
   expect(composeOperation.status).toBe("running");
   };
@@ -480,7 +481,7 @@ describe.sequential("live stage and common composition with one original owner",
   expect(trialId).toMatch(/^trial_[a-f0-9]{32}$/u);
   };
   cancelPhase=async()=>{
-  decisions=[{schema_version:1,type:"command",tool:{id:"creation.compose",version:"1.0.0"},input:{purpose:"preview"},assistant_message:"Compose once more before cancellation"}];
+  decisions=[{schema_version:2,type:"command",tool:{id:"creation.compose",version:"1.0.0"},input:{purpose:"preview"},assistant_message:"Compose once more before cancellation"}];
   await timed("cancel-preview.send",async()=>service().send({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"v".repeat(26)}`,expected_revision:(await metadata.get(id))!.revision,message:"Check a second preview"},signal()));
   await Promise.all(completions);
   const cancelledOperation=(await entry.sessions.get(id))!.operations.filter(op=>op.capability==="creation.compose").at(-1)!;
@@ -534,9 +535,9 @@ describe.sequential("live stage and common composition with one original owner",
   const input = createStandardInput({schema_version:2,mode:"fixed",text:"光影之间，看见故事。",title:"山河 · 一素",split_mode:"line",speech:{mode:"direct",selection},text_selection:selection,visual:{mode:"none"}}, {defaultTemplate:template});
   if(!input.speech)throw Error("Original Standard speech required");
   const voiceConfiguration=speechConfigurationSchema.parse({voice_ids:[input.speech.voice_id],custom_voice_id_allowed:false,speed:{min:0.5,max:2},reference_audio:false});
-  const command = parseCreationDecision({schema_version:1 as const,type:"command" as const,tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input},assistant_message:"Generate this stage"});
+  const command = parseCreationDecision({schema_version:2 as const,type:"command" as const,tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input},assistant_message:"Generate this stage"});
   if(command.type!=="command")throw Error("Command fixture required");
-  let decisions:CreationDecisionV1[]=[command];
+  let decisions:CreationDecisionV2[]=[command];
   let providerCalls = 0, starts = 0, resumes = 0, decisionCalls=0; let kernelError: unknown, compositionError: unknown;const resourceFailures:string[]=[];
   const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async()=>{decisionCalls++;const next=decisions.shift();if(!next)throw Error("No additional model call authorized for pinned original production");return next;}});
   const {snapshot_id:_snapshot,...snapshotBody}=model.state.current;
@@ -566,7 +567,7 @@ describe.sequential("live stage and common composition with one original owner",
      await host.phaseFeedback.verifyProduction(parent,state,"live",signal());
      const snapshot=retainedSnapshots.get(parent.task_id);
      if(!snapshot||!parent.provider_snapshot||snapshot.snapshot_id!==parent.provider_snapshot.id||compositionDigest(snapshot)!==parent.provider_snapshot.digest)throw Error("Pinned speech requires the actual original full snapshot");
-     const originalShot=parent.document.shots.find(shot=>shot.id==="shot_0"),pin=parent.document.continuity?.voice_pins.find(pin=>pin.id===originalShot?.continuity?.voice_pin_id);
+     const originalShot=requireVideoCreationDocument(parent.document).shots.find(shot=>shot.id==="shot_0"),pin=requireVideoCreationDocument(parent.document).continuity?.voice_pins.find(pin=>pin.id===originalShot?.continuity?.voice_pin_id);
      if(!pin?.locked)throw Error("This separate original owner must explicitly authorize its locked voice");
      expect(request.selection).toStrictEqual(pin.selection);expect(request.voice).toBe(pin.voice_id);expect(request.speed).toBe(pin.speed);
      const voiceInput:Parameters<import("../../src/utility/task-resource-usage.js").TaskProviderAccounting["run"]>[0]={capability:"speech",request,snapshot,speech_configuration:voiceConfiguration};
@@ -577,7 +578,7 @@ describe.sequential("live stage and common composition with one original owner",
      await host.phaseFeedback.verifyVoice(parent,state,voiceInput,signal());
      await expect(host.phaseFeedback.verifyVoice(parent,state,{...voiceInput,request:{...request,selection:{...request.selection,model_id:"other"}}},signal())).rejects.toThrow("pipeline_speech_retained_configuration_mismatch");
      // Real aggregate CAS faults in this new fixture owner; no successful authority reader is mocked.
-     const save=async(next:import("@onepix/application").CreationStateV1,previous:number)=>{
+     const save=async(next:import("@onepix/application").CreationStateV2,previous:number)=>{
       expect(await entry.sessions.store.save(creationStateSchema.parse(next),previous)).toBe(true);
      };
      let current=(await entry.sessions.get(parent.task_session_id))!;
@@ -692,7 +693,7 @@ describe.sequential("live stage and common composition with one original owner",
    expect((await new FileWorkspaceOwnerStore(root).get(id))!.writable_prefixes).toStrictEqual([]);
    const initial=(await entry.sessions.get(id))!;
    if(!input.speech)throw Error("Original speech input required");
-   const document=creationDocumentSchema.parse({...initial.document,revision:initial.document.revision+1,brief:{...initial.document.brief,title:input.title,objective:input.text,output:{schema_version:1,width:1080,height:1920,fps:{numerator:30,denominator:1},duration_frames:150,duration_tolerance_frames:0}},continuity:{schema_version:1,visual_pins:[],voice_pins:[{id:"original_voice",selection,voice_id:input.speech.voice_id,speed:input.speech.speed,locked:true}]},shots:[{id:"shot_0",intent:input.text,duration_frames:150,narration:{schema_version:1,parts:[input.text]},continuity:{visuals:[],voice_pin_id:"original_voice"},candidates:[],locked:{visual:false,duration:false,caption:false}}]});
+   const document=videoCreationDocumentSchema.parse({...initial.document,revision:initial.document.revision+1,brief:{...initial.document.brief,title:input.title,objective:input.text,output:{schema_version:1,width:1080,height:1920,fps:{numerator:30,denominator:1},duration_frames:150,duration_tolerance_frames:0}},continuity:{schema_version:1,visual_pins:[],voice_pins:[{id:"original_voice",selection,voice_id:input.speech.voice_id,speed:input.speech.speed,locked:true}]},shots:[{id:"shot_0",intent:input.text,duration_frames:150,narration:{schema_version:1,parts:[input.text]},continuity:{visuals:[],voice_pin_id:"original_voice"},candidates:[],locked:{visual:false,duration:false,caption:false}}]});
    await entry.sessions.reviseDocument({task_session_id:id,expected_revision:initial.revision,operation_id:"original_voice_work",document});
    const originalWork=(await entry.sessions.get(id))!;
    expect(originalWork.document).toStrictEqual(document);expect(originalWork.session.execution_policy).toStrictEqual(initial.session.execution_policy);
@@ -705,7 +706,7 @@ describe.sequential("live stage and common composition with one original owner",
    const parent=await entry.originalAdmission(phase.proof.task_id);
    if(!parent)throw Error("Pinned original admission missing");
    expect(kernelError,"Pinned original kernel reaches actual review").toBeUndefined();expect(compositionError).toBeUndefined();
-   expect(parent.document).toStrictEqual(document);expect(await entry.sessions.store.getDocument(id,document.revision)).toStrictEqual(document);expect(reviewed.document.continuity).toStrictEqual(document.continuity);
+   expect(parent.document).toStrictEqual(document);expect(await entry.sessions.store.getDocument(id,document.revision)).toStrictEqual(document);expect(requireVideoCreationDocument(reviewed.document).continuity).toStrictEqual(document.continuity);
    expect(phase.review.stage).toBe("rough_cut");expect(reviewed.session.pending_review).toStrictEqual(phase.review);
    expect(phase.proof.original_document_revision).toBe(document.revision);expect(phase.checkpoint.original_request).toStrictEqual(parent.request);
    const prepared=productionPhaseResultSchema.parse(phase.checkpoint.context.production_preparation);
@@ -747,7 +748,7 @@ describe.sequential("live stage and common composition with one original owner",
    expect(finalState.session.current_stage).toBe("final");expect(finalState.session.phase).toBe("awaiting_review");
    expect(finalState.session.pending_review?.stage).toBe("final");expect(finalState.session.confirmations.some(value=>value.stage==="final")).toBe(false);
    expect(finalState.session.execution_policy).toStrictEqual(initial.session.execution_policy);
-   expect(finalState.document.continuity?.voice_pins).toStrictEqual(document.continuity?.voice_pins);
+   expect(requireVideoCreationDocument(finalState.document).continuity?.voice_pins).toStrictEqual(document.continuity?.voice_pins);
    const completedOperation=finalState.operations.find(value=>value.id===parent.operation_id);
    expect(completedOperation?.status).toBe("succeeded");
    if(completedOperation?.outcome?.status!=="succeeded")throw Error("Pinned original final outcome required");

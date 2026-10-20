@@ -1,11 +1,11 @@
 import {z} from "zod";
-import {artifactRefSchema,resourceRefSchema,type CreationDocumentV1} from "@onepix/domain";
+import {artifactRefSchema,resourceRefSchema,type VideoCreationDocumentV2} from "@onepix/domain";
 import {creationWorkSourceSelectorSchema,type CreationWorkSourceSelector} from "./creation-artifact-source.js";
 import {canonicalCreationValue} from "./contracts.js";
 export const continuityGenerationSourceSchema=z.object({selection:creationWorkSourceSelectorSchema.refine(value=>value.target.role==="continuity"),artifact:artifactRefSchema,resource:resourceRefSchema,source_receipt:resourceRefSchema}).strict();
 export type ContinuityGenerationSource=z.infer<typeof continuityGenerationSourceSchema>;
 /** Enumerates only original pin associations; no candidate/default/latest source fallback. */
-export function continuitySourceSelectors(document:CreationDocumentV1):CreationWorkSourceSelector[]{
+export function continuitySourceSelectors(document:VideoCreationDocumentV2):CreationWorkSourceSelector[]{
  const selections:CreationWorkSourceSelector[]=[];
  for(const shot of document.shots){
   for(const association of shot.continuity?.visuals??[]){
@@ -17,7 +17,7 @@ export function continuitySourceSelectors(document:CreationDocumentV1):CreationW
  }
  return selections;
 }
-export function validateContinuityPreparation(document:CreationDocumentV1,raw:unknown,taskId:string):ContinuityGenerationSource[]{
+export function validateContinuityPreparation(document:VideoCreationDocumentV2,raw:unknown,taskId:string):ContinuityGenerationSource[]{
  const proofs=z.array(continuityGenerationSourceSchema).max(1088).parse(raw??[]),expected=continuitySourceSelectors(document);
  if(proofs.length!==expected.length)throw Error("continuity_preparation_count_mismatch");
  for(const [index,selection] of expected.entries()){

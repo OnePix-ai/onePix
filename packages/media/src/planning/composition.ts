@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { sameResourceRevision, creationClipHandles, creationDocumentSchema, creationTransitionWindow } from "@onepix/domain";
+import { sameResourceRevision, creationClipHandles, videoCreationDocumentSchema, creationTransitionWindow } from "@onepix/domain";
 import { compositionJobFields, compositionLimits, compositionSampleBoundary, CompositionError, type CompositionScene, type CompositionSourceBinding } from "../contracts/composition.js";
 import { intendedArtifactSchema, mediaJobSchema, type MediaJob } from "../contracts/media-job.js";
 import { exactSourceRangeFits } from "../contracts/exact-timing.js";
 
 export type CompositionJob = Extract<MediaJob, { kind: "composition" }>;
-const inputSchema = z.object({ document: creationDocumentSchema, sources: compositionJobFields.sources, scenes: compositionJobFields.scenes.optional(), output: intendedArtifactSchema }).strict();
+const inputSchema = z.object({ document: videoCreationDocumentSchema, sources: compositionJobFields.sources, scenes: compositionJobFields.scenes.optional(), output: intendedArtifactSchema }).strict();
 export type CompositionPlanInput = z.input<typeof inputSchema>;
 const key = (ref: { id: string; revision: number }) => `${ref.id}@${ref.revision}`;
 const fail = (code: ConstructorParameters<typeof CompositionError>[0], ids: string[], detail: string): never => { throw new CompositionError(code, ids, detail); };

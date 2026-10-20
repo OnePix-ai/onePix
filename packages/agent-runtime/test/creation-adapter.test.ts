@@ -1,19 +1,20 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
 import { describe, expect, it } from "vitest";
 import { artifactRefSchema } from "@onepix/domain";
-import { parseCreationTurn, type CreationTurnV1, type CreationDecisionV1 } from "@onepix/agent-contracts";
+import { parseCreationTurn, type CreationTurnV2, type CreationDecisionV2 } from "@onepix/agent-contracts";
 import { ProviderOperationError, type TextGenerationPort, type TextGenerationRequest, type TextGenerationResult } from "@onepix/model-ports";
 import * as runtime from "../src/index.js";
-import { CreationSessionService, type CreationSessionStore, type CreationStateV1 } from "@onepix/application";
+import { CreationSessionService, type CreationSessionStore, type CreationStateV2 } from "@onepix/application";
 import { AgentCommandRegistry, createHostWorkspaceCommandDefinitions, createPipelineCommandDefinition } from "@onepix/agent-execution";
 
 const tool = { id: "workspace.read-text", version: "1.0.0" };
-function turn(): CreationTurnV1 {
+function turn(): CreationTurnV2 {
   return parseCreationTurn({
-    schema_version: 1, task_session_id: `task_session_${"a".repeat(26)}`, scope: "global",
+    schema_version: 2, task_session_id: `task_session_${"a".repeat(26)}`, scope: "global",
     current_stage: "research", phase: "working", execution_policy: { schema_version: 1, mode: "interactive" },
-    document: { schema_version: 1, id: "work-demo", revision: 0,
+    document: { schema_version: 2, work_kind: "video", id: "work-demo", revision: 0,
       brief: { title: "Demo", objective: "Read source material", language: "en", output: { schema_version: 1, width: 640, height: 360, fps: { numerator: 30, denominator: 1 }, duration_frames: 90, duration_tolerance_frames: 0 } },
       shots: [], artifacts: [], timeline: { clips: [] }, audio_tracks: [], resource_bindings: [] },
     messages: [{ role: "user", text: "Read intro.md and https://example.org", previews: [] }],
@@ -22,7 +23,7 @@ function turn(): CreationTurnV1 {
     remaining_model_calls: 12, remaining_tool_calls: 24,
   });
 }
-const reply: CreationDecisionV1 = { schema_version: 1, type: "reply", assistant_message: "Ready", rolling_summary: "Read source" };
+const reply: CreationDecisionV2 = { schema_version: 2, type: "reply", assistant_message: "Ready", rolling_summary: "Read source" };
 class CountingPort implements TextGenerationPort {
   calls: TextGenerationRequest[] = [];
   constructor(readonly responses: unknown[] = [reply], readonly fail?: Error, readonly during?: (signal: AbortSignal) => void) {}
@@ -52,7 +53,7 @@ function payload(prompt: string) {
 describe("creation decisions through the real SDK and bridge", () => {
   it("exports the bounded creation adapter", () => expect(runtime).toHaveProperty("OpenAiAgentsCreationAdapter"));
   it("projects tools, observations, document and notices distinctly over successive decisions", async () => {
-    const command = { schema_version: 1, type: "command", assistant_message: "Reading", tool, input: { path: "intro.md" } };
+    const command = { schema_version: 2, type: "command", assistant_message: "Reading", tool, input: { path: "intro.md" } };
     const port = new CountingPort([command, reply]);
     const decision = adapter(port);
     const current = turn();
@@ -79,16 +80,16 @@ describe("creation decisions through the real SDK and bridge", () => {
   });
   it("accepts document revision and review proposals through the real provider response", async () => {
     const document = { ...turn().document, revision: 1 };
-    const revise = { schema_version: 1, type: "revise_document", assistant_message: "Updated", document };
-    const review = { schema_version: 1, type: "submit_review", assistant_message: "Review", stage: "script", document_revision: 0, artifacts: [], summary: "Ready" };
+    const revise = { schema_version: 2, type: "revise_document", assistant_message: "Updated", document };
+    const review = { schema_version: 2, type: "submit_review", assistant_message: "Review", stage: "script", document_revision: 0, artifacts: [], summary: "Ready" };
     const port = new CountingPort([revise, review]); const decision = adapter(port);
     expect(await decision.decide(turn(), options())).toEqual(revise);
     expect(await decision.decide(turn(), options())).toEqual(review);
     expect(port.calls).toHaveLength(2);
   });
   it("constrains a document proposal to the current work and its next revision in the serialized model contract", async () => {
-    let stored: CreationStateV1 | undefined;
-    const documents = new Map<number, CreationTurnV1["document"]>();
+    let stored: CreationStateV2 | undefined;
+    const documents = new Map<number, CreationTurnV2["document"]>();
     const store: CreationSessionStore = {
       async get() { return stored && structuredClone(stored); },
       async getDocument(_id, revision) { const document = documents.get(revision); return document && structuredClone(document); },
@@ -104,8 +105,8 @@ describe("creation decisions through the real SDK and bridge", () => {
       await service.reviseDocument({ task_session_id: current.task_session_id, expected_revision: state.revision, operation_id: `revision_${revision}`, document: { ...state.document, revision } });
     }
     current.document = (await service.get(current.task_session_id))!.document;
-    const document = { ...current.document, revision: 7, brief: { ...current.document.brief, output: { ...current.document.brief.output, width: 1280, height: 720, duration_frames: 150 } } };
-    const port = new CountingPort([{ schema_version: 1, type: "revise_document", assistant_message: "Updated", document }]);
+    const document = { ...current.document, revision: 7, brief: { ...current.document.brief, output: { ...requireVideoCreationDocument(current.document).brief.output, width: 1280, height: 720, duration_frames: 150 } } };
+    const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Updated", document }]);
     const decision = await adapter(port).decide(current, options());
     expect(decision).toMatchObject({ document: { id: "work-demo", revision: 7 } });
     const output = JSON.parse(port.calls[0]!.prompt.split("[OUTPUT_JSON_SCHEMA]\n")[1]!);
@@ -117,7 +118,7 @@ describe("creation decisions through the real SDK and bridge", () => {
   });
   it.each([{ revision: 6 }, { revision: 8 }, { id: "other-work", revision: 7 }])("rejects a proposal outside the current work revision contract: %j", async change => {
     const current = turn(); current.document.revision = 6;
-    const port = new CountingPort([{ schema_version: 1, type: "revise_document", assistant_message: "Updated", document: { ...current.document, ...change } }]);
+    const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Updated", document: { ...current.document, ...change } }]);
     await expect(adapter(port).decide(current, options())).rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
     expect(port.calls).toHaveLength(1);
   });
@@ -143,7 +144,7 @@ describe("creation decisions through the real SDK and bridge", () => {
     expect(request.capabilities.vision).toBe(false);
   });
   it.each(["continue", "plan", "approve", "function_call"])("rejects unsupported %s replies", async (type) => {
-    const port = new CountingPort([{ schema_version: 1, type, assistant_message: "done" }]);
+    const port = new CountingPort([{ schema_version: 2, type, assistant_message: "done" }]);
     await expect(adapter(port).decide(turn(), options())).rejects.toMatchObject({ name: "ProviderOperationError", failure: { code: "OUTPUT_INVALID", phase: "decode", retryable: false } });
     expect(port.calls).toHaveLength(1);
   });
@@ -204,7 +205,7 @@ it("projects exact host review identities and confirmations into trusted state",
   const port = new CountingPort(); const current = turn();
   const confirmation = { id: "review_1", stage: "brief", document_revision: 0, artifacts: [], confirmed_at: "2026-09-07T00:00:00Z" };
   const raw = { ...current, review_state: { confirmations: [confirmation], pending_review: { id: "review_2", stage: "research", document_revision: 0, artifacts: [] } } };
-  await adapter(port).decide(raw as CreationTurnV1, options());
+  await adapter(port).decide(raw as CreationTurnV2, options());
   expect(payload(port.calls[0]!.prompt).trusted_state.review_state).toEqual(raw.review_state);
 });
 

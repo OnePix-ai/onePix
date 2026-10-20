@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
 import {CreationResourcePreparationUnavailable} from "../resources/preparation-unavailable.js";
@@ -16,9 +17,9 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "@onepix/agent-planning";
 import * as ipc from "@onepix/contracts";
 import { artifactRefSchema, creationDocumentSchema, taskSessionSchema, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
-import { batchCreateOutputSchema, type BatchCreateOutputV1, type CreationStateV1, type TaskSessionStore } from "@onepix/application";
+import { batchCreateOutputSchema, type BatchCreateOutputV1, type CreationStateV2, type TaskSessionStore } from "@onepix/application";
 import { projectCreationCurrentWork } from "@onepix/agent-execution";
-import { creationJournalEventSchema, defaultCreationLocalToolPolicy, type CreationContinuationV1, type CreationPlanningAttemptV1, type CreationPlanningBindingV1, type CreationJournalEventV1 } from "@onepix/agent-contracts";
+import { creationJournalEventSchema, defaultCreationLocalToolPolicy, type CreationContinuationV1, type CreationPlanningAttemptV2, type CreationPlanningBindingV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
@@ -39,7 +40,7 @@ const completedPublication = (detail: ipc.TaskSessionDetailViewV1) => {
 const conflict = () => Object.assign(Error("task_session_conflict"), {
   code: "REVISION_CONFLICT"
 });
-const requiresOperationReconciliation = (state: CreationStateV1) => state.operations.some(operation => {
+const requiresOperationReconciliation = (state: CreationStateV2) => state.operations.some(operation => {
   const outcome = operation.late_outcome ?? operation.outcome;
   return ["prepared", "dispatched", "running", "unknown"].includes(operation.status) ||
     outcome?.status === "unknown" || outcome?.status === "running" ||
@@ -47,7 +48,7 @@ const requiresOperationReconciliation = (state: CreationStateV1) => state.operat
       !["succeeded", "failed", "cancelled"].includes(outcome?.status ?? "unknown") ||
     operation.provider_calls?.some(call => call.status === "unknown" || call.status === "dispatched");
 });
-const requiresContinuationReconciliation = (cursor: CreationContinuationV1 | undefined, events: readonly CreationJournalEventV1[]) => {
+const requiresContinuationReconciliation = (cursor: CreationContinuationV1 | undefined, events: readonly CreationJournalEventV2[]) => {
   if(cursor?.active_action !== undefined || cursor?.phase_feedback !== undefined || cursor?.conversation !== undefined ||
       cursor?.execution_time?.reservations.some(reservation => reservation.kind === "tool" &&
         (reservation.retained || reservation.elapsed_ms === undefined)))return true;
@@ -103,7 +104,7 @@ export class CreationTaskSessionService {
     return result;
   }
   private async events(id: TaskSessionId) {
-    const events: CreationJournalEventV1[] = [];
+    const events: CreationJournalEventV2[] = [];
     await this.dependencies.entry.journal.visit(id, event => {
       events.push(event);
     });
@@ -203,7 +204,7 @@ export class CreationTaskSessionService {
     const resolved = original || observedIntent ? undefined : await this.dependencies.entry.dependencies.resources?.resolve(metadata, { initializing: true, stage: "brief", ...(signal ? { signal } : {}) });
     const resources = resolved?.pages ?? [];
     const document = creationDocumentSchema.parse({
-      schema_version: 1,
+      schema_version: 2, work_kind: "video",
       id: `work_${hash(request.task_session_id).slice(0, 26)}`,
       revision: 0,
       brief: {
@@ -306,9 +307,9 @@ export class CreationTaskSessionService {
       // Action receipts and nested review lanes retain their original owner.
       if(!state||requiresOperationReconciliation(state)||requiresContinuationReconciliation(cursor,await this.events(id)))
         return {status:"blocked" as const,reason:"creation_operation_reconciliation_required"};
-      const append=async(payload:CreationJournalEventV1["payload"],event_id:string)=>{
+      const append=async(payload:CreationJournalEventV2["payload"],event_id:string)=>{
         signal?.throwIfAborted();
-        const result=await entry.journal.append(creationJournalEventSchema.parse({schema_version:1,task_session_id:id,event_id,sequence:head!.event_count,timestamp:this.dependencies.clock.now().toISOString(),stage:state.session.current_stage,document_revision:state.document.revision,payload}),head!.revision);
+        const result=await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id,sequence:head!.event_count,timestamp:this.dependencies.clock.now().toISOString(),stage:state.session.current_stage,document_revision:state.document.revision,payload}),head!.revision);
         head=result.head;
       };
       if(cursor.status==="active")await append({type:"continuation.cancel",continuation_id:cursor.continuation_id,reason:"superseded_by_authorized_intent"},`intent_retire_${intentDigest(intent.grant.operation_id).slice(0,40)}`);
@@ -389,7 +390,7 @@ export class CreationTaskSessionService {
       phase: "conversing"
     }) : current;
   }
-  private async publishPlanningResult(binding: CreationPlanningBindingV1, result: Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>) {
+  private async publishPlanningResult(binding: CreationPlanningBindingV2, result: Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>) {
     if (result.agent_session_id !== binding.agent_session_id || result.plan?.bundle_digest !== binding.bundle_digest || result.plan.context_digest !== binding.context_digest || result.plan.plan_id !== binding.plan_id) throw Error("creation_plan_identity_conflict");
     const current = await this.required(binding.attempt.task_session_id);
     const active = current.current_planning_operation_id === binding.attempt.operation_id || current.current_agent_session_id === binding.agent_session_id;
@@ -573,7 +574,7 @@ export class CreationTaskSessionService {
       }
     };
     const attempt = await this.dependencies.entry.planning.saveAttempt({
-      schema_version: 1,
+      schema_version: 2,
       operation_id: request.idempotency_key,
       task_session_id: current.task_session_id,
       scope: state.session.scope,
@@ -616,7 +617,7 @@ export class CreationTaskSessionService {
       return this.publish(current.task_session_id);
     }
     const binding = await this.dependencies.entry.planning.saveBinding({
-      schema_version: 1,
+      schema_version: 2,
       attempt,
       agent_session_id: planned.agent_session_id,
       plan_id: planned.plan.plan_id,
@@ -627,7 +628,7 @@ export class CreationTaskSessionService {
     return this.publishPlanningResult(binding, planned);
   }
 
-  private planningGenerateOrigin(attempt: CreationPlanningAttemptV1, trigger: ipc.TaskSessionGenerateHostRequestV1): PlanningGenerateOrigin {
+  private planningGenerateOrigin(attempt: CreationPlanningAttemptV2, trigger: ipc.TaskSessionGenerateHostRequestV1): PlanningGenerateOrigin {
     const check = async () => {
       const retained = await this.dependencies.entry.planning.getAttempt(trigger.idempotency_key);
       if (!retained || canonicalJson(retained) !== canonicalJson(attempt) ||
@@ -796,7 +797,7 @@ export class CreationTaskSessionService {
           resource_catalog_revision:state.session.resource_catalog_revision,resources:resources.map(creationAppliedResourceProof),models:[],
           budget:{...request.creation_authorization.budget,max_cost_microunits:request.creation_authorization.budget.cost_policy.kind==="bounded"?request.creation_authorization.budget.cost_policy.max_cost_microunits:0}};
         if (canonicalJson(await this.required(request.task_session_id)) !== canonicalJson(metadata)) throw conflict();
-        grant=await store.save(creationIntentGrantSchema.parse({...input,schema_version:1,created_at:this.dependencies.clock.now().toISOString(),identity_digest:intentDigest(input)}));
+        grant=await store.save(creationIntentGrantSchema.parse({...input,schema_version:2,created_at:this.dependencies.clock.now().toISOString(),identity_digest:intentDigest(input)}));
         if (canonicalJson(await this.required(request.task_session_id)) !== canonicalJson(metadata)) throw conflict();
       }
 
@@ -830,9 +831,9 @@ export class CreationTaskSessionService {
       metadata=await this.required(request.task_session_id);
       if(!originalMetadataCurrent(metadata)&&!activatedMetadataCurrent(metadata))throw conflict();
       if(!recoveryState||!reopened&&canonicalJson(recoveryState.document)!==canonicalJson(grant.document)||recoveryState.session.scope!==grant.scope||recoveryState.session.project_id!==grant.project_id)throw conflict();
-      if(!reopened&&(recoveryState.session.phase!=="working"||!recoveryState.document.shots.length)){
+      if(!reopened&&(recoveryState.session.phase!=="working"||!requireVideoCreationDocument(recoveryState.document).shots.length)){
         let source=grant.document;
-        if(!source.shots.length&&grant.original_owner.source==="admission"&&entry.dependencies.completedWork){
+        if(!requireVideoCreationDocument(source).shots.length&&grant.original_owner.source==="admission"&&entry.dependencies.completedWork){
           const admission=await entry.admissions.get(grant.original_owner.operation_id);
           if(!admission||admission.identity_digest!==grant.original_owner.identity_digest||admission.task_session_id!==request.task_session_id)throw Error("creation_intent_owner_missing");
           if(!("kind" in admission.request)&&["standard","asset-based"].includes(admission.request.pipeline_id))source=await entry.dependencies.completedWork(admission.task_id,signal??new AbortController().signal);
@@ -856,7 +857,7 @@ export class CreationTaskSessionService {
       return this.publish(request.task_session_id);
     });
   }
-  private async prepareIntentResources(grant:import("@onepix/agent-contracts").CreationIntentGrantV1,signal?:AbortSignal){
+  private async prepareIntentResources(grant:import("@onepix/agent-contracts").CreationIntentGrantV2,signal?:AbortSignal){
     if(!grant.resource_selection_intent)return;
     const entry=this.dependencies.entry,task=await this.required(grant.task_session_id),state=await entry.sessions.get(grant.task_session_id);
     if(!state)throw Error("creation_intent_owner_missing");
@@ -959,7 +960,7 @@ export class CreationTaskSessionService {
     await this.run(request.task_session_id,request.operation_id);
     return this.publish(request.task_session_id);
   }
-  private completionPending(state: CreationStateV1, operation: CreationStateV1["operations"][number]): boolean {
+  private completionPending(state: CreationStateV2, operation: CreationStateV2["operations"][number]): boolean {
     if (!operation.dispatched_at || operation.cancel_requested_at) return false;
     if (["dispatched", "running", "unknown"].includes(operation.status)) return true;
     if (operation.status !== "succeeded" || operation.outcome?.status !== "succeeded" || !operation.outcome.artifacts.length) return false;
@@ -972,7 +973,7 @@ export class CreationTaskSessionService {
     // the controller's completion hook and again by the quality projection below.
     return state.current_quality?.document_revision !== state.document.revision || canonicalJson(state.current_quality.output) !== canonicalJson(video);
   }
-  private async reconcileCompleted(metadata: TaskSessionV1, state: CreationStateV1 | undefined, signal?: AbortSignal): Promise<boolean> {
+  private async reconcileCompleted(metadata: TaskSessionV1, state: CreationStateV2 | undefined, signal?: AbortSignal): Promise<boolean> {
     const { entry, ownership } = this.dependencies;
     // The live original lifetime owns its completion. Reads only settle an abandoned,
     // already-completed kernel result after acquiring this session's current OS lease.
@@ -1025,8 +1026,9 @@ export class CreationTaskSessionService {
     const request = ipc.taskSessionGetRequestSchema.parse(raw);
     signal?.throwIfAborted();
     let metadata = await this.required(request.task_session_id);
-    let state = await this.dependencies.entry.sessions.get(request.task_session_id);
-    const reconciled = mode !== "snapshot" && await this.reconcileCompleted(metadata, state, signal);
+    const historical=await this.dependencies.entry.sessions.store.getHistorical?.(request.task_session_id);
+    let state = historical?undefined:await this.dependencies.entry.sessions.get(request.task_session_id);
+    const reconciled = !historical && mode !== "snapshot" && await this.reconcileCompleted(metadata, state, signal);
     if (reconciled) {
       metadata = await this.required(request.task_session_id);
       state = await this.dependencies.entry.sessions.get(request.task_session_id);
@@ -1160,6 +1162,7 @@ export class CreationTaskSessionService {
       ...(plan ? {
         plan
       } : {}),
+      ...(historical?{creation_history:{schema_version:1,status:historical.status,resume_allowed:false,...(historical.title?{title:historical.title}:{}),...(historical.artifacts?{artifacts:historical.artifacts}:{})}}:{}),
       ...(state ? {
         creation_document: state.document,
         creation: projectCreationCurrentWork(state, {

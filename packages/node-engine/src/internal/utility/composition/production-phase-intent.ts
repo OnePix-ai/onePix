@@ -1,8 +1,8 @@
-import type {CreationAdmissionV1,CreationJournalEventV1,CreationJournalHeadV1} from "@onepix/agent-contracts";
-import type {CreationStateV1} from "@onepix/application";
+import type {CreationAdmissionV2,CreationJournalEventV2,CreationJournalHeadV2} from "@onepix/agent-contracts";
+import type {CreationStateV2} from "@onepix/application";
 import {compositionDigest} from "../media/creation-composition-authority.js";
 /** A retained feedback ID alone never waives a later user/control boundary. */
-export function assertProductionPhaseIntent(parent:CreationAdmissionV1,state:CreationStateV1,events:readonly CreationJournalEventV1[],head:CreationJournalHeadV1|undefined):void{
+export function assertProductionPhaseIntent(parent:CreationAdmissionV2,state:CreationStateV2,events:readonly CreationJournalEventV2[],head:CreationJournalHeadV2|undefined):void{
  if(parent.source.kind!=="stage"){
   if((head?.revision??null)!==parent.intent_journal_revision)throw Error("production_phase_unconsumed_intent");
   return;

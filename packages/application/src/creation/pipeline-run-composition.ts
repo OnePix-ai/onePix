@@ -4,7 +4,7 @@ import {productionPlanSchema} from "./production-plan.js";
 import { z } from "zod";
 import {
   creationArtifactRevisionRefSchema,
-  artifactRecordSchema, artifactRefSchema, creationDocumentSchema, historyJsonValueSchema,
+  artifactRecordSchema, artifactRefSchema, videoCreationDocumentSchema, historyJsonValueSchema,
   isoDateTimeSchema, pipelineCheckpointSchema, pipelineRequestSchema, resourceRevisionRefSchema,
   resourceScopeSchema, resourceRefSchema, sha256Schema, taskIdSchema, taskRunOriginSchema, taskWorkspaceRecordSchema,
 } from "@onepix/domain";
@@ -51,7 +51,7 @@ export const pipelineRunCompositionRecordSchema = z.object({
   }).strict(),
   checkpoint: pipelineCheckpointSchema, checkpoint_digest: sha256Schema,
   sources: z.array(pipelineRunCompositionSourceSchema).max(48),
-  document: creationDocumentSchema, document_digest: sha256Schema,
+  document: videoCreationDocumentSchema, document_digest: sha256Schema,
   variant: compositionExecutionVariantSchema, styles: z.array(resourceRevisionRefSchema.refine(v => v.kind === "style")).max(64),
   budget: compositionExecutionBudgetSchema,
 }).strict().superRefine((v, c) => {

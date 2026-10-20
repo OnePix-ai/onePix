@@ -1,10 +1,11 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {workflowSubmitRequestSchema,workflowSubmissionSchema} from "@onepix/model-ports";
 import {speechSynthesisResultSchema,videoGenerationResultSchema,imageGenerationResultSchema} from "@onepix/model-ports";
 import {artifactRecordSchema,artifactRefSchema,historyJsonValueSchema} from "@onepix/domain";
 import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
-import {creationAdmissionAuthorization,creationAdmissionIdentity,type CreationAdmissionV1} from "@onepix/agent-contracts";
+import {creationAdmissionAuthorization,creationAdmissionIdentity,type CreationAdmissionV2} from "@onepix/agent-contracts";
 import {canonicalCreationValue,CreationOperationService,CreationSessionError,standardInputSchema,capabilitySelectionSchema} from "@onepix/application";
 import {taskIdSchema} from "@onepix/domain";
 import {FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
@@ -64,10 +65,10 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   const inputSelected=same(defaults[input.capability]??null,request.selection)||selectedByInput(admission.request.input,request.selection)||["image","video","workflow"].includes(input.capability)&&visualIdentity!==undefined&&same(visualIdentity,request.selection);
   const speechCorrelation=/^correlation_([a-z0-9]{24})sp$/u.exec(request.correlation_id);
   const frame=speechCorrelation?Number.parseInt(admission.request.pipeline_id==="asset-based"?speechCorrelation[1]!.slice(0,12):speechCorrelation[1]!,36):-1;
-  const shot=Number.isSafeInteger(frame)?admission.document.shots[frame]:undefined,pin=admission.document.continuity?.voice_pins.find(pin=>pin.id===shot?.continuity?.voice_pin_id);
+  const shot=Number.isSafeInteger(frame)?requireVideoCreationDocument(admission.document).shots[frame]:undefined,pin=requireVideoCreationDocument(admission.document).continuity?.voice_pins.find(pin=>pin.id===shot?.continuity?.voice_pin_id);
   const originalVoice=(input.capability==="speech"||input.capability==="workflow")&&["standard","asset-based"].includes(admission.request.pipeline_id)&&pin!==undefined&&(pin.locked||same(pin.selection,request.selection));
   if(!inputSelected&&(!originalVoice||!entry.dependencies.productionPhase?.verifyVoice))throw Error("creation_provider_selection_not_admitted");
-  let owner:CreationAdmissionV1=admission;
+  let owner:CreationAdmissionV2=admission;
   if(admission.batch_parent){
    const proof=admission.batch_parent,parent=await entry.admissions.get(proof.operation_id);
    const expected=`task_${createHash("sha256").update(`${proof.bundle_digest}:child-${proof.child_index}`).digest("hex").slice(0,26)}`;
@@ -77,11 +78,11 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   }
   const identity={provider_task_id:run.task_id,capability:input.capability,request_digest:hash(input.request),provider_snapshot_digest:snapshotDigest,estimated_cost:{kind:"unknown" as const}};
   const callId=`provider_${hash({task_id:run.task_id,capability:input.capability,correlation_id:request.correlation_id}).slice(0,48)}`;
-  const validateCurrentAuthority=async(owner:CreationAdmissionV1,live:boolean)=>{
+  const validateCurrentAuthority=async(owner:CreationAdmissionV2,live:boolean)=>{
    const state=await entry.sessions.get(owner.task_session_id),operation=state?.operations.find(value=>value.id===owner.operation_id),saved=await entry.sessions.store.getDocument(owner.task_session_id,owner.document.revision);
    if(!state||!operation||!saved||!same(saved,owner.document)||state.document.id!==owner.document.id||state.session.scope!==owner.scope||state.session.project_id!==owner.project_id||operation.provider_id!=="desktop_pipeline"||!operation.dispatched_at||operation.input_digest!==owner.input_digest||!same(operation.authorization,creationAdmissionAuthorization(owner))||owner.source.kind==="stage"&&operation.admission_digest!==owner.identity_digest)throw Error("creation_provider_operation_invalid");
    if(owner.source.kind==="stage"){
-    const source=owner.source;let action:import("@onepix/agent-contracts").CreationJournalEventV1|undefined,decision:import("@onepix/agent-contracts").CreationJournalEventV1|undefined;
+    const source=owner.source;let action:import("@onepix/agent-contracts").CreationJournalEventV2|undefined,decision:import("@onepix/agent-contracts").CreationJournalEventV2|undefined;
     await entry.journal.visit(owner.task_session_id,event=>{if(event.event_id===source.action_event_id)action=event;if(event.event_id===source.decision_event_id)decision=event;});
     if(!action||action.payload.type!=="action.intent"||!decision||decision.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||action.payload.operation_id!==owner.operation_id||action.payload.continuation_id!==source.continuation_id||action.payload.decision_event_id!==decision.event_id||hash(action)!==source.action_digest||hash(decision)!==source.decision_digest||hash(decision.payload.decision.input)!==source.command_input_digest)throw Error("creation_provider_original_action_invalid");
    }
@@ -170,7 +171,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
 
 /** Read-only input provenance after the original source owner has verified current phase/shot authority. */
 export async function readCreationProducedProviderResult(input:{
- parent:CreationAdmissionV1;state:import("@onepix/application").CreationStateV1;
+ parent:CreationAdmissionV2;state:import("@onepix/application").CreationStateV2;
  request:unknown;capability:"speech"|"video";artifact:import("@onepix/domain").ArtifactRef;
  resources:Pick<TaskResourceStore,"resolve">;
 },signal:AbortSignal):Promise<Extract<import("@onepix/application").PipelineProducedInputEvidence["proof"],{kind:"provider-result"}>>{
@@ -190,7 +191,7 @@ export async function readCreationProducedProviderResult(input:{
 
 /** Original successful submit proof. It proves an external task, never completed media. */
 export async function readCreationWorkflowSubmission(input:{
- parent:CreationAdmissionV1;state:import("@onepix/application").CreationStateV1;request:unknown;external_task_ref:string;adapter:{id:string;version:string};resources:Pick<TaskResourceStore,"resolve">;
+ parent:CreationAdmissionV2;state:import("@onepix/application").CreationStateV2;request:unknown;external_task_ref:string;adapter:{id:string;version:string};resources:Pick<TaskResourceStore,"resolve">;
 },signal:AbortSignal):Promise<import("@onepix/application").PipelineWorkflowCollection["submit"]>{
  signal.throwIfAborted();const request=workflowSubmitRequestSchema.parse(input.request),parent=input.parent;
  if(parent.batch_parent||parent.task_id!==request.task_id||!parent.provider_snapshot||!request.selection.workflow_id)throw Error("creation_workflow_submit_original_mismatch");

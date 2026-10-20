@@ -75,8 +75,8 @@ it("analyzes sampled native video frames and cut candidates through the actual c
    if(turnIndex===3){const value=turn.observations.find(item=>item.tool.id==="creation.asset.analyze")?.output as Record<string,unknown>|undefined;expect(value).toMatchObject({mode:"video",coverage:{kind:"sampled-video",complete:false},video:{scenes:expect.any(Array)}});sawAnalysis=true;}
    const input=turnIndex===2?{schema_version:1,artifact:sourceArtifact,mode:"video",question:"Read the actual picture text and describe its color."}:turnIndex===0?{schema_version:1,root_id:"root_global",operation:"import",path:"candidate.mp4",expected_sha256:sourceDigest}:{schema_version:1,import_operation_id:importId};
    const tool={id:turnIndex===2?"creation.asset.analyze":turnIndex===0?"workspace.import":"creation.source.adopt",version:"1.0.0"};
-   if(turnIndex++<3)return parseCreationDecision({schema_version:1,type:"command",tool,input,assistant_message:"Use the observed local source"});
-   return {schema_version:1,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
+   if(turnIndex++<3)return parseCreationDecision({schema_version:2,type:"command",tool,input,assistant_message:"Use the observed local source"});
+   return {schema_version:2,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
   }});
   const skill=await loadCurrentScriptToVideoSkill();
   const runner=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{
@@ -86,7 +86,7 @@ it("analyzes sampled native video frames and cut candidates through the actual c
   entry.controller.dependencies.runners=runner;
   await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:"Use candidate.mp4 in this work"});
   await entry.controller.continue({task_session_id:id,continuation_id:"source_run",model_call_limit:5,tool_call_limit:5,signal});
-  const journalEvents:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await entry.journal.visit(id,event=>journalEvents.push(event));
+  const journalEvents:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>journalEvents.push(event));
   const observations=journalEvents.filter(event=>event.payload.type==="action.observation").map(event=>(event.payload as Extract<typeof event.payload,{type:"action.observation"}>));
   expect(observations[0]).toMatchObject({status:"succeeded",output:{status:"committed",resource:{digest:sourceDigest}}});
   expect(observations[1],"The real imported ResourceRef needs a host adoption receipt, not an invented producer").toMatchObject({status:"succeeded",output:{schema_version:1,artifact:{kind:"video",digest:sourceDigest},origin:{workspace_adoption:{id:expect.any(String),receipt_digest:expect.any(String)}}}});

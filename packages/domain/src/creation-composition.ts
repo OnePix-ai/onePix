@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CreationDocumentV1 } from "./creation.js";
+import type { VideoCreationDocumentV2 } from "./creation.js";
 
 const frame = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positiveFrame = frame.min(1);
@@ -87,7 +87,7 @@ function canonical(value: unknown): string | undefined {
 }
 
 /** A protected audible result includes every transitive dialogue trigger, excluding lock metadata. */
-export function creationAudioLockConflicts(before: CreationDocumentV1, after: CreationDocumentV1): string[] {
+export function creationAudioLockConflicts(before: VideoCreationDocumentV2, after: VideoCreationDocumentV2): string[] {
   const conflicts: string[] = [];
   for (const locked of before.audio_tracks.filter(track => track.locked)) {
     const pending = [locked.id];
@@ -110,9 +110,9 @@ export function creationAudioLockConflicts(before: CreationDocumentV1, after: Cr
 }
 
 /** Visual locks also protect selected-media trims and transitions that touch that shot. */
-export function creationVisualLockConflicts(before: CreationDocumentV1, after: CreationDocumentV1): string[] {
+export function creationVisualLockConflicts(before: VideoCreationDocumentV2, after: VideoCreationDocumentV2): string[] {
   const conflicts: string[] = [];
-  const visual = (document: CreationDocumentV1, shotId: string) => {
+  const visual = (document: VideoCreationDocumentV2, shotId: string) => {
     const shot = document.shots.find(value => value.id === shotId);
     const clips = document.timeline.clips.filter(clip => clip.shot_id === shotId);
     const ids = new Set(clips.map(clip => clip.id));

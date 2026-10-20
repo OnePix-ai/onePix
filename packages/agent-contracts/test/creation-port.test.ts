@@ -50,7 +50,7 @@ it("preserves scopes and distinct ranges, exports shared text-free proofs", () =
 });
 
 it("retains only the bounded versioned ordinary trial claim as decision data",()=>{
- const decision={schema_version:1,type:"command",assistant_message:"Run exact admitted case",tool:{id:"web.search",version:"1.0.0"},input:{schema_version:1,query:"Declared sample"},skill_trial:{schema_version:1,trial_id:"trial_original",example_id:"sample",check_id:"source",input_digest:"a".repeat(64)}};
+ const decision={schema_version:2,type:"command",assistant_message:"Run exact admitted case",tool:{id:"web.search",version:"1.0.0"},input:{schema_version:1,query:"Declared sample"},skill_trial:{schema_version:1,trial_id:"trial_original",example_id:"sample",check_id:"source",input_digest:"a".repeat(64)}};
  expect(contracts.creationDecisionSchema.parse(decision)).toEqual(decision);
  expect(contracts.creationDecisionSchema.safeParse({...decision,skill_trial:{...decision.skill_trial,input_digest:"model-guessed"}}).success).toBe(false);
  expect(contracts.creationDecisionSchema.safeParse({...decision,skill_trial:{...decision.skill_trial,grant:true}}).success).toBe(false);

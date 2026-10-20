@@ -1,6 +1,6 @@
-import type {CreationDocumentV1} from "@onepix/domain";
+import type {VideoCreationDocumentV2} from "@onepix/domain";
 import {canonicalCreationValue} from "./contracts.js";
-type Tracks=CreationDocumentV1["audio_tracks"];
+type Tracks=VideoCreationDocumentV2["audio_tracks"];
 export interface FinalNarrationJoin {readonly expected:readonly {shot_id:string;parts:readonly string[]}[];readonly required:readonly string[];}
 /** Final-only merge; producer references have already been translated into this work. */
 export function mergeFinalNarration(before:Tracks,generated:Tracks,policy:FinalNarrationJoin,namespace:string):Tracks {

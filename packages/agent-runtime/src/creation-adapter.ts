@@ -10,8 +10,8 @@ import {
   type CreationAppliedResourceV1,
   type CreationDecisionOptions,
   type CreationDecisionPort,
-  type CreationDecisionV1,
-  type CreationTurnV1,
+  type CreationDecisionV2,
+  type CreationTurnV2,
 } from "@onepix/agent-contracts";
 import { fitsTextBridgePrompt, OnePixAgentsModelProvider } from "./model-bridge.js";
 import { portableJsonSchemaFromZod } from "./portable-json-schema.js";
@@ -22,14 +22,14 @@ export interface OpenAiAgentsCreationAdapterConfig {
 }
 
 const capabilities = Object.freeze({ structured_json: true, native_tool_calls: false, vision: false });
-function decisionSchema(turn: CreationTurnV1) {
+function decisionSchema(turn: CreationTurnV2) {
   const options = creationDecisionSchema.options;
   return z.discriminatedUnion("type", [options[0], options[1], options[2].safeExtend({
-    document: options[2].shape.document.safeExtend({ id: z.literal(turn.document.id), revision: z.literal(turn.document.revision + 1) }),
+    document: options[2].shape.document.options.find(schema=>schema.shape.work_kind.value===turn.document.work_kind)!.safeExtend({ id: z.literal(turn.document.id), revision: z.literal(turn.document.revision + 1) }),
   }), options[3]]);
 }
-function outputType(turn: CreationTurnV1): JsonSchemaDefinition {
-  return { type: "json_schema", name: "onepix_creation_decision_v1", strict: false,
+function outputType(turn: CreationTurnV2): JsonSchemaDefinition {
+  return { type: "json_schema", name: "onepix_creation_decision_v2", strict: false,
     schema: { type: "object", properties: {}, required: [], additionalProperties: true,
       ...portableJsonSchemaFromZod(decisionSchema(turn)) } };
 }
@@ -68,7 +68,7 @@ const instructions = [
   "Respect remaining budgets and execution policy. submit_review requests review; it does not approve or mark execution successful. Never invent successful tool results.",
 ].join("\n");
 
-function creationInput(turn: CreationTurnV1, resources: readonly CreationAppliedResourceV1[]): string {
+function creationInput(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): string {
     const { output_feedback, execution_inputs, messages, observations, source_links, tools, document, resource_catalog, resource_context_issues, ...state } = turn;
     return JSON.stringify({
       capabilities,
@@ -97,7 +97,7 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
     this.#config.model_provider.getModel(this.#config.model_id);
   }
 
-  fitsContext(rawTurn: CreationTurnV1, rawResources: readonly CreationAppliedResourceV1[]): boolean {
+  fitsContext(rawTurn: CreationTurnV2, rawResources: readonly CreationAppliedResourceV1[]): boolean {
     try {
       const turn = parseCreationTurn(rawTurn);
       return fitsTextBridgePrompt({ input: creationInput(turn, parseCreationAppliedResources(rawResources)),
@@ -105,7 +105,7 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
     } catch { return false; }
   }
 
-  async decide(rawTurn: CreationTurnV1, options: CreationDecisionOptions): Promise<CreationDecisionV1> {
+  async decide(rawTurn: CreationTurnV2, options: CreationDecisionOptions): Promise<CreationDecisionV2> {
     options.signal.throwIfAborted();
     const turn = parseCreationTurn(rawTurn);
     const resources = parseCreationAppliedResources(options.applied_resources ?? []);

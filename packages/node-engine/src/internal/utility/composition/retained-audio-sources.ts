@@ -1,10 +1,10 @@
 import {canonicalCreationValue,type CreationWorkSourceSelector,type PipelineRunCompositionRecord} from "@onepix/application";
-import type {CreationDocumentV1,CreationArtifactRevisionRef} from "@onepix/domain";
+import type {VideoCreationDocumentV2,CreationArtifactRevisionRef} from "@onepix/domain";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 type Source=PipelineRunCompositionRecord["sources"][number];
-export function retainedAudioTargets(document:CreationDocumentV1,ref:CreationArtifactRevisionRef){return document.audio_tracks.flatMap(track=>track.clips.filter(clip=>same(clip.artifact,ref)).map(clip=>({role:"audio" as const,track_id:track.id,clip_id:clip.id,audio_role:track.role})));}
+export function retainedAudioTargets(document:VideoCreationDocumentV2,ref:CreationArtifactRevisionRef){return document.audio_tracks.flatMap(track=>track.clips.filter(clip=>same(clip.artifact,ref)).map(clip=>({role:"audio" as const,track_id:track.id,clip_id:clip.id,audio_role:track.role})));}
 /** Complete the original storyboard's selected audio inventory through the existing source owner. */
-export async function prepareRetainedAudioSources(document:CreationDocumentV1,original:CreationDocumentV1,existing:readonly Source[],copy:(source:CreationWorkSourceSelector)=>Promise<Omit<Source,"original">>,signal:AbortSignal):Promise<Source[]>{
+export async function prepareRetainedAudioSources(document:VideoCreationDocumentV2,original:VideoCreationDocumentV2,existing:readonly Source[],copy:(source:CreationWorkSourceSelector)=>Promise<Omit<Source,"original">>,signal:AbortSignal):Promise<Source[]>{
  const sources=[...existing],seen=new Set<string>();
  for(const track of document.audio_tracks)for(const clip of track.clips){
   signal.throwIfAborted();const ref=clip.artifact,key=canonicalCreationValue(ref);if(seen.has(key))continue;seen.add(key);
@@ -20,7 +20,7 @@ export async function prepareRetainedAudioSources(document:CreationDocumentV1,or
  return sources;
 }
 /** Final reuse is read-only and limited to the identical original audio targets. */
-export function retainedAudioSource(document:CreationDocumentV1,artifact:CreationDocumentV1["artifacts"][number],owner:PipelineRunCompositionRecord):Source|undefined{
+export function retainedAudioSource(document:VideoCreationDocumentV2,artifact:VideoCreationDocumentV2["artifacts"][number],owner:PipelineRunCompositionRecord):Source|undefined{
  const ref={id:artifact.id,revision:artifact.revision},targets=retainedAudioTargets(document,ref);if(!targets.length)return undefined;
  const previous=retainedAudioTargets(owner.document,ref);if(targets.some(target=>!previous.some(row=>same(row,target))))throw Error("retained_audio_final_target_mismatch");
  const source=owner.sources.find(row=>same({id:row.original.id,revision:row.original.revision},ref));

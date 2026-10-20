@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 import {creationDocumentSourceSchema,canonicalCreationValue} from "@onepix/application";
 import {FileWorkspaceOperationStore,FileWorkspaceOwnerStore,TaskResourceStore} from "@onepix/persistence";
 import {resourceRefSchema} from "@onepix/domain";
-import {workspaceCommandSchema,type CreationJournalEventV1} from "@onepix/agent-contracts";
+import {workspaceCommandSchema,type CreationJournalEventV2} from "@onepix/agent-contracts";
 import type {DesktopCreationEntry} from "./creation-entry.js";
 import {verifyCreationSourceTask} from "./creation-source-adoption.js";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -11,7 +11,7 @@ export async function resolveCreationDocumentSource(entry:DesktopCreationEntry,s
  const resource=resourceRefSchema.parse(raw),root=entry.dependencies.root,tasksRoot=entry.dependencies.sourceTasksRoot;
  const owner=await new FileWorkspaceOwnerStore(root).get(sessionId),state=await entry.sessions.get(sessionId),store=new FileWorkspaceOperationStore(root),operation=await store.get(operationId),receipt=await store.getImport(operationId);
  if(!tasksRoot||!owner||owner.revoked||!state||!operation||!receipt||receipt.status!=="committed"||hash(receipt.resource)!==hash(resource)||receipt.sha256!==resource.digest||resource.task_id!==owner.task_id||operation.task_id!==owner.task_id||operation.session_id!==sessionId||operation.binding_sha256!==receipt.binding_sha256||state.session.scope!==owner.scope.kind||state.session.project_id!==(owner.scope.kind==="project"?owner.scope.project_id:undefined))throw Error("document_source_owner_mismatch");
- const events:CreationJournalEventV1[]=[];await entry.journal.visit(sessionId,event=>{if(events.length>=10000)throw Error("document_source_journal_limit");events.push(event);});
+ const events:CreationJournalEventV2[]=[];await entry.journal.visit(sessionId,event=>{if(events.length>=10000)throw Error("document_source_journal_limit");events.push(event);});
  const action=events.find(event=>event.event_id===operation.action_id);if(action?.payload.type!=="action.intent"||hash({task_session_id:sessionId,operation_id:action.payload.operation_id})!==operationId)throw Error("document_source_action_mismatch");
  const actionPayload=action.payload,decision=events.find(event=>event.event_id===actionPayload.decision_event_id);
  if(decision?.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="workspace.import"||decision.payload.decision.tool.version!=="1.0.0")throw Error("document_source_command_mismatch");

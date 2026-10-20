@@ -4,7 +4,7 @@ import {resolve,join,relative} from "node:path";
 import {createHash} from "node:crypto";
 import {creationAdmissionSchema,creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {compositionRequestSchema,createResourceOwnerSchemas,creationSourceAdoptionSchema} from "@onepix/application";
-import {taskRunSchema,pipelineRequestSchema,creationDocumentSchema,defaultRenderStyleIntent,defaultRenderStyleSpec,styleProfileBodySchema,resourceStateSchema} from "@onepix/domain";
+import {taskRunSchema,pipelineRequestSchema,videoCreationDocumentSchema,defaultRenderStyleIntent,defaultRenderStyleSpec,styleProfileBodySchema,resourceStateSchema} from "@onepix/domain";
 import {FileResourceOwnerRepository,resourceContentDigest} from "../../../../packages/persistence/src/resource-owner-store.js";
 import {DesktopCreationCompositionAuthority,compositionDigest} from "../../src/utility/media/creation-composition-authority.js";
 import {DesktopCreationTaskInitializer} from "../../src/utility/task-session/creation-task-initializer.js";
@@ -30,10 +30,10 @@ it.skipIf(process.env.ONEPIX_ORIGINAL_PROVENANCE_DIAGNOSTIC!=="1")("reads litera
   async function json(path:string){const raw=await readFile(path),value=JSON.parse(raw.toString());files.push({root:index,path:relative(root,path),bytes:raw.length,mode:(await stat(path)).mode&0o777,sha256:sha(raw)});return value;}
   async function records(name:string){const rows=[];for(const file of await readdir(join(agent,name))){if(!file.endsWith(".json"))continue;const raw=await json(join(agent,name,file));expect(compositionDigest(raw.record)).toBe(raw.digest);rows.push(raw.record);}return rows;}
   const preparation=(await records("composition-preparations-v1"))[0];
-  const admission=creationAdmissionSchema.parse((await records("creation-admissions-v1")).find(v=>v.task_id===preparation.origin.task_id));
-  const state=(await records("creation-sessions-v1"))[0];
-  const documents=(await records("creation-documents-v1")).map(v=>v.document),document=creationDocumentSchema.parse(documents.find(v=>v.id===admission.document.id&&v.revision===admission.document.revision));
-  const events=(await records("creation-journals-v1")).filter(v=>"payload"in v).sort((a,b)=>a.sequence-b.sequence);
+  const admission=creationAdmissionSchema.parse((await records("creation-admissions-v2")).find(v=>v.task_id===preparation.origin.task_id));
+  const state=(await records("creation-sessions-v2"))[0];
+  const documents=(await records("creation-documents-v2")).map(v=>v.document),document=videoCreationDocumentSchema.parse(documents.find(v=>v.id===admission.document.id&&v.revision===admission.document.revision));
+  const events=(await records("creation-journals-v2")).filter(v=>"payload"in v).sort((a,b)=>a.sequence-b.sequence);
   const adoption=(await records("creation-source-adoptions-v1")).map(v=>creationSourceAdoptionSchema.parse(v.receipt));
   const availability=(await records("system-resource-availability-v1"))[0],controls=await records("system-style-preparations-v1");
   const task=join(tasks,admission.task_id),run=taskRunSchema.parse(await json(join(task,"run.json"))),checkpoint=await json(join(task,"checkpoint.json")),workspace=await json(join(task,"workspace.json")),request=pipelineRequestSchema.parse(checkpoint.original_request);
@@ -52,7 +52,7 @@ it.skipIf(process.env.ONEPIX_ORIGINAL_PROVENANCE_DIAGNOSTIC!=="1")("reads litera
   const artifactRecords=new Map<string,any[]>();
   for(const item of adoption){const path=join(tasks,item.artifact.task_id,"artifacts.json");if(!artifactRecords.has(item.artifact.task_id))artifactRecords.set(item.artifact.task_id,(await json(path)).artifacts);}
   const artifactStore={list:async(id:string)=>artifactRecords.get(id)??[],get:async(id:string,path:string)=>{const bytes=await readFile(join(tasks,id,path));const record=artifactRecords.get(id)?.find(v=>v.path===path);expect(sha(bytes)).toBe(record.sha256);files.push({root:index,path:relative(root,join(tasks,id,path)),bytes:bytes.length,sha256:sha(bytes)});return bytes;},put:denied};
-  const authority=new DesktopCreationCompositionAuthority({admissions:{get:async()=>admission} as never,sessions:{get:async()=>state,getDocument:async()=>document} as never,tasks:{loadRun:async()=>run},workspaces:{load:async()=>workspace},journal:{visit:async(_id:string,visitor:(event:import("@onepix/agent-contracts").CreationJournalEventV1)=>void)=>{for(const event of events)visitor(event);}} as never,checkpoints:{load:denied,save:denied,remove:denied},artifacts:artifactStore as never,workspaceSource:async(_id,source)=>adoption.find(v=>compositionDigest(v.artifact)===compositionDigest(source)),researchSource:async()=>undefined,styles,catalog:{getDefault:denied}});
+  const authority=new DesktopCreationCompositionAuthority({admissions:{get:async()=>admission} as never,sessions:{get:async()=>state,getDocument:async()=>document} as never,tasks:{loadRun:async()=>run},workspaces:{load:async()=>workspace},journal:{visit:async(_id:string,visitor:(event:import("@onepix/agent-contracts").CreationJournalEventV2)=>void)=>{for(const event of events)visitor(event);}} as never,checkpoints:{load:denied,save:denied,remove:denied},artifacts:artifactStore as never,workspaceSource:async(_id,source)=>adoption.find(v=>compositionDigest(v.artifact)===compositionDigest(source)),researchSource:async()=>undefined,styles,catalog:{getDefault:denied}});
   const raw=compositionRequestSchema.parse({schema_version:1,id:preparation.id,parent_operation_id:admission.operation_id,expected_parent_digest:compositionDigest(admission),task_session_id:admission.task_session_id,work:{kind:"existing",revision:document.revision},variant:preparation.variant,styles:preparation.styles,origins:preparation.origins});
   let outcome:unknown;try{const value=await authority.prepare(raw,new AbortController().signal);outcome={result:"prepared",admission_digest:compositionDigest(value),source_count:value.sources.length,styles:value.styles};}catch(error){outcome={result:"throw",message:(error as Error).message,stack:(error as Error).stack};}
   outcomes.push({original:index===0?"mixed03":"mixed02",terminal_initializer:terminal,run,request_digest:compositionDigest(request),parent_digest:compositionDigest(admission),preparation_digest:compositionDigest(preparation),style_ref:ref,style_source_digest:resourceContentDigest(content),availability,controls,source_authority:outcome,scope:"Record-backed pure prepare comparison, not current original authority or observed original first throw; package neutral content reconstructed and exact digest verified; unsampled effect/checkpoint/default ports deny."});
@@ -70,7 +70,7 @@ it.skipIf(process.env.ONEPIX_ORIGINAL_PROVENANCE_DIAGNOSTIC!=="1")("authenticate
  // Actual journal replay/schema/head checks and guarded Node reads remain. This
  // replacement of native acquisition is an explicit input-validation boundary;
  // it cannot prove the original OS lease/read or current execution authority.
- configureAgentRecordLeasePort({async acquire(request){expect(request.root).toBe(agent);expect(request.namespace).toBe("creation-journals-v1");expect(request.directory.realPath).toBe(join(agent,request.namespace));leases.push({root:request.root,namespace:request.namespace,directory:request.directory});return{write:deny,delete:deny,quarantine:deny,close:async()=>{}};}});
+ configureAgentRecordLeasePort({async acquire(request){expect(request.root).toBe(agent);expect(request.namespace).toBe("creation-journals-v2");expect(request.directory.realPath).toBe(join(agent,request.namespace));leases.push({root:request.root,namespace:request.namespace,directory:request.directory});return{write:deny,delete:deny,quarantine:deny,close:async()=>{}};}});
  try{
   const sessions=new FileCreationSessionStore(agent),artifacts=new FsArtifactStore(tasksRoot,{now:()=>new Date()});
   for(const name of await readdir(join(agent,"creation-source-adoptions-v1"))){if(!name.endsWith(".json"))continue;const path=join(agent,"creation-source-adoptions-v1",name),bytes=await readFile(path),raw=JSON.parse(bytes.toString());expect(compositionDigest(raw.record)).toBe(raw.digest);const receipt=creationSourceAdoptionSchema.parse(raw.record.receipt);files.push({path:relative(root,path),bytes:bytes.length,mode:(await stat(path)).mode&0o777,sha256:sha(bytes)});

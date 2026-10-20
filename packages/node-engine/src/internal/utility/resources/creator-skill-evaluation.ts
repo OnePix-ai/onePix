@@ -156,7 +156,7 @@ export function createCreatorSkillEvaluation(options: CreatorSkillEvaluationOpti
               const admitted=await store.findAdmission(originalReference.evaluation_operation_id);
               if(!admitted||digest(admitted)!==originalReference.admission_digest||admitted.model_digest!==trial.model_digest||admitted.policy_digest!==effectSemanticPolicyDigest||!sameResourceRevision(admitted.resource_ref,trial.candidate_ref)||admitted.bundle_digest!==trial.bundle_digest||admitted.examples_digest!==trial.examples_digest)return fail("skill_trial_original_semantic_admission_missing");
               const originalBinding=skillEvaluationBindingSchema.parse(Object.fromEntries(Object.keys(skillEvaluationBindingSchema.shape).map(key=>[key,admitted[key as keyof typeof admitted]])));
-              const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await options.entry.journal.visit(trial.task_session_id,event=>events.push(event));
+              const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await options.entry.journal.visit(trial.task_session_id,event=>events.push(event));
               const historicalAction=events.find(event=>event.event_id===originalReference.validation_action_event_id);
               if(historicalAction?.payload.type!=="action.intent"||historicalAction.payload.continuation_id!==trial.continuation_id||historicalAction.payload.operation_id!==originalReference.validation_action_operation_id||historicalAction.timestamp!==admitted.created_at||historicalAction.document_revision!==trial.document_revision)return fail("skill_trial_original_semantic_action_missing");
               const historicalPayload=historicalAction.payload;

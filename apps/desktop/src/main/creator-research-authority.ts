@@ -2,7 +2,7 @@ import { verifyCreationConversationAction } from "@onepix/agent-execution";
 import { createHash } from "node:crypto";
 import { creatorResearchRequestSchema } from "@onepix/contracts";
 import { canonicalCreationValue } from "@onepix/application";
-import type { CreationJournalEventV1, CreationInitializationV1, CreationIntentGrantV1 } from "@onepix/agent-contracts";
+import type { CreationJournalEventV2, CreationInitializationV2, CreationIntentGrantV2 } from "@onepix/agent-contracts";
 import { FileCreationInitializationStore, FileCreationIntentStore, FileCreationAdmissionStore, FileCreationSessionStore, FileCreationJournalStore, FileCreationModelPinStore, FileTaskSessionStore } from "@onepix/persistence";
 import { creationModelIdentitySchema } from "../creation-model-identity.js";
 export const researchDigest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -15,7 +15,7 @@ export class CreatorResearchAuthority {
   const sessions=new FileCreationSessionStore(this.root),journal=new FileCreationJournalStore(this.root);
   const current=await sessions.get(task),metadata=await new FileTaskSessionStore(this.root).get(task);
   if(!current||!metadata)throw Error("research_owner_missing");
-  const events:CreationJournalEventV1[]=[];await journal.visit(task,event=>events.push(event));
+  const events:CreationJournalEventV2[]=[];await journal.visit(task,event=>events.push(event));
   const head=await journal.readHead(task);
   const action=events.find(event=>event.event_id===request.action_event_id);
   if(!action||action.payload.type!=="action.intent")throw Error("research_action_missing");
@@ -27,7 +27,7 @@ export class CreatorResearchAuthority {
   const modelRequest=events.find(event=>decision.payload.type==="model.decision"&&event.event_id===decision.payload.request_event_id);
   if(!modelRequest||modelRequest.payload.type!=="model.request"||modelRequest.sequence>=decision.sequence||decision.sequence>=action.sequence)throw Error("research_request_missing");
   const activation=events.findLast(event=>event.sequence<start.sequence&&event.payload.type==="control.notice"&&event.payload.text.startsWith("Creation intent grant: "));
-  let original:CreationInitializationV1|CreationIntentGrantV1|undefined;
+  let original:CreationInitializationV2|CreationIntentGrantV2|undefined;
   let kind:"initialization"|"intent"="initialization";
   if(activation?.payload.type==="control.notice"){
    const match=/^Creation intent grant: ([a-zA-Z0-9_-]+) ([a-f0-9]{64})$/u.exec(activation.payload.text);

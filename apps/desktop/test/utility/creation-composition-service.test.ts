@@ -57,7 +57,7 @@ async function setup(media?: { bytes: Uint8Array; kind: "video" }, secondRevisio
   const tasks = new FsTaskStore(taskRoot); await tasks.saveRun({ schema_version: 1, origin:{kind:"creation",operation_id:"generate_1",task_session_id}, task_id, pipeline_id: "standard", pipeline_version: "1.0.0", provider_invocation_scope: "direct", status: "running", created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
   const request = { schema_version: 1 as const, pipeline_id: "standard", pipeline_version: "1.0.0", input: { topic: "Fixture source inventory" } };
   const input = { operation_id: "generate_1", task_id, task_session_id, scope: "global" as const, input_revision: 0, document: raw.document, resource_catalog_revision: 0, request, resources: [], models: [], budget: { max_calls: 1, max_cost_microunits: 0 }, estimated_cost: { kind: "known" as const, microunits: 0 } };
-  const parent = creationAdmissionSchema.parse({ ...input, schema_version: 1, source: { kind: "direct" }, identity_digest: compositionDigest({ kind: "direct", ...input }), input_digest: compositionDigest(request), intent_journal_revision: null, admitted_at: clock.now().toISOString() });
+  const parent = creationAdmissionSchema.parse({ ...input, schema_version: 2, source: { kind: "direct" }, identity_digest: compositionDigest({ kind: "direct", ...input }), input_digest: compositionDigest(request), intent_journal_revision: null, admitted_at: clock.now().toISOString() });
   const admissions = new FileCreationAdmissionStore(owners); await admissions.save(parent);
   const sessions = new FileCreationSessionStore(owners);
   const sessionService = new CreationSessionService({ store: sessions, clock });
@@ -253,7 +253,7 @@ async function additionalOwner(env: Awaited<ReturnType<typeof setup>>, label: "b
   const scope = project ? { scope: "project" as const, project_id: typeof project === "string" ? project : `project_${"p".repeat(26)}` } : { scope: "global" as const };
   const request = requestOverride ?? env.parent.request;
   const input = { operation_id, task_id, task_session_id, ...scope, input_revision: 0, document, resource_catalog_revision: 0, request, resources, models: [], budget: { max_calls: 1, max_cost_microunits: 0 }, estimated_cost: { kind: "known" as const, microunits: 0 } };
-  const parent = creationAdmissionSchema.parse({ ...input, schema_version: 1, source: { kind: "direct" }, identity_digest: compositionDigest({ kind: "direct", ...input }), input_digest: compositionDigest(request), intent_journal_revision: null, admitted_at: clock.now().toISOString() });
+  const parent = creationAdmissionSchema.parse({ ...input, schema_version: 2, source: { kind: "direct" }, identity_digest: compositionDigest({ kind: "direct", ...input }), input_digest: compositionDigest(request), intent_journal_revision: null, admitted_at: clock.now().toISOString() });
   await new FileCreationAdmissionStore(env.owners).save(parent);
   await env.workspaces.create({ schema_version: 1, task_id, display_title: label, output_policy: globalOutput ? "global" : scope.scope, ...(project ? { project_id: scope.project_id } : {}), created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
   await new FsTaskStore(env.taskRoot).saveRun({ schema_version: 1, origin:{kind:"creation",operation_id,task_session_id}, task_id, pipeline_id: "standard", pipeline_version: "1.0.0", provider_invocation_scope: "direct", status: "running", created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
@@ -500,7 +500,7 @@ it("inspects completed source bytes after cancellation without reviving the orig
  const task=await host.authority.options.tasks.loadRun(env.parent.task_id);
  await new FsTaskStore(env.taskRoot).saveRun({...task!,status:"completed"});
  const journal=new FileCreationJournalStore(env.owners);
- await journal.append({schema_version:1,task_session_id:env.parent.task_session_id,event_id:"cancel_boundary",sequence:0,timestamp:clock.now().toISOString(),document_revision:0,stage:"brief",payload:{type:"control.notice",text:"The user cancelled future progression."}},null);
+ await journal.append({schema_version:2,task_session_id:env.parent.task_session_id,event_id:"cancel_boundary",sequence:0,timestamp:clock.now().toISOString(),document_revision:0,stage:"brief",payload:{type:"control.notice",text:"The user cancelled future progression."}},null);
  const authority=new DesktopCreationCompositionAuthority({...host.authority.options,journal});
  await expect(authority.resolveProducerOwner(env.parent.operation_id,signal())).rejects.toThrow();
  await expect(authority.resolveProducerOwner(env.parent.operation_id,signal(),true)).resolves.toMatchObject({parent:{identity_digest:env.parent.identity_digest}});

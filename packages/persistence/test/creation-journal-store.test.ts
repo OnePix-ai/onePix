@@ -10,11 +10,11 @@ import { recordFileName, withAgentRecordLease } from "../src/agent-record-file.j
 import * as records from "../src/agent-record-file.js";
 import type {DirectoryIdentityToken} from "../src/atomic-json.js";
 const task = `task_session_${"a".repeat(26)}`;
-const ns = "creation-journals-v1";
+const ns = "creation-journals-v2";
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
 async function setup() { const root = await mkdtemp(join(tmpdir(), "creation-journal-")); roots.push(root); return { root, store: new FileCreationJournalStore(root) }; }
-const event = (sequence: number, payload: unknown, id = `event:${sequence}`) => creationJournalEventSchema.parse({ schema_version: 1, task_session_id: task, event_id: id, sequence, timestamp: "2026-09-07T00:00:00Z", document_revision: 1, stage: "brief", payload });
+const event = (sequence: number, payload: unknown, id = `event:${sequence}`) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: id, sequence, timestamp: "2026-09-07T00:00:00Z", document_revision: 1, stage: "brief", payload });
 const message = (sequence: number, text = "hello", id?: string) => event(sequence, { type: "user.message", text }, id);
 const path = (root: string, sequence: number) => join(root, ns, recordFileName(`${task}:event:${sequence}`));
 const headPath = (root: string) => join(root, ns, recordFileName(`${task}:head`));
@@ -81,7 +81,7 @@ describe("guarded creator journal", () => {
     const payloads = [
       { type: "continuation.start", continuation_id: "run:1", model_call_limit: 2, tool_call_limit: 1 },
       { type: "model.request", continuation_id: "run:1", resource_catalog: catalogFixture(5), applied_resources: [creationAppliedResourceProof(sourcePage())], resource_context_issues: [] },
-      { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 1, type: "command", assistant_message: "go", tool: { id: "test.tool", version: "1.0.0" }, input: { prompt: "exact" } } },
+      { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 2, type: "command", assistant_message: "go", tool: { id: "test.tool", version: "1.0.0" }, input: { prompt: "exact" } } },
       { type: "action.intent", continuation_id: "run:1", decision_event_id: "event:2", operation_id: "operation:original" },
     ];
     for (const [i, payload] of payloads.entries()) await store.append(event(i, payload), i === 0 ? null : i);
@@ -153,7 +153,7 @@ it("restarts between completed review submission and assistant preview publicati
   const payloads = [
     { type: "continuation.start", continuation_id: "run:1", model_call_limit: 2, tool_call_limit: 1 },
     { type: "model.request", continuation_id: "run:1", resource_catalog: catalogFixture(), applied_resources: [] },
-    { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 1, type: "submit_review", assistant_message: "Please review", stage: "brief", document_revision: 1, artifacts: [], summary: "Brief ready" } },
+    { type: "model.decision", continuation_id: "run:1", request_event_id: "event:1", decision: { schema_version: 2, type: "submit_review", assistant_message: "Please review", stage: "brief", document_revision: 1, artifacts: [], summary: "Brief ready" } },
     { type: "action.intent", continuation_id: "run:1", decision_event_id: "event:2", operation_id: "review:1" },
     { type: "application.receipt", continuation_id: "run:1", action_event_id: "event:3", operation_id: "review:1", receipt_revision: 2 },
     { type: "action.observation", continuation_id: "run:1", action_event_id: "event:3", operation_id: "review:1", status: "succeeded", output: null },

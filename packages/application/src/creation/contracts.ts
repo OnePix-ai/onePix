@@ -9,12 +9,13 @@ import {
   artifactRefSchema, resourceRefSchema, taskIdSchema,
   creationArtifactRevisionRefSchema,
   creationDocumentSchema,
+  creationCommonWorkSchema,
   creationEditSchema,
   creationStageSchema,
   executionPolicySchema,
   projectIdSchema,
   taskSessionIdSchema,
-  type CreationDocumentV1,
+  type CreationDocumentV2,
   type TaskSessionId,
 } from "@onepix/domain";
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -42,7 +43,7 @@ const observationFields = {
   actual_cost_microunits: revision.optional()
 };
 export const creationOperationOutcomeSchema = z.discriminatedUnion("status", [
-  z.object({ ...observationFields, status: z.literal("succeeded"), artifacts: z.array(artifactRefSchema) }).strict(),
+  z.object({ ...observationFields, status: z.literal("succeeded"), artifacts: z.array(artifactRefSchema),results:z.array(resourceRefSchema).max(128).optional() }).strict(),
   z.object({ ...observationFields, status: z.literal("running") }).strict(),
   z.object({ ...observationFields, status: z.literal("failed") }).strict(),
   z.object({ ...observationFields, status: z.literal("cancelled") }).strict(),
@@ -56,7 +57,7 @@ const preparationFields = {
   command_input_digest: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   admission_digest: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   capability: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.-]+$/u),
-  resource_versions: creationDocumentSchema.shape.resource_bindings,
+  resource_versions: creationCommonWorkSchema.shape.resource_bindings,
   estimated_cost: creationOperationCostSchema
 };
 export const creationProviderCallSchema=z.object({
@@ -115,7 +116,7 @@ export const creationSessionSchema = z.object({
   updated_at: timestamp
 }).strict().refine(validScope, "Scope must match project identity");
 export const creationMutationReceiptSchema = z.object({
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   operation_id: identifier,
   command_identity: z.string().regex(/^[a-f0-9]{64}$/u),
   revision,
@@ -127,7 +128,7 @@ export const creationMutationReceiptSchema = z.object({
 export const expandCreationAllowanceSchema=z.object({task_session_id:taskSessionIdSchema,operation_id:identifier,expected_revision:revision,expected_allowance_version:revision,max_calls:revision.min(1).nullable(),cost_policy:creationCostPolicySchema}).strict();
 export const creationAllowanceChangeSchema=z.object({schema_version:z.literal(1),operation_id:identifier,request:expandCreationAllowanceSchema,request_digest:z.string().regex(/^[a-f0-9]{64}$/u),at:timestamp,before:creationParentAllowanceSchema,after:creationParentAllowanceSchema}).strict();
 export const creationStateSchema = z.object({
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   revision,
   document: creationDocumentSchema,
   session: creationSessionSchema,
@@ -239,14 +240,14 @@ export const beginDirectGenerationInputSchema = z.object({
   request_digest: z.string().regex(/^[a-f0-9]{64}$/u),
   document_revision: revision,
   style: z.object({
-    bindings: creationDocumentSchema.shape.resource_bindings.refine(bindings =>
+    bindings: creationCommonWorkSchema.shape.resource_bindings.refine(bindings =>
       bindings.every(binding => binding.ref.kind === "style" && binding.target_shot_id === undefined)),
-    selection: creationDocumentSchema.shape.style_selection,
+    selection: creationCommonWorkSchema.shape.style_selection,
   }).strict().optional(),
 }).strict();
-export type CreationStateV1 = z.infer<typeof creationStateSchema>;
+export type CreationStateV2 = z.infer<typeof creationStateSchema>;
 export type CreationSessionV1 = z.infer<typeof creationSessionSchema>;
-export type CreationMutationReceiptV1 = z.infer<typeof creationMutationReceiptSchema>;
+export type CreationMutationReceiptV2 = z.infer<typeof creationMutationReceiptSchema>;
 export type CreationOperationV1 = z.infer<typeof creationOperationSchema>;
 export type CreateCreationSessionInput = z.infer<typeof createCreationSessionInputSchema>;
 export type CreationEditInput = z.infer<typeof creationEditInputSchema>;
@@ -257,9 +258,10 @@ export type SetCreationPolicyInput = z.infer<typeof setCreationPolicyInputSchema
 export type CreationHistoryInput = z.infer<typeof creationHistoryInputSchema>;
 export type BeginDirectGenerationInput = z.infer<typeof beginDirectGenerationInputSchema>;
 export interface CreationSessionStore {
-  get(id: TaskSessionId): Promise<CreationStateV1 | undefined>;
-  getDocument(id: TaskSessionId, revision: number): Promise<CreationDocumentV1 | undefined>;
-  save(state: CreationStateV1, expectedRevision: number | null, admission?: CreationCommitAdmission): Promise<boolean>;
+  getHistorical?(id:TaskSessionId):Promise<import("@onepix/domain").HistoricalCreationProjectionV1|undefined>;
+  get(id: TaskSessionId): Promise<CreationStateV2 | undefined>;
+  getDocument(id: TaskSessionId, revision: number): Promise<CreationDocumentV2 | undefined>;
+  save(state: CreationStateV2, expectedRevision: number | null, admission?: CreationCommitAdmission): Promise<boolean>;
 }
 /** Trusted original owner admission, never serialized into request or task data. */
 export interface CreationCommitAdmission {

@@ -1,13 +1,14 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {it,expect} from "vitest";
-import {CreationSessionService,type CreationStateV1,type CreationSessionStore} from "@onepix/application";
+import {CreationSessionService,type CreationStateV2,type CreationSessionStore} from "@onepix/application";
 import {creationQualityReportSchema} from "@onepix/domain";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
 import {compositionDigest as hash} from "../../src/utility/media/creation-composition-authority.js";
 import * as commands from "../../src/utility/task-session/creation-quality-commands.js";
 const id=`task_session_${"a".repeat(26)}`,signal=new AbortController().signal,now="2026-10-02T00:00:00Z";
 async function fixture(){
- let state:CreationStateV1|undefined;const documents=new Map<number,ReturnType<typeof creationFixture>>();
- const store:CreationSessionStore={get:async()=>structuredClone(state),getDocument:async(_id,revision)=>structuredClone(documents.get(revision)),save:async(next,expected)=>{if((state?.revision??null)!==expected)return false;state=structuredClone(next);documents.set(next.document.revision,structuredClone(next.document));return true;}};
+ let state:CreationStateV2|undefined;const documents=new Map<number,ReturnType<typeof creationFixture>>();
+ const store:CreationSessionStore={get:async()=>structuredClone(state),getDocument:async(_id,revision)=>structuredClone(documents.get(revision)),save:async(next,expected)=>{if((state?.revision??null)!==expected)return false;state=structuredClone(next);documents.set(next.document.revision,requireVideoCreationDocument(structuredClone(next.document)));return true;}};
  const sessions=new CreationSessionService({store,clock:{now:()=>new Date(now)}}),document=creationFixture();document.shots[0]!.caption="Your text here";
  await sessions.create({task_session_id:id,scope:"global",document,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0});
  state!.parent_allowance={schema_version:1,owner_id:hash("parent"),version:0,max_calls:10,max_cost_microunits:0};
@@ -33,8 +34,8 @@ async function fixture(){
 it("reserves, edits only the selected caption and recovers the original committed receipt",async()=>{
  const h=await fixture(),before=structuredClone(h.document);h.lose();
  await expect(h.repair.execute(h.input,h.context)).rejects.toThrow("response_lost");
- expect(h.get().document.shots[0]!.caption).toBe("Dawn");expect(h.get().repair_attempts).toHaveLength(1);
- expect(h.get().document.shots.slice(1)).toEqual(before.shots.slice(1));expect(h.get().document.audio_tracks).toEqual(before.audio_tracks);
+ expect(requireVideoCreationDocument(h.get().document).shots[0]!.caption).toBe("Dawn");expect(h.get().repair_attempts).toHaveLength(1);
+ expect(requireVideoCreationDocument(h.get().document).shots.slice(1)).toEqual(before.shots.slice(1));expect(requireVideoCreationDocument(h.get().document).audio_tracks).toEqual(before.audio_tracks);
  const revision=h.get().document.revision,result=await h.repair.lookup!(h.input,h.context);
  expect(result?.status).toBe("succeeded");expect(h.get().repair_attempts![0]!.status).toBe("succeeded");
  expect((await h.repair.lookup!(h.input,h.context))?.status).toBe("succeeded");expect(h.get().document.revision).toBe(revision);
@@ -62,6 +63,6 @@ it("reads the exact current report before a readable request becomes a typed rep
  const input={...h.input,report_id:result.report.id,finding_id:finding.id,target:finding.targets[0]!};
  expect(input).toEqual(h.input);
  await h.repair.execute(input,h.context);
- expect(h.get().document.shots[0]!.caption).toBe("Dawn");
+ expect(requireVideoCreationDocument(h.get().document).shots[0]!.caption).toBe("Dawn");
  expect(h.get().repair_attempts![0]!.request).toMatchObject({report_id:result.report.id,finding_id:finding.id,target:finding.targets[0]});
 });

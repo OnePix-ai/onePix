@@ -1,17 +1,17 @@
-import type {ArtifactRef,CreationDocumentV1,CreationQualityFindingV1,CreationQualityTargetV1} from "@onepix/domain";
+import type {ArtifactRef,VideoCreationDocumentV2,CreationQualityFindingV1,CreationQualityTargetV1} from "@onepix/domain";
 import {canonicalCreationValue} from "./contracts.js";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const key=(ref:{id:string;revision:number})=>`${ref.id}@${ref.revision}`;
 
 /** Semantic render identity excludes derived inventory; correspondence checks authenticate additions separately. */
-export function qualityRenderInputs(document:CreationDocumentV1):unknown {
+export function qualityRenderInputs(document:VideoCreationDocumentV2):unknown {
  const selected=new Set([...document.timeline.clips.map(clip=>key(clip.artifact)),...document.audio_tracks.flatMap(track=>track.clips.map(clip=>key(clip.artifact)))]);
  for(let previous=-1;previous!==selected.size;){previous=selected.size;for(const artifact of document.artifacts)if(selected.has(key(artifact)))for(const dependency of artifact.dependencies)selected.add(key(dependency));}
  const {revision:_revision,artifacts,...content}=document;
  return {...content,artifacts:artifacts.filter(artifact=>selected.has(key(artifact)))};
 }
 /** Caller supplies only derived artifacts authenticated by the original publication owner. */
-export function qualityWorkCorresponds(rendered:CreationDocumentV1,current:CreationDocumentV1,derived:readonly ArtifactRef[]):boolean {
+export function qualityWorkCorresponds(rendered:VideoCreationDocumentV2,current:VideoCreationDocumentV2,derived:readonly ArtifactRef[]):boolean {
  if(current.id!==rendered.id||current.revision<rendered.revision||!same(qualityRenderInputs(rendered),qualityRenderInputs(current)))return false;
  if(rendered.artifacts.some(original=>!current.artifacts.some(candidate=>same(candidate,original))))return false;
  const additions=current.artifacts.filter(candidate=>!rendered.artifacts.some(original=>key(original)===key(candidate)));
@@ -19,7 +19,7 @@ export function qualityWorkCorresponds(rendered:CreationDocumentV1,current:Creat
 }
 
 /** Relevant failing input excludes revision/report/action IDs and unrelated target changes. */
-export function qualityRepairInput(document:CreationDocumentV1,category:CreationQualityFindingV1["category"],target:CreationQualityTargetV1):unknown {
+export function qualityRepairInput(document:VideoCreationDocumentV2,category:CreationQualityFindingV1["category"],target:CreationQualityTargetV1):unknown {
  const source=(ref:{id:string;revision:number})=>document.artifacts.find(artifact=>key(artifact)===key(ref));
  if(target.kind==="work")return {category,target,input:qualityRenderInputs(document)};
  if(target.kind==="track"){

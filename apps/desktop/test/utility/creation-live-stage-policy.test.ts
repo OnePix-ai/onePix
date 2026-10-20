@@ -6,11 +6,11 @@ import { mkdtemp, mkdir,  realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, it } from "vitest";
-import { agentPlanBundleSchema, creationDecisionSchema, type CreationDecisionV1 } from "@onepix/agent-contracts";
+import { agentPlanBundleSchema, creationDecisionSchema, type CreationDecisionV2 } from "@onepix/agent-contracts";
 import { canonicalCreationValue, createStandardInput, unwrapResource } from "@onepix/application";
 import { FileResourceCatalog, FileTaskSessionStore, FsTaskWorkspaceStore, FsProjectRepository, TaskResourceStore } from "@onepix/persistence";
 
-import type { CreationTurnV1 } from "@onepix/agent-contracts";
+import type { CreationTurnV2 } from "@onepix/agent-contracts";
 import { pipelineRequestSchema, templateBundleRefSchema, type TaskRunV1 } from "@onepix/domain";
 import type { ProviderConfigSnapshot } from "@onepix/model-ports";
 import { createPipelineCommandDefinition } from "@onepix/agent-execution";
@@ -43,9 +43,9 @@ it.each(["preserve","changed_request","wrong_restored_snapshot","feedback_before
   const id=`task_session_${"p".repeat(26)}`,tasksRoot=join(root,"tasks"),globalRoot=join(root,"global");await mkdir(globalRoot);
   const workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),projects=new FsProjectRepository(join(root,"projects"));
   const files=new ProjectFileService({ ...await productEntryNativeFixture(globalRoot),globalWorkspaceRoot:globalRoot,projects,resources:new TaskResourceStore(tasksRoot),previewProtocol:new ProjectPreviewProtocol({ ...await productEntryNativeFixture(globalRoot),globalWorkspaceRoot:globalRoot,projects}),agentDocuments:{ingest:fail,deleteIfOwned:async()=>false},shell:{openPath:async()=>""}});
-  let decisions:CreationDecisionV1[]=[];const turns:CreationTurnV1[]=[];let beforeDecision:(()=>Promise<void>)|undefined;
+  let decisions:CreationDecisionV2[]=[];const turns:CreationTurnV2[]=[];let beforeDecision:(()=>Promise<void>)|undefined;
   const succeeds=["preserve","feedback_before_request","feedback_after_request"].includes(scenario);
-  const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async turn=>{turns.push(turn);await beforeDecision?.();return decisions.shift()??{schema_version:1,type:"reply",assistant_message:"Ready",rolling_summary:"Ready"};}});
+  const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async turn=>{turns.push(turn);await beforeDecision?.();return decisions.shift()??{schema_version:2,type:"reply",assistant_message:"Ready",rolling_summary:"Ready"};}});
   const select=(model_id:string)=>({profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"openai-compatible",model_id});
   const withDefault=()=>{const {snapshot_id:_id,...body}=model.state.current;model.state.current=createProviderConfigSnapshot({...body,defaults:{text:select(body.revision===1?"model-b":"model-a")}});};withDefault();
   const snapshots=new Map<string,ProviderConfigSnapshot>();let starts=0,resourceReads=0,changed=false;const recoverySnapshots:ProviderConfigSnapshot[]=[];
@@ -71,7 +71,7 @@ it.each(["preserve","changed_request","wrong_restored_snapshot","feedback_before
   const lease=(await model.runtime.beginCreation())!;try{expect((await new DesktopCreationLiveStage(entry,lease.identity).authorization((await entry.sessions.get(id))!)).grant.capabilities).toEqual(["standard"]);}finally{lease.release();}
   const original=(await entry.admissions.get(approved.operation_id))!;
   changed=true;model.changeModel();withDefault();
-  decisions=[creationDecisionSchema.parse({schema_version:1,type:"command",assistant_message:"Execute approved stage",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input:scenario==="changed_request"?{...input,text:"Unapproved replacement"}:input}})];
+  decisions=[creationDecisionSchema.parse({schema_version:2,type:"command",assistant_message:"Execute approved stage",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input:scenario==="changed_request"?{...input,text:"Unapproved replacement"}:input}})];
   const skill=await loadCurrentScriptToVideoSkill();
   entry.controller.dependencies.runners=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,skills:{resolve:()=>skill},commands:async()=>[createPipelineCommandDefinition({start:fail})],catalogChanges:async(scope,after)=>unwrapResource(await new FileResourceCatalog({root,describe:fail}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),verifyArtifact:fail});
   await entry.controller.send({task_session_id:id,event_id:"follow_approved",text:"Continue the approved scope"});
@@ -128,8 +128,8 @@ it.each(["preserve","changed_request","wrong_restored_snapshot","feedback_before
 const successorFeedbackId=`task_session_operation_${"f".repeat(26)}`;
 const successorFeedbackText="Use the BLUE OAK feedback after the original result";
 const successorContinuation=`continue_${createHash("sha256").update(JSON.stringify(successorFeedbackId)).digest("hex").slice(0,40)}`;
-const seesFeedback=(turn:CreationTurnV1)=>turn.messages.some(message=>message.role==="user"&&message.text===successorFeedbackText);
-const feedbackReply=(turn:CreationTurnV1):CreationDecisionV1=>({schema_version:1,type:"reply",assistant_message:seesFeedback(turn)?"I will use BLUE OAK.":"Ready",rolling_summary:"Ready"});
+const seesFeedback=(turn:CreationTurnV2)=>turn.messages.some(message=>message.role==="user"&&message.text===successorFeedbackText);
+const feedbackReply=(turn:CreationTurnV2):CreationDecisionV2=>({schema_version:2,type:"reply",assistant_message:seesFeedback(turn)?"I will use BLUE OAK.":"Ready",rolling_summary:"Ready"});
 const deferred=()=>{let resolve!:()=>void;const promise=new Promise<void>(done=>{resolve=done;});return{promise,resolve};};
 
 /** Actual owner setup, with only provider/kernel transport decisions controlled. */
@@ -139,8 +139,8 @@ async function createUncoveredFeedbackFixture(){
  const id=`task_session_${"p".repeat(26)}`,tasksRoot=join(root,"tasks"),globalRoot=join(root,"global");await mkdir(globalRoot);
   const workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),projects=new FsProjectRepository(join(root,"projects"));
   const files=new ProjectFileService({ ...await productEntryNativeFixture(globalRoot),globalWorkspaceRoot:globalRoot,projects,resources:new TaskResourceStore(tasksRoot),previewProtocol:new ProjectPreviewProtocol({ ...await productEntryNativeFixture(globalRoot),globalWorkspaceRoot:globalRoot,projects}),agentDocuments:{ingest:fail,deleteIfOwned:async()=>false},shell:{openPath:async()=>""}});
-  let decisions:CreationDecisionV1[]=[];const turns:CreationTurnV1[]=[];let beforeDecision:(()=>Promise<void>)|undefined;
-  let replyFrom:((turn:CreationTurnV1)=>Promise<CreationDecisionV1>|CreationDecisionV1)|undefined;
+  let decisions:CreationDecisionV2[]=[];const turns:CreationTurnV2[]=[];let beforeDecision:(()=>Promise<void>)|undefined;
+  let replyFrom:((turn:CreationTurnV2)=>Promise<CreationDecisionV2>|CreationDecisionV2)|undefined;
   let wrongSnapshot=false,approvedLookupStatus:"running"|"unknown"|"failed"="running";
   const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async turn=>{turns.push(turn);await beforeDecision?.();return replyFrom?replyFrom(turn):decisions.shift()??feedbackReply(turn);}});
   const select=(model_id:string)=>({profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"openai-compatible",model_id});
@@ -168,7 +168,7 @@ async function createUncoveredFeedbackFixture(){
   const lease=(await model.runtime.beginCreation())!;try{expect((await new DesktopCreationLiveStage(entry,lease.identity).authorization((await entry.sessions.get(id))!)).grant.capabilities).toEqual(["standard"]);}finally{lease.release();}
   const original=(await entry.admissions.get(approved.operation_id))!;
   changed=true;model.changeModel();withDefault();
-  decisions=[creationDecisionSchema.parse({schema_version:1,type:"command",assistant_message:"Execute approved stage",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input}})];
+  decisions=[creationDecisionSchema.parse({schema_version:2,type:"command",assistant_message:"Execute approved stage",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input}})];
   const skill=await loadCurrentScriptToVideoSkill();
   entry.controller.dependencies.runners=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,skills:{resolve:()=>skill},commands:async()=>[createPipelineCommandDefinition({start:fail})],catalogChanges:async(scope,after)=>unwrapResource(await new FileResourceCatalog({root,describe:fail}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),verifyArtifact:fail});
   await entry.controller.send({task_session_id:id,event_id:"follow_approved",text:"Continue the approved scope"});
@@ -180,7 +180,7 @@ async function createUncoveredFeedbackFixture(){
   expect((await metadata.get(id))!.run_task_ids).toContain(stage.task_id);
   const events=async()=>(await entry.journal.page(id,{limit:100})).items;
   const send=async(event_id=successorFeedbackId,text=successorFeedbackText)=>service.send({schema_version:1,task_session_id:id,idempotency_key:event_id,expected_revision:(await metadata.get(id))!.revision,message:text});
-  const command=(text?:string):CreationDecisionV1=>creationDecisionSchema.parse({schema_version:1,type:"command",assistant_message:"Try the approved pipeline",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input:text?{...input,text}:input}});
+  const command=(text?:string):CreationDecisionV2=>creationDecisionSchema.parse({schema_version:2,type:"command",assistant_message:"Try the approved pipeline",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input:text?{...input,text}:input}});
   return {root,id,entry,service,metadata,model,stage,original,turns,runs,events,send,command,
    starts:()=>starts,resourceReads:()=>resourceReads,recoverySnapshots,
    setReply:(reply:typeof replyFrom)=>{replyFrom=reply;},wrongSnapshot:()=>{wrongSnapshot=true;},

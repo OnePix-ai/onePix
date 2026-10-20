@@ -87,7 +87,7 @@ export type CreationPlanInput = z.infer<typeof creationPlanInputSchema>;
 const admission = z.object({
   ...fields,
   request: executionRequest,
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   intent_journal_revision: revision.nullable(),
   input_digest: digest,
   identity_digest: digest,
@@ -130,11 +130,11 @@ export const creationAdmissionSchema = z.preprocess((value, ctx) => {
   return z.NEVER;
 }, admission);
 export type CreationDirectInput = z.infer<typeof creationDirectInputSchema>;
-export type CreationAdmissionV1 = z.infer<typeof creationAdmissionSchema>;
+export type CreationAdmissionV2 = z.infer<typeof creationAdmissionSchema>;
 /** Immutable evidence only: the creation aggregate remains the sole mutable work owner. */
 export interface CreationAdmissionStore {
-  get(operationId: string): Promise<CreationAdmissionV1 | undefined>;
-  save(admission: CreationAdmissionV1): Promise<CreationAdmissionV1>;
+  get(operationId: string): Promise<CreationAdmissionV2 | undefined>;
+  save(admission: CreationAdmissionV2): Promise<CreationAdmissionV2>;
 }
 const initializationFields = {
   analysis_scope:creationAnalysisScopeSchema.optional(),
@@ -162,29 +162,29 @@ const initializationFields = {
 export const creationInitializationInputSchema = bounded(z.object(initializationFields).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch"));
 export const creationInitializationSchema = bounded(z.object({
   ...initializationFields,
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   identity_digest: digest,
   created_at: z.iso.datetime()
 }).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch"));
 export const creationIntentGrantSchema = bounded(z.object({
   ...initializationFields,
   creation_authorization: creationAuthorizationSchema,
-  schema_version:z.literal(1), identity_digest:digest, request_digest:digest,
+  schema_version:z.literal(2), identity_digest:digest, request_digest:digest,
   created_at:z.iso.datetime(),
   user_event_id:id,
   original_metadata: taskSessionSchema,
   original_owner:z.object({source:z.enum(["initialization","admission"]),operation_id:id,identity_digest:digest}).strict(),
 }).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch"));
-export type CreationIntentGrantV1 = z.infer<typeof creationIntentGrantSchema>;
+export type CreationIntentGrantV2 = z.infer<typeof creationIntentGrantSchema>;
 
 export type CreationInitializationInput = z.infer<typeof creationInitializationInputSchema>;
-export type CreationInitializationV1 = z.infer<typeof creationInitializationSchema>;
+export type CreationInitializationV2 = z.infer<typeof creationInitializationSchema>;
 export interface CreationInitializationStore {
-  get(taskSessionId: string): Promise<CreationInitializationV1 | undefined>;
-  save(initialization: CreationInitializationV1): Promise<CreationInitializationV1>;
+  get(taskSessionId: string): Promise<CreationInitializationV2 | undefined>;
+  save(initialization: CreationInitializationV2): Promise<CreationInitializationV2>;
 }
 export const creationPlanningAttemptSchema = bounded(z.object({
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   operation_id: id,
   task_session_id: taskSessionIdSchema,
   scope: z.enum(["global", "project"]),
@@ -209,7 +209,7 @@ export const creationPlanningAttemptSchema = bounded(z.object({
   });
 }));
 export const creationPlanningBindingSchema = bounded(z.object({
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   attempt: creationPlanningAttemptSchema,
   agent_session_id: z.string().regex(/^agt_[a-f0-9]{32}$/u),
   plan_id: z.string().regex(/^pln_[a-f0-9]{32}$/u),
@@ -217,22 +217,22 @@ export const creationPlanningBindingSchema = bounded(z.object({
   context_digest: digest,
   created_at: z.iso.datetime()
 }).strict());
-export type CreationPlanningAttemptV1 = z.infer<typeof creationPlanningAttemptSchema>;
-export type CreationPlanningBindingV1 = z.infer<typeof creationPlanningBindingSchema>;
+export type CreationPlanningAttemptV2 = z.infer<typeof creationPlanningAttemptSchema>;
+export type CreationPlanningBindingV2 = z.infer<typeof creationPlanningBindingSchema>;
 export interface CreationPlanningStore {
-  getAttempt(operationId: string): Promise<CreationPlanningAttemptV1 | undefined>;
-  getResult(operationId: string): Promise<CreationPlanningBindingV1 | undefined>;
-  getBinding(agentSessionId: string): Promise<CreationPlanningBindingV1 | undefined>;
-  saveAttempt(value: CreationPlanningAttemptV1): Promise<CreationPlanningAttemptV1>;
-  saveBinding(value: CreationPlanningBindingV1): Promise<CreationPlanningBindingV1>;
+  getAttempt(operationId: string): Promise<CreationPlanningAttemptV2 | undefined>;
+  getResult(operationId: string): Promise<CreationPlanningBindingV2 | undefined>;
+  getBinding(agentSessionId: string): Promise<CreationPlanningBindingV2 | undefined>;
+  saveAttempt(value: CreationPlanningAttemptV2): Promise<CreationPlanningAttemptV2>;
+  saveBinding(value: CreationPlanningBindingV2): Promise<CreationPlanningBindingV2>;
 }
 
 /** One canonical source-sensitive identity for all original admission consumers. */
-export function creationAdmissionIdentity(value: CreationAdmissionV1): unknown {
+export function creationAdmissionIdentity(value: CreationAdmissionV2): unknown {
   const { schema_version: _schema, identity_digest: _identity, input_digest: _input, admitted_at: _at, intent_journal_revision: _journal, source, ...input } = value;
   return source.kind === "direct" ? { kind: "direct", ...input } : { ...input, source };
 }
-export function creationAdmissionAuthorization(value: CreationAdmissionV1) {
+export function creationAdmissionAuthorization(value: CreationAdmissionV2) {
   const parent_allowance=value.parent_allowance??{schema_version:1 as const,owner_id:value.identity_digest,version:0,...value.budget};
   return { ...(value.source.kind==="stage"&&value.source.execution_policy.mode==="plan_review"&&value.source.execution_policy.approved_plan_revision===null&&!("kind" in value.request)&&value.request.pipeline_id==="asset.analysis"&&value.analysis_scope?{preplan_analysis:true as const}:{}), parent_allowance, allowance_owner_digest:parent_allowance.owner_id, ...(value.source.kind === "stage" && value.source.authorization.kind === "intent" ? {grant_digest:value.source.authorization.identity_digest} : {}), input_revision: value.input_revision, approved_plan_revision: value.source.kind === "approved_plan" ? value.source.plan_revision : value.source.kind === "stage" ? value.source.authorization.approved_plan_revision : null, ...value.budget };
 }

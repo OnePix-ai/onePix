@@ -7,7 +7,7 @@ import { z } from "zod";
 import { sha256Schema, styleSourceBodySchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
 import { KnowledgeResourceOwner, createResourceToolkit, describeResource, knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
 import { FileKnowledgeProjectionStore, FileResourceCatalog, FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileSystemResourceAvailabilityStore, FileSkillEvaluationTrialStore, FileCreationJournalStore } from "@onepix/persistence";
-import type { CreationJournalEventV1 } from "@onepix/agent-contracts";
+import type { CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { canonicalAgentJson } from "../../../../../persistence/src/agent-record-file.js";
 import { DesktopSystemResourceAvailabilityReader } from "./system-availability.js";
 import { loadPackagedCreationResources } from "./packaged-inventory.js";
@@ -43,10 +43,10 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
     catch(error){const issue=unavailableSkillTrialProofIssue(error);if(!issue)throw error;return {trials:[],issues:[issue]};}
     // One fresh, validated immutable history per original task for this read.
     // No snapshot survives the request or becomes dispatch authority.
-    const snapshots=new Map<string,Promise<readonly CreationJournalEventV1[]>>();
-    const journal={visit:async(task:string,visitor:(event:CreationJournalEventV1)=>void)=>{
+    const snapshots=new Map<string,Promise<readonly CreationJournalEventV2[]>>();
+    const journal={visit:async(task:string,visitor:(event:CreationJournalEventV2)=>void)=>{
       let snapshot=snapshots.get(task);
-      if(!snapshot){snapshot=(async()=>{const events:CreationJournalEventV1[]=[];await new FileCreationJournalStore(options.root).visit(task,event=>events.push(event));return Object.freeze(events);})();snapshots.set(task,snapshot);}
+      if(!snapshot){snapshot=(async()=>{const events:CreationJournalEventV2[]=[];await new FileCreationJournalStore(options.root).visit(task,event=>events.push(event));return Object.freeze(events);})();snapshots.set(task,snapshot);}
       for(const event of await snapshot)visitor(event);
     }};
     const results:SkillTrialStatus[]=[];

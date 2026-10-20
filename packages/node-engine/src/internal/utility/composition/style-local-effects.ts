@@ -1,11 +1,11 @@
 import {canonicalCreationValue,pinnedStyleSelection,styleLocalEffectsReportSchema,type ResolvedStylePlanV1,type StyleLocalEffectsReport} from "@onepix/application";
 import {compositionSceneSchema} from "@onepix/media";
-import type {CreationDocumentV1} from "@onepix/domain";
+import type {VideoCreationDocumentV2} from "@onepix/domain";
 import {compositionDigest} from "../media/creation-composition-authority.js";
 import type {VerifiedCompositionPublication} from "../media/composition-execution-service.js";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 /** Projection after original composition verification; never grants execution or assesses visual similarity. */
-export function localStyleExecutionReport(plan:ResolvedStylePlanV1,document:CreationDocumentV1,result:VerifiedCompositionPublication):StyleLocalEffectsReport {
+export function localStyleExecutionReport(plan:ResolvedStylePlanV1,document:VideoCreationDocumentV2,result:VerifiedCompositionPublication):StyleLocalEffectsReport {
  const {digest,...body}=plan;
  if(digest!==compositionDigest(body)||result.binding.task_id!==plan.task_id||!same(result.binding.document,document)||!same(document.style_selection,pinnedStyleSelection(plan))||!same(result.video.evidence.work,{id:document.id,revision:document.revision}))throw Error("Style local report differs from the original verified composition");
  const scenes=result.binding.scenes.map(scene=>compositionSceneSchema.parse(scene));

@@ -1,11 +1,12 @@
+import {requireVideoCreationDocument} from "@onepix/domain";
 import type {CreationQualityReportV1,CreationQualityTargetV1,CreationQualityRemedyV1} from "@onepix/domain";
-import {canonicalCreationValue,creationStateSchema,CreationSessionError,type CreationSessionStore,type CreationStateV1} from "./contracts.js";
+import {canonicalCreationValue,creationStateSchema,CreationSessionError,type CreationSessionStore,type CreationStateV2} from "./contracts.js";
 import {creationRepairRequestSchema,creationRepairAttemptSchema,type CreationRepairRequest,type CreationRepairAttempt} from "./repair-contracts.js";
 import {qualityRepairInput} from "./quality-inputs.js";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 export interface CreationRepairAuthority {
  /** Authenticate current report/output, actual action intent, exact original policy/targets/locks and remaining parent authority. */
- verify(request:CreationRepairRequest,state:CreationStateV1,signal:AbortSignal):Promise<{report:CreationQualityReportV1;policy_digest:string;parent_allowance_id:string;max_automatic_attempts:0|1;remedies:readonly CreationQualityRemedyV1["kind"][];targets:readonly CreationQualityTargetV1[]}>;
+ verify(request:CreationRepairRequest,state:CreationStateV2,signal:AbortSignal):Promise<{report:CreationQualityReportV1;policy_digest:string;parent_allowance_id:string;max_automatic_attempts:0|1;remedies:readonly CreationQualityRemedyV1["kind"][];targets:readonly CreationQualityTargetV1[]}>;
  /** Read only the original local receipt or operation outcome; never dispatch here. */
  outcome(attempt:CreationRepairAttempt,signal:AbortSignal):Promise<{status:"succeeded"|"failed"|"unknown"|"cancelled";receipt_revision?:number}>;
 }
@@ -21,7 +22,7 @@ export class CreationRepairService {
   if(report.id!==request.report_id||report.task_session_id!==request.task_session_id||report.work.id!==state.document.id||!state.parent_allowance||state.parent_allowance.owner_id!==scope.parent_allowance_id)throw Error("repair_original_authority_mismatch");
   const finding=report.findings.find(row=>row.id===request.finding_id);
   if(!finding||!["fail","concern"].includes(finding.status)||!finding.targets.some(target=>same(target,request.target))||!finding.remedies.some(remedy=>remedy.kind===request.remedy&&same(remedy.target,request.target))||!scope.targets.some(target=>same(target,request.target))||!scope.remedies.includes(request.remedy)||request.mode==="automatic"&&scope.max_automatic_attempts!==1)throw Error("repair_remedy_not_admitted");
-  const relevant_input_digest=digest(qualityRepairInput(state.document,finding.category,request.target));
+  const relevant_input_digest=digest(qualityRepairInput(requireVideoCreationDocument(state.document),finding.category,request.target));
   const stable_input_key=digest([finding.category,request.target,relevant_input_digest,scope.policy_digest]);
   const identity={...request,expected_revision:undefined},request_digest=digest(identity),attemptId=digest([stable_input_key,request.mode==="automatic"?"automatic":["explicit",request.explicit_authorization_id]]);
   const previous=state.repair_attempts?.find(row=>row.request.operation_id===request.operation_id);

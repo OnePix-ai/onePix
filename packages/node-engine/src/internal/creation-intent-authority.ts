@@ -1,18 +1,18 @@
 import {createHash} from "node:crypto";
 import {canonicalCreationValue} from "@onepix/application";
 import {FileCreationIntentStore,type FileCreationInitializationStore,type FileCreationAdmissionStore} from "@onepix/persistence";
-import type {CreationIntentGrantV1,CreationJournalEventV1} from "@onepix/agent-contracts";
+import type {CreationIntentGrantV2,CreationJournalEventV2} from "@onepix/agent-contracts";
 export interface CreationIntentEvidence {
  readonly root:string;
- readonly journal:{visit(id:string,visitor:(event:Readonly<CreationJournalEventV1>)=>void):Promise<void>};
+ readonly journal:{visit(id:string,visitor:(event:Readonly<CreationJournalEventV2>)=>void):Promise<void>};
  readonly initializations:Pick<FileCreationInitializationStore,"get">;
  readonly admissions:Pick<FileCreationAdmissionStore,"get">;
 }
 export const intentDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
-export const intentNotice = (grant: CreationIntentGrantV1) => `Creation intent grant: ${grant.operation_id} ${grant.identity_digest}`;
+export const intentNotice = (grant: CreationIntentGrantV2) => `Creation intent grant: ${grant.operation_id} ${grant.identity_digest}`;
 /** Select the original grant before an existing continuation, never today's authorization for recovery. */
 export async function resolveActivatedCreationIntent(entry: CreationIntentEvidence, id: string, continuationId?: string) {
-  const events: CreationJournalEventV1[] = [];
+  const events: CreationJournalEventV2[] = [];
   await entry.journal.visit(id, event => {
     events.push(event);
   });

@@ -75,8 +75,8 @@ it.each(["pdf","docx","scanned","cancelled"] as const)("analyzes a real imported
    if(turnIndex===2){const value=turn.observations.find(item=>item.tool.id==="creation.asset.analyze")?.output as Record<string,unknown>|undefined;expect(value).toMatchObject({mode:"document",result_ref:expect.any(Object),text:expect.stringContaining(format==="scanned"?"Actual scanned":"onePix")});receivedAnalysis=true;}
    const input=turnIndex===1?{schema_version:1,document:importedResource,import_operation_id:importId,mode:"document",question:"Read the document and describe scanned pages."}:{schema_version:1,root_id:"root_global",operation:"import",path:filename,expected_sha256:sourceDigest};
    const tool={id:turnIndex===1?"creation.asset.analyze":"workspace.import",version:"1.0.0"};
-   if(turnIndex++<2)return parseCreationDecision({schema_version:1,type:"command",tool,input,assistant_message:"Understand the actual document source"});
-   return {schema_version:1,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
+   if(turnIndex++<2)return parseCreationDecision({schema_version:2,type:"command",tool,input,assistant_message:"Understand the actual document source"});
+   return {schema_version:2,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
   }});
   const skill=await loadCurrentScriptToVideoSkill();
   const runner=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{
@@ -87,7 +87,7 @@ it.each(["pdf","docx","scanned","cancelled"] as const)("analyzes a real imported
   await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:"Use candidate.png in this work"});
   await entry.controller.continue({task_session_id:id,continuation_id:"source_run",model_call_limit:5,tool_call_limit:5,signal});
   if(format==="cancelled"){await Promise.allSettled(completions);const state=(await entry.sessions.get(id))!,operation=state.operations.find(op=>op.capability==="asset.analysis")!,admission=(await entry.admissions.get(operation.id))!;expect((await events.read(admission.task_id)).some(value=>value.kind==="pipeline"&&value.event.type==="pipeline.completed"),"A cancelled document extraction must not publish a completed analysis").toBe(false);expect(visionCalls).toBe(0);const saved=JSON.parse(await readFile(join(tasksRoot,admission.task_id,"task-resources.json"),"utf8"));expect(saved.resources.filter((value:{media_type:string})=>value.media_type==="application/json"),"No new extraction/evidence publication after accepted cancellation").toHaveLength(0);return;}
-  const journalEvents:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await entry.journal.visit(id,event=>journalEvents.push(event));
+  const journalEvents:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>journalEvents.push(event));
   const observations=journalEvents.filter(event=>event.payload.type==="action.observation").map(event=>(event.payload as Extract<typeof event.payload,{type:"action.observation"}>));
   expect(observations[0]).toMatchObject({status:"succeeded",output:{status:"committed",resource:{digest:sourceDigest}}});
   expect(observations[1]).toMatchObject({status:"succeeded",output:{mode:"document",confidence:"unknown",source:{source:{kind:"workspace-document",proof:{resource:{digest:sourceDigest}}},target:{digest:sourceDigest}},document:{source_digest:sourceDigest}}});

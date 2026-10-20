@@ -1,11 +1,12 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {verifyPipelineSpeechRequest} from "../composition/pipeline-speech-request.js";
 import {DesktopPipelineSourceOwner} from "../composition/pipeline-source-owner.js";
 import {verifyProductionResourceBindings} from "../composition/production-resource-bindings.js";
 import {assertProductionPhaseIntent} from "../composition/production-phase-intent.js";
 import {readSealedProductionPlan} from "../composition/production-plan-owner.js";
 import {pipelineProductionDraft,standardContextSchema,assetBasedContextSchema} from "@onepix/pipelines";
-import {creationAppliedResourceProof,parseCreationTurn,type CreationJournalEventV1,type CreationJournalStore,type PhaseFeedbackBinding} from "@onepix/agent-contracts";
-import {buildProductionPlan,canonicalCreationValue,phaseFeedbackStoryboardProofSchema,productionPhasePolicySchema,productionPhaseResultSchema,productionPhaseTargets,productionPhaseTargetSealSchema,type CreationProductionPhaseDerivation,type CreationStateV1} from "@onepix/application";
+import {creationAppliedResourceProof,parseCreationTurn,type CreationJournalEventV2,type CreationJournalStore,type PhaseFeedbackBinding} from "@onepix/agent-contracts";
+import {buildProductionPlan,canonicalCreationValue,phaseFeedbackStoryboardProofSchema,productionPhasePolicySchema,productionPhaseResultSchema,productionPhaseTargets,productionPhaseTargetSealSchema,type CreationProductionPhaseDerivation,type CreationStateV2} from "@onepix/application";
 import {canAdvanceCreationStage,creationDocumentSchema} from "@onepix/domain";
 import type {CreationPhaseFeedbackPort,CreationRunnerDependencies} from "@onepix/agent-execution";
 import {compositionDigest} from "../media/creation-composition-authority.js";
@@ -13,7 +14,7 @@ import {phaseFeedbackIntentDigest,type DesktopPhaseFeedbackAuthority} from "../c
 import type {DesktopFeedbackStoryboardService} from "../composition/phase-feedback-storyboard.js";
 import {openDesktopProductionPhase,type DesktopProductionPhaseSessionOptions} from "../composition/production-phase-session.js";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
-type Runtime={modelDigest:string;verify(state:CreationStateV1,signal:AbortSignal):Promise<void>;resources:CreationRunnerDependencies["resources"]["resolve"]};
+type Runtime={modelDigest:string;verify(state:CreationStateV2,signal:AbortSignal):Promise<void>;resources:CreationRunnerDependencies["resources"]["resolve"]};
 type Application=Parameters<CreationPhaseFeedbackPort["apply"]>[0];
 export interface DesktopCreationPhaseFeedbackOptions {
  phase:DesktopProductionPhaseSessionOptions;
@@ -25,7 +26,7 @@ export interface DesktopCreationPhaseFeedbackOptions {
 export class DesktopCreationPhaseFeedback {
  constructor(readonly options:DesktopCreationPhaseFeedbackOptions){}
  private async events(id:string){
-  const values:CreationJournalEventV1[]=[],visit=(event:CreationJournalEventV1)=>{if(values.length>=10000)throw Error("phase_feedback_journal_limit");values.push(event);},journal=this.options.journal;
+  const values:CreationJournalEventV2[]=[],visit=(event:CreationJournalEventV2)=>{if(values.length>=10000)throw Error("phase_feedback_journal_limit");values.push(event);},journal=this.options.journal;
   if(journal.visit)await journal.visit(id,visit);else{let cursor:number|undefined;do{const page=await journal.page(id,{...(cursor===undefined?{}:{after_sequence:cursor}),limit:100});page.items.forEach(visit);cursor=page.next_cursor;}while(cursor!==undefined);}
   return values;
  }
@@ -57,10 +58,10 @@ export class DesktopCreationPhaseFeedback {
     const resolved=await runtime.resources(state,request.payload.resource_catalog.through_revision);
     const binding:PhaseFeedbackBinding={action_event_id:action.event_id,operation_id:action.payload.operation_id,phase_id:phase.proof.phase_id,phase_proof_digest:compositionDigest(phase.proof),work:{id:state.document.id,revision:state.document.revision,digest:compositionDigest(state.document)},review_id:phase.review.id,feedback:{event_id:feedback.event_id,sequence:feedback.sequence,digest:compositionDigest(feedback)},model_digest:runtime.modelDigest,request_digest:compositionDigest(request),resources_digest:compositionDigest(resolved.applied_resources.map(creationAppliedResourceProof)),intent_digest:phaseFeedbackIntentDigest(events)};
     await this.current(binding,runtime,signal);
-    const messages=events.filter(event=>event.sequence<=feedback.sequence).flatMap<import("@onepix/agent-contracts").CreationTurnV1["messages"][number]>(event=>event.payload.type==="user.message"||event.payload.type==="control.notice"?[{role:"user" as const,text:event.payload.text,previews:[]}]:event.payload.type==="phase.feedback.response"?[{role:"assistant" as const,text:event.payload.text,previews:event.payload.verified_previews}]:[]).slice(-63);
+    const messages=events.filter(event=>event.sequence<=feedback.sequence).flatMap<import("@onepix/agent-contracts").CreationTurnV2["messages"][number]>(event=>event.payload.type==="user.message"||event.payload.type==="control.notice"?[{role:"user" as const,text:event.payload.text,previews:[]}]:event.payload.type==="phase.feedback.response"?[{role:"assistant" as const,text:event.payload.text,previews:event.payload.verified_previews}]:[]).slice(-63);
     if(phase.preview)messages.push({role:"assistant",text:"Current storyboard preview; local assessment does not establish visual or spoken content.",previews:[phase.preview]});
     const review=({summary:_summary,...rest}:typeof phase.review)=>rest;
-    const turn=parseCreationTurn({schema_version:1,task_session_id:state.session.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),current_stage:"rough_cut",phase:"awaiting_review",execution_policy:state.session.execution_policy,document:state.document,review_state:{pending_review:review(phase.review),confirmations:state.session.confirmations.map(value=>review(value as typeof phase.review))},messages,observations:[],tools:[],...(resolved.execution_inputs?{execution_inputs:resolved.execution_inputs}:{}),resource_catalog:resolved.catalog,resource_context_issues:resolved.diagnostics??[],...(resolved.source_links?{source_links:resolved.source_links}:{}),remaining_model_calls:cursor.model_call_limit===null?null:Math.max(0,cursor.model_call_limit-cursor.model_calls-1),remaining_tool_calls:cursor.tool_call_limit===null?null:Math.max(0,cursor.tool_call_limit-cursor.tool_calls)});
+    const turn=parseCreationTurn({schema_version:2,task_session_id:state.session.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),current_stage:"rough_cut",phase:"awaiting_review",execution_policy:state.session.execution_policy,document:state.document,review_state:{pending_review:review(phase.review),confirmations:state.session.confirmations.map(value=>review(value as typeof phase.review))},messages,observations:[],tools:[],...(resolved.execution_inputs?{execution_inputs:resolved.execution_inputs}:{}),resource_catalog:resolved.catalog,resource_context_issues:resolved.diagnostics??[],...(resolved.source_links?{source_links:resolved.source_links}:{}),remaining_model_calls:cursor.model_call_limit===null?null:Math.max(0,cursor.model_call_limit-cursor.model_calls-1),remaining_tool_calls:cursor.tool_call_limit===null?null:Math.max(0,cursor.tool_call_limit-cursor.tool_calls)});
     return {binding,turn,applied_resources:resolved.applied_resources};
    },
    verify:async(binding,signal)=>{await this.current(binding,runtime,signal);},
@@ -94,15 +95,15 @@ export class DesktopCreationPhaseFeedback {
   return {receipt_revision:receipt.revision,document_revision:receipt.document_revision,previews:[result.publication.artifact]};
  }
  /** Current original voice selection is a narrow provider-admission exception, not a new grant. */
- async verifyVoice(parent:import("@onepix/agent-contracts").CreationAdmissionV1,state:CreationStateV1,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal){
+ async verifyVoice(parent:import("@onepix/agent-contracts").CreationAdmissionV2,state:CreationStateV2,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal){
   if(input.capability!=="speech"&&input.capability!=="workflow")throw Error("production_phase_voice_capability_unavailable");
   const plan=await this.verifyProduction(parent,state,"live",signal),sealed=await readSealedProductionPlan(this.options.phase,parent.task_id,signal);
   if(!same(plan,sealed.plan))throw Error("production_phase_voice_plan_changed");
-  await verifyPipelineSpeechRequest({task_id:parent.task_id,pipeline_id:plan.effective.pipeline_id,original:parent.document,plan,checkpoint:sealed.checkpoint,request:input.request,configuration:input.speech_configuration,workflow_reference_inputs:input.workflow_reference_inputs,verifySource:(proof,active)=>new DesktopPipelineSourceOwner(this.options.phase).verifyGenerationSource(proof,{task_id:parent.task_id,pipeline_id:plan.effective.pipeline_id,request_digest:parent.input_digest},active)},signal);
+  await verifyPipelineSpeechRequest({task_id:parent.task_id,pipeline_id:plan.effective.pipeline_id,original:requireVideoCreationDocument(parent.document),plan,checkpoint:sealed.checkpoint,request:input.request,configuration:input.speech_configuration,workflow_reference_inputs:input.workflow_reference_inputs,verifySource:(proof,active)=>new DesktopPipelineSourceOwner(this.options.phase).verifyGenerationSource(proof,{task_id:parent.task_id,pipeline_id:plan.effective.pipeline_id,request_digest:parent.input_digest},active)},signal);
   await this.verifyProduction(parent,state,"live",signal);
  }
  /** Shared read-only fence for provider dispatch and original terminal adoption. */
- async verifyProduction(parent:import("@onepix/agent-contracts").CreationAdmissionV1,expected:CreationStateV1,mode:"live"|"terminal"|"recovery",signal:AbortSignal){
+ async verifyProduction(parent:import("@onepix/agent-contracts").CreationAdmissionV2,expected:CreationStateV2,mode:"live"|"terminal"|"recovery",signal:AbortSignal){
   const state=await this.options.phase.sessions.get(parent.task_session_id),phase=state?.production_phase;
   if(!state||!phase?.production||!phase.checkpoint||!same(state,expected))throw Error("production_phase_current_state_missing");
   const sealed=await readSealedProductionPlan(this.options.phase,parent.task_id,signal),{owner,plan}=sealed;
@@ -111,10 +112,10 @@ export class DesktopCreationPhaseFeedback {
   if(!sealed.creation||!same(sealed.creation.state,state)||!same(original.parent,parent)||!same(plan.document,state.document)||plan.work.digest!==compositionDigest(state.document)||phase.proof.original_document_revision!==parent.document.revision||phase.proof.pipeline_operation_id!==parent.operation_id||!operation||operation.document_revision!==parent.document.revision||operation.cancel_requested_at||owner.checkpoint_digest!==compositionDigest(owner.checkpoint)||owner.document_digest!==compositionDigest(owner.document)||!same(owner.request,parent.request)||owner.snapshots.creation?.admission_digest!==compositionDigest(parent))throw Error("production_phase_sealed_authority_mismatch");
   const validStatus=mode==="live"?original.run.status==="running"&&["running","dispatched"].includes(operation.status):mode==="recovery"?["failed","interrupted"].includes(original.run.status)&&["failed","unknown","running","dispatched"].includes(operation.status):original.run.status==="completed"&&operation.status==="succeeded"&&operation.outcome?.status==="succeeded";
   if(!validStatus)throw Error("production_phase_original_status_mismatch");
-  await verifyProductionResourceBindings(owner,parent.document,this.options.phase.stylePreparation?.verifyChoice?(style,active)=>this.options.phase.stylePreparation!.verifyChoice!(owner.run,owner.request,style,active):undefined,signal);
+  await verifyProductionResourceBindings(owner,requireVideoCreationDocument(parent.document),this.options.phase.stylePreparation?.verifyChoice?(style,active)=>this.options.phase.stylePreparation!.verifyChoice!(owner.run,owner.request,style,active):undefined,signal);
   const policy=productionPhasePolicySchema.parse(owner.request.input.production_phase),target_seal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:owner.request_digest,policy_digest:compositionDigest(policy),draft_digest:owner.document_digest,targets:productionPhaseTargets(owner.document)});
   const canonical=pipelineProductionDraft(owner.run.pipeline_id,owner.run.pipeline_id==="standard"?standardContextSchema.parse(owner.checkpoint.context):assetBasedContextSchema.parse(owner.checkpoint.context));
-  const rebuilt=buildProductionPlan({phase_id:phase.proof.phase_id,request_digest:parent.input_digest,checkpoint_digest:phase.proof.checkpoint_digest,canonical,prepared:owner.document,current:state.document,policy,target_seal,parent_allowance_digest:compositionDigest(state.parent_allowance??operation.authorization.parent_allowance??operation.authorization),feedback_event_ids:(phase.derivations??[]).map(row=>row.proof.feedback_event_id)},compositionDigest);
+  const rebuilt=buildProductionPlan({phase_id:phase.proof.phase_id,request_digest:parent.input_digest,checkpoint_digest:phase.proof.checkpoint_digest,canonical,prepared:owner.document,current:requireVideoCreationDocument(state.document),policy,target_seal,parent_allowance_digest:compositionDigest(state.parent_allowance??operation.authorization.parent_allowance??operation.authorization),feedback_event_ids:(phase.derivations??[]).map(row=>row.proof.feedback_event_id)},compositionDigest);
   if(!same(rebuilt,plan))throw Error("production_phase_sealed_projection_changed");
   const prepared=productionPhaseResultSchema.parse(phase.checkpoint.context.production_preparation);
   const draft=JSON.parse(new TextDecoder().decode((await this.options.phase.resources.resolve(prepared.draft_ref,signal)).bytes)),assessment=JSON.parse(new TextDecoder().decode((await this.options.phase.resources.resolve(prepared.assessment_ref,signal)).bytes));
@@ -131,7 +132,7 @@ export class DesktopCreationPhaseFeedback {
   signal.throwIfAborted();if(!same(await this.options.phase.sessions.get(parent.task_session_id),state))throw Error("production_phase_current_state_changed");
   return plan;
  }
- async verifyResume(sessionId:import("@onepix/domain").TaskSessionId,expected:CreationStateV1,signal:AbortSignal):Promise<void>{
+ async verifyResume(sessionId:import("@onepix/domain").TaskSessionId,expected:CreationStateV2,signal:AbortSignal):Promise<void>{
   const state=await this.options.phase.sessions.get(sessionId),phase=state?.production_phase;
   if(!state||!phase?.checkpoint||!same(state,expected))throw Error("phase_resume_current_state_changed");
   const opened=await openDesktopProductionPhase(this.options.phase,phase.checkpoint,productionPhaseResultSchema.parse(phase.checkpoint.context.production_preparation),signal);
@@ -156,7 +157,7 @@ export class DesktopCreationPhaseFeedback {
   if(!same(publication.artifact,artifact)||!derived&&prepared.status==="ready"&&!same(publication.receipt_ref,prepared.receipt_ref))throw Error("phase_preview_publication_mismatch");
   return true;
  }
- async verifyDerivation(proof:CreationProductionPhaseDerivation,state:CreationStateV1,signal:AbortSignal){
+ async verifyDerivation(proof:CreationProductionPhaseDerivation,state:CreationStateV2,signal:AbortSignal){
   const owner=await this.options.authority.options.owners.get(proof.owner.id);
   if(!owner||owner.phase.kind!=="storyboard"||!owner.phase.feedback_derivation||compositionDigest(owner)!==proof.owner.digest)throw Error("phase_feedback_derivation_owner_missing");
   const binding=owner.phase.feedback_derivation;

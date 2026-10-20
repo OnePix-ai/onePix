@@ -48,8 +48,8 @@ it("adopts an actual committed workspace import into a work artifact and composi
    for(const observation of turn.observations){const value=observation.output as Record<string,unknown>;if(value?.status==="committed"&&typeof value.operation_id==="string")importId=value.operation_id;}
    const input=turnIndex===0?{schema_version:1,root_id:"root_global",operation:"import",path:"candidate.png",expected_sha256:sourceDigest}:{schema_version:1,import_operation_id:importId};
    const tool={id:turnIndex===0?"workspace.import":"creation.source.adopt",version:"1.0.0"};
-   if(turnIndex++<2)return {schema_version:1,type:"command",tool,input,assistant_message:"Use the observed local source"};
-   return {schema_version:1,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
+   if(turnIndex++<2)return {schema_version:2,type:"command",tool,input,assistant_message:"Use the observed local source"};
+   return {schema_version:2,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
   }});
   const skill=await loadCurrentScriptToVideoSkill();
   const runner=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{
@@ -59,7 +59,7 @@ it("adopts an actual committed workspace import into a work artifact and composi
   entry.controller.dependencies.runners=runner;
   await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:"Use candidate.png in this work"});
   await entry.controller.continue({task_session_id:id,continuation_id:"source_run",model_call_limit:5,tool_call_limit:5,signal});
-  const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await entry.journal.visit(id,event=>events.push(event));
+  const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>events.push(event));
   const observations=events.filter(event=>event.payload.type==="action.observation").map(event=>(event.payload as Extract<typeof event.payload,{type:"action.observation"}>));
   expect(observations[0]).toMatchObject({status:"succeeded",output:{status:"committed",resource:{digest:sourceDigest}}});
   expect(observations[1],"The real imported ResourceRef needs a host adoption receipt, not an invented producer").toMatchObject({status:"succeeded",output:{schema_version:1,artifact:{kind:"image",digest:sourceDigest},origin:{workspace_adoption:{id:expect.any(String),receipt_digest:expect.any(String)}}}});

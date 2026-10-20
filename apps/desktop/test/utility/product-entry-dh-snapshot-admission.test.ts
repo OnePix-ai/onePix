@@ -4,7 +4,7 @@ import {dirname, join, resolve} from "node:path";
 import {expect, it} from "vitest";
 import {canonicalJson} from "@onepix/agent-planning";
 import {canonicalCreationValue} from "@onepix/application";
-import {creationAdmissionIdentity, creationAdmissionSchema, type CreationAdmissionV1, type CreationDirectInput} from "@onepix/agent-contracts";
+import {creationAdmissionIdentity, creationAdmissionSchema, type CreationAdmissionV2, type CreationDirectInput} from "@onepix/agent-contracts";
 import {providerConfigSnapshotSchema} from "@onepix/model-ports";
 import {FileTaskSessionStore, FsTaskWorkspaceStore} from "@onepix/persistence";
 import type {ResourceRevisionRef} from "@onepix/domain";
@@ -18,8 +18,8 @@ const fixture=JSON.parse(await readFile(fixturePath,"utf8")) as {
 const sha=(value:string|Uint8Array)=>createHash("sha256").update(value).digest("hex");
 const digest=(value:unknown)=>sha(canonicalCreationValue(value));
 const snapshot=providerConfigSnapshotSchema.parse(JSON.parse(fixture.sources.find(row=>row.path.endsWith("provider-snapshot.json"))!.text));
-const original=JSON.parse(fixture.sources.find(row=>row.path.includes("creation-initializations-v1"))!.text).record;
-const work=JSON.parse(fixture.sources.find(row=>row.path.includes("creation-sessions-v1"))!.text).record;
+const original=JSON.parse(fixture.sources.find(row=>row.path.includes("creation-initializations-v2"))!.text).record;
+const work=JSON.parse(fixture.sources.find(row=>row.path.includes("creation-sessions-v2"))!.text).record;
 async function inventory(root:string):Promise<unknown[]> {
  const rows:unknown[]=[];
  for(const entry of (await readdir(root,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
@@ -33,7 +33,7 @@ async function host(){
  await mkdir(root,{recursive:true});
  for(const source of fixture.sources){expect(sha(source.text)).toBe(source.sha256);expect(Buffer.byteLength(source.text)).toBe(source.bytes);const path=join(root,source.path);await mkdir(dirname(path),{recursive:true});await writeFile(path,source.text,{mode:source.mode});}
  const counters={activate:0,release:0,restore:0,startDirect:0,admissionSave:0,kernelBoundary:0,generation:0,materialization:0,render:0,nativeMedia:0};
- let savedSnapshot=snapshot;let raw:CreationDirectInput|undefined,admitted:CreationAdmissionV1|undefined;
+ let savedSnapshot=snapshot;let raw:CreationDirectInput|undefined,admitted:CreationAdmissionV2|undefined;
  const dataRoot=join(root,"data");
  const agentRoot=join(dataRoot,"agent");
  const entry=new DesktopCreationEntry({root:agentRoot,clock:{now:()=>new Date("2026-10-07T08:45:26Z")},metadata:new FileTaskSessionStore(agentRoot),workspaces:new FsTaskWorkspaceStore(join(dataRoot,"tasks")),tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},
@@ -77,7 +77,7 @@ it("uses the same full snapshot identity for actual plan preparation",async()=>{
 });
 it.each(["original","foreign-id","changed-content"] as const)("recovery verifies the %s snapshot before the actual kernel boundary",async variant=>{
  const h=await host(),input:CreationDirectInput={operation_id:"direct_snapshot_boundary",task_id:fixture.request.request.task_id,task_session_id:fixture.request.request.task_session_id,scope:"global",provider_snapshot:{id:snapshot.snapshot_id,digest:digest(snapshot)},input_revision:work.document.revision,document:work.document,resource_catalog_revision:0,resources:[],models:[],budget:original.budget,estimated_cost:{kind:"unknown"},request:fixture.request.request.input};
- const admission=creationAdmissionSchema.parse({...input,schema_version:1,identity_digest:digest({kind:"direct",...input}),input_digest:digest(input.request),intent_journal_revision:null,admitted_at:"2026-10-07T08:45:26Z",source:{kind:"direct"}});
+ const admission=creationAdmissionSchema.parse({...input,schema_version:2,identity_digest:digest({kind:"direct",...input}),input_digest:digest(input.request),intent_journal_revision:null,admitted_at:"2026-10-07T08:45:26Z",source:{kind:"direct"}});
  if(variant==="foreign-id")h.setSnapshot({...snapshot,snapshot_id:"provider_snapshot_foreign"});
  if(variant==="changed-content")h.setSnapshot({...snapshot,revision:snapshot.revision+1});
  let error:unknown;try{await h.entry.controller.dependencies.kernel.submit(admission);}catch(value){error=value;}await record(h,error);

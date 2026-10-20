@@ -13,7 +13,7 @@ import {
   recordCreationOperationOutcomeInputSchema,
   creationOperationOutcomeSchema,
   creationOperationAuthorizationSchema,
-  type CreationStateV1,
+  type CreationStateV2,
   type CreationOperationV1,
   type CreationSessionStore,
   type CreationOperationCommand,
@@ -96,7 +96,7 @@ function preparation(operation: CreationOperationV1): Omit<PrepareCreationOperat
     estimated_cost
   };
 }
-async function assertBudget(state: CreationStateV1, grant: CreationOperationAuthorization, extra?: PrepareCreationOperationInput): Promise<void> {
+async function assertBudget(state: CreationStateV2, grant: CreationOperationAuthorization, extra?: PrepareCreationOperationInput): Promise<void> {
   const allowance=state.parent_allowance;
   if(allowance&&grant.parent_allowance&&canonicalCreationValue(allowance)!==canonicalCreationValue(grant.parent_allowance)){
     const changes=state.allowance_changes??[],ancestor=changes.findIndex(change=>canonicalCreationValue(change.before)===canonicalCreationValue(grant.parent_allowance));
@@ -142,7 +142,7 @@ export class CreationOperationService {
   };
   private readonly port: CreationOperationPort;
   private readonly authorization: CreationOperationAuthorizationPort;
-  private readonly verifyProviderPhase: ((state:CreationStateV1,operation:CreationOperationV1)=>Promise<import("./production-plan.js").ProductionPlan>)|undefined;
+  private readonly verifyProviderPhase: ((state:CreationStateV2,operation:CreationOperationV1)=>Promise<import("./production-plan.js").ProductionPlan>)|undefined;
   constructor(dependencies: {
     admission?: CreationCommitAdmission | undefined;
     store: CreationSessionStore;
@@ -151,7 +151,7 @@ export class CreationOperationService {
     };
     port: CreationOperationPort;
     authorization: CreationOperationAuthorizationPort;
-    verifyProviderPhase?: (state:CreationStateV1,operation:CreationOperationV1)=>Promise<import("./production-plan.js").ProductionPlan>;
+    verifyProviderPhase?: (state:CreationStateV2,operation:CreationOperationV1)=>Promise<import("./production-plan.js").ProductionPlan>;
   }) {
     this.store = dependencies.store;
     this.admission = dependencies.admission;
@@ -160,21 +160,21 @@ export class CreationOperationService {
     this.authorization = dependencies.authorization;
     this.verifyProviderPhase=dependencies.verifyProviderPhase;
   }
-  private async state(id: TaskSessionId): Promise<CreationStateV1> {
+  private async state(id: TaskSessionId): Promise<CreationStateV2> {
     const state = await this.store.get(id);
     if (!state) throw new CreationSessionError("NOT_FOUND");
     return state;
   }
-  private operation(state: CreationStateV1, id: string): CreationOperationV1 {
+  private operation(state: CreationStateV2, id: string): CreationOperationV1 {
     const operation = state.operations.find(op => op.id === id);
     if (!operation) throw new CreationSessionError("NOT_FOUND");
     if (operation.provider_id !== this.port.id) throw new CreationSessionError("INVALID_STATE");
     return operation;
   }
-  private revision(state: CreationStateV1, expected: number): void {
+  private revision(state: CreationStateV2, expected: number): void {
     if (state.revision !== expected) throw new CreationSessionError("REVISION_CONFLICT");
   }
-  private async commit(state: CreationStateV1, op: CreationOperationV1): Promise<CreationOperationV1> {
+  private async commit(state: CreationStateV2, op: CreationOperationV1): Promise<CreationOperationV1> {
     const expected = state.revision;
     state.revision++;
     op.updated_at = this.clock.now().toISOString();
@@ -184,7 +184,7 @@ export class CreationOperationService {
     if (!(await this.store.save(parsed, expected, this.admission))) throw new CreationSessionError("REVISION_CONFLICT");
     return parsed.operations.find(value => value.id === op.id)!;
   }
-  private async admit(state: CreationStateV1, input: Omit<PrepareCreationOperationInput, keyof CreationOperationCommand>): Promise<CreationOperationAuthorization> {
+  private async admit(state: CreationStateV2, input: Omit<PrepareCreationOperationInput, keyof CreationOperationCommand>): Promise<CreationOperationAuthorization> {
     const result = creationOperationAuthorizationSchema.safeParse(await this.authorization.resolve(state.session.task_session_id));
     if (!result.success) throw new CreationSessionError("AUTHORIZATION_DENIED");
     const grant = result.data;
@@ -243,11 +243,11 @@ export class CreationOperationService {
     await this.commit(state,op);return {dispatch:true,call};
   }
   /** Authorizes observation of an existing accepted job, never another submit/reservation. */
-  async authorizeProviderCallRecovery(raw:z.infer<typeof creationProviderCallInputSchema>, verify:(state:CreationStateV1,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>):Promise<CreationProviderCallV1>{
+  async authorizeProviderCallRecovery(raw:z.infer<typeof creationProviderCallInputSchema>, verify:(state:CreationStateV2,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>):Promise<CreationProviderCallV1>{
     const checked=await this.providerRecovery(raw,verify,false);return checked.call;
   }
   /** A trusted original-job proof may reconcile a stopped worker's false terminal result. */
-  async beginAcceptedProviderRecovery(raw:z.infer<typeof creationProviderCallInputSchema>, verify:(state:CreationStateV1,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>):Promise<CreationOperationV1>{
+  async beginAcceptedProviderRecovery(raw:z.infer<typeof creationProviderCallInputSchema>, verify:(state:CreationStateV2,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>):Promise<CreationOperationV1>{
     const {state,operation}=await this.providerRecovery(raw,verify,true);
     const previous=operation.outcome;
     operation.status="running";
@@ -255,7 +255,7 @@ export class CreationOperationService {
     return this.commit(state,operation);
   }
   /** Reopens only local remainder work after every original provider result is durable. */
-  async beginCompletedProviderRecovery(raw:{task_session_id:string;operation_id:string;provider_task_id:string},verify:(state:CreationStateV1,operation:CreationOperationV1)=>Promise<void>):Promise<CreationOperationV1>{
+  async beginCompletedProviderRecovery(raw:{task_session_id:string;operation_id:string;provider_task_id:string},verify:(state:CreationStateV2,operation:CreationOperationV1)=>Promise<void>):Promise<CreationOperationV1>{
     const input=parse(creationProviderCallInputSchema.pick({task_session_id:true,operation_id:true,provider_task_id:true}),raw),state=await this.state(input.task_session_id),operation=this.operation(state,input.operation_id),calls=operation.provider_calls;
     if(!operation.dispatched_at||operation.cancel_requested_at||operation.provider_receipt!==input.provider_task_id||!["failed","unknown","running","dispatched"].includes(operation.status)||!calls?.length||calls.some(call=>call.provider_task_id!==input.provider_task_id||call.status!=="succeeded"||!call.result_ref)||state.operations.some(value=>value.id!==operation.id&&value.provider_calls?.some(call=>call.provider_task_id===input.provider_task_id)))throw new CreationSessionError("AUTHORIZATION_DENIED");
     await this.recoveryAuthority(state,operation);await verify(state,operation);await checkCreationCommitAdmission(this.admission);
@@ -265,7 +265,7 @@ export class CreationOperationService {
     operation.outcome={status:"running",provider_receipt:operation.provider_receipt,...(previous?.actual_cost_microunits===undefined?{}:{actual_cost_microunits:previous.actual_cost_microunits})};
     return this.commit(state,operation);
   }
-  private async providerRecovery(raw:z.infer<typeof creationProviderCallInputSchema>,verify:(state:CreationStateV1,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>,reopen:boolean){
+  private async providerRecovery(raw:z.infer<typeof creationProviderCallInputSchema>,verify:(state:CreationStateV2,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>,reopen:boolean){
     const input=parse(creationProviderCallInputSchema,raw),state=await this.state(input.task_session_id),operation=this.operation(state,input.operation_id);
     const call=operation.provider_calls?.find(value=>value.id===input.call_id);
     if(input.capability!=="video"||!call||call.status!=="unknown"||!operation.dispatched_at||operation.cancel_requested_at||!(reopen?["failed","unknown"]:["running","dispatched"]).includes(operation.status))throw new CreationSessionError("AUTHORIZATION_DENIED");
@@ -276,7 +276,7 @@ export class CreationOperationService {
     if((await this.state(input.task_session_id)).revision!==state.revision)throw new CreationSessionError("REVISION_CONFLICT");
     return {state,operation,call};
   }
-  private async recoveryAuthority(state:CreationStateV1,operation:CreationOperationV1){
+  private async recoveryAuthority(state:CreationStateV2,operation:CreationOperationV1){
     let projected=preparation(operation);
     if(operation.document_revision!==state.document.revision||operation.stage!==state.session.current_stage||canonicalCreationValue(operation.resource_versions)!==canonicalCreationValue(state.document.resource_bindings)){
       if(!this.verifyProviderPhase||state.production_phase?.proof.pipeline_operation_id!==operation.id||state.production_phase.proof.original_document_revision!==operation.document_revision)throw new CreationSessionError("INVALID_STATE");

@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {applyCreationEdit,creationArtifactRevisionRefSchema,creationDocumentSchema,creationQualityTargetSchema,type CreationDocumentV1} from "@onepix/domain";
+import {applyCreationEdit,creationArtifactRevisionRefSchema,videoCreationDocumentSchema,creationQualityTargetSchema,type VideoCreationDocumentV2} from "@onepix/domain";
 import {assertCreationProposal} from "./session-service.js";
 const frame=z.number().int().safe().nonnegative(),version={schema_version:z.literal(1)};
 export const creationRepairChangeSchema=z.discriminatedUnion("kind",[
@@ -11,9 +11,9 @@ export const creationRepairChangeSchema=z.discriminatedUnion("kind",[
 ]);
 export type CreationRepairChange=z.infer<typeof creationRepairChangeSchema>;
 /** Narrow transform only; the existing report/phase/action authority must admit it before mutation. */
-export function deriveCreationRepairDocument(raw:CreationDocumentV1,rawTarget:unknown,rawChange:unknown):CreationDocumentV1{
- const document=creationDocumentSchema.parse(raw),target=creationQualityTargetSchema.parse(rawTarget),change=creationRepairChangeSchema.parse(rawChange),expected_revision=document.revision;
- let next:CreationDocumentV1;
+export function deriveCreationRepairDocument(raw:VideoCreationDocumentV2,rawTarget:unknown,rawChange:unknown):VideoCreationDocumentV2{
+ const document=videoCreationDocumentSchema.parse(raw),target=creationQualityTargetSchema.parse(rawTarget),change=creationRepairChangeSchema.parse(rawChange),expected_revision=document.revision;
+ let next:VideoCreationDocumentV2;
  if(change.kind==="text"){
   if(target.kind!=="cue")throw Error("repair_text_target_mismatch");
   const match=/^(title|caption):(.+)$/u.exec(target.id),shot=match&&document.shots.find(row=>row.id===match[2]);if(!shot||!match)throw Error("repair_target_missing");
@@ -40,5 +40,5 @@ export function deriveCreationRepairDocument(raw:CreationDocumentV1,rawTarget:un
   next=applyCreationEdit(document,{type:"upsert_audio_track",expected_revision,track:updated});
  }
  if(next.revision!==document.revision+1)throw Error("repair_no_effect");
- assertCreationProposal(document,next);return creationDocumentSchema.parse(next);
+ assertCreationProposal(document,next);return videoCreationDocumentSchema.parse(next);
 }

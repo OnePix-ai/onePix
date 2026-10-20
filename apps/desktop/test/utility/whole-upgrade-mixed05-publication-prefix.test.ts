@@ -27,10 +27,10 @@ it.skipIf(process.env.ONEPIX_ORIGINAL_PROVENANCE_DIAGNOSTIC!=="1")("locates the 
   const data=join(root,"home/.onepix/data"),agent=join(data,"agent");
   async function json(path:string){const raw=await readFile(path);files.push({path:relative(root,path),bytes:raw.length,mode:(await lstat(path)).mode&0o777,sha256:sha(raw)});return JSON.parse(raw.toString());}
   async function records(namespace:string){const values=[];for(const name of await readdir(join(agent,namespace))){if(!name.endsWith(".json"))continue;const x=await json(join(agent,namespace,name));expect(digest(x.record)).toBe(x.digest);values.push(x.record);}return values;}
-  const admission=creationAdmissionSchema.parse((await records("creation-admissions-v1"))[0]);
-  const state=creationStateSchema.parse((await records("creation-sessions-v1"))[0]);
+  const admission=creationAdmissionSchema.parse((await records("creation-admissions-v2"))[0]);
+  const state=creationStateSchema.parse((await records("creation-sessions-v2"))[0]);
   const metadata=taskSessionSchema.parse((await records("task-sessions")).find(x=>x.task_session_id===admission.task_session_id));
-  const rawJournal=await records("creation-journals-v1"),events=rawJournal.filter(x=>"payload"in x).map(x=>creationJournalEventSchema.parse(x)).sort((a,b)=>a.sequence-b.sequence),head=creationJournalHeadSchema.parse(rawJournal.find(x=>"event_count"in x));
+  const rawJournal=await records("creation-journals-v2"),events=rawJournal.filter(x=>"payload"in x).map(x=>creationJournalEventSchema.parse(x)).sort((a,b)=>a.sequence-b.sequence),head=creationJournalHeadSchema.parse(rawJournal.find(x=>"event_count"in x));
   const tasksRoot=join(data,"tasks",admission.task_id),run=taskRunSchema.parse(await json(join(tasksRoot,"run.json"))),terminalEvents=(await readFile(join(tasksRoot,"events.ndjson"),"utf8")).trim().split("\n").map(x=>taskEventRecordSchema.parse(JSON.parse(x)));
   const terminal=terminalEvents.findLast(x=>x.kind==="pipeline"&&x.event.type==="pipeline.completed");
   if(terminal?.kind!=="pipeline"||terminal.event.type!=="pipeline.completed")throw Error("literal_completed_event_missing");

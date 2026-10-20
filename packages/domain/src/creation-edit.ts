@@ -3,8 +3,9 @@ import { z } from "zod";
 import {
   creationArtifactRevisionRefSchema,
   creationAudioTrackSchema,
-  creationDocumentSchema,
-  type CreationDocumentV1,
+  videoCreationDocumentSchema,
+  type VideoCreationDocumentV2,
+  type CreationDocumentV2,
 } from "./creation.js";
 
 import {
@@ -102,7 +103,7 @@ export class CreationEditError extends Error {
   }
 }
 
-function retime(document: CreationDocumentV1): void {
+function retime(document: VideoCreationDocumentV2): void {
   const clips = document.shots.flatMap((shot) =>
     document.timeline.clips.filter((clip) => clip.shot_id === shot.id),
   );
@@ -117,7 +118,7 @@ function retime(document: CreationDocumentV1): void {
 function transitionId(edit: z.infer<typeof transitionEdits>[number]): string {
   return edit.type === "upsert" ? edit.transition.id : edit.transition_id;
 }
-function updateTransitions(document: CreationDocumentV1, edits: z.infer<typeof transitionEdits>): void {
+function updateTransitions(document: VideoCreationDocumentV2, edits: z.infer<typeof transitionEdits>): void {
   if (new Set(edits.map(transitionId)).size !== edits.length) throw new CreationEditError("INVALID_EDIT", "Duplicate transition edit identity");
   if (!edits.length) return;
   const transitions = document.timeline.transitions ??= [];
@@ -130,16 +131,16 @@ function updateTransitions(document: CreationDocumentV1, edits: z.infer<typeof t
     else transitions[index] = edit.transition;
   }
 }
-function transitionContext(document: CreationDocumentV1, transition: CreationTransition): string {
+function transitionContext(document: VideoCreationDocumentV2, transition: CreationTransition): string {
   const index = document.timeline.clips.findIndex(clip => clip.id === transition.left_clip_id);
-  const context = (clip: CreationDocumentV1["timeline"]["clips"][number] | undefined) => clip && [
+  const context = (clip: VideoCreationDocumentV2["timeline"]["clips"][number] | undefined) => clip && [
     clip.id, clip.shot_id, clip.artifact.id, clip.artifact.revision,
     clip.start_frame, clip.duration_frames, clip.source_in_frame,
   ];
   return JSON.stringify([context(document.timeline.clips[index]), context(document.timeline.clips[index + 1]),
     context(document.timeline.clips.find(clip => clip.id === transition.right_clip_id))]);
 }
-function assertDependencies(before: CreationDocumentV1, after: CreationDocumentV1, edits: z.infer<typeof transitionEdits>): void {
+function assertDependencies(before: VideoCreationDocumentV2, after: VideoCreationDocumentV2, edits: z.infer<typeof transitionEdits>): void {
   const explicit = new Set(edits.map(transitionId));
   const affected = (before.timeline.transitions ?? []).filter(transition =>
     !explicit.has(transition.id) && transitionContext(before, transition) !== transitionContext(after, transition),
@@ -149,7 +150,7 @@ function assertDependencies(before: CreationDocumentV1, after: CreationDocumentV
   }
   if (affected.length) throw new CreationEditError("DEPENDENCY_CONFLICT", `Explicit dependent edits required: ${affected.join(", ")}`, affected);
 }
-function setTiming(shot: CreationDocumentV1["shots"][number], timing: z.infer<typeof creationCaptionTimingSchema> | null | undefined): void {
+function setTiming(shot: VideoCreationDocumentV2["shots"][number], timing: z.infer<typeof creationCaptionTimingSchema> | null | undefined): void {
   if (timing === undefined) return;
   if (shot.locked.caption && JSON.stringify(shot.caption_timing) !== JSON.stringify(timing ?? undefined)) throw new CreationEditError("LOCKED", "Shot caption is locked");
   if (timing === null) delete shot.caption_timing;
@@ -157,10 +158,11 @@ function setTiming(shot: CreationDocumentV1["shots"][number], timing: z.infer<ty
 }
 
 export function applyCreationEdit(
-  document: CreationDocumentV1,
+  document: CreationDocumentV2,
   edit: CreationEdit,
-): CreationDocumentV1 {
-  const parsed = creationDocumentSchema.safeParse(document);
+): VideoCreationDocumentV2 {
+  if(document.work_kind!=="video")throw new CreationEditError("INVALID_DOCUMENT","Video edit requires a video work");
+  const parsed = videoCreationDocumentSchema.safeParse(document);
   if (!parsed.success) {
     throw new CreationEditError("INVALID_DOCUMENT", "Invalid creation document");
   }
@@ -311,7 +313,7 @@ export function applyCreationEdit(
     return next;
   }
   next.revision += 1;
-  const result = creationDocumentSchema.safeParse(next);
+  const result = videoCreationDocumentSchema.safeParse(next);
   if (!result.success) {
     throw new CreationEditError(
       "INVALID_DOCUMENT",

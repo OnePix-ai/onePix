@@ -37,8 +37,8 @@ it("releases the actual record writer's held lease after parent death without de
     const exited = new Promise<void>(resolve => writer.once("exit", () => resolve()));
     writer.kill("SIGKILL");
     await exited;
-    await withAgentRecordLease(root, "creation-journals-v1", "crash-owner", async () => {
-      const record = await readAgentRecord(root, "creation-journals-v1", "crash-owner", value => value as { id: string; value: string }, record => record.id);
+    await withAgentRecordLease(root, "creation-journals-v2", "crash-owner", async () => {
+      const record = await readAgentRecord(root, "creation-journals-v2", "crash-owner", value => value as { id: string; value: string }, record => record.id);
       expect(record).toEqual({ id: "crash-owner", value: "preserved" });
     });
   } catch (error) { failed = true; failure = error; }
@@ -58,8 +58,8 @@ it.each([
   let closed: Promise<void>[] = [];
   let failed = false, failure: unknown;
   try {
-    if (initialized) await withAgentRecordLease(root, "creation-journals-v1", "counter", async () => {
-      const record = await readAgentRecord(root, "creation-journals-v1", "counter", value => value as { id: string; value: number }, value => value.id);
+    if (initialized) await withAgentRecordLease(root, "creation-journals-v2", "counter", async () => {
+      const record = await readAgentRecord(root, "creation-journals-v2", "counter", value => value as { id: string; value: number }, value => value.id);
       expect(record).toBeUndefined();
     });
     writers = [0, 1].map(() => fork(new URL("./fixtures/record-lease-writer.mts", import.meta.url), [root, "increment"], {
@@ -73,7 +73,7 @@ it.each([
       writer.once("error", reject);
       writer.once("exit", code => code === 0 ? resolve() : reject(new WriterExitFailure(code, () => stderr)));
     })));
-    const record = await readAgentRecord(root, "creation-journals-v1", "counter", value => value as { id: string; value: number }, value => value.id);
+    const record = await readAgentRecord(root, "creation-journals-v2", "counter", value => value as { id: string; value: number }, value => value.id);
     expect(record?.value).toBe(6);
   } catch (error) { failed = true; failure = error; }
   finally {

@@ -1,12 +1,12 @@
-import {creationAppliedResourceProof,creationJournalEventSchema,phaseFeedbackBindingSchema,phaseFeedbackDecisionSchema,parseCreationAppliedResources,parseCreationTurn,type CreationJournalEventV1,type CreationJournalStore,type CreationDecisionPort,type CreationTurnV1,type CreationAppliedResourceV1,type PhaseFeedbackBinding,type PhaseFeedbackDecision} from "@onepix/agent-contracts";
-import {CreationSessionError,canonicalCreationValue,type CreationSessionService,type CreationStateV1} from "@onepix/application";
+import {creationAppliedResourceProof,creationJournalEventSchema,phaseFeedbackBindingSchema,phaseFeedbackDecisionSchema,parseCreationAppliedResources,parseCreationTurn,type CreationJournalEventV2,type CreationJournalStore,type CreationDecisionPort,type CreationTurnV2,type CreationAppliedResourceV1,type PhaseFeedbackBinding,type PhaseFeedbackDecision} from "@onepix/agent-contracts";
+import {CreationSessionError,canonicalCreationValue,type CreationSessionService,type CreationStateV2} from "@onepix/application";
 import {artifactRefSchema,type ArtifactRef,type TaskSessionId} from "@onepix/domain";
 import type {CreationRunResult} from "./creation-runner.js";
-type Event=CreationJournalEventV1;
+type Event=CreationJournalEventV2;
 export interface CreationPhaseFeedbackReceipt {receipt_revision:number;document_revision:number;previews:ArtifactRef[];}
 export interface CreationPhaseFeedbackPort {
  /** Authenticate original owner, retained model/resources, exact current review and actual user event. */
- prepare(input:{state:CreationStateV1;action:Event;decision:Event;feedback:Event;signal:AbortSignal}):Promise<{binding:PhaseFeedbackBinding;turn:CreationTurnV1;applied_resources:readonly CreationAppliedResourceV1[]}|undefined>;
+ prepare(input:{state:CreationStateV2;action:Event;decision:Event;feedback:Event;signal:AbortSignal}):Promise<{binding:PhaseFeedbackBinding;turn:CreationTurnV2;applied_resources:readonly CreationAppliedResourceV1[]}|undefined>;
  verify(binding:PhaseFeedbackBinding,signal:AbortSignal):Promise<void>;
  apply(input:{task_session_id:TaskSessionId;binding:PhaseFeedbackBinding;decision:PhaseFeedbackDecision;operation_id:string;signal:AbortSignal}):Promise<CreationPhaseFeedbackReceipt>;
  /** Read only exact committed receipt. Missing or unknown never authorizes resubmission. */
@@ -15,7 +15,7 @@ export interface CreationPhaseFeedbackPort {
 async function digest(value:unknown){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(value))))).map(b=>b.toString(16).padStart(2,"0")).join("");}
 /** One restricted feedback turn inside the original continuation's pending pipeline action. */
 export class CreationPhaseFeedbackRunner {
- constructor(readonly options:{activeTimeClock?:{now():number};journal:CreationJournalStore;sessions:CreationSessionService;port:CreationPhaseFeedbackPort;decisions:CreationDecisionPort;clock:{now():Date};context:{fits(turn:CreationTurnV1,resources:readonly CreationAppliedResourceV1[]):boolean};artifacts:{verify(id:TaskSessionId,ref:ArtifactRef):Promise<unknown>}}){}
+ constructor(readonly options:{activeTimeClock?:{now():number};journal:CreationJournalStore;sessions:CreationSessionService;port:CreationPhaseFeedbackPort;decisions:CreationDecisionPort;clock:{now():Date};context:{fits(turn:CreationTurnV2,resources:readonly CreationAppliedResourceV1[]):boolean};artifacts:{verify(id:TaskSessionId,ref:ArtifactRef):Promise<unknown>}}){}
  async run(input:{task_session_id:TaskSessionId;continuation_id:string;signal:AbortSignal;adopt?:{decision:Event;request:Event;feedback:Event}}):Promise<CreationRunResult|undefined>{
   const d=this.options,id=input.task_session_id,events:Event[]=[];
   const originalHead=await d.journal.readHead(id),c=originalHead?.continuation,state=await d.sessions.get(id);
@@ -31,7 +31,7 @@ export class CreationPhaseFeedbackRunner {
   const append=async(payload:Event["payload"],document_revision:number,expected?:number)=>{
    const head=await d.journal.readHead(id);input.signal.throwIfAborted();
    if(expected!==undefined&&head?.revision!==expected)throw Error("phase_feedback_reservation_conflict");
-   return d.journal.append(creationJournalEventSchema.parse({schema_version:1,task_session_id:id,event_id:crypto.randomUUID(),sequence:head!.event_count,timestamp:d.clock.now().toISOString(),document_revision,stage:"rough_cut",payload}),head!.revision);
+   return d.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:crypto.randomUUID(),sequence:head!.event_count,timestamp:d.clock.now().toISOString(),document_revision,stage:"rough_cut",payload}),head!.revision);
   };
   const run={continuation_id:c.continuation_id};let slot=c.phase_feedback;
   const exhausted=async()=>{const time=(await d.journal.readHead(id))?.continuation?.execution_time;return !!time&&time.policy.max_active_ms!==null&&time.charged_ms>=time.policy.max_active_ms;};

@@ -15,7 +15,7 @@ export function resourceLifecycle(kind:Kind,group:"publication"|"lifecycle"="pub
  let cloneExisting=false;
  let step=0,pending:ReturnType<typeof command>|undefined,ref:ResourceRevisionRef|undefined,cloneRef:ResourceRevisionRef|undefined,stateRevision=0,cloneState=0,defaultRevision:number|null=null;
  const observed:unknown[]=[];
- const command=(id:string,input:unknown)=>({schema_version:1,type:"command",assistant_message:`Maintain requested ${kind}: step ${step+1}`,tool:{id,version:"1.0.0"},input});
+ const command=(id:string,input:unknown)=>({schema_version:2,type:"command",assistant_message:`Maintain requested ${kind}: step ${step+1}`,tool:{id,version:"1.0.0"},input});
  const mutate=(action:string,extra:Record<string,unknown>={},cloned=false)=>command(`resources.${kind}.mutate`,{schema_version:1,action,identity:cloned?clone:identity,reason:"User authorized this exact lifecycle check",...extra});
  const state=(action:string,extra:Record<string,unknown>={},cloned=false)=>mutate(action,{expected_revision:(cloned?cloneRef:ref)!.revision,expected_state_revision:cloned?cloneState:stateRevision,...extra},cloned);
  const actions=()=>group==="publication"&&!cloneExisting?[
@@ -57,8 +57,8 @@ export function resourceLifecycle(kind:Kind,group:"publication"|"lifecycle"="pub
    }
    step++;pending=undefined;
   }
-  if(kind==="skill"&&group==="publication"&&!cloneExisting&&step===4&&envelope.conversation.findLast(row=>row.role==="user")?.text.includes("Prepare publication only"))return {schema_version:1,type:"reply",assistant_message:`Prepared skill source. I fully read: ${marker} Validation and publication await your next request; the current work and review are unchanged.`,rolling_summary:"Original Skill source saved and fully read; validation is not yet requested."};
-  const next=actions()[step];if(!next)return {schema_version:1,type:"reply",assistant_message:`Lifecycle complete. I read and will use this permitted content: ${marker} The confirmed work pins and pending review are unchanged.`,rolling_summary:group==="publication"?`Validated ${kind} revision 1 is the future creation default; prior work pins stay exact.`:`Original ${kind} and its restored clone retain their actual read content; prior work pins stay exact.`};
+  if(kind==="skill"&&group==="publication"&&!cloneExisting&&step===4&&envelope.conversation.findLast(row=>row.role==="user")?.text.includes("Prepare publication only"))return {schema_version:2,type:"reply",assistant_message:`Prepared skill source. I fully read: ${marker} Validation and publication await your next request; the current work and review are unchanged.`,rolling_summary:"Original Skill source saved and fully read; validation is not yet requested."};
+  const next=actions()[step];if(!next)return {schema_version:2,type:"reply",assistant_message:`Lifecycle complete. I read and will use this permitted content: ${marker} The confirmed work pins and pending review are unchanged.`,rolling_summary:group==="publication"?`Validated ${kind} revision 1 is the future creation default; prior work pins stay exact.`:`Original ${kind} and its restored clone retain their actual read content; prior work pins stay exact.`};
   pending=next();if(!envelope.available_tools.some(row=>row.tool.id===pending!.tool.id))throw Error(`actual_lifecycle_tool_unavailable:${pending.tool.id}`);return pending;
  }};
 }

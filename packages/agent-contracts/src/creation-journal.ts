@@ -61,7 +61,7 @@ const payload = z.discriminatedUnion("type", [
   }).strict(),
 ]);
 const eventObject = z.object({
-  schema_version: z.literal(1), task_session_id: taskSessionIdSchema,
+  schema_version: z.literal(2), task_session_id: taskSessionIdSchema,
   event_id: id, sequence: integer, timestamp: z.iso.datetime({ offset: true }),
   ...eventBinding, payload,
 }).strict();
@@ -132,24 +132,24 @@ export const creationContinuationSchema = z.object({
     (value.status !== "active" && !(value.status==="cancelled"&&value.conversation) && (value.active_request || value.active_action || value.active_decision))
   ) context.addIssue({ code: "custom", message: "Invalid continuation cursor or counters" });
 });
-export const creationJournalHeadSchema = z.object({ schema_version: z.literal(1), task_session_id: taskSessionIdSchema, revision: integer.min(1), event_count: integer.min(1), continuation: creationContinuationSchema.optional() }).strict().refine((value) => value.revision === value.event_count);
-export type CreationJournalEventV1 = z.infer<typeof creationJournalEventSchema>;
+export const creationJournalHeadSchema = z.object({ schema_version: z.literal(2), task_session_id: taskSessionIdSchema, revision: integer.min(1), event_count: integer.min(1), continuation: creationContinuationSchema.optional() }).strict().refine((value) => value.revision === value.event_count);
+export type CreationJournalEventV2 = z.infer<typeof creationJournalEventSchema>;
 export type CreationContinuationV1 = z.infer<typeof creationContinuationSchema>;
-export type CreationJournalHeadV1 = z.infer<typeof creationJournalHeadSchema>;
+export type CreationJournalHeadV2 = z.infer<typeof creationJournalHeadSchema>;
 export interface CreationJournalPageQuery { readonly after_sequence?: number; readonly limit?: number }
-export interface CreationJournalPage { readonly items: readonly CreationJournalEventV1[]; readonly next_cursor?: number }
-export interface CreationJournalAppendResult { readonly appended: boolean; readonly event: CreationJournalEventV1; /** Head at this event's original commit. */ readonly head: CreationJournalHeadV1 }
+export interface CreationJournalPage { readonly items: readonly CreationJournalEventV2[]; readonly next_cursor?: number }
+export interface CreationJournalAppendResult { readonly appended: boolean; readonly event: CreationJournalEventV2; /** Head at this event's original commit. */ readonly head: CreationJournalHeadV2 }
 export interface CreationJournalStore {
-  readHead(taskSessionId: string): Promise<CreationJournalHeadV1 | undefined>;
-  append(event: CreationJournalEventV1, expectedRevision: number | null): Promise<CreationJournalAppendResult>;
+  readHead(taskSessionId: string): Promise<CreationJournalHeadV2 | undefined>;
+  append(event: CreationJournalEventV2, expectedRevision: number | null): Promise<CreationJournalAppendResult>;
   page(taskSessionId: string, query?: CreationJournalPageQuery): Promise<CreationJournalPage>;
   /** Optional one-pass stream. Visitor is synchronous and observational; use collected results
    * only after fulfillment validates the complete committed head. Never dispatch in a visitor. */
-  visit?(taskSessionId: string, visitor: (event: Readonly<CreationJournalEventV1>) => void): Promise<void>;
+  visit?(taskSessionId: string, visitor: (event: Readonly<CreationJournalEventV2>) => void): Promise<void>;
 }
 function requireTransition(condition: unknown): asserts condition { if (!condition) throw new CreationJournalError("journal_transition_invalid"); }
 /** Pure admission. It owns no document, policy, review grant, or operation outcome. */
-export function reduceCreationJournal(previous: CreationJournalHeadV1 | undefined, rawEvent: CreationJournalEventV1): CreationJournalHeadV1 {
+export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefined, rawEvent: CreationJournalEventV2): CreationJournalHeadV2 {
   const event = creationJournalEventSchema.parse(rawEvent);
   const head = previous === undefined ? undefined : creationJournalHeadSchema.parse(previous);
   requireTransition(event.sequence === (head?.event_count ?? 0) && (!head || head.task_session_id === event.task_session_id));
@@ -296,7 +296,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV1 | undefine
     }
   }
   return creationJournalHeadSchema.parse({
-    schema_version: 1, task_session_id: event.task_session_id,
+    schema_version: 2, task_session_id: event.task_session_id,
     revision: (head?.revision ?? 0) + 1, event_count: event.sequence + 1,
     ...(continuation ? { continuation } : {}),
   });

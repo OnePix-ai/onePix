@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import { canAdvanceCreationStage, creationAuthorizationSchema, type CreationAuthorizationV1 } from "@onepix/domain";
 import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
@@ -16,7 +17,7 @@ import { CreationController } from "@onepix/agent-execution";
 import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, standardInputSchema, CreationOperationService, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort } from "@onepix/application";
 import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
-import { defaultCreationLocalToolPolicy, creationPlanInputSchema, type CreationPlanningAttemptV1, type CreationAdmissionV1, type CreationPlanInput } from "@onepix/agent-contracts";
+import { defaultCreationLocalToolPolicy, creationPlanInputSchema, type CreationPlanningAttemptV2, type CreationAdmissionV2, type CreationPlanInput } from "@onepix/agent-contracts";
 import type { ProviderConfigSnapshot } from "@onepix/model-ports";
 import type { DefaultTaskCoordinator } from "@onepix/application";
 const originalDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -24,7 +25,7 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value
 export interface DesktopCreationEntryDependencies {
   ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
   root: string;
-  analysis?: {verify(admission:CreationAdmissionV1,output:unknown):Promise<import("@onepix/application").CreationAssetAnalysisEvidence>};
+  analysis?: {verify(admission:CreationAdmissionV2,output:unknown):Promise<import("@onepix/application").CreationAssetAnalysisEvidence>};
   analysisSnapshot?:()=>Promise<ProviderConfigSnapshot|undefined>;
   sourceTasksRoot?: string;
   clock: {
@@ -35,20 +36,20 @@ export interface DesktopCreationEntryDependencies {
   tasks: Pick<TaskStore, "loadRun" | "loadMetadata">;
   artifacts: Pick<ArtifactStore, "list" | "get">;
   approved?: {
-    submit(admission: CreationAdmissionV1): Promise<unknown>;
-    lookup(admission: CreationAdmissionV1): Promise<unknown>;
-    cancel(admission: CreationAdmissionV1): Promise<unknown>;
-    resume?(admission: CreationAdmissionV1): Promise<void>;
+    submit(admission: CreationAdmissionV2): Promise<unknown>;
+    lookup(admission: CreationAdmissionV2): Promise<unknown>;
+    cancel(admission: CreationAdmissionV2): Promise<unknown>;
+    resume?(admission: CreationAdmissionV2): Promise<void>;
   };
   events?: Pick<EventJournalPort, "read">;
   composition?: Pick<DesktopCompletedCompositionPublication, "verify">;
-  productionPhase?: {verifyVoice?(admission:CreationAdmissionV1,state:import("@onepix/application").CreationStateV1,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;verify(admission:CreationAdmissionV1,state:import("@onepix/application").CreationStateV1,mode:"live"|"terminal"|"recovery",signal:AbortSignal):Promise<import("@onepix/application").ProductionPlan>};
-  providerRecovery?: {resumeOwner(admission:CreationAdmissionV1,signal:AbortSignal):Promise<void>};
-  localProductionRecovery?: {resumeOwner(admission:CreationAdmissionV1,signal:AbortSignal):Promise<void>};
-  phaseResume?: (sessionId:import("@onepix/domain").TaskSessionId,state:import("@onepix/application").CreationStateV1,signal:AbortSignal)=>Promise<void>;
+  productionPhase?: {verifyVoice?(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;verify(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,mode:"live"|"terminal"|"recovery",signal:AbortSignal):Promise<import("@onepix/application").ProductionPlan>};
+  providerRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>};
+  localProductionRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>};
+  phaseResume?: (sessionId:import("@onepix/domain").TaskSessionId,state:import("@onepix/application").CreationStateV2,signal:AbortSignal)=>Promise<void>;
   phasePreview?: (sessionId:import("@onepix/domain").TaskSessionId,revision:number,artifact:ArtifactRef,signal:AbortSignal)=>Promise<boolean>;
   quality?:Pick<import("../composition/creation-quality.js").DesktopCreationQuality,"completed"|"current">&Partial<Pick<import("../composition/creation-quality.js").DesktopCreationQuality,"analysisSource"|"verifyAnalysisSource"|"publishAnalysis">>;
-  completedWork?: (taskId:TaskId, signal:AbortSignal)=>Promise<import("@onepix/domain").CreationDocumentV1>;
+  completedWork?: (taskId:TaskId, signal:AbortSignal)=>Promise<import("@onepix/domain").CreationDocumentV2>;
   compositionPreparation?: import("../composition/preparation.js").DesktopCompositionPreparation;
   inputs?: {
     verify(ref: ResourceRef): Promise<void>;
@@ -147,7 +148,7 @@ export class DesktopCreationEntry {
             // authenticated final artifact adopts that same revision in this CAS.
             original = {...completed, revision: phase.work.revision};
           }
-          const document = adoptCompletedVideo(original, output.ref, output.probe);
+          const document = adoptCompletedVideo(requireVideoCreationDocument(original), output.ref, output.probe);
           return admission.source.kind === "stage" ? adoptCompletedMedia(document, await this.completedArtifacts(admission) ?? []) : document;
         }
       },
@@ -196,7 +197,7 @@ export class DesktopCreationEntry {
       }
     });
   }
-  private async ensureOriginalPin(admission: CreationAdmissionV1, scope: ProviderInvocationScope) {
+  private async ensureOriginalPin(admission: CreationAdmissionV2, scope: ProviderInvocationScope) {
     if (this.isLocal(admission)) return;
     if (this.#ownedPins.has(admission.task_id) || this.#approvedPins.has(admission.task_id)) return;
     const snapshot = await this.dependencies.savedSnapshots?.loadForTask(admission.task_id);
@@ -219,22 +220,22 @@ export class DesktopCreationEntry {
    * window. Reusing its task identity cannot acquire a later cancellation grant. */
   private async directSubmission(task_session_id: import("@onepix/domain").TaskSessionId, task_id: TaskId, request: PipelineRequestV1) {
     const event_id=`direct_submission_${hash(task_id)}`,request_digest=hash(request);
-    let previous:import("@onepix/agent-contracts").CreationJournalEventV1|undefined;
+    let previous:import("@onepix/agent-contracts").CreationJournalEventV2|undefined;
     await this.journal.visit(task_session_id,event=>{if(event.event_id===event_id)previous=event;});
     if(previous){
       if(previous.payload.type!=="direct.submission"||previous.payload.task_id!==task_id||previous.payload.request_digest!==request_digest)throw Error("admission_identity_conflict");
       return previous.sequence+1;
     }
     const state=await this.sessions.get(task_session_id),head=await this.journal.readHead(task_session_id);
-    const published=await this.journal.append(creationJournalEventSchema.parse({schema_version:1,task_session_id,event_id,sequence:head?.event_count??0,timestamp:this.dependencies.clock.now().toISOString(),document_revision:state?.document.revision??0,stage:state?.session.current_stage??"brief",payload:{type:"direct.submission",task_id,request_digest}}),head?.revision??null);
+    const published=await this.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id,event_id,sequence:head?.event_count??0,timestamp:this.dependencies.clock.now().toISOString(),document_revision:state?.document.revision??0,stage:state?.session.current_stage??"brief",payload:{type:"direct.submission",task_id,request_digest}}),head?.revision??null);
     return published.event.sequence+1;
   }
   private async checkDirectSubmission(task_session_id: import("@onepix/domain").TaskSessionId, intent_journal_revision: number | null) {
     try { await assertCreationAdmissionNotCancelled({task_session_id,source:{kind:"direct"},intent_journal_revision},this.journal); }
     catch (error) { if (error instanceof Error && error.message === "creation_original_cancelled") throw Error("creation_cancelled_before_preparation"); throw error; }
   }
-  private isLocal(admission: CreationAdmissionV1) { return !("kind" in admission.request) && isCreationCompositionPipeline(admission.request.pipeline_id, admission.request.pipeline_version); }
-  private async cancelled(admission: CreationAdmissionV1) {
+  private isLocal(admission: CreationAdmissionV2) { return !("kind" in admission.request) && isCreationCompositionPipeline(admission.request.pipeline_id, admission.request.pipeline_version); }
+  private async cancelled(admission: CreationAdmissionV2) {
     if (this.#cancelled.has(admission.task_id)) return true;
     if (admission.source.kind === "direct" && !admission.batch_parent) {
       try { await assertCreationAdmissionNotCancelled(admission, this.journal); }
@@ -268,7 +269,7 @@ export class DesktopCreationEntry {
     }
     return undefined;
   }
-  async lookup(admission: CreationAdmissionV1) {
+  async lookup(admission: CreationAdmissionV2) {
     if(admission.identity_digest!==originalDigest(creationAdmissionIdentity(admission))||admission.input_digest!==originalDigest(admission.request))throw Error("creation_original_admission_mismatch");
     const state=await this.sessions.get(admission.task_session_id),operation=state?.operations.find(item=>item.id===admission.operation_id);
     if(operation&&(operation.provider_id!=="desktop_pipeline"||operation.input_digest!==admission.input_digest||hash(operation.authorization)!==hash(creationAdmissionAuthorization(admission))||admission.source.kind==="stage"&&operation.admission_digest!==admission.identity_digest))throw Error("creation_original_operation_mismatch");
@@ -300,14 +301,14 @@ export class DesktopCreationEntry {
       artifacts: admission.source.kind === "stage" ? await this.completedArtifacts(admission) ?? [output.ref] : [output.ref]
     };
   }
-  async completedAnalysis(admission:CreationAdmissionV1){
+  async completedAnalysis(admission:CreationAdmissionV2){
     if("kind" in admission.request||admission.request.pipeline_id!=="asset.analysis"||!this.dependencies.analysis)return undefined;
     const run=await this.dependencies.tasks.loadRun(admission.task_id);if(run?.status!=="completed"||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id)return undefined;
     const events=await this.dependencies.events?.read(admission.task_id),terminal=events?.findLast(event=>event.kind==="pipeline"&&event.event.type==="pipeline.completed");
     if(terminal?.kind!=="pipeline"||terminal.event.type!=="pipeline.completed")return undefined;
     return this.dependencies.analysis.verify(admission,terminal.event.output);
   }
-  private async completedTranscription(admission: CreationAdmissionV1) {
+  private async completedTranscription(admission: CreationAdmissionV2) {
     if ("kind" in admission.request || admission.request.pipeline_id !== "audio-transcription" || !this.dependencies.inputs) return undefined;
     const events = await this.dependencies.events?.read(admission.task_id);
     const terminal = events?.findLast(event => event.kind === "pipeline" && event.event.type === "pipeline.completed");
@@ -327,7 +328,7 @@ export class DesktopCreationEntry {
     const refs = await this.completedArtifacts(admission);
     return refs?.some(value=>hash(value)===hash(ref)) ?? false;
   }
-  private async completedArtifacts(admission: CreationAdmissionV1) {
+  private async completedArtifacts(admission: CreationAdmissionV2) {
     if("kind" in admission.request)return undefined;
     if(this.isLocal(admission)){const output=await this.completedVideo(admission);return output?[output.ref]:undefined;}
     const run=await this.dependencies.tasks.loadRun(admission.task_id);
@@ -340,7 +341,7 @@ export class DesktopCreationEntry {
     for(const ref of refs){const record=records.find(item=>item.task_id===ref.task_id&&item.kind===ref.kind&&item.sha256===ref.digest);if(!record||ref.task_id!==admission.task_id)return undefined;const bytes=await this.dependencies.artifacts.get(admission.task_id,record.path);if(!bytes||bytes.byteLength!==record.size||createHash("sha256").update(bytes).digest("hex")!==ref.digest)return undefined;}
     return refs;
   }
-  private async completedVideo(admission: CreationAdmissionV1) {
+  private async completedVideo(admission: CreationAdmissionV2) {
     if ("kind" in admission.request) return undefined;
     const events = await this.dependencies.events?.read(admission.task_id);
     const completed = events?.findLast(event => event.kind === "pipeline" && event.event.type === "pipeline.completed");
@@ -399,7 +400,7 @@ export class DesktopCreationEntry {
     }
     return id;
   }
-  async planningOriginCurrent(attempt: CreationPlanningAttemptV1): Promise<boolean> {
+  async planningOriginCurrent(attempt: CreationPlanningAttemptV2): Promise<boolean> {
     const state = await this.sessions.get(attempt.task_session_id);
     return state !== undefined && state.revision === attempt.aggregate_revision+(state.model_calls?.length??0)-(attempt.model_call_count??0) && state.session.scope === attempt.scope && state.session.project_id === attempt.project_id && state.session.resource_catalog_revision === attempt.resource_catalog_revision && hash(state.document) === hash(attempt.document) && ((await this.journal.readHead(attempt.task_session_id))?.revision ?? null) === attempt.journal_revision;
   }
@@ -425,7 +426,7 @@ export class DesktopCreationEntry {
     let state = await this.sessions.get(id);
     if (!state) {
       const document = creationDocumentSchema.parse({
-        schema_version: 1,
+        schema_version: 2, work_kind: "video",
         id: `work_${hash(id).slice(0, 26)}`,
         revision: 0,
         brief: {
@@ -533,7 +534,7 @@ export class DesktopCreationEntry {
   private observedStyles(intent:import("@onepix/agent-contracts").CreationResourceSelectionIntent){
     return creationStyleBindingsFromIntent(intent);
   }
-  private observeOriginal(metadata:TaskSessionV1,request:CreationPlanInput["request"],document?:import("@onepix/domain").CreationDocumentV1){
+  private observeOriginal(metadata:TaskSessionV1,request:CreationPlanInput["request"],document?:import("@onepix/domain").CreationDocumentV2){
     const authoring=request.input.authoring,selected=authoring&&typeof authoring==="object"&&!Array.isArray(authoring)?authoring.style:undefined;
     const style=selected?resourceRevisionRefSchema.parse(selected):document?.resource_bindings.find(binding=>binding.ref.kind==="style")?.ref;
     return this.dependencies.resources?.observe?.(metadata,this.dependencies.resources.signal,style);
@@ -592,7 +593,7 @@ export class DesktopCreationEntry {
     void completion.finally(()=>{if(this.#completion.get(taskId)===completion)this.#completion.delete(taskId);}).catch(()=>undefined);
     return {accepted:operation.accepted,completion};
   }
-  async resumeApprovedKernel(original: CreationAdmissionV1, revalidateApproval:()=>Promise<void>): Promise<void> {
+  async resumeApprovedKernel(original: CreationAdmissionV2, revalidateApproval:()=>Promise<void>): Promise<void> {
     const admission=await this.originalAdmission(original.task_id);
     if(!admission||admission.source.kind!=="approved_plan"||hash(admission)!==hash(original)||!pipelineRequestSchema.safeParse(admission.request).success)throw Error("creation_approved_recovery_binding_mismatch");
     await this.ensureOriginalPin(admission,"agent-interactive");
@@ -610,7 +611,7 @@ export class DesktopCreationEntry {
       this.#approvedPins.delete(admission.task_id);
     }
   }
-  async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0], original:import("@onepix/agent-contracts").CreationInitializationV1|import("@onepix/agent-contracts").CreationIntentGrantV1|CreationAdmissionV1, budget=original.budget):Promise<void> {
+  async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0], original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2, budget=original.budget):Promise<void> {
     if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
     const owner_id="original_owner" in original?original.original_owner.identity_digest:original.identity_digest;
     const service=new CreationOperationService({store:this.sessions.store,clock:this.dependencies.clock,
@@ -736,7 +737,7 @@ export class DesktopCreationEntry {
         ? standardInputSchema.safeParse(admission.request.input) : undefined;
       const automaticManual = input?.success && admission.source.kind === "direct" &&
         !admission.batch_parent && !admission.batch_budget_owner && state?.session.execution_policy.mode === "direct" &&
-        !admission.document.shots.length && !admission.document.timeline.clips.length && !admission.document.artifacts.length && !admission.document.audio_tracks.length && !admission.document.continuity &&
+        !requireVideoCreationDocument(admission.document).shots.length && !requireVideoCreationDocument(admission.document).timeline.clips.length && !admission.document.artifacts.length && !requireVideoCreationDocument(admission.document).audio_tracks.length && !requireVideoCreationDocument(admission.document).continuity &&
         input.data.authoring?.narration === true && input.data.authoring.visual_kind === "video" && !input.data.authoring.output && !input.data.authoring.shots?.length && !input.data.authoring.effect_tracks?.length && input.data.bgm.mode === "none" &&
         input.data.speech?.mode === "direct" && !("mode" in input.data.visual) && !input.data.visual.workflow_id &&
         (await this.dependencies.metadata.get(admission.task_session_id))?.kind === "manual";
@@ -814,7 +815,7 @@ export class DesktopCreationEntry {
     const parentAllowance=existing?.parent_allowance??(allowanceRoot?{schema_version:1 as const,owner_id:allowanceRoot.identity_digest,version:0,...allowanceRoot.budget}:undefined);
 
     let document = existing?.document ?? creationDocumentSchema.parse({
-      schema_version: 1,
+      schema_version: 2, work_kind: "video",
       id: `work_${hash(task_session_id).slice(0, 26)}`,
       revision: 0,
       brief: {

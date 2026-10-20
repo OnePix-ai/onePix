@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { creationDocumentSchema, outputSpecSchema } from "@onepix/domain";
+import { videoCreationDocumentSchema, outputSpecSchema } from "@onepix/domain";
 import { creationFixture } from "./creation-fixture.js";
 
 describe("creation document", () => {
   it("accepts silent work and an empty draft timeline", () => {
     const work = creationFixture();
-    expect(creationDocumentSchema.safeParse(work).success).toBe(true);
+    expect(videoCreationDocumentSchema.safeParse(work).success).toBe(true);
     work.timeline.clips = [];
-    expect(creationDocumentSchema.safeParse(work).success).toBe(true);
+    expect(videoCreationDocumentSchema.safeParse(work).success).toBe(true);
   });
   it.each([
     ["duplicate shot", (w: ReturnType<typeof creationFixture>) => { w.shots.push(w.shots[0]!); }],
@@ -22,15 +22,15 @@ describe("creation document", () => {
     ["media kind mismatch", (w: ReturnType<typeof creationFixture>) => { w.artifacts[0]!.kind = "video"; }],
   ])("rejects %s", (_name, mutate) => {
     const work = creationFixture(); mutate(work);
-    expect(creationDocumentSchema.safeParse(work).success).toBe(false);
+    expect(videoCreationDocumentSchema.safeParse(work).success).toBe(false);
   });
   it("resolves separate revisions and independent video source audio", () => {
     const w = creationFixture();
     w.artifacts.push({ ...w.artifacts[0]!, revision: 1, dependencies: [{ id: "image_a", revision: 0 }] });
     w.audio_tracks.push({ id: "audio_1", role: "source", locked: false, clips: [{ id: "audio_clip_1", artifact: { id: "local_video", revision: 0 }, start_frame: 0, duration_frames: 600, source_in_frame: 0, gain: 0.5 }] });
-    expect(creationDocumentSchema.safeParse(w).success).toBe(true);
+    expect(videoCreationDocumentSchema.safeParse(w).success).toBe(true);
     w.audio_tracks[0]!.clips[0]!.artifact.id = "image_a";
-    expect(creationDocumentSchema.safeParse(w).success).toBe(false);
+    expect(videoCreationDocumentSchema.safeParse(w).success).toBe(false);
   });
   it.each([{ width: 15 }, { height: 8194 }, { width: 1079 }, { fps: { numerator: 121, denominator: 1 } }, { fps: { numerator: 1, denominator: 2 } }, { duration_frames: Number.MAX_SAFE_INTEGER + 1 }, { duration_tolerance_frames: Number.MAX_SAFE_INTEGER }, { extra: true }])("rejects invalid desired output %j", (change) => {
     expect(outputSpecSchema.safeParse({ ...creationFixture().brief.output, ...change }).success).toBe(false);
@@ -44,10 +44,10 @@ it("requires exact scoped resource references in authored work", () => {
   const work = creationFixture();
   const ref = { kind: "style", id: "style_1", scope: { kind: "global" }, revision: 0, digest: "a".repeat(64) };
   const current = { ...work, resource_bindings: [{ ref, target_shot_id: "shot_1" }] };
-  expect(creationDocumentSchema.safeParse(current).success).toBe(true);
+  expect(videoCreationDocumentSchema.safeParse(current).success).toBe(true);
   for (const key of ["scope", "digest"]) {
     const incomplete: Record<string, unknown> = { ...ref }; delete incomplete[key];
-    expect(creationDocumentSchema.safeParse({ ...current, resource_bindings: [{ ref: incomplete }] }).success).toBe(false);
+    expect(videoCreationDocumentSchema.safeParse({ ...current, resource_bindings: [{ ref: incomplete }] }).success).toBe(false);
   }
-  expect(creationDocumentSchema.safeParse({ ...current, resource_bindings: [{ resource_id: ref.id, kind: ref.kind, revision: ref.revision }] }).success).toBe(false);
+  expect(videoCreationDocumentSchema.safeParse({ ...current, resource_bindings: [{ resource_id: ref.id, kind: ref.kind, revision: ref.revision }] }).success).toBe(false);
 });

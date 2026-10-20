@@ -30,7 +30,7 @@ afterEach(() => cleanup());
 describe("ManualTaskEditor", () => {
   it.each(["saved", "failed"] as const)("saves the changed draft before opening the shared editor and only opens after a %s save", async outcome => {
     const current: TaskSessionDetailViewV1 = {...detail, revision: 6, creation: {
-      schema_version: 1, task_session_id: detail.task_session_id, creation_id: "work_manual", aggregate_revision: 2, document_revision: 3,
+      schema_version: 2, task_session_id: detail.task_session_id, creation_id: "work_manual", aggregate_revision: 2, document_revision: 3,
       current_stage: "final", current_mode: "direct", phase: "completed", recoverable_status: {code: "completed", label: "Creation completed"},
       artifact_previews: {items: [], offset: 0, total_count: 0}, confirmations: {items: [], offset: 0, total_count: 0},
     }};

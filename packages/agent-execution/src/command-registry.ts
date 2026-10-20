@@ -1,5 +1,5 @@
 import { toolReferenceSchema, type ContractVersion } from "@onepix/domain";
-import { portableJsonSchemaFromZod, portableJsonSchemaSchema, preflightSafeJsonValue, type CreationTurnV1, type JsonValue, type PortableJsonSchema } from "@onepix/agent-contracts";
+import { portableJsonSchemaFromZod, portableJsonSchemaSchema, preflightSafeJsonValue, type CreationTurnV2, type JsonValue, type PortableJsonSchema } from "@onepix/agent-contracts";
 import { z, type ZodType } from "zod";
 
 import {
@@ -107,7 +107,7 @@ export class AgentCommandRegistry {
     ));
   }
 
-  creationDescriptors(allowed: readonly { id: string; version: ContractVersion }[]): CreationTurnV1["tools"] {
+  creationDescriptors(allowed: readonly { id: string; version: ContractVersion }[]): CreationTurnV2["tools"] {
     return [...this.#commands.values()]
       .filter(command => allowed.some(ref => ref.id === command.id && ref.version === command.version))
       .map(command => deepFreeze({ tool: { id: command.id, version: command.version },

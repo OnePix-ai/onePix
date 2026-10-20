@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import {canonicalCreationValue,checkCreationCommitAdmission,CreationOperationService,CreationSessionError} from "@onepix/application";
-import {creationAdmissionAuthorization,creationAdmissionIdentity,type CreationAdmissionV1} from "@onepix/agent-contracts";
+import {creationAdmissionAuthorization,creationAdmissionIdentity,type CreationAdmissionV2} from "@onepix/agent-contracts";
 import type {DesktopCreationEntry} from "./creation-entry.js";
 import type {DesktopPipelineRunCompositionPort} from "../composition/full-pipeline-port.js";
 import {assertCreationAdmissionNotCancelled} from "./creation-cancellation.js";
@@ -11,7 +11,7 @@ function fail():never{throw Error("creation_local_production_recovery_denied");}
 export function createLocalProductionFence(){const tasks=new Set<string>();return {assertActive(taskId:string){if(!tasks.has(taskId))throw Error("local_only_fence_missing");},activate(taskId:string){tasks.add(taskId);},assertProviderAllowed(taskId:string){if(tasks.has(taskId))throw Error("local_production_provider_forbidden");}};}
 export function createLocalProductionRecovery(options:{entry:()=>DesktopCreationEntry;production:Pick<DesktopPipelineRunCompositionPort,"verifyCompletedProduction"> & Partial<Pick<DesktopPipelineRunCompositionPort,"admitLocalRepair">>;fence:ReturnType<typeof createLocalProductionFence>}){
  const native=async(signal:AbortSignal)=>{signal.throwIfAborted();const admission=options.entry().recoveryAdmission();if(!admission)fail();await checkCreationCommitAdmission(admission);signal.throwIfAborted();};
- const read=async(admission:CreationAdmissionV1,signal:AbortSignal)=>{
+ const read=async(admission:CreationAdmissionV2,signal:AbortSignal)=>{
   await native(signal);const entry=options.entry(),current=await entry.originalAdmission(admission.task_id),run=await entry.dependencies.tasks.loadRun(admission.task_id);
   if(!same(current,admission)||"kind" in admission.request||admission.request.pipeline_id!=="standard"||admission.source.kind!=="direct"||admission.batch_parent||admission.batch_budget_owner||admission.identity_digest!==hash(creationAdmissionIdentity(admission))||admission.input_digest!==hash(admission.request)||!run||!["failed","interrupted"].includes(run.status)||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id||run.pipeline_id!==admission.request.pipeline_id||run.pipeline_version!==admission.request.pipeline_version)fail();
   const [state,metadata,workspace,task,snapshot,head]=await Promise.all([entry.sessions.get(admission.task_session_id),entry.dependencies.metadata.get(admission.task_session_id),entry.dependencies.workspaces.load(admission.task_id),entry.dependencies.tasks.loadMetadata(admission.task_id),entry.dependencies.savedSnapshots?.loadForTask(admission.task_id),entry.journal.readHead(admission.task_session_id)]),operation=state?.operations.find(value=>value.id===admission.operation_id);
@@ -24,7 +24,7 @@ export function createLocalProductionRecovery(options:{entry:()=>DesktopCreation
   if(proof.task_id!==admission.task_id||proof.admission_digest!==hash(admission)||proof.state_revision!==state.revision||proof.provider_calls_digest!==hash(calls)||proof.work_digest!==hash(state.document))fail();
   await native(signal);return {entry,run,state,operation,metadata,workspace,task,snapshot,head,proof};
  };
- return {async resumeOwner(admission:CreationAdmissionV1,signal:AbortSignal){
+ return {async resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal){
   for(let attempt=0;attempt<8;attempt++){
    const before=await read(admission,signal),reopen=["failed","unknown"].includes(before.operation.status);
    const service=new CreationOperationService({admission:before.entry.recoveryAdmission(),store:before.entry.sessions.store,clock:before.entry.dependencies.clock,port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>fail(),lookup:async()=>({status:"unknown"})},authorization:{resolve:async()=>({scope:admission.scope,...(admission.project_id?{project_id:admission.project_id}:{}),capabilities:["standard"],...creationAdmissionAuthorization(admission)})},verifyProviderPhase:async(state)=>before.entry.dependencies.productionPhase!.verify(admission,state,"recovery",signal)});

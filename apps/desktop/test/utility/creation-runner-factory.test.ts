@@ -30,7 +30,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { FileTaskSessionStore } from "@onepix/persistence";
-import { creationDocumentSchema, taskSessionSchema, templateBundleRefSchema } from "@onepix/domain";
+import { videoCreationDocumentSchema, taskSessionSchema, templateBundleRefSchema } from "@onepix/domain";
 import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
 import * as factory from "../../src/utility/task-session/creation-runner-factory.js";
 it.each(["ready","missing","storage","digest"] as const)("opens the real creator runner with the actual leased decision port and releases once: %s", async availability => {
@@ -86,8 +86,8 @@ it.each(["ready","missing","storage","digest"] as const)("opens the real creator
         schema_version: 1,
         mode: "interactive"
       },
-      document: creationDocumentSchema.parse({
-        schema_version: 1,
+      document: videoCreationDocumentSchema.parse({
+        schema_version: 2, work_kind: "video",
         id: "work",
         revision: 0,
         brief: {
@@ -151,13 +151,13 @@ it.each(["ready","missing","storage","digest"] as const)("opens the real creator
       run_task_ids: []
     }), null);
     const skill = await loadCurrentScriptToVideoSkill();
-    const executionTurns: import("@onepix/agent-contracts").CreationTurnV1[]=[];
+    const executionTurns: import("@onepix/agent-contracts").CreationTurnV2[]=[];
     const template=templateBundleRefSchema.parse({id:"onepix.1080x1920.image-default",version:"1.0.0",digest:"d".repeat(64)});
     let calls = 0;
     let releases = 0;
     const composed = new factory.DesktopCreationRunnerFactory({catalogChanges:async (scope,after)=>unwrapResource(await new FileResourceCatalog({root,describe:describeResource}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),
       entry, authoringRecipes:async()=>[{schema_version:1,policy:"caption-recipe-v1",bundle:{...template,id:"onepix.1080x1920.video-default"},layout:"video-caption",parameters:{title:{type:"string",default:"Title"},text:{type:"string",default:"Caption"}}}], standardTemplate:createDesktopAgentPlanningDefaultTemplateResolver({list:async()=>{if(availability==="storage")throw Error("original_storage_failure");return availability==="missing"?[]:[{...template,category:"image",...(availability==="digest"?{digest:"invalid"}:{})}];}}).bind(undefined,"standard"),
-      runtime: creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){executionTurns.push(turn);calls++;return {schema_version:1,type:"reply",assistant_message:"What style?",rolling_summary:"Film style is unspecified"};}},()=>{releases++;}).runtime,
+      runtime: creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){executionTurns.push(turn);calls++;return {schema_version:2,type:"reply",assistant_message:"What style?",rolling_summary:"Film style is unspecified"};}},()=>{releases++;}).runtime,
       async commands() {
         return [createPipelineCommandDefinition({
           async start() {
@@ -209,12 +209,12 @@ async function localFixture(options: { root?: string; media?: boolean; parentCal
  const root=options.root ?? await mkdtemp(join(tmpdir(),"creator-local-policy-")),clock={now:()=>new Date("2026-09-09T04:00:00Z")};
  const metadata=new FileTaskSessionStore(root),id=`task_session_${"b".repeat(26)}`;
  const entry=new DesktopCreationEntry({root,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("unexpected paid call");}},snapshots:{retainForTasks:async()=>{throw Error("unexpected provider pin");}}});
- const document=creationDocumentSchema.parse({schema_version:1,id:"local-work",revision:0,brief:{title:"Film",objective:"Film",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
+ const document=videoCreationDocumentSchema.parse({schema_version:2, work_kind: "video",id:"local-work",revision:0,brief:{title:"Film",objective:"Film",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
  await entry.controller.create({operation_id:"original-local-authority",task_session_id:id,kind:"agent",display_title:"Film",output_policy:options.project_id?"project":"global",scope:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),document,execution_policy:options.mode==="direct"?{schema_version:1,mode:"direct",submitted_input_revision:0}:options.mode==="plan_review"?{schema_version:1,mode:"plan_review",approved_plan_revision:null}:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:options.resources??[],models:[],budget:{max_calls:options.parentCalls===undefined?null:options.parentCalls,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},...(options.policy?{local_tool_policy:options.policy}:{}),...(options.media?{creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["standard"],budget:{max_calls:1,cost_policy:{kind:"bounded",max_cost_microunits:0}}}}:{}),...(options.research?{research_authorization:{schema_version:1,allowed_actions:options.research==="search"?["web.search"]:["browser.open"],connectors:options.research==="search"?["tavily"]:[],network_policy:"public_only",budget:{max_operations:options.researchUnrestricted?null:32,max_network_requests:options.researchUnrestricted?null:128,max_bytes:options.researchUnrestricted?null:16777216,max_time_ms:options.researchUnrestricted?null:300000,cost_policy:options.research==="search"?{kind:"unknown_allowed"}:{kind:"bounded",max_cost_microunits:0}}}}:{})});
  await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Film",output_policy:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),agent_session_ids:[],run_task_ids:[]}),null);
  const skill=await loadCurrentScriptToVideoSkill();
- const turns: import("@onepix/agent-contracts").CreationTurnV1[]=[];
- const state:{binding?:factory.CreationResourceExecutionBinding;skill:typeof skill;commands:import("@onepix/agent-execution").AgentCommandDefinition<unknown,unknown>[];decide:(turn:import("@onepix/agent-contracts").CreationTurnV1)=>Promise<import("@onepix/agent-contracts").CreationDecisionV1>}={skill,commands:[],decide:async()=>({schema_version:1,type:"reply",assistant_message:"Done",rolling_summary:"Done"})};
+ const turns: import("@onepix/agent-contracts").CreationTurnV2[]=[];
+ const state:{binding?:factory.CreationResourceExecutionBinding;skill:typeof skill;commands:import("@onepix/agent-execution").AgentCommandDefinition<unknown,unknown>[];decide:(turn:import("@onepix/agent-contracts").CreationTurnV2)=>Promise<import("@onepix/agent-contracts").CreationDecisionV2>}={skill,commands:[],decide:async()=>({schema_version:2,type:"reply",assistant_message:"Done",rolling_summary:"Done"})};
  const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async turn=>{turns.push(turn);return state.decide(turn);}});
  const open=()=>new factory.DesktopCreationRunnerFactory({catalogChanges:async (scope,after)=>unwrapResource(await new FileResourceCatalog({root,describe:describeResource}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),entry,runtime:model.runtime,commands:async(_state,binding)=>{state.binding=binding;return state.commands;},skills:{resolve:()=>state.skill},verifyArtifact:async()=>{throw Error("unexpected artifact");}});
  entry.controller.dependencies.runners=open();
@@ -222,8 +222,8 @@ async function localFixture(options: { root?: string; media?: boolean; parentCal
  return {root,clock,id,entry,metadata,skill,turns,state,model,open,run,close:()=>rm(root,{recursive:true,force:true})};
 }
 const localPolicy=()=>({schema_version:1 as const,resource_mutations:[{id:"resources.memory.mutate" as const,version:"1.0.0" as const}],max_tool_calls:8,max_time_ms:300000});
-const reply=()=>({schema_version:1 as const,type:"reply" as const,assistant_message:"Done",rolling_summary:"Done"});
-const command=(id:string,input:import("@onepix/agent-contracts").JsonValue={})=>({schema_version:1 as const,type:"command" as const,tool:{id,version:"1.0.0" as const},input,assistant_message:"Use the local resource"});
+const reply=()=>({schema_version:2 as const,type:"reply" as const,assistant_message:"Done",rolling_summary:"Done"});
+const command=(id:string,input:import("@onepix/agent-contracts").JsonValue={})=>({schema_version:2 as const,type:"command" as const,tool:{id,version:"1.0.0" as const},input,assistant_message:"Use the local resource"});
 const claimTrialCommand=(decision:ReturnType<typeof command>,trial:{trial_id:string;cases:import("@onepix/persistence").SkillEvaluationTrialAdmission["cases"]},example_id:string,check_id:string)=>{
  const expected=trial.cases.find(item=>item.example_id===example_id&&item.check_id===check_id);if(!expected)throw Error("fixture original controlled case missing");
  return {...decision,skill_trial:{schema_version:1 as const,trial_id:trial.trial_id,example_id,check_id,input_digest:expected.input_digest}};
@@ -396,7 +396,7 @@ it("pins new direct and planned host requests and preserves absence from an exis
 it("keeps document edits outside the local command cap and still replies after its first command",async()=>{
  const f=await localFixture({policy:{...localPolicy(),max_tool_calls:1}});try{
   let reads=0;f.state.commands=[{id:"resources.local-read",version:"1.0.0",description:"Read local state",sideEffect:"local-read",approval:"never",idempotency:"safe",inputSchema:z.object({}).strict(),outputSchema:z.object({value:z.string()}),execute:async()=>{reads++;return{value:"original"};}}];
-  f.state.decide=async turn=>turn.observations.length===0?{schema_version:1,type:"revise_document",document:{...turn.document,revision:turn.document.revision+1},assistant_message:"Refine the work"}:turn.observations.length===1?command("resources.local-read"):reply();
+  f.state.decide=async turn=>turn.observations.length===0?{schema_version:2,type:"revise_document",document:{...turn.document,revision:turn.document.revision+1},assistant_message:"Refine the work"}:turn.observations.length===1?command("resources.local-read"):reply();
   expect((await f.run()).status).toBe("yielded");expect(reads).toBe(1);expect(f.turns.at(-1)?.observations.map(x=>x.status)).toEqual(["succeeded","succeeded"]);
  }finally{await f.close();}
 });
@@ -416,7 +416,7 @@ it.each(["project","replacement"])("rejects a changed original %s before an alre
   f.state.decide=async turn=>{
    if(turn.observations.length)return reply();
    if(fault==="project"){const metadata=(await f.metadata.get(f.id))!;await f.metadata.save({...metadata,revision:metadata.revision+1,project_id:`project_${"a".repeat(26)}`},metadata.revision);}
-   else{const original=(await f.entry.initializations.get(f.id))!;await writeAgentRecord(f.root,"creation-initializations-v1",f.id,{...original,local_tool_policy:{...localPolicy(),max_tool_calls:64}});}
+   else{const original=(await f.entry.initializations.get(f.id))!;await writeAgentRecord(f.root,"creation-initializations-v2",f.id,{...original,local_tool_policy:{...localPolicy(),max_tool_calls:64}});}
    return command("resources.memory.mutate",resources.intent);
   };
   await f.run();expect(unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toBeUndefined();
@@ -615,7 +615,7 @@ it("keeps the original mutation action binding during expired readonly receipt r
   expect(submissions).toBe(1);expect(lookups).toBe(1);expect(reconciles).toBe(0);expect(recoveredOutput).toEqual(originalOutput);
   expect(unwrapResource(await resources.owners.memory.get(frames[1]!.access,{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toEqual(before);
   expect(f.turns.at(-1)?.observations[0]?.status).toBe("succeeded");expect(f.model.state.retains).toBe(1);expect(f.model.state.restored).toHaveLength(1);
-  const actions:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];
+  const actions:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];
   await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.intent")actions.push(event);});
   expect(actions).toContainEqual(frames[0]!.action);
   expect(actions.filter(event=>event.event_id===frames[0]!.action.event_id)).toHaveLength(1);
@@ -868,7 +868,7 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
    f.entry.controller.dependencies.runners=open();
    const started=performance.now();
    const commandEvidence=async(continuation:string)=>{
-    const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];
+    const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];
     await f.entry.journal.visit(f.id,event=>events.push(event));
     const byId=new Map(events.map(event=>[event.event_id,event]));
     const actions=events.filter(event=>event.payload.type==="action.intent"&&event.payload.continuation_id===continuation);
@@ -998,7 +998,7 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
      }
     };
     expect((await runTrial("workspace-skill-trial-second")).status).toBe("yielded");
-    const secondRequests:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="model.request"&&event.payload.continuation_id==="workspace-skill-trial-second")secondRequests.push(event);});
+    const secondRequests:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="model.request"&&event.payload.continuation_id==="workspace-skill-trial-second")secondRequests.push(event);});
     const applied=secondRequests[1]?.payload.type==="model.request"?secondRequests[1].payload.applied_resources:[];
     expect(applied.filter(page=>page.ref.id===ref.id&&page.source.kind==="skill_file"&&page.source.path==="SKILL.md")).toHaveLength(1);expect(applied).toContainEqual(expect.objectContaining({ref,trial_id:trialId}));
     const pending=await commandEvidence("workspace-skill-trial-second");expect(pending.map(value=>value.status)).toEqual(Array(scenario==="passed-history-explicit"?2:3).fill("succeeded"));expect(trialId).not.toBe(firstTrialId);expect(pending.at(-1)?.output).toMatchObject({trial_id:trialId,state:scenario==="passed-history-explicit"?"admitted":"awaiting_evidence"});expect((await sources.skillTrials.read({actor:"agent",task_scope:identity.scope,allow_global:true},ref,f.clock.now)).trials.find(trial=>trial.trial_id===firstTrialId)).toMatchObject({state:"passed"});
@@ -1063,7 +1063,7 @@ it.each(["grant-drift","expired"] as const)("refuses a saved workspace trial whe
   if(variant==="expired"){
    const retained=await new (await import("@onepix/persistence")).FileSkillEvaluationTrialStore(root).read(trialId);
    expect(retained).toMatchObject({trial_id:trialId,task_session_id:f.id,candidate_ref:ref});
-   const decisions:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="model.decision")decisions.push(event);});
+   const decisions:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="model.decision")decisions.push(event);});
    expect(decisions.some(event=>event.payload.type==="model.decision"&&event.payload.decision.type==="command"&&event.payload.decision.tool.id==="workspace.write")).toBe(true);
    expect(expiredAdmission).toBeDefined();expect(retained).toEqual(expiredAdmission);
    if(!retained)throw Error("fixture original trial missing");
@@ -1075,7 +1075,7 @@ it.each(["grant-drift","expired"] as const)("refuses a saved workspace trial whe
    if(claimed?.payload.type!=="model.decision"||claimed.payload.decision.type!=="command")throw Error("fixture original claimed decision missing");
    expect(claimed.payload.decision.tool).toEqual(expected.command);expect(claimed.payload.decision.input).toEqual(expected.input);
    expect(claimed.payload.decision.skill_trial).toEqual({schema_version:1,trial_id:retained.trial_id,example_id:expected.example_id,check_id:expected.check_id,input_digest:expected.input_digest});
-   const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>events.push(event));
+   const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>events.push(event));
    const requestId=claimed.payload.request_event_id,request=events.find(event=>event.event_id===requestId);
    if(request?.payload.type!=="model.request")throw Error("fixture original request missing");
    expect(Date.parse(request.timestamp)).toBeGreaterThanOrEqual(Date.parse(retained.deadline_at));
@@ -1358,7 +1358,7 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
   };
   if(assessment==="swapped"||assessment==="wrong-claim"){
    expect((await runResearch("research-skill-trial",8,8)).status).toBe("yielded");
-   const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>events.push(event));
+   const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>events.push(event));
    const decision=events.find(event=>event.payload.type==="model.decision"&&event.payload.decision.type==="command"&&event.payload.decision.tool.id==="browser.open"),action=events.find(event=>event.payload.type==="action.intent"&&event.payload.decision_event_id===decision?.event_id);
    expect(action?.payload.type).toBe("action.intent");expect(events.findLast(event=>event.payload.type==="action.observation"&&event.payload.action_event_id===action?.event_id)?.payload).toMatchObject({status:"failed",output:{reason:assessment==="swapped"?"skill_trial_case_input_mismatch":"skill_trial_case_binding_mismatch"}});
    expect(physical).toBe(0);expect(semanticCalls).toBe(0);
@@ -1373,21 +1373,21 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
    expect(retained).toMatchObject({trial_id:trialId,task_session_id:f.id,candidate_ref:ref});
    await f.entry.controller.cancel({task_session_id:f.id,operation_id:"cancel_unknown_effect_trial"});
    expect((await f.entry.journal.readHead(f.id))?.continuation?.status).toBe("cancelled");
-   const beforeClosed:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.intent")beforeClosed.push(event);});
+   const beforeClosed:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.intent")beforeClosed.push(event);});
    await f.entry.controller.continue({task_session_id:f.id,continuation_id:"research-skill-trial",model_call_limit:8,tool_call_limit:8,signal:new AbortController().signal}).catch(()=>undefined);
-   const afterClosed:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.intent")afterClosed.push(event);});
+   const afterClosed:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.intent")afterClosed.push(event);});
    expect(afterClosed).toEqual(beforeClosed);expect(physical).toBe(1);expect(semanticCalls).toBe(0);
    return;
   }
   expect(result.status,JSON.stringify(result)).toBe("yielded");expect(physical).toBe(assessment==="failed-mixed"?2:1);expect(semanticCalls).toBe(assessment==="semantic"||assessment==="semantic-reuse"||assessment==="semantic-unknown"?1:0);
-  const researchEvents:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];
+  const researchEvents:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];
   await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.observation"&&event.payload.continuation_id==="research-skill-trial")researchEvents.push(event);});
   expect(researchEvents.map(value=>value.payload.type==="action.observation"?value.payload.status:"wrong")).toEqual(assessment==="failed-mixed"?["succeeded","failed","succeeded","succeeded"]:failedCheck?["succeeded","failed","succeeded"]:["succeeded","succeeded","succeeded"]);
   const validated=unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},identity));
   expect(validated?.state.status.validation.state).toBe(assessment==="visual"||assessment==="semantic-budget"||assessment==="semantic-unknown"||assessment==="unrelated"?"pending":failedCheck?"failed":"passed");
   if(failedCheck){expect((await sources.skillTrials.read({actor:"agent",task_scope:{kind:"global"},allow_global:true},ref,f.clock.now)).trials[0]?.issues).toContain("Example public-page did not pass all declared criteria");expect(validated?.state.status.effective_ref).toBeNull();expect(validated?.state.status.validation.issues).toContain("Example public-page did not pass all declared criteria");expect(researchEvents[1]?.payload.type==="action.observation"?researchEvents[1].payload.output:undefined).toMatchObject({reason:"research_operation_failed"});}
   if(assessment==="unrelated"){
-   const decisions:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="model.decision")decisions.push(event);});
+   const decisions:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="model.decision")decisions.push(event);});
    expect(decisions.find(event=>event.payload.type==="model.decision"&&event.payload.decision.type==="command"&&event.payload.decision.tool.id==="browser.open")?.payload).toMatchObject({decision:{input:{url:"https://example.com/unrelated"}}});
    expect(decisions.some(event=>event.payload.type==="model.decision"&&event.payload.decision.type==="command"&&event.payload.decision.skill_trial!==undefined)).toBe(false);
    expect(researchEvents[2]?.payload.type==="action.observation"?researchEvents[2].payload.output:undefined).toMatchObject({status:"ok",value:{settlement:"pending",receipt:{result:{validation:"pending"}}}});
@@ -1405,7 +1405,7 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
    let laterStep=0;f.state.decide=async()=>laterStep++===0?command("resources.skill.mutate",{schema_version:1,action:"validate",identity,expected_revision:0,expected_state_revision:validated!.state.state_revision,trial_id:trialId,reason:"Read original semantic proof in a later continuation"}):reply();
    const later=await runResearch("research-skill-proof-read",8,8);expect(later.status).toBe("yielded");
    expect(laterStep).toBe(2);
-   const laterEvents:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>{if("continuation_id" in event.payload&&event.payload.continuation_id==="research-skill-proof-read")laterEvents.push(event);});
+   const laterEvents:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if("continuation_id" in event.payload&&event.payload.continuation_id==="research-skill-proof-read")laterEvents.push(event);});
    const laterAction=laterEvents.find(event=>event.payload.type==="action.intent"),laterObservation=laterEvents.findLast(event=>event.payload.type==="action.observation");
    expect(laterAction?.payload.type).toBe("action.intent");expect(laterObservation?.payload).toMatchObject({type:"action.observation",action_event_id:laterAction!.event_id,status:"succeeded"});
    const laterSource=unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},identity))!;
@@ -1468,7 +1468,7 @@ it.each(["normal","raw-recovery"] as const)("proves the protected web-research m
    const admission=await new (await import("@onepix/persistence")).FileSkillEvaluationTrialStore(root).read(trialId);expect(admission?.cases[0]?.input).toEqual(firstRequest.input);expect(admission?.cases[0]?.normalized_input).toMatchObject({max_results:10,safe_search:"strict"});
   }
   expect(result.status,JSON.stringify({result,researchError,observations:f.turns.at(-1)?.observations,journal:(await f.entry.journal.page(f.id,{limit:100})).items})).toBe("yielded");expect(physical).toBe(1);
-  const terminal:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>terminal.push(event));
+  const terminal:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>terminal.push(event));
   const actions=terminal.filter(event=>event.payload.type==="action.intent"&&event.payload.continuation_id==="protected-web-research-trial");expect(actions).toHaveLength(3);
   expect(actions.map(action=>terminal.findLast(event=>event.payload.type==="action.observation"&&event.payload.action_event_id===action.event_id)?.payload).map(value=>value?.type==="action.observation"?value.status:undefined)).toEqual(["succeeded","succeeded","succeeded"]);
   expect(f.turns.at(-1)?.observations[2]?.output,JSON.stringify(f.turns.at(-1)?.observations)).toMatchObject({state:"passed"});
@@ -1490,7 +1490,7 @@ it.each(["normal","raw-recovery"] as const)("proves the protected web-research m
   let laterDecisions=0;f.state.decide=async()=>laterDecisions++?reply():command("web.search",{schema_version:1,query:"onePix public evidence"});
   const used=await track(f.run("protected-web-research-use",8,8,cancellation.signal));
   expect(used.status,JSON.stringify(used)).toBe("yielded");expect(physical).toBe(2);
-  const later:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="model.request"&&event.payload.continuation_id==="protected-web-research-use")later.push(event);});
+  const later:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="model.request"&&event.payload.continuation_id==="protected-web-research-use")later.push(event);});
   expect(later.length).toBeGreaterThan(0);
   expect(later[0]?.payload.type==="model.request"?later[0].payload.applied_resources:[]).toContainEqual(expect.objectContaining({ref,source:{kind:"skill_file",path:"SKILL.md"}}));
   expect(later[0]?.payload.type==="model.request"?later[0].payload.applied_resources.some(page=>page.trial_id!==undefined):true).toBe(false);
@@ -1499,7 +1499,7 @@ it.each(["normal","raw-recovery"] as const)("proves the protected web-research m
   await f.metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:newId,kind:"agent",phase:"draft",revision:0,created_at:f.clock.now().toISOString(),updated_at:f.clock.now().toISOString(),display_title:"No research grant",output_policy:"global",agent_session_ids:[],run_task_ids:[]}),null);
   const beforeNoGrant=physical;f.state.decide=async()=>reply();
   const unavailable=await track(f.entry.controller.continue({task_session_id:newId,continuation_id:"later-method-without-grant",model_call_limit:8,tool_call_limit:8,signal:cancellation.signal}));expect(unavailable.status).toBe("yielded");expect(physical).toBe(beforeNoGrant);
-  const newRequests:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(newId,event=>{if(event.payload.type==="model.request")newRequests.push(event);});
+  const newRequests:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(newId,event=>{if(event.payload.type==="model.request")newRequests.push(event);});
   expect(newRequests).toHaveLength(1);const requestPayload=newRequests[0]!.payload;if(requestPayload.type!=="model.request")throw Error("Missing new task model context");
   expect(requestPayload.applied_resources.some(page=>page.ref.kind==="skill")).toBe(false);expect(requestPayload.resource_context_issues).toContain("skill:default_capability_unavailable:actual task grants or exact dependencies are unavailable");
   const metadata=await f.metadata.get(newId);expect(metadata).toBeDefined();await f.metadata.save(taskSessionSchema.parse({...metadata!,revision:metadata!.revision+1,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[{...ref,kind:"skill"}]}}}),metadata!.revision);
@@ -1641,7 +1641,7 @@ it("runs original authorized research through the real creator without local-too
  try{
   const {createCreatorResearchCommands}=await import("../../src/utility/task-session/creation-research-commands.js");let calls=0,turns=0;
   f.state.commands=createCreatorResearchCommands({validateInput:(...args)=>f.state.binding!.validateInput(...args),resolve:async(...args)=>f.state.binding!.resolve(...args),skillGrants:async(...args)=>f.state.binding!.skillGrants(...args)},{creator:async(request,phase)=>{expect(request.task_session_id).toBe(f.id);expect(request.command.id).toBe("browser.open");expect(phase).toBe("dispatch");calls++;return {status:"succeeded",output:{text:"Original source evidence",source_url:"https://example.com/"}};}}) as typeof f.state.commands;
-  f.state.decide=async()=>{turns++;if(turns===1){f.clock.now=()=>new Date("2026-09-09T04:06:00Z");return {schema_version:1,type:"command",assistant_message:"Research",tool:{id:"browser.open",version:"1.0.0"},input:{schema_version:1,url:"https://example.com/"}};}return {schema_version:1,type:"reply",assistant_message:"Used source evidence",rolling_summary:"Researched"};};
+  f.state.decide=async()=>{turns++;if(turns===1){f.clock.now=()=>new Date("2026-09-09T04:06:00Z");return {schema_version:2,type:"command",assistant_message:"Research",tool:{id:"browser.open",version:"1.0.0"},input:{schema_version:1,url:"https://example.com/"}};}return {schema_version:2,type:"reply",assistant_message:"Used source evidence",rolling_summary:"Researched"};};
   expect((await f.run()).status).toBe("yielded");expect(calls).toBe(1);expect(f.turns.at(-1)?.tools.some(tool=>tool.tool.id==="browser.open")).toBe(true);
  }finally{await f.close();}
 });
@@ -1770,7 +1770,7 @@ it("shows four original creator resource commits through current typed Settings 
       expect(JSON.parse(read.page.text)).toEqual(bodies[kind]);
       settings.push({ kind, receipt, get, list, read });
     }
-    const events: import("@onepix/agent-contracts").CreationJournalEventV1[] = [];
+    const events: import("@onepix/agent-contracts").CreationJournalEventV2[] = [];
     await f.entry.journal.visit(f.id, event => events.push(event));
     expect(events.filter(event => event.payload.type === "action.intent")).toHaveLength(12);
     expect(renderCalls).toBe(0);
@@ -1797,7 +1797,7 @@ it.each(["initialization","intent","explicit-without-intent"] as const)("project
    await f.metadata.save({...metadata,revision:metadata.revision+1,agent_composition:composition},metadata.revision);
    expectedIntent="genuine_repair_intent";
    const input={...base,operation_id:expectedIntent,request_digest:intentDigest("request"),user_event_id:expectedIntent,initial_message:"Repair the caption",original_metadata:metadata,agent_composition:composition,original_owner:{source:"initialization" as const,operation_id:original.operation_id,identity_digest:original.identity_digest},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:1,cost_policy:{kind:"unknown_allowed"}}}};
-   const grant=await new FileCreationIntentStore(f.root).save(creationIntentGrantSchema.parse({...input,schema_version:1,created_at:f.clock.now().toISOString(),identity_digest:intentDigest(input)}));
+   const grant=await new FileCreationIntentStore(f.root).save(creationIntentGrantSchema.parse({...input,schema_version:2,created_at:f.clock.now().toISOString(),identity_digest:intentDigest(input)}));
    await f.entry.controller.send({task_session_id:f.id,event_id:grant.user_event_id,text:grant.initial_message!});
    await f.entry.controller.recordIntent({task_session_id:f.id,operation_id:"activate_repair_intent",text:intentNotice(grant)});
   }
@@ -1819,7 +1819,7 @@ it("admits waiting-review maintenance against its own durable conversation and o
  const f=await localFixture({policy:localPolicy()});try {
   const resources=await memoryCommands(f);let requests=0;
   f.state.commands=f.state.commands.map(def=>({...def,execute:async(input,context)=>{const original=await f.state.binding!.resolve(context,"execute");await original.revalidate();expect(original.action.payload).toMatchObject({type:"action.intent",conversation_id:expect.any(String)});requests++;return def.execute(input,context);}}));
-  f.state.decide=async()=>({schema_version:1,type:"submit_review",assistant_message:"Review script",stage:"brief",document_revision:0,artifacts:[],summary:"Pending script"});
+  f.state.decide=async()=>({schema_version:2,type:"submit_review",assistant_message:"Review script",stage:"brief",document_revision:0,artifacts:[],summary:"Pending script"});
   expect((await f.run()).status).toBe("awaiting_review");
   const before=await f.entry.sessions.get(f.id), pin=await new FileCreationModelPinStore({root:f.root,modelSchema:creationModelIdentitySchema}).get({task_session_id:f.id,continuation_id:"local-turn",original_owner_digest:(await f.entry.initializations.get(f.id))!.identity_digest});
   f.state.decide=async turn=>turn.observations.some(row=>row.tool.id==="resources.memory.mutate")?reply():command("resources.memory.mutate",resources.intent);
@@ -1841,7 +1841,7 @@ it("performs Main-owned research at a pending review with the same original jour
   const authority=new CreatorResearchAuthority(f.root),store=new FileCreationResearchStore(f.root,f.clock);let performed=0;
   const main=new CreatorResearchHost({authority,store,clock:f.clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{await context.consume({network_requests:1,bytes:24});context.markDispatched();performed++;return {text:"Original researched content",source_url:"https://example.com/"};}}});
   f.state.commands=[...createCreatorResearchCommands({validateInput:(...args)=>f.state.binding!.validateInput(...args),resolve:(...args)=>f.state.binding!.resolve(...args),skillGrants:(...args)=>f.state.binding!.skillGrants(...args)},{creator:(request,phase,signal)=>phase==="lookup"?main.lookup(request).then(value=>value??null):main.execute(request,signal)})];
-  f.state.decide=async()=>({schema_version:1,type:"submit_review",stage:"brief",document_revision:0,artifacts:[],summary:"Pending",assistant_message:"Review script"});
+  f.state.decide=async()=>({schema_version:2,type:"submit_review",stage:"brief",document_revision:0,artifacts:[],summary:"Pending",assistant_message:"Review script"});
   expect((await f.run()).status).toBe("awaiting_review");const before=await f.entry.sessions.get(f.id);
   f.state.decide=async turn=>turn.observations.some(row=>row.tool.id==="browser.open")?reply():command("browser.open",{schema_version:1,url:"https://example.com/"});
   await f.entry.controller.send({task_session_id:f.id,event_id:"research-waiting",text:"Read the source page without changing the pending script."});
@@ -1862,7 +1862,7 @@ it("routes v2 media to its original media allowance without charging a local dis
   const selection={profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"openai-compatible",model_id:"controlled"};
   const input=createStandardInput({schema_version:2,mode:"fixed",text:"Original input",title:"Original title",split_mode:"line",speech:{mode:"direct",selection},text_selection:selection,visual:{mode:"none"}},{defaultTemplate:templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)})});
   f.state.commands=[createPipelineCommandDefinition({start:async()=>{throw Error("registry media bypass");}})];
-  const decision=parseCreationDecision({schema_version:1,type:"command",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input},assistant_message:"Use the authorized original media scope"});
+  const decision=parseCreationDecision({schema_version:2,type:"command",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input},assistant_message:"Use the authorized original media scope"});
   f.state.decide=async turn=>turn.observations.length?reply():decision;
   await f.run("original-media-time");
   // This fixture has no workspace owner. The unchanged media owner must still
@@ -1971,7 +1971,7 @@ it("freshly rejects original journal corruption after a completed execution proj
    const originalVisit=f.entry.journal.visit;
    const spy=projectionVi.spyOn(f.entry.journal,"visit").mockImplementation(async(...args)=>{
     await originalVisit.call(f.entry.journal,...args);spy.mockRestore();
-    const originalPath=join(f.root,"creation-journals-v1",recordFileName(`${f.id}:event:0`));
+    const originalPath=join(f.root,"creation-journals-v2",recordFileName(`${f.id}:event:0`));
     const original=z.object({record:creationJournalEventSchema}).passthrough().parse(JSON.parse(await readFile(originalPath,"utf8")));expect(original.record.sequence).toBe(0);expect(original.record.task_session_id).toBe(f.id);
     await writeFile(originalPath,"{corrupt original committed proof");corrupted=true;
    });
@@ -1979,6 +1979,6 @@ it("freshly rejects original journal corruption after a completed execution proj
   })];
   f.state.decide=async turn=>turn.observations.length?reply():command("resources.projection-read");
   const result=await f.run("projection-corrupt-proof");expect(corrupted).toBe(true);expect(effects).toBe(0);expect(failure).toMatchObject({code:"record_quarantined"});expect(result.status).toBe("blocked");
-  const records=await readdir(join(f.root,"creation-journals-v1"));expect(records.some(name=>name.startsWith(recordFileName(`${f.id}:event:0`)+".")&&name.endsWith(".bad"))).toBe(true);
+  const records=await readdir(join(f.root,"creation-journals-v2"));expect(records.some(name=>name.startsWith(recordFileName(`${f.id}:event:0`)+".")&&name.endsWith(".bad"))).toBe(true);
  }finally{await f.close();}
 });

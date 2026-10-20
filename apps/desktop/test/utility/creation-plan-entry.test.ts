@@ -1,3 +1,4 @@
+import { videoCreationDocumentSchema } from "@onepix/domain";
 import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from "../../../../packages/node-engine/src/internal/shared/onepix-user-data-layout.js";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { createHash } from "node:crypto";
@@ -534,8 +535,8 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current"])("prese
       await writeRecord(...args);
       // Preserve the first durable write, then make the AgentSession index path
       // invalid so the actual guarded filesystem read/write fails at publication.
-      if (args[0] === root && args[1] === "creation-planning-v1" && args[2].startsWith("result_")) {
-        await mkdir(join(root, "creation-planning-v1", recordFileName(agentKey)));
+      if (args[0] === root && args[1] === "creation-planning-v2" && args[2].startsWith("result_")) {
+        await mkdir(join(root, "creation-planning-v2", recordFileName(agentKey)));
       }
     }) : undefined;
     const originalGenerate = {
@@ -549,7 +550,7 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current"])("prese
       await expect(generating).rejects.toThrow("record_quarantined");
       publicationFailure?.mockRestore();
       expect(await entry.planning.getResult(`task_session_operation_${"b".repeat(26)}`)).toBeDefined();
-      expect(await readAgentRecord(root, "creation-planning-v1", agentKey, value => value, () => agentKey)).toBeUndefined();
+      expect(await readAgentRecord(root, "creation-planning-v2", agentKey, value => value, () => agentKey)).toBeUndefined();
       expect((await metadata.get(id))?.agent_session_ids).toEqual([]);
       metadata = new FileTaskSessionStore(root);
       sessions = new FileAgentSessionStore(root);
@@ -570,14 +571,14 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current"])("prese
         task_session_id: id,
         expected_revision: current.revision,
         operation_id: "edit_after_plan",
-        document: {
+        document: videoCreationDocumentSchema.parse({
           ...current.document,
           revision: current.document.revision + 1,
           brief: {
             ...current.document.brief,
             objective: "Revised film"
           }
-        }
+        })
       });
     };
     if (when === "before" || when === "interrupted_stale") await invalidate();

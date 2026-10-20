@@ -8,7 +8,7 @@ import type { ResolvedNativeFsGuardChild } from "../../../apps/desktop/src/nativ
 import { configureAgentRecordLeasePort } from "../src/agent-record-lease.js";
 import { readAgentRecord, recordFileName, withAgentRecordLease, writeAgentRecord } from "../src/agent-record-file.js";
 const roots: string[] = [];
-const namespace = "creation-journals-v1";
+const namespace = "creation-journals-v2";
 async function root() { const value = await mkdtemp(join(tmpdir(), "onepix-record-boundary-")); roots.push(value); return value; }
 afterEach(() => {
   configureAgentRecordLeasePort(testRecordLeasePort);
@@ -46,15 +46,15 @@ it("allows same-namespace reentry and rejects a detached asynchronous tail after
 });
 it.each([
   ["creation-source-adoptions-v1", "task-sessions"],
-  ["creation-source-adoptions-v1", "creation-sessions-v1"],
-  ["creation-source-adoptions-v1", "creation-journals-v1"],
-  ["creation-task-admissions-v1", "creation-admissions-v1"],
-  ["creation-sessions-v1", "creation-documents-v1"],
+  ["creation-source-adoptions-v1", "creation-sessions-v2"],
+  ["creation-source-adoptions-v1", "creation-journals-v2"],
+  ["creation-task-admissions-v2", "creation-admissions-v2"],
+  ["creation-sessions-v2", "creation-documents-v2"],
   ["managed-library-document-projections", "agent-documents"],
   ["task-sessions", "task-session-composition-history"],
   ["producer-final-checkpoints-v1", "producer-checkpoints-v1"],
   ["skill-evaluation-task-operations-v1", "managed-libraries"],
-  ["skill-evaluation-task-operations-v1", "creation-sessions-v1"],
+  ["skill-evaluation-task-operations-v1", "creation-sessions-v2"],
 ])("uses index/owner order %s → %s and refuses its reverse without waiting", async (outer, inner) => {
   const path = await root();
   await withAgentRecordLease(path, outer, "index", () =>

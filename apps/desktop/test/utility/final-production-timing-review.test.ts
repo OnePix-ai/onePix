@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {expect,it,vi} from "vitest";
 import {z} from "zod";
 import {creationAdmissionIdentity} from "@onepix/agent-contracts";
@@ -14,7 +15,7 @@ const signal=()=>new AbortController().signal;
 it.each(["approved","existing","locked","source-audio","reviewed-clock"] as const)("keeps short narration on the existing %s clock path",async kind=>{const f=await finalTimingFixture();try{
  const context=standardContextSchema.parse(f.checkpoint.context);
  if(kind==="approved")f.admission.source={kind:"approved_plan",plan_revision:1} as never;
- if(kind==="existing")f.admission.document.shots.push(structuredClone(f.state.document.shots[0]!));
+ if(kind==="existing")requireVideoCreationDocument(f.admission.document).shots.push(structuredClone(requireVideoCreationDocument(f.state.document).shots[0]!));
  if(kind==="locked")context.production_plan!.document.shots[0]!.locked.duration=true;
  if(kind==="source-audio")context.production_plan!.effective.shots[0]!.source_audio={locked:false,gain:1} as never;
  if(kind==="reviewed-clock"){context.production_plan!.document.shots[0]!.duration_frames--;context.production_plan!.document.timeline.clips[0]!.duration_frames--;}

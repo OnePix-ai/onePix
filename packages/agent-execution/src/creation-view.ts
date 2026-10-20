@@ -6,16 +6,16 @@ import {
   creationReviewArtifactPageCursorSchema,
   creationViewPageCursorSchema,
   CREATION_VIEW_PAGE_SIZE,
-  type CreationCurrentWorkViewV1,
-  type CreationJournalCardPageV1,
+  type CreationCurrentWorkViewV2,
+  type CreationJournalCardPageV2,
   type CreationJournalCardV1,
-  type CreationJournalEventV1,
-  type CreationJournalHeadV1,
+  type CreationJournalEventV2,
+  type CreationJournalHeadV2,
   type CreationJournalPage,
-  type CreationReviewArtifactPageCursorV1,
-  type CreationViewPageCursorV1,
+  type CreationReviewArtifactPageCursorV2,
+  type CreationViewPageCursorV2,
 } from "@onepix/agent-contracts";
-import { canonicalCreationValue, creationStateSchema, type CreationStateV1 } from "@onepix/application";
+import { canonicalCreationValue, creationStateSchema, type CreationStateV2 } from "@onepix/application";
 import {
   type ArtifactRef,
   type CreationEdit,
@@ -27,16 +27,16 @@ type CreationMode = "direct" | "plan_review" | "interactive";
 export interface CreationCurrentWorkProjectionOptions {
   readonly verified_quality?:NonNullable<Awaited<ReturnType<import("@onepix/application").CreationQualityService["current"]>>>;
   readonly verified_phase_preview?: ArtifactRef;
-  readonly artifact_preview_cursor?: CreationViewPageCursorV1;
-  readonly confirmation_cursor?: CreationViewPageCursorV1;
-  readonly journal_head?: CreationJournalHeadV1;
-  readonly review_artifact_cursors?: readonly CreationReviewArtifactPageCursorV1[];
+  readonly artifact_preview_cursor?: CreationViewPageCursorV2;
+  readonly confirmation_cursor?: CreationViewPageCursorV2;
+  readonly journal_head?: CreationJournalHeadV2;
+  readonly review_artifact_cursors?: readonly CreationReviewArtifactPageCursorV2[];
   readonly requested_mode?: CreationMode;
 }
 
 function cursorStart(
-  cursor: CreationViewPageCursorV1 | undefined,
-  state: CreationStateV1,
+  cursor: CreationViewPageCursorV2 | undefined,
+  state: CreationStateV2,
   total: number,
 ): number {
   if (cursor === undefined) return 0;
@@ -53,12 +53,12 @@ function cursorStart(
   return cursor.next_index;
 }
 
-function pageCursor(state: CreationStateV1, nextIndex: number): CreationViewPageCursorV1 {
+function pageCursor(state: CreationStateV2, nextIndex: number): CreationViewPageCursorV2 {
   return {
     aggregate_revision: state.revision,
     document_revision: state.document.revision,
     next_index: nextIndex,
-    schema_version: 1,
+    schema_version: 2,
     task_session_id: state.session.task_session_id,
   };
 }
@@ -66,7 +66,7 @@ function pageCursor(state: CreationStateV1, nextIndex: number): CreationViewPage
 function pageItems<Item>(
   items: readonly Item[],
   start: number,
-  makeCursor: (nextIndex: number) => CreationViewPageCursorV1,
+  makeCursor: (nextIndex: number) => CreationViewPageCursorV2,
 ) {
   const page = items.slice(start, start + CREATION_VIEW_PAGE_SIZE);
   const nextIndex = start + page.length;
@@ -79,10 +79,10 @@ function pageItems<Item>(
 }
 
 function reviewArtifactPage(
-  state: CreationStateV1,
+  state: CreationStateV2,
   reviewId: string,
   artifacts: readonly { readonly id: string; readonly revision: number }[],
-  rawCursor: CreationReviewArtifactPageCursorV1 | undefined,
+  rawCursor: CreationReviewArtifactPageCursorV2 | undefined,
 ) {
   const cursor = rawCursor === undefined
     ? undefined
@@ -98,9 +98,9 @@ function reviewArtifactPage(
 }
 
 function recoverableStatus(
-  state: CreationStateV1,
-  head: CreationJournalHeadV1 | undefined,
-): CreationCurrentWorkViewV1["recoverable_status"] {
+  state: CreationStateV2,
+  head: CreationJournalHeadV2 | undefined,
+): CreationCurrentWorkViewV2["recoverable_status"] {
   if (state.operations.some((operation) => operation.status === "unknown")) {
     return { code: "execution_result_unknown", label: "Execution result unknown" };
   }
@@ -126,9 +126,9 @@ function recoverableStatus(
 }
 
 export function projectCreationCurrentWork(
-  rawState: CreationStateV1,
+  rawState: CreationStateV2,
   options: CreationCurrentWorkProjectionOptions = {},
-): CreationCurrentWorkViewV1 {
+): CreationCurrentWorkViewV2 {
   const state = creationStateSchema.parse(rawState);
   const head = options.journal_head === undefined
     ? undefined
@@ -161,7 +161,7 @@ export function projectCreationCurrentWork(
     state,
     state.session.confirmations.length,
   );
-  const reviewCursors = new Map<string, CreationReviewArtifactPageCursorV1>();
+  const reviewCursors = new Map<string, CreationReviewArtifactPageCursorV2>();
   for (const rawCursor of options.review_artifact_cursors ?? []) {
     const cursor = creationReviewArtifactPageCursorSchema.parse(rawCursor);
     if (reviewCursors.has(cursor.review_id)) {
@@ -233,7 +233,7 @@ export function projectCreationCurrentWork(
     ...(options.requested_mode === undefined ? {} : {
       requested_mode: options.requested_mode,
     }),
-    schema_version: 1,
+    schema_version: 2,
     task_session_id: state.session.task_session_id,
   });
 }
@@ -282,7 +282,7 @@ export interface CreationReviewRequestPreconditions extends CreationDocumentRequ
   readonly stage: CreationStage;
 }
 
-function assertBase(state: CreationStateV1, request: CreationRequestBase): void {
+function assertBase(state: CreationStateV2, request: CreationRequestBase): void {
   if (request.task_session_id !== state.session.task_session_id) {
     throw new CreationRequestPreconditionError("TASK_SESSION_MISMATCH");
   }
@@ -292,14 +292,14 @@ function assertBase(state: CreationStateV1, request: CreationRequestBase): void 
 }
 
 export function assertCreationPolicyRequestPreconditions(
-  rawState: CreationStateV1,
+  rawState: CreationStateV2,
   request: CreationPolicyRequestPreconditions,
 ): void {
   assertBase(creationStateSchema.parse(rawState), request);
 }
 
 export function assertCreationDocumentRequestPreconditions(
-  rawState: CreationStateV1,
+  rawState: CreationStateV2,
   request: CreationDocumentRequestPreconditions,
 ): void {
   const state = creationStateSchema.parse(rawState);
@@ -310,7 +310,7 @@ export function assertCreationDocumentRequestPreconditions(
 }
 
 export function assertCreationEditRequestPreconditions(
-  rawState: CreationStateV1,
+  rawState: CreationStateV2,
   request: CreationEditRequestPreconditions,
 ): void {
   const state = creationStateSchema.parse(rawState);
@@ -327,7 +327,7 @@ export function assertCreationEditRequestPreconditions(
 }
 
 export function assertCreationReviewRequestPreconditions(
-  rawState: CreationStateV1,
+  rawState: CreationStateV2,
   request: CreationReviewRequestPreconditions,
 ): void {
   const state = creationStateSchema.parse(rawState);
@@ -349,14 +349,14 @@ export function assertCreationReviewRequestPreconditions(
 export interface CreationJournalProjectionOptions {
   readonly display_text?: (
     text: string,
-    event: Readonly<CreationJournalEventV1>,
+    event: Readonly<CreationJournalEventV2>,
   ) => string | undefined;
 }
 
 type CreationJournalProcessCard = Extract<CreationJournalCardV1, { kind: "process" }>;
 
 function processCard(
-  event: CreationJournalEventV1,
+  event: CreationJournalEventV2,
   label: string,
   status: CreationJournalProcessCard["status"],
 ): CreationJournalProcessCard {
@@ -372,7 +372,7 @@ function processCard(
 }
 
 function projectJournalEvent(
-  event: CreationJournalEventV1,
+  event: CreationJournalEventV2,
   options: CreationJournalProjectionOptions,
 ): CreationJournalCardV1 | undefined {
   const payload = event.payload;
@@ -455,7 +455,7 @@ export function projectCreationJournalPage(
   taskSessionId: string,
   page: CreationJournalPage,
   options: CreationJournalProjectionOptions = {},
-): CreationJournalCardPageV1 {
+): CreationJournalCardPageV2 {
   if (page.items.length > 100) {
     throw new TypeError("Creation journal projection requires a bounded page");
   }
@@ -481,7 +481,7 @@ export function projectCreationJournalPage(
       return card === undefined ? [] : [card];
     }),
     ...(page.next_cursor === undefined ? {} : { next_cursor: page.next_cursor }),
-    schema_version: 1,
+    schema_version: 2,
     task_session_id: taskSessionId,
   });
 }

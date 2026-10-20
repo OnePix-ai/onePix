@@ -5,7 +5,7 @@ import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, sha256Schem
 import { compositionEvidenceSchema, mediaJobSchema, normalizedProbeSchema, planComposition, type CompositionEvidence, type CompositionJob, type MediaJob, type NormalizedProbe } from "@onepix/media";
 import { FfmpegMediaExecutor, verifiedMediaOutputSchema, type VerifiedMediaOutput } from "@onepix/media/node";
 import type { ArtifactStore, CompositionExecutionBinding, CompositionExecutionBudget, CompositionExecutionIntent, CompositionExecutionStore, CompositionExecutionVariant, CompositionThumbnailPolicy } from "@onepix/application";
-import type { ArtifactRef, CreationDocumentV1, ResourceRef, ResourceRevisionRef, ResourceScope, TaskId } from "@onepix/domain";
+import type { ArtifactRef, VideoCreationDocumentV2, ResourceRef, ResourceRevisionRef, ResourceScope, TaskId } from "@onepix/domain";
 import type { CompositionScene, CompositionSourceBinding, IntendedArtifact } from "@onepix/media";
 import type { VerifiedFfmpegRuntime } from "@onepix/media/node";
 import type { TaskResourceStore } from "@onepix/persistence";
@@ -14,7 +14,7 @@ export interface AuthorizedCompositionExecution {
  readonly owner:{readonly kind:"creation"|"representative"|"pipeline-run";readonly id:string;readonly digest:string};
  readonly task_id:TaskId;
  readonly scope:ResourceScope;
- readonly document:CreationDocumentV1;
+ readonly document:VideoCreationDocumentV2;
  readonly document_digest:string;
  readonly work_ref:ResourceRef;
  readonly variant:CompositionExecutionVariant;

@@ -7,7 +7,7 @@ import {currentCreationIntent,intentDigest} from "../task-session/creation-inten
 export async function authenticateCreationPreparationOwner(creationEntry:DesktopCreationEntry,taskSessions:Pick<TaskSessionStore,"get">,task:TaskSessionV1,signal:AbortSignal,operationId?:string) {
     const intent=operationId?undefined:await currentCreationIntent(creationEntry,task.task_session_id);
     let kind:"initialization"|"admission"|"intent"=operationId?"admission":intent?"intent":"initialization";
-    let original:import("@onepix/agent-contracts").CreationInitializationV1|import("@onepix/agent-contracts").CreationAdmissionV1|import("@onepix/agent-contracts").CreationIntentGrantV1|undefined=operationId?await creationEntry.admissions.get(operationId):intent?.grant??await creationEntry.initializations.get(task.task_session_id);
+    let original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationAdmissionV2|import("@onepix/agent-contracts").CreationIntentGrantV2|undefined=operationId?await creationEntry.admissions.get(operationId):intent?.grant??await creationEntry.initializations.get(task.task_session_id);
     const state=await creationEntry.sessions.get(task.task_session_id);
     if(!original){kind="admission";for(const operation of state?.operations??[]){const admitted=await creationEntry.admissions.get(operation.id);if(admitted){original=admitted;break;}}}
     if(!original||!state)throw Error("creation_resource_preparation_owner_missing");

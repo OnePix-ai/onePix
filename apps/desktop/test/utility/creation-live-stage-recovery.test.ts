@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import { withAgentRecordLease } from "../../../../packages/persistence/src/agent-record-file.js";
 import { testRecordLeasePort } from "../../../../tests/support/configure-record-lease.js";
-import { creationDecisionSchema, creationAdmissionSchema, creationAdmissionIdentity, agentPlanBundleSchema, type CreationAdmissionV1 } from "@onepix/agent-contracts";
+import { creationDecisionSchema, creationAdmissionSchema, creationAdmissionIdentity, agentPlanBundleSchema, type CreationAdmissionV2 } from "@onepix/agent-contracts";
 import { canonicalCreationValue, createStandardInput, unwrapResource } from "@onepix/application";
 import { FileResourceCatalog, FileTaskSessionStore, FsTaskWorkspaceStore, FsProjectRepository, TaskResourceStore } from "@onepix/persistence";
 
@@ -34,7 +34,7 @@ async function fixture(boundary:"admission"|"prepared"|"before_bind"|"dispatched
  const files=new ProjectFileService({ ...await productEntryNativeFixture(globalRoot),globalWorkspaceRoot:globalRoot,projects,resources:new TaskResourceStore(tasksRoot),previewProtocol:new ProjectPreviewProtocol({ ...await productEntryNativeFixture(globalRoot),globalWorkspaceRoot:globalRoot,projects}),agentDocuments:{ingest:fail,deleteIfOwned:async()=>false},shell:{openPath:async()=>""}});
  const selection={profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"openai-compatible",model_id:"model-b"};
  const input=createStandardInput({schema_version:2,mode:"fixed",text:"Original crash-boundary request",speech:{mode:"direct",selection},text_selection:selection,visual:{mode:"none"}},{defaultTemplate:templateBundleRefSchema.parse({id:"onepix.160x90.fixture",version:"1.0.0",digest:"a".repeat(64)})});
- const decision=creationDecisionSchema.parse({schema_version:1,type:"command",assistant_message:"Original stage",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input}});
+ const decision=creationDecisionSchema.parse({schema_version:2,type:"command",assistant_message:"Original stage",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input}});
  let decisions=0;const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async()=>{decisions++;return decision;}});
  const snapshots=new Map<string,ProviderConfigSnapshot>(),runs=new Map<string,TaskRunV1>();
  const starts:{task_id:string;request:unknown;origin:unknown}[]=[],resumes:string[]=[],executionOrder:string[]=[];
@@ -43,7 +43,7 @@ async function fixture(boundary:"admission"|"prepared"|"before_bind"|"dispatched
  function reopen(){const entry=new DesktopCreationEntry(deps);entry.controller.dependencies.runners=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,skills:{resolve:()=>skill},commands:async()=>[createPipelineCommandDefinition({start:fail})],catalogChanges:async(scope,after)=>unwrapResource(await new FileResourceCatalog({root,describe:fail}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),verifyArtifact:fail});return{entry,service:new CreationTaskSessionService({entry,metadata,clock,planner:{recoverGenerate:async()=>{throw Error("No planning recovery in this non-planning fixture");},plan:fail,approve:fail,cancel:fail,reject:fail,get:fail}})};}
  const first=reopen();await first.service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Crash recovery",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["standard"],budget:{max_calls:2,cost_policy:{kind:"unknown_allowed"}}}});
  await new WorkspaceAuthority({root,tasksRoot,files,now:()=>clock.now().getTime()}).describe(id);
- let captured!:CreationAdmissionV1,arrived!:()=>void;const interrupted=new Promise<void>(resolve=>{arrived=resolve;});
+ let captured!:CreationAdmissionV2,arrived!:()=>void;const interrupted=new Promise<void>(resolve=>{arrived=resolve;});
  const save=first.entry.admissions.save.bind(first.entry.admissions);let armed=false;
  first.entry.admissions.save=async admission=>{const result=await save(admission);captured=result;if(boundary==="before_bind"){arrived();return stopped();}armed=true;return result;};
  if(boundary==="admission") {const head=first.entry.journal.readHead.bind(first.entry.journal);first.entry.journal.readHead=async task=>{if(armed){arrived();return stopped();}return head(task);};}
@@ -134,7 +134,7 @@ it.each((["admission","prepared"] as const).flatMap(boundary=>(["feedback","canc
 // Controlled partial storage states, confined to this disposable test root.
 it("repairs an interrupted admission index only from its exact durable action",async()=>{
  const f=await fixture("before_bind");try{
-  await rm(join(f.root,"creation-task-admissions-v1"),{recursive:true,force:true});
+  await rm(join(f.root,"creation-task-admissions-v2"),{recursive:true,force:true});
   const reopened=f.reopen();expect(await reopened.entry.originalAdmission(f.original.task_id)).toBeUndefined();
   expect(await reopened.entry.admissions.get(f.original.operation_id)).toEqual(f.original);
   const action=(await reopened.entry.journal.readHead(id))?.continuation?.active_action;
@@ -157,7 +157,7 @@ it("repairs an interrupted admission index only from its exact durable action",a
 
 it("fails closed when a task association has no immutable admission",async()=>{
  const f=await fixture("admission");try{
-  await rm(join(f.root,"creation-admissions-v1"),{recursive:true,force:true});
+  await rm(join(f.root,"creation-admissions-v2"),{recursive:true,force:true});
   const reopened=f.reopen();await expect(reopened.entry.originalAdmission(f.original.task_id)).rejects.toThrow("admission_task_binding_incomplete");
   await reopened.service.initialize();expect(f.starts).toHaveLength(0);
   await expect(reopened.entry.resume(f.original.task_id,id)).rejects.toThrow("admission_task_binding_incomplete");

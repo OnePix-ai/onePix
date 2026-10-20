@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { artifactRefSchema, creationDocumentSchema, exactMediaTimingSchema, exactSourceRangeFits, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type CreationDocumentV1, type OutputSpecV1 } from "@onepix/domain";
+import { artifactRefSchema, videoCreationDocumentSchema, exactMediaTimingSchema, exactSourceRangeFits, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type VideoCreationDocumentV2, type OutputSpecV1 } from "@onepix/domain";
 import { canonicalCreationValue } from "./contracts.js";
 import type { JsonObject } from "../ports.js";
 import { pipelineAuthoringSchema, type PipelineAuthoring } from "./pipeline-authoring.js";
@@ -37,7 +37,7 @@ export interface FinalProductionClock {
 }
 const same = (left: unknown, right: unknown) => canonicalCreationValue(left) === canonicalCreationValue(right);
 const fail = (reason: string): never => { throw Error(`final_timing_${reason}`); };
-const clock = (document: CreationDocumentV1) => ({ output: document.brief.output, shots: document.shots.map(shot => [shot.id, shot.duration_frames]), clips: document.timeline.clips.map(clip => [clip.id, clip.shot_id, clip.start_frame, clip.duration_frames, clip.source_in_frame]), transitions: document.timeline.transitions ?? [] });
+const clock = (document: VideoCreationDocumentV2) => ({ output: document.brief.output, shots: document.shots.map(shot => [shot.id, shot.duration_frames]), clips: document.timeline.clips.map(clip => [clip.id, clip.shot_id, clip.start_frame, clip.duration_frames, clip.source_in_frame]), transitions: document.timeline.transitions ?? [] });
 
 /** Hash the immutable produced context, excluding only its host-issued timing overlay. */
 export function finalProductionTimingContext(context: JsonObject): JsonObject {
@@ -47,9 +47,9 @@ export function finalProductionTimingContext(context: JsonObject): JsonObject {
 
 /** Pure final authoring policy. The host separately proves new-work ownership and every measured byte. */
 export function deriveFinalProductionClock(raw: {
-  task_id: string; authoring?: PipelineAuthoring | undefined; prepared: CreationDocumentV1; plan: ProductionPlan; sources: FinalProductionTimingV1["sources"];
+  task_id: string; authoring?: PipelineAuthoring | undefined; prepared: VideoCreationDocumentV2; plan: ProductionPlan; sources: FinalProductionTimingV1["sources"];
 }): FinalProductionClock {
-  const plan = productionPlanSchema.parse(raw.plan), prepared = creationDocumentSchema.parse(raw.prepared), authoring = raw.authoring === undefined ? undefined : pipelineAuthoringSchema.parse(raw.authoring);
+  const plan = productionPlanSchema.parse(raw.plan), prepared = videoCreationDocumentSchema.parse(raw.prepared), authoring = raw.authoring === undefined ? undefined : pipelineAuthoringSchema.parse(raw.authoring);
   const sources = z.array(sourceSchema).min(1).max(64).parse(raw.sources);
   if (plan.effective.pipeline_id !== "standard" || plan.effective.task_id !== raw.task_id) fail("original_plan_mismatch");
   if (authoring?.output || authoring?.shots?.some(shot => shot.duration_frames !== undefined)) fail("explicit_clock");

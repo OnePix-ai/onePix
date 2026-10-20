@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { loadCurrentScriptToVideoSkill } from "../../../../tests/support/current-planning-skill.js";
 import {tmpdir} from "node:os";
 import {NativeSourceClient} from "../../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
@@ -52,25 +53,25 @@ it("joins actual native move, trash and restore receipts while retaining the ori
   await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Local source work",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["creation.compose"],budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}}});
   const initialGrant=await authority.viewGrant(id);await authority.updateGrant(id,initialGrant.revision,["source"],false);
   try{
-  let selectedDocument:import("@onepix/domain").CreationDocumentV1|undefined;let adoptedForSelection:import("@onepix/domain").ArtifactRef|undefined;
+  let selectedDocument:import("@onepix/domain").VideoCreationDocumentV2|undefined;let adoptedForSelection:import("@onepix/domain").ArtifactRef|undefined;
   let turnIndex=0,commandsThisTurn=0;let firstReplay:(()=>Promise<unknown>)|undefined;let tamperedReplay:(()=>Promise<unknown>)|undefined;let importId="";let adoptionId="";let trashId="";let replay:(()=>Promise<unknown>)|undefined;
   const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){
    for(const observation of turn.observations){expect(observation.status).toBe("succeeded");const value=observation.output as Record<string,unknown>;if(value?.origin)adoptedForSelection=value.artifact as import("@onepix/domain").ArtifactRef;if(value?.origin)adoptionId=(value.origin as {workspace_adoption:{id:string}}).workspace_adoption.id;if(observation.tool.id==="workspace.trash"&&value?.status==="committed")trashId=String(value.operation_id);if(value?.status==="committed"&&typeof value.operation_id==="string")importId=value.operation_id;}
-   if(turnIndex===2&&!selectedDocument)return {schema_version:1,type:"reply",assistant_message:"The actual source is ready for selection",rolling_summary:"Retained actual adoption"};
+   if(turnIndex===2&&!selectedDocument)return {schema_version:2,type:"reply",assistant_message:"The actual source is ready for selection",rolling_summary:"Retained actual adoption"};
    const source={schema_version:1,root_id:"root_global",source_kind:"file",expected_sha256:sourceDigest};
-   if(commandsThisTurn++===6||turnIndex>=turnLimit){commandsThisTurn=0;return {schema_version:1,type:"reply",assistant_message:"Continue the bounded source inspection",rolling_summary:"Retained source"};}
+   if(commandsThisTurn++===6||turnIndex>=turnLimit){commandsThisTurn=0;return {schema_version:2,type:"reply",assistant_message:"Continue the bounded source inspection",rolling_summary:"Retained source"};}
    const ordinal=turnIndex++;
-   if(ordinal>=2&&ordinal<36)return {schema_version:1,type:"command",tool:{id:"creation.source.refresh",version:"1.0.0"},input:{schema_version:1,adoption_id:adoptionId,expected_revision:ordinal-2},assistant_message:"Check the same immutable source"};
+   if(ordinal>=2&&ordinal<36)return {schema_version:2,type:"command",tool:{id:"creation.source.refresh",version:"1.0.0"},input:{schema_version:1,adoption_id:adoptionId,expected_revision:ordinal-2},assistant_message:"Check the same immutable source"};
    if(ordinal>=42){
     if(ordinal===42)await writeFile(join(globalRoot,"source/moved.png"),Buffer.from("Changed after 37 checks"));
     if(ordinal>=43){const grant=await authority.viewGrant(id);await authority.updateGrant(id,grant.revision,["source"],false,ordinal===43);}
-    return {schema_version:1,type:"command",tool:{id:"creation.source.refresh",version:"1.0.0"},input:{schema_version:1,adoption_id:adoptionId,expected_revision:ordinal-5},assistant_message:"Observe current change or read grant"};
+    return {schema_version:2,type:"command",tool:{id:"creation.source.refresh",version:"1.0.0"},input:{schema_version:1,adoption_id:adoptionId,expected_revision:ordinal-5},assistant_message:"Observe current change or read grant"};
    }
    const step=ordinal<2?ordinal:ordinal-34;
    const input=step===0?{schema_version:1,root_id:"root_global",operation:"import",path:"source/candidate.png",expected_sha256:sourceDigest}:step===1?{schema_version:1,import_operation_id:importId}:step===2?{...source,operation:"move",path:"source/candidate.png",destination:"source/moved.png"}:step===4?{...source,operation:"trash",path:"source/moved.png"}:step===6?{...source,operation:"restore",path:"source/moved.png",trash_operation_id:trashId}:{schema_version:1,adoption_id:adoptionId,expected_revision:34+(step-3)/2};
    const tool={id:step===0?"workspace.import":step===1?"creation.source.adopt":step===2?"workspace.move":step===4?"workspace.trash":step===6?"workspace.restore":"creation.source.refresh",version:"1.0.0"};
-   if(step<8)return {schema_version:1,type:"command",tool,input,assistant_message:"Inspect only exact native source transitions"};
-   return {schema_version:1,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
+   if(step<8)return {schema_version:2,type:"command",tool,input,assistant_message:"Inspect only exact native source transitions"};
+   return {schema_version:2,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
   }});
   const skill=await loadCurrentScriptToVideoSkill();
   const runner=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{
@@ -81,14 +82,14 @@ it("joins actual native move, trash and restore receipts while retaining the ori
   await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:"Use candidate.png in this work"});
   for(let phase=0;turnIndex<turnLimit;phase++){signal.throwIfAborted();const before=turnIndex;const outcome=await entry.controller.continue({task_session_id:id,continuation_id:`source_run_${phase}`,model_call_limit:8,tool_call_limit:6,signal});expect(outcome.status,JSON.stringify(outcome)).toBe("yielded");expect(turnIndex,"No-progress continuation must stop the original fixture").toBeGreaterThan(before);
    if(turnIndex===2&&!selectedDocument){
-    const state=(await entry.sessions.get(id))!,document=structuredClone(state.document);document.revision++;document.brief.output.duration_frames=30;
+    const state=(await entry.sessions.get(id))!,document=structuredClone(state.document);document.revision++;requireVideoCreationDocument(document).brief.output.duration_frames=30;
     document.artifacts=[{id:"selected_source",revision:0,kind:"image",digest:adoptedForSelection!.digest,dependencies:[],content:adoptedForSelection!}];
-    document.shots=[{id:"shot_selected",intent:"Retain the actual adopted image",duration_frames:30,candidates:[{id:"selected_source",revision:0}],selected_visual:{id:"selected_source",revision:0},locked:{visual:true,duration:true,caption:false}}];
-    document.timeline={clips:[{id:"selected_clip",shot_id:"shot_selected",artifact:{id:"selected_source",revision:0},start_frame:0,duration_frames:30,source_in_frame:0}]};
-    await entry.sessions.reviseDocument({task_session_id:id,operation_id:"select_actual_source_before_refresh",expected_revision:state.revision,document});selectedDocument=structuredClone((await entry.sessions.get(id))!.document);
+    requireVideoCreationDocument(document).shots=[{id:"shot_selected",intent:"Retain the actual adopted image",duration_frames:30,candidates:[{id:"selected_source",revision:0}],selected_visual:{id:"selected_source",revision:0},locked:{visual:true,duration:true,caption:false}}];
+    requireVideoCreationDocument(document).timeline={clips:[{id:"selected_clip",shot_id:"shot_selected",artifact:{id:"selected_source",revision:0},start_frame:0,duration_frames:30,source_in_frame:0}]};
+    await entry.sessions.reviseDocument({task_session_id:id,operation_id:"select_actual_source_before_refresh",expected_revision:state.revision,document});selectedDocument=requireVideoCreationDocument(structuredClone((await entry.sessions.get(id))!.document));
    }
   }
-  const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await entry.journal.visit(id,event=>events.push(event));
+  const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>events.push(event));
   const observations=events.filter(event=>event.payload.type==="action.observation").map(event=>(event.payload as Extract<typeof event.payload,{type:"action.observation"}>));
   expect(observations[0]).toMatchObject({status:"succeeded",output:{status:"committed",resource:{digest:sourceDigest}}});
   expect(observations[1],"The real imported ResourceRef needs a host adoption receipt, not an invented producer").toMatchObject({status:"succeeded",output:{schema_version:1,artifact:{kind:"image",digest:sourceDigest},origin:{workspace_adoption:{id:expect.any(String),receipt_digest:expect.any(String)}}}});
@@ -143,18 +144,18 @@ it("refreshes first after actual move then trash, then restores with no intermed
   await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Local source work",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["creation.compose"],budget:{max_calls:10,cost_policy:{kind:"unknown_allowed"}}}});
   const initialGrant=await authority.viewGrant(id);await authority.updateGrant(id,initialGrant.revision,["source"],false);
   try{
-  let selectedDocument:import("@onepix/domain").CreationDocumentV1|undefined;let adoptedForSelection:import("@onepix/domain").ArtifactRef|undefined;
+  let selectedDocument:import("@onepix/domain").VideoCreationDocumentV2|undefined;let adoptedForSelection:import("@onepix/domain").ArtifactRef|undefined;
   let turnIndex=0,commandsThisTurn=0;let firstReplay:(()=>Promise<unknown>)|undefined;let tamperedReplay:(()=>Promise<unknown>)|undefined;let importId="";let adoptionId="";let trashId="";let replay:(()=>Promise<unknown>)|undefined;
   const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){
    for(const observation of turn.observations){expect(observation.status).toBe("succeeded");const value=observation.output as Record<string,unknown>;if(value?.origin)adoptedForSelection=value.artifact as import("@onepix/domain").ArtifactRef;if(value?.origin)adoptionId=(value.origin as {workspace_adoption:{id:string}}).workspace_adoption.id;if(observation.tool.id==="workspace.trash"&&value?.status==="committed")trashId=String(value.operation_id);if(value?.status==="committed"&&typeof value.operation_id==="string")importId=value.operation_id;}
-   if(turnIndex===2&&!selectedDocument)return {schema_version:1,type:"reply",assistant_message:"The actual source is ready for selection",rolling_summary:"Retained actual adoption"};
+   if(turnIndex===2&&!selectedDocument)return {schema_version:2,type:"reply",assistant_message:"The actual source is ready for selection",rolling_summary:"Retained actual adoption"};
    const source={schema_version:1,root_id:"root_global",source_kind:"file",expected_sha256:sourceDigest};
-   if(commandsThisTurn++===6||turnIndex>=turnLimit){commandsThisTurn=0;return {schema_version:1,type:"reply",assistant_message:"Continue the bounded source inspection",rolling_summary:"Retained source"};}
+   if(commandsThisTurn++===6||turnIndex>=turnLimit){commandsThisTurn=0;return {schema_version:2,type:"reply",assistant_message:"Continue the bounded source inspection",rolling_summary:"Retained source"};}
    const ordinal=turnIndex++;
    const input=ordinal===0?{schema_version:1,root_id:"root_global",operation:"import",path:"source/candidate.png",expected_sha256:sourceDigest}:ordinal===1?{schema_version:1,import_operation_id:importId}:ordinal===2?{...source,operation:"move",path:"source/candidate.png",destination:"source/moved.png"}:ordinal===3?{...source,operation:"trash",path:"source/moved.png"}:ordinal===5?{...source,operation:"restore",path:"source/moved.png",trash_operation_id:trashId}:{schema_version:1,adoption_id:adoptionId,expected_revision:ordinal===4?0:1};
    const tool={id:ordinal===0?"workspace.import":ordinal===1?"creation.source.adopt":ordinal===2?"workspace.move":ordinal===3?"workspace.trash":ordinal===5?"workspace.restore":"creation.source.refresh",version:"1.0.0"};
-   if(ordinal<7)return {schema_version:1,type:"command",tool,input,assistant_message:"Observe actual historical transitions"};
-   return {schema_version:1,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
+   if(ordinal<7)return {schema_version:2,type:"command",tool,input,assistant_message:"Observe actual historical transitions"};
+   return {schema_version:2,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
   }});
   const skill=await loadCurrentScriptToVideoSkill();
   const runner=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{
@@ -165,14 +166,14 @@ it("refreshes first after actual move then trash, then restores with no intermed
   await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:"Use candidate.png in this work"});
   for(let phase=0;turnIndex<turnLimit;phase++){signal.throwIfAborted();const before=turnIndex;const outcome=await entry.controller.continue({task_session_id:id,continuation_id:`source_run_${phase}`,model_call_limit:8,tool_call_limit:6,signal});expect(outcome.status,JSON.stringify(outcome)).toBe("yielded");expect(turnIndex,"No-progress continuation must stop the original fixture").toBeGreaterThan(before);
    if(turnIndex===2&&!selectedDocument){
-    const state=(await entry.sessions.get(id))!,document=structuredClone(state.document);document.revision++;document.brief.output.duration_frames=30;
+    const state=(await entry.sessions.get(id))!,document=structuredClone(state.document);document.revision++;requireVideoCreationDocument(document).brief.output.duration_frames=30;
     document.artifacts=[{id:"selected_source",revision:0,kind:"image",digest:adoptedForSelection!.digest,dependencies:[],content:adoptedForSelection!}];
-    document.shots=[{id:"shot_selected",intent:"Retain the actual adopted image",duration_frames:30,candidates:[{id:"selected_source",revision:0}],selected_visual:{id:"selected_source",revision:0},locked:{visual:true,duration:true,caption:false}}];
-    document.timeline={clips:[{id:"selected_clip",shot_id:"shot_selected",artifact:{id:"selected_source",revision:0},start_frame:0,duration_frames:30,source_in_frame:0}]};
-    await entry.sessions.reviseDocument({task_session_id:id,operation_id:"select_actual_source_before_refresh",expected_revision:state.revision,document});selectedDocument=structuredClone((await entry.sessions.get(id))!.document);
+    requireVideoCreationDocument(document).shots=[{id:"shot_selected",intent:"Retain the actual adopted image",duration_frames:30,candidates:[{id:"selected_source",revision:0}],selected_visual:{id:"selected_source",revision:0},locked:{visual:true,duration:true,caption:false}}];
+    requireVideoCreationDocument(document).timeline={clips:[{id:"selected_clip",shot_id:"shot_selected",artifact:{id:"selected_source",revision:0},start_frame:0,duration_frames:30,source_in_frame:0}]};
+    await entry.sessions.reviseDocument({task_session_id:id,operation_id:"select_actual_source_before_refresh",expected_revision:state.revision,document});selectedDocument=requireVideoCreationDocument(structuredClone((await entry.sessions.get(id))!.document));
    }
   }
-  const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await entry.journal.visit(id,event=>events.push(event));
+  const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>events.push(event));
   const observations=events.filter(event=>event.payload.type==="action.observation").map(event=>(event.payload as Extract<typeof event.payload,{type:"action.observation"}>));
   expect(observations[0]).toMatchObject({status:"succeeded",output:{status:"committed",resource:{digest:sourceDigest}}});
   expect(observations[1],"The real imported ResourceRef needs a host adoption receipt, not an invented producer").toMatchObject({status:"succeeded",output:{schema_version:1,artifact:{kind:"image",digest:sourceDigest},origin:{workspace_adoption:{id:expect.any(String),receipt_digest:expect.any(String)}}}});

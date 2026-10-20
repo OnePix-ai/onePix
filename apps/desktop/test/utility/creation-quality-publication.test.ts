@@ -1,14 +1,15 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {expect,it} from "vitest";
 import {createHash} from "node:crypto";
-import {CreationSessionService,type CreationSessionStore,type CreationStateV1,type CreationQualityReportStore} from "@onepix/application";
+import {CreationSessionService,type CreationSessionStore,type CreationStateV2,type CreationQualityReportStore} from "@onepix/application";
 import {DEFAULT_CREATION_ANALYSIS_LIMITS,artifactRefSchema,resourceRefSchema,type CreationQualityReportV1} from "@onepix/domain";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
 import {compositionDigest as hash} from "../../src/utility/media/creation-composition-authority.js";
 import {DesktopCreationQuality} from "../../src/utility/composition/creation-quality.js";
 const id=`task_session_${"a".repeat(26)}`,signal=new AbortController().signal;
 async function fixture(){
- let state:CreationStateV1|undefined;const documents=new Map<number,ReturnType<typeof creationFixture>>(),reports=new Map<string,CreationQualityReportV1>();
- const sessions:CreationSessionStore={get:async()=>structuredClone(state),getDocument:async(_,revision)=>structuredClone(documents.get(revision)),save:async(next,expected)=>{if((state?.revision??null)!==expected)return false;state=structuredClone(next);documents.set(next.document.revision,structuredClone(next.document));return true;}};
+ let state:CreationStateV2|undefined;const documents=new Map<number,ReturnType<typeof creationFixture>>(),reports=new Map<string,CreationQualityReportV1>();
+ const sessions:CreationSessionStore={get:async()=>structuredClone(state),getDocument:async(_,revision)=>structuredClone(documents.get(revision)),save:async(next,expected)=>{if((state?.revision??null)!==expected)return false;state=structuredClone(next);documents.set(next.document.revision,requireVideoCreationDocument(structuredClone(next.document)));return true;}};
  const document=creationFixture();await new CreationSessionService({store:sessions,clock:{now:()=>new Date("2026-10-02T00:00:00Z")}}).create({task_session_id:id,scope:"global",document,execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},resource_catalog_revision:0});
  const bytes=new TextEncoder().encode("exact controlled output"),byteHash=createHash("sha256").update(bytes).digest("hex");
  const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"v".repeat(26)}`,task_id:"task_quality",kind:"video",digest:byteHash}),receipt=resourceRefSchema.parse({schema_version:1,id:`res_${"r".repeat(26)}`,task_id:artifact.task_id,digest:"c".repeat(64)});
@@ -19,7 +20,7 @@ async function fixture(){
  const store:CreationQualityReportStore={get:async(key)=>structuredClone(reports.get(key)),save:async(report)=>{const old=reports.get(report.id);if(old&&hash(old)!==hash(report))throw Error("immutable");reports.set(report.id,structuredClone(report));return report;}};
  // Controlled authenticated-reader boundary; native owner/bytes are proved separately by the real host chain.
  const quality=new DesktopCreationQuality({sessions,reports:store,artifacts:{list:async()=>[publication.video.record] as never,get:async()=>bytes},clock:{now:()=>new Date("2026-10-02T00:00:00Z")},readPublication:async key=>{reads++;if(!available||key!==owner.id)throw Error("original_publication_missing");return {owner,publication} as never;},readComposition:async key=>{if(key!==compositionOwner.id)throw Error("composition_original_missing");return {owner:compositionOwner,publication} as never;}});
- return {quality,owner,compositionOwner,publication,reports,get:()=>state!,reads:()=>reads,missing:()=>available=false,revise:()=>{state!.document.revision++;state!.revision++;state!.document.shots[0]!.caption="Current edit";documents.set(state!.document.revision,structuredClone(state!.document));}};
+ return {quality,owner,compositionOwner,publication,reports,get:()=>state!,reads:()=>reads,missing:()=>available=false,revise:()=>{state!.document.revision++;state!.revision++;requireVideoCreationDocument(state!.document).shots[0]!.caption="Current edit";documents.set(state!.document.revision,requireVideoCreationDocument(structuredClone(state!.document)));}};
 }
 it("publishes exact original composition facts and rechecks immutable owner on reads",async()=>{
  const h=await fixture();await h.quality.publish(id,h.owner.id,signal);const current=await h.quality.current(id,signal);expect(current?.status).toBe("current");expect(current?.report.origin).toMatchObject({operation_id:"original_operation",publication:{kind:"pipeline-run",owner_id:h.owner.id,owner_digest:hash(h.owner)}});expect(current?.report.findings.find(row=>row.category==="blank-frames")?.status).toBe("not-covered");expect(h.reports.size).toBe(1);expect(h.reads()).toBeGreaterThan(1);
@@ -43,9 +44,9 @@ it("pins a composed output as an exact analysis source instead of inventing a wo
  const source=await h.quality.analysisSource(id,h.publication.video.artifact,signal);
  expect(source.kind).toBe("composition-publication");expect(source.proof.work).toMatchObject({id:h.get().document.id,revision:0});expect(source.proof.publication).toMatchObject({owner_id:h.owner.id,owner_digest:hash(h.owner)});
  expect(source.proof.record).toEqual(h.publication.video.record);
- const resolved=await h.quality.verifyAnalysisSource(source,h.get().document,signal);expect(resolved.bytes).toEqual(new TextEncoder().encode("exact controlled output"));
+ const resolved=await h.quality.verifyAnalysisSource(source,requireVideoCreationDocument(h.get().document),signal);expect(resolved.bytes).toEqual(new TextEncoder().encode("exact controlled output"));
  await expect(h.quality.analysisSource(id,h.publication.thumbnail.artifact,signal)).rejects.toThrow(/output/);
- await expect(h.quality.verifyAnalysisSource({...source,proof:{...source.proof,record:{...source.proof.record,path:"foreign.mp4"}}},h.get().document,signal)).rejects.toThrow(/publication/);
+ await expect(h.quality.verifyAnalysisSource({...source,proof:{...source.proof,record:{...source.proof.record,path:"foreign.mp4"}}},requireVideoCreationDocument(h.get().document),signal)).rejects.toThrow(/publication/);
  h.revise();await expect(h.quality.analysisSource(id,h.publication.video.artifact,signal)).rejects.toThrow(/current/);
 });
 

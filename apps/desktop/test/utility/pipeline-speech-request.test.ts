@@ -5,7 +5,7 @@ import {
  defaultProductionPhasePolicy,productionPhaseDraftSchema,productionPhaseTargets,productionPlanSchema,
  type ArtifactStore,type PipelineStepRuntime,type ProductionPlan,
 } from "@onepix/application";
-import {artifactRefSchema,creationDocumentSchema,pipelineCheckpointSchema,pipelineRequestSchema,resourceRefSchema,storyboardSchema,templateBundleRefSchema} from "@onepix/domain";
+import {artifactRefSchema,videoCreationDocumentSchema,pipelineCheckpointSchema,pipelineRequestSchema,resourceRefSchema,storyboardSchema,templateBundleRefSchema} from "@onepix/domain";
 import {normalizedProbeSchema} from "@onepix/media";
 import {speechConfigurationSchema,workflowReferenceInputsSchema,workflowSubmissionSchema,workflowSubmitRequestSchema,type WorkflowSubmitRequest} from "@onepix/model-ports";
 import {
@@ -58,8 +58,8 @@ function semanticWork(kind:Kind,context:StandardContextV1|AssetBasedContextV1,se
  const canonical=productionPhaseDraftSchema.parse(pipelineProductionDraft(kind,context));
  const visual={artifact:artifactRefSchema.parse({schema_version:1,id:`art_${"v".repeat(26)}`,task_id,kind:"image",digest:digest("logical visual caller fact")})};
  const authored=buildAuthoredWork({taskId:task_id,title:canonical.title,objective:canonical.objective,plan:{output:canonical.output,narration:true,shots:[{id:"shot_0",visual_kind:"image",duration_frames:150}]},frames:[{index:0,narration:canonical.shots[0]!.text,visual,graphicCaption:true}],sources:[visual],bgm:{mode:"none",music:null,volume:0},inventory:[]});
- const original=creationDocumentSchema.parse({...authored,continuity:{schema_version:1,visual_pins:[],voice_pins:[{id:"voice_pin",selection,voice_id:"voice_a",speed:0.85,locked:true}]},shots:authored.shots.map(shot=>({...shot,narration:canonical.shots[0]!.narration,continuity:{visuals:[],voice_pin_id:"voice_pin"}}))});
- const current=creationDocumentSchema.parse({...original,revision:original.revision+1,shots:original.shots.map(shot=>({...shot,narration:{schema_version:1,parts:explicit}}))});
+ const original=videoCreationDocumentSchema.parse({...authored,continuity:{schema_version:1,visual_pins:[],voice_pins:[{id:"voice_pin",selection,voice_id:"voice_a",speed:0.85,locked:true}]},shots:authored.shots.map(shot=>({...shot,narration:canonical.shots[0]!.narration,continuity:{visuals:[],voice_pin_id:"voice_pin"}}))});
+ const current=videoCreationDocumentSchema.parse({...original,revision:original.revision+1,shots:original.shots.map(shot=>({...shot,narration:{schema_version:1,parts:explicit}}))});
  const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:kind,pipeline_version:"1.0.0",input:context.input});
  const checkpoint=pipelineCheckpointSchema.parse({schema_version:1,task_id,pipeline_id:kind,pipeline_version:"1.0.0",original_request:request,request_sha256:digest(request),completed_stage:"prepare_production",next_stage:"produce_assets",context:canonical.context,external_task_refs:{},updated_at:clock.now().toISOString()});
  const policy=defaultProductionPhasePolicy(),target_seal={schema_version:1 as const,selector:policy.automatic_repair.target_selector,request_digest:digest(request),policy_digest:digest(policy),draft_digest:digest(original),targets:productionPhaseTargets(original)};
@@ -128,21 +128,21 @@ it.each(["standard","asset-based","standard-workflow","asset-workflow"])("binds 
  }
  // Retain original top-level mutations separately: workflow extras are strict-envelope checks.
  for(const changed of [{...request,text:"Injected narration"},{...request,voice:"new_voice"},{...request,speed:1.1},{...request,unexpected:true},{...request,selection:{...fixture.selection,model_id:"other"}},{...request,task_id:"task_other"},{...request,correlation_id:`correlation_${"0".repeat(23)}2sp`}])await expect(verifyPipelineSpeechRequest({...options,request:changed},signal)).rejects.toThrow();
- const altered=creationDocumentSchema.parse({...original,shots:original.shots.map(({continuity:_continuity,...shot})=>shot)});
+ const altered=videoCreationDocumentSchema.parse({...original,shots:original.shots.map(({continuity:_continuity,...shot})=>shot)});
  await expect(verifyPipelineSpeechRequest({...options,original:altered},signal)).rejects.toThrow("pipeline_speech_original_pin_mismatch");
  await expect(verifyPipelineSpeechRequest({...options,configuration:{...configuration,voice_ids:["other"]}},signal)).rejects.toThrow("pipeline_speech_retained_configuration_mismatch");
  await expect(verifyPipelineSpeechRequest({...options,configuration:undefined},signal)).rejects.toThrow();
- const withoutPin=creationDocumentSchema.parse({...plan.document,continuity:{schema_version:1,visual_pins:[],voice_pins:[]},shots:plan.document.shots.map(({continuity:_continuity,...shot})=>shot)});
+ const withoutPin=videoCreationDocumentSchema.parse({...plan.document,continuity:{schema_version:1,visual_pins:[],voice_pins:[]},shots:plan.document.shots.map(({continuity:_continuity,...shot})=>shot)});
  await expect(verifyPipelineSpeechRequest({...options,plan:productionPlanSchema.parse({...plan,document:withoutPin,work:{id:withoutPin.id,revision:withoutPin.revision,digest:digest(withoutPin)}})},signal)).rejects.toThrow("pipeline_speech_original_pin_missing");
  const mismatched=productionPlanSchema.parse({...plan,effective:{...plan.effective,shots:plan.effective.shots.map(shot=>({...shot,narration:{schema_version:1,parts:["Different."]}}))}});
  await expect(verifyPipelineSpeechRequest({...options,plan:mismatched},signal)).rejects.toThrow("pipeline_speech_sealed_narration_mismatch");
- const emptyDocument=creationDocumentSchema.parse({...plan.document,shots:plan.document.shots.map(shot=>({...shot,narration:{schema_version:1,parts:[]}}))});
+ const emptyDocument=videoCreationDocumentSchema.parse({...plan.document,shots:plan.document.shots.map(shot=>({...shot,narration:{schema_version:1,parts:[]}}))});
  const silent=productionPlanSchema.parse({...plan,document:emptyDocument,work:{id:emptyDocument.id,revision:emptyDocument.revision,digest:digest(emptyDocument)},effective:{...plan.effective,shots:plan.effective.shots.map(shot=>({...shot,text:"",narration:{schema_version:1,parts:[]}}))}});
  await expect(verifyPipelineSpeechRequest({...options,plan:silent},signal)).rejects.toThrow("pipeline_speech_part_mismatch");
  const missingParts=pipelineCheckpointSchema.parse({...checkpoint,context:{...checkpoint.context,...(kind==="standard"?{storyboard:{frames:[]}}:{scenes:[]})}});
  await expect(verifyPipelineSpeechRequest({...options,checkpoint:missingParts},signal)).rejects.toThrow("pipeline_speech_original_parts_missing");
  const audio={id:"retained_narration",revision:0,kind:"audio" as const,digest:digest("logical locked narration"),dependencies:[],content:artifactRefSchema.parse({schema_version:1,id:`art_${"l".repeat(26)}`,task_id,kind:"audio",digest:digest("logical locked narration")})};
- const locked=creationDocumentSchema.parse({...plan.document,artifacts:[...plan.document.artifacts,audio],audio_tracks:[{id:"locked_narration",role:"narration",locked:true,clips:[{id:"locked_clip",artifact:{id:audio.id,revision:0},start_frame:0,duration_frames:150,source_in_frame:0,gain:1,narration_binding:{schema_version:1,shot_id:"shot_0",parts:explicit}}]}]});
+ const locked=videoCreationDocumentSchema.parse({...plan.document,artifacts:[...plan.document.artifacts,audio],audio_tracks:[{id:"locked_narration",role:"narration",locked:true,clips:[{id:"locked_clip",artifact:{id:audio.id,revision:0},start_frame:0,duration_frames:150,source_in_frame:0,gain:1,narration_binding:{schema_version:1,shot_id:"shot_0",parts:explicit}}]}]});
  await expect(verifyPipelineSpeechRequest({...options,plan:productionPlanSchema.parse({...plan,document:locked,work:{id:locked.id,revision:locked.revision,digest:digest(locked)}})},signal)).rejects.toThrow("pipeline_speech_original_target_mismatch");
  expect(verifySource).not.toHaveBeenCalled();
 });

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { creationResourceSourcePageSchema, creationResourceSourceProofSchema, type CreationResourceSourceProof } from "@onepix/domain";
-import type { CreationDecisionV1, CreationTurnV1 } from "./creation.js";
+import type { CreationDecisionV2, CreationTurnV2 } from "./creation.js";
 import { preflightJsonValue } from "./safety.js";
 
 const encoder = new TextEncoder();
@@ -50,6 +50,6 @@ export interface CreationDecisionOptions {
 export interface CreationDecisionPort {
   readonly capabilities: CreationDecisionCapabilitiesV1;
   /** Optional pure measurement; absent means host must supply a trusted adapter-specific measurer. */
-  fitsContext?(turn: CreationTurnV1, resources: readonly CreationAppliedResourceV1[]): boolean;
-  decide(turn: CreationTurnV1, options: CreationDecisionOptions): Promise<CreationDecisionV1>;
+  fitsContext?(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): boolean;
+  decide(turn: CreationTurnV2, options: CreationDecisionOptions): Promise<CreationDecisionV2>;
 }

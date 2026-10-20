@@ -12,7 +12,7 @@ export function entryResearch(negativeDigest=false){
  const observed:unknown[]=[],imports:CreationResearchImportV1[]=[],requests:Record<string,string|number>[]=[];
  let attemptedNegative=false,refresh=false,pendingNegative=false,pendingRefresh=false;
  let step=0,pending:string|undefined,page:BrowserObservationV1|undefined,url:string|undefined;
- const record=(id:string,input:unknown)=>{pending=id;return {schema_version:1,type:"command",tool:{id,version:"1.0.0"},input,assistant_message:`Read original research evidence: step ${step+1}`};};
+ const record=(id:string,input:unknown)=>{pending=id;return {schema_version:2,type:"command",tool:{id,version:"1.0.0"},input,assistant_message:`Read original research evidence: step ${step+1}`};};
  return {fact,sha256,bytes:png.length,observed,imports,requests,get acceptsFailure(){return pendingNegative;},
  serve(path:string|undefined,method:string|undefined,body:Buffer){
   if(path?.startsWith("/v1/"))return undefined;
@@ -57,6 +57,6 @@ export function entryResearch(negativeDigest=false){
   })();
   if(command){if(!envelope.available_tools.some(row=>row.tool.id===command.tool.id))throw Error("original_research_tool_not_offered");return command;}
   if(imports.length!==2)throw Error("original_research_imports_missing");
-  return {schema_version:1,type:"reply",assistant_message:`Research complete. I observed the expanded original page: ${fact} I retained the actual screenshot and downloaded source bytes. Source rights remain unknown. The current work and review are unchanged. Sources: ${imports.map(imported=>imported.source.source_url).join(" ; ")}.`,rolling_summary:`Original dynamic source: ${host}/entry; ${fact} Two owned import receipts preserve source provenance.`};
+  return {schema_version:2,type:"reply",assistant_message:`Research complete. I observed the expanded original page: ${fact} I retained the actual screenshot and downloaded source bytes. Source rights remain unknown. The current work and review are unchanged. Sources: ${imports.map(imported=>imported.source.source_url).join(" ; ")}.`,rolling_summary:`Original dynamic source: ${host}/entry; ${fact} Two owned import receipts preserve source provenance.`};
  }};
 }

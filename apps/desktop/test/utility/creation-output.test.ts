@@ -1,9 +1,10 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { expect, it } from "vitest";
-import { artifactRefSchema, creationDocumentSchema } from "@onepix/domain";
+import { artifactRefSchema, videoCreationDocumentSchema } from "@onepix/domain";
 import * as output from "../../src/utility/task-session/creation-output.js";
 it("imports the verified original video without inventing frame timing from rounded duration", () => {
-  const document = creationDocumentSchema.parse({
-    schema_version: 1,
+  const document = videoCreationDocumentSchema.parse({
+    schema_version: 2, work_kind: "video",
     id: "work",
     revision: 0,
     brief: {
@@ -52,7 +53,7 @@ it("imports the verified original video without inventing frame timing from roun
   });
   expect(next.revision).toBe(1);
   expect(next.artifacts[0]?.content).toEqual(ref);
-  expect(next.brief.output).toMatchObject({
+  expect(requireVideoCreationDocument(next).brief.output).toMatchObject({
     width: 1920,
     height: 1080,
     fps: {
@@ -61,7 +62,7 @@ it("imports the verified original video without inventing frame timing from roun
     },
     duration_frames: document.brief.output.duration_frames
   });
-  expect(next.timeline.clips).toEqual([]);
+  expect(requireVideoCreationDocument(next).timeline.clips).toEqual([]);
 });
 it("requires the original transcription task, pipeline, audio and model selection", () => {
   const task_id = "task_transcript";
@@ -126,6 +127,6 @@ it("decodes standalone shape while preserving authored shots, timeline and indep
  expect(output.completedCreationVideo("creation.compose",raw)).toEqual({ref,probe});
  expect(output.completedCreationVideo("creation.compose",{...raw,thumbnail:{...raw.thumbnail,task_id:"task_other"}})).toBeUndefined();
  const next=output.adoptCompletedVideo(document,ref,probe);
- expect(next.revision).toBe(document.revision+1);expect(next.shots).toEqual(document.shots);expect(next.timeline).toEqual(document.timeline);expect(next.audio_tracks).toEqual(document.audio_tracks);expect(next.brief).toEqual(document.brief);
+ expect(next.revision).toBe(document.revision+1);expect(requireVideoCreationDocument(next).shots).toEqual(document.shots);expect(requireVideoCreationDocument(next).timeline).toEqual(document.timeline);expect(requireVideoCreationDocument(next).audio_tracks).toEqual(document.audio_tracks);expect(next.brief).toEqual(document.brief);
  expect(next.artifacts.slice(0,document.artifacts.length)).toEqual(document.artifacts);
 });

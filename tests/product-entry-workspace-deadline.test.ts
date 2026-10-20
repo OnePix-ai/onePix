@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
-import { reduceCreationJournal, workspaceGrantAllows, type CreationInitializationV1, type CreationJournalEventV1, type CreationJournalHeadV1, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
+import { reduceCreationJournal, workspaceGrantAllows, type CreationInitializationV2, type CreationJournalEventV2, type CreationJournalHeadV2, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
 import { FileCreationAdmissionStore, FileCreationInitializationStore, FileCreationJournalStore, FileCreationModelPinStore, FileCreationSessionStore, FileTaskSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore } from "@onepix/persistence";
 import { WorkspaceAuthority, workspaceActionExpiresAt } from "../packages/node-engine/src/internal/main/workspace-authority.js";
 import { WorkspaceHost } from "../packages/node-engine/src/internal/main/workspace-host.js";
@@ -8,10 +8,10 @@ import { WorkspaceHost } from "../packages/node-engine/src/internal/main/workspa
 const original = JSON.parse(readFileSync(new URL("./fixtures/product-entry/interactive06-workspace-authority.json", import.meta.url), "utf8"));
 afterEach(() => vi.restoreAllMocks());
 
-function setup(clock = "2026-10-07T05:08:45.873Z", change?: (captured: typeof original, head: CreationJournalHeadV1) => void) {
+function setup(clock = "2026-10-07T05:08:45.873Z", change?: (captured: typeof original, head: CreationJournalHeadV2) => void) {
   const captured = structuredClone(original);
-  const events = captured.events as CreationJournalEventV1[];
-  let head: CreationJournalHeadV1 | undefined;
+  const events = captured.events as CreationJournalEventV2[];
+  let head: CreationJournalHeadV2 | undefined;
   for (const event of events) head = reduceCreationJournal(head, event);
   const action = events.find(event => event.event_id === "6931cf0b-2110-439f-8dba-3cb1fdfc4ee9")!;
   const decision = events.find(event => action.payload.type === "action.intent" && event.event_id === action.payload.decision_event_id)!;
@@ -82,7 +82,7 @@ it.each([
     if (control === "timestamp") reservation.reserved_at = "2026-10-07T05:08:34.349Z";
     if (control === "amount") reservation.reserved_ms--;
     if (control === "policy") time.policy.max_dispatch_ms--;
-    if (control === "start-policy") captured.events.find((event: CreationJournalEventV1) => event.payload.type === "continuation.start").payload.active_time_policy.max_dispatch_ms--;
+    if (control === "start-policy") captured.events.find((event: CreationJournalEventV2) => event.payload.type === "continuation.start").payload.active_time_policy.max_dispatch_ms--;
     if (control === "accounting") time.charged_ms++;
     if (control === "exhausted") { time.policy.max_active_ms ??= 1800000; time.charged_ms = time.policy.max_active_ms + 1; }
     if (control === "duplicate") captured.events.push(structuredClone(captured.events.at(-1)));
@@ -112,9 +112,9 @@ it("original UNKNOWN remains lookup-only with its fixed reservation and charged 
 
 it("a settled original can be looked up after expiry without a new reservation", async () => {
   const { authority, request, head, events, create, nativeLookup } = setup("2026-10-07T05:20:00.000Z", (captured, head) => {
-    const reserve = captured.events.at(-1) as CreationJournalEventV1;
+    const reserve = captured.events.at(-1) as CreationJournalEventV2;
     if (reserve.payload.type !== "execution.time.reserve") throw Error("Original reservation missing");
-    const settled: CreationJournalEventV1 = {
+    const settled: CreationJournalEventV2 = {
       ...reserve,
       event_id: "control_tool_time_settled",
       sequence: captured.events.length,
@@ -169,7 +169,7 @@ it.each(["v1", "absent"])("the %s original policy keeps its old fixed expiry and
   const start = events.find(event => event.payload.type === "continuation.start")!;
   // This pure legacy branch control changes no saved identity or original evidence.
   const { active_time: _active, max_model_calls: _models, ...legacy } = captured.initialization.local_tool_policy;
-  const input = { ...captured.initialization, local_tool_policy: control === "v1" ? { ...legacy, schema_version: 1, max_tool_calls: 64 } : undefined } as CreationInitializationV1;
+  const input = { ...captured.initialization, local_tool_policy: control === "v1" ? { ...legacy, schema_version: 1, max_tool_calls: 64 } : undefined } as CreationInitializationV2;
   const expires = workspaceActionExpiresAt(input, start, action as never, events, head, "execute", now());
   expect(expires).toBe("2026-10-07T05:06:01.427Z");
   const grant = { ...(await authority.authenticate(request, "execute", new AbortController().signal)).grant, expires_at: expires };

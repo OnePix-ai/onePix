@@ -1,4 +1,4 @@
-import {lockedNarrationShotIds} from "@onepix/domain";
+import {creationApplicableStages,lockedNarrationShotIds} from "@onepix/domain";
 import type { ProductionPlan } from "./production-plan.js";
 import type { CreationOperationV1 } from "./contracts.js";
 import { z } from "zod";
@@ -9,9 +9,8 @@ import {
   creationVisualLockConflicts,
   canAdvanceCreationStage,
   creationDocumentSchema,
-  creationStageSchema,
   taskSessionIdSchema,
-  type CreationDocumentV1,
+  type CreationDocumentV2,
   type TaskSessionId,
 } from "@onepix/domain";
 import {
@@ -28,9 +27,9 @@ import {
   setCreationPolicyInputSchema,
   creationHistoryInputSchema,
   beginDirectGenerationInputSchema,
-  type CreationStateV1,
+  type CreationStateV2,
   type CreationSessionStore,
-  type CreationMutationReceiptV1,
+  type CreationMutationReceiptV2,
   type CreateCreationSessionInput,
   type CreationEditInput,
   type ReviseCreationDocumentInput,
@@ -47,18 +46,18 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   }
   return result.data;
 }
-function assertIdle(state: CreationStateV1): void {
+function assertIdle(state: CreationStateV2): void {
   if (state.operations.some(o => ["prepared", "dispatched", "running", "unknown"].includes(o.status))) {
     throw new CreationSessionError("ACTIVE_OPERATION");
   }
 }
-function advance(state: CreationStateV1): void {
-  const stages = creationStageSchema.options;
+function advance(state: CreationStateV2): void {
+  const stages = creationApplicableStages(state.document.work_kind);
   state.session.phase = state.session.current_stage === "final" ? "completed" : "working";
   state.session.current_stage = stages[Math.min(stages.indexOf(state.session.current_stage) + 1, stages.length - 1)]!;
   delete state.session.pending_review;
 }
-function replaceDocument(state: CreationStateV1, document: CreationDocumentV1): void {
+function replaceDocument(state: CreationStateV2, document: CreationDocumentV2): void {
   if (document.revision === state.document.revision) {
     return;
   }
@@ -68,14 +67,21 @@ function replaceDocument(state: CreationStateV1, document: CreationDocumentV1): 
   state.session.phase = "working";
   delete state.session.pending_review;
 }
-export function assertCreationProposal(before: CreationDocumentV1, after: CreationDocumentV1): void {
-  if (after.id !== before.id || after.revision !== before.revision + 1) {
+export function assertCreationProposal(before: CreationDocumentV2, after: CreationDocumentV2): void {
+  if (after.work_kind!==before.work_kind || after.id !== before.id || after.revision !== before.revision + 1) {
     throw new CreationSessionError("INVALID_STATE");
   }
   for (const artifact of before.artifacts) {
     if (!after.artifacts.some(a => a.id === artifact.id && a.revision === artifact.revision && canonicalCreationValue(a) === canonicalCreationValue(artifact))) {
       throw new CreationSessionError("INVALID_STATE");
     }
+  }
+  if(before.work_kind!=="video"||after.work_kind!=="video"){
+    if(before.work_kind==="asset_preparation"&&after.work_kind==="asset_preparation")for(const previous of before.preparation?.assets??[]){
+      const next=after.preparation?.assets.find(asset=>asset.definition.asset_id===previous.definition.asset_id);
+      for(const invariant of previous.definition.invariants.filter(item=>item.locked))if(!next||!next.definition.invariants.some(item=>item.id===invariant.id&&item.value===invariant.value&&item.kind===invariant.kind&&item.locked))throw new CreationSessionError("INVALID_STATE",[previous.definition.asset_id,invariant.id]);
+    }
+    return;
   }
   const pinValue=({locked:_locked,...value}:{locked:boolean;[key:string]:unknown})=>value;
   for(const kind of ["visual_pins","voice_pins"] as const)for(const pin of before.continuity?.[kind]??[]){
@@ -149,14 +155,14 @@ export class CreationSessionService {
     this.store = dependencies.store;
     this.clock = dependencies.clock;
   }
-  async create(raw: CreateCreationSessionInput, admission?: CreationCommitAdmission): Promise<CreationStateV1> {
+  async create(raw: CreateCreationSessionInput, admission?: CreationCommitAdmission): Promise<CreationStateV2> {
     const input = parse(createCreationSessionInputSchema, raw);
     if (input.document.revision !== 0) {
       throw new CreationSessionError("INVALID_STATE");
     }
     const now = this.clock.now().toISOString();
     const state = parse(creationStateSchema, {
-      schema_version: 1,
+      schema_version: 2,
       revision: 0,
       document: input.document,
       session: {
@@ -185,7 +191,7 @@ export class CreationSessionService {
     return state;
   }
   /** Host-only typed budget control; never exposed through the creator tool registry. */
-  async expandAllowance(raw:z.infer<typeof expandCreationAllowanceSchema>,beforeCommit?:()=>Promise<void>):Promise<CreationStateV1>{
+  async expandAllowance(raw:z.infer<typeof expandCreationAllowanceSchema>,beforeCommit?:()=>Promise<void>):Promise<CreationStateV2>{
     const input=parse(expandCreationAllowanceSchema,raw),state=await this.get(input.task_session_id);
     if(!state||!state.parent_allowance)throw new CreationSessionError("NOT_FOUND");
     const request_digest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(input))))).map(byte=>byte.toString(16).padStart(2,"0")).join("");
@@ -201,10 +207,10 @@ export class CreationSessionService {
     state.revision++;state.session.updated_at=this.clock.now().toISOString();const next=parse(creationStateSchema,state);
     await beforeCommit?.();if(!await this.store.save(next,input.expected_revision))throw new CreationSessionError("REVISION_CONFLICT");return next;
   }
-  get(id: TaskSessionId): Promise<CreationStateV1 | undefined> {
+  get(id: TaskSessionId): Promise<CreationStateV2 | undefined> {
     return this.store.get(parse(taskSessionIdSchema, id));
   }
-  private async mutate<T extends CreationHistoryInput>(kind: string, input: T, change: (state: CreationStateV1) => void | Promise<void>, beforeCommit?: () => Promise<void>, admission?: CreationCommitAdmission): Promise<CreationMutationReceiptV1> {
+  private async mutate<T extends CreationHistoryInput>(kind: string, input: T, change: (state: CreationStateV2) => void | Promise<void>, beforeCommit?: () => Promise<void>, admission?: CreationCommitAdmission): Promise<CreationMutationReceiptV2> {
     const { expected_revision: _expected, ...payload } = input;
     const identity = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalCreationValue({
       kind,
@@ -233,8 +239,8 @@ export class CreationSessionService {
     await change(state);
     state.revision++;
     state.session.updated_at = this.clock.now().toISOString();
-    const receipt: CreationMutationReceiptV1 = {
-      schema_version: 1,
+    const receipt: CreationMutationReceiptV2 = {
+      schema_version: 2,
       operation_id: input.operation_id,
       command_identity: identity,
       revision: state.revision,
@@ -292,6 +298,7 @@ export class CreationSessionService {
     return this.mutate("begin_direct_generation", input, state => {
       if (state.session.execution_policy.mode !== "direct") throw new CreationSessionError("AUTHORIZATION_DENIED");
       if (state.document.revision !== input.document_revision) throw new CreationSessionError("REVISION_CONFLICT");
+      if(state.document.work_kind!=="video")throw new CreationSessionError("INVALID_STATE");
       const { continuity: _continuity, style_selection: previousSelection, ...original } = state.document;
       const selection = input.style ? input.style.selection : previousSelection;
       const bindings = original.resource_bindings.filter(binding => binding.target_shot_id === undefined &&
@@ -308,7 +315,7 @@ export class CreationSessionService {
     }, beforeCommit);
   }
   /** Trusted terminal kernel adoption, with the same immutable revision and lock checks as edits. */
-  async adoptCompletedDocument(raw: ReviseCreationDocumentInput & { pipeline_operation_id: string }, beforeCommit?: () => Promise<void>, verifyPhase?: (state: CreationStateV1, operation: CreationOperationV1) => Promise<ProductionPlan>, admission?: CreationCommitAdmission) {
+  async adoptCompletedDocument(raw: ReviseCreationDocumentInput & { pipeline_operation_id: string }, beforeCommit?: () => Promise<void>, verifyPhase?: (state: CreationStateV2, operation: CreationOperationV1) => Promise<ProductionPlan>, admission?: CreationCommitAdmission) {
     const input = parse(reviseCreationDocumentInputSchema.extend({ pipeline_operation_id: z.string().min(1).max(128) }).strict(), raw);
     return this.mutate("adopt_completed_document", input, async state => {
       const operation = state.operations.find(value => value.id === input.pipeline_operation_id);

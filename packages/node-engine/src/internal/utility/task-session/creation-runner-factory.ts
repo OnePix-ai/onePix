@@ -6,7 +6,7 @@ import {creationSourceViews} from "./creation-source-views.js";
 import { assertSkillTrialCaseInput, type TrialCommandInputValidator } from "../resources/skill-trial-bindings.js";
 import { currentCreationIntent, intentDigest } from "./creation-intent.js";
 import { FileCreationIntentStore, FileSkillEvaluationTrialStore } from "@onepix/persistence";
-import type { CreationIntentGrantV1 } from "@onepix/agent-contracts";
+import type { CreationIntentGrantV2 } from "@onepix/agent-contracts";
 import { DesktopCreationLiveStage } from "./creation-live-stage.js";
 import { requireResolvedCreationSelections } from "./creation-resources.js";
 import { z } from "zod";
@@ -14,9 +14,9 @@ import { FileCreationModelPinStore } from "@onepix/persistence";
 import { creationModelIdentitySchema, type CreationModelLease, type CreationModelIdentityV1 } from "../agent/runtime-factory.js";
 import { createHash } from "node:crypto";
 import { CreationRunner, AgentCommandRegistry, agentTaskSchema, agentApprovalGrantSchema, agentAutonomyPolicySchema, agentCommandRequestSchema, type CreationRunnerDependencies, type AgentCommandDefinition, type AgentCommandRunContext, type CreationRunInput, type AgentCommandExecutionContext } from "@onepix/agent-execution";
-import { canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV1 } from "@onepix/application";
+import { canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
 import { creatorResearchActionTimeoutMs, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
-import { creationInitializationSchema, creationAdmissionSchema, type CreationInitializationV1, type CreationAdmissionV1, type CreationJournalEventV1 } from "@onepix/agent-contracts";
+import { creationInitializationSchema, creationAdmissionSchema, type CreationInitializationV2, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import type { SkillManifestV1 } from "@onepix/skills";
 import { ToolRegistry } from "@onepix/tools";
 import type { SkillRuntimeGrants } from "@onepix/library-management";
@@ -27,10 +27,10 @@ export interface CreationResourceExecution {
   readonly task_session_id:string;
   readonly phase:"execute"|"lookup"|"reconcile";
   readonly source:"initialization"|"admission"|"intent";
-  readonly original:CreationInitializationV1|CreationAdmissionV1|CreationIntentGrantV1;
-  readonly continuation:CreationJournalEventV1;
-  readonly action:CreationJournalEventV1;
-  readonly decision:CreationJournalEventV1;
+  readonly original:CreationInitializationV2|CreationAdmissionV2|CreationIntentGrantV2;
+  readonly continuation:CreationJournalEventV2;
+  readonly action:CreationJournalEventV2;
+  readonly decision:CreationJournalEventV2;
   readonly request:AgentCommandExecutionContext["request"];
   readonly access:ResourceAccessContext;
   readonly model:CreationModelIdentityV1;
@@ -52,7 +52,7 @@ export interface DesktopCreationRunnerFactoryDependencies {
   assemblyDiagnostic?:import("../product-entry-assembly-diagnostic.js").ProductEntryAssemblyDiagnostic;
   phaseFeedback?:import("./creation-phase-feedback.js").DesktopCreationPhaseFeedback;
   runtime: Pick<AgentRuntimeFactory, "beginCreation" | "restoreCreation">;
-  commands(state: CreationStateV1, binding:CreationResourceExecutionBinding): Promise<readonly AgentCommandDefinition<unknown, unknown>[]>;
+  commands(state: CreationStateV2, binding:CreationResourceExecutionBinding): Promise<readonly AgentCommandDefinition<unknown, unknown>[]>;
   workspaceGrant?(taskSessionId: string): Promise<NonNullable<SkillRuntimeGrants["effect_availability"]>["workspace"] | undefined>;
   catalogChanges(scope: ResourceScope, afterRevision: number): Promise<ResourceChangesPage>;
   skills: {
@@ -69,7 +69,7 @@ export class DesktopCreationRunnerFactory {
   constructor(dependencies: DesktopCreationRunnerFactoryDependencies) {
     this.dependencies = dependencies;
   }
-  async open(state: CreationStateV1, signal: AbortSignal, originalRun: Readonly<Pick<CreationRunInput,"continuation_id"|"model_call_limit"|"tool_call_limit">>) {
+  async open(state: CreationStateV2, signal: AbortSignal, originalRun: Readonly<Pick<CreationRunInput,"continuation_id"|"model_call_limit"|"tool_call_limit">>) {
     const requested=z.object({continuation_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u),model_call_limit:z.number().int().safe().min(1).nullable(),tool_call_limit:z.number().int().safe().min(0).nullable()}).strict().parse(originalRun);
     signal.throwIfAborted();
     const {
@@ -79,7 +79,7 @@ export class DesktopCreationRunnerFactory {
     const metadata = await entry.dependencies.metadata.get(id);
     const savedInitialization = await entry.initializations.get(id);
     const intent=await currentCreationIntent(entry,id,requested.continuation_id);
-    let ownership: CreationInitializationV1 | CreationAdmissionV1 | CreationIntentGrantV1 | undefined;
+    let ownership: CreationInitializationV2 | CreationAdmissionV2 | CreationIntentGrantV2 | undefined;
     let source: "initialization" | "admission" | "intent" = "initialization";
     if (intent) {source="intent";ownership=intent.grant;}
     else if (savedInitialization) ownership = creationInitializationSchema.parse(savedInitialization);
@@ -95,7 +95,7 @@ export class DesktopCreationRunnerFactory {
     requireResolvedCreationSelections(metadata);
     const original = ownership;
     const originalBytes = canonicalCreationValue(original);
-    const verifyOwner = async (current: CreationStateV1) => {
+    const verifyOwner = async (current: CreationStateV2) => {
       const latest = await entry.dependencies.metadata.get(id);
       const stored = source === "intent" ? await new FileCreationIntentStore(entry.dependencies.root).get(original.operation_id) : source === "initialization" ? await entry.initializations.get(id) : await entry.admissions.get(original.operation_id);
       if (!stored || canonicalCreationValue(stored) !== originalBytes || current.session.task_session_id !== id ||
@@ -202,24 +202,24 @@ export class DesktopCreationRunnerFactory {
         if (!executionOpen || execution.task_session_id !== id || execution.original.identity_digest !== original.identity_digest || execution.continuation.payload.type !== "continuation.start" || execution.continuation.payload.continuation_id !== requested.continuation_id) throw Error("creation_skill_original_owner_mismatch");
         await execution.revalidate();const grants=await readSkillGrants(execution.access);await execution.revalidate();return grants;
       };
-      let continuation: CreationJournalEventV1 | undefined;
-      type ExecutionJournalProjection = Readonly<{head:Awaited<ReturnType<typeof entry.journal.readHead>>;events:readonly CreationJournalEventV1[]}>;
-      const context = async (current:CreationStateV1, currentSignal:AbortSignal, purpose:Parameters<CreationRunnerDependencies["authorization"]["resolve"]>[2], projection?:ExecutionJournalProjection): Promise<AgentCommandRunContext> => {
+      let continuation: CreationJournalEventV2 | undefined;
+      type ExecutionJournalProjection = Readonly<{head:Awaited<ReturnType<typeof entry.journal.readHead>>;events:readonly CreationJournalEventV2[]}>;
+      const context = async (current:CreationStateV2, currentSignal:AbortSignal, purpose:Parameters<CreationRunnerDependencies["authorization"]["resolve"]>[2], projection?:ExecutionJournalProjection): Promise<AgentCommandRunContext> => {
         currentSignal.throwIfAborted();
         await verifyOwner(current);
         const head = projection ? projection.head : await entry.journal.readHead(id);
         const cursor = head?.continuation;
         if (!cursor || cursor.status !== "active" && !cursor.conversation) throw Error("creation_local_tool_continuation_required");
         if(cursor.continuation_id!==requested.continuation_id)throw Error("creation_local_tool_continuation_mismatch");
-        let start: CreationJournalEventV1 | undefined;
-        const requestPages=new Map<string,Extract<CreationJournalEventV1["payload"],{type:"model.request"}>["applied_resources"]>();
-        const commands = new Map<string, Extract<CreationJournalEventV1["payload"], { type: "model.decision" }>>();
-        let originalAction: CreationJournalEventV1 | undefined;
+        let start: CreationJournalEventV2 | undefined;
+        const requestPages=new Map<string,Extract<CreationJournalEventV2["payload"],{type:"model.request"}>["applied_resources"]>();
+        const commands = new Map<string, Extract<CreationJournalEventV2["payload"], { type: "model.decision" }>>();
+        let originalAction: CreationJournalEventV2 | undefined;
         let commandOrdinal: number | undefined;
         let commandCalls = 0;
         const isResearch=purpose.kind==="command"&&researchCommands.has(purpose.tool.id);
         const independentlyBudgetedMedia=policy?.schema_version===2&&purpose.kind==="command"&&available.some(command=>command.id===purpose.tool.id&&command.version===purpose.tool.version&&command.side_effect==="external-cost");
-        const projectEvent = (event:CreationJournalEventV1) => {
+        const projectEvent = (event:CreationJournalEventV2) => {
           const payload = event.payload;
           if (!("continuation_id" in payload) || payload.continuation_id !== cursor.continuation_id) return;
           if(payload.type === "model.request")requestPages.set(event.event_id,payload.applied_resources);
@@ -293,9 +293,9 @@ export class DesktopCreationRunnerFactory {
         const nested=active?.conversation?.active_action && owned.request.command_id===`cmd_${active.conversation.active_action.event_id.replaceAll("-","")}` ? active.conversation : undefined;
         const lane=nested??active;
         if(!active||!nested&&active.status!=="active"||active.continuation_id!==requested.continuation_id||!lane?.active_action)throw Error("creation_resource_continuation_mismatch");
-        let action:CreationJournalEventV1|undefined,decision:CreationJournalEventV1|undefined,start:CreationJournalEventV1|undefined;
-        const requests=new Map<string,CreationJournalEventV1>();let latestIntent=-1;let user:CreationJournalEventV1|undefined;
-        const projectedEvents:CreationJournalEventV1[]=[];
+        let action:CreationJournalEventV2|undefined,decision:CreationJournalEventV2|undefined,start:CreationJournalEventV2|undefined;
+        const requests=new Map<string,CreationJournalEventV2>();let latestIntent=-1;let user:CreationJournalEventV2|undefined;
+        const projectedEvents:CreationJournalEventV2[]=[];
         await entry.journal.visit(id,event=>{
           // The store supplies detached frozen events; use them only after full validation fulfills.
           projectedEvents.push(event);
@@ -345,9 +345,9 @@ export class DesktopCreationRunnerFactory {
       const operations = stages.operations();
       const trials = new FileSkillEvaluationTrialStore(entry.dependencies.root);
       const admittedTrial = async (documentRevision:number) => {
-        const decisions = new Map<string,CreationJournalEventV1>();
-        const actions = new Map<string,CreationJournalEventV1>();
-        const settled:CreationJournalEventV1[]=[];
+        const decisions = new Map<string,CreationJournalEventV2>();
+        const actions = new Map<string,CreationJournalEventV2>();
+        const settled:CreationJournalEventV2[]=[];
         await entry.journal.visit(id,event=>{
           const p=event.payload;
           if (!("continuation_id" in p) || p.continuation_id!==requested.continuation_id) return;
@@ -383,7 +383,7 @@ export class DesktopCreationRunnerFactory {
             const catalog = await this.dependencies.catalogChanges(scope,cursor);
             signal.throwIfAborted();
             await verifyOwner(current);
-            const sourceEvents:CreationJournalEventV1[]=[];await entry.journal.visit(id,event=>{if(sourceEvents.length>=10000)throw Error("creation_source_context_limit");sourceEvents.push(event);});
+            const sourceEvents:CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>{if(sourceEvents.length>=10000)throw Error("creation_source_context_limit");sourceEvents.push(event);});
             let template:import("@onepix/domain").TemplateBundleRef|undefined;
             try{template=await this.dependencies.standardTemplate?.();}catch(error){if(!(error instanceof DesktopAgentPlanningTemplateUnavailable))throw error;}
             const authoring_recipes=await this.dependencies.authoringRecipes?.(signal);

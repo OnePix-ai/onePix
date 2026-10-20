@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {materializeProducedSource} from "./pipeline-produced-source.js";
 import {copyContinuityResource,verifyContinuityResource} from "./continuity-resource.js";
 import { lstat, realpath } from "node:fs/promises";
@@ -27,7 +28,7 @@ export class DesktopPipelineSourceOwner {
       if (!original || original.parent.task_id !== taskId || !same(original.parent.request, request)) throw Error("pipeline_source_original_creation_mismatch");
     }
     const input = request.pipeline_id === "standard" ? standardInputSchema.parse(request.input) : assetBasedInputSchema.parse(request.input);
-    for(const locked of original?.parent.document.shots.filter(shot=>shot.locked.visual)??[]){
+    for(const locked of original?requireVideoCreationDocument(original.parent.document).shots.filter(shot=>shot.locked.visual):[]){
       const chosen=input.authoring?.shots?.find(shot=>shot.id===locked.id);
       const selected=original!.parent.document.artifacts.find(artifact=>same({id:artifact.id,revision:artifact.revision},locked.selected_visual));
       const explicitOriginal=chosen?.source_work&&same(chosen.source_work,locked.selected_visual);
@@ -43,7 +44,7 @@ export class DesktopPipelineSourceOwner {
         if(request.pipeline_id!=="standard")throw Error("pipeline_source_asset_strategy_mismatch");
         const selection=await this.options.creationAuthority.originalSourceSelection(original.parent.operation_id,shot.source_work,{role:"visual",shot_id:shot.id},signal);
         if(selection.artifact.kind!==shot.visual_kind)throw Error("pipeline_source_original_kind_mismatch");
-        assertOriginalCreationSourceTarget(selection,original.parent.document);
+        assertOriginalCreationSourceTarget(selection,requireVideoCreationDocument(original.parent.document));
         await this.options.creationAuthority.readOriginalSource(selection,signal);
       }
       if (shot.source && shot.visual_kind !== "graphic") local.push({ ref: shot.source, kind: "assets" in input ? input.assets.find(asset => same(asset.resource, shot.source))?.kind ?? shot.visual_kind : shot.visual_kind });
@@ -147,7 +148,7 @@ export class DesktopPipelineSourceOwner {
           if(logical_selection&&!override&&!same(shot?.source_work,logical_selection.original))throw Error("pipeline_source_logical_not_originally_selected");
         }
         const projection=sealed?.plan??feedback?.projection;
-        assertOriginalCreationSourceTarget(selection, originalAdmission.parent.document, projection ? {projection,allowSourceSelection:policy.automatic_repair.remedies.includes("source-selection")} : undefined);
+        assertOriginalCreationSourceTarget(selection, requireVideoCreationDocument(originalAdmission.parent.document), projection ? {projection,allowSourceSelection:policy.automatic_repair.remedies.includes("source-selection")} : undefined);
       }
     };
     await revalidate();

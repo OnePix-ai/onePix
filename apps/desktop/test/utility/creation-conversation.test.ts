@@ -13,7 +13,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 const task = `task_session_${"a".repeat(26)}`;
 const timestamp = "2026-09-09T00:00:00Z";
 const access = { actor: "agent" as const, task_scope: { kind: "global" as const }, allow_global: true };
-const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 1, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp, document_revision: 1, stage: "brief", payload });
+const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp, document_revision: 1, stage: "brief", payload });
 it("shows a durable model failure as an actionable conversation failure while preserving unknown results",()=>{
  const failed=projectCreationConversationEvent(event(2,{type:"model.failure",continuation_id:"run:1",request_event_id:"request:1",message:"Model request failed: UPSTREAM_REJECTED"}));
  expect(failed?.payload).toMatchObject({type:"assistant.failure",stage:"conversation",code:"PROVIDER_REJECTED",reason:"provider_request_rejected",retryable:false});

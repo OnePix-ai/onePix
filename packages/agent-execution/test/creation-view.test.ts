@@ -1,5 +1,5 @@
 import { creationJournalEventSchema, creationJournalHeadSchema } from "@onepix/agent-contracts";
-import { creationStateSchema, type CreationStateV1 } from "@onepix/application";
+import { creationStateSchema, type CreationStateV2 } from "@onepix/application";
 import { artifactRefSchema } from "@onepix/domain";
 import { describe, expect, it } from "vitest";
 
@@ -24,7 +24,7 @@ const preview = {
 };
 const now = "2026-09-07T00:00:00.000Z";
 
-function state(): CreationStateV1 {
+function state(): CreationStateV2 {
   return creationStateSchema.parse({
     document: {
       artifacts: [{
@@ -59,7 +59,7 @@ function state(): CreationStateV1 {
       id: "work_1",
       resource_bindings: [],
       revision: 4,
-      schema_version: 1,
+      schema_version: 2, work_kind: "video",
       shots: [],
       timeline: { clips: [] },
     },
@@ -67,7 +67,7 @@ function state(): CreationStateV1 {
     receipts: [],
     redo_stack: [],
     revision: 7,
-    schema_version: 1,
+    schema_version: 2,
     session: {
       confirmations: [{
         artifacts: [{ id: "image_a", revision: 2 }],
@@ -102,7 +102,7 @@ function event(sequence: number, payload: unknown, owner = taskSessionId) {
     document_revision: sequence + 1,
     event_id: `event:${sequence}`,
     payload,
-    schema_version: 1,
+    schema_version: 2,
     sequence,
     stage: sequence < 2 ? "research" : "script",
     task_session_id: owner,
@@ -199,7 +199,7 @@ describe("creation current-work projection", () => {
       },
       event_count: 3,
       revision: 3,
-      schema_version: 1,
+      schema_version: 2,
       task_session_id: taskSessionId,
     });
     expect(projectCreationCurrentWork(model, { journal_head: head }).recoverable_status)
@@ -210,7 +210,7 @@ describe("creation current-work projection", () => {
     const head = creationJournalHeadSchema.parse({
       event_count: 1,
       revision: 1,
-      schema_version: 1,
+      schema_version: 2,
       task_session_id: otherTaskSessionId,
     });
     expect(() => projectCreationCurrentWork(state(), { journal_head: head }))
@@ -257,7 +257,7 @@ describe("creation current-work projection", () => {
       aggregate_revision: 7,
       document_revision: 4,
       next_index: 64,
-      schema_version: 1,
+      schema_version: 2,
       task_session_id: taskSessionId,
     });
     expect(first.confirmations).toMatchObject({ offset: 0, total_count: 101 });
@@ -406,7 +406,7 @@ describe("creation journal projection", () => {
             artifacts: [{ id: "image_a", revision: 2 }],
             assistant_message: "Review ready",
             document_revision: 3,
-            schema_version: 1,
+            schema_version: 2,
             stage: "research",
             summary: "Historical review",
             type: "submit_review",
@@ -470,7 +470,7 @@ describe("creation journal projection", () => {
 });
 
 it("projects typed nested feedback response into the existing artifact conversation card",()=>{
- const event=creationJournalEventSchema.parse({schema_version:1,task_session_id:taskSessionId,event_id:"phase_response",sequence:1,timestamp:now,document_revision:2,stage:"rough_cut",payload:{type:"phase.feedback.response",continuation_id:"original",request_event_id:"feedback_request",decision_event_id:"feedback_decision",text:"Updated storyboard",verified_previews:[preview]}});
+ const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:taskSessionId,event_id:"phase_response",sequence:1,timestamp:now,document_revision:2,stage:"rough_cut",payload:{type:"phase.feedback.response",continuation_id:"original",request_event_id:"feedback_request",decision_event_id:"feedback_decision",text:"Updated storyboard",verified_previews:[preview]}});
  expect(projectCreationJournalPage(taskSessionId,{items:[event]},{display_text:text=>text}).items).toMatchObject([{kind:"artifact",document_revision:2,text:"Updated storyboard",previews:[preview]}]);
 });
 
@@ -495,6 +495,6 @@ it("shows quality findings only from the exact verified report publication, incl
 });
 
 it("projects remaining cumulative orchestration allowance without treating review idle as active time",()=>{
- const journal_head=creationJournalHeadSchema.parse({schema_version:1,task_session_id:taskSessionId,revision:8,event_count:8,continuation:{continuation_id:"original",status:"yielded",model_calls:4,model_call_limit:128,tool_calls:6,tool_call_limit:128,execution_time:{policy:{schema_version:1,max_active_ms:1800000,max_dispatch_ms:300000},charged_ms:123000,reservations:[{call_event_id:"original_model",kind:"model",reserved_ms:300000,elapsed_ms:123000,reserved_at:now}]}}});
+ const journal_head=creationJournalHeadSchema.parse({schema_version:2,task_session_id:taskSessionId,revision:8,event_count:8,continuation:{continuation_id:"original",status:"yielded",model_calls:4,model_call_limit:128,tool_calls:6,tool_call_limit:128,execution_time:{policy:{schema_version:1,max_active_ms:1800000,max_dispatch_ms:300000},charged_ms:123000,reservations:[{call_event_id:"original_model",kind:"model",reserved_ms:300000,elapsed_ms:123000,reserved_at:now}]}}});
  expect(projectCreationCurrentWork(state(),{journal_head}).orchestration_budget).toEqual({remaining_model_calls:124,remaining_tool_calls:122,remaining_active_ms:1677000});
 });

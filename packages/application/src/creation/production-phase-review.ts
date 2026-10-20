@@ -1,7 +1,7 @@
 import { productionPlanSchema, type ProductionPlan } from "./production-plan.js";
 import { z } from "zod";
-import { pipelineCheckpointSchema, artifactRefSchema, canAdvanceCreationStage, creationArtifactRevisionRefSchema, creationDocumentSchema, pipelineReviewSchema, sha256Schema, taskIdSchema, taskSessionIdSchema, type PipelineReviewV1 } from "@onepix/domain";
-import { canonicalCreationValue, creationStateSchema, CreationSessionError, type CreationSessionStore, type CreationStateV1 } from "./contracts.js";
+import { pipelineCheckpointSchema, artifactRefSchema, canAdvanceCreationStage, creationArtifactRevisionRefSchema, videoCreationDocumentSchema, pipelineReviewSchema, sha256Schema, taskIdSchema, taskSessionIdSchema, type PipelineReviewV1 } from "@onepix/domain";
+import { canonicalCreationValue, creationStateSchema, CreationSessionError, type CreationSessionStore, type CreationStateV2 } from "./contracts.js";
 import { assertCreationProposal } from "./session-service.js";
 const id=z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u),revision=z.number().int().nonnegative();
 export const creationProductionPhaseProofSchema=z.object({schema_version:z.literal(1),pipeline_operation_id:id,task_id:taskIdSchema,phase_id:id,request_digest:sha256Schema,checkpoint_digest:sha256Schema,original_document_revision:revision,prepared_document_revision:revision,prepared_document_digest:sha256Schema,owner_id:id,owner_digest:sha256Schema}).strict();
@@ -14,12 +14,12 @@ export const creationProductionPhasePublicationSchema=z.object({proof:creationPr
  if(value.review.document_revision!==previous.revision)ctx.addIssue({code:"custom",message:"production_phase_current_review_mismatch"});
 });
 export type CreationProductionPhaseDerivation=z.infer<typeof creationProductionPhaseDerivationSchema>;
-const publishSchema=z.object({task_session_id:taskSessionIdSchema,expected_revision:revision,phase:creationProductionPhaseProofSchema,document:creationDocumentSchema,summary:review.shape.summary,artifacts:review.shape.artifacts,checkpoint:pipelineCheckpointSchema.optional(),preview:artifactRefSchema.optional()}).strict();
+const publishSchema=z.object({task_session_id:taskSessionIdSchema,expected_revision:revision,phase:creationProductionPhaseProofSchema,document:videoCreationDocumentSchema,summary:review.shape.summary,artifacts:review.shape.artifacts,checkpoint:pipelineCheckpointSchema.optional(),preview:artifactRefSchema.optional()}).strict();
 export type CreationProductionPhaseProof=z.infer<typeof creationProductionPhaseProofSchema>;
 export interface CreationProductionPhaseAuthority {
- verify(proof:CreationProductionPhaseProof,state:CreationStateV1,signal:AbortSignal):Promise<void>;
- verifyDerivation?(proof:CreationProductionPhaseDerivation,state:CreationStateV1,signal:AbortSignal):Promise<void>;
- verifyPlan?(plan:ProductionPlan,state:CreationStateV1,signal:AbortSignal):Promise<void>;
+ verify(proof:CreationProductionPhaseProof,state:CreationStateV2,signal:AbortSignal):Promise<void>;
+ verifyDerivation?(proof:CreationProductionPhaseDerivation,state:CreationStateV2,signal:AbortSignal):Promise<void>;
+ verifyPlan?(plan:ProductionPlan,state:CreationStateV2,signal:AbortSignal):Promise<void>;
 }
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 /** Host-authenticated phase adoption; never an extra operation or spending owner. */
@@ -27,7 +27,7 @@ type CreationProductionPhaseReviewOptions={sessions:CreationSessionStore;clock:{
 export class CreationProductionPhaseReviewService {
  readonly options:CreationProductionPhaseReviewOptions;
  constructor(options:CreationProductionPhaseReviewOptions){this.options=options;}
- private original(state:CreationStateV1,phase:CreationProductionPhaseProof){
+ private original(state:CreationStateV2,phase:CreationProductionPhaseProof){
   const operation=state.operations.find(value=>value.id===phase.pipeline_operation_id);
   if(!operation||!["dispatched","running"].includes(operation.status)||operation.cancel_requested_at||!operation.dispatched_at||operation.document_revision!==phase.original_document_revision||operation.input_digest!==phase.request_digest||state.operations.some(value=>value.id!==operation.id&&["prepared","dispatched","running","unknown"].includes(value.status)))throw Error("production_phase_original_operation_mismatch");
  }
@@ -71,7 +71,7 @@ export class CreationProductionPhaseReviewService {
   phase.derivations=[...(phase.derivations??[]),{proof:input.derivation,review,publication_digest:identity,receipt_revision:state.revision,...(input.preview?{preview:input.preview}:{})}];phase.review=review;
   if(input.preview)phase.preview=input.preview;else delete phase.preview;
   state.session.pending_review=review;state.session.current_stage="rough_cut";state.session.phase="awaiting_review";
-  const receipt={schema_version:1 as const,operation_id:input.derivation.operation_id,command_identity:identity,revision:state.revision,document_revision:state.document.revision,current_stage:"rough_cut" as const,phase:"awaiting_review" as const,pending_review:review};state.receipts.push(receipt);
+  const receipt={schema_version:2 as const,operation_id:input.derivation.operation_id,command_identity:identity,revision:state.revision,document_revision:state.document.revision,current_stage:"rough_cut" as const,phase:"awaiting_review" as const,pending_review:review};state.receipts.push(receipt);
   await this.options.authority.verifyDerivation(input.derivation,state,signal);signal.throwIfAborted();
   if(!await this.options.sessions.save(creationStateSchema.parse(state),input.expected_revision))throw new CreationSessionError("REVISION_CONFLICT");
   return receipt;

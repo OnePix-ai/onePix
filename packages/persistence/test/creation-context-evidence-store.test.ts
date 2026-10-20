@@ -16,7 +16,7 @@ it.each(["admission","initialization"] as const)("preserves incompatible %s cont
  const root=await mkdtemp(join(tmpdir(),"creator-context-evidence-"));
  try {
   const value=kind==="admission"?admission():initialization();
-  const namespace=kind==="admission"?"creation-admissions-v1":"creation-initializations-v1";
+  const namespace=kind==="admission"?"creation-admissions-v2":"creation-initializations-v2";
   const id=kind==="admission"?value.operation_id:task;
   const old={...value,resources:[{id:"old",kind:"skill",version:"1",digest:"a".repeat(64)}]};
   await writeAgentRecord(root,namespace,id,old);

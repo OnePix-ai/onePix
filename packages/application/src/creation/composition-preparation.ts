@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { creationDocumentSchema, resourceRefSchema, resourceScopeSchema, sha256Schema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
+import { videoCreationDocumentSchema, resourceRefSchema, resourceScopeSchema, sha256Schema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 import { compositionRequestSchema } from "./composition-contracts.js";
 import { compositionExecutionIntentSchema } from "./composition-execution-contracts.js";
 
@@ -8,12 +8,12 @@ const choices = compositionRequestSchema.pick({ variant: true, styles: true, ori
 /** Private host choices, established before the original request; this is not authorization. */
 export const compositionPreparationRequestSchema = choices.extend({
   schema_version: z.literal(1), id, task_id: taskIdSchema, task_session_id: taskSessionIdSchema,
-  operation_id: id, scope: resourceScopeSchema, document: creationDocumentSchema,
+  operation_id: id, scope: resourceScopeSchema, document: videoCreationDocumentSchema,
 }).strict();
 export const compositionOriginSchema = z.object({
   schema_version: z.literal(1), kind: z.literal("creation.compose.origin"),
   task_id: taskIdSchema, task_session_id: taskSessionIdSchema, operation_id: id, scope: resourceScopeSchema,
-  work: z.object({ id: creationDocumentSchema.shape.id, revision: z.number().int().safe().nonnegative(), digest: sha256Schema }).strict(),
+  work: z.object({ id: videoCreationDocumentSchema.shape.id, revision: z.number().int().safe().nonnegative(), digest: sha256Schema }).strict(),
   pipeline: z.object({ id: z.literal("creation.compose"), version: z.literal("1.0.0") }).strict(),
   intent: compositionExecutionIntentSchema.refine(value => value.owner.kind === "creation"),
 }).strict();

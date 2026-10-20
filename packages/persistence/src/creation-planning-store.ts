@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { creationPlanningAttemptSchema, creationPlanningBindingSchema, type CreationPlanningAttemptV1, type CreationPlanningBindingV1, type CreationPlanningStore } from "@onepix/agent-contracts";
+import { creationPlanningAttemptSchema, creationPlanningBindingSchema, type CreationPlanningAttemptV2, type CreationPlanningBindingV2, type CreationPlanningStore } from "@onepix/agent-contracts";
 import { canonicalAgentJson, listAgentRecords, readAgentRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
-const namespace = "creation-planning-v1";
+const namespace = "creation-planning-v2";
 const key = (kind: string, id: string) => `${kind}_${createHash("sha256").update(id).digest("hex")}`;
 /** Immutable pre-call origin and original result; no current-plan or conversation authority. */
 export class FileCreationPlanningStore implements CreationPlanningStore {
@@ -57,11 +57,11 @@ export class FileCreationPlanningStore implements CreationPlanningStore {
       return value;
     });
   }
-  saveAttempt(raw: CreationPlanningAttemptV1) {
+  saveAttempt(raw: CreationPlanningAttemptV2) {
     const value = creationPlanningAttemptSchema.parse(raw);
     return this.save(key("attempt", value.operation_id), value, () => this.getAttempt(value.operation_id));
   }
-  async saveBinding(raw: CreationPlanningBindingV1) {
+  async saveBinding(raw: CreationPlanningBindingV2) {
     const value = creationPlanningBindingSchema.parse(raw);
     const attempt = await this.getAttempt(value.attempt.operation_id);
     if (!attempt || canonicalAgentJson(attempt) !== canonicalAgentJson(value.attempt)) throw Error("planning_origin_mismatch");

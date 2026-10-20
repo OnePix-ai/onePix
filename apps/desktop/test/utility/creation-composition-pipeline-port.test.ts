@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { mkdtemp, rm, readFile, writeFile, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -62,7 +63,7 @@ async function integrationFixture(approved = false, styled = false, unstyledReci
     const budget = { max_calls: 1, max_cost_microunits: 0 };
     const source = plan ? { kind: "approved_plan", plan_revision: 2, approval_id: "approval1", approved_at: clock.now().toISOString(), bundle: agentPlanBundleSchema.parse({ schema_version: 1, agent_session_id: `agt_${"a".repeat(32)}`, plan_id: `pln_${"f".repeat(32)}`, bundle_digest: compositionDigest(request), citations: [], context_digest: "a".repeat(64), execution_request: request, model_digest: "b".repeat(64), prompt_digest: "c".repeat(64), registry_digest: "d".repeat(64), skill_set_digest: "e".repeat(64), skill: { id: "script-to-video", version: "1.0.0" }, status: "awaiting_approval", plan: { schema_version: 1, approval_points: [], budget: { max_approval_points: 1, max_cost_microunits: 0, max_time_ms: 120000, max_tool_calls: 1 }, capability_requirements: [], constraints: {}, estimates: { approval_points: 0, cost_microunits: 0, time_ms: 100, tool_calls: 1 }, max_steps: 1, pipeline: { id: request.pipeline_id, version: request.pipeline_version }, steps: [{ id: "compose", description: "Compose admitted work", stage: "post_production", tools: [{ id: "composition.execute", version: "1.0.0" }], version: "1.0.0" }], target_artifacts: [{ kind: "video", path: "media/final.mp4" }] } }) } : { kind: "direct" };
     const input = { operation_id, task_id, task_session_id, scope: "global" as const, input_revision: document.revision, document, resource_catalog_revision: 0, request, resources: [], models: [], budget, estimated_cost: { kind: "known" as const, microunits: 0 } };
-    const admission = creationAdmissionSchema.parse({ ...input, schema_version: 1, source, identity_digest: compositionDigest(plan ? { ...input, source } : { kind: "direct", ...input }), input_digest: compositionDigest(request), intent_journal_revision: null, admitted_at: clock.now().toISOString() });
+    const admission = creationAdmissionSchema.parse({ ...input, schema_version: 2, source, identity_digest: compositionDigest(plan ? { ...input, source } : { kind: "direct", ...input }), input_digest: compositionDigest(request), intent_journal_revision: null, admitted_at: clock.now().toISOString() });
     await admissions.save(admission);
     await new CreationSessionService({ store: sessions, clock }).create({ task_session_id, scope: "global", document, resource_catalog_revision: 0, execution_policy: plan ? { schema_version: 1, mode: "plan_review", approved_plan_revision: 2 } : { schema_version: 1, mode: "direct", submitted_input_revision: document.revision } });
     const operations = new CreationOperationService({ store: sessions, clock, authorization: { resolve: async () => ({ scope: "global", capabilities: [request.pipeline_id], ...creationAdmissionAuthorization(admission) }) }, port: { id: "desktop_pipeline", supports_idempotency_lookup: false, submit: async () => { throw Error("No provider calls"); }, lookup: async () => undefined } });
@@ -277,7 +278,7 @@ it.each(["foreign-task", "changed-parent", "changed-work", "cancelled-run"])("re
       const { schema_version: _v, source, input_digest: _input, identity_digest: _identity, admitted_at: _at, intent_journal_revision: _journal, ...input } = changed;
       changed.identity_digest = compositionDigest({ kind: "direct", ...input });
     }
-    await writeAgentRecord(f.root, "creation-admissions-v1", parent.admission.operation_id, changed);
+    await writeAgentRecord(f.root, "creation-admissions-v2", parent.admission.operation_id, changed);
   }
   await expect(f.build().reconcile(request, signal())).rejects.toThrow();
   expect(f.observations).toMatchObject({ probes: 0, videos: 0, thumbnails: 0 });
@@ -349,8 +350,8 @@ it.each(["current-styled", "v1-styled", "approved-unstyled", "reused-source"] as
  expect(await journals.lookup(request.input.intent)).toEqual(beforeJournal);
  await expect(f.initializer().original(run)).rejects.toThrow();
  const {adoptCompletedVideo}=await import("../../src/utility/task-session/creation-output.js");
- const adopted=adoptCompletedVideo(parent.admission.document,output.final_video,output.probe);
- expect(adopted.shots).toEqual(parent.admission.document.shots);expect(adopted.timeline).toEqual(parent.admission.document.timeline);expect(adopted.audio_tracks).toEqual(parent.admission.document.audio_tracks);
+ const adopted=adoptCompletedVideo(requireVideoCreationDocument(parent.admission.document),output.final_video,output.probe);
+ expect(requireVideoCreationDocument(adopted).shots).toEqual(requireVideoCreationDocument(parent.admission.document).shots);expect(requireVideoCreationDocument(adopted).timeline).toEqual(requireVideoCreationDocument(parent.admission.document).timeline);expect(requireVideoCreationDocument(adopted).audio_tracks).toEqual(requireVideoCreationDocument(parent.admission.document).audio_tracks);
  const events=new FsEventStore(f.tasksRoot);
  await events.append(f.request.task_id,{kind:"pipeline",event:{schema_version:1,sequence:0,type:"pipeline.completed",timestamp:clock.now().toISOString(),output}});
  const entry=()=>new DesktopCreationEntry({root:f.root,clock,metadata:new FileTaskSessionStore(f.root),workspaces:f.workspaces,tasks:f.tasks,artifacts:f.artifacts,events,composition:completed(),snapshots:{retainForTasks:async()=>forbidden()},kernel:{startWithAcceptance:()=>forbidden(),cancel:async()=>forbidden()}});
@@ -375,8 +376,8 @@ it.each(["current-styled", "v1-styled", "approved-unstyled", "reused-source"] as
  await f.tasks.saveRun({...run,created_at:"2026-09-08T00:00:01.000Z"});
  await expect(completed().verify(parent.admission,output,signal())).rejects.toThrow();await f.tasks.saveRun(run);
  const {writeAgentRecord,recordFileName}=await import("../../../../packages/persistence/src/agent-record-file.js");
- await writeAgentRecord(f.root,"creation-admissions-v1",parent.admission.operation_id,{...parent.admission,admitted_at:"2026-09-08T00:00:01.000Z"});
- await expect(completed().verify(parent.admission,output,signal())).rejects.toThrow();await writeAgentRecord(f.root,"creation-admissions-v1",parent.admission.operation_id,parent.admission);
+ await writeAgentRecord(f.root,"creation-admissions-v2",parent.admission.operation_id,{...parent.admission,admitted_at:"2026-09-08T00:00:01.000Z"});
+ await expect(completed().verify(parent.admission,output,signal())).rejects.toThrow();await writeAgentRecord(f.root,"creation-admissions-v2",parent.admission.operation_id,parent.admission);
  const preparation=await f.create().get(f.request.id);
  await writeAgentRecord(f.root,"composition-preparations-v1",f.request.id,{...preparation.preparation,variant:{...preparation.preparation.variant,revision:77}});
  await expect(completed().verify(parent.admission,output,signal())).rejects.toThrow();await writeAgentRecord(f.root,"composition-preparations-v1",f.request.id,preparation.preparation);
@@ -400,7 +401,7 @@ it.each(["current-styled", "v1-styled", "approved-unstyled", "reused-source"] as
  await writeFile(workspacePath,JSON.stringify({...JSON.parse(workspaceBytes.toString()),project_id:`project_${"p".repeat(26)}`}));
  await expect(completed().verify(parent.admission,output,signal())).rejects.toThrow();await writeFile(workspacePath,workspaceBytes);
  const journal=new FileCreationJournalStore(f.root),head=await journal.readHead(parent.admission.task_session_id);
- await journal.append({schema_version:1,task_session_id:parent.admission.task_session_id,event_id:`control_${compositionDigest(`cancel_${compositionDigest(f.request.task_id).slice(0,40)}`)}`,sequence:head?.event_count??0,timestamp:clock.now().toISOString(),stage:"brief",document_revision:parent.admission.document.revision,payload:{type:"control.notice",text:"cancel"}},head?.revision??null);
+ await journal.append({schema_version:2,task_session_id:parent.admission.task_session_id,event_id:`control_${compositionDigest(`cancel_${compositionDigest(f.request.task_id).slice(0,40)}`)}`,sequence:head?.event_count??0,timestamp:clock.now().toISOString(),stage:"brief",document_revision:parent.admission.document.revision,payload:{type:"control.notice",text:"cancel"}},head?.revision??null);
  // A real cancellation request cannot erase a completed publication or reopen its effect.
  const completedState=(await f.sessions.get(parent.admission.task_session_id))!;
  const cancelled=await parent.operations.cancel({task_session_id:parent.admission.task_session_id,operation_id:parent.admission.operation_id,expected_revision:completedState.revision});

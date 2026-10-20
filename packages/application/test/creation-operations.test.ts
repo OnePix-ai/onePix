@@ -2,7 +2,7 @@ import { mkdtemp, rm, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { creationDocumentSchema,resourceRefSchema } from "@onepix/domain";
+import { videoCreationDocumentSchema,resourceRefSchema } from "@onepix/domain";
 import { CreationSessionService } from "../src/creation/session-service.js";
 import { CreationOperationService, type CreationOperationAuthorization, type CreationOperationPort } from "../src/creation/operation-service.js";
 import { FileCreationSessionStore } from "../../persistence/src/creation-session-store.js";
@@ -110,7 +110,7 @@ async function setup(options: Partial<CreationOperationPort> = {}) {
   await sessions.create({
     task_session_id: id,
     scope: "global",
-    document: creationDocumentSchema.parse(creationFixture()),
+    document: videoCreationDocumentSchema.parse(creationFixture()),
     execution_policy: {
       schema_version: 1,
       mode: "interactive"

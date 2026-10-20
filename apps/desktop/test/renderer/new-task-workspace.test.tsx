@@ -1253,7 +1253,7 @@ describe("scopedOnePixApi", () => {
       document_revision: 0,
       phase: "working" as const,
       recoverable_status: { code: "ready_to_continue" as const, label: "Ready to continue" as const },
-      schema_version: 1 as const,
+      schema_version: 2 as const,
       task_session_id: `task_session_${"m".repeat(26)}`,
     } },
   ])("does not overwrite an externally changed manual edit baseline: %j", async (change) => {

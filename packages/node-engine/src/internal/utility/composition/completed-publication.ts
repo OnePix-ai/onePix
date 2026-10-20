@@ -1,9 +1,10 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { resolveCreationWorkspaceArtifact } from "../task-session/creation-source-adoption.js";
 import { historicalScenePolicy } from "./historical-scene-policy.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, compositionAdmissionSchema, compositionOriginSchema, compositionPreparedScenesSchema, compositionRequestSchema, type CreationCompositionAdmission, type CompositionExecutionBinding } from "@onepix/application";
-import { creationAdmissionSchema, type CreationAdmissionV1 } from "@onepix/agent-contracts";
+import { creationAdmissionSchema, type CreationAdmissionV2 } from "@onepix/agent-contracts";
 import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionRefSchema,resourceAttachmentRefSchema, sha256Schema, templateBundleRefSchema, type ResourceRef } from "@onepix/domain";
 import { compositionSceneSchema, compositionSourceEvidenceSchema, compositionTextMeasurementSchema, renderRequestSchema, renderTextMeasurementsSchema } from "@onepix/media";
 import { FsArtifactStore, FileCreationSessionStore, FileCreationResearchStore, FileCompositionExecutionStore, FileCompositionPreparationStore, FileCreationCompositionStore, FileStyleRenderAttemptStore, FsTaskStore, type TaskResourceStore } from "@onepix/persistence";
@@ -53,13 +54,13 @@ export class DesktopCompletedCompositionPublication {
     if (resolved.mediaType !== "application/json" || resolved.bytes.length !== resolved.size || hashBytes(resolved.bytes) !== ref.digest) throw Error("Completed composition JSON bytes differ");
     signal.throwIfAborted(); return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(resolved.bytes)) as unknown;
   }
-  async #owner(parent: CreationAdmissionV1, signal: AbortSignal) {
+  async #owner(parent: CreationAdmissionV2, signal: AbortSignal) {
     signal.throwIfAborted(); const run = await this.#tasks.loadRun(parent.task_id);
     if (!run) throw Error("Completed composition original run missing");
     const original = await this.#initializer.completedOriginal(run);
     requireSame(original.admission, parent, "original parent"); signal.throwIfAborted(); return original;
   }
-  private async readVerified(rawParent: CreationAdmissionV1, rawOutput: unknown, signal: AbortSignal) {
+  private async readVerified(rawParent: CreationAdmissionV2, rawOutput: unknown, signal: AbortSignal) {
     const parent = creationAdmissionSchema.parse(rawParent), output = creationCompositionOutputSchema.parse(rawOutput);
     const original = await this.#owner(parent, signal), input = creationCompositionInputSchema.parse(original.request.input);
     const { preparation, input: preparedInput } = await this.#preparation.get(input.intent.owner.admission_id);
@@ -70,7 +71,7 @@ export class DesktopCompletedCompositionPublication {
     requireSame(child.request, compositionRequestSchema.parse({ schema_version: 1, id: preparation.id, parent_operation_id: parent.operation_id, expected_parent_digest: compositionDigest(parent), task_session_id: parent.task_session_id,
       work: { kind: "existing", revision: parent.document.revision }, variant: preparation.variant, styles: preparation.styles, origins: preparation.origins }), "original child request");
     requireSame(child.parent, { operation_id: parent.operation_id, admission_digest: compositionDigest(parent), identity_digest: parent.identity_digest, input_digest: parent.input_digest, document_revision: parent.document.revision, run_created_at: original.run.created_at, pipeline_id: original.run.pipeline_id, pipeline_version: original.run.pipeline_version }, "original child parent");
-    requireSame([child.task_id, child.task_session_id, child.scope, child.document, child.document_digest, child.output, child.variant, child.styles], [parent.task_id, parent.task_session_id, original.scope, parent.document, compositionDigest(parent.document), parent.document.brief.output, preparation.variant, preparation.styles], "original work and pins");
+    requireSame([child.task_id, child.task_session_id, child.scope, child.document, child.document_digest, child.output, child.variant, child.styles], [parent.task_id, parent.task_session_id, original.scope, parent.document, compositionDigest(parent.document), requireVideoCreationDocument(parent.document).brief.output, preparation.variant, preparation.styles], "original work and pins");
     const journal = await this.#executions.lookup(input.intent); if (!journal) throw Error("Completed composition original execution missing");
     const binding = journal.binding;
     const { path, ...intended } = child.output_artifact;
@@ -105,9 +106,9 @@ export class DesktopCompletedCompositionPublication {
     requireSame(await this.#tasks.loadMetadata(parent.task_id), metadata, "metadata after verification");
     signal.throwIfAborted(); return {owner:child,publication:verified,output:expected};
   }
-  async verify(parent:CreationAdmissionV1,output:unknown,signal:AbortSignal){return (await this.readVerified(parent,output,signal)).output;}
+  async verify(parent:CreationAdmissionV2,output:unknown,signal:AbortSignal){return (await this.readVerified(parent,output,signal)).output;}
   /** Report data is read from the same fully checked historical publication, never fresh preparation. */
-  async readQualityPublication(parent:CreationAdmissionV1,signal:AbortSignal){
+  async readQualityPublication(parent:CreationAdmissionV2,signal:AbortSignal){
     const metadata=await this.#tasks.loadMetadata(parent.task_id);
     if(!metadata||metadata.status!=="completed")throw Error("quality_composition_original_missing");
     const {owner,publication}=await this.readVerified(parent,metadata.result,signal);return {owner,publication};

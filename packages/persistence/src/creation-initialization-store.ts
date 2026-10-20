@@ -1,7 +1,7 @@
 import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
-import { creationInitializationSchema, type CreationInitializationV1, type CreationInitializationStore } from "@onepix/agent-contracts";
+import { creationInitializationSchema, type CreationInitializationV2, type CreationInitializationStore } from "@onepix/agent-contracts";
 import { canonicalAgentJson, writeAgentRecord, withAgentRecordLease } from "./agent-record-file.js";
-const namespace = "creation-initializations-v1";
+const namespace = "creation-initializations-v2";
 export class FileCreationInitializationStore implements CreationInitializationStore {
   readonly root: string;
   constructor(root: string) {
@@ -10,7 +10,7 @@ export class FileCreationInitializationStore implements CreationInitializationSt
   get(id: string) {
     return readCreationContextEvidence(this.root, namespace, id, value => creationInitializationSchema.parse(value), value => value.task_session_id);
   }
-  async save(raw: CreationInitializationV1) {
+  async save(raw: CreationInitializationV2) {
     const value = creationInitializationSchema.parse(raw);
     return withAgentRecordLease(this.root, namespace, value.task_session_id, async () => {
       const previous = await this.get(value.task_session_id);

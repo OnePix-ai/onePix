@@ -1,5 +1,5 @@
 import type { CreationCompositionAdmission } from "@onepix/application";
-import type { CreationDocumentV1 } from "@onepix/domain";
+import type { VideoCreationDocumentV2 } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
 import { mediaLimits } from "@onepix/media";
 import { compositionDigest } from "../media/creation-composition-authority.js";
@@ -8,7 +8,7 @@ import { creationSceneBudget, creationSceneText } from "../media/creation-scene-
 // Read-only evidence vocabulary. No caller can select this policy for new execution.
 // These exact values were hashed by the original producing owner.
 const historicalPolicy = Object.freeze({ id: "creation-style-v1", title: "first_visual_shot", layout: "automatic" });
-function historicalText(document: CreationDocumentV1, shot: CreationDocumentV1["shots"][number]) {
+function historicalText(document: VideoCreationDocumentV2, shot: VideoCreationDocumentV2["shots"][number]) {
   const first = [...document.timeline.clips].sort((a, b) => a.start_frame - b.start_frame)[0];
   const title = (first?.shot_id === shot.id ? document.brief.title : "") || null;
   const caption = shot.caption || null;

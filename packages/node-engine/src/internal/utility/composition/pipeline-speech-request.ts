@@ -2,11 +2,11 @@ import {projectWorkflowReferences} from "./workflow-reference-projection.js";
 import {resourceRefSchema,type ArtifactRef} from "@onepix/domain";
 import {z} from "zod";
 import {canonicalCreationValue,capabilitySelectionSchema,productionPhaseResultSchema,type ContinuityGenerationSource,type ProductionPlan} from "@onepix/application";
-import {lockedNarrationShotIds,type CreationDocumentV1,type PipelineCheckpointV1} from "@onepix/domain";
+import {lockedNarrationShotIds,type VideoCreationDocumentV2,type PipelineCheckpointV1} from "@onepix/domain";
 import {speechConfigurationSchema,type SpeechConfiguration} from "@onepix/model-ports";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 interface SpeechAuthority {
- task_id:string;pipeline_id:"standard"|"asset-based";original:CreationDocumentV1;plan:ProductionPlan;checkpoint:PipelineCheckpointV1;request:unknown;
+ task_id:string;pipeline_id:"standard"|"asset-based";original:VideoCreationDocumentV2;plan:ProductionPlan;checkpoint:PipelineCheckpointV1;request:unknown;
  configuration?:SpeechConfiguration|undefined;
  workflow_reference_inputs?:import("@onepix/model-ports").WorkflowReferenceInputs|undefined;
  verifySource:(proof:ContinuityGenerationSource,signal:AbortSignal)=>Promise<void>;

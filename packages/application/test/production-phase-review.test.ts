@@ -1,13 +1,14 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {createHash} from "node:crypto";
 import { expect,it } from "vitest";
 import * as app from "../src/creation/index.js";
 import { creationFixture } from "./creation-fixture.js";
-import type { CreationDocumentV1 } from "@onepix/domain";
+import type { VideoCreationDocumentV2 } from "@onepix/domain";
 
 const now="2026-10-01T00:00:00.000Z",id=`task_session_${"a".repeat(26)}`,digest="a".repeat(64);
 async function setup(mode:"interactive"|"direct"="interactive"){
- let state:app.CreationStateV1|undefined;const documents=new Map<number,CreationDocumentV1>();
- const store:app.CreationSessionStore={get:async()=>state&&structuredClone(state),getDocument:async(_,revision)=>documents.get(revision),save:async(next,expected)=>{if((state?.revision??null)!==expected)return false;state=app.creationStateSchema.parse(next);documents.set(next.document.revision,structuredClone(next.document));return true;}};
+ let state:app.CreationStateV2|undefined;const documents=new Map<number,VideoCreationDocumentV2>();
+ const store:app.CreationSessionStore={get:async()=>state&&structuredClone(state),getDocument:async(_,revision)=>documents.get(revision),save:async(next,expected)=>{if((state?.revision??null)!==expected)return false;state=app.creationStateSchema.parse(next);documents.set(next.document.revision,requireVideoCreationDocument(structuredClone(next.document)));return true;}};
  const sessions=new app.CreationSessionService({store,clock:{now:()=>new Date(now)}});
  await sessions.create({task_session_id:id,scope:"global",document:creationFixture(),execution_policy:mode==="direct"?{schema_version:1,mode,submitted_input_revision:0}:{schema_version:1,mode},resource_catalog_revision:0});
  const initial=(await store.get(id))!;initial.operations.push({id:"original",capability:"standard",status:"running",outcome:{status:"running"},stage:"brief",document_revision:0,input_revision:0,input_digest:digest,provider_id:"desktop_pipeline",resource_versions:initial.document.resource_bindings,estimated_cost:{kind:"unknown"},authorization:{input_revision:0,approved_plan_revision:null,max_calls:10,max_cost_microunits:100},created_at:now,updated_at:now,dispatched_at:now});initial.revision++;await store.save(initial,0);
@@ -53,7 +54,7 @@ it("retains one exact effective projection before provider effects and rejects a
  expect((await h.get())!.production_phase).toHaveProperty("production",plan);
  expect(await api.sealProduction(input,new AbortController().signal)).toEqual(plan);
  await expect(api.sealProduction({...input,plan:{...plan,feedback_event_ids:["different"]}},new AbortController().signal)).rejects.toThrow(/conflict/u);
- const changed=(await h.get())!;const previous=changed.revision;changed.revision++;changed.document.revision++;changed.document.shots[0]!.intent="Unconfirmed changed work";await h.store.save(changed,previous);
+ const changed=(await h.get())!;const previous=changed.revision;changed.revision++;changed.document.revision++;requireVideoCreationDocument(changed.document).shots[0]!.intent="Unconfirmed changed work";await h.store.save(changed,previous);
  await expect(api.sealProduction(input,new AbortController().signal)).rejects.toThrow(/current_work/u);
 });
 
@@ -64,7 +65,7 @@ it("publishes two authenticated local feedback derivations and confirms the late
  await service.publish({task_session_id:id,expected_revision:1,phase:h.phase,document:h.document,summary:"Original",artifacts:[]} as Parameters<typeof service.publish>[0],new AbortController().signal);
  const api=service as unknown as {derive:(input:unknown,signal:AbortSignal)=>Promise<unknown>};expect(api.derive).toBeTypeOf("function");
  for(let round=1;round<=2;round++){
-  const before=(await h.get())!,document=structuredClone(before.document);document.revision++;document.shots[2]!.intent=`User correction ${round}`;
+  const before=(await h.get())!,document=structuredClone(before.document);document.revision++;requireVideoCreationDocument(document).shots[2]!.intent=`User correction ${round}`;
   const request={task_session_id:id,expected_revision:before.revision,phase:h.phase,document,summary:`Round ${round}`,artifacts:[],derivation:{schema_version:1,operation_id:`feedback_${round}`,feedback_event_id:`user_${round}`,binding_digest:digest,from:{revision:before.document.revision,digest},to:{revision:document.revision,digest},owner:{id:`variant_${round}`,digest}}};
   await api.derive(request,new AbortController().signal);const after=(await h.get())!;
   expect(after.operations[0]!.status).toBe("running");expect(after.session.pending_review!.document_revision).toBe(document.revision);
@@ -93,7 +94,7 @@ for(const mode of ["direct","interactive"] as const)it(`adopts only the authenti
  await service.sealProduction({task_session_id:id,expected_revision:(await h.get())!.revision,plan},new AbortController().signal);
  const state=(await h.get())!,previous=state.revision;state.operations[0]!.status="succeeded";state.operations[0]!.outcome={status:"succeeded",artifacts:[state.document.artifacts[0]!.content as import("@onepix/domain").ArtifactRef]};state.revision++;await h.store.save(state,previous);
  const request={task_session_id:id,expected_revision:state.revision,operation_id:"final_adoption",pipeline_operation_id:"original",document:{...state.document,revision:2}};
- const adopt=h.sessions.adoptCompletedDocument.bind(h.sessions) as (input:typeof request,beforeCommit?:()=>Promise<void>,verifyPhase?:(state:app.CreationStateV1,operation:app.CreationOperationV1)=>Promise<app.ProductionPlan>)=>Promise<unknown>;
+ const adopt=h.sessions.adoptCompletedDocument.bind(h.sessions) as (input:typeof request,beforeCommit?:()=>Promise<void>,verifyPhase?:(state:app.CreationStateV2,operation:app.CreationOperationV1)=>Promise<app.ProductionPlan>)=>Promise<unknown>;
  await expect(adopt(request)).rejects.toMatchObject({code:"INVALID_STATE"});
  await expect(adopt(request,undefined,async()=>({...plan,work:{...plan.work,digest:"f".repeat(64)}}))).rejects.toMatchObject({code:"INVALID_STATE"});
  let verified=0;await adopt(request,undefined,async(current,operation)=>{verified++;expect(current.document).toEqual(plan.document);expect(operation.document_revision).toBe(0);return plan;});

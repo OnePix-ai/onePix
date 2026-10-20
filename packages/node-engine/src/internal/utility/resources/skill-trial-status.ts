@@ -4,7 +4,7 @@ import { sameResourceRevision, sameResourceScope } from "@onepix/domain";
 import { resourceMutationOutcomeSchema, resourceToolResultSchema, type SkillResourceBody } from "@onepix/library-management";
 import { FileCreationJournalStore, FileCreationSessionStore, FileCreationModelPinStore, type SkillEvaluationTrialAdmission, type FileResourceOwnerRepository } from "@onepix/persistence";
 import { z } from "zod";
-import { reduceCreationJournal, type CreationJournalHeadV1 } from "@onepix/agent-contracts";
+import { reduceCreationJournal, type CreationJournalHeadV2 } from "@onepix/agent-contracts";
 import { creationModelIdentitySchema } from "../agent/runtime-factory.js";
 type Sources = {readonly repositories:{readonly skill:Pick<FileResourceOwnerRepository<SkillResourceBody>,"get"|"readValidationIssues">}};
 const proveOutput=z.object({schema_version:z.literal(1),trial_id:skillTrialStatusSchema.shape.trial_id,state:z.enum(["passed","pending","failed"]),issues:z.array(z.string()).max(32),proof_digest:z.string().regex(/^[a-f0-9]{64}$/u).nullable()}).strict();
@@ -23,7 +23,7 @@ export async function readSkillTrialStatus({root,sources,access,trial,now,journa
  const pin=await new FileCreationModelPinStore({root,modelSchema:creationModelIdentitySchema}).get({task_session_id:trial.task_session_id,continuation_id:trial.continuation_id,original_owner_digest:trial.original_owner_digest});
  if(!pin||pin.model.model_digest!==trial.model_digest)throw Error("skill_trial_status_original_model_missing");
       const current=unwrapResource(await sources.repositories.skill.get(access,{kind:"skill",id:trial.candidate_ref.id,scope:trial.candidate_ref.scope}));
-      const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];
+      const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];
       await journal.visit(trial.task_session_id,event=>events.push(event));
       const byId=new Map(events.map(event=>[event.event_id,event]));
       const trialAction=byId.get(trial.action_event_id);
@@ -68,7 +68,7 @@ export async function readSkillTrialStatus({root,sources,access,trial,now,journa
         if(request?.payload.type!=="model.request"||!request.payload.applied_resources.some(page=>page.trial_id===trial.trial_id&&sameResourceRevision(page.ref,trial.candidate_ref)&&page.page_digest===trial.page_digest))continue;
         if(evidence.length<16)evidence.push({action_event_id:action.event_id,command:tool,status});
       }
-      const head=events.reduce<CreationJournalHeadV1|undefined>((head,event)=>reduceCreationJournal(head,event),undefined);
+      const head=events.reduce<CreationJournalHeadV2|undefined>((head,event)=>reduceCreationJournal(head,event),undefined);
       const passed=validation==="passed";
       const failed=validation==="failed";
       const superseded=!current||!sameResourceRevision(current.state.ref,trial.candidate_ref)||current.state.status.lifecycle!=="live";

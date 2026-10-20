@@ -125,7 +125,7 @@ describe("task session desktop contracts", () => {
           code: "ready_to_continue",
           label: "Ready to continue",
         },
-        schema_version: 1,
+        schema_version: 2,
         task_session_id: taskSessionId,
       },
       kind: "manual",

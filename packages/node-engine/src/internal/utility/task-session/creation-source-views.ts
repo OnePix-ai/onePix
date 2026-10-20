@@ -1,11 +1,11 @@
 import {createHash} from "node:crypto";
-import {canonicalCreationValue,creationSourceAffectedShots,creationSourceAdoptionOriginSchema,type ArtifactStore,type CreationStateV1} from "@onepix/application";
+import {canonicalCreationValue,creationSourceAffectedShots,creationSourceAdoptionOriginSchema,type ArtifactStore,type CreationStateV2} from "@onepix/application";
 import {FileCreationSourceAdoptionStore,FileWorkspaceOwnerStore} from "@onepix/persistence";
-import type {CreationJournalEventV1} from "@onepix/agent-contracts";
+import type {CreationJournalEventV2} from "@onepix/agent-contracts";
 import type {TaskSessionDetailViewV1} from "@onepix/contracts";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 /** Disposable index of saved source evidence. It performs no external source reads or publication. */
-export async function creationSourceViews(root:string,state:CreationStateV1,events:readonly CreationJournalEventV1[],artifacts:Pick<ArtifactStore,"get">){
+export async function creationSourceViews(root:string,state:CreationStateV2,events:readonly CreationJournalEventV2[],artifacts:Pick<ArtifactStore,"get">){
  const owner=await new FileWorkspaceOwnerStore(root).get(state.session.task_session_id);
  if(!owner||owner.revoked)return {links:[],truncated:false};
  const candidates=new Map<string,{receipt_digest:string;path:string}>();

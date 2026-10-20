@@ -21,12 +21,12 @@ it.each(["acquire", "prepare", "commit"] as const)("attributes a native storage 
     waitForClose: async () => ({ code: 0, signal: null }) }));
   const port = new NativeAgentRecordLeasePort({ resolveForClient: async () => ({}), launchForClient: launch });
   const root = await realpath(await mkdtemp(join(tmpdir(), "record-failure-phase-")));
-  const path = join(root, "creation-journals-v1"); await mkdir(path);
+  const path = join(root, "creation-journals-v2"); await mkdir(path);
   const metadata = await stat(path), originalHandle = await open(path);
   let guard: Awaited<ReturnType<typeof port.acquire>> | undefined;
   try {
     const operation = async () => {
-      guard = await port.acquire({ root, namespace: "creation-journals-v1", originalHandle,
+      guard = await port.acquire({ root, namespace: "creation-journals-v2", originalHandle,
         directory: { dev: metadata.dev, ino: metadata.ino, realPath: path } });
       await guard.write({ name: `r${"a".repeat(58)}.json`, bytes: Buffer.from("{}"), createOnly: true });
     };
@@ -56,12 +56,12 @@ it("joins the same original helper close for repeated record lease close calls",
       waitForExit: () => exited.promise, waitForClose: () => closing.promise }),
   });
   const root = await realpath(await mkdtemp(join(tmpdir(), "record-close-")));
-  const path = join(root, "creation-journals-v1");
+  const path = join(root, "creation-journals-v2");
   await mkdir(path);
   const metadata = await stat(path);
   const originalHandle = await open(path);
   try {
-    const guard = await port.acquire({ root, namespace: "creation-journals-v1", originalHandle,
+    const guard = await port.acquire({ root, namespace: "creation-journals-v2", originalHandle,
       directory: { dev: metadata.dev, ino: metadata.ino, realPath: path } });
     let settled = false;
     const first = guard.close(), second = guard.close();
@@ -92,12 +92,12 @@ it("settles a native spawn failure without an unhandled exit rejection or a comm
       waitForClose: async () => ({ code: -1, signal: null }) }),
   });
   const root = await realpath(await mkdtemp(join(tmpdir(), "record-start-failure-")));
-  const path = join(root, "creation-journals-v1");
+  const path = join(root, "creation-journals-v2");
   await mkdir(path);
   const metadata = await stat(path);
   const originalHandle = await open(path);
   try {
-    await expect(port.acquire({ root, namespace: "creation-journals-v1", originalHandle,
+    await expect(port.acquire({ root, namespace: "creation-journals-v2", originalHandle,
       directory: { dev: metadata.dev, ino: metadata.ino, realPath: path } })).rejects.toThrow("record_helper_start_failed");
   } finally { await originalHandle.close();
     await rm(root, { recursive: true, force: true }); }

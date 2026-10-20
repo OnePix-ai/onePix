@@ -4,7 +4,7 @@ import {mkdir,mkdtemp} from "node:fs/promises";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
 import {canonicalCreationValue,CreationSessionService} from "@onepix/application";
-import {creationInitializationSchema,creationIntentGrantSchema,creationJournalEventSchema,defaultCreationLocalToolPolicy,reduceCreationJournal,type CreationJournalEventV1,type CreationJournalHeadV1} from "@onepix/agent-contracts";
+import {creationInitializationSchema,creationIntentGrantSchema,creationJournalEventSchema,defaultCreationLocalToolPolicy,reduceCreationJournal,type CreationJournalEventV2,type CreationJournalHeadV2} from "@onepix/agent-contracts";
 import {taskSessionSchema} from "@onepix/domain";
 import {FileCreationAdmissionStore,FileCreationInitializationStore,FileCreationIntentStore,FileCreationJournalStore,FileCreationModelPinStore,FileCreationSessionStore,FileCreationSourceAdoptionStore,FileSkillEvaluationTrialStore,FileTaskSessionStore,FileWorkspaceOperationStore,FileWorkspaceOwnerStore,FsTaskStore,FsTaskWorkspaceStore} from "@onepix/persistence";
 import {WorkspaceAuthority,workspaceActionExpiresAt} from "../../src/main/workspace-authority.js";
@@ -19,7 +19,7 @@ const copy=JSON.parse(readFileSync(new URL("../../../../tests/fixtures/creator-c
 afterEach(()=>vi.restoreAllMocks());
 async function fixture(phase:"working"|"awaiting_review"|"completed"="working",intent=false,withTrial=false,legacy=false) {
  await mkdir(nativeEvidenceRoot(),{recursive:true});const root=await mkdtemp(join(nativeEvidenceRoot(),"workspace-current-authority-"));
- const clock={now:()=>new Date(initialTime)};let state:import("@onepix/application").CreationStateV1|undefined;
+ const clock={now:()=>new Date(initialTime)};let state:import("@onepix/application").CreationStateV2|undefined;
  const sessions=new CreationSessionService({store:{get:async()=>state,getDocument:async()=>state?.document,save:async value=>{state=value;return true;}},clock});
  await sessions.create({task_session_id:id,scope:"global",document:creationFixture(),execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0});
  if(phase==="awaiting_review")await sessions.submitReview({task_session_id:id,operation_id:"review",expected_revision:0,stage:"brief",document_revision:0,artifacts:[],summary:"Review"});else{state!.session.phase=phase;if(phase==="completed")state!.session.current_stage="final";}
@@ -27,7 +27,7 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
  const {active_time:_active,max_model_calls:_models,...legacyPolicy}=defaultCreationLocalToolPolicy.schema_version===2?defaultCreationLocalToolPolicy:{...defaultCreationLocalToolPolicy,active_time:undefined,max_model_calls:undefined};
  const local_tool_policy=legacy?{...legacyPolicy,schema_version:1 as const,max_tool_calls:64}:defaultCreationLocalToolPolicy;
  const initialInput={operation_id:"initial_owner",task_session_id:id,kind:"agent",scope:"global",display_title:metadata.display_title,output_policy:"global",document:state!.document,execution_policy:state!.session.execution_policy,resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:32,max_cost_microunits:0},local_tool_policy};
- const original=creationInitializationSchema.parse({...initialInput,schema_version:1,identity_digest:hash(initialInput),created_at:initialTime});
+ const original=creationInitializationSchema.parse({...initialInput,schema_version:2,identity_digest:hash(initialInput),created_at:initialTime});
  const owner={...copy.owner,session_id:id,task_id:taskId,original_sha256:original.identity_digest,source_operation_id:original.operation_id};
  const rootDescriptor={root_identity:owner.root_identity,revision:owner.root_revision};
  vi.spyOn(FileCreationSessionStore.prototype,"get").mockImplementation(async()=>state);
@@ -37,14 +37,14 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
  vi.spyOn(FileWorkspaceOwnerStore.prototype,"get").mockResolvedValue(owner);
  vi.spyOn(FsTaskWorkspaceStore.prototype,"loadSnapshot").mockResolvedValue({schema_version:1,task_id:taskId,created_at:initialTime,updated_at:initialTime,display_title:metadata.display_title,output_policy:"global"});
  vi.spyOn(FsTaskStore.prototype,"loadMetadata").mockResolvedValue({task_id:taskId,created_at:initialTime,status:"pending",input:{schema_version:1,kind:"creation-workspace",task_session_id:id,original_sha256:original.identity_digest}});
- const events:CreationJournalEventV1[]=[];let head:CreationJournalHeadV1|undefined;let now=Date.parse(initialTime);
- const append=(payload:unknown,time=now,eventId=`e${events.length}`)=>{const event=creationJournalEventSchema.parse({schema_version:1,task_session_id:id,event_id:eventId,sequence:events.length,timestamp:new Date(time).toISOString(),stage:state!.session.current_stage,document_revision:state!.document.revision,payload});head=reduceCreationJournal(head,event);events.push(event);return event;};
+ const events:CreationJournalEventV2[]=[];let head:CreationJournalHeadV2|undefined;let now=Date.parse(initialTime);
+ const append=(payload:unknown,time=now,eventId=`e${events.length}`)=>{const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:eventId,sequence:events.length,timestamp:new Date(time).toISOString(),stage:state!.session.current_stage,document_revision:state!.document.revision,payload});head=reduceCreationJournal(head,event);events.push(event);return event;};
  vi.spyOn(FileCreationJournalStore.prototype,"visit").mockImplementation(async(_id,visit)=>{for(const e of events)visit(structuredClone(e));});
  vi.spyOn(FileCreationJournalStore.prototype,"readHead").mockImplementation(async()=>structuredClone(head));
- let execution=original as typeof original|import("@onepix/agent-contracts").CreationIntentGrantV1;
+ let execution=original as typeof original|import("@onepix/agent-contracts").CreationIntentGrantV2;
  if(intent){
   const input={...initialInput,operation_id:"new_authorized_intent",initial_message:"New authorized round",user_event_id:"intent_user",request_digest:hash("new form request"),original_metadata:metadata,original_owner:{source:"initialization",operation_id:original.operation_id,identity_digest:original.identity_digest},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:32,cost_policy:{kind:"unknown_allowed"}}}};
-  const grant=await new FileCreationIntentStore(root).save(creationIntentGrantSchema.parse({...input,schema_version:1,identity_digest:hash(input),created_at:initialTime}));
+  const grant=await new FileCreationIntentStore(root).save(creationIntentGrantSchema.parse({...input,schema_version:2,identity_digest:hash(input),created_at:initialTime}));
   execution=grant;append({type:"user.message",text:grant.initial_message},now,grant.user_event_id);
   append({type:"control.notice",text:`Creation intent grant: ${execution.operation_id} ${execution.identity_digest}`});
  }
@@ -53,7 +53,7 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
  await new FileCreationModelPinStore({root,modelSchema:creationModelIdentitySchema}).save({schema_version:1,task_session_id:id,continuation_id:"current",original_owner_digest:execution.identity_digest,created_at:initialTime,model:lease.identity});lease.release();
  const commandAction=(tool:string,input:unknown,proofs:unknown[]=[],conversation_id?:string)=>{
   const request=append({type:"model.request",continuation_id:"current",...(conversation_id?{conversation_id}:{}),resource_catalog:catalogFixture(),applied_resources:proofs});
-  const decision=append({type:"model.decision",continuation_id:"current",...(conversation_id?{conversation_id}:{}),request_event_id:request.event_id,decision:{schema_version:1,type:"command",assistant_message:"Read requested state",tool:{id:tool,version:"1.0.0"},input}});
+  const decision=append({type:"model.decision",continuation_id:"current",...(conversation_id?{conversation_id}:{}),request_event_id:request.event_id,decision:{schema_version:2,type:"command",assistant_message:"Read requested state",tool:{id:tool,version:"1.0.0"},input}});
   return append({type:"action.intent",continuation_id:"current",...(conversation_id?{conversation_id}:{}),decision_event_id:decision.event_id,operation_id:`op_${events.length}`});
  };
  let trial:typeof copy.trial|undefined;
@@ -198,7 +198,7 @@ it("keeps UNKNOWN lookup bound to the original activated intent and fixed reserv
 
 
 it.each(["valid","path-denied","path-denied-offline","original-denied","missing-observation","unknown","foreign-operation","foreign-receipt","future-observation","wrong-source-object","wrong-current-trash","history-unavailable","missing-source-identity","unknown-source-identity"] as const)("requires the exact prior successful observation and current native tail with %s evidence",async control=>{
- const transitions:{request:import("../../src/main/workspace-host.js").WorkspaceHostRequest;receipt:import("@onepix/agent-contracts").WorkspaceMutationReceiptV1 & {status:"committed"};operation:import("@onepix/persistence").WorkspaceOperationEvidence;observation:CreationJournalEventV1}[]=[];
+ const transitions:{request:import("../../src/main/workspace-host.js").WorkspaceHostRequest;receipt:import("@onepix/agent-contracts").WorkspaceMutationReceiptV1 & {status:"committed"};operation:import("@onepix/persistence").WorkspaceOperationEvidence;observation:CreationJournalEventV2}[]=[];
  const f=await sourceFixture("refresh",false,async f=>{
    const store=new FileWorkspaceOperationStore(f.root),imported=await store.get("a".repeat(64));if(!imported)throw Error("Original import fixture missing");
    for(const kind of ["move","trash"] as const){
@@ -275,7 +275,7 @@ it.each(["matching","missing-proof","foreign-owner","foreign-receipt","revoked",
   expect(f.head().continuation?.active_action?.event_id).toBe(setupAction.event_id);
   expect(f.head().continuation?.conversation?.active_action?.event_id).toBe(action.event_id);
   expect(f.events.filter(event=>event.payload.type==="action.observation"&&event.payload.action_event_id===setupAction.event_id)).toEqual([expect.objectContaining({payload:expect.objectContaining({status:"unknown",output:receipt})})]);
-  expect(f.events.reduce<CreationJournalHeadV1|undefined>((head,event)=>reduceCreationJournal(head,event),undefined)).toEqual(f.head());
+  expect(f.events.reduce<CreationJournalHeadV2|undefined>((head,event)=>reduceCreationJournal(head,event),undefined)).toEqual(f.head());
   const nativeProof=vi.fn(async()=>{throw Error("Unknown setup must not reach native proof");}),savedProof=vi.fn(async()=>{throw Error("Unknown setup must not reach saved proof");}),ordinaryLookup=vi.fn(async()=>{throw Error("Unknown setup must not reach ordinary lookup");});
   const authority=new WorkspaceAuthority({root:f.root,tasksRoot:join(f.root,"tasks"),files:f.files as never,now:f.now,observeOriginalTrialSetup:nativeProof,readOriginalTrialSetup:savedProof,lookupOriginalMutation:ordinaryLookup});
   const before={head:structuredClone(f.head()),events:structuredClone(f.events),state:structuredClone(f.state),owner:structuredClone(f.owner)};

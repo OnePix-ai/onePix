@@ -38,7 +38,7 @@ async function setup(scope: ResourceScope = globalScope) {
   await metadata.save(taskSessionSchema.parse({ schema_version: 1, task_session_id: sessionId, kind: "agent", phase: "draft", revision: 0, created_at: time, updated_at: time, display_title: "Creator", output_policy: "global", ...(scope.kind === "project" ? { project_id: scope.project_id } : {}), agent_session_ids: [], run_task_ids: [] }), null);
   const initializations = new persistence.FileCreationInitializationStore(root);
   const originalInput = { operation_id: "initialize", task_session_id: sessionId, scope: scope.kind, ...(scope.kind === "project" ? { project_id: scope.project_id } : {}), kind: "agent", display_title: "Creator", output_policy: "global", document: state.document, execution_policy: state.session.execution_policy, resource_catalog_revision: 0, resources: [], models: [], budget: { max_calls: 2, max_cost_microunits: 0 }, local_tool_policy: { schema_version: 1, resource_mutations: [{ id: "resources.skill.mutate", version: "1.0.0" }], max_tool_calls: 1, max_time_ms: 60_000 } };
-  const initialization = await initializations.save(creationInitializationSchema.parse({ ...originalInput, schema_version: 1, identity_digest: hash(originalInput), created_at: time }));
+  const initialization = await initializations.save(creationInitializationSchema.parse({ ...originalInput, schema_version: 2, identity_digest: hash(originalInput), created_at: time }));
   const request = {
     schema_version: 1, operation_id: "resource_operation_evaluate", resource_ref: { kind: "skill", id: "skill.test", scope: globalScope, revision: 1, digest: "a".repeat(64) }, bundle_digest: "b".repeat(64), examples_digest: "c".repeat(64), policy_digest: "d".repeat(64), scope, authorization_digest: initialization.identity_digest,
     parent: { task_session_id: sessionId, continuation_id: "continuation:1", action_event_id: "event:3", action_operation_id: "action:1" },
@@ -48,10 +48,10 @@ async function setup(scope: ResourceScope = globalScope) {
   const payloads = [
     { type: "continuation.start", continuation_id: request.parent.continuation_id, model_call_limit: 2, tool_call_limit: 1 },
     { type: "model.request", continuation_id: request.parent.continuation_id, resource_catalog: catalogFixture(), applied_resources: [] },
-    { type: "model.decision", continuation_id: request.parent.continuation_id, request_event_id: "event:1", decision: { schema_version: 1, type: "command", assistant_message: "Evaluate exact Skill", tool: { id: "resources.skill.mutate", version: "1.0.0" }, input: { request, context } } },
+    { type: "model.decision", continuation_id: request.parent.continuation_id, request_event_id: "event:1", decision: { schema_version: 2, type: "command", assistant_message: "Evaluate exact Skill", tool: { id: "resources.skill.mutate", version: "1.0.0" }, input: { request, context } } },
     { type: "action.intent", continuation_id: request.parent.continuation_id, decision_event_id: "event:2", operation_id: request.parent.action_operation_id },
   ];
-  for (const [sequence, payload] of payloads.entries()) await journal.append(creationJournalEventSchema.parse({ schema_version: 1, task_session_id: sessionId, event_id: `event:${sequence}`, sequence, timestamp: time, document_revision: 0, stage: "brief", payload }), sequence === 0 ? null : sequence);
+  for (const [sequence, payload] of payloads.entries()) await journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: sessionId, event_id: `event:${sequence}`, sequence, timestamp: time, document_revision: 0, stage: "brief", payload }), sequence === 0 ? null : sequence);
   // This storage-test verifier reads actual original host initialization, session and action records.
   // It grants no model calls; production registration still needs its real factory authority closure.
   const parent: library.SkillEvaluationTaskParentVerifier = { async verify(ctx, req, active) {
@@ -355,7 +355,7 @@ it("readonly verify snapshots inputs and refuses cancellation or a revoked origi
 
 it("quarantines a corrupt creator session during the actual parent verifier under the owner guard", async () => {
   const f = await setup();
-  const file = join(f.root, "creation-sessions-v1", recordFileName(sessionId));
+  const file = join(f.root, "creation-sessions-v2", recordFileName(sessionId));
   let validations = 0;
   const owner = new persistence.FileSkillEvaluationTaskOwner({ ...f.options, parent: {
     async verify(context, request, active) {
@@ -365,9 +365,9 @@ it("quarantines a corrupt creator session during the actual parent verifier unde
   } });
   expect(await owner.ensure(f.context, f.request, signal())).toMatchObject({ status: "error" });
   expect(validations).toBe(2);
-  const entries = await readdir(join(f.root, "creation-sessions-v1"));
+  const entries = await readdir(join(f.root, "creation-sessions-v2"));
   const isolated = entries.find(name => name.startsWith(recordFileName(sessionId)) && name.endsWith(".bad"));
   expect(isolated).toBeDefined();
-  expect(await readFile(join(f.root, "creation-sessions-v1", isolated!), "utf8")).toBe("preserved-corrupt-session");
+  expect(await readFile(join(f.root, "creation-sessions-v2", isolated!), "utf8")).toBe("preserved-corrupt-session");
   expect(await f.workspaces.load(taskId)).toBeUndefined();
 });

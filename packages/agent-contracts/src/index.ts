@@ -245,8 +245,8 @@ export {
   creationDecisionSchema,
   parseCreationTurn,
   parseCreationDecision,
-  type CreationTurnV1,
-  type CreationDecisionV1,
+  type CreationTurnV2,
+  type CreationDecisionV2,
 } from "./creation.js";
 export {
   parseCreationAppliedResources, creationAppliedResourceProof, creationAppliedResourceProofSchema, creationResourceContextIssuesSchema, type CreationResourceContextIssue,
@@ -263,9 +263,9 @@ export {
   creationJournalHeadSchema,
   reduceCreationJournal,
   type CreationJournalErrorCode,
-  type CreationJournalEventV1,
+  type CreationJournalEventV2,
   type CreationContinuationV1,
-  type CreationJournalHeadV1,
+  type CreationJournalHeadV2,
   type CreationJournalStore,
   type CreationJournalAppendResult,
   type CreationJournalPage,
@@ -281,18 +281,18 @@ export {
   creationReviewArtifactPageCursorSchema,
   creationViewPageCursorSchema,
   CREATION_VIEW_PAGE_SIZE,
-  type CreationCurrentWorkViewV1,
-  type CreationJournalCardPageV1,
+  type CreationCurrentWorkViewV2,
+  type CreationJournalCardPageV2,
   type CreationJournalCardV1,
   type CreationRecoverableStatusV1,
-  type CreationReviewArtifactPageCursorV1,
-  type CreationViewPageCursorV1,
+  type CreationReviewArtifactPageCursorV2,
+  type CreationViewPageCursorV2,
 } from "./creation-view.js";
-export { creationAdmissionSchema, creationDirectInputSchema, type CreationAdmissionV1, type CreationDirectInput, type CreationAdmissionStore } from "./creation-admission.js";
-export { creationInitializationSchema, creationInitializationInputSchema, type CreationInitializationV1, type CreationInitializationInput, type CreationInitializationStore } from "./creation-admission.js";
+export { creationAdmissionSchema, creationDirectInputSchema, type CreationAdmissionV2, type CreationDirectInput, type CreationAdmissionStore } from "./creation-admission.js";
+export { creationInitializationSchema, creationInitializationInputSchema, type CreationInitializationV2, type CreationInitializationInput, type CreationInitializationStore } from "./creation-admission.js";
 
 export { creationPlanInputSchema, type CreationPlanInput } from "./creation-admission.js";
-export {creationPlanningAttemptSchema,creationPlanningBindingSchema,type CreationPlanningAttemptV1,type CreationPlanningBindingV1,type CreationPlanningStore} from "./creation-admission.js";
+export {creationPlanningAttemptSchema,creationPlanningBindingSchema,type CreationPlanningAttemptV2,type CreationPlanningBindingV2,type CreationPlanningStore} from "./creation-admission.js";
 
 export { creationLocalToolPolicySchema, creationExecutionTimePolicySchema, defaultCreationLocalToolPolicy, type CreationExecutionTimePolicy, type CreationLocalToolPolicy } from "./creation-local-tools.js";
 
@@ -304,7 +304,7 @@ export { workspaceOutputOwnerRefSchema, type WorkspaceOutputOwnerRefV1 } from ".
 
 export { creationAdmissionIdentity, creationAdmissionAuthorization } from "./creation-admission.js";
 
-export { creationIntentGrantSchema, type CreationIntentGrantV1 } from "./creation-admission.js";
+export { creationIntentGrantSchema, type CreationIntentGrantV2 } from "./creation-admission.js";
 
 export { creationResearchGrantSchema, creationResearchActionSchemaV1, creationResearchReservationSchema, creationResearchLedgerSchema, creationResearchOutcomeSchema, creationResearchReceiptSchema, type CreationResearchGrantV1, type CreationResearchActionV1, type CreationResearchLedgerV1, type CreationResearchReservationV1, type CreationResearchOutcomeV1 } from "./creation-research.js";
 

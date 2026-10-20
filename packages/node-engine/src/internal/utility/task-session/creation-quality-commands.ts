@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {z} from "zod";
 import {canonicalCreationValue,creationRepairChangeSchema} from "@onepix/application";
 import {creationQualityTargetSchema} from "@onepix/domain";
@@ -14,9 +15,9 @@ export async function resolveCreationRepairExecution(binding:CreationResourceExe
  return {input,owned,...(input.mode==="explicit"?{explicit_authorization_id:owned.original.operation_id}:{})};
 }
 
-import {CreationRepairService,deriveCreationRepairDocument,type CreationRepairAuthority,type CreationRepairAttempt,type CreationStateV1} from "@onepix/application";
+import {CreationRepairService,deriveCreationRepairDocument,type CreationRepairAuthority,type CreationRepairAttempt,type CreationStateV2} from "@onepix/application";
 import type {AgentCommandDefinition} from "@onepix/agent-execution";
-import type {CreationJournalEventV1} from "@onepix/agent-contracts";
+import type {CreationJournalEventV2} from "@onepix/agent-contracts";
 import type {CreationResourceExecution} from "./creation-runner-factory.js";
 import type {DesktopCreationEntry} from "./creation-entry.js";
 import type {DesktopCreationQuality} from "../composition/creation-quality.js";
@@ -25,7 +26,7 @@ const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationV
 export interface CreatorQualityCommandsOptions {
  entry:DesktopCreationEntry;binding:CreationResourceExecutionBinding;taskSessionId:string;quality:Pick<DesktopCreationQuality,"current">;
  /** Exact original phase target/policy and same remaining parent authority, read on every admission. */
- scope(owned:CreationResourceExecution,state:CreationStateV1,signal:AbortSignal):Promise<Omit<Awaited<ReturnType<CreationRepairAuthority["verify"]>>,"report">>;
+ scope(owned:CreationResourceExecution,state:CreationStateV2,signal:AbortSignal):Promise<Omit<Awaited<ReturnType<CreationRepairAuthority["verify"]>>,"report">>;
 }
 export function createCreatorQualityCommands(options:CreatorQualityCommandsOptions):readonly AgentCommandDefinition<unknown,unknown>[] {
  const {entry,binding,taskSessionId}=options;
@@ -33,7 +34,7 @@ export function createCreatorQualityCommands(options:CreatorQualityCommandsOptio
  const original=async(raw:unknown,context:AgentCommandExecutionContext)=>{
   const input=creationQualityRepairInputSchema.parse(raw),owned=await binding.resolve(context,"lookup");
   if(owned.task_session_id!==taskSessionId||owned.action.payload.type!=="action.intent")throw Error("repair_original_action_missing");
-  let action:CreationJournalEventV1|undefined,decision:CreationJournalEventV1|undefined;
+  let action:CreationJournalEventV2|undefined,decision:CreationJournalEventV2|undefined;
   await entry.journal.visit(taskSessionId,event=>{if(event.event_id===owned.action.event_id)action=event;});
   if(action?.payload.type!=="action.intent")throw Error("repair_original_action_missing");
   const decisionId=action.payload.decision_event_id;
@@ -51,14 +52,14 @@ export function createCreatorQualityCommands(options:CreatorQualityCommandsOptio
    const current=await options.quality.current(state.session.task_session_id,signal);
    if(!current||current.status!=="current"||current.report.id!==input.report_id)throw Error("repair_current_report_required");
    // Apply no mutation here. This checks all real target/candidate/lock rules before reservation.
-   deriveCreationRepairDocument(state.document,input.target,input.change);
+   deriveCreationRepairDocument(requireVideoCreationDocument(state.document),input.target,input.change);
    return {...await options.scope(owned,state,signal),report:current.report};
   },
   outcome:async(attempt,signal)=>{
    signal.throwIfAborted();const state=await entry.sessions.get(taskSessionId),receipt=state?.receipts.find(row=>row.operation_id===mutationId(attempt));
    if(!receipt)return {status:"unknown"};
    const from=await entry.sessions.store.getDocument(taskSessionId,attempt.document_revision);if(!from)throw Error("repair_original_work_missing");
-   const document=deriveCreationRepairDocument(from,input.target,input.change),identity=digest({kind:"revise_document",task_session_id:taskSessionId,operation_id:mutationId(attempt),document});
+   const document=deriveCreationRepairDocument(requireVideoCreationDocument(from),input.target,input.change),identity=digest({kind:"revise_document",task_session_id:taskSessionId,operation_id:mutationId(attempt),document});
    const actual=await entry.sessions.store.getDocument(taskSessionId,receipt.document_revision);
    if(receipt.command_identity!==identity||receipt.document_revision!==document.revision||!same(actual,document))throw Error("repair_original_receipt_mismatch");
    return {status:"succeeded",receipt_revision:receipt.revision};
@@ -77,7 +78,7 @@ export function createCreatorQualityCommands(options:CreatorQualityCommandsOptio
   const controller=service(owned,input),reserved=await controller.reserve({task_session_id:taskSessionId,expected_revision:state.revision,operation_id:owned.action.payload.operation_id,action_id:owned.action.event_id,report_id:input.report_id,finding_id:input.finding_id,target:input.target,remedy:input.change.kind,mode:input.mode,...(explicit_authorization_id?{explicit_authorization_id}:{})},context.signal);
   if(!reserved.created)throw Error("repair_original_pending_use_lookup");
   const next=await entry.sessions.get(taskSessionId);if(!next||!same(next.document,state.document))throw Error("repair_original_work_changed");
-  const document=deriveCreationRepairDocument(state.document,input.target,input.change);
+  const document=deriveCreationRepairDocument(requireVideoCreationDocument(state.document),input.target,input.change);
   await entry.sessions.reviseDocument({task_session_id:taskSessionId,expected_revision:next.revision,operation_id:mutationId(reserved.attempt),document},async()=>{
    await owned.revalidate();const current=await entry.sessions.get(taskSessionId);if(!current||!same(current.document,state.document))throw Error("repair_original_work_changed");
    const currentReport=await options.quality.current(taskSessionId,context.signal);if(currentReport?.status!=="current"||currentReport.report.id!==input.report_id)throw Error("repair_current_report_required");

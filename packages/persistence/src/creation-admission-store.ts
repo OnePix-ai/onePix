@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
-import { creationAdmissionSchema, type CreationAdmissionStore, type CreationAdmissionV1 } from "@onepix/agent-contracts";
+import { creationAdmissionSchema, type CreationAdmissionStore, type CreationAdmissionV2 } from "@onepix/agent-contracts";
 import { canonicalAgentJson, readAgentRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
-const namespace = "creation-admissions-v1";
-const taskNamespace = "creation-task-admissions-v1";
+const namespace = "creation-admissions-v2";
+const taskNamespace = "creation-task-admissions-v2";
 const taskBindingSchema = z.object({schema_version:z.literal(1),task_id:taskIdSchema,
   task_session_id:taskSessionIdSchema,operation_id:z.string().min(1).max(128),identity_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict();
 export class FileCreationAdmissionStore implements CreationAdmissionStore {
@@ -24,7 +24,7 @@ export class FileCreationAdmissionStore implements CreationAdmissionStore {
         admission.task_session_id !== binding.task_session_id || admission.identity_digest !== binding.identity_digest) throw Error("admission_task_binding_incomplete");
     return admission;
   }
-  async save(raw: CreationAdmissionV1) {
+  async save(raw: CreationAdmissionV2) {
     const value = creationAdmissionSchema.parse(raw);
     const saveRecord = () => withAgentRecordLease(this.root, namespace, value.operation_id, async () => {
       const previous = await this.get(value.operation_id);

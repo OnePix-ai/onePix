@@ -1,8 +1,9 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from "../../../../packages/node-engine/src/internal/shared/onepix-user-data-layout.js";
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { taskSessionCreateAgentRequestSchema, taskSessionGenerateRequestSchema, type TaskSessionGenerateRequestV1 } from "@onepix/contracts";
-import { creationDocumentSchema, artifactRefSchema, previewRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
+import { videoCreationDocumentSchema, artifactRefSchema, previewRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
@@ -568,7 +569,7 @@ it("reuses the fresh manual version after interruption before its original admis
  const retain = f.dependencies.snapshots.retainForTasks;
  f.dependencies.snapshots.retainForTasks = async () => { throw Error("controlled_pre_admission_interruption"); };
  await expect(f.entry.start("task_new_manual_version",request,id)).rejects.toThrow("controlled_pre_admission_interruption");
- const reset=(await f.entry.sessions.get(id))!;expect(reset.document.revision).toBe(1);expect(reset.document.shots).toEqual([]);
+ const reset=(await f.entry.sessions.get(id))!;expect(reset.document.revision).toBe(1);expect(requireVideoCreationDocument(reset.document).shots).toEqual([]);
  expect(await f.entry.originalAdmission("task_new_manual_version")).toBeUndefined();expect(f.starts).toEqual([]);
  await expect(new DesktopCreationEntry(f.dependencies).start("task_new_manual_version",{...request,input:{topic:"Changed during recovery"}},id)).rejects.toThrow("admission_identity_conflict");
  f.dependencies.snapshots.retainForTasks = retain;
@@ -582,7 +583,7 @@ it("does not admit a manual generation using work changed after its original res
  f.dependencies.snapshots.retainForTasks = async () => { throw Error("controlled_pre_admission_interruption"); };
  await expect(f.entry.start("task_new_manual_version",request,id)).rejects.toThrow("controlled_pre_admission_interruption");
  const reset=(await f.entry.sessions.get(id))!;
- await f.entry.sessions.reviseDocument({task_session_id:id,expected_revision:reset.revision,operation_id:"later_user_edit",document:{...reset.document,revision:reset.document.revision+1,brief:{...reset.document.brief,title:"Later work"}}});
+ await f.entry.sessions.reviseDocument({task_session_id:id,expected_revision:reset.revision,operation_id:"later_user_edit",document:videoCreationDocumentSchema.parse({...reset.document,revision:reset.document.revision+1,brief:{...reset.document.brief,title:"Later work"}})});
  f.dependencies.snapshots.retainForTasks = retain;
  await expect(new DesktopCreationEntry(f.dependencies).start("task_new_manual_version",request,id)).rejects.toThrow("creation_generation_work_changed");
  expect(f.starts).toEqual([]);expect(await f.entry.originalAdmission("task_new_manual_version")).toBeUndefined();
@@ -621,7 +622,7 @@ it("retains a pending manual submission's cancellation boundary across restart a
  expect(f.starts).toEqual([]);expect((await restarted.sessions.get(id))!.operations).toHaveLength(1);
  await restarted.start("task_later_manual_version",request,id);
  expect(f.starts).toEqual(["task_later_manual_version"]);
- expect((await restarted.sessions.store.getDocument(id,0))!.shots[0]!.locked).toEqual({visual:true,duration:true,caption:true});
+ expect(requireVideoCreationDocument((await restarted.sessions.store.getDocument(id,0))!).shots[0]!.locked).toEqual({visual:true,duration:true,caption:true});
 });
 it("retains the original submission before preparation can cancel and interrupt without a reset receipt", async () => {
  const { f, id, request }=await priorGenerationFixture();
@@ -830,7 +831,7 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginat
     const id = `task_session_${createHash("sha256").update(JSON.stringify(taskId)).digest("hex").slice(0, 26)}` as const;
     for (const index of [1, 2]) {
       const head = await f.entry.journal.readHead(id);
-      await f.entry.journal.append({ schema_version: 1, task_session_id: id, event_id: `completion_message_${index}`, sequence: head?.event_count ?? 0, timestamp: f.now, document_revision: 0, stage: "brief", payload: { type: "user.message", text: `Original message ${index}` } }, head?.revision ?? null);
+      await f.entry.journal.append({ schema_version: 2, task_session_id: id, event_id: `completion_message_${index}`, sequence: head?.event_count ?? 0, timestamp: f.now, document_revision: 0, stage: "brief", payload: { type: "user.message", text: `Original message ${index}` } }, head?.revision ?? null);
     }
   }
   await f.entry.start(taskId, { schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input: { topic: "Original completed film" } });
@@ -875,7 +876,7 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginat
     expect(interrupted.receipts.some(receipt => receipt.operation_id === `adopt_${createHash("sha256").update(JSON.stringify(admission.operation_id)).digest("hex")}`)).toBe(true);
     expect(interrupted.current_quality).toBeUndefined();
     entry.controller.dependencies.adoption.published = published;
-    if (mode === "edited") await entry.sessions.reviseDocument({ task_session_id: admission.task_session_id, operation_id: "edit_after_interrupted_publication", expected_revision: interrupted.revision, document: { ...interrupted.document, revision: interrupted.document.revision + 1, brief: { ...interrupted.document.brief, title: "Later user edit" } } });
+    if (mode === "edited") await entry.sessions.reviseDocument({ task_session_id: admission.task_session_id, operation_id: "edit_after_interrupted_publication", expected_revision: interrupted.revision, document: videoCreationDocumentSchema.parse({ ...interrupted.document, revision: interrupted.document.revision + 1, brief: { ...interrupted.document.brief, title: "Later user edit" } }) });
   }
   if (mode === "concurrent" || mode === "replaced") {
     const winner: NonNullable<adapter.CreationTaskSessionServiceDependencies["ownership"]>["withSession"] = async (_id, active, operation) => {
@@ -1299,14 +1300,14 @@ it.each(["document", "policy"])("retains pre-call origin when %s changes while t
     task_session_id: id,
     operation_id: "edit_while_planning",
     expected_revision: before.revision,
-    document: {
+    document: videoCreationDocumentSchema.parse({
       ...before.document,
       revision: before.document.revision + 1,
       brief: {
         ...before.document.brief,
         objective: "Changed work"
       }
-    }
+    })
   });else await f.entry.sessions.setPolicy({
     task_session_id: id,
     operation_id: "policy_while_planning",
@@ -1365,7 +1366,7 @@ it.each(["metadata", "result", "agent"])("repairs %s publication from the origin
   };
   await expect(generateInFixture(service, f.metadata, request)).rejects.toThrow("crash_before_plan_publication");
   const original = await f.entry.planning.getResult(request.idempotency_key);
-  if (missing !== "metadata") await deleteAgentRecord(f.root, "creation-planning-v1", `${missing}_${createHash("sha256").update(missing === "result" ? request.idempotency_key : result.agent_session_id).digest("hex")}`);
+  if (missing !== "metadata") await deleteAgentRecord(f.root, "creation-planning-v2", `${missing}_${createHash("sha256").update(missing === "result" ? request.idempotency_key : result.agent_session_id).digest("hex")}`);
   const recovered = await generateInFixture(f.service(), f.metadata, request);
   expect(await f.entry.planning.getResult(request.idempotency_key)).toEqual(original);
   expect(await f.entry.planning.getBinding(result.agent_session_id)).toEqual(original);
@@ -1479,7 +1480,7 @@ it("passes revision-bound artifact and confirmation cursors through the real get
  const f = await desktopFixture(); const service = f.service(); const id = `task_session_${"p".repeat(26)}`;
  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"p".repeat(26)}`,display_title:"Pages",output_policy:"global"});
  const state=(await f.entry.sessions.get(id))!;
- const cursor={schema_version:1 as const,task_session_id:id,aggregate_revision:state.revision,document_revision:state.document.revision,next_index:0};
+ const cursor={schema_version:2 as const,task_session_id:id,aggregate_revision:state.revision,document_revision:state.document.revision,next_index:0};
  const page=await service.get({schema_version:1,task_session_id:id,artifact_preview_cursor:cursor,confirmation_cursor:cursor});
  expect(page.creation?.artifact_previews.offset).toBe(0);
  await expect(service.get({schema_version:1,task_session_id:id,artifact_preview_cursor:{...cursor,document_revision:99}})).rejects.toThrow("cursor revision mismatch");
@@ -1559,9 +1560,9 @@ it("resolves historical preview membership at its immutable producing document r
   const original=(await f.entry.sessions.get(id))!;
   const ref=artifactRefSchema.parse({schema_version:1,id:`art_${"h".repeat(26)}`,task_id:`task_${"h".repeat(26)}`,kind:"image",digest:"a".repeat(64)});
   const artifact={id:"historical_visual",revision:0,kind:"image",digest:ref.digest,content:ref,dependencies:[]};
-  await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"first_visual",expected_revision:original.revision,document:creationDocumentSchema.parse({...original.document,revision:1,artifacts:[artifact]})});
+  await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"first_visual",expected_revision:original.revision,document:videoCreationDocumentSchema.parse({...original.document,revision:1,artifacts:[artifact]})});
   const first=(await f.entry.sessions.get(id))!;
-  await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"new_work",expected_revision:first.revision,document:creationDocumentSchema.parse({...first.document,revision:2,brief:{...first.document.brief,title:"New current title"}})});
+  await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"new_work",expected_revision:first.revision,document:videoCreationDocumentSchema.parse({...first.document,revision:2,brief:{...first.document.brief,title:"New current title"}})});
   service.dependencies.preview=async(_id,_ref,revision)=>{expect(revision).toBe(1);return previewRefSchema.parse({schema_version:1,id:`preview_${"h".repeat(26)}`,task_id:ref.task_id,digest:ref.digest,media_type:"image/png",expires_at:"2099-01-01T00:00:00Z"});};
   const current=await service.get({schema_version:1,task_session_id:id,creation_preview:{document_revision:1,artifact:ref}});
   expect(current.creation_document!.revision).toBe(2);
@@ -1582,7 +1583,7 @@ async function workingIntentFixture(unchangedComposition = false) {
       source_selections: { knowledge: [], skills: [] }, model_overrides: { schema_version: 2 as const, planning: null } } } : {}),
   });
   const initial = (await f.entry.sessions.get(id))!;
-  const authored = creationDocumentSchema.parse({ ...creationFixture(), id: initial.document.id, revision: initial.document.revision + 1 });
+  const authored = videoCreationDocumentSchema.parse({ ...creationFixture(), id: initial.document.id, revision: initial.document.revision + 1 });
   await f.entry.sessions.reviseDocument({ task_session_id: id, operation_id: "authored_work",
     expected_revision: initial.revision, document: authored });
   const state = (await f.entry.sessions.get(id))!;
@@ -1602,7 +1603,7 @@ async function workingIntentFixture(unchangedComposition = false) {
 async function unknownIntentFixture(timePolicy = true) {
   const fixture = await workingIntentFixture();
   const { service, f, id, request } = fixture, entry = service.dependencies.entry;
-  const turns: import("@onepix/agent-contracts").CreationTurnV1[] = [];
+  const turns: import("@onepix/agent-contracts").CreationTurnV2[] = [];
   const operations = new CreationOperationService({ store: entry.sessions.store, clock: f.clock,
     authorization: { resolve: async () => undefined },
     port: { id: "unused_media", supports_idempotency_lookup: true,
@@ -1620,7 +1621,7 @@ async function unknownIntentFixture(timePolicy = true) {
     decisions: { capabilities: { structured_json: true, native_tool_calls: false, vision: false }, decide: async turn => {
       turns.push(turn);
       if (turns.length === 1) throw Error("original_reply_lost");
-      return { schema_version: 1, type: "reply", assistant_message: "New intent replied", rolling_summary: "" };
+      return { schema_version: 2, type: "reply", assistant_message: "New intent replied", rolling_summary: "" };
     } },
     resources: { resolve: async (_state, after) => ({ catalog: catalogFixture(after, after), applied_resources: [] }) },
     context: { fits: () => true }, artifacts: { verify: async () => undefined },
@@ -1744,13 +1745,13 @@ it.each([
     interruption.mockRestore();
   }
   const state = (await entry.sessions.get(id))!;
-  const append = async (event_id: string, payload: import("@onepix/agent-contracts").CreationJournalEventV1["payload"]) => {
+  const append = async (event_id: string, payload: import("@onepix/agent-contracts").CreationJournalEventV2["payload"]) => {
     const head = (await entry.journal.readHead(id))!;
-    return entry.journal.append({ schema_version: 1, task_session_id: id, event_id, sequence: head.event_count,
+    return entry.journal.append({ schema_version: 2, task_session_id: id, event_id, sequence: head.event_count,
       timestamp: state.session.updated_at, stage: state.session.current_stage, document_revision: state.document.revision, payload }, head.revision);
   };
   await append("late_decision", { type: "model.decision", continuation_id, request_event_id: oldHead.continuation!.active_request!.event_id,
-    decision: { schema_version: 1, type: "command", assistant_message: "Writing", tool: { id: "workspace.write", version: "1.0.0" }, input: {} } });
+    decision: { schema_version: 2, type: "command", assistant_message: "Writing", tool: { id: "workspace.write", version: "1.0.0" }, input: {} } });
   await append("unresolved_action", { type: "action.intent", continuation_id, decision_event_id: "late_decision", operation_id: "local_write" });
   if (timePolicy) await append("action_time", { type: "execution.time.reserve", continuation_id, call_event_id: "unresolved_action", kind: "tool", reserved_ms: 1000 });
   if (observed) await append("uncertain_action", { type: "action.observation", continuation_id, action_event_id: "unresolved_action", operation_id: "local_write", status: "unknown", output: {} });
@@ -2057,4 +2058,19 @@ it("publishes the current interactive form after the exact neutral fallback read
  const result=await f.service().createAgent(taskSessionCreateAgentRequestSchema.parse(request));
  expect(result.creation_readiness).toEqual({schema_version:1,status:"ready",issues:[]});
  expect(result.creation?.current_mode).toBe("interactive");expect(result.creation_document?.resource_bindings).toEqual([{ref}]);expect(f.starts).toEqual([]);
+});
+it("shows authenticated V1 history read-only without resuming or rewriting its original record",async()=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"h".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"h".repeat(26)}`,display_title:"Archived film",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}});
+ const current=(await service.dependencies.entry.sessions.get(id))!;
+ const original=JSON.parse(await readFile(new URL("../../../../packages/domain/test/fixtures/creation-v1-original.json",import.meta.url),"utf8"));
+ const {writeAgentRecord,readAgentRecord}=await import("../../../../packages/persistence/src/agent-record-file.js");
+ const historical={...current,schema_version:1,document:original};
+ await writeAgentRecord(f.root,"creation-sessions-v1",id,historical);
+ await deleteAgentRecord(f.root,"creation-sessions-v2",id);
+ const detail=await service.get({schema_version:1,task_session_id:id});
+ expect(detail.creation_history).toMatchObject({status:"read-only",resume_allowed:false,title:original.brief.title});
+ expect(detail.creation_document).toBeUndefined();expect(detail.creation).toBeUndefined();
+ expect(await readAgentRecord(f.root,"creation-sessions-v1",id,v=>v,()=>id)).toEqual(historical);
+ await expect(service.dependencies.entry.sessions.get(id)).rejects.toThrow("historical_creation_read_only");
 });

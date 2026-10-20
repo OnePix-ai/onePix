@@ -5,7 +5,7 @@ import {resourceRefSchema,taskIdSchema,type ResourceRef} from "@onepix/domain";
 import {sampledFramesSchema,sceneCutCandidatesSchema} from "@onepix/media";
 import {visionAnalysisRequestSchema,visionAnalysisResultSchema,type ProviderRegistryLease} from "@onepix/model-ports";
 import type {TaskResourceStore} from "@onepix/persistence";
-import type {CreationAdmissionV1} from "@onepix/agent-contracts";
+import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 import type {DesktopCreationEntry} from "./creation-entry.js";
 import type {StandardMediaService} from "../standard/media-service.js";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -16,7 +16,7 @@ function visualRequest(taskId:string,input:CreationAssetAnalysisInput,native:z.i
  if(!input.selection)throw Error("analysis_provider_unavailable");const frame=native.samples.frames[index]!;
  return visionAnalysisRequestSchema.parse({task_id:taskId,correlation_id:`correlation_${hash({taskId,input,index,frame}).slice(0,26)}`,selection:input.selection,inputs:[{kind:"image",resource:native.resources[index]}],prompt:`Describe this sampled frame at native PTS ${frame.pts} with time base ${native.samples.time_base.numerator}/${native.samples.time_base.denominator}. Do not infer unseen intervals. ${input.question}`,max_output_tokens:input.limits.max_output_tokens,response_format:"text",temperature:0});
 }
-async function derive(options:Options,admission:CreationAdmissionV1,input:CreationAssetAnalysisInput,nativeRef:ResourceRef,native:z.infer<typeof nativeSchema>,signal:AbortSignal){
+async function derive(options:Options,admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,nativeRef:ResourceRef,native:z.infer<typeof nativeSchema>,signal:AbortSignal){
  const {samples,cuts,source}=native;
  if(native.task_id!==admission.task_id||native.input_digest!==hash(input)||!same(source.source,input.source)||samples.source_digest!==source.target.digest||cuts.source_digest!==source.target.digest||!same(samples.time_base,cuts.time_base)||samples.start_pts!==cuts.start_pts||samples.end_pts!==cuts.end_pts||samples.decoded_frames!==cuts.decoded_frames||samples.frames.length!==native.resources.length)throw Error("analysis_native_proof_mismatch");
  const state=await options.entry().sessions.get(admission.task_session_id),operation=state?.operations.find(value=>value.id===admission.operation_id),observations:Array<{index:number;text:string;ref:ResourceRef}>=[];
@@ -34,7 +34,7 @@ async function derive(options:Options,admission:CreationAdmissionV1,input:Creati
  const scenes=boundaries.slice(0,-1).map((start_pts,index)=>{const end_pts=boundaries[index+1]!,sample_indices=samples.frames.flatMap((frame,i)=>BigInt(frame.pts)>=BigInt(start_pts)&&BigInt(frame.pts)<BigInt(end_pts)?[i]:[]);return {start_pts,end_pts,sample_indices,description:sample_indices.map(i=>observations[i]!.text).join("\n").slice(0,1024),basis:sample_indices.length?"sampled-visual-evidence" as const:"unobserved" as const,confidence:"unknown" as const};});
  return creationAssetAnalysisEvidenceSchema.parse({schema_version:1,task_id:admission.task_id,input_digest:hash(input),source,mode:"video",text,description:text.slice(0,16384),basis:"model-derived",confidence:"unknown",provider_result_refs:observations.map(value=>value.ref),coverage:{kind:"sampled-video",sample_count:samples.frames.length,complete:false},video:{native_ref:nativeRef,source_digest:samples.source_digest,time_base:samples.time_base,start_pts:samples.start_pts,end_pts:samples.end_pts,decoded_frames:samples.decoded_frames,frames:samples.frames.map((frame,index)=>({pts:frame.pts,duration_ticks:frame.duration_ticks,frame_index:frame.frame_index,resource:native.resources[index],width:frame.width,height:frame.height})),cuts:{threshold:cuts.threshold,capped:cuts.capped,coverage:cuts.coverage,candidates:cuts.candidates},scenes},diagnostics:["Descriptions cover sampled frames only; cut candidates are not exact semantic scene boundaries."],adapter:{id:"ffmpeg-sampled-vision",version:"1.0.0"}});
 }
-export async function analyzeCreationVideo(options:Options,lease:ProviderRegistryLease,admission:CreationAdmissionV1,input:CreationAssetAnalysisInput,source:CreationMaterializationProof,admit:()=>Promise<void>,signal:AbortSignal){
+export async function analyzeCreationVideo(options:Options,lease:ProviderRegistryLease,admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,source:CreationMaterializationProof,admit:()=>Promise<void>,signal:AbortSignal){
  if(!options.media||!source.media_type.startsWith("video/")||!input.selection)throw Error("analysis_video_adapter_unavailable");
  await admit();const cuts=await options.media.detectSceneCuts({kind:"detectSceneCuts",operation:"detect_native_cut_candidates",video:source.target,threshold:0.3,max_candidates:12},signal,admit);
  const durationMs=Number(BigInt(cuts.end_pts)-BigInt(cuts.start_pts))*cuts.time_base.numerator*1000/cuts.time_base.denominator,count=Math.min(input.limits.max_frames,input.limits.max_provider_calls,cuts.decoded_frames);
@@ -45,7 +45,7 @@ export async function analyzeCreationVideo(options:Options,lease:ProviderRegistr
  for(let index=0;index<samples.frames.length;index++){await admit();await lease.resolveVision(input.selection).analyze(visualRequest(admission.task_id,input,native,index),signal);}
  return derive(options,admission,input,nativeRef,native,signal);
 }
-export async function verifyCreationVideoEvidence(options:Options,admission:CreationAdmissionV1,input:CreationAssetAnalysisInput,evidence:CreationAssetAnalysisEvidence,signal:AbortSignal){
+export async function verifyCreationVideoEvidence(options:Options,admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,evidence:CreationAssetAnalysisEvidence,signal:AbortSignal){
  const ref=evidence.video?.native_ref;if(!ref||ref.task_id!==admission.task_id)throw Error("analysis_native_proof_missing");const native=nativeSchema.parse(JSON.parse(new TextDecoder().decode((await options.resources.resolve(ref,signal)).bytes)));
  if(!same(await derive(options,admission,input,ref,native,signal),evidence))throw Error("analysis_native_evidence_changed");return evidence;
 }

@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { loadCurrentScriptToVideoSkill } from "../../../../tests/support/current-planning-skill.js";
 import {freshOutputRoot} from "../../../../tests/support/invocation-output.js";
 import { createHash } from "node:crypto";
@@ -15,7 +16,7 @@ import { FileTaskSessionStore, FileResourceCatalog } from "@onepix/persistence";
 import { unwrapResource } from "@onepix/application";
 import { describeResource } from "@onepix/library-management";
 
-import { creationDocumentSchema } from "@onepix/domain";
+import { videoCreationDocumentSchema } from "@onepix/domain";
 import { creationModelFixture } from "../utility/creation-model-fixture.js";
 import { TaskSessionIpcHandlers } from "../../src/main/task-session-ipc-handlers.js";
 import { TaskSessionUtilityClient } from "../../src/main/task-session-utility-client.js";
@@ -118,25 +119,25 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
         reviseScriptRound = 0;
         const content = `脚本修改第 ${round} 版：保留主旨并完善段落 ${round}`;
         return {
-          schema_version:1, type:"revise_document", assistant_message:`已按第 ${round} 轮意见修订脚本`,
-          document:creationDocumentSchema.parse({...turn.document, revision:turn.document.revision+1,
-            shots:turn.document.shots.map((shot,index)=>index===1?{...shot,caption:content}:shot),
+          schema_version:2, type:"revise_document", assistant_message:`已按第 ${round} 轮意见修订脚本`,
+          document:videoCreationDocumentSchema.parse({...turn.document, revision:turn.document.revision+1,
+            shots:requireVideoCreationDocument(turn.document).shots.map((shot,index)=>index===1?{...shot,caption:content}:shot),
             artifacts:[...turn.document.artifacts,{id:"script-feedback",revision:round,kind:"text",content,
               digest:createHash("sha256").update(content).digest("hex"),dependencies:[]}],
           }),
         };
       }
-      if (!turn.document.shots.length) return {
-        schema_version: 1,
+      if (!requireVideoCreationDocument(turn.document).shots.length) return {
+        schema_version: 2,
         type: "revise_document",
         assistant_message: "第一轮：脚本和分镜草案",
-        document: creationDocumentSchema.parse({
+        document: videoCreationDocumentSchema.parse({
           ...turn.document,
           revision: turn.document.revision + 1,
           brief: {
             ...turn.document.brief,
             output: {
-              ...turn.document.brief.output,
+              ...requireVideoCreationDocument(turn.document).brief.output,
               duration_frames: 90
             }
           },
@@ -155,7 +156,7 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
         })
       };
       return {
-        schema_version: 1,
+        schema_version: 2,
         type: "submit_review",
         assistant_message: `第${modelCalls}次回复：请审阅本阶段`,
         stage: turn.current_stage,
@@ -462,7 +463,7 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
     reviseScriptRound = round+1;
     await sendFeedback(20+round,`脚本阶段第 ${round+1} 轮修改，暂不确认`);
     const state = (await entry.sessions.get(id))!;
-    expect(state.document.shots[1]!.caption).toBe(`脚本修改第 ${round+1} 版：保留主旨并完善段落 ${round+1}`);
+    expect(requireVideoCreationDocument(state.document).shots[1]!.caption).toBe(`脚本修改第 ${round+1} 版：保留主旨并完善段落 ${round+1}`);
     expect(state.document.revision).toBe(script.document.revision+(round+1));
     expect(state.document.artifacts).toHaveLength(round+1);
     expect(state.session.current_stage).toBe("script");
@@ -478,7 +479,7 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
   await confirmCurrent();
   expect((await entry.sessions.get(id))!.session.current_stage).toBe("assets");
   expect(modelStages.filter(stage=>stage==="assets")).toHaveLength(1);
-  expect((await entry.sessions.get(id))!.document.shots[0]!.caption).toBe("用户修改字幕");
+  expect(requireVideoCreationDocument((await entry.sessions.get(id))!.document).shots[0]!.caption).toBe("用户修改字幕");
   expect(modelCalls).toBeGreaterThanOrEqual(5);
   await writeFile(join(freshOutputRoot("live-stage-integration"),"final.json"), JSON.stringify({
     detail: await api.get({

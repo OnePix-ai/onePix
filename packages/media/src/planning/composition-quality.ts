@@ -1,8 +1,8 @@
-import {creationQualityFindingSchema,type ArtifactRef,type CreationDocumentV1,type CreationQualityFindingV1,type CreationQualityTargetV1} from "@onepix/domain";
+import {creationQualityFindingSchema,type ArtifactRef,type VideoCreationDocumentV2,type CreationQualityFindingV1,type CreationQualityTargetV1} from "@onepix/domain";
 import {compositionEvidenceSchema,compositionSceneSchema,type CompositionEvidence,type CompositionScene} from "../contracts/composition.js";
 
 /** Facts from an authenticated composition publication. This does not authenticate receipts or call providers. */
-export function assessCompositionQuality(input:{document:CreationDocumentV1;artifact:ArtifactRef;evidence:CompositionEvidence;scenes:readonly CompositionScene[]}):CreationQualityFindingV1[]{
+export function assessCompositionQuality(input:{document:VideoCreationDocumentV2;artifact:ArtifactRef;evidence:CompositionEvidence;scenes:readonly CompositionScene[]}):CreationQualityFindingV1[]{
  const {document,artifact}=input,evidence=compositionEvidenceSchema.parse(input.evidence),scenes=input.scenes.map(scene=>compositionSceneSchema.parse(scene));
  if(evidence.work.id!==document.id||evidence.work.revision!==document.revision||artifact.kind!=="video")throw Error("quality_composition_work_mismatch");
  const findings:CreationQualityFindingV1[]=[],spec=document.brief.output,whole={kind:"work" as const,id:document.id},clock={numerator:spec.fps.denominator,denominator:spec.fps.numerator};

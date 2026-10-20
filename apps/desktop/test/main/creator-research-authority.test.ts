@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { creationDocumentSchema, taskSessionSchema } from "@onepix/domain";
+import { videoCreationDocumentSchema, taskSessionSchema } from "@onepix/domain";
 import { creationJournalEventSchema } from "@onepix/agent-contracts";
 import { FileTaskSessionStore, FileCreationModelPinStore } from "@onepix/persistence";
 import { recordFileName } from "../../../../packages/persistence/src/agent-record-file.js";
@@ -17,7 +17,7 @@ async function fixture(authorized=true,tool="browser.open",requestedInput:unknow
  const root=await realpath(await mkdtemp(join(tmpdir(),"main-research-authority-")));roots.push(root);const clock={now:()=>new Date("2026-09-27T00:00:00Z")},id=`task_session_${"d".repeat(26)}`;
  const metadata=new FileTaskSessionStore(root);
  const entry=new DesktopCreationEntry({root,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("unexpected paid call");}},snapshots:{retainForTasks:async()=>{throw Error("unexpected provider pin");}}});
- const document=creationDocumentSchema.parse({schema_version:1,id:"research-work",revision:0,brief:{title:"Research",objective:"Research",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
+ const document=videoCreationDocumentSchema.parse({schema_version:2, work_kind: "video",id:"research-work",revision:0,brief:{title:"Research",objective:"Research",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
  await entry.controller.create({operation_id:"original-research",task_session_id:id,kind:"agent",display_title:"Research",output_policy:"global",scope:"global",document,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},...(authorized?{research_authorization:authorization}:{})});
  await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Research",output_policy:"global",agent_session_ids:[],run_task_ids:[]}),null);
  await entry.controller.send({task_session_id:id,event_id:"user",text:"Research the public web"});
@@ -26,10 +26,10 @@ async function fixture(authorized=true,tool="browser.open",requestedInput:unknow
  const lease=(await model.runtime.beginCreation())!;
  await new FileCreationModelPinStore({root,modelSchema:creationModelIdentitySchema}).save({schema_version:1,task_session_id:id,continuation_id:"research-run",original_owner_digest:owner.identity_digest,created_at:clock.now().toISOString(),model:lease.identity});lease.release();
  const command={id:tool,version:"1.0.0"},input=requestedInput;
- const append=async(event_id:string,payload:unknown)=>{const head=await entry.journal.readHead(id);await entry.journal.append(creationJournalEventSchema.parse({schema_version:1,task_session_id:id,event_id,sequence:head?.event_count??0,timestamp:clock.now().toISOString(),document_revision:0,stage:"brief",payload}),head?.revision??null);};
+ const append=async(event_id:string,payload:unknown)=>{const head=await entry.journal.readHead(id);await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id,sequence:head?.event_count??0,timestamp:clock.now().toISOString(),document_revision:0,stage:"brief",payload}),head?.revision??null);};
  await append("start",{type:"continuation.start",continuation_id:"research-run",model_call_limit:2,tool_call_limit:2});
  await append("request",{type:"model.request",continuation_id:"research-run",resource_catalog:catalogFixture(0),applied_resources:[],resource_context_issues:[]});
- await append("decision",{type:"model.decision",continuation_id:"research-run",request_event_id:"request",decision:{schema_version:1,type:"command",assistant_message:"Read",tool:command,input}});
+ await append("decision",{type:"model.decision",continuation_id:"research-run",request_event_id:"request",decision:{schema_version:2,type:"command",assistant_message:"Read",tool:command,input}});
  await append("action",{type:"action.intent",continuation_id:"research-run",decision_event_id:"decision",operation_id:"research-action"});
  const request={schema_version:1,task_session_id:id,action_event_id:"action",command,input};
  return {root,entry,id,append,request};
@@ -48,7 +48,7 @@ it("Main never grants research to historical tasks with only browser availabilit
 });
 it("Main fences corrupt original user evidence instead of replacing authority",async()=>{
  const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
- await writeFile(join(f.root,"creation-initializations-v1",recordFileName(f.id)),"{broken");
+ await writeFile(join(f.root,"creation-initializations-v2",recordFileName(f.id)),"{broken");
  await expect(new CreatorResearchAuthority(f.root).resolve(f.request,"dispatch")).rejects.toThrow(/quarantined/);
 });
 

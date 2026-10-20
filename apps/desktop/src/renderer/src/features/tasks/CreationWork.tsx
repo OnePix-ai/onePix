@@ -75,7 +75,7 @@ export function CreationPreview({
       </figure> : null}
   </details>;
 }
-type CreationDocument = NonNullable<TaskSessionDetailViewV1["creation_document"]>;
+type CreationDocument = Extract<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;
 function qualityCategoryLabels(t:Translate): Record<CreationQualityFindingV1["category"], string> {return {
   "output-profile": t("creation.work.category.output-profile"), timeline: t("creation.work.category.timeline"), "text-bounds": t("creation.work.category.text-bounds"),
   "placeholder-copy": t("creation.work.category.placeholder-copy"), "blank-frames": t("creation.work.category.blank-frames"), "visual-content": t("creation.work.category.visual-content"),
@@ -139,7 +139,7 @@ export function CreationWork({
 }) {
   const {t}=useI18n();
   const work = detail.creation,
-    doc = detail.creation_document;
+    doc = detail.creation_document?.work_kind==="video"?detail.creation_document:undefined;
   const [expanded, setExpanded] = useState(work?.pending_review !== undefined);
   useEffect(() => {
     setExpanded(work?.pending_review !== undefined);
@@ -164,6 +164,8 @@ export function CreationWork({
     });
     return ()=>{active=false;unsubscribe?.();};
   },[workspace,detail.task_session_id,detail.project_id,sourceVersions]);
+  if(detail.creation_history)return <details className="creation-work" open><summary>{detail.creation_history.title??detail.display_title}</summary><p>{t("creation.work.historyReadOnly")}</p></details>;
+  if(work&&detail.creation_document&&detail.creation_document.work_kind!=="video")return <ProductionWorkSummary api={api} detail={detail} document={detail.creation_document} busy={busy} apply={apply}/>;
   if (!work || !doc || !doc.shots.length && !doc.artifacts.length && !work.pending_review&&!detail.creation_source_links?.length) return null;
   const base = () => ({
     schema_version: 1 as const,
@@ -286,5 +288,17 @@ export function CreationWork({
       })} />{t("creation.work.lockAudio",{role:t(`creation.work.audio.${track.role}`),id:track.id})}</label>)}
  {doc.artifacts.map((artifact, index) => <details key={`${artifact.id}:${artifact.revision}`}><summary>{artifactLabel(doc, artifact, index,t)} · {t("creation.work.artifactRevision",{revision:artifact.revision})}</summary>{artifact.kind === "text" ? <pre>{artifact.content}</pre> : <CreationPreview api={api} detail={detail} artifact={artifact.content} />}</details>)}
  <fieldset><legend>{t("creation.work.selection")}</legend><label>{t("creation.work.from")}<input type="number" min={0} value={from} onChange={e => setFrom(Number(e.target.value))} /></label><label>{t("creation.work.to")}<input type="number" min={from} value={to} onChange={e => setTo(Number(e.target.value))} /></label><textarea aria-label={t("creation.work.feedback")} value={feedback} onChange={e => setFeedback(e.target.value)} /><button disabled={reviewBusy || !feedback.trim() || to < from} onClick={() => onFeedback(t("creation.work.selectionRequest",{revision:doc.revision,shots:selected.join(t("creation.source.separator"))||t("creation.work.all"),from,to,feedback}))}>{t("creation.work.sendFeedback")}</button></fieldset>
+ </details>;
+}
+
+function ProductionWorkSummary({api,detail,document,busy,apply}:{api:TaskSessionApi;detail:TaskSessionDetailViewV1;document:Exclude<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;busy:boolean;apply:(action:()=>Promise<TaskSessionDetailViewV1>)=>void}){
+ const {t}=useI18n(),work=detail.creation;if(!work)return null;
+ const base=()=>({schema_version:1 as const,task_session_id:detail.task_session_id,expected_revision:work.aggregate_revision,document_revision:document.revision,operation_id:newTaskSessionOperationId()});
+ return <details className="creation-work" open><summary>{t("creation.work.summary",{revision:document.revision,stage:work.current_stage})}</summary>
+  <p>{t(document.work_kind==="asset_preparation"?"creation.work.kind.asset":"creation.work.kind.series")}</p>
+  <div className="creation-work-actions"><button disabled={busy} onClick={()=>apply(()=>api.creationUndo(base()))}>{t("creation.work.undo")}</button><button disabled={busy} onClick={()=>apply(()=>api.creationRedo(base()))}>{t("creation.work.redo")}</button><button disabled={busy||work.phase==="awaiting_review"} onClick={()=>apply(()=>api.creationContinue(base()))}>{t("creation.work.continue")}</button>
+   {work.pending_review?<button disabled={busy} onClick={()=>apply(()=>api.creationConfirmReview({...base(),review_id:work.pending_review!.id,stage:work.pending_review!.stage}))}>{t("creation.work.confirm")}</button>:null}</div>
+  {document.work_kind==="asset_preparation"?<><ul>{document.preparation?.assets.map(asset=><li key={asset.definition.asset_id}>{asset.definition.name} · {asset.recipe.required_views.join(" / ")}</li>)}</ul><p>{t("creation.work.packageCount",{count:document.packages.length})}</p></>:null}
+  {document.artifacts.map(artifact=><details key={`${artifact.id}:${artifact.revision}`}><summary>{artifact.id}</summary>{artifact.kind==="text"?<pre>{artifact.content}</pre>:<CreationPreview api={api} detail={detail} artifact={artifact.content}/>}</details>)}
  </details>;
 }

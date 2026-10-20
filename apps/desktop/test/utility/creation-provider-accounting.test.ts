@@ -1,3 +1,4 @@
+import { videoCreationDocumentSchema } from "@onepix/domain";
 import {z} from "zod";
 import {templateBundleRefSchema,pipelineRequestSchema} from "@onepix/domain";
 import {createHash} from "node:crypto";
@@ -69,7 +70,7 @@ it("charges actual wrapped calls to the admitted one-click owner and reprojects 
   await expect(wrap().generate({...request,task_id:"task_missing_run"},signal)).rejects.toThrow("creation_provider_run_missing");
   await expect(createCreationProviderAccounting({entry:()=>entry,resources}).run({capability:"text",request:{...request,correlation_id:`correlation_${"e".repeat(26)}`},snapshot:{...snapshot,revision:99}},signal,async()=>{dispatches++;return {}; })).rejects.toThrow("creation_provider_snapshot_changed");
   const current=(await entry.sessions.get(admission.task_session_id))!;
-  await expect(entry.sessions.reviseDocument({task_session_id:admission.task_session_id,expected_revision:current.revision,operation_id:"user_changes_work",document:{...current.document,revision:current.document.revision+1,brief:{...current.document.brief,title:"New user work revision"}}})).rejects.toThrow("ACTIVE_OPERATION");
+  await expect(entry.sessions.reviseDocument({task_session_id:admission.task_session_id,expected_revision:current.revision,operation_id:"user_changes_work",document:videoCreationDocumentSchema.parse({...current.document,revision:current.document.revision+1,brief:{...current.document.brief,title:"New user work revision"}})})).rejects.toThrow("ACTIVE_OPERATION");
   await entry.cancel(taskId);await expect(wrap().generate({...request,correlation_id:`correlation_${"d".repeat(26)}`},signal)).rejects.toThrow();expect(dispatches).toBe(3);
  },{deadline_ms:90000});
 },110000);

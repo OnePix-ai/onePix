@@ -1,8 +1,9 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
 import { audioTranscriptionInputSchema } from "@onepix/application";
 import { canonicalJson } from "@onepix/agent-planning";
 import { createHash } from "node:crypto";
-import { artifactRefSchema, creationDocumentSchema, type ArtifactRef, type CreationDocumentV1 } from "@onepix/domain";
+import { artifactRefSchema, creationDocumentSchema, type ArtifactRef, type CreationDocumentV2 } from "@onepix/domain";
 import { normalizedProbeSchema, type NormalizedProbe } from "@onepix/media";
 import { audioTranscriptionOutputSchema, standardOutputSchema, assetBasedOutputSchema, digitalHumanOutputSchema, imageToVideoOutputSchema, actionTransferOutputSchema } from "@onepix/pipelines/composition-sources";
 /** Decode only a real terminal pipeline output. Never derive an ArtifactRef from a path. */
@@ -29,7 +30,7 @@ export function completedCreationVideo(pipeline: string, raw: unknown): {
     probe: result.data.final_video.probe
   } : undefined;
 }
-export function adoptCompletedVideo(document: CreationDocumentV1, rawRef: ArtifactRef, rawProbe: unknown): CreationDocumentV1 {
+export function adoptCompletedVideo(document: import("@onepix/domain").VideoCreationDocumentV2, rawRef: ArtifactRef, rawProbe: unknown): CreationDocumentV2 {
   const ref = artifactRefSchema.parse(rawRef);
   const probe = normalizedProbeSchema.parse(rawProbe);
   if (ref.kind !== "video") throw Error("completed_video_required");
@@ -50,7 +51,7 @@ export function adoptCompletedVideo(document: CreationDocumentV1, rawRef: Artifa
   // Rounded probe duration cannot establish a frame-exact editable source range.
   // Keep the editorial timeline; P3 imports clips using an exact decoded-frame probe.
   let brief = document.brief;
-  if (!document.shots.length && !document.audio_tracks.length && video.r_frame_rate !== undefined && /^\d+(?:\/\d+)?$/u.test(video.r_frame_rate)) {
+  if (!requireVideoCreationDocument(document).shots.length && !requireVideoCreationDocument(document).audio_tracks.length && video.r_frame_rate !== undefined && /^\d+(?:\/\d+)?$/u.test(video.r_frame_rate)) {
     const [numeratorText, denominatorText = "1"] = video.r_frame_rate!.split("/");
     brief = {
       ...brief,
@@ -92,7 +93,7 @@ export function completedCreationArtifacts(pipeline: string, output: unknown): A
   const completed=completedCreationVideo(pipeline,output);
   return completed?[completed.ref]:undefined;
 }
-export function adoptCompletedMedia(document: CreationDocumentV1, refs: readonly ArtifactRef[]): CreationDocumentV1 {
+export function adoptCompletedMedia(document: CreationDocumentV2, refs: readonly ArtifactRef[]): CreationDocumentV2 {
   const artifacts=[...document.artifacts];
   for(const ref of refs){const id=`media_${createHash("sha256").update(JSON.stringify(ref)).digest("hex").slice(0,32)}`;
     if(!artifacts.some(item=>typeof item.content!=="string"&&item.content.id===ref.id&&item.content.task_id===ref.task_id&&item.digest===ref.digest))artifacts.push({id,revision:0,kind:ref.kind,digest:ref.digest,content:ref,dependencies:[]});

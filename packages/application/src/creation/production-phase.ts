@@ -2,7 +2,7 @@ import {continuityGenerationSourceSchema,validateContinuityPreparation} from "./
 import type {ProductionPlan} from "./production-plan.js";
 import {creationWorkSourceSelectorSchema} from "./creation-artifact-source.js";
 import { z } from "zod";
-import { creationShotNarrationSchema,artifactRefSchema, creationVisualMotionSchema, creationDocumentSchema, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type CreationDocumentV1, type PipelineCheckpointV1, type PipelineReviewV1 } from "@onepix/domain";
+import { creationShotNarrationSchema,artifactRefSchema, creationVisualMotionSchema, videoCreationDocumentSchema, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type VideoCreationDocumentV2, type PipelineCheckpointV1, type PipelineReviewV1 } from "@onepix/domain";
 import { canonicalCreationValue } from "./contracts.js";
 import { exactMediaTimingSchema, exactSourceRangeFits } from "@onepix/domain";
 import { assetBasedInputSchema } from "../asset-based/contracts.js";
@@ -53,7 +53,7 @@ export function allocateAutomaticAssetClock(raw:ProductionPhaseDraft,rawEvidence
  if(remainder!==0)throw Error("automatic_asset_clock_source_range_unavailable");
  return productionPhaseDraftSchema.parse({...input,shots}).shots;
 }
-const common={clock_evidence:automaticAssetClockEvidenceSchema.optional(),continuity_sources:z.array(continuityGenerationSourceSchema).max(1088).optional(),schema_version:z.literal(1),phase_id:id,request_digest:sha256Schema,draft:creationDocumentSchema,draft_ref:resourceRefSchema,assessment_ref:resourceRefSchema,missing_audio:z.string().min(1).optional()};
+const common={clock_evidence:automaticAssetClockEvidenceSchema.optional(),continuity_sources:z.array(continuityGenerationSourceSchema).max(1088).optional(),schema_version:z.literal(1),phase_id:id,request_digest:sha256Schema,draft:videoCreationDocumentSchema,draft_ref:resourceRefSchema,assessment_ref:resourceRefSchema,missing_audio:z.string().min(1).optional()};
 export const productionPhaseResultSchema=z.discriminatedUnion("status",[
  z.object({...common,status:z.literal("ready"),proxy:artifactRefSchema.refine(ref=>ref.kind==="video"),receipt_ref:resourceRefSchema,owner_id:id}).strict(),
  z.object({...common,status:z.literal("unavailable"),reason:z.string().min(1).max(4096)}).strict(),
@@ -94,7 +94,7 @@ export class DefaultProductionPhaseService implements ProductionPhasePort {
 }
 
 /** Resolve only cues the shared style renderer will actually author. */
-export function productionPhaseTargets(document:CreationDocumentV1){
+export function productionPhaseTargets(document:VideoCreationDocumentV2){
  return [{kind:"work" as const,id:document.id},...document.shots.map(shot=>({kind:"shot" as const,id:shot.id})),...document.timeline.clips.map(clip=>({kind:"clip" as const,id:clip.id})),...document.shots.flatMap((shot,index)=>[
  ...((shot.recipe?.title??(index===0?document.brief.title:""))?[{kind:"cue" as const,id:`title:${shot.id}`}]:[]),
  ...(shot.caption?[{kind:"cue" as const,id:`caption:${shot.id}`}]:[]),

@@ -1,14 +1,15 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { describe, expect, it } from "vitest";
 import {
-  creationDocumentSchema,
+  videoCreationDocumentSchema,
   type CreationAudioTrack,
-  type CreationDocumentV1,
+  type VideoCreationDocumentV2,
   type ExecutionPolicyV1,
 } from "@onepix/domain";
 import {
   CreationSessionService,
   creationStateSchema,
-  type CreationStateV1,
+  type CreationStateV2,
   type CreationSessionStore,
   type BeginDirectGenerationInput,
 } from "../src/creation/index.js";
@@ -24,27 +25,27 @@ export function createInput(policy: ExecutionPolicyV1 = {
   return {
     task_session_id: id,
     scope: "global" as const,
-    document: creationDocumentSchema.parse(creationFixture()),
+    document: videoCreationDocumentSchema.parse(creationFixture()),
     execution_policy: policy,
     resource_catalog_revision: 0
   };
 }
 class MemoryStore implements CreationSessionStore {
-  state?: CreationStateV1;
-  documents = new Map<number, CreationDocumentV1>();
+  state?: CreationStateV2;
+  documents = new Map<number, VideoCreationDocumentV2>();
   async get() {
     return this.state && creationStateSchema.parse(this.state);
   }
   async getDocument(_id: string, revision: number) {
     const doc = this.documents.get(revision);
-    return doc && creationDocumentSchema.parse(doc);
+    return doc && videoCreationDocumentSchema.parse(doc);
   }
-  async save(state: CreationStateV1, expected: number | null) {
+  async save(state: CreationStateV2, expected: number | null) {
     if ((this.state?.revision ?? null) !== expected) {
       return false;
     }
     this.state = creationStateSchema.parse(state);
-    this.documents.set(state.document.revision, creationDocumentSchema.parse(state.document));
+    this.documents.set(state.document.revision, videoCreationDocumentSchema.parse(state.document));
     return true;
   }
 }
@@ -86,8 +87,8 @@ describe("new direct generation", () => {
     const original = (await service.get(id))!.document;
     original.resource_bindings = [{ ref, dependencies: [obsolete] }, knowledge];
     original.style_selection = { schema_version: 1, preset: ref };
-    store.state!.document = creationDocumentSchema.parse(original);
-    store.documents.set(0, creationDocumentSchema.parse(original));
+    store.state!.document = videoCreationDocumentSchema.parse(original);
+    store.documents.set(0, videoCreationDocumentSchema.parse(original));
     const next = { ...request, style: { bindings: [{ ref }], selection: { schema_version: 1 as const, preset: ref } } };
 
     const receipt = await begin(service, next);
@@ -104,12 +105,12 @@ describe("new direct generation", () => {
   it("starts a fresh editable version while preserving the original work and immutable source history", async () => {
     const { service, store } = await setup({ schema_version: 1, mode: "direct", submitted_input_revision: 0 });
     const original = (await service.get(id))!.document;
-    original.shots[0]!.locked = { visual: true, duration: true, caption: true };
-    original.shots[0]!.caption = "Original caption";
-    original.audio_tracks = [{ id: "original_sound", role: "narration", locked: true, clips: [{ id: "sound", artifact: { id: "local_video", revision: 0 }, start_frame: 0, duration_frames: 100, source_in_frame: 0, gain: 1 }] }];
+    requireVideoCreationDocument(original).shots[0]!.locked = { visual: true, duration: true, caption: true };
+    requireVideoCreationDocument(original).shots[0]!.caption = "Original caption";
+    requireVideoCreationDocument(original).audio_tracks = [{ id: "original_sound", role: "narration", locked: true, clips: [{ id: "sound", artifact: { id: "local_video", revision: 0 }, start_frame: 0, duration_frames: 100, source_in_frame: 0, gain: 1 }] }];
     original.resource_bindings.push({ ref: { kind: "knowledge", id: "work_knowledge", scope: { kind: "global" }, revision: 1, digest: "b".repeat(64) } });
-    store.state!.document = creationDocumentSchema.parse(original);
-    store.documents.set(0, creationDocumentSchema.parse(original));
+    store.state!.document = videoCreationDocumentSchema.parse(original);
+    store.documents.set(0, videoCreationDocumentSchema.parse(original));
     const receipt = await begin(service, request), state = (await service.get(id))!;
     expect(state.document).toMatchObject({ id: original.id, revision: 1, shots: [], timeline: { clips: [] }, audio_tracks: [], artifacts: original.artifacts });
     expect(state.document.resource_bindings).toEqual(original.resource_bindings.filter(binding => binding.target_shot_id === undefined));
@@ -138,7 +139,7 @@ describe("creation sessions", () => {
     const { service } = await setup();
     const initial = await service.get(id);
     const receipt = await service.edit(caption(0));
-    expect((await service.get(id))?.document.shots[0]?.selected_visual).toEqual(initial?.document.shots[0]?.selected_visual);
+    expect(requireVideoCreationDocument((await service.get(id))?.document).shots[0]?.selected_visual).toEqual(requireVideoCreationDocument(initial?.document).shots[0]?.selected_visual);
     expect(await service.edit(caption(0))).toEqual(receipt);
     await expect(service.edit(caption(0, "different"))).rejects.toMatchObject({
       code: "OPERATION_ID_REUSED"
@@ -315,10 +316,10 @@ describe("creation sessions", () => {
   it("accepts whole document proposals into history but preserves immutable artifacts and locks", async () => {
     const { service } = await setup();
     const doc = (await service.get(id))!.document;
-    const proposal = creationDocumentSchema.parse({
+    const proposal = videoCreationDocumentSchema.parse({
       ...doc,
       revision: 1,
-      shots: [...doc.shots, {
+      shots: [...requireVideoCreationDocument(doc).shots, {
           id: "shot_4",
           intent: "New",
           duration_frames: 1,
@@ -344,8 +345,8 @@ describe("creation sessions", () => {
     });
     await service.undo(command(1, "undo"));
     await service.redo(command(2, "redo"));
-    expect((await service.get(id))?.document.shots).toHaveLength(4);
-    const bad = creationDocumentSchema.parse({
+    expect(requireVideoCreationDocument((await service.get(id))?.document).shots).toHaveLength(4);
+    const bad = videoCreationDocumentSchema.parse({
       ...proposal,
       revision: 4
     });
@@ -373,11 +374,11 @@ describe("creation sessions", () => {
     for (const mutation of [{
         ...locked,
         revision: 5,
-        shots: locked.shots.filter(s => s.id !== "shot_4")
+        shots: requireVideoCreationDocument(locked).shots.filter(s => s.id !== "shot_4")
       }, {
         ...locked,
         revision: 5,
-        shots: locked.shots.map(s => s.id === "shot_4" ? {
+        shots: requireVideoCreationDocument(locked).shots.map(s => s.id === "shot_4" ? {
           ...s,
           caption: "Bypass"
         } : s)
@@ -408,7 +409,7 @@ it("whole document proposals cannot discard locked visual candidates", async () 
   const proposed = {
     ...doc,
     revision: 2,
-    shots: doc.shots.map(s => s.id === "shot_1" ? {
+    shots: requireVideoCreationDocument(doc).shots.map(s => s.id === "shot_1" ? {
       ...s,
       candidates: [s.selected_visual!]
     } : s)
@@ -641,26 +642,26 @@ async function setupSound() {
 
 describe("creation proposals preserve locked sound", () => {
   it.each([
-    ["removed track", (doc: CreationDocumentV1) => { doc.audio_tracks.shift(); }],
-    ["implicit unlock", (doc: CreationDocumentV1) => { doc.audio_tracks[0]!.locked = false; }],
-    ["gain", (doc: CreationDocumentV1) => { doc.audio_tracks[0]!.clips[0]!.gain = 0; }],
-    ["source trim", (doc: CreationDocumentV1) => { doc.audio_tracks[0]!.clips[0]!.source_in_frame = 60; }],
-    ["sequence time", (doc: CreationDocumentV1) => { doc.audio_tracks[0]!.clips[0]!.start_frame = 30; }],
-    ["role", (doc: CreationDocumentV1) => { doc.audio_tracks[0]!.role = "music"; }],
-    ["clip identity", (doc: CreationDocumentV1) => { doc.audio_tracks[0]!.clips[0]!.id = "replacement"; }],
-    ["different artifact revision", (doc: CreationDocumentV1) => {
+    ["removed track", (doc: VideoCreationDocumentV2) => { doc.audio_tracks.shift(); }],
+    ["implicit unlock", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[0]!.locked = false; }],
+    ["gain", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[0]!.clips[0]!.gain = 0; }],
+    ["source trim", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[0]!.clips[0]!.source_in_frame = 60; }],
+    ["sequence time", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[0]!.clips[0]!.start_frame = 30; }],
+    ["role", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[0]!.role = "music"; }],
+    ["clip identity", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[0]!.clips[0]!.id = "replacement"; }],
+    ["different artifact revision", (doc: VideoCreationDocumentV2) => {
       doc.artifacts.push({ ...doc.artifacts[2]!, revision: 1 });
       doc.audio_tracks[0]!.clips[0]!.artifact.revision = 1;
     }],
-    ["mixing order", (doc: CreationDocumentV1) => { doc.audio_tracks.reverse(); }],
-    ["frame clock", (doc: CreationDocumentV1) => { doc.brief.output.fps.numerator = 24; }],
+    ["mixing order", (doc: VideoCreationDocumentV2) => { doc.audio_tracks.reverse(); }],
+    ["frame clock", (doc: VideoCreationDocumentV2) => { doc.brief.output.fps.numerator = 24; }],
   ] as const)("rejects a whole-work proposal changing %s atomically", async (_name, change) => {
     const service = await setupSound();
     const before = (await service.get(id))!;
     const document = structuredClone(before.document);
     document.revision++;
-    change(document);
-    expect(creationDocumentSchema.safeParse(document).success).toBe(true);
+    change(requireVideoCreationDocument(document));
+    expect(videoCreationDocumentSchema.safeParse(document).success).toBe(true);
     await expect(service.reviseDocument({
       ...command(0, "replace-sound"), document,
     })).rejects.toMatchObject({ code: "INVALID_STATE" });
@@ -672,13 +673,13 @@ describe("creation proposals preserve locked sound", () => {
     const before = (await service.get(id))!.document;
     const document = structuredClone(before);
     document.revision = 1;
-    document.shots[0]!.caption = "Revised visual caption";
-    document.audio_tracks.splice(1, 0, { ...soundTrack("effect"), role: "effect" });
+    requireVideoCreationDocument(document).shots[0]!.caption = "Revised visual caption";
+    requireVideoCreationDocument(document).audio_tracks.splice(1, 0, { ...soundTrack("effect"), role: "effect" });
     await service.reviseDocument({ ...command(0, "new-caption"), document });
     const after = (await service.get(id))!.document;
-    expect(after.audio_tracks[0]).toEqual(before.audio_tracks[0]);
-    expect(after.audio_tracks.map(track => track.id)).toEqual(["source", "effect", "music"]);
-    expect(after.shots[0]!.caption).toBe("Revised visual caption");
+    expect(requireVideoCreationDocument(after).audio_tracks[0]).toEqual(requireVideoCreationDocument(before).audio_tracks[0]);
+    expect(requireVideoCreationDocument(after).audio_tracks.map(track => track.id)).toEqual(["source", "effect", "music"]);
+    expect(requireVideoCreationDocument(after).shots[0]!.caption).toBe("Revised visual caption");
   });
 
   it("permits sound changes after a separate explicit unlock", async () => {
@@ -689,9 +690,9 @@ describe("creation proposals preserve locked sound", () => {
     });
     const document = (await service.get(id))!.document;
     document.revision = 2;
-    document.audio_tracks[0]!.clips[0]!.gain = 0.25;
+    requireVideoCreationDocument(document).audio_tracks[0]!.clips[0]!.gain = 0.25;
     await service.reviseDocument({ ...command(1, "lower-sound"), document });
-    expect((await service.get(id))!.document.audio_tracks[0]).toMatchObject({
+    expect(requireVideoCreationDocument((await service.get(id))!.document).audio_tracks[0]).toMatchObject({
       locked: false, clips: [{ gain: 0.25 }],
     });
   });
@@ -700,10 +701,10 @@ describe("creation proposals preserve locked sound", () => {
     const service = await setupSound();
     const document = (await service.get(id))!.document;
     document.revision = 1;
-    document.brief.output.fps = { numerator: 60, denominator: 2 };
-    document.audio_tracks.pop();
+    requireVideoCreationDocument(document).brief.output.fps = { numerator: 60, denominator: 2 };
+    requireVideoCreationDocument(document).audio_tracks.pop();
     await service.reviseDocument({ ...command(0, "remove-music"), document });
-    expect((await service.get(id))!.document.audio_tracks.map(track => track.id)).toEqual(["source"]);
+    expect(requireVideoCreationDocument((await service.get(id))!.document).audio_tracks.map(track => track.id)).toEqual(["source"]);
   });
 });
 it.each(["revise_document", "submit_review"] as const)("checks owner admission before committing %s and preserves idempotent receipts", async kind => {
@@ -756,21 +757,21 @@ async function setupComposition() {
 }
 
 it.each([
-  ["motion", (doc: CreationDocumentV1) => { if (doc.shots[0]!.visual_motion?.kind === "image_pan_zoom") doc.shots[0]!.visual_motion.to.zoom = 3; }],
-  ["requirement", (doc: CreationDocumentV1) => { doc.shots[0]!.visual_requirement!.motion = "optional"; }],
-  ["caption timing", (doc: CreationDocumentV1) => { doc.shots[0]!.caption_timing!.start_frame = 20; }],
-  ["visual source trim", (doc: CreationDocumentV1) => { doc.timeline.clips[0]!.source_in_frame = 5; }],
-  ["transition", (doc: CreationDocumentV1) => { doc.timeline.transitions![0]!.duration_frames = 7; }],
-  ["audio envelope", (doc: CreationDocumentV1) => { doc.audio_tracks[1]!.clips[0]!.gain_envelope![0]!.gain = 0.5; }],
-  ["audio fade", (doc: CreationDocumentV1) => { doc.audio_tracks[1]!.clips[0]!.fade_in_frames = 5; }],
-  ["dialogue trigger gain", (doc: CreationDocumentV1) => { doc.audio_tracks[0]!.clips[0]!.gain = 0; }],
-  ["dialogue trigger timing", (doc: CreationDocumentV1) => { doc.audio_tracks[0]!.clips[0]!.start_frame = 30; }],
-  ["dialogue trigger trim", (doc: CreationDocumentV1) => { doc.audio_tracks[0]!.clips[0]!.source_in_frame = 10; }],
+  ["motion", (doc: VideoCreationDocumentV2) => { if (doc.shots[0]!.visual_motion?.kind === "image_pan_zoom") doc.shots[0]!.visual_motion.to.zoom = 3; }],
+  ["requirement", (doc: VideoCreationDocumentV2) => { doc.shots[0]!.visual_requirement!.motion = "optional"; }],
+  ["caption timing", (doc: VideoCreationDocumentV2) => { doc.shots[0]!.caption_timing!.start_frame = 20; }],
+  ["visual source trim", (doc: VideoCreationDocumentV2) => { doc.timeline.clips[0]!.source_in_frame = 5; }],
+  ["transition", (doc: VideoCreationDocumentV2) => { doc.timeline.transitions![0]!.duration_frames = 7; }],
+  ["audio envelope", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[1]!.clips[0]!.gain_envelope![0]!.gain = 0.5; }],
+  ["audio fade", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[1]!.clips[0]!.fade_in_frames = 5; }],
+  ["dialogue trigger gain", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[0]!.clips[0]!.gain = 0; }],
+  ["dialogue trigger timing", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[0]!.clips[0]!.start_frame = 30; }],
+  ["dialogue trigger trim", (doc: VideoCreationDocumentV2) => { doc.audio_tracks[0]!.clips[0]!.source_in_frame = 10; }],
 ] as const)("whole-work proposals protect composition %s atomically", async (_name, mutate) => {
   const service = await setupComposition(); const before = (await service.get(id))!;
   const document = structuredClone(before.document); document.revision++;
-  mutate(document);
-  expect(creationDocumentSchema.safeParse(document).success).toBe(true);
+  mutate(requireVideoCreationDocument(document));
+  expect(videoCreationDocumentSchema.safeParse(document).success).toBe(true);
   await expect(service.reviseDocument({ ...command(0, "composition-proposal"), document })).rejects.toMatchObject({ code: "INVALID_STATE" });
   expect(await service.get(id)).toEqual(before);
 });
@@ -791,11 +792,11 @@ it("rejects redistributing locked visual source ranges even when the shot durati
   const before = (await service.get(id))!;
   const document = structuredClone(before.document);
   document.revision++;
-  document.timeline.clips[2]!.duration_frames = 50;
-  document.timeline.clips[3]!.duration_frames = 150;
-  document.timeline.clips[3]!.start_frame = 450;
+  requireVideoCreationDocument(document).timeline.clips[2]!.duration_frames = 50;
+  requireVideoCreationDocument(document).timeline.clips[3]!.duration_frames = 150;
+  requireVideoCreationDocument(document).timeline.clips[3]!.start_frame = 450;
 
-  expect(creationDocumentSchema.safeParse(document).success).toBe(true);
+  expect(videoCreationDocumentSchema.safeParse(document).success).toBe(true);
   await expect(service.reviseDocument({ ...command(0, "retrim-locked-visual"), document }))
     .rejects.toMatchObject({ code: "INVALID_STATE", affected_ids: ["shot_3"] });
   expect(await service.get(id)).toEqual(before);

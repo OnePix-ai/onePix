@@ -1,6 +1,6 @@
 import { authoredEffects } from "./pipeline-effects.js";
 import { canonicalCreationValue, type FinalProductionClock, type PipelineAuthoring, type StandardInputV2 } from "@onepix/application";
-import { creationDocumentSchema, type ArtifactRef, type CreationDocumentV1, type ResourceRevisionRef } from "@onepix/domain";
+import { videoCreationDocumentSchema, type ArtifactRef, type VideoCreationDocumentV2, type ResourceRevisionRef } from "@onepix/domain";
 import type { NormalizedProbe } from "@onepix/media";
 import { authoredMusic } from "./pipeline-music.js";
 import type { resolvePipelineAuthoringPlan } from "./authoring-plan.js";
@@ -26,7 +26,7 @@ export interface AuthoredWorkFacts {
   readonly plan: ReturnType<typeof resolvePipelineAuthoringPlan>;
   readonly frames: readonly AuthoredFrameFact[];
   readonly sources: readonly AuthoredSourceFact[];
-  readonly recipes?: readonly { readonly target_shot_id: string | null; readonly recipe: NonNullable<CreationDocumentV1["shots"][number]["recipe"]> }[] | undefined;
+  readonly recipes?: readonly { readonly target_shot_id: string | null; readonly recipe: NonNullable<VideoCreationDocumentV2["shots"][number]["recipe"]> }[] | undefined;
   readonly style?: ResourceRevisionRef | undefined;
   readonly bgm: StandardInputV2["bgm"];
   readonly inventory: Parameters<typeof authoredEffects>[2];
@@ -34,18 +34,18 @@ export interface AuthoredWorkFacts {
   readonly final_clock?: FinalProductionClock | undefined;
   readonly narration_fit?: {
     readonly kind: "automatic-asset-clock";
-    readonly protected_tracks: readonly CreationDocumentV1["audio_tracks"][number][];
+    readonly protected_tracks: readonly VideoCreationDocumentV2["audio_tracks"][number][];
   } | undefined;
 }
 /** Shared pure translation: producer adapters supply facts, never a second timing/audio policy. */
-export function buildAuthoredWork(input: AuthoredWorkFacts): CreationDocumentV1 {
+export function buildAuthoredWork(input: AuthoredWorkFacts): VideoCreationDocumentV2 {
   const output = input.final_clock?.output ?? input.plan.output;
   if (input.final_clock && (input.final_clock.shots.length !== input.plan.shots.length || input.final_clock.shots.some((shot, index) => shot.id !== input.plan.shots[index]?.id) || input.plan.shots.some(shot => shot.source_audio))) throw Error("final_timing_builder_target_mismatch");
-  const artifacts: CreationDocumentV1["artifacts"] = [];
-  const shots: CreationDocumentV1["shots"] = [];
-  const clips: CreationDocumentV1["timeline"]["clips"] = [];
-  const narration: CreationDocumentV1["audio_tracks"][number]["clips"] = [];
-  const sourceTracks: CreationDocumentV1["audio_tracks"] = [];
+  const artifacts: VideoCreationDocumentV2["artifacts"] = [];
+  const shots: VideoCreationDocumentV2["shots"] = [];
+  const clips: VideoCreationDocumentV2["timeline"]["clips"] = [];
+  const narration: VideoCreationDocumentV2["audio_tracks"][number]["clips"] = [];
+  const sourceTracks: VideoCreationDocumentV2["audio_tracks"] = [];
   const key = (artifact: ArtifactRef) => canonicalCreationValue(artifact);
   const facts = new Map(input.sources.map(source => [key(source.artifact), source]));
   const refs = new Map<string, { id: string; revision: number }>();
@@ -104,7 +104,7 @@ export function buildAuthoredWork(input: AuthoredWorkFacts): CreationDocumentV1 
   }
   const effects = authoredEffects(input.authoring, output, input.inventory);
   const music = authoredMusic(input.bgm, output, input.inventory);
-  return creationDocumentSchema.parse({ schema_version: 1, id: `work_${input.taskId}`, revision: 0,
+  return videoCreationDocumentSchema.parse({ schema_version: 2, work_kind: "video", id: `work_${input.taskId}`, revision: 0,
     brief: { title: input.title, objective: input.objective, language: "zh-CN", output }, artifacts: [...artifacts, ...music.artifacts, ...effects.artifacts], shots, timeline: { clips },
     audio_tracks: [...(narration.length ? [{ id: "narration", role: "narration", locked: true, clips: narration }] : []), ...sourceTracks, ...music.tracks, ...effects.tracks], resource_bindings: input.style ? [{ ref: input.style }] : [],
   });

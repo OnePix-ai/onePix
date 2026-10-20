@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {expect,it} from "vitest";
 import {mkdtemp} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -34,7 +35,7 @@ it("publishes report through exact state CAS and marks material work edits stale
  expect(results.filter(value=>value.status==="fulfilled")).toHaveLength(1);
  const state=(await sessions.get(id))!;expect(state.revision).toBe(1);
  expect(await service.current(id)).toMatchObject({status:"current"});
- const next=structuredClone(state);next.revision++;next.document.revision++;next.document.shots[0]!.caption="Changed after render";await sessions.save(next,state.revision);
+ const next=structuredClone(state);next.revision++;next.document.revision++;requireVideoCreationDocument(next.document).shots[0]!.caption="Changed after render";await sessions.save(next,state.revision);
  expect(await service.current(id)).toMatchObject({status:"stale"});
  expect(await reports.get(original.id)).toEqual(original);
  await expect(service.publish({task_session_id:id,expected_revision:2,report:original})).rejects.toThrow("quality_report_stale");

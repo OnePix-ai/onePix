@@ -63,7 +63,7 @@ describe("creation presentation contracts", () => {
         label: "Stage review required",
       },
       requested_mode: "interactive",
-      schema_version: 1,
+      schema_version: 2,
       task_session_id: taskSessionId,
     });
     expect(view).toMatchObject({
@@ -130,7 +130,7 @@ describe("creation presentation contracts", () => {
         status: "completed",
       }],
       next_cursor: 4,
-      schema_version: 1,
+      schema_version: 2,
       task_session_id: taskSessionId,
     });
     expect(page.items[0]).toMatchObject({ text: "Use /Users/me/reference.md" });

@@ -168,7 +168,7 @@ export async function createCreatorResourceCommands(options: CreatorResourceComm
       if (!execution.resource_operation_id) throw Error("skill_trial_original_key_required");
       const prior = await trials.read(trialId(execution.resource_operation_id));
       if(prior&&same(prior.candidate_ref,input.ref))return {status:"succeeded" as const,output:admittedTrialOutput.parse({schema_version:1,trial_id:prior.trial_id,state:"admitted",ref:prior.candidate_ref,cases:prior.cases})};
-      let original:Readonly<import("@onepix/agent-contracts").CreationJournalEventV1>|undefined;
+      let original:Readonly<import("@onepix/agent-contracts").CreationJournalEventV2>|undefined;
       await options.entry.journal.visit(execution.task_session_id,event=>{
         signal.throwIfAborted();
         if(event.payload.type==="action.observation"&&event.payload.action_event_id===execution.action.event_id&&execution.action.payload.type==="action.intent"&&event.payload.operation_id===execution.action.payload.operation_id)original=event;

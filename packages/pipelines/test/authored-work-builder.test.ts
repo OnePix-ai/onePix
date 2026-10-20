@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { artifactRefSchema, creationDocumentSchema, resourceRefSchema } from "@onepix/domain";
+import { artifactRefSchema, videoCreationDocumentSchema, resourceRefSchema } from "@onepix/domain";
 import { buildAuthoredWork, type AuthoredWorkFacts } from "../src/authored-work-builder.js";
 import { resolvePipelineAuthoringPlan } from "../src/authoring-plan.js";
 const art=(id:string,kind:"image"|"video"|"audio")=>artifactRefSchema.parse({schema_version:1,id:`art_${id.repeat(26)}`,kind,task_id:"task_builder",digest:id.repeat(64)});
@@ -15,7 +15,7 @@ it("preserves exact producer dependencies and measured narration independently f
  expect(work.timeline.clips[0]?.duration_frames).toBe(60);expect(work.audio_tracks[0]?.clips[0]?.duration_frames).toBe(30);
  expect(visual.dependencies).toContainEqual({id:voice.id,revision:0});
  const replacement={...voice,revision:1,digest:"f".repeat(64),content:{...speech,digest:"f".repeat(64)}};
- const revised=creationDocumentSchema.parse({...work,revision:1,artifacts:[...work.artifacts,replacement],audio_tracks:work.audio_tracks.map(track=>track.role==="narration"?{...track,clips:track.clips.map(clip=>({...clip,artifact:{id:voice.id,revision:1}}))}:track)});
+ const revised=videoCreationDocumentSchema.parse({...work,revision:1,artifacts:[...work.artifacts,replacement],audio_tracks:work.audio_tracks.map(track=>track.role==="narration"?{...track,clips:track.clips.map(clip=>({...clip,artifact:{id:voice.id,revision:1}}))}:track)});
  expect(revised.artifacts.find(item=>item.kind==="video")?.dependencies).toContainEqual({id:voice.id,revision:0});
  expect(revised.artifacts.find(item=>item.kind==="video")?.dependencies).not.toContainEqual({id:voice.id,revision:1});
 });
@@ -29,8 +29,8 @@ it("binds generated narration to its stable shot and actual ordered parts",()=>{
  const input=facts();Object.assign(input.frames[0]!,{narration:"First. Second.",narration_parts:["First.","Second."]});
  const work=buildAuthoredWork(input);
  expect(work.audio_tracks[0]!.clips[0]).toMatchObject({narration_binding:{schema_version:1,shot_id:"shot",parts:["First.","Second."]}});
- for(const [field,value] of [["shot_id","foreign"],["parts",[]]] as const){const invalid=structuredClone(work);Object.assign((invalid.audio_tracks[0]!.clips[0] as unknown as {narration_binding:object}).narration_binding,{[field]:value});expect(creationDocumentSchema.safeParse(invalid).success).toBe(false);}
- const wrongRole=structuredClone(work);wrongRole.audio_tracks[0]!.role="music";expect(creationDocumentSchema.safeParse(wrongRole).success).toBe(false);
+ for(const [field,value] of [["shot_id","foreign"],["parts",[]]] as const){const invalid=structuredClone(work);Object.assign((invalid.audio_tracks[0]!.clips[0] as unknown as {narration_binding:object}).narration_binding,{[field]:value});expect(videoCreationDocumentSchema.safeParse(invalid).success).toBe(false);}
+ const wrongRole=structuredClone(work);wrongRole.audio_tracks[0]!.role="music";expect(videoCreationDocumentSchema.safeParse(wrongRole).success).toBe(false);
 });
 
 function automaticAssetFacts(): AuthoredWorkFacts {

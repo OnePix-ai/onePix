@@ -1,5 +1,5 @@
 import {canonicalCreationValue,pipelineRunCompositionRecordSchema,selectedCompositionArtifacts,type CreationArtifactSourceSelection,type PhaseFeedbackStoryboardProof,type PipelineRunCompositionRecord,type PipelineRunCompositionStore} from "@onepix/application";
-import type {CreationArtifactRevisionRef,CreationDocumentV1} from "@onepix/domain";
+import type {CreationArtifactRevisionRef,VideoCreationDocumentV2} from "@onepix/domain";
 import {historyJsonValueSchema} from "@onepix/domain";
 import {compositionSourceEvidenceSchema} from "@onepix/media";
 import {FfmpegMediaExecutor} from "@onepix/media/node";
@@ -8,10 +8,10 @@ import {feedbackStoryboardOwnerId,type DesktopPhaseFeedbackAuthority} from "./ph
 import {DesktopPipelineSourceOwner} from "./pipeline-source-owner.js";
 import type {DesktopPipelineRunCompositionPort,DesktopPipelineRunCompositionPortOptions} from "./full-pipeline-port.js";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
-export function feedbackSourceTargets(document:CreationDocumentV1,ref:CreationArtifactRevisionRef):CreationArtifactSourceSelection["target"][]{
+export function feedbackSourceTargets(document:VideoCreationDocumentV2,ref:CreationArtifactRevisionRef):CreationArtifactSourceSelection["target"][]{
  return [...document.shots.filter(shot=>same(shot.selected_visual,ref)).map(shot=>({role:"visual" as const,shot_id:shot.id})),...document.audio_tracks.flatMap(track=>track.clips.filter(clip=>same(clip.artifact,ref)).map(clip=>({role:"audio" as const,track_id:track.id,clip_id:clip.id,audio_role:track.role})))];
 }
-function inheritedSource(original:PipelineRunCompositionRecord,document:CreationDocumentV1,ref:CreationArtifactRevisionRef){
+function inheritedSource(original:PipelineRunCompositionRecord,document:VideoCreationDocumentV2,ref:CreationArtifactRevisionRef){
  const required=feedbackSourceTargets(document,ref),previous=feedbackSourceTargets(original.document,ref);
  return required.length&&required.every(target=>previous.some(row=>same(row,target)))?original.sources.find(source=>same({id:source.original.id,revision:source.original.revision},ref)):undefined;
 }

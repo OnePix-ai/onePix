@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {createHash} from "node:crypto";
 import {lstat,realpath} from "node:fs/promises";
 import {join} from "node:path";
@@ -56,7 +57,7 @@ async function readCompletedProductionBody(options:DesktopPipelineRunComposition
  const original=run.origin?.kind==="creation"?await options.creationAuthority?.resolveProducerOwner(run.origin.operation_id,signal,historical):undefined;
  const state=sealed.creation?.state,admission=original&&original.parent,operation=state?.operations.find(value=>value.id===admission?.operation_id);
  if(!admission||!state||!operation||!options.creationAuthority?.verifyProducerPhaseIntent||"kind" in admission.request||admission.source.kind==="approved_plan"||admission.batch_parent||admission.batch_budget_owner||
-  admission.task_id!==taskId||admission.request.pipeline_id!=="standard"||admission.identity_digest!==hash(creationAdmissionIdentity(admission))||admission.input_digest!==hash(admission.request)||admission.document.shots.length||admission.document.timeline.clips.length||admission.document.artifacts.length||admission.document.audio_tracks.length||
+  admission.task_id!==taskId||admission.request.pipeline_id!=="standard"||admission.identity_digest!==hash(creationAdmissionIdentity(admission))||admission.input_digest!==hash(admission.request)||requireVideoCreationDocument(admission.document).shots.length||requireVideoCreationDocument(admission.document).timeline.clips.length||admission.document.artifacts.length||requireVideoCreationDocument(admission.document).audio_tracks.length||
   operation.cancel_requested_at||operation.provider_receipt!==taskId||!operation.dispatched_at||(!historical&&(!same(state.document,plan.document)||state.session.phase!=="working"||state.session.pending_review))||!same(plan.work,{id:plan.document.id,revision:plan.document.revision,digest:hash(plan.document)}))fail();
  if(!historical)await options.creationAuthority.verifyProducerPhaseIntent(admission,state,signal);
  const checkpoint=retained??await options.checkpoints.load(taskId);
@@ -120,7 +121,7 @@ async function resolveFinalProductionTimingBody(options:DesktopPipelineRunCompos
  const run=await options.tasks.loadRun(request.task_id);if(!run?.origin||run.origin.kind!=="creation")return undefined;
  const parent=await options.creationAuthority?.resolveProducerOwner(run.origin.operation_id,signal);
  if(!parent||parent.parent.identity_digest!==hash(creationAdmissionIdentity(parent.parent)))fail();
- if(parent.parent.source.kind==="approved_plan"||parent.parent.document.shots.length||parent.parent.document.timeline.clips.length||parent.parent.document.artifacts.length||parent.parent.document.audio_tracks.length)return undefined;
+ if(parent.parent.source.kind==="approved_plan"||requireVideoCreationDocument(parent.parent.document).shots.length||requireVideoCreationDocument(parent.parent.document).timeline.clips.length||parent.parent.document.artifacts.length||requireVideoCreationDocument(parent.parent.document).audio_tracks.length)return undefined;
  const plan=context.production_plan,prepared=context.production_preparation.draft;
  const clock=(document:typeof prepared)=>({output:document.brief.output,shots:document.shots.map(shot=>[shot.id,shot.duration_frames]),clips:document.timeline.clips.map(clip=>[clip.id,clip.shot_id,clip.start_frame,clip.duration_frames,clip.source_in_frame]),transitions:document.timeline.transitions??[]});
  if(plan.document.audio_tracks.length||plan.effective.shots.some(shot=>shot.source_audio)||plan.document.shots.some(shot=>Object.values(shot.locked).some(Boolean)||shot.caption_timing)||plan.document.timeline.transitions?.length||!same(clock(plan.document),clock(prepared))||!same(plan.effective.output,prepared.brief.output)||plan.effective.shots.some((shot,index)=>shot.id!==prepared.shots[index]?.id||shot.duration_frames!==prepared.shots[index]?.duration_frames))return undefined;

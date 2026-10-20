@@ -1,3 +1,4 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import {copyHistoricalProfile} from "../support/historical-profile.js";
 import {createHash} from "node:crypto";
 import {listenCreationModelFixture} from "./fixtures/live-stage-model-server.js";
@@ -113,12 +114,12 @@ test("existing product App explicit takeover and three editing rounds with real 
     }
    }
    }
-   await expect.poll(async()=>{const current=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return current.creation_document?.shots.length;},{timeout:30000}).toBe(3);
+   await expect.poll(async()=>{const current=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return requireVideoCreationDocument(current.creation_document)?.shots.length;},{timeout:30000}).toBe(3);
    if (!resumeReorder && !resumeQuick) await expect(page.getByRole("button",{name:/^(Confirm this version and continue|确认此版本并继续)$/u,exact:true})).toBeEnabled({timeout:30000});
    await expect(page.locator(".creation-work")).toBeVisible({timeout:30000});
    if(!await page.locator(".creation-work").evaluate(e=>(e as HTMLDetailsElement).open))await page.locator(".creation-work > summary").click();
    const before=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
-   expect(before.creation_document!.shots).toHaveLength(3);
+   expect(requireVideoCreationDocument(before.creation_document!).shots).toHaveLength(3);
    const stage=before.creation!.current_stage;
    for(let round=0;round<(resumeReorder||process.env.ONEPIX_LIVE_STAGE_RESUME_ROUNDS||process.env.ONEPIX_LIVE_STAGE_CANCEL_NEW||process.env.ONEPIX_LIVE_STAGE_QUICK_ACCEPTANCE?0:3);round++){
     await page.locator("#task-session-message").fill(`同阶段第 ${round+1} 轮：保留原音轨并完善当前版本`);
@@ -136,7 +137,7 @@ test("existing product App explicit takeover and three editing rounds with real 
    }
    if (resumeReorder) {
     // Aggregate revisions also include late outcome reconciliation on restart.
-    expect(before.creation_document!.shots.map(shot => shot.id)).toEqual(["video", "source", "graphic"]);
+    expect(requireVideoCreationDocument(before.creation_document!).shots.map(shot => shot.id)).toEqual(["video", "source", "graphic"]);
     expect(before.creation_budget).toEqual({ max_calls: 8, cost_policy: { kind: "unknown_allowed" } });
     const records = await Promise.all((await readdir(join(profile,"home/.onepix/runtime-v1/data/agent/creation-intents-v1"))).filter(name => name.endsWith(".json")).map(async name => JSON.parse(await readFile(join(profile,"home/.onepix/runtime-v1/data/agent/creation-intents-v1",name),"utf8"))));
     const retainedGrant = records.find(value => value.record?.operation_id === "task_session_operation_d4fd482782ba48bea7cd9ba6af");
@@ -149,11 +150,11 @@ test("existing product App explicit takeover and three editing rounds with real 
     const original = JSON.parse(await readFile(join(packet, "diagnostics/app27-original-grant.json"), "utf8"));
     const records = await Promise.all((await readdir(join(profile, "home/.onepix/runtime-v1/data/agent/creation-intents-v1"))).filter(name => name.endsWith(".json")).map(async name => JSON.parse(await readFile(join(profile, "home/.onepix/runtime-v1/data/agent/creation-intents-v1", name), "utf8"))));
     expect(records.find(value => value.record?.operation_id === original.record.operation_id)).toEqual(original);
-    expect(before.creation_document!.shots[0]!.caption).toBe("第一轮：用户修改字幕");
+    expect(requireVideoCreationDocument(before.creation_document!).shots[0]!.caption).toBe("第一轮：用户修改字幕");
     expect(model.calls).toHaveLength(0);
    } else {
    const caption=page.getByLabel("镜头 1 字幕",{exact:true});await caption.fill("第一轮：用户修改字幕");await mutate("task-session:creation-edit", () => caption.press("Tab"));
-   await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return v.creation_document?.shots[0]?.caption;},{timeout:15000}).toBe("第一轮：用户修改字幕");
+   await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return requireVideoCreationDocument(v.creation_document)?.shots[0]?.caption;},{timeout:15000}).toBe("第一轮：用户修改字幕");
    }
    if (process.env.ONEPIX_LIVE_STAGE_QUICK_ACCEPTANCE) {
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setContentSize(1280,1200));
@@ -191,20 +192,20 @@ test("existing product App explicit takeover and three editing rounds with real 
       await writeFile(info.outputPath("drag-events.json"), JSON.stringify(await page.evaluate(()=>(window as unknown as {liveDragEvents:unknown[]}).liveDragEvents),null,2));
     }
    } else await mutate("task-session:creation-edit", () => page.getByRole("button",{name:"下移镜头 1",exact:true}).click());
-   await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return v.creation_document?.shots[0]?.id;},{timeout:15000}).toBe(before.creation_document!.shots[1]!.id);
+   await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return requireVideoCreationDocument(v.creation_document)?.shots[0]?.id;},{timeout:15000}).toBe(requireVideoCreationDocument(before.creation_document!).shots[1]!.id);
    }
    await mutate("task-session:creation-undo", () => page.getByRole("button",{name:"撤销",exact:true}).click());
-   await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return v.creation_document?.shots[0]?.id;},{timeout:15000}).toBe(before.creation_document!.shots[resumeReorder ? 1 : 0]!.id);
+   await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return requireVideoCreationDocument(v.creation_document)?.shots[0]?.id;},{timeout:15000}).toBe(requireVideoCreationDocument(before.creation_document!).shots[resumeReorder ? 1 : 0]!.id);
    await mutate("task-session:creation-redo", () => page.getByRole("button",{name:"重做",exact:true}).click());
-   await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return v.creation_document?.shots[0]?.id;},{timeout:15000}).toBe(before.creation_document!.shots[resumeReorder ? 0 : 1]!.id);
+   await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return requireVideoCreationDocument(v.creation_document)?.shots[0]?.id;},{timeout:15000}).toBe(requireVideoCreationDocument(before.creation_document!).shots[resumeReorder ? 0 : 1]!.id);
    const final=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
-   expect(final.creation_document!.audio_tracks).toEqual(before.creation_document!.audio_tracks);
+   expect(requireVideoCreationDocument(final.creation_document!).audio_tracks).toEqual(requireVideoCreationDocument(before.creation_document!).audio_tracks);
    if (process.env.ONEPIX_LIVE_STAGE_QUICK_ACCEPTANCE) {
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setContentSize(860,760));
     await page.locator(".creation-shots > li").first().getByRole("checkbox").first().check();
     await page.getByLabel("起始秒", { exact: true }).fill("0");
     await page.getByLabel("结束秒", { exact: true }).fill("0.8");
-    for (const track of final.creation_document!.audio_tracks.filter(track => track.role === "narration" && track.locked)) {
+    for (const track of requireVideoCreationDocument(final.creation_document!).audio_tracks.filter(track => track.role === "narration" && track.locked)) {
       await expect(page.getByLabel(`锁定旁白 ${track.id}`, { exact: true })).toBeChecked();
     }
     await page.getByLabel("选区修改意见", { exact: true }).focus();

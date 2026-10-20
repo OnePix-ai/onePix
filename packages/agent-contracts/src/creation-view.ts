@@ -1,7 +1,7 @@
+import {creationCommonWorkSchema} from "@onepix/domain";
 import {
   artifactRefSchema,creationQualityReportSchema,
   creationArtifactRevisionRefSchema,
-  creationDocumentSchema,
   creationStageSchema,
   taskSessionIdSchema,
 } from "@onepix/domain";
@@ -27,7 +27,7 @@ export const creationViewPageCursorSchema = z.object({
   aggregate_revision: revisionSchema,
   document_revision: revisionSchema,
   next_index: revisionSchema,
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   task_session_id: taskSessionIdSchema,
 }).strict();
 
@@ -109,7 +109,7 @@ export const creationCurrentWorkViewSchema = z.object({
   artifact_previews: creationArtifactPreviewPageSchema,
   automatic_interval: creationStageSchema.optional(),
   confirmations: creationConfirmationPageSchema,
-  creation_id: creationDocumentSchema.shape.id,
+  creation_id: creationCommonWorkSchema.shape.id,
   current_mode: z.enum(["direct", "plan_review", "interactive"]),
   current_stage: creationStageSchema,
   document_revision: revisionSchema,
@@ -119,7 +119,7 @@ export const creationCurrentWorkViewSchema = z.object({
   phase_preview: z.object({phase_id:reviewIdentifierSchema,document_revision:revisionSchema,preview:artifactRefSchema.refine(ref=>ref.kind==="video")}).strict().optional(),
   recoverable_status: creationRecoverableStatusSchema,
   requested_mode: z.enum(["direct", "plan_review", "interactive"]).optional(),
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   task_session_id: taskSessionIdSchema,
 }).strict().superRefine((view, context) => {
   if ((view.phase === "awaiting_review") !== (view.pending_review !== undefined)) {
@@ -215,15 +215,15 @@ export const creationJournalCardSchema = z.discriminatedUnion("kind", [
 export const creationJournalCardPageSchema = z.object({
   items: z.array(creationJournalCardSchema).max(100),
   next_cursor: revisionSchema.optional(),
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   task_session_id: taskSessionIdSchema,
 }).strict();
 
 export type CreationRecoverableStatusV1 = z.infer<typeof creationRecoverableStatusSchema>;
-export type CreationViewPageCursorV1 = z.infer<typeof creationViewPageCursorSchema>;
-export type CreationReviewArtifactPageCursorV1 = z.infer<
+export type CreationViewPageCursorV2 = z.infer<typeof creationViewPageCursorSchema>;
+export type CreationReviewArtifactPageCursorV2 = z.infer<
   typeof creationReviewArtifactPageCursorSchema
 >;
-export type CreationCurrentWorkViewV1 = z.infer<typeof creationCurrentWorkViewSchema>;
+export type CreationCurrentWorkViewV2 = z.infer<typeof creationCurrentWorkViewSchema>;
 export type CreationJournalCardV1 = z.infer<typeof creationJournalCardSchema>;
-export type CreationJournalCardPageV1 = z.infer<typeof creationJournalCardPageSchema>;
+export type CreationJournalCardPageV2 = z.infer<typeof creationJournalCardPageSchema>;

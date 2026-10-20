@@ -1,7 +1,8 @@
+import { requireVideoCreationDocument } from "@onepix/domain";
 import { loadCurrentScriptToVideoSkill } from "../../../../tests/support/current-planning-skill.js";
 import { productEntryNativeFixture } from "../../../../tests/support/product-entry-native-fixture.js";
 import {taskSessionCreationBudgetExpandRequestSchema} from "@onepix/contracts";
-import {artifactRefSchema,creationDocumentSchema} from "@onepix/domain";
+import {artifactRefSchema,videoCreationDocumentSchema} from "@onepix/domain";
 import {harness,imageBytes} from "../../../../packages/media/test/composition-fixture.js";
 import {MediaProcessSupervisor} from "../../../../packages/media/src/node/process-supervisor.js";
 import {StandardMediaService,StandardArtifactManifestRegistry} from "../../src/utility/standard/media-service.js";
@@ -15,8 +16,8 @@ import {UtilityDocumentExtraction} from "../../src/utility/document-runtime.js";
 import {mkdtemp,realpath} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {PNG} from "pngjs";
-import type {ArtifactRef,CreationDocumentV1} from "@onepix/domain";
-import type {CreationTurnV1} from "@onepix/agent-contracts";
+import type {ArtifactRef,VideoCreationDocumentV2} from "@onepix/domain";
+import type {CreationTurnV2} from "@onepix/agent-contracts";
 
 
 import {resourceRefSchema} from "@onepix/domain";
@@ -66,18 +67,18 @@ function observedCandidate(ref:ArtifactRef,observations:Map<string,CandidateObse
  if(value.description!==`Solid ${wanted} image`)throw Error("candidate_content_not_requested");
  return value;
 }
-function replaceObservedCandidate(current:CreationDocumentV1,ref:ArtifactRef,observations:Map<string,CandidateObservation>){
+function replaceObservedCandidate(current:VideoCreationDocumentV2,ref:ArtifactRef,observations:Map<string,CandidateObservation>){
  const observation=observedCandidate(ref,observations,"green"),document=structuredClone(current);document.revision++;
  document.artifacts.push({id:"source_2",revision:1,kind:"image",digest:ref.digest,dependencies:[],content:ref});
  document.shots[2]!.candidates.push({id:"source_2",revision:1});document.shots[2]!.selected_visual={id:"source_2",revision:1};document.timeline.clips[2]!.artifact={id:"source_2",revision:1};
- return {schema_version:1,type:"revise_document",assistant_message:`Select the newly observed candidate: ${observation.description}`,document};
+ return {schema_version:2,type:"revise_document",assistant_message:`Select the newly observed candidate: ${observation.description}`,document};
 }
-function authoredDecision(current:CreationDocumentV1,adopted:Map<string,ArtifactRef>,observations?:Map<string,CandidateObservation>){observedCandidate(adopted.get("blue.png")!,observations,"blue");const document=structuredClone(current);document.revision++;document.brief={title:"",objective:"Source-grounded three shots",language:"en",output:{schema_version:1,width:160,height:90,fps:{numerator:30,denominator:1},duration_frames:180,duration_tolerance_frames:0}};document.resource_bindings=[];
+function authoredDecision(current:VideoCreationDocumentV2,adopted:Map<string,ArtifactRef>,observations?:Map<string,CandidateObservation>){observedCandidate(adopted.get("blue.png")!,observations,"blue");const document=structuredClone(current);document.revision++;document.brief={title:"",objective:"Source-grounded three shots",language:"en",output:{schema_version:1,width:160,height:90,fps:{numerator:30,denominator:1},duration_frames:180,duration_tolerance_frames:0}};document.resource_bindings=[];
    document.artifacts=["text.png","motion.mp4","blue.png","speech.wav","music.wav"].map((name,index)=>({id:`source_${index}`,revision:0,kind:adopted.get(name)!.kind,digest:adopted.get(name)!.digest,dependencies:[],content:adopted.get(name)!}));
    document.shots=[0,1,2].map(index=>({id:`shot_${index+1}`,intent:index===1?"Actual red-to-blue movement":"Observed local visual",duration_frames:60,candidates:[{id:`source_${index}`,revision:0}],selected_visual:{id:`source_${index}`,revision:0},locked:{visual:false,duration:false,caption:false},visual_motion:index===1?{kind:"native_video"}:{kind:"still"}}));
    document.timeline={clips:[0,1,2].map(index=>({id:`clip_${index+1}`,shot_id:`shot_${index+1}`,artifact:{id:`source_${index}`,revision:0},start_frame:index*60,duration_frames:60,source_in_frame:0}))};
    document.audio_tracks=[{id:"voice",role:"narration",locked:true,clips:[{id:"voice_clip",artifact:{id:"source_3",revision:0},start_frame:0,duration_frames:150,source_in_frame:0,gain:1,fade_in_frames:0,fade_out_frames:0}]},{id:"music",role:"music",locked:true,clips:[{id:"music_clip",artifact:{id:"source_4",revision:0},start_frame:0,duration_frames:180,source_in_frame:0,gain:0.25,fade_in_frames:0,fade_out_frames:0}]}];
-   return {schema_version:1,type:"revise_document",assistant_message:"Use the understood local sources in three shots and lock both audio tracks",document};}
+   return {schema_version:2,type:"revise_document",assistant_message:"Use the understood local sources in three shots and lock both audio tracks",document};}
 
 it("authors mixed local sources through the actual creator and preserves untimed speech proof", async()=>{
  const mode="direct";
@@ -131,8 +132,8 @@ it("authors mixed local sources through the actual creator and preserves untimed
   await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Local source work",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode},capabilities:["creation.compose","asset.analysis"],analysis:{schema_version:1,modes:["transcription","vision","video","document"],limits:{max_source_bytes:20971520,max_frames:3,max_pages:12,max_text_bytes:262144,max_duration_ms:120000,max_provider_calls:12,max_output_tokens:8192}},budget:{max_calls:mixedSourceInitialCallLimit,cost_policy:{kind:"unknown_allowed"}}}});
   const contentObservations=new Map<string,CandidateObservation>();
   const adopted=new Map<string,ArtifactRef>(),imports=new Map<string,{operation_id:string;resource:unknown}>();const seen=new Set<string>();
-  let active="speech.wav",queue:((turn:CreationTurnV1)=>unknown)[]=[];let lastDocument:CreationDocumentV1|undefined;
-  const command=(id:string,input:unknown)=>({schema_version:1,type:"command",tool:{id,version:"1.0.0"},input,assistant_message:"Use actual observed local source evidence"});
+  let active="speech.wav",queue:((turn:CreationTurnV2)=>unknown)[]=[];let lastDocument:VideoCreationDocumentV2|undefined;
+  const command=(id:string,input:unknown)=>({schema_version:2,type:"command",tool:{id,version:"1.0.0"},input,assistant_message:"Use actual observed local source evidence"});
   const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){
    for(const observation of turn.observations){if(seen.has(observation.operation_id))continue;seen.add(observation.operation_id);await evidence.record({event:"creator_observation",source:active,observation});expect(observation.tool.id==="creation.compose"?["succeeded","running"].includes(observation.status):observation.status==="succeeded").toBe(true);const value=observation.output as Record<string,unknown>;if(value?.status==="committed"&&typeof value.operation_id==="string")imports.set(active,{operation_id:value.operation_id,resource:value.resource});if(value?.artifact)adopted.set(active,value.artifact as ArtifactRef);if(active==="brief.txt")expect(value).toMatchObject({offset:0,byte_length:note.length,total_bytes:note.length,text:note.toString(),sha256:createHash("sha256").update(note).digest("hex")});if(value?.mode==="transcription")expect(value).toMatchObject({text:sentence,coverage:{kind:"untimed-audio",complete:true}});if(value?.mode==="document")expect(value).toMatchObject({text:expect.stringContaining("onePix"),document:{source_digest:createHash("sha256").update(inputs[active]!).digest("hex")}});if(value?.mode==="vision"){
      const ref=adopted.get(active)!;expect(value).toMatchObject({source:{source:{artifact:ref},target:{digest:ref.digest}}});
@@ -148,9 +149,9 @@ it("authors mixed local sources through the actual creator and preserves untimed
      await evidence.record({event:"candidate_content_verified",creator_operation_id:observation.operation_id,admission_task_id:admission!.task_id,artifact:ref,imported,result_ref:resultRef,materialization:saved!.source,description:saved!.description});
      if(active==="text.png")expect(value).toMatchObject({text:"ONEPIX"});
     }if(value?.mode==="video")expect(value).toMatchObject({coverage:{kind:"sampled-video",complete:false}});}
-   lastDocument=turn.document;
+   lastDocument=requireVideoCreationDocument(turn.document);
    const next=queue.shift();if(next)return parseCreationDecision(next(turn));
-   return {schema_version:1,type:"reply",assistant_message:"Continue within this work's authorized scope",rolling_summary:"Retain exact source observations"};
+   return {schema_version:2,type:"reply",assistant_message:"Continue within this work's authorized scope",rolling_summary:"Retain exact source observations"};
   }});
   const skill=await loadCurrentScriptToVideoSkill();
   const runner=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact,commands:async(_state,binding)=>{
@@ -173,19 +174,19 @@ it("authors mixed local sources through the actual creator and preserves untimed
   const allowanceBefore=(await entry.sessions.get(id))!;
   const expansion={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"e".repeat(26)}`,expected_revision:allowanceBefore.revision,expected_allowance_version:allowanceBefore.parent_allowance!.version,max_calls:mixedSourceExpandedCallLimit,cost_policy:{kind:"unknown_allowed" as const}};
   await service.creationBudgetExpand(expansion,signal);const expanded=(await entry.sessions.get(id))!;expect(expanded.operations).toEqual(allowanceBefore.operations);expect(expanded.parent_allowance).toMatchObject({owner_id:allowanceBefore.parent_allowance!.owner_id,max_calls:mixedSourceExpandedCallLimit,version:allowanceBefore.parent_allowance!.version+1});await expect(service.creationBudgetExpand({...expansion,operation_id:`task_session_operation_${"f".repeat(26)}`,max_calls:mixedSourceExpandedCallLimit+2},signal)).rejects.toThrow();
-  await run("author",[turn=>authoredDecision(turn.document,adopted,contentObservations)]);
+  await run("author",[turn=>authoredDecision(requireVideoCreationDocument(turn.document),adopted,contentObservations)]);
   const first=structuredClone(lastDocument!);expect(first.shots).toHaveLength(3);
   await run("preview",[()=>command("creation.compose",{purpose:"preview"})]);
   const rendered=async()=>{const state=(await entry.sessions.get(id))!,op=state.operations.findLast(op=>op.capability==="creation.compose")!,admission=(await entry.admissions.get(op.id))!;expect(await entry.lookup(admission)).toMatchObject({status:"succeeded"});const output=creationCompositionOutputSchema.parse((await tasks.loadMetadata(admission.task_id))?.result);expect(await composition.completed.verify(admission,output,signal)).toEqual(output);const record=(await artifacts.list(admission.task_id)).find(record=>record.sha256===output.final_video.digest)!;const bytes=await artifacts.get(admission.task_id,record.path);expect(createHash("sha256").update(bytes!).digest("hex")).toBe(output.final_video.digest);const preview=await materializeCreationPreview({artifacts,clock,verifyOwner:async ref=>{await verifyArtifact(id,ref);}},output.final_video);expect(preview.digest).toBe(output.final_video.digest);return {output,path:join(tasksRoot,admission.task_id,record.path)};};
   const preview=await rendered();
   const moving=await h.run(["-i",preview.path,"-vf","select=eq(n\\,65)+eq(n\\,105),scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo"],"rgb");expect(moving.bytes).toHaveLength(6);expect(moving.bytes[0]).toBeGreaterThan(moving.bytes[2]!);expect(moving.bytes[5]).toBeGreaterThan(moving.bytes[3]!);
-  const beforeChange=(await entry.sessions.get(id))!.document;expect(beforeChange.shots).toEqual(first.shots);expect(beforeChange.audio_tracks).toEqual(first.audio_tracks);
+  const beforeChange=(await entry.sessions.get(id))!.document;expect(requireVideoCreationDocument(beforeChange).shots).toEqual(first.shots);expect(requireVideoCreationDocument(beforeChange).audio_tracks).toEqual(first.audio_tracks);
   const selectedBefore=adopted.get("blue.png")!,replacement=imageBytes([0,180,0]);await writeFile(join(globalRoot,"blue.png"),replacement);inputs["blue.png"]=replacement;
   await run("refresh_blue",[turn=>{const link=turn.source_links!.items.find(value=>value.artifact?.id===selectedBefore.id)!;expect(link.affected_shots).toEqual(["shot_3"]);return command("creation.source.refresh",{schema_version:1,adoption_id:link.adoption_id,expected_revision:link.refresh_revision});}]);
   const changed=await service.get({schema_version:1,task_session_id:id});expect(changed.creation_source_links!.find(link=>link.artifact?.id===selectedBefore.id)).toMatchObject({status:"changed",affected_shots:["shot_3"],snapshot_status:"retained"});expect((await entry.sessions.get(id))!.document).toEqual(beforeChange);
   await entry.controller.send({task_session_id:id,event_id:"replace_only_shot3",text:"Inspect the changed blue.png candidate and replace only shot3 if its observed content is a solid green image. Keep shot1, shot2, voice and music exactly unchanged."});
-  await run("blue.png",[()=>command("workspace.import",{schema_version:1,root_id:"root_global",operation:"import",path:"blue.png",expected_sha256:createHash("sha256").update(replacement).digest("hex")}),()=>command("creation.source.adopt",{schema_version:1,import_operation_id:imports.get("blue.png")!.operation_id}),()=>command("creation.asset.analyze",{schema_version:1,mode:"vision",question:"Describe the actual visible content and any text in this candidate.",artifact:adopted.get("blue.png")!}),turn=>{const ref=adopted.get("blue.png")!;expect(ref.id).not.toBe(selectedBefore.id);return replaceObservedCandidate(turn.document,ref,contentObservations);}]);
-  const replaced=(await entry.sessions.get(id))!.document;expect(replaced.id).toBe(first.id);expect(replaced.shots.slice(0,2)).toEqual(first.shots.slice(0,2));expect(replaced.audio_tracks).toEqual(first.audio_tracks);for(const index of [0,1,3,4])expect(replaced.artifacts.find(a=>a.id===`source_${index}`&&a.revision===0)).toEqual(first.artifacts.find(a=>a.id===`source_${index}`&&a.revision===0));expect(visionCalls).toBe(1);expect(imageCalls).toBe(6);
+  await run("blue.png",[()=>command("workspace.import",{schema_version:1,root_id:"root_global",operation:"import",path:"blue.png",expected_sha256:createHash("sha256").update(replacement).digest("hex")}),()=>command("creation.source.adopt",{schema_version:1,import_operation_id:imports.get("blue.png")!.operation_id}),()=>command("creation.asset.analyze",{schema_version:1,mode:"vision",question:"Describe the actual visible content and any text in this candidate.",artifact:adopted.get("blue.png")!}),turn=>{const ref=adopted.get("blue.png")!;expect(ref.id).not.toBe(selectedBefore.id);return replaceObservedCandidate(requireVideoCreationDocument(turn.document),ref,contentObservations);}]);
+  const replaced=(await entry.sessions.get(id))!.document;expect(replaced.id).toBe(first.id);expect(requireVideoCreationDocument(replaced).shots.slice(0,2)).toEqual(first.shots.slice(0,2));expect(requireVideoCreationDocument(replaced).audio_tracks).toEqual(first.audio_tracks);for(const index of [0,1,3,4])expect(replaced.artifacts.find(a=>a.id===`source_${index}`&&a.revision===0)).toEqual(first.artifacts.find(a=>a.id===`source_${index}`&&a.revision===0));expect(visionCalls).toBe(1);expect(imageCalls).toBe(6);
   await run("export",[()=>command("creation.compose",{purpose:"export"})]);const exported=await rendered();expect(exported.output.work.revision).toBe(replaced.revision);
   const pcm=async(path:string)=>h.run(["-i",path,"-map","0:a:0","-c:a","pcm_f32le","-f","f32le"],"f32");const firstAudio=await pcm(preview.path),lastAudio=await pcm(exported.path);expect(firstAudio.bytes.byteLength).toBeGreaterThan(100000);expect(lastAudio.bytes).toEqual(firstAudio.bytes);
   const finalVisual=await h.run(["-i",exported.path,"-vf","select=eq(n\\,150),scale=1:1","-frames:v","1","-pix_fmt","rgb24","-f","rawvideo"],"rgb");expect(finalVisual.bytes).toHaveLength(3);expect(finalVisual.bytes[1]).toBeGreaterThan(finalVisual.bytes[0]!);expect(finalVisual.bytes[1]).toBeGreaterThan(finalVisual.bytes[2]!);
@@ -200,14 +201,14 @@ it("authors mixed local sources through the actual creator and preserves untimed
 it("preflights exact mixed authoring and human-control request shapes",()=>{
  const id=`task_session_${"a".repeat(26)}`;
  taskSessionCreationBudgetExpandRequestSchema.parse({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"e".repeat(26)}`,expected_revision:0,expected_allowance_version:0,max_calls:mixedSourceExpandedCallLimit,cost_policy:{kind:"unknown_allowed"}});
- const current=creationDocumentSchema.parse({schema_version:1,id:"work",revision:0,brief:{title:"",objective:"",language:"en",output:{schema_version:1,width:160,height:90,fps:{numerator:30,denominator:1},duration_frames:180,duration_tolerance_frames:0}},resource_bindings:[],artifacts:[],shots:[],timeline:{clips:[]},audio_tracks:[]});
+ const current=videoCreationDocumentSchema.parse({schema_version:2, work_kind: "video",id:"work",revision:0,brief:{title:"",objective:"",language:"en",output:{schema_version:1,width:160,height:90,fps:{numerator:30,denominator:1},duration_frames:180,duration_tolerance_frames:0}},resource_bindings:[],artifacts:[],shots:[],timeline:{clips:[]},audio_tracks:[]});
  const refs=new Map<string,ArtifactRef>(["text.png","motion.mp4","blue.png","speech.wav","music.wav"].map((name,i)=>[name,artifactRefSchema.parse({schema_version:1,id:`art_${String(i).repeat(26)}`,task_id:"task_mixed",kind:i===1?"video":i>2?"audio":"image",digest:"a".repeat(64)})]));
  const decision=parseCreationDecision(authoredDecision(current,refs,controlledObservation(refs.get("blue.png")!,"blue")));expect(decision.type).toBe("revise_document");
  createCreationComposeCommand().inputSchema.parse({purpose:"preview"});createCreationComposeCommand().inputSchema.parse({purpose:"export"});
 });
 
 it("requires content observation before the controlled creator selects an initial local candidate",()=>{
- const current=creationDocumentSchema.parse({schema_version:1,id:"work",revision:0,brief:{title:"",objective:"",language:"en",output:{schema_version:1,width:160,height:90,fps:{numerator:30,denominator:1},duration_frames:180,duration_tolerance_frames:0}},resource_bindings:[],artifacts:[],shots:[],timeline:{clips:[]},audio_tracks:[]});
+ const current=videoCreationDocumentSchema.parse({schema_version:2, work_kind: "video",id:"work",revision:0,brief:{title:"",objective:"",language:"en",output:{schema_version:1,width:160,height:90,fps:{numerator:30,denominator:1},duration_frames:180,duration_tolerance_frames:0}},resource_bindings:[],artifacts:[],shots:[],timeline:{clips:[]},audio_tracks:[]});
  const refs=new Map<string,ArtifactRef>(["text.png","motion.mp4","blue.png","speech.wav","music.wav"].map((name,i)=>[name,artifactRefSchema.parse({schema_version:1,id:`art_${String(i).repeat(26)}`,task_id:"task_mixed",kind:i===1?"video":i>2?"audio":"image",digest:"a".repeat(64)})]));
  expect(()=>authoredDecision(current,refs)).toThrow("candidate_content_unobserved");
 });

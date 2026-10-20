@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, creationSourceAdoptInputSchema, creationSourceAdmissionSchema, creationSourceAdoptionSchema, type ArtifactStore, type CreationSessionStore, type CreationSourceAdoption } from "@onepix/application";
 import { artifactRefSchema, relativeArtifactPathSchema } from "@onepix/domain";
-import { workspaceCommandSchema, type CreationJournalEventV1 } from "@onepix/agent-contracts";
+import { workspaceCommandSchema, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { FileCreationSourceAdoptionStore, FileWorkspaceOwnerStore, FileWorkspaceOperationStore, FileCreationJournalStore, FileCreationInitializationStore, FileCreationAdmissionStore, FsTaskStore, FsTaskWorkspaceStore, TaskResourceStore } from "@onepix/persistence";
 import type { AgentCommandDefinition } from "@onepix/agent-execution";
 import type { CreationResourceExecutionBinding } from "./creation-runner-factory.js";
@@ -22,7 +22,7 @@ export async function verifyCreationSourceAdoption(options:{root:string;tasksRoo
  if(!state||!owner||owner.revoked||state.document.id!==source.work_id||owner.task_id!==source.task_id||owner.original_sha256!==source.original_owner_digest||!same(owner.scope,source.scope)||state.session.scope!==source.scope.kind||state.session.project_id!==(source.scope.kind==="project"?source.scope.project_id:undefined))throw Error("source_adoption_work_access_denied");
  const store=new FileWorkspaceOperationStore(options.root),operation=await store.get(source.import_operation_id),imported=await store.getImport(source.import_operation_id);
  if(!operation||!imported?.resource||imported.status!=="committed"||operation.session_id!==source.task_session_id||operation.task_id!==source.task_id||operation.action_id!==source.import_action_id||operation.binding_sha256!==source.import_binding_digest||operation.command_sha256!==source.import_command_digest||operation.root_id!==source.root_id||operation.root_identity!==source.root_identity||operation.root_revision!==source.root_revision||imported.binding_sha256!==operation.binding_sha256||imported.byte_count!==source.byte_count||imported.sha256!==source.resource.digest||!same(imported.resource,source.resource))throw Error("source_adoption_import_mismatch");
- const events:CreationJournalEventV1[]=[];await new FileCreationJournalStore(options.root).visit(source.task_session_id,e=>{if(events.length>=10000)throw Error("source_adoption_journal_limit");events.push(e);});
+ const events:CreationJournalEventV2[]=[];await new FileCreationJournalStore(options.root).visit(source.task_session_id,e=>{if(events.length>=10000)throw Error("source_adoption_journal_limit");events.push(e);});
  const adoptionAction=events.find(e=>e.event_id===source.action_id),importAction=events.find(e=>e.event_id===source.import_action_id);
  if(adoptionAction?.payload.type!=="action.intent"||digest(adoptionAction)!==source.action_digest||importAction?.payload.type!=="action.intent"||digest({task_session_id:source.task_session_id,operation_id:importAction.payload.operation_id})!==source.import_operation_id)throw Error("source_adoption_action_mismatch");
  const importDecisionId=importAction.payload.decision_event_id,adoptionDecisionId=adoptionAction.payload.decision_event_id;
@@ -70,7 +70,7 @@ export function createCreatorSourceCommands(options:CreationSourceCommandOptions
    if(!state)throw Error("source_adoption_work_access_denied");
    const id=`adoption_${digest({import_operation_id:input.import_operation_id,work_id:state.document.id,task_session_id:sessionId}).slice(0,26)}`,saved=await store.get(id);
    if(!saved?.receipt)return {status:"unknown" as const,output:{reason:"source_adoption_incomplete"}};
-   let action:CreationJournalEventV1|undefined;await entry.journal.visit(sessionId,event=>{if(event.event_id===saved.source.action_id)action=event;});
+   let action:CreationJournalEventV2|undefined;await entry.journal.visit(sessionId,event=>{if(event.event_id===saved.source.action_id)action=event;});
    if(!action||action.payload.type!=="action.intent"||saved.source.action_digest!==digest(action)||saved.source.request_digest!==digest(input)||saved.source.task_session_id!==sessionId||!same(context.request,{schema_version:1,command_id:`cmd_${action.event_id.replaceAll("-","")}`,task_id:`agtask_${digest(sessionId).slice(0,32)}`,command:{id:"creation.source.adopt",version:"1.0.0"},input,idempotency_key:digest({task_session_id:sessionId,operation_id:action.payload.operation_id})})||context.task.id!==context.request.task_id)throw Error("source_adoption_original_conflict");
    return {status:"succeeded" as const,output:output(await verifyCreationSourceAdoption({root,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store,artifacts},saved.receipt,context.signal))};
   }

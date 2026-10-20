@@ -1,5 +1,5 @@
 import { canonicalCreationValue } from "@onepix/application";
-import type { CreationDocumentV1 } from "@onepix/domain";
+import type { VideoCreationDocumentV2 } from "@onepix/domain";
 import type { NormalizedProbe } from "@onepix/media";
 function equivalentRate(rate: string | undefined, numerator: number, denominator: number): boolean {
   const match = /^(\d+)\/(\d+)$/.exec(rate ?? "");
@@ -8,7 +8,7 @@ function equivalentRate(rate: string | undefined, numerator: number, denominator
   return n > 0n && d > 0n && n * BigInt(denominator) === d * BigInt(numerator);
 }
 /** Checkpoint publication retains the exact authored work and common output policy. */
-export function matchesAuthoredPublication(document: CreationDocumentV1, expected: CreationDocumentV1, probe: NormalizedProbe): boolean {
+export function matchesAuthoredPublication(document: VideoCreationDocumentV2, expected: VideoCreationDocumentV2, probe: NormalizedProbe): boolean {
   if (canonicalCreationValue(document) !== canonicalCreationValue(expected)) return false;
   const output = expected.brief.output;
   const video = probe.streams.filter(stream => stream.codec_type === "video");

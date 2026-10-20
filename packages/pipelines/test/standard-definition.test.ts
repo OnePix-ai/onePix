@@ -14,7 +14,7 @@ import {
 } from "@onepix/application";
 import {
   artifactRefSchema,
-  creationDocumentSchema,
+  videoCreationDocumentSchema,
   resourceRefSchema,
   pipelineStages,
   templateBundleRefSchema,
@@ -156,8 +156,8 @@ function unitPhaseDraft(canonical: ProductionPhaseDraft) {
       placeholder: { schema_version: 1, kind: "storyboard", phase_id: UNIT_PHASE_ID },
     };
   });
-  return creationDocumentSchema.parse({
-    schema_version: 1, id: `work_${canonical.task_id}`, revision: 0,
+  return videoCreationDocumentSchema.parse({
+    schema_version: 2, work_kind: "video", id: `work_${canonical.task_id}`, revision: 0,
     brief: { title: canonical.title, objective: canonical.objective,
       language: "zh-CN", output: canonical.output },
     artifacts,

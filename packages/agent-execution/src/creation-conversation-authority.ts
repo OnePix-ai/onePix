@@ -1,14 +1,14 @@
-import type { CreationJournalEventV1, CreationJournalHeadV1 } from "@onepix/agent-contracts";
-import type { CreationStateV1 } from "@onepix/application";
+import type { CreationJournalEventV2, CreationJournalHeadV2 } from "@onepix/agent-contracts";
+import type { CreationStateV2 } from "@onepix/application";
 
 /** Pure verification shared by independent host owners. A model descriptor is never authority. */
 export function verifyCreationConversationAction(input: {
-  action: CreationJournalEventV1;
-  decision: CreationJournalEventV1;
-  request: CreationJournalEventV1;
-  events: readonly CreationJournalEventV1[];
-  head: CreationJournalHeadV1 | undefined;
-  state: CreationStateV1;
+  action: CreationJournalEventV2;
+  decision: CreationJournalEventV2;
+  request: CreationJournalEventV2;
+  events: readonly CreationJournalEventV2[];
+  head: CreationJournalHeadV2 | undefined;
+  state: CreationStateV2;
   phase: "dispatch" | "lookup";
   digest(value: unknown): string;
   model_digest?: string;

@@ -23,15 +23,15 @@ it("the normal creator queries and adopts a published version through original M
  let index=0,chosen=t.publication.version;
  const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){
   for(const observation of turn.observations){const value=observation.output as {items?:{version:typeof chosen}[]};if(value?.items?.[0])chosen=value.items[0].version;}
-  if(index++===0)return{schema_version:1,type:"command",tool:{id:"assets.query",version:"1.0.0"},input:{schema_version:1,operation:"query",query:{schema_version:1,name:"Cup",limit:50,cursor:null,required_views:[]}},assistant_message:"Find the selected asset"};
-  if(index===2)return{schema_version:1,type:"command",tool:{id:"assets.adopt",version:"1.0.0"},input:{schema_version:1,operation:"adopt",version:chosen},assistant_message:"Adopt the exact published version"};
-  return{schema_version:1,type:"reply",assistant_message:"Asset adopted",rolling_summary:"Reused a cup"};
+  if(index++===0)return{schema_version:2,type:"command",tool:{id:"assets.query",version:"1.0.0"},input:{schema_version:1,operation:"query",query:{schema_version:1,name:"Cup",limit:50,cursor:null,required_views:[]}},assistant_message:"Find the selected asset"};
+  if(index===2)return{schema_version:2,type:"command",tool:{id:"assets.adopt",version:"1.0.0"},input:{schema_version:1,operation:"adopt",version:chosen},assistant_message:"Adopt the exact published version"};
+  return{schema_version:2,type:"reply",assistant_message:"Asset adopted",rolling_summary:"Reused a cup"};
  }});
  const skill=await loadCurrentScriptToVideoSkill();
  entry.controller.dependencies.runners=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{await authority.describe(id);return createCreatorAssetCommands({root:t.root,binding,bridge:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal)},packages:t.reader,resources,artifacts:t.artifacts});}});
  await entry.controller.send({task_session_id:id,event_id:"reuse_asset",text:"Find Cup and adopt its exact version"});
  await entry.controller.continue({task_session_id:id,continuation_id:"asset_run",model_call_limit:5,tool_call_limit:5,signal:new AbortController().signal});
- const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await entry.journal.visit(id,event=>events.push(event));
+ const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>events.push(event));
  const observations=events.flatMap(event=>event.payload.type==="action.observation"?[event.payload]:[]);
  expect(observations[0]).toMatchObject({status:"succeeded",output:{items:[{version:t.publication.version,assessment:"unassessed"}]}});
  expect(observations[1]).toMatchObject({status:"succeeded",output:{version:t.publication.version,entries:expect.any(Array)}});
