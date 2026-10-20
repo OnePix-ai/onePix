@@ -14,7 +14,7 @@
 
 - `global` 指本地用户空间，`project` 由稳定 `project_id` 标识；输出位置不改变资产归属。
 - 保存原文件、旧产物及证据；升级、重建目录和历史删除不得清空原件。
-- 发布使用 `<scope-root>/生成结果/<publication-task-id>/`；不扩改 generic Workspace copy 的单根权限。
+- 发布使用 `<scope-root>/onepix-output/<publication-task-id>/media/<publication-task-id>/`；不扩改 generic Workspace copy 的单根权限。
 - JSON 为事实来源，版本包不可变；索引、预览、相同 hash 和路径不是授权证明。
 - 不新增第五种资源、全局资产页或媒体内核；遵守总计划的大小限制、TDD 和最终验证规则。
 

@@ -49,7 +49,7 @@
 - 创作阶段与 Pipeline 内部 step 分开。资产准备内部 steps 为 `setup_environment → plan_visuals → produce_assets → finalize`，投影到 brief/storyboard/final。短剧和剧集使用现有九个内部 step ID，按各配方投影到现有七个创作阶段；注册、runner 及阶段适用性须一起接通。
 - `CreationDocumentV2` 的视频、资产准备、剧集工作共用信封；视频消费者明确接收 `VideoCreationDocumentV2`，不为资产或剧集填造时间线。
 - 一次升级影响的会话/Agent/IPC/分析/质量合同显式升版。旧 V1 按原 schema/原字节核验后只读投影；不能续跑不兼容状态或重写原授权摘要。
-- 资产版本包实际发布到 `<scope-root>/生成结果/<publication-task-id>/`，包内主清单名为 `asset-manifest.v1.json`。可迁移目录包另含 `asset-transfer.v1.json`；首期不新增压缩包依赖。
+- 资产版本包实际发布到 `<scope-root>/onepix-output/<publication-task-id>/media/<publication-task-id>/`，包内主清单名为 `asset-manifest.v1.json`。可迁移目录包另含 `asset-transfer.v1.json`；首期不新增压缩包依赖。
 - 介质策略新增 `production-media-v1`：单项 JSON 1,000,000 字节；图像 16 MiB；音频 64 MiB；视频 512 MiB；PDF/DOCX 20 MiB；可迁移包最多 128 个文件、总字节不超过 2 GiB。所有值还须与所选消费者的较小上限取交集。普通 JSON 与无准入通用资源上限不放宽。
 - 图像维持完整原件；大型音视频经已有有界分块能力物化。分析抽样与解码单独受限，不通过缩略图冒充完整参考输入。
 - 第一阶段仅人物轮流对白、单个可见说话人口型、固定场景；对象多视图通用，物品/动物说话必须有独立能力登记。
@@ -85,6 +85,10 @@
 - [ ] 真实单集及三集样片有正常预算/回执和人工完整播放结论；若外部条件未具备，明确列为未完成的产品验收，不宣称整体通过。
 
 本计划不新增自动合并或推送授权；当前请求先完成主干同步及实现，最终按用户明确的集成指令处理。
+
+## 实施中的事实修正
+
+最新 native `fs_guard.rs` 的 `OUTPUT_DIRECTORY_NAME` 为 `onepix-output`，当前路径为 `<root>/onepix-output/<output-owner-task-id>/media/<run-task-id>`。资产发布分配独立 owner/run 身份，故为 `<root>/onepix-output/<publication-task-id>/media/<publication-task-id>`。原设计“复用现有发布 owner”继续执行；早稿中的“生成结果”是过时的路径描述，不作为改写协议或搬移用户文件的要求。
 
 ## 计划自审记录
 

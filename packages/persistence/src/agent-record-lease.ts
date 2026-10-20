@@ -40,7 +40,7 @@ export function configureAgentRecordLeasePort(value: AgentRecordLeasePort): void
 // See the unit's record-lease-consumer-audit.md for the complete caller audit.
 const ownerNamespaces = new Set([
   "creation-source-adoptions-v1",
-  "asset-publications-v1",
+  "asset-adoptions-v1", "asset-publications-v1",
   "creation-research-v1",
   "skill-evaluation-task-operations-v1",
   "style-preview-operations-v1",

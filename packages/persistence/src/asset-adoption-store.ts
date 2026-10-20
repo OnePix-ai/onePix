@@ -1,0 +1,47 @@
+import { z } from "zod";
+import { assetAdoptionReceiptSchema, type AssetAdoptionReceiptV1 } from "@onepix/domain";
+import { assetAdoptionAdmissionSchema, type AssetAdoptionAdmissionV1, type AssetAdoptionEntryV1, type AssetAdoptionStore } from "@onepix/application";
+import { canonicalAgentJson, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
+import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
+const namespace = "asset-adoptions-v1";
+const schema = z.object({ schema_version: z.literal(1), id: assetAdoptionReceiptSchema.shape.id, admission: assetAdoptionAdmissionSchema, entries: z.array(assetAdoptionReceiptSchema.shape.entries.element).max(128), receipt: assetAdoptionReceiptSchema.optional() }).strict();
+const same = (a: unknown, b: unknown) => canonicalAgentJson(a) === canonicalAgentJson(b);
+export class FileAssetAdoptionStore implements AssetAdoptionStore {
+ constructor(readonly root: string) {}
+ async load(id: string) {
+  assetAdoptionReceiptSchema.shape.id.parse(id);
+  const state = await readCreationContextEvidence(this.root, namespace, id, value => schema.parse(value), value => value.id);
+  if (!state) return undefined;
+  const request = state.admission.request;
+  if (state.id !== request.id || new Set(state.entries.map(entry => entry.entry_id)).size !== state.entries.length || state.entries.some(entry => entry.target.task_id !== request.target_task_id)) throw Error("asset_adoption_identity_conflict");
+  if (state.receipt && (!same(state.entries, state.receipt.entries) || !same(state.receipt.version, request.version) || !same(state.receipt.target_work, request.target_work) || !same(state.receipt.target_scope, request.target_scope) || state.receipt.target_task_id !== request.target_task_id || state.receipt.id !== request.id || state.receipt.source_authorization_digest !== state.admission.source_authorization_digest || state.receipt.target_admission_digest !== state.admission.target_admission_digest)) throw Error("asset_adoption_identity_conflict");
+  return state;
+ }
+ async reserve(raw: AssetAdoptionAdmissionV1) {
+  const admission = assetAdoptionAdmissionSchema.parse(raw), id = admission.request.id;
+  return withAgentRecordLease(this.root, namespace, id, async () => {
+   const prior = await this.load(id); if (prior) { if (!same(prior.admission, admission)) throw Error("asset_adoption_identity_conflict"); return prior; }
+   const state = schema.parse({ schema_version: 1, id, admission, entries: [] }); await writeAgentRecord(this.root, namespace, id, state, undefined, { createOnly: true }); return state;
+  });
+ }
+ async recordEntry(id: string, expectedCount: number, raw: AssetAdoptionEntryV1) {
+  const entry = assetAdoptionReceiptSchema.shape.entries.element.parse(raw);
+  return withAgentRecordLease(this.root, namespace, id, async () => {
+   const state = await this.load(id); if (!state) throw Error("asset_adoption_not_reserved");
+   const prior = state.entries.find(item => item.entry_id === entry.entry_id);
+   if (prior) { if (!same(prior, entry)) throw Error("asset_adoption_entry_conflict"); return state; }
+   if (state.receipt || state.entries.length !== expectedCount || entry.target.task_id !== state.admission.request.target_task_id) throw Error("asset_adoption_revision_conflict");
+   const next = schema.parse({ ...state, entries: [...state.entries, entry] }); await writeAgentRecord(this.root, namespace, id, next); return next;
+  });
+ }
+ async commit(id: string, raw: AssetAdoptionReceiptV1) {
+  const receipt = assetAdoptionReceiptSchema.parse(raw);
+  return withAgentRecordLease(this.root, namespace, id, async () => {
+   const state = await this.load(id); if (!state || !same(state.entries, receipt.entries)) throw Error("asset_adoption_entry_conflict");
+   if (state.receipt) { if (!same(state.receipt, receipt)) throw Error("asset_adoption_identity_conflict"); return state.receipt; }
+   const request = state.admission.request;
+   if (receipt.id !== id || receipt.target_task_id !== request.target_task_id || !same(receipt.version, request.version) || !same(receipt.target_work, request.target_work) || !same(receipt.target_scope, request.target_scope) || receipt.source_authorization_digest !== state.admission.source_authorization_digest || receipt.target_admission_digest !== state.admission.target_admission_digest) throw Error("asset_adoption_identity_conflict");
+   await writeAgentRecord(this.root, namespace, id, schema.parse({ ...state, receipt })); return receipt;
+  });
+ }
+}

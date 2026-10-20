@@ -342,3 +342,5 @@ export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLoca
 
 export { assetEntryObservationSchema, validateAssetClosure, type AssetEntryObservationV1 } from "./assets/index.js";
 export { AssetPublicationService, assetPublishRequestSchema, assetPublicationIntentSchema, type AssetPublicationPort, type AssetPublishRequestV1, type AssetPublicationIntentV1, type AssetPublicationStateV1, type AssetPublicationStore, type AssetPublicationDependencies } from "./assets/index.js";
+export { AssetAdoptionService, assetAdoptionRequestSchema, assetAdoptionAdmissionSchema, type AssetAdoptionPort, type AssetAdoptionRequestV1, type AssetAdoptionAdmissionV1, type AssetAdoptionEntryV1, type AssetAdoptionStateV1, type AssetAdoptionStore, type AssetAdoptionDependencies } from "./assets/index.js";
+export { compileAssetScopeTransform } from "./assets/index.js";

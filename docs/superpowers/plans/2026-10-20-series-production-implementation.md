@@ -91,7 +91,7 @@
 
 - [ ] **Step 1:** 写 `shared_assets_generate_once_and_each_child_adopts_new_refs`：共用 6 人物视图+1 场景仅一次，各子任务都有新引用/采用证明，缺发布回执/变化字节不可命中。写任一集失败/unknown/cancelled/必要发布失败时根为 partial，不能借 Batch completed 语义报告全部通过；只做 E2 的完成范围只有 E2。 关键断言：`expect(delivery.status).toBe("partial"); expect(delivery.requested_episode_ids).toEqual([e2Id])`。
 - [ ] **Step 2:** Run `pnpm exec vitest run packages/pipelines/test/series-production.test.ts apps/desktop/test/utility/series-publication.test.ts`；Expected: FAIL。
-- [ ] **Step 3:** 薄定义调用已实现服务，现有 owner 发布子集与根清单到各自 `生成结果/<task_id>`；根工作无假视频时间线。CAS 保存最终选择/交付，根修订冲突保留原运行结果。项目根变化/不可写报告发布失败，旧媒体保留；单集真实产品验收未具备时禁止宣告真实多集路线通过。
+- [ ] **Step 3:** 薄定义调用已实现服务，现有 owner 发布子集与根清单到各自 `onepix-output/<output-owner-task-id>/media/<run-task-id>`；根工作无假视频时间线。CAS 保存最终选择/交付，根修订冲突保留原运行结果。项目根变化/不可写报告发布失败，旧媒体保留；单集真实产品验收未具备时禁止宣告真实多集路线通过。
 - [ ] **Step 4:** Run Step 2，加 `pnpm exec vitest run packages/pipelines/test/short-drama.test.ts apps/desktop/test/utility/asset-publication-owner.test.ts`；Expected: PASS。
 - [ ] **Step 5:** Commit `feat(series): publish exact episode deliveries with shared assets`。
 

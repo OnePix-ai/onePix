@@ -24,7 +24,7 @@ export const agentStoreNamespaces = Object.freeze([
   "workspace-operations-v1",
   "workspace-imports-v1",
   "creation-source-adoptions-v1",
-  "asset-publications-v1", "asset-native-evidence-v1",
+  "asset-adoptions-v1", "asset-publications-v1", "asset-native-evidence-v1",
   "agent-documents",
   "planning-attachments-v1",
   "agent-memory",
