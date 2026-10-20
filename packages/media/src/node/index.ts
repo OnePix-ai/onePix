@@ -138,3 +138,5 @@ export { verifiedMediaOutputSchema, type VerifiedMediaOutput, type VerifiedMedia
 
 export { createGraphicSource, createStoryboardSource } from "./graphic-source.js";
 export {AssetImageTransformer} from "./asset-image-transform.js";
+
+export {DialogueDrivingAudioProcessor,encodeDialogueWav,inspectDialogueWav} from "./dialogue-driving-audio.js";

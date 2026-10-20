@@ -365,3 +365,8 @@ export {AssetPreparationService,assetPreparationInputSchema,type AssetPreparatio
 export {AssetSelectionService,assetSelectionCommandSchema,type AssetSelectionPort,type AssetSelectionCommandV1,type AssetSelectionPorts} from "./creation/asset-selection.js";
 
 export {compileAssetPackagePublication,hydrateAdoptedAssetPackage,type AssetPackagePublicationPorts,type AssetPackageHydrationPorts,type AssetPackagePayloadV1} from "./creation/asset-package-transport.js";
+
+export {deriveDialogueClock,dialogueClockInputSchema,type DialogueClockInputV1,type DialogueClockV1} from "./creation/dialogue-clock.js";
+export {DialogueProductionService,assertDistinctProductionVoices,dialogueProductionInputSchema,type DialogueProductionPort,type DialogueProductionPorts,type DialogueProductionInputV1} from "./creation/dialogue-production.js";
+
+export {dialogueDrivingAudioInputSchema,dialogueDrivingAudioReceiptSchema,type DialogueDrivingAudioInputV1,type DialogueDrivingAudioReceiptV1,type DialogueDrivingAudioPort} from "./creation/dialogue-driving-contracts.js";

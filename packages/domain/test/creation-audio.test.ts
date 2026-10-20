@@ -144,3 +144,10 @@ describe("creation sound edits", () => {
     })).toThrow(expect.objectContaining({ code: "STALE_REVISION" }));
   });
 });
+
+it("supports canonical dialogue binding, ducking and locked speech protection",async()=>{
+ const {lockedNarrationShotIds}=await import("@onepix/domain");const work=withSound(),dialogue={...track("dialogue"),role:"dialogue" as const,locked:true};
+ work.audio_tracks=[dialogue,{...track("music"),role:"music",ducking:{source_track_ids:["dialogue"],ranges:[{start_frame:20,duration_frames:180}],gain:0.3,attack_frames:0,release_frames:0}} as never];
+ expect(videoCreationDocumentSchema.parse(work).audio_tracks[0]!.role).toBe("dialogue");expect(lockedNarrationShotIds(work)).toEqual(["shot_1"]);
+ expect(()=>applyCreationEdit(work,{type:"remove_audio_track",expected_revision:0,track_id:"dialogue"})).toThrow(expect.objectContaining({code:"LOCKED"}));
+});

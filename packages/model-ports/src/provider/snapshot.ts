@@ -3,7 +3,7 @@ import { z } from "zod";
 import {
   capabilitySelectionSchema,
   type CapabilitySelection,
-} from "@onepix/application";
+} from "@onepix/domain";
 
 import {
   adapterIdentitySchema,

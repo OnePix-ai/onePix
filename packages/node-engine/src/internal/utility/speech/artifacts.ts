@@ -10,6 +10,7 @@ import {
   type ArtifactRecord,
 } from "@onepix/domain";
 import {
+  type DialogueDrivingAudioProcessor,
   MAX_SPEECH_AUDIO_BYTES,
   MAX_SPEECH_AUDIO_DURATION_SECONDS,
   type VerifiedSpeechAudioProcessor,
@@ -327,4 +328,24 @@ function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) {
     throw signal.reason ?? new DOMException("Cancelled", "AbortError");
   }
+}
+
+/** Local dialogue derivation retains original ownership and publishes through the existing speech writer. */
+export function createUtilityDialogueAudioPreparation(options:{
+ artifactStore:ArtifactStore;processor:Pick<DialogueDrivingAudioProcessor,"canonicalize"|"prepare">;
+ resolveSourceArtifact(artifact:ArtifactRef):ArtifactRecord|undefined;
+ authorize(artifact:ArtifactRef,signal:AbortSignal):Promise<void>;
+ ids?:Pick<UtilityStandardIds,"nextArtifactId">;
+}){
+ const store=pinArtifactStore(options.artifactStore),writer=createUtilitySpeechArtifactWriter(options.artifactStore,options.ids);
+ const read=async(raw:ArtifactRef,signal:AbortSignal)=>{
+  const artifact=artifactRefSchema.parse(raw);if(artifact.kind!=="audio")throw Error("dialogue_original_audio");signal.throwIfAborted();await options.authorize(artifact,signal);
+  const rawRecord=options.resolveSourceArtifact(artifact);if(!rawRecord)throw Error("dialogue_original_audio");const record=artifactRecordSchema.parse(rawRecord),matches=(await store.list(artifact.task_id)).filter(value=>JSON.stringify(artifactRecordSchema.parse(value))===JSON.stringify(record));
+  if(matches.length!==1||record.task_id!==artifact.task_id||record.kind!=="audio"||record.sha256!==artifact.digest||record.size<1||record.size>MAX_SPEECH_AUDIO_BYTES)throw Error("dialogue_original_audio");
+  const bytes=store.getVerified?await store.getVerified(record):await store.get(artifact.task_id,record.path);if(!bytes||bytes.byteLength!==record.size||createHash("sha256").update(bytes).digest("hex")!==artifact.digest)throw Error("dialogue_original_audio");signal.throwIfAborted();return new Uint8Array(bytes);
+ };
+ return{
+  async canonicalize(artifact:ArtifactRef,correlation_id:string,signal:AbortSignal){const bytes=await read(artifact,signal),result=await options.processor.canonicalize({task_id:artifact.task_id,bytes,source_digest:artifact.digest,correlation_id},signal);await options.authorize(artifact,signal);const output=await writer.write({task_id:artifact.task_id,kind:"audio",format:"wav",bytes:result.bytes},signal);if(output.digest!==result.receipt.output_digest||result.receipt.source_digest!==artifact.digest)throw Error("dialogue_audio_derivation_mismatch");return{artifact:artifactRefSchema.parse(output),measurement:result.measurement,receipt:result.receipt};},
+  async driving(input:Omit<import("@onepix/application").DialogueDrivingAudioInputV1,"bytes">,signal:AbortSignal){const artifact=artifactRefSchema.parse(input.binding.canonical_audio),bytes=await read(artifact,signal),result=await options.processor.prepare({...input,bytes},signal);await options.authorize(artifact,signal);const output=await writer.write({task_id:artifact.task_id,kind:"audio",format:"wav",bytes:result.bytes},signal);if(output.digest!==result.receipt.output_digest)throw Error("dialogue_audio_derivation_mismatch");return{artifact:artifactRefSchema.parse(output),receipt:result.receipt};},
+ };
 }

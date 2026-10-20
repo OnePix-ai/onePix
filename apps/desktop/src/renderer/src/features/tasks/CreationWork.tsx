@@ -101,7 +101,7 @@ function qualityTargetLabel(doc: CreationDocument, target: CreationQualityTarget
   }
   if (target.kind === "track") {
     const index = doc.audio_tracks.findIndex(track => track.id === target.id), track = doc.audio_tracks[index];
-    if (track) return `${({narration:t("creation.work.audio.narration"),music:t("creation.work.audio.music"),effect:t("creation.work.audio.effect"),source:t("creation.work.audio.source")} as const)[track.role]} ${index + 1}`;
+    if (track) return `${({dialogue:t("creation.work.audio.dialogue"),narration:t("creation.work.audio.narration"),music:t("creation.work.audio.music"),effect:t("creation.work.audio.effect"),source:t("creation.work.audio.source")} as const)[track.role]} ${index + 1}`;
   }
   return t("creation.work.targetUnknown");
 }
@@ -116,7 +116,7 @@ function artifactLabel(doc: CreationDocument, artifact: CreationDocument["artifa
     }
   });
   doc.audio_tracks.forEach(track => {
-    if (track.clips.some(clip => matches(clip.artifact))) labels.push(track.role === "narration" ? t("creation.work.audio.narration") : track.role === "music" ? t("creation.work.audio.music") : track.role === "effect" ? t("creation.work.audio.effect") : t("creation.work.audio.original"));
+    if (track.clips.some(clip => matches(clip.artifact))) labels.push(track.role === "dialogue" ? t("creation.work.audio.dialogue") : track.role === "narration" ? t("creation.work.audio.narration") : track.role === "music" ? t("creation.work.audio.music") : track.role === "effect" ? t("creation.work.audio.effect") : t("creation.work.audio.original"));
   });
   return [...new Set(labels)].join(t("creation.source.separator")) || `${artifact.kind === "image" ? t("creation.work.artifact.image") : artifact.kind === "audio" ? t("creation.work.artifact.audio") : t("creation.work.artifact.video")} ${index + 1}`;
 }

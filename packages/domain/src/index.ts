@@ -328,3 +328,8 @@ export {requireVideoCreationDocument} from "./creation.js";
 export {assetCustomAngleSchema,assetImageTransformEvidenceSchema,type AssetImageTransformEvidenceV1} from "./production-assets.js";
 
 export {assetPreparationPipelineStages} from "./pipeline.js";
+
+export {samplesToFramesCeil,framesToSamplesCeil} from "./measured-speech-clock.js";
+
+export {capabilitySelectionSchema,exactCapabilitySelectionSchema,adapterIdentitySchema,type CapabilitySelection,type ExactCapabilitySelection,type AdapterIdentity} from "./capability.js";
+export {productionCapabilitySchema,type ProductionCapabilityV1} from "./production-capability.js";

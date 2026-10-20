@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {generationCapabilitySelectionSchema,productionCapabilitySchema} from "@onepix/model-ports";
+import {capabilitySelectionSchema as generationCapabilitySelectionSchema,productionCapabilitySchema} from "@onepix/domain";
 import {assertAssetMediaRoute,assetMediaKindForMime} from "../assets/media-policy.js";
 const selection=generationCapabilitySelectionSchema,hash=z.string().regex(/^[a-f0-9]{64}$/u);
 const requirement=z.object({id:z.string().min(1).max(128),purpose:z.enum(["asset-view","storyboard","speech","shot-video"]),selection,route_id:z.string().min(1).max(128),subjects:z.array(z.enum(["human","animal","object","scene","other"])).max(64),reference_count:z.number().int().min(0).max(64),requires_reference_derivation:z.boolean(),lip_sync:z.boolean(),voice_id:z.string().min(1).max(256).optional(),duration_seconds:z.number().int().positive().max(120).optional(),media:z.array(z.object({role:z.string().min(1).max(128),media_type:z.string().min(1),byte_count:z.number().int().positive()}).strict()).max(64)}).strict();

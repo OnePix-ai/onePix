@@ -74,3 +74,5 @@ export {
   type ExtractFramePlanInput,
   type SegmentPlanInput,
 } from "./planning/index.js";
+
+export {samplesToFramesCeil,framesToSamplesCeil} from "./planning/measured-speech-clock.js";

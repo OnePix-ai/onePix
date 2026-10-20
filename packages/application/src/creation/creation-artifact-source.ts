@@ -13,7 +13,7 @@ export const creationArtifactSourceSelectionSchema=z.object({
  target:z.discriminatedUnion("role",[
   z.object({role:z.literal("visual"),shot_id:id}).strict(),
   z.object({role:z.literal("continuity"),shot_id:id,pin_id:id,input_role:z.enum(["reference_image","first_frame","last_frame","reference_audio"])}).strict(),
-  z.object({role:z.literal("audio"),track_id:id,clip_id:id,audio_role:z.enum(["narration","music","source","effect"])}).strict(),
+  z.object({role:z.literal("audio"),track_id:id,clip_id:id,audio_role:z.enum(["narration","dialogue","music","source","effect"])}).strict(),
  ]),
  origin:compositionRequestSchema.shape.origins.element,
 }).strict().superRefine((value,ctx)=>{

@@ -99,3 +99,8 @@ it("keeps strict finite source rejection outside an exact whole bound narration 
   expect(()=>media.planComposition(raw)).toThrow();
  }
 });
+
+it("keeps every canonical dialogue sample once and pads only the last fractional frame",()=>{
+ const raw=wholeNarrationInput(),track=raw.document.audio_tracks[0]!,clip=track.clips[0]!;track.role="dialogue" as never;Reflect.deleteProperty(clip,"narration_binding");Object.assign(clip,{dialogue_binding:{schema_version:1,utterance_id:"line_A",role_id:"A",binding_digest:"b".repeat(64)}});
+ const job=media.planComposition(raw);expect(job.audio).toHaveLength(1);expect(job.audio[0]!.source_samples).toBe(84000);expect(job.audio[0]!.source_start_sample).toBe(0);expect(job.audio[0]!.terminal_adjustment_samples).toBe(800);
+});

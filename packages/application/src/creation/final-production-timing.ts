@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { artifactRefSchema, videoCreationDocumentSchema, exactMediaTimingSchema, exactSourceRangeFits, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type VideoCreationDocumentV2, type OutputSpecV1 } from "@onepix/domain";
+import { samplesToFramesCeil, artifactRefSchema, videoCreationDocumentSchema, exactMediaTimingSchema, exactSourceRangeFits, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type VideoCreationDocumentV2, type OutputSpecV1 } from "@onepix/domain";
 import { canonicalCreationValue } from "./contracts.js";
 import type { JsonObject } from "../ports.js";
 import { pipelineAuthoringSchema, type PipelineAuthoring } from "./pipeline-authoring.js";
@@ -61,9 +61,7 @@ export function deriveFinalProductionClock(raw: {
   const shots = plan.effective.shots.map((shot, index) => {
     const source = sources[index]!, narration = plan.effective.narration_requested && shot.narration?.parts.length !== 0;
     if (narration !== Boolean(source.speech)) fail("narration_mismatch");
-    const numerator = source.speech ? BigInt(source.speech.samples) * BigInt(fps.numerator) : 0n;
-    const denominator = 48000n * BigInt(fps.denominator);
-    const speech_frames = source.speech ? Number((numerator + denominator - 1n) / denominator) : undefined;
+    const speech_frames = source.speech ? samplesToFramesCeil(source.speech.samples,48000,fps) : undefined;
     const duration_frames = Math.max(shot.duration_frames, speech_frames ?? 0), source_in_frame = shot.source_in_frame ?? 0;
     if (!Number.isSafeInteger(duration_frames) || duration_frames > 3600) fail("capacity");
     let available = duration_frames;

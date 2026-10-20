@@ -75,9 +75,9 @@ const clipFields = {
 };
 export const creationAudioTrackSchema = z.object({
   id: identity,
-  role: z.enum(["narration", "music", "source", "effect"]),
+  role: z.enum(["narration", "dialogue", "music", "source", "effect"]),
   locked: z.boolean(),
-  clips: z.array(z.object({ ...clipFields, ...creationAudioEnvelopeFields, narration_binding: z.object({schema_version:z.literal(1),shot_id:identity,parts:z.array(z.string().min(1).max(20000)).min(1).max(5)}).strict().optional() }).strict()),
+  clips: z.array(z.object({ ...clipFields, ...creationAudioEnvelopeFields, dialogue_binding: z.object({schema_version:z.literal(1),utterance_id:identity,role_id:identity,binding_digest:sha256Schema}).strict().optional(), narration_binding: z.object({schema_version:z.literal(1),shot_id:identity,parts:z.array(z.string().min(1).max(20000)).min(1).max(5)}).strict().optional() }).strict()),
   ducking: creationAudioDuckingSchema.optional(),
 }).strict();
 export type CreationAudioTrack = z.infer<typeof creationAudioTrackSchema>;
@@ -285,6 +285,7 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
   for (const track of doc.audio_tracks) {
     let start = -1;
     for (const clip of track.clips) {
+      if (clip.dialogue_binding && (track.role!=="dialogue" || clip.narration_binding)) issue(`Dialogue binding requires an exclusive dialogue track: ${clip.id}`);
       if (clip.narration_binding && (track.role!=="narration" || !shots.has(clip.narration_binding.shot_id))) issue(`Narration binding requires an original shot and narration track: ${clip.id}`);
       resolve(clip.artifact, ["audio", "video"]);
       checkRange(clip);
@@ -303,7 +304,7 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
       const duck = track.ducking;
       unique(duck.source_track_ids, `ducking source for ${track.id}`);
       for (const id of duck.source_track_ids) {
-        if (id === track.id || !["narration", "source"].includes(tracks.get(id)?.role ?? "")) issue(`Invalid dialogue ducking source: ${track.id}, ${id}`);
+        if (id === track.id || !["narration", "dialogue", "source"].includes(tracks.get(id)?.role ?? "")) issue(`Invalid dialogue ducking source: ${track.id}, ${id}`);
       }
       let previousEnd = -1;
       for (const range of duck.ranges) {
@@ -357,9 +358,9 @@ export function creationApplicableStages(kind:CreationDocumentV2["work_kind"]):r
 export const creationSourceLinkViewSchema=z.object({adoption_id:z.string().regex(/^adoption_[a-f0-9]{26}$/u),path:z.string().min(1).max(4096),original_path:z.string().max(4096).optional(),status:z.enum(["not-refreshed","unchanged","changed","missing","unresolved","permission-revoked","snapshot-unavailable"]),refresh_revision:z.number().int().safe().min(0),checked_at:z.iso.datetime({offset:true}).optional(),affected_shots:z.array(z.string().min(1).max(128)).max(256),artifact:artifactRefSchema.optional(),snapshot_status:z.enum(["retained","unavailable"])}).strict();
 export type CreationSourceLinkView=z.infer<typeof creationSourceLinkViewSchema>;
 
-/** A locked narration clip protects each shot whose authored interval it overlaps. */
+/** A locked spoken-audio clip protects each shot whose authored interval it overlaps. */
 export function lockedNarrationShotIds(document:VideoCreationDocumentV2):readonly string[]{
- return document.timeline.clips.filter(shot=>document.audio_tracks.some(track=>track.role==="narration"&&track.locked&&track.clips.some(audio=>audio.start_frame<shot.start_frame+shot.duration_frames&&shot.start_frame<audio.start_frame+audio.duration_frames))).map(clip=>clip.shot_id);
+ return document.timeline.clips.filter(shot=>document.audio_tracks.some(track=>["narration","dialogue"].includes(track.role)&&track.locked&&track.clips.some(audio=>audio.start_frame<shot.start_frame+shot.duration_frames&&shot.start_frame<audio.start_frame+audio.duration_frames))).map(clip=>clip.shot_id);
 }
 
 /** Explicit boundary for consumers whose contract is a video timeline. */

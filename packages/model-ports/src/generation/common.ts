@@ -1,7 +1,6 @@
-import { capabilitySelectionSchema, type CapabilitySelection } from "@onepix/application";
+import { capabilitySelectionSchema, type CapabilitySelection } from "@onepix/domain";
 import {
   artifactRefSchema,
-  contractVersionSchema,
   resourceRefSchema,
   taskIdSchema,
   type ArtifactRef,
@@ -173,11 +172,7 @@ function containsForbiddenOpaqueSegment(value: string): boolean {
 }
 
 export const correlationIdSchema = z.string().regex(/^correlation_[a-z0-9]{26}$/u);
-export const adapterIdentitySchema = z.object({
-  id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
-  version: contractVersionSchema,
-}).strict();
-export type AdapterIdentity = z.infer<typeof adapterIdentitySchema>;
+export {adapterIdentitySchema,type AdapterIdentity} from "@onepix/domain";
 
 export const safeGenerationDetailSchema = z.string().min(1)
   .transform((value) => redactGenerationDetail(value))

@@ -85,7 +85,7 @@ export function planComposition(raw: unknown): CompositionJob {
       const numerator = BigInt(evidence.samples) * BigInt(fps.numerator), denominator = 48_000n * BigInt(fps.denominator);
       const wholeSourceFrames = Number((numerator + denominator - 1n) / denominator);
       const padding = duration_samples - evidence.samples;
-      if (track.role !== "narration" || !clip.narration_binding || source.evidence.kind !== "audio" || clip.source_in_frame !== 0 || clip.duration_frames !== wholeSourceFrames || padding < 0 || padding > compositionSampleBoundary(1, fps)) fail("SOURCE_RANGE", [clip.id], "Selected audio source cannot supply its full finite source range");
+      if (!(track.role === "narration" && clip.narration_binding || track.role === "dialogue" && clip.dialogue_binding) || source.evidence.kind !== "audio" || clip.source_in_frame !== 0 || clip.duration_frames !== wholeSourceFrames || padding < 0 || padding > compositionSampleBoundary(1, fps)) fail("SOURCE_RANGE", [clip.id], "Selected audio source cannot supply its full finite source range");
       source_samples = evidence.samples;
     }
     return { id: clip.id, track_id: track.id, source_id: key(clip.artifact), start_sample, duration_samples, source_start_sample, source_samples, terminal_adjustment_samples: duration_samples - source_samples };
