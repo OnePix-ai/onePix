@@ -130,3 +130,6 @@ it("retains the exact expansion request after an uncertain response even if the 
  await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationBudgetExpand.mock.calls[1]![0]).toEqual(h.creationBudgetExpand.mock.calls[0]![0]);
 });
+it("submits global asset publication only from the existing composer's explicit optional choice",async()=>{
+ const h=mount();expect(screen.getByLabelText<HTMLInputElement>("允许保存全局资产").checked).toBe(false);fireEvent.click(screen.getByLabelText("允许保存全局资产"));await start("保存杯子资产");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({creation_authorization:{assets:{publish_global:true}}});expect(h.send).not.toHaveBeenCalled();
+});

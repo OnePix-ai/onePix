@@ -1,3 +1,4 @@
+import {currentCreationIntent} from "./creation-intent.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import { canAdvanceCreationStage, creationAuthorizationSchema, type CreationAuthorizationV1 } from "@onepix/domain";
@@ -559,7 +560,8 @@ export class DesktopCreationEntry {
     const original = await this.initializations.get(id);
     const owner = await new FileWorkspaceOwnerStore(this.dependencies.root).get(id);
     if (owner && (!original || owner.original_sha256 !== original.identity_digest || owner.session_id !== id || owner.scope.kind !== original.scope || (owner.scope.kind === "project" ? owner.scope.project_id : undefined) !== original.project_id)) throw Error("workspace_output_owner_mismatch");
-    return { local_tool_policy: original ? original.local_tool_policy : defaultCreationLocalToolPolicy,
+    const intent=await currentCreationIntent(this,id);
+    return { local_tool_policy: intent?.grant.local_tool_policy??(original ? original.local_tool_policy : defaultCreationLocalToolPolicy),
       ...(owner ? { workspace_output_owner: { schema_version: 1 as const, task_session_id: owner.session_id, task_id: owner.task_id, original_sha256: owner.original_sha256 } } : {}) };
   }
   async releaseUnusedApprovalPin(taskId: TaskId) {

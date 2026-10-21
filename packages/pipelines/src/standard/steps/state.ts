@@ -448,7 +448,7 @@ function requirePostProductionState(
   const composition = context.composition;
   if (!composition || !finalItem || finalItem.operation !== "final" || finalItem.size_bytes <= 0 ||
       finalItem.path !== `media/${finalItem.artifact.id}.mp4` || !standardJsonEqual(context.final_video, finalItem.artifact) ||
-      composition.receipt_ref.task_id !== context.task_id || composition.work_ref.task_id !== context.task_id ||
+      composition.receipt_ref.task_id !== context.task_id || composition.work_ref.task_id !== context.task_id || composition.thumbnail&&composition.thumbnail.artifact.task_id!==context.task_id ||
       context.progress.completed_work !== 1 || context.progress.total_work !== 1) invalidState(failure);
   if (!matchesAuthoredPublication(composition.document, standardAuthoredWork(produced), context.final_probe)) invalidState(failure);
   return { context: context as StandardPostProducedContext, finalItem, produced };

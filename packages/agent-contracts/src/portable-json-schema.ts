@@ -12,7 +12,7 @@ const allowedKeywords = new Set([
 export function portableJsonSchemaFromZod(schema: ZodType, options:{readonly reuseDefinitions?:boolean}={}): PortableJsonSchema {
   if (!(schema instanceof z.ZodType)) throw new Error("Agent command input schema is invalid");
   const generated = z.toJSONSchema(schema, { io: "input", reused: options.reuseDefinitions?"ref":"inline", unrepresentable: "any" });
-  return portableJsonSchemaSchema.parse(projectPortableSchema(options.reuseDefinitions?inlinePrimitiveDefinitions(generated):generated));
+  return portableJsonSchemaSchema.parse(projectJsonData(projectPortableSchema(options.reuseDefinitions?inlinePrimitiveDefinitions(generated):generated)));
 }
 
 /** Keep repeated structures shared; tiny scalar definitions only inflate the closed map. */
@@ -66,4 +66,19 @@ function jsonValue(value: unknown): JsonValue | undefined {
     return Object.fromEntries(entries) as JsonValue;
   }
   return undefined;
+}
+
+/** Zod's JSON *data* union is precisely any JSON value. This does not authorize recursive caller schemas. */
+function projectJsonData(raw:Readonly<Record<string,JsonValue>>):Readonly<Record<string,JsonValue>> {
+ const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value),keys=(value:Record<string,unknown>,expected:string[])=>Object.keys(value).sort().join("/")===expected.sort().join("/");
+ const isJson=(value:unknown,self:string)=>{
+  if(!object(value)||!keys(value,["anyOf"])||!Array.isArray(value.anyOf)||value.anyOf.length!==6)return false;const branches=new Map(value.anyOf.filter(object).map(row=>[row.type,row]));if(branches.size!==6)return false;
+  for(const type of ["string","number","boolean","null"]){const row=branches.get(type);if(!row||!keys(row,["type"]))return false;}
+  const array=branches.get("array"),record=branches.get("object"),ref=(value:unknown)=>object(value)&&keys(value,["$ref"])&&value.$ref===self;
+  return !!array&&keys(array,["type","items"])&&ref(array.items)&&!!record&&keys(record,["type","additionalProperties"])&&ref(record.additionalProperties);
+ };
+ if(isJson(raw,"#"))return{};
+ const definitions=object(raw.$defs)?raw.$defs:{},json=new Set(Object.entries(definitions).filter(([name,value])=>isJson(value,`#/$defs/${name}`)).map(([name])=>`#/$defs/${name}`));if(!json.size)return raw;
+ const visit=(value:JsonValue):JsonValue=>{if(Array.isArray(value))return value.map(visit);if(!object(value))return value as JsonValue;const result:Record<string,JsonValue>={};for(const [key,child]of Object.entries(value)){if(key==="$ref"&&typeof child==="string"&&json.has(child))continue;if(key==="$defs"&&object(child)){const retained=Object.fromEntries(Object.entries(child).filter(([name])=>!json.has(`#/$defs/${name}`)).map(([name,nested])=>[name,visit(nested as JsonValue)]));if(Object.keys(retained).length)result.$defs=retained;}else result[key]=visit(child as JsonValue);}return result;};
+ return visit(raw as JsonValue) as Readonly<Record<string,JsonValue>>;
 }

@@ -112,7 +112,7 @@ describe.sequential("live stage and common composition with one original owner",
    return {artifact,path:record.path,size:record.size};
   };
   const wave = Buffer.alloc(44+48000*2);wave.write("RIFF",0);wave.writeUInt32LE(wave.length-8,4);wave.write("WAVEfmt ",8);wave.writeUInt32LE(16,16);wave.writeUInt16LE(1,20);wave.writeUInt16LE(1,22);wave.writeUInt32LE(48000,24);wave.writeUInt32LE(96000,28);wave.writeUInt16LE(2,32);wave.writeUInt16LE(16,34);wave.write("data",36);wave.writeUInt32LE(96000,40);
-  const services: StandardServices = { clock,media,get productionPhase(){return host.productionPhase;},get composition(){return {prepare:host.fullPipeline.prepare.bind(host.fullPipeline),compose:async(request:Parameters<typeof host.fullPipeline.compose>[0],active:AbortSignal)=>{try{return await host.fullPipeline.compose(request,active);}catch(error){compositionError=error instanceof Error?error.stack:error;throw error;}},verifyPublication:host.fullPipeline.verifyPublication.bind(host.fullPipeline)};},
+  const services: StandardServices = { clock,media,get productionPhase(){return host.productionPhase;},get composition(){return {prepare:host.fullPipeline.prepare.bind(host.fullPipeline),compose:async(request:Parameters<typeof host.fullPipeline.compose>[0],active:AbortSignal)=>{try{return await host.fullPipeline.compose(request,active);}catch(error){compositionError=error instanceof Error?error.stack:error;throw error;}},verifyPublication:async(...args:Parameters<typeof host.fullPipeline.verifyPublication>)=>{try{return await host.fullPipeline.verifyPublication(...args);}catch(error){compositionError=error instanceof Error?error.stack:error;throw error;}}};},
    workspace:{prepare:async()=>{}},persistence:{saveMetadata:(taskId,value)=>tasks.saveMetadata(taskId,value),saveStoryboard:(taskId,value)=>tasks.saveStoryboard(taskId,value)},
    templates:{describe:async()=>({bundle:template,canvas:{width:1080,height:1920},category:"static",compatible_resource_fields:[],default_parameters:{},frame_template:"fixture.frame",media_workflow:null,visual_prompt_prefix:""})},
    capabilities:{resolve:async()=>({adapter:{id:"fixture",version:"1.0.0"},execution:"direct",media_kind:"audio",registry_identity:null,runninghub_eligible:false,selection,supports_cancel:false})},
@@ -279,7 +279,7 @@ describe.sequential("live stage and common composition with one original owner",
   // Explicit public confirmation of this exact rough-cut work authorizes same-run resume.
   await timed("confirm-original-rough-cut",()=>service().creationConfirmReview({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"r".repeat(26)}`,expected_revision:reviewed.revision,document_revision:reviewed.document.revision,review_id:phase.review.id,stage:"rough_cut"},signal()));
   await timed("resumed-original-producer",()=>Promise.all(completions));
-  expect(kernelError,"Original resumed producer must complete").toBeUndefined();expect(compositionError).toBeUndefined();
+  expect(kernelError,JSON.stringify({message:"Original resumed producer must complete",compositionError})).toBeUndefined();expect(compositionError).toBeUndefined();
   expect(starts).toBe(1);expect(resumes).toBe(1);expect(providerCalls).toBe(1);expect(decisionCalls).toBe(1);
   expect((await tasks.loadRun(admission.task_id))?.status).toBe("completed");
   expect(await entry.admissions.get(dispatched.id)).toStrictEqual(admission);
@@ -395,7 +395,7 @@ describe.sequential("live stage and common composition with one original owner",
   expect(work).toStrictEqual({...lockedWork,revision:lockedWork.revision+1,audio_tracks:requireVideoCreationDocument(lockedWork).audio_tracks.map(track=>track.id===narrationTrack.id?{...track,locked:false}:track)});
   expect(unlocked.receipts.slice(0,lockedState.receipts.length)).toStrictEqual(lockedState.receipts);
   expect(unlocked.receipts).toHaveLength(lockedState.receipts.length+1);
-  expect(unlocked.receipts.at(-1)).toMatchObject({schema_version:1,operation_id:unlockId,revision:unlocked.revision,document_revision:work.revision,phase:"working"});
+  expect(unlocked.receipts.at(-1)).toMatchObject({schema_version:2,operation_id:unlockId,revision:unlocked.revision,document_revision:work.revision,phase:"working"});
   expect(unlocked.session.execution_policy).toStrictEqual(lockedState.session.execution_policy);
   expect(unlocked.operations).toStrictEqual(lockedState.operations);expect(unlocked.session.pending_review).toBeUndefined();
   expect(starts).toBe(1);expect(resumes).toBe(1);expect(providerCalls).toBe(1);
@@ -550,7 +550,7 @@ describe.sequential("live stage and common composition with one original owner",
    return {artifact,path:record.path,size:record.size};
   };
   const wave = Buffer.alloc(44+48000*2);wave.write("RIFF",0);wave.writeUInt32LE(wave.length-8,4);wave.write("WAVEfmt ",8);wave.writeUInt32LE(16,16);wave.writeUInt16LE(1,20);wave.writeUInt16LE(1,22);wave.writeUInt32LE(48000,24);wave.writeUInt32LE(96000,28);wave.writeUInt16LE(2,32);wave.writeUInt16LE(16,34);wave.write("data",36);wave.writeUInt32LE(96000,40);
-  const services: StandardServices = { clock,media,get productionPhase(){return host.productionPhase;},get composition(){return {prepare:host.fullPipeline.prepare.bind(host.fullPipeline),compose:async(request:Parameters<typeof host.fullPipeline.compose>[0],active:AbortSignal)=>{try{return await host.fullPipeline.compose(request,active);}catch(error){compositionError=error instanceof Error?error.stack:error;throw error;}},verifyPublication:host.fullPipeline.verifyPublication.bind(host.fullPipeline)};},
+  const services: StandardServices = { clock,media,get productionPhase(){return host.productionPhase;},get composition(){return {prepare:host.fullPipeline.prepare.bind(host.fullPipeline),compose:async(request:Parameters<typeof host.fullPipeline.compose>[0],active:AbortSignal)=>{try{return await host.fullPipeline.compose(request,active);}catch(error){compositionError=error instanceof Error?error.stack:error;throw error;}},verifyPublication:async(...args:Parameters<typeof host.fullPipeline.verifyPublication>)=>{try{return await host.fullPipeline.verifyPublication(...args);}catch(error){compositionError=error instanceof Error?error.stack:error;throw error;}}};},
    workspace:{prepare:async()=>{}},persistence:{saveMetadata:(taskId,value)=>tasks.saveMetadata(taskId,value),saveStoryboard:(taskId,value)=>tasks.saveStoryboard(taskId,value)},
    templates:{describe:async()=>({bundle:template,canvas:{width:1080,height:1920},category:"static",compatible_resource_fields:[],default_parameters:{},frame_template:"fixture.frame",media_workflow:null,visual_prompt_prefix:""})},
    capabilities:{resolve:async()=>({adapter:{id:"fixture",version:"1.0.0"},execution:"direct",media_kind:"audio",registry_identity:null,runninghub_eligible:false,selection,supports_cancel:false,speech_configuration:voiceConfiguration})},

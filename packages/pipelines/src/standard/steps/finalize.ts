@@ -93,7 +93,7 @@ export async function finalize(
     await services.composition.verifyPublication({
       task_id: context.task_id, pipeline_id: "standard", document: context.composition!.document,
       publication: { artifact: context.final_video!, path: finalItem.path, size: finalItem.size_bytes, probe: context.final_probe!,
-        ...(context.composition!.style_effects?{style_effects:context.composition!.style_effects}:{}),owner_id: context.composition!.owner_id, receipt_ref: context.composition!.receipt_ref, work_ref: context.composition!.work_ref },
+        ...(context.composition!.thumbnail?{thumbnail:context.composition!.thumbnail}:{}),...(context.composition!.style_effects?{style_effects:context.composition!.style_effects}:{}),owner_id: context.composition!.owner_id, receipt_ref: context.composition!.receipt_ref, work_ref: context.composition!.work_ref },
     }, signal);
   } catch (error) {
     if (isCancellation(error, signal)) throw cancellationError();

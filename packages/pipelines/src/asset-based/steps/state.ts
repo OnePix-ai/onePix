@@ -228,7 +228,7 @@ export function parseAssetBasedPostProducedContext(
   if (final.artifact.task_id !== context.task_id || final.artifact.kind !== "video" || final.size_bytes <= 0 ||
     final.path !== `media/${final.artifact.id}.mp4` || context.storyboard!.final_video_path !== final.path ||
     canonicalCreationValue(final.artifact) !== canonicalCreationValue(context.final_video) ||
-    composition.receipt_ref.task_id !== context.task_id || composition.work_ref.task_id !== context.task_id ||
+    composition.receipt_ref.task_id !== context.task_id || composition.work_ref.task_id !== context.task_id || composition.thumbnail&&composition.thumbnail.artifact.task_id!==context.task_id ||
     !matchesAuthoredPublication(composition.document, assetBasedAuthoredWork(produced), context.final_probe!) ||
     context.storyboard!.total_duration !== context.final_probe!.format.duration ||
     context.progress.total_work !== context.input.assets.length + 7) throw assetBasedFinalizationFailure;

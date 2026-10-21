@@ -120,7 +120,7 @@ it("joins skill content and provenance before rejecting without publishing later
 it("loads the actual packaged source inventory with stable exact identities and honest readiness", async () => {
   const { root, inventory } = await setup(); const headers = await inventory.headers();
   expect(headers.filter(item => item.metadata.ref.kind === "knowledge")).toHaveLength(8);
-  expect(headers.filter(item => item.metadata.ref.kind === "skill")).toHaveLength(15);
+  expect(headers.filter(item => item.metadata.ref.kind === "skill")).toHaveLength(17);
   expect(headers.filter(item => item.metadata.ref.kind === "style" && item.metadata.style_type === "preset")).toHaveLength(35);
   expect(headers.filter(item => item.metadata.style_type === "layout")).toHaveLength(35);
   expect(headers.filter(item => item.metadata.style_type === "brand")).toHaveLength(35);

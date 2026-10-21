@@ -432,3 +432,6 @@ it.each(["30/0", "garbage", "0/1"])("rejects invalid final rate %s", async rate 
  const probe=canonicalProbe(3);probe.streams=probe.streams.map(stream=>stream.codec_type==="video"?{...stream,r_frame_rate:rate}:stream);
  await expect(runPostProduction(producedContext(),{finalProbe:probe})).rejects.toMatchObject({code:"WORKFLOW_FAILED"});
 });
+it("retains the native thumbnail identity through post-production and final publication verification",async()=>{
+ const h=createHarness(producedContext()),compose=h.services.composition!.compose,thumbnail={artifact:artifact(901,"image"),path:"media/thumbnail.png",size:100,receipt_ref:ref(5)};let checked=false;h.services.composition!.compose=async(...args)=>({...await compose(...args),thumbnail});h.services.composition!.verifyPublication=async request=>{expect(request.publication.thumbnail).toEqual(thumbnail);checked=true;};const post=await postProduction(h.context,h.services,new AbortController().signal,h.runtime);expect(post.composition?.thumbnail).toEqual(thumbnail);await finalize(post,h.services,new AbortController().signal,{clock:h.services.clock,taskId:TASK_ID});expect(checked).toBe(true);
+});

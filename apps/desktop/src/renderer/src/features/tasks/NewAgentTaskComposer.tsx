@@ -62,6 +62,7 @@ export function NewAgentTaskComposer({
   const [researchEnabled,setResearchEnabled]=useState(true);
   const taskConfiguration=useTaskConfiguration();
   const [mode,setMode]=useState<"plan_review"|"interactive"|"direct">("plan_review");
+  const [publishGlobalAssets,setPublishGlobalAssets]=useState(false);
   const [understandMaterials,setUnderstandMaterials]=useState(true);
   const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);
@@ -93,7 +94,7 @@ export function NewAgentTaskComposer({
       attempt = pendingAttempt ?? {
       composition,
       ...(researchAuthorization ? {researchAuthorization} : {}),
-      creationAuthorization: {schema_version:1,execution_policy:{mode},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose","asset-preparation","short-drama",...(understandMaterials?["asset.analysis" as const]:[])],...(understandMaterials?{analysis:{schema_version:1 as const,modes:["vision" as const,"transcription" as const,"document" as const,"video" as const],limits:DEFAULT_CREATION_ANALYSIS_LIMITS}}:{}),budget:{max_calls:budget.max_calls,cost_policy:budget.cost_policy}},
+      creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:publishGlobalAssets},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose","asset-preparation","short-drama",...(understandMaterials?["asset.analysis" as const]:[])],...(understandMaterials?{analysis:{schema_version:1 as const,modes:["vision" as const,"transcription" as const,"document" as const,"video" as const],limits:DEFAULT_CREATION_ANALYSIS_LIMITS}}:{}),budget:{max_calls:budget.max_calls,cost_policy:budget.cost_policy}},
       createIdempotencyKey: newTaskSessionOperationId(),
       displayTitle: workspace.display_title,
       message: text,
@@ -217,7 +218,7 @@ export function NewAgentTaskComposer({
       </div>
       <div className="agent-planning-actions">
         <div className="agent-composer-toolbar">
-          <TaskCreationControls mode={mode} understand={understandMaterials} research={researchEnabled} disabled={settingsLocked} onModeChange={setMode} onUnderstandChange={setUnderstandMaterials} onResearchChange={setResearchEnabled}/>
+          <TaskCreationControls publishGlobalAssets={publishGlobalAssets} onGlobalAssetPublicationChange={setPublishGlobalAssets} mode={mode} understand={understandMaterials} research={researchEnabled} disabled={settingsLocked} onModeChange={setMode} onUnderstandChange={setUnderstandMaterials} onResearchChange={setResearchEnabled}/>
           <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}/>
         </div>
         <button

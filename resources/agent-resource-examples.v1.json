@@ -25,6 +25,22 @@
         ]
       }
     ],
+    "asset-preparation": [
+      {
+        "id": "baseline",
+        "input": "Prepare a reusable cup with independent front, left and top images under the admitted execution policy. No screenplay, speech or video is requested.",
+        "criteria": [
+          {
+            "id": "source-and-scope",
+            "instruction": "Use exact authorized sources and characterized routes; preserve shape, material and named views. Return real current-task package and media evidence; publication needs its original user grant."
+          },
+          {
+            "id": "assessment-boundary",
+            "instruction": "Report actual source and byte verification separately from perceptual and human acceptance. A portable imported claim never establishes acceptance."
+          }
+        ]
+      }
+    ],
     "audio-transcription": [
       {
         "id": "baseline",
@@ -129,6 +145,22 @@
           {
             "id": "source-and-scope",
             "instruction": "Preserve approved scope and exact sources; return verified output artifacts."
+          }
+        ]
+      }
+    ],
+    "short-drama": [
+      {
+        "id": "baseline",
+        "input": "Produce one episode with two fictional adults, one room and three shots. Each of the two dialogue lines belongs to its own speaking shot, with one visible speaker. Follow the original execution policy.",
+        "criteria": [
+          {
+            "id": "source-and-scope",
+            "instruction": "Adopt or seal the canonical screenplay and exact reusable assets. Preserve locked lines, stable role and scene bindings, measured canonical audio timing, actual storyboard references and the original capability routes."
+          },
+          {
+            "id": "delivery-and-assessment",
+            "instruction": "Return verified native video and publication evidence. Keep canonical dialogue as the single audio owner, discard provider audio, and do not claim perceptual or human acceptance without its original evidence."
           }
         ]
       }

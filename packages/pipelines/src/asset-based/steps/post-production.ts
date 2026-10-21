@@ -12,7 +12,7 @@ export async function postProduceAssetBased(value: unknown, services: AssetBased
     const final = await services.composition.compose({ task_id: context.task_id, pipeline_id: "asset-based", context, document }, signal);
     if (final.artifact.kind !== "video" || final.artifact.task_id !== context.task_id || final.path !== `media/${final.artifact.id}.mp4` || final.receipt_ref.task_id !== context.task_id || final.work_ref.task_id !== context.task_id || final.size <= 0) throw assetBasedPostProductionFailure;
     return deepFreezeAssetBased(assetBasedContextSchema.parse({ ...context, final_probe: final.probe, final_video: final.artifact,
-      composition: {...(final.style_effects?{style_effects:final.style_effects}:{}), document, owner_id: final.owner_id, receipt_ref: final.receipt_ref, work_ref: final.work_ref },
+      composition: {...(final.thumbnail?{thumbnail:final.thumbnail}:{}),...(final.style_effects?{style_effects:final.style_effects}:{}), document, owner_id: final.owner_id, receipt_ref: final.receipt_ref, work_ref: final.work_ref },
       storyboard: storyboardSchema.parse({ ...context.storyboard!, completed_at: runtime.clock.now().toISOString(), final_video_path: final.path, total_duration: final.probe.format.duration }),
       inventory: [...context.inventory, { artifact: final.artifact, frame_index: null, operation: "final", path: final.path, size_bytes: final.size }],
       progress: { ...context.progress, completed_work: context.progress.completed_work + 1 },

@@ -1,3 +1,4 @@
+import {pipelineCompositionThumbnailSchema} from "../full-pipeline-composition.js";
 import {pipelineProducedInputEvidenceSchema} from "@onepix/application";
 import {styleLocalEffectsReportSchema,continuityGenerationOutcomeSchema, resolvedStylePlanSchema} from "@onepix/application";
 import {productionPlanSchema} from "@onepix/application";
@@ -193,7 +194,7 @@ const rawAssetBasedContextSchema = z.object({
   prepared_recipes: z.array(z.object({ target_shot_id: z.string().nullable(), recipe: creationShotRecipeSchema }).strict()).optional(),
   prepared_style: resourceRevisionRefSchema.refine(ref => ref.kind === "style").optional(),
   production_preparation: productionPhaseResultSchema.optional(),
-  composition: z.object({style_effects:styleLocalEffectsReportSchema.optional(), document: videoCreationDocumentSchema, owner_id: z.string().min(1), receipt_ref: resourceRefSchema, work_ref: resourceRefSchema }).strict().optional(),
+  composition: z.object({thumbnail:pipelineCompositionThumbnailSchema.optional(),style_effects:styleLocalEffectsReportSchema.optional(), document: videoCreationDocumentSchema, owner_id: z.string().min(1), receipt_ref: resourceRefSchema, work_ref: resourceRefSchema }).strict().optional(),
   analyzed_assets: analyzedAssetsSchema,
   final_probe: normalizedProbeSchema.nullable(),
   final_video: videoArtifactSchema.nullable(),

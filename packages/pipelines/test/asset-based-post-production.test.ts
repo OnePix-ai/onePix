@@ -334,3 +334,6 @@ it("verifies the original asset common receipt before persistence", async () => 
  const services={composition:{...fixture.services.composition!,verifyPublication:async()=>{verified++;throw Error("receipt_changed");}},persistence:{saveMetadata:async()=>{writes++;},saveStoryboard:async()=>{writes++;}}};
  await expect(finalizeAssetBased(post,services,signal,runtime)).rejects.toMatchObject({code:"WORKFLOW_FAILED"});expect(verified).toBe(1);expect(writes).toBe(0);
 });
+it("retains the native thumbnail identity through asset post-production and final verification",async()=>{
+ const f=postFixture(),compose=f.services.composition!.compose,thumbnail={artifact:imageArtifact,path:"media/thumbnail.png",size:100,receipt_ref:resource};let checked=false;f.services.composition!.compose=async(...args)=>({...await compose(...args),thumbnail});const post=await postProduceAssetBased(producedContext(),f.services,signal,runtime);expect(post.composition?.thumbnail).toEqual(thumbnail);await finalizeAssetBased(post,{composition:{...f.services.composition!,verifyPublication:async request=>{expect(request.publication.thumbnail).toEqual(thumbnail);checked=true;}},persistence:{saveMetadata:async()=>{},saveStoryboard:async()=>{}}},signal,runtime);expect(checked).toBe(true);
+});

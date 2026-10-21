@@ -322,6 +322,7 @@ export const taskSessionDetailViewSchema = z.object({
   creation_budget: creationAuthorizationSchema.shape.budget.optional(),
   creation_capabilities: creationAuthorizationSchema.shape.capabilities.optional(),
   creation_analysis: creationAuthorizationSchema.shape.analysis,
+  creation_assets: creationAuthorizationSchema.shape.assets,
   creation_document: creationDocumentSchema.optional(),
   creation_production:productionWorkViewSchema.optional(),
   creation_history:z.object({schema_version:z.literal(1),status:z.enum(["read-only","unavailable"]),resume_allowed:z.literal(false),title:z.string().optional(),artifacts:z.array(z.object({id:z.string(),revision:z.number().int().nonnegative(),kind:z.string()}).strict()).optional()}).strict().optional(),

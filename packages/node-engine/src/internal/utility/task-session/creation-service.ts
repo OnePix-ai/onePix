@@ -1,3 +1,4 @@
+import {creationAssetPolicy} from "./creation-asset-policy.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
@@ -240,7 +241,7 @@ export class CreationTaskSessionService {
       operation_id: request.idempotency_key,
       ...("creation_authorization" in request && request.creation_authorization ? { creation_authorization: request.creation_authorization } : {}),
       ...("research_authorization" in request && request.research_authorization ? { research_authorization: request.research_authorization } : {}),
-      local_tool_policy: original ? original.local_tool_policy : defaultCreationLocalToolPolicy,
+      local_tool_policy: original ? original.local_tool_policy : creationAssetPolicy(defaultCreationLocalToolPolicy,"creation_authorization" in request?request.creation_authorization:undefined),
       task_session_id: request.task_session_id,
       kind,
       display_title: request.display_title,
@@ -790,7 +791,7 @@ export class CreationTaskSessionService {
           task_session_id:request.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),
           kind:metadata.kind,display_title:metadata.display_title,output_policy:metadata.output_policy,
           agent_composition:request.agent_composition,initial_message:request.message,document:state.document,
-          ...(original.local_tool_policy?{local_tool_policy:original.local_tool_policy}:{}),
+          local_tool_policy:creationAssetPolicy(original.local_tool_policy??defaultCreationLocalToolPolicy,request.creation_authorization),
           creation_authorization:request.creation_authorization,
           ...(request.research_authorization ? {research_authorization:request.research_authorization} : {}),
           execution_policy:policy.mode==="direct"?{schema_version:1 as const,mode:"direct" as const,submitted_input_revision:state.document.revision}:policy.mode==="plan_review"?{schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null}:{schema_version:1 as const,...policy},
@@ -1147,6 +1148,7 @@ export class CreationTaskSessionService {
       ...(originalAnalysis?{creation_analysis:{schema_version:1,modes:originalAnalysis.modes,limits:originalAnalysis.limits}}:{}),
       ...(originalBudget?.cost_policy?{creation_budget:{max_calls:originalBudget.max_calls,cost_policy:originalBudget.cost_policy}}:{}),
       ...(originalCapabilities?{creation_capabilities:originalCapabilities}:{}),
+      creation_assets:(activeIntent?.grant??initialization)?.creation_authorization?.assets??{publish_global:(activeIntent?.grant??initialization)?.local_tool_policy?.asset_publication?.write_global??false},
       phase,
       ...(terminalOutcome !== undefined ? {
         last_outcome: terminalOutcome

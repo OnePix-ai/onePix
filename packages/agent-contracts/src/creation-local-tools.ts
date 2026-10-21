@@ -15,6 +15,7 @@ const legacy = z.object({
   }).strict()).max(9).optional(),
   source_mutations: z.array(z.object({ id: z.enum(["creation.source.adopt","creation.source.refresh"]), version: z.literal("1.0.0") }).strict()).max(2).optional(),
   asset_mutations:z.array(z.object({id:z.enum(["assets.adopt","assets.archive","assets.rebind"]),version:z.literal("1.0.0")}).strict()).max(3).optional(),
+  asset_publication:z.object({write_global:z.boolean()}).strict().optional(),
   asset_access:z.object({read_global:z.boolean(),write_global:z.boolean()}).strict().optional(),
   quality_mutations: z.array(z.object({id:z.literal("creation.quality.repair"),version:z.literal("1.0.0")}).strict()).max(1).optional(),
   max_tool_calls: z.number().int().min(1).max(64),
@@ -39,6 +40,7 @@ const hostPolicy = policy.parse({
   source_mutations: [{ id: "creation.source.adopt", version: "1.0.0" },{ id: "creation.source.refresh", version: "1.0.0" }],
   asset_mutations:["assets.adopt","assets.archive","assets.rebind"].map(id=>({id,version:"1.0.0"})),
   asset_access:{read_global:true,write_global:false},
+  asset_publication:{write_global:false},
   quality_mutations: [{id:"creation.quality.repair",version:"1.0.0"}],
   max_tool_calls: null,
   max_time_ms: 300_000,
@@ -54,4 +56,4 @@ Object.freeze(hostPolicy.quality_mutations);
 if(hostPolicy.schema_version===2)Object.freeze(hostPolicy.active_time);
 export const defaultCreationLocalToolPolicy: CreationLocalToolPolicy = Object.freeze(hostPolicy);
 
-for(const ref of hostPolicy.asset_mutations??[])Object.freeze(ref);Object.freeze(hostPolicy.asset_mutations);Object.freeze(hostPolicy.asset_access);
+for(const ref of hostPolicy.asset_mutations??[])Object.freeze(ref);Object.freeze(hostPolicy.asset_mutations);Object.freeze(hostPolicy.asset_access);Object.freeze(hostPolicy.asset_publication);

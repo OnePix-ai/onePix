@@ -17,3 +17,9 @@ it("rejects non-string recipe parameters through the runtime creation decision p
  Object.assign(invalid.document.shots[0]!.recipe.parameters,{title:42});
  expect(creationDecisionSchema.safeParse(invalid).success).toBe(false);
 });
+it("describes native JSON data fields without introducing a recursive tool contract",()=>{
+ const schema=portableJsonSchemaFromZod(z.object({value:z.json()}).strict());expect(schema).toMatchObject({type:"object",properties:{value:{}},additionalProperties:false});expect(JSON.stringify(schema)).not.toContain("$ref");
+});
+it("still rejects actual recursive contracts and caller-provided cyclic definitions",()=>{
+ const node:z.ZodType=z.lazy(()=>z.object({children:z.array(node)}));expect(()=>portableJsonSchemaFromZod(node)).toThrow();expect(portableJsonSchemaSchema.safeParse({$defs:{node:{type:"object",properties:{child:{$ref:"#/$defs/node"}}}},$ref:"#/$defs/node"}).success).toBe(false);
+});

@@ -8,9 +8,10 @@ export interface CreationIntentOptions {
  mode:TaskCreationMode;
  capabilities:CreationAuthorizationV1["capabilities"];
  research:boolean;
+ publishGlobalAssets:boolean;
 }
 function originalOptions(detail:TaskSessionDetailViewV1):CreationIntentOptions {
- return {mode:detail.creation?.current_mode??"plan_review",capabilities:detail.creation_capabilities??defaultCapabilities,research:true};
+ return {mode:detail.creation?.current_mode??"plan_review",capabilities:detail.creation_capabilities??defaultCapabilities,research:true,publishGlobalAssets:detail.creation_assets?.publish_global??false};
 }
 export function useCreationIntentOptions(detail:TaskSessionDetailViewV1) {
  const [value,setValue]=useState(()=>originalOptions(detail));
@@ -24,13 +25,13 @@ export function useCreationIntentOptions(detail:TaskSessionDetailViewV1) {
  return {value,changed,update(next:CreationIntentOptions){setValue(next);setChanged(true);},submitted(){setChanged(true);},committed(){setChanged(false);}};
 }
 export function creationIntentAuthorization(detail:TaskSessionDetailViewV1,value:CreationIntentOptions,configuration:TaskConfigurationV1):CreationAuthorizationV1 {
- return {schema_version:1,execution_policy:{mode:value.mode,...(value.mode==="interactive"&&detail.creation?.automatic_interval?{auto_advance_through:detail.creation.automatic_interval}:{})},capabilities:value.capabilities,
+ return {schema_version:1,execution_policy:{mode:value.mode,...(value.mode==="interactive"&&detail.creation?.automatic_interval?{auto_advance_through:detail.creation.automatic_interval}:{})},capabilities:value.capabilities,assets:{publish_global:value.publishGlobalAssets},
   ...(value.capabilities.includes("asset.analysis")?{analysis:detail.creation_analysis??{schema_version:1,modes:["vision","transcription","document","video"],limits:DEFAULT_CREATION_ANALYSIS_LIMITS}}:{}),
   budget:{max_calls:configuration.max_calls,cost_policy:configuration.cost_policy}};
 }
 export function validCreationIntentOptions(value:CreationIntentOptions):boolean {return value.capabilities.length>0;}
 export function CreationIntentSettings({value,disabled,onChange}:{value:CreationIntentOptions;disabled:boolean;onChange(value:CreationIntentOptions):void}):React.JSX.Element {
- return <TaskCreationControls mode={value.mode} understand={value.capabilities.includes("asset.analysis")} research={value.research} disabled={disabled}
+ return <TaskCreationControls mode={value.mode} understand={value.capabilities.includes("asset.analysis")} research={value.research} disabled={disabled} publishGlobalAssets={value.publishGlobalAssets} onGlobalAssetPublicationChange={publishGlobalAssets=>onChange({...value,publishGlobalAssets})}
   onModeChange={mode=>onChange({...value,mode})} onResearchChange={research=>onChange({...value,research})}
   onUnderstandChange={checked=>onChange({...value,capabilities:checked?[...value.capabilities,"asset.analysis"]:value.capabilities.filter(capability=>capability!=="asset.analysis")})}/>;
 }

@@ -1,6 +1,9 @@
+import {z} from "zod";
+import {artifactRefSchema,resourceRefSchema,relativeArtifactPathSchema} from "@onepix/domain";
 import type { ArtifactRef, VideoCreationDocumentV2, RelativeArtifactPath, ResourceRef, ResourceRevisionRef, TaskId } from "@onepix/domain";
 import type { NormalizedProbe } from "@onepix/media";
 import type { FinalProductionTimingV1, JsonObject } from "@onepix/application";
+export const pipelineCompositionThumbnailSchema=z.object({artifact:artifactRefSchema.refine(ref=>ref.kind==="image"),path:relativeArtifactPathSchema,size:z.number().int().safe().positive(),receipt_ref:resourceRefSchema}).strict().refine(value=>value.artifact.task_id===value.receipt_ref.task_id,"pipeline_thumbnail_task_mismatch");
 /** Original full pipeline invokes this within its current run, never another coordinator task. */
 export interface FullPipelineCompositionRequest {
   readonly phase?: "storyboard";
