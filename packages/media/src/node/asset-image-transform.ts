@@ -13,8 +13,10 @@ const maxBytes=16*1024*1024,maxSourcePixels=64*1024*1024;
 const inputSchema=z.object({source:assetSourceBindingSchema,bytes:z.instanceof(Uint8Array),correlation_id:z.string().regex(/^correlation_[a-z0-9]{26}$/u),max_edge:z.number().int().min(1).max(4096)}).strict();
 const sha=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
 /** Original source is read-only. EXIF normalization is the sole permitted mirror operation. */
+interface AssetImageTransformerOptions {resolveRuntime():Promise<VerifiedFfmpegRuntime>;utilityRoot:string;supervisorFactory?:(workspaceRoot:string,runtime:VerifiedFfmpegRuntime)=>MediaProcessRunner;}
 export class AssetImageTransformer {
- constructor(private readonly options:{resolveRuntime():Promise<VerifiedFfmpegRuntime>;utilityRoot:string;supervisorFactory?:(workspaceRoot:string,runtime:VerifiedFfmpegRuntime)=>MediaProcessRunner}){}
+ private readonly options:AssetImageTransformerOptions;
+ constructor(options:AssetImageTransformerOptions){this.options=options;}
  async normalize(raw:unknown,signal:AbortSignal):Promise<{bytes:Uint8Array;evidence:AssetImageTransformEvidenceV1}>{
   const input=inputSchema.parse(raw);if(input.bytes.buffer instanceof SharedArrayBuffer||input.bytes.byteLength<1||input.bytes.byteLength>maxBytes)throw Error("asset_source_byte_limit");
   const bytes=new Uint8Array(input.bytes),source=input.source;signal.throwIfAborted();if(sha(bytes)!==source.source.digest)throw Error("asset_source_digest_mismatch");
