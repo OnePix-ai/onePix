@@ -1,3 +1,4 @@
+import {seriesAssessmentSchema} from "@onepix/application";
 import {productionAssessmentSchema} from "@onepix/domain";
 import {productionWorkViewSchema} from "./production-work.js";
 import { creationParentAllowanceSchema, resourceRevisionRefSchema } from "@onepix/domain";
@@ -330,6 +331,7 @@ export const taskSessionDetailViewSchema = z.object({
   creation_assets: creationAuthorizationSchema.shape.assets,
   creation_document: creationDocumentSchema.optional(),
   creation_production:productionWorkViewSchema.optional(),
+  creation_series_assessment:z.object({current:z.boolean(),assessment:seriesAssessmentSchema}).strict().optional(),
   creation_assessment:z.object({current:z.boolean(),subject_digest:z.string().regex(/^[a-f0-9]{64}$/u),assessment:productionAssessmentSchema}).strict().optional(),
   creation_history:z.object({schema_version:z.literal(1),status:z.enum(["read-only","unavailable"]),resume_allowed:z.literal(false),title:z.string().optional(),artifacts:z.array(z.object({id:z.string(),revision:z.number().int().nonnegative(),kind:z.string()}).strict()).optional()}).strict().optional(),
   creation_source_links:z.array(creationSourceLinkViewSchema).max(128).optional(),

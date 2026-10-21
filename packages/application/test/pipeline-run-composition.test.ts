@@ -58,3 +58,14 @@ it("never promotes a selected labelled storyboard placeholder through a final ow
 it("retains a real short-drama preparation identity at plan_storyboards rather than a Standard placeholder checkpoint",()=>{
  const original=fixture(),value={...original,run:{...original.run,pipeline_id:"short-drama"},request:{...original.request,pipeline_id:"short-drama"},checkpoint:{...original.checkpoint,pipeline_id:"short-drama",completed_stage:"plan_storyboards",next_stage:"prepare_production"},phase:{kind:"storyboard",phase_id:"phase_drama",source_map:original.document.shots.map(shot=>({shot_id:shot.id,source:shot.selected_visual,treatment:"selected-source"}))},variant:{id:"storyboard",revision:0,purpose:"preview",policy_version:"production-phase-v1"}};expect(application.pipelineRunCompositionRecordSchema.safeParse(value).success).toBe(true);expect(application.pipelineRunCompositionRecordSchema.safeParse({...value,checkpoint:{...value.checkpoint,completed_stage:"initialize_storyboard"}}).success).toBe(false);
 });
+
+
+it("retains native series-child admission identity and rejects an unbound child assertion", () => {
+  const value = fixture();
+  const origin = { kind: "creation", operation_id: "series_child_original", task_session_id: "task_session_original" };
+  const creation = { ...origin, admission_digest: "a".repeat(64), identity_digest: "b".repeat(64), input_digest: "c".repeat(64), source_kind: "series_child" };
+  const { kind: _kind, ...snapshot } = creation;
+  const owned = { ...value, run: { ...value.run, origin }, snapshots: { ...value.snapshots, creation: snapshot } };
+  expect(application.pipelineRunCompositionRecordSchema.safeParse(owned).success).toBe(true);
+  expect(application.pipelineRunCompositionRecordSchema.safeParse({ ...owned, snapshots: { ...owned.snapshots, creation: { ...snapshot, operation_id: "foreign" } } }).success).toBe(false);
+});

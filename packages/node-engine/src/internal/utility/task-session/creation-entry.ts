@@ -31,6 +31,7 @@ export interface DesktopCreationEntryDependencies {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
     verifySource?(admission:CreationAdmissionV2,source:import("@onepix/application").CreationProductionAnalysisSource,signal:AbortSignal,mode:"current"|"historical"):Promise<{source:import("@onepix/application").CreationProductionAnalysisSource;bytes:Uint8Array;mediaType:string}>;
     verify(admission:CreationAdmissionV2,output:unknown):Promise<import("@onepix/application").CreationAssetAnalysisEvidence>};
+  seriesAssessments?:Pick<import("../series/assessments.js").NativeSeriesAssessments,"record"|"current">;
   assessments?:Pick<import("../short-drama/assessments.js").NativeProductionAssessments,"record"|"current">;
   productionView?:{read(id:string,signal:AbortSignal):Promise<import("@onepix/contracts").ProductionWorkViewV1|undefined>;verifyPreview(id:string,revision:number,artifact:ArtifactRef,signal:AbortSignal):Promise<boolean>};
   production?:{singleAcceptance?(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>;verifySeries?(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2>;verifyDrama?(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<unknown>;verifyAsset(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2>};

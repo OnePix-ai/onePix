@@ -28,6 +28,7 @@ const json = z.unknown().transform((value, context): JsonValue => {
   return z.NEVER;
 });
 const payload = z.discriminatedUnion("type", [
+  z.object({type:z.literal("user.series_assessment"),target_digest:z.string().regex(/^[a-f0-9]{64}$/u),verdict:z.enum(["pass","fail"]),request:z.object({task_session_id:taskSessionIdSchema,operation_id:id,expected_revision:integer,document_revision:integer,report_id:id,subject_digest:z.string().regex(/^[a-f0-9]{64}$/u),verdict:z.enum(["pass","fail"])}).strict()}).strict(),
   z.object({type:z.literal("user.production_assessment"),assessment:productionAssessmentSchema,verdict:z.enum(["pass","fail"]),request:z.object({task_session_id:taskSessionIdSchema,operation_id:id,expected_revision:integer,document_revision:integer,report_id:id,subject_digest:z.string().regex(/^[a-f0-9]{64}$/u),verdict:z.enum(["pass","fail"])}).strict()}).strict(),
   ...phaseFeedbackPayloadSchemas,
   z.object({type:z.literal("conversation.start"),...run,conversation_id:id,binding:conversationBinding}).strict(),

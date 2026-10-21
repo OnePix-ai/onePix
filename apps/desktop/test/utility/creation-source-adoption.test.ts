@@ -66,7 +66,9 @@ it("adopts an actual committed workspace import into a work artifact and composi
   const adopted=observations[1]!.output as unknown as {artifact:import("@onepix/domain").ArtifactRef;record:import("@onepix/domain").ArtifactRecord;origin:{workspace_adoption:{id:string;receipt_digest:string}}};
   expect(await artifacts.get(adopted.artifact.task_id,adopted.record.path)).toEqual(bytes);
   await expect(replay!()).resolves.toMatchObject({status:"succeeded",output:{artifact:adopted.artifact}});
+  const {createNativeWorkspaceAssetSources}=await import("../../../../packages/node-engine/src/internal/utility/assets/native-workspace-sources.js"),sources=createNativeWorkspaceAssetSources({root,entry:()=>entry,resources,artifacts,inspectImage:async()=>({width:1,height:1,exif_orientation:1}),series:{resolve:async()=>{throw Error("No series grant");}}}),original=await sources.options.readOriginal(adopted.origin.workspace_adoption.id,new AbortController().signal);expect(original.artifact).toEqual(adopted.artifact);expect(original.bytes).toEqual(bytes);const actor={task_session_id:id,task_id:adopted.artifact.task_id,scope:"global",document:(await entry.sessions.get(id))!.document};await sources.options.assertScope(actor as never,original,new AbortController().signal);await expect(sources.options.assertReference(actor as never,{task_id:"task_foreign"} as never,adopted.artifact.task_id,new AbortController().signal)).rejects.toThrow("asset_source_scope_denied");
   const grant=await authority.viewGrant(id);await authority.updateGrant(id,grant.revision,[],false,true);
+  await expect(sources.options.assertScope(actor as never,original,new AbortController().signal)).rejects.toThrow("asset_source_scope_denied");
   await authority.updateGrant(id,grant.revision+1,[],false);
   expect((await authority.viewGrant(id)).source_read_revoked).toBe(true);
   await rename(globalRoot,join(root,"source-offline"));

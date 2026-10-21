@@ -97,6 +97,13 @@ it.each(["pdf","docx","scanned","cancelled"] as const)("analyzes a real imported
   expect((await entry.completedAnalysis(admission))?.source.target.digest).toBe(sourceDigest);
   expect((await entry.completedAnalysis(admission))?.text).toContain(format==="scanned"?"Actual scanned":"onePix");
   expect(visionCalls).toBe(format==="scanned"?1:0);
+  if(format==="pdf"||format==="docx") {
+   const {readNativeScreenplayExtraction}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/screenplay-extraction.js");
+   const verified=await entry.completedAnalysis(admission);if(!verified?.document)throw Error("Original extraction required");
+   const extracted=await readNativeScreenplayExtraction({resources,entry:()=>entry},admission,verified.source.target,verified.document.extraction_ref,signal);
+   expect(extracted.text).toContain("onePix");expect(extracted.locations.length).toBeGreaterThan(0);
+   const before=visionCalls;await readNativeScreenplayExtraction({resources,entry:()=>entry},admission,verified.source.target,verified.document.extraction_ref,signal);expect(visionCalls).toBe(before);
+  }
   }finally{await Promise.allSettled(completions);await Promise.all(workerRecords);}
  },{deadline_ms:180000});
 },200000);

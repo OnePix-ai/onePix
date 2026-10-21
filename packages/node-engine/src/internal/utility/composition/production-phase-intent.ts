@@ -6,7 +6,7 @@ export function assertProductionPhaseIntent(parent:CreationAdmissionV2,state:Cre
  if(parent.source.kind!=="stage"){
   if((head?.revision??null)!==parent.intent_journal_revision){
    const boundary=parent.intent_journal_revision??0,remaining=events.filter(event=>event.sequence>=boundary),terminal=state.operations.some(operation=>operation.id===parent.operation_id&&operation.status==="succeeded");
-   if(!terminal||!head||head.revision!==head.event_count||remaining.length!==head.event_count-boundary||remaining.some((event,index)=>event.sequence!==boundary+index||event.payload.type!=="user.production_assessment"))throw Error("production_phase_unconsumed_intent");
+   if(!terminal||!head||head.revision!==head.event_count||remaining.length!==head.event_count-boundary||remaining.some((event,index)=>event.sequence!==boundary+index||!["user.production_assessment","user.series_assessment"].includes(event.payload.type)))throw Error("production_phase_unconsumed_intent");
   }
   return;
  }

@@ -47,7 +47,7 @@ export const pipelineRunCompositionRecordSchema = z.object({
     // and full digest here; generic history JSON intentionally rejects authority keys.
     creation: z.object({ operation_id: id, task_session_id: id, admission_digest: sha256Schema,
       identity_digest: sha256Schema, input_digest: sha256Schema,
-      source_kind: z.enum(["direct", "stage", "approved_plan"]) }).strict().optional(),
+      source_kind: z.enum(["direct", "stage", "approved_plan", "series_child"]) }).strict().optional(),
     resources: z.array(resourceRevisionRefSchema).max(256), models: z.array(capabilitySelectionSchema).max(64),
   }).strict(),
   checkpoint: pipelineCheckpointSchema, checkpoint_digest: sha256Schema,

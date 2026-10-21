@@ -917,7 +917,7 @@ export class CreationTaskSessionService {
     return this.publish(command.task_session_id);
   }
   async creationAssessment(raw:ipc.TaskSessionCreationAssessmentRequestV1,signal?:AbortSignal){
-    const request=ipc.taskSessionCreationAssessmentRequestSchema.parse(raw),perform=async(active:AbortSignal)=>{const owner=this.dependencies.entry.dependencies.assessments;if(!owner)throw Error("production_assessment_unavailable");const {schema_version:_schema,...command}=request;await owner.record(command,active);return this.publish(request.task_session_id);};
+    const request=ipc.taskSessionCreationAssessmentRequestSchema.parse(raw),perform=async(active:AbortSignal)=>{const state=await this.dependencies.entry.sessions.get(request.task_session_id),owner=state?.document.work_kind==="series"?this.dependencies.entry.dependencies.seriesAssessments:this.dependencies.entry.dependencies.assessments;if(!owner)throw Error("production_assessment_unavailable");const {schema_version:_schema,...command}=request;await owner.record(command,active);return this.publish(request.task_session_id);};
     const ownership=this.dependencies.ownership;return ownership?ownership.withSession(request.task_session_id,signal??new AbortController().signal,perform):perform(signal??new AbortController().signal);
   }
   async creationConfirmReview(raw: ipc.TaskSessionCreationConfirmReviewRequestV1, signal?:AbortSignal) {
@@ -1172,6 +1172,7 @@ export class CreationTaskSessionService {
       ...(historical?{creation_history:{schema_version:1,status:historical.status,resume_allowed:false,...(historical.title?{title:historical.title}:{}),...(historical.artifacts?{artifacts:historical.artifacts}:{})}}:{}),
       ...(state ? {
         creation_document: state.document,
+        ...(this.dependencies.entry.dependencies.seriesAssessments?{creation_series_assessment:await this.dependencies.entry.dependencies.seriesAssessments.current(request.task_session_id,signal??new AbortController().signal)}:{}),
         ...(this.dependencies.entry.dependencies.assessments?{creation_assessment:await this.dependencies.entry.dependencies.assessments.current(request.task_session_id,signal??new AbortController().signal)}:{}),
         ...(this.dependencies.entry.dependencies.productionView?{creation_production:await this.dependencies.entry.dependencies.productionView.read(request.task_session_id,signal??new AbortController().signal)}:{}),
         creation: projectCreationCurrentWork(state, {

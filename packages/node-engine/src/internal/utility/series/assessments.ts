@@ -1,0 +1,18 @@
+import {z} from "zod";
+import {seriesAssessmentSchema,type SeriesAssessmentV1} from "@onepix/application";
+import {productionHumanRecordLocatorSchema} from "@onepix/domain";
+import {creationJournalEventSchema,type CreationJournalEventV2} from "@onepix/agent-contracts";
+import type {DesktopCreationEntry} from "../task-session/creation-entry.js";
+import {productionDigest} from "../short-drama/files.js";
+const requestSchema=z.object({task_session_id:z.string(),operation_id:z.string().min(1).max(128),expected_revision:z.number().int().nonnegative(),document_revision:z.number().int().nonnegative(),report_id:z.string(),subject_digest:z.string().regex(/^[a-f0-9]{64}$/u),verdict:z.enum(["pass","fail"])}).strict();
+/** Native user evidence binds selected episode inputs and outputs, independently of later model observations. */
+export class NativeSeriesAssessments {
+ readonly options:{entry():DesktopCreationEntry;current(id:string,signal:AbortSignal):Promise<{current:boolean;assessment:SeriesAssessmentV1}|undefined>};
+ constructor(options:NativeSeriesAssessments["options"]){this.options=options;}
+ private async events(id:string){const values:CreationJournalEventV2[]=[];await this.options.entry().journal.visit(id,event=>{if(event.payload.type==="user.series_assessment")values.push(event);});return values;}
+ async current(id:string,signal:AbortSignal){signal.throwIfAborted();const base=await this.options.current(id,signal);if(!base)return undefined;const event=(await this.events(id)).findLast(row=>row.payload.type==="user.series_assessment"),payload=event?.payload;if(!event||payload?.type!=="user.series_assessment")return base;const record=productionHumanRecordLocatorSchema.parse({task_session_id:id,event_id:event.event_id,digest:productionDigest(event)}),human={status:payload.target_digest===base.assessment.target_digest?payload.verdict:"stale",record},body={...base.assessment,human};return{...base,assessment:seriesAssessmentSchema.parse({...body,digest:productionDigest((({digest:_digest,...value})=>value)(body))})};}
+ async record(raw:z.input<typeof requestSchema>,signal:AbortSignal){const request=requestSchema.parse(raw),entry=this.options.entry(),event_id=`series_human_${productionDigest(request.operation_id).slice(0,40)}`,prior=(await this.events(request.task_session_id)).find(row=>row.event_id===event_id);if(prior){if(prior.payload.type!=="user.series_assessment"||productionDigest(prior.payload.request)!==productionDigest(request))throw Error("series_human_id_conflict");return this.current(request.task_session_id,signal);}
+ const verify=async()=>{signal.throwIfAborted();const state=await entry.sessions.get(request.task_session_id),value=await this.current(request.task_session_id,signal);if(!state||state.document.work_kind!=="series"||state.revision!==request.expected_revision||state.document.revision!==request.document_revision||state.session.phase!=="completed"||state.session.pending_review||!value?.current||value.assessment.digest!==request.report_id||value.assessment.target_digest!==request.subject_digest)throw Error("series_human_current_output_required");return state;};
+ const state=await verify(),head=await entry.journal.readHead(request.task_session_id);await verify();await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:request.task_session_id,event_id,sequence:head?.event_count??0,timestamp:entry.dependencies.clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"user.series_assessment",request,target_digest:request.subject_digest,verdict:request.verdict}}),head?.revision??null);return this.current(request.task_session_id,signal);
+ }
+}

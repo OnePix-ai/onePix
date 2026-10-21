@@ -4629,3 +4629,10 @@ it.each(["absent","foreign-task","foreign-pipeline","foreign-snapshot","invalid-
  await adapter.start(f.taskId,f.request,{onEvent:async()=>{}});expect(lifecycle.at(-1)).toBe("remove");
 });
 it("preserves a failed creation snapshot when its original checkpoint cannot be read",async()=>{const f=retainedCreationCheckpoint(),lifecycle:string[]=[];const adapter=providerExecutionAdapter({lifecycle,run:f.run,checkpoints:{load:async()=>{throw Error("unreadable checkpoint");}},failureAt:"runner"});expect((await adapter.start(f.taskId,f.request,{onEvent:async()=>{}})).status).toBe("failed");expect(lifecycle).not.toContain("remove");});
+
+it("retains the original snapshot for a final reviewed checkpoint after a failed local resume", async () => {
+ const f=retainedCreationCheckpoint(),lifecycle:string[]=[];
+ f.checkpoint.completed_stage="finalize";f.checkpoint.next_stage=null;
+ const adapter=providerExecutionAdapter({lifecycle,run:f.run,checkpoints:{load:async()=>f.checkpoint},failureAt:"runner"});
+ expect((await adapter.start(f.taskId,f.request,{onEvent:async()=>{}})).status).toBe("failed");expect(lifecycle).not.toContain("remove");
+});
