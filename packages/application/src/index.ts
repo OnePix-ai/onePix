@@ -395,3 +395,4 @@ export {resolveCaptionRecipeOverrides} from "./creation/caption-recipe-style.js"
 
 export {CreationPipelineStageReviewService} from "./creation/pipeline-stage-review.js";
 export {creationPipelineStageReviewSchema,type CreationPipelineStageReview} from "./creation/pipeline-stage-review-contracts.js";
+export {applyStoryState,createStoryStateSnapshot,type ApplyStoryStateInputV1} from "./series/index.js";
