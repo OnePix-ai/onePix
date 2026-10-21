@@ -1,3 +1,4 @@
+import {productionWorkViewSchema} from "./production-work.js";
 import { creationParentAllowanceSchema, resourceRevisionRefSchema } from "@onepix/domain";
 import { creationResearchAuthorizationSchema, creationAuthorizationSchema } from "@onepix/domain";
 import {
@@ -322,6 +323,7 @@ export const taskSessionDetailViewSchema = z.object({
   creation_capabilities: creationAuthorizationSchema.shape.capabilities.optional(),
   creation_analysis: creationAuthorizationSchema.shape.analysis,
   creation_document: creationDocumentSchema.optional(),
+  creation_production:productionWorkViewSchema.optional(),
   creation_history:z.object({schema_version:z.literal(1),status:z.enum(["read-only","unavailable"]),resume_allowed:z.literal(false),title:z.string().optional(),artifacts:z.array(z.object({id:z.string(),revision:z.number().int().nonnegative(),kind:z.string()}).strict()).optional()}).strict().optional(),
   creation_source_links:z.array(creationSourceLinkViewSchema).max(128).optional(),
   creation_source_links_truncated:z.boolean().optional(),

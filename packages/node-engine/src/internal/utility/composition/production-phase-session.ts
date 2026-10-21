@@ -72,7 +72,10 @@ export function createDesktopProductionPhaseReview(options:DesktopProductionPhas
   if(creation){
    const state=await options.sessions.get(creation.original.parent.task_session_id);if(!state)throw Error("production_plan_session_missing");
    const operation=state.operations.find(value=>value.id===creation.proof.pipeline_operation_id),plan=state.production_phase?.production??binding.planFor(requireVideoCreationDocument(state.document),compositionDigest(state.parent_allowance??operation?.authorization.parent_allowance??operation?.authorization),(state.production_phase?.derivations??[]).map(row=>row.proof.feedback_event_id));
-   return creation.service.sealProduction({task_session_id:state.session.task_session_id,expected_revision:state.revision,plan},signal);
+   const sealed=await creation.service.sealProduction({task_session_id:state.session.task_session_id,expected_revision:state.revision,plan},signal),current=await options.sessions.get(state.session.task_session_id);
+   if(!current?.production_phase?.production||!same(current.production_phase.production,sealed))throw Error("production_plan_creation_seal_missing");
+   await binding.verify(signal);await binding.store.sealProduction({schema_version:1,owner_id:owner.id,owner_digest:compositionDigest(owner),checkpoint,checkpoint_digest:compositionDigest(checkpoint),plan:sealed,plan_digest:compositionDigest(sealed),creation_seal:{phase:current.production_phase,allowance:JSON.parse(canonicalCreationValue(current.parent_allowance??operation?.authorization.parent_allowance??operation?.authorization))}});
+   return sealed;
   }
   const plan=binding.planFor(owner.document,compositionDigest(standaloneProductionAllowanceIdentity(owner)),[]),record={schema_version:1 as const,owner_id:owner.id,owner_digest:compositionDigest(owner),checkpoint,checkpoint_digest:compositionDigest(checkpoint),plan,plan_digest:compositionDigest(plan)};
   await binding.verify(signal);signal.throwIfAborted();return (await binding.store.sealProduction(record)).plan;

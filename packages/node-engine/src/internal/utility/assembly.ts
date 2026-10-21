@@ -1,3 +1,5 @@
+import {NativeProductionWorkView} from "./short-drama/work-view.js";
+import {NativeDramaDeliveryOwner} from "./short-drama/delivery.js";
 import {NativeProducerStageReviews} from "./short-drama/stage-reviews.js";
 import {DialogueDrivingAudioProcessor} from "@onepix/media/node";
 import {createUtilityShortDramaTaskServiceFactory} from "./short-drama/services.js";
@@ -870,6 +872,8 @@ const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFacto
 const shortDramaOptions={stageReview:{reconcile:(checkpoint:import("@onepix/domain").PipelineCheckpointV1,signal:AbortSignal)=>producerStageReviews.reconcile(checkpoint,signal)},styles:{resolve:(...args:Parameters<NativeProductionStyleOwner["resolve"]>)=>productionStyles.resolve(...args)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),composition:()=>creationCompositionHost,audio:new DialogueDrivingAudioProcessor({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})};
 const shortDramaTaskServices=createUtilityShortDramaTaskServiceFactory(shortDramaOptions);
 const dramaEvidence=new NativeDramaEvidenceReaders(shortDramaOptions);
+const dramaDelivery=new NativeDramaDeliveryOwner({...shortDramaOptions,originalAdmission:task=>creationEntry.originalAdmission(task)});
+const productionWorkView=new NativeProductionWorkView({...shortDramaOptions,originalAdmission:id=>creationEntry.originalAdmission(id),state:id=>creationEntry.sessions.get(id),readDocument:(id,revision)=>creationEntry.sessions.store.getDocument(id,revision),admission:async id=>{const state=await creationEntry.sessions.get(id),operation=state?.operations.findLast(row=>["short-drama","asset-preparation"].includes(row.capability));return operation?creationEntry.admissions.get(operation.id):undefined;}});
 const producerStageReviews=new NativeProducerStageReviews({...shortDramaOptions,drama:dramaEvidence});
 const assetDelivery=new NativeAssetDeliveryOwner({artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
 const assetAnalysisTaskServices=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>creationEntry,resources:taskResourceStore,media:standard.media,documents:new UtilityDocumentExtraction(options.installation.documentRuntimeRoot)});
@@ -1088,7 +1092,7 @@ const coreCoordinator = new DefaultTaskCoordinator({
 });
 const coordinator=new OwnedTaskCoordinator({ownership:executionOwnership,coordinator:coreCoordinator,tasks:taskStore,clock});
 const taskSessions = new FileTaskSessionStore(agentRoot);
-const creationEntry = new DesktopCreationEntry({ownership:executionOwnership,production:{verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
+const creationEntry = new DesktopCreationEntry({ownership:executionOwnership,production:{verifyDrama:(admission,output,signal)=>dramaDelivery.verify(admission,output,signal),verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{source:(id,artifact,signal)=>productionWorkView.analysisSource(id,artifact,signal),verifySource:(...args)=>productionWorkView.verifyAnalysisSource(...args),verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
   analysisSnapshot:async()=>{const lease=providerHost.retainCurrent();try{return lease.snapshot;}finally{lease.release();}},root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);}},savedSnapshots:providerSnapshotStore,resources:{get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style){return creationResourceAccess.observe(taskSession,signal,style);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
 creationEntry.dependencies.providerRecovery = providerRecovery;
 if(fixtureCapabilities)appendFileSync(join(layout.cacheRoot,"product-entry-runtime-bindings.jsonl"),JSON.stringify({
@@ -1129,6 +1133,7 @@ creationCompositionHostPort = creationCompositionHost.pipeline;
 fullPipelineCompositionPort = creationCompositionHost.fullPipeline;
 creationEntry.dependencies.localProductionRecovery=createLocalProductionRecovery({entry:()=>creationEntry,production:creationCompositionHost.fullPipeline,fence:localProductionFence});
 productionPhasePort = creationCompositionHost.productionPhase;
+creationEntry.dependencies.productionView=productionWorkView;
 creationEntry.dependencies.producerStageResume=(id,state,signal)=>producerStageReviews.verifyResume(id,state,signal);
 creationEntry.dependencies.composition = productEntryCompletionDiagnostic?{verify:(parent,output,signal)=>productEntryCompletionDiagnostic.run("composition.verify",()=>creationCompositionHost.completed.verify(parent,output,signal),{task_id:parent.task_id})}:creationCompositionHost.completed;
 creationEntry.dependencies.quality = creationCompositionHost.quality;
@@ -1480,7 +1485,7 @@ const taskSessionService = new CreationTaskSessionService({
   entry: creationEntry, clock, metadata: taskSessions,
   batches: batchSummaryStore,
   async preview(id,ref,revision){return materializeCreationPreview({artifacts:artifactStore,clock,async verifyOwner(){
-    await verifyCreationPreviewArtifact(id,ref,revision);
+    if(!await productionWorkView.verifyPreview(id,revision??(await creationEntry.sessions.get(id))!.document.revision,ref,new AbortController().signal))await verifyCreationPreviewArtifact(id,ref,revision);
   }},ref);},
   histories: {async delete(taskId,signal){await historyService.deleteTask(taskId,signal);}},
   planner: {

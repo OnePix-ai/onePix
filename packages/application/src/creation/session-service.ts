@@ -162,11 +162,13 @@ export class CreationSessionService {
     if (input.document.revision !== 0) {
       throw new CreationSessionError("INVALID_STATE");
     }
+    if(input.initial_work_kinds&&(input.document.work_kind!=="video"||input.document.shots.length||input.document.artifacts.length||input.document.audio_tracks.length||input.document.timeline.clips.length))throw new CreationSessionError("INVALID_STATE");
     const now = this.clock.now().toISOString();
     const state = parse(creationStateSchema, {
       schema_version: 2,
       revision: 0,
       document: input.document,
+      ...(input.initial_work_kinds?{initial_work_kinds:input.initial_work_kinds}:{}),
       session: {
         task_session_id: input.task_session_id,
         scope: input.scope,
@@ -291,8 +293,13 @@ export class CreationSessionService {
   async reviseDocument(raw: ReviseCreationDocumentInput, beforeCommit?: () => Promise<void>, admission?: CreationCommitAdmission) {
     const input = parse(reviseCreationDocumentInputSchema, raw);
     return this.mutate("revise_document", input, state => {
-      assertCreationProposal(state.document, input.document);
+      const before=state.document,declaring=before.work_kind!==input.document.work_kind;
+      if(declaring){
+        if(!state.initial_work_kinds?.includes(input.document.work_kind)||before.work_kind!=="video"||before.shots.length||before.artifacts.length||before.audio_tracks.length||before.timeline.clips.length||state.operations.length||state.production_phase||state.pipeline_stage_review||input.document.id!==before.id||input.document.revision!==before.revision+1||canonicalCreationValue(input.document.resource_bindings)!==canonicalCreationValue(before.resource_bindings)||canonicalCreationValue(input.document.style_selection??null)!==canonicalCreationValue(before.style_selection??null))throw new CreationSessionError("INVALID_STATE");
+      }else assertCreationProposal(before,input.document);
       replaceDocument(state, input.document);
+      if(declaring){delete state.initial_work_kinds;state.undo_stack=[];state.redo_stack=[];}
+      else if(input.document.work_kind!=="video"||input.document.shots.length||input.document.artifacts.length||input.document.production)delete state.initial_work_kinds;
     }, beforeCommit, admission);
   }
   /** A trusted manual submission starts a new version; Agent revisions still enforce every existing lock. */

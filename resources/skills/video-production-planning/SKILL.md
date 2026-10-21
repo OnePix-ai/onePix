@@ -11,4 +11,6 @@ Enter only after the screenplay’s timing and factual attribution checks pass.
 - Map each shot to registered onePix Pipeline capabilities. Do not invent providers, model IDs, Tools, paths, or execution authority.
 - Distinguish source assets, generated assets, and post-production operations. Include fallbacks for unavailable capabilities and mark approval/cost boundaries.
 - Write strict `plans/shot-plan.json` from [shot-plan.json](templates/shot-plan.json) and a concise `plans/generation-plan.md`.
-- Exit only when shot durations cover the screenplay, inputs are allocated, and the plan can be normalized and validated before user approval.
+- Exit only when shot durations cover the screenplay, inputs are allocated, and the plan can be normalized and validated under the original execution_policy and its approval scope.
+
+Select the true asset-preparation or short-drama recipe for named asset views or role-bound dialogue. Freeze exact asset versions, task-owned references, role/voice bindings, scene layouts, formal boards and the measured frame clock. Keep art, camera, layout and brand requirements separate; reject unsupported required mechanisms before media generation.

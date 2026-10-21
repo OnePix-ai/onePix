@@ -836,7 +836,7 @@ export class CreationTaskSessionService {
         if(!requireVideoCreationDocument(source).shots.length&&grant.original_owner.source==="admission"&&entry.dependencies.completedWork){
           const admission=await entry.admissions.get(grant.original_owner.operation_id);
           if(!admission||admission.identity_digest!==grant.original_owner.identity_digest||admission.task_session_id!==request.task_session_id)throw Error("creation_intent_owner_missing");
-          if(!("kind" in admission.request)&&["standard","asset-based"].includes(admission.request.pipeline_id))source=await entry.dependencies.completedWork(admission.task_id,signal??new AbortController().signal);
+          if(!("kind" in admission.request)&&["standard","asset-based","short-drama"].includes(admission.request.pipeline_id))source=await entry.dependencies.completedWork(admission.task_id,signal??new AbortController().signal);
         }
         const document=creationDocumentSchema.parse({...source,id:grant.document.id,revision:grant.document.revision+1,artifacts:[...grant.document.artifacts,...source.artifacts.filter(item=>!grant!.document.artifacts.some(previous=>previous.id===item.id&&previous.revision===item.revision))]});
         await entry.sessions.reviseDocument({task_session_id:request.task_session_id,operation_id:reopenOperation,expected_revision:recoveryState.revision,document});
@@ -984,7 +984,7 @@ export class CreationTaskSessionService {
     for (const op of state.operations) {
       if (!this.completionPending(state, op)) continue;
       const candidate = await entry.admissions.get(op.id);
-      if (state.receipts.some(receipt => receipt.operation_id === `adopt_${hash(op.id)}`) && candidate && ("kind" in candidate.request || !["standard", "asset-based", "creation.compose"].includes(candidate.request.pipeline_id))) continue;
+      if (state.receipts.some(receipt => receipt.operation_id === `adopt_${hash(op.id)}`) && candidate && ("kind" in candidate.request || !["standard", "asset-based", "short-drama", "creation.compose"].includes(candidate.request.pipeline_id))) continue;
       if (candidate?.task_id === taskId) { original = candidate; break; }
     }
     if (!original) return false;
@@ -1040,7 +1040,8 @@ export class CreationTaskSessionService {
       const producingDocument=await this.dependencies.entry.sessions.store.getDocument(request.task_session_id,wanted.document_revision);
       if(!producingDocument || producingDocument.id!==state.document.id)throw Error("creation_preview_unavailable");
       const knownPhase=await this.dependencies.entry.dependencies.phasePreview?.(request.task_session_id,wanted.document_revision,wanted.artifact,signal??new AbortController().signal)??false;
-      const known=knownPhase||producingDocument.artifacts.some(artifact=>typeof artifact.content!=="string"&&artifact.content!==undefined&&canonicalJson(artifact.content)===canonicalJson(wanted.artifact));
+      const knownProduction=await this.dependencies.entry.dependencies.productionView?.verifyPreview(request.task_session_id,wanted.document_revision,wanted.artifact,signal??new AbortController().signal)??false;
+      const known=knownPhase||knownProduction||producingDocument.artifacts.some(artifact=>typeof artifact.content!=="string"&&artifact.content!==undefined&&canonicalJson(artifact.content)===canonicalJson(wanted.artifact));
       if((!known&&!await resolveCreationWorkspaceArtifact({root:this.dependencies.entry.dependencies.root,tasksRoot:this.dependencies.entry.dependencies.sourceTasksRoot,sessions:this.dependencies.entry.sessions.store,artifacts:this.dependencies.entry.dependencies.artifacts},request.task_session_id,wanted.artifact))||!this.dependencies.preview)throw Error("creation_preview_unavailable");
       preview=await this.dependencies.preview(request.task_session_id,wanted.artifact,wanted.document_revision);
     }
@@ -1165,6 +1166,7 @@ export class CreationTaskSessionService {
       ...(historical?{creation_history:{schema_version:1,status:historical.status,resume_allowed:false,...(historical.title?{title:historical.title}:{}),...(historical.artifacts?{artifacts:historical.artifacts}:{})}}:{}),
       ...(state ? {
         creation_document: state.document,
+        ...(this.dependencies.entry.dependencies.productionView?{creation_production:await this.dependencies.entry.dependencies.productionView.read(request.task_session_id,signal??new AbortController().signal)}:{}),
         creation: projectCreationCurrentWork(state, {
           ...(verifiedQuality?{verified_quality:verifiedQuality}:{}),
           ...(verifiedPhasePreview?{verified_phase_preview:verifiedPhasePreview}:{}),

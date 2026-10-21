@@ -1,3 +1,4 @@
+import {creationProductionPhasePublicationSchema} from "./production-phase-review.js";
 import {localCompositionRepairLinkSchema} from "./local-composition-repair.js";
 import {phaseFeedbackStoryboardProofSchema} from "./phase-feedback-storyboard.js";
 import {productionPlanSchema} from "./production-plan.js";
@@ -103,7 +104,7 @@ export const pipelineRunCompositionPublicationSchema = z.object({ schema_version
 export type PipelineRunCompositionPublication = z.infer<typeof pipelineRunCompositionPublicationSchema>;
 
 /** Immutable phase child for original runs without a CreationSession owner. */
-export const pipelineRunProductionRecordSchema=z.object({schema_version:z.literal(1),owner_id:id,owner_digest:sha256Schema,checkpoint:pipelineCheckpointSchema,checkpoint_digest:sha256Schema,plan:productionPlanSchema,plan_digest:sha256Schema}).strict().superRefine((value,ctx)=>{
+export const pipelineRunProductionRecordSchema=z.object({schema_version:z.literal(1),owner_id:id,owner_digest:sha256Schema,checkpoint:pipelineCheckpointSchema,checkpoint_digest:sha256Schema,plan:productionPlanSchema,plan_digest:sha256Schema,creation_seal:z.object({phase:creationProductionPhasePublicationSchema,allowance:z.json()}).strict().optional()}).strict().superRefine((value,ctx)=>{
  if(value.checkpoint.completed_stage!=="prepare_production"||value.checkpoint.next_stage!=="produce_assets"||value.checkpoint.task_id!==value.plan.effective.task_id||value.checkpoint.pipeline_id!==value.plan.effective.pipeline_id||value.checkpoint.request_sha256!==value.plan.request_digest||value.checkpoint_digest!==value.plan.checkpoint_digest)ctx.addIssue({code:"custom",message:"pipeline_production_checkpoint_mismatch"});
 });
 export type PipelineRunProductionRecord=z.infer<typeof pipelineRunProductionRecordSchema>;

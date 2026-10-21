@@ -29,7 +29,8 @@ export interface DesktopCreationEntryDependencies {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
     verifySource?(admission:CreationAdmissionV2,source:import("@onepix/application").CreationProductionAnalysisSource,signal:AbortSignal,mode:"current"|"historical"):Promise<{source:import("@onepix/application").CreationProductionAnalysisSource;bytes:Uint8Array;mediaType:string}>;
     verify(admission:CreationAdmissionV2,output:unknown):Promise<import("@onepix/application").CreationAssetAnalysisEvidence>};
-  production?:{verifyAsset(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2>};
+  productionView?:{read(id:string,signal:AbortSignal):Promise<import("@onepix/contracts").ProductionWorkViewV1|undefined>;verifyPreview(id:string,revision:number,artifact:ArtifactRef,signal:AbortSignal):Promise<boolean>};
+  production?:{verifyDrama?(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<unknown>;verifyAsset(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2>};
   analysisSnapshot?:()=>Promise<ProviderConfigSnapshot|undefined>;
   sourceTasksRoot?: string;
   clock: {
@@ -368,6 +369,7 @@ export class DesktopCreationEntry {
       if (hash(verified) !== hash(parsed.data)) throw Error("creation_completed_publication_differs");
       return completedCreationVideo(admission.request.pipeline_id, verified);
     }
+    if(admission.request.pipeline_id==="short-drama"){if(!this.dependencies.production?.verifyDrama)throw Error("creation_drama_delivery_authority_missing");await this.dependencies.production.verifyDrama(admission,completed.event.output,new AbortController().signal);}
     const output = completedCreationVideo(admission.request.pipeline_id, completed.event.output);
     if (!output || output.ref.task_id !== admission.task_id) return undefined;
     const record = (await this.dependencies.artifacts.list(admission.task_id)).find(value => value.sha256 === output.ref.digest && value.kind === output.ref.kind);
@@ -732,7 +734,7 @@ export class DesktopCreationEntry {
       }
       const current=phase?.derivations?.at(-1)?.proof.to??(proof?{revision:proof.prepared_document_revision,digest:proof.prepared_document_digest}:undefined);
       const confirmed=state&&phase&&(canAdvanceCreationStage(state.session.execution_policy,phase.review.stage,state.document.revision)||state.session.confirmations.some(value=>value.id===phase.review.id&&value.stage===phase.review.stage&&value.document_revision===phase.review.document_revision));
-      if(!state||!proof||!review||!confirmed||state.session.pending_review||proof.task_id!==taskId||proof.pipeline_operation_id!==admission.operation_id||proof.request_digest!==admission.input_digest||proof.phase_id!==review.phase_id||review.stage!==phase.review.stage||proof.checkpoint_digest!==review.checkpoint_digest||proof.request_digest!==review.request_digest||state.document.revision!==current?.revision||originalDigest(state.document)!==current?.digest||review.work.id!==state.document.id||review.work.revision!==proof.prepared_document_revision||!operation?.dispatched_at||!["running","dispatched"].includes(operation.status)||operation.cancel_requested_at||await this.cancelled(admission))throw Error("creation_phase_confirmation_required");
+      if(!state||!proof||!review||!confirmed||state.session.pending_review||proof.task_id!==taskId||proof.pipeline_operation_id!==admission.operation_id||proof.request_digest!==admission.input_digest||proof.phase_id!==review.phase_id||review.stage!==phase.review.stage||proof.checkpoint_digest!==review.checkpoint_digest||proof.request_digest!==review.request_digest||state.document.revision!==current?.revision||originalDigest(state.document)!==current?.digest||review.work.id!==state.document.id||review.work.revision!==current?.revision||!operation?.dispatched_at||!["running","dispatched"].includes(operation.status)||operation.cancel_requested_at||await this.cancelled(admission))throw Error("creation_phase_confirmation_required");
       if(!this.dependencies.phaseResume)throw Error("creation_phase_resume_authority_unavailable");
       await this.dependencies.phaseResume(admission.task_session_id,state,new AbortController().signal);
       if(!this.dependencies.kernel.resume)throw Error("creation_original_resume_unavailable");

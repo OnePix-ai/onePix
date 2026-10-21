@@ -17,11 +17,13 @@ import {
 const expectedCatalog = [
   "action-transfer",
   "asset-based",
+  "asset-preparation",
   "audio-transcription",
   "batch",
   "digital-human",
   "image-to-video",
   "script-to-video",
+  "short-drama",
 ];
 
 const mediaExecution = {
@@ -39,6 +41,8 @@ const mediaExecution = {
 const expectedExecution = {
   "action-transfer": { ...mediaExecution, worker_role: "action-transfer-worker" },
   "asset-based": { ...mediaExecution, worker_role: "asset-based-worker" },
+  "asset-preparation": { ...mediaExecution, worker_role: "asset-preparation-worker" },
+  "short-drama": { ...mediaExecution, worker_role: "short-drama-worker" },
   "audio-transcription": {
     allowed_commands: [
       { id: "pipeline.execute", version: "1.0.0" },
@@ -118,6 +122,7 @@ describe("reviewed built-in Agent Skills", () => {
       expect(result.index.entries.map(({ id, source }) => [id, source])).toEqual([
         ["action-transfer", "bundle-v2"],
         ["asset-based", "bundle-v2"],
+        ["asset-preparation", "bundle-v2"],
         ["audio-transcription", "bundle-v2"],
         ["batch", "bundle-v2"],
         ["browser-research", "bundle-v2"],
@@ -127,6 +132,7 @@ describe("reviewed built-in Agent Skills", () => {
         ["research-synthesis", "bundle-v2"],
         ["screenplay-writing", "bundle-v2"],
         ["script-to-video", "bundle-v2"],
+        ["short-drama", "bundle-v2"],
         ["tavily-search-connector", "bundle-v2"],
         ["video-production-planning", "bundle-v2"],
         ["web-research", "bundle-v2"],
@@ -165,17 +171,19 @@ describe("reviewed built-in Agent Skills", () => {
     expect(result.manifests.every((manifest) => manifest.version === "1.0.0"))
       .toBe(true);
     expect(result.manifests.every((manifest) =>
-      manifest.approval_policy === "explicit-before-start"
+      manifest.approval_policy === (["asset-preparation","short-drama","script-to-video"].includes(manifest.id)?undefined:"explicit-before-start")
     )).toBe(true);
     expect(result.manifests.map((manifest) => [manifest.id, manifest.pipeline?.id]))
       .toEqual([
         ["action-transfer", "action-transfer"],
         ["asset-based", "asset-based"],
+        ["asset-preparation", "asset-preparation"],
         ["audio-transcription", "audio-transcription"],
         ["batch", "standard"],
         ["digital-human", "digital-human"],
         ["image-to-video", "image-to-video"],
         ["script-to-video", "standard"],
+        ["short-drama", "short-drama"],
       ]);
     expect(scanExecutableSyntax(result.manifests)).toEqual([]);
   });

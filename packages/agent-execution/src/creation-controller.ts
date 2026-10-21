@@ -86,6 +86,7 @@ export class CreationController {
           project_id: evidence.project_id
         } : {}),
         document: evidence.document,
+        ...(evidence.kind==="agent"&&evidence.document.work_kind==="video"&&!evidence.document.shots.length&&!evidence.document.artifacts.length?{initial_work_kinds:["video" as const,...(!evidence.creation_authorization||evidence.creation_authorization.capabilities.includes("asset-preparation")?["asset_preparation" as const]:[])]}:{}),
         execution_policy: evidence.execution_policy,
         resource_catalog_revision: evidence.resource_catalog_revision
       });

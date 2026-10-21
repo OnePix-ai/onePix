@@ -373,3 +373,5 @@ export { workspaceGrantViewSchema, workspaceFilesChangedSchema, type WorkspaceGr
 export { creatorResearchRequestSchema, creatorResearchBridgeInputSchema, creatorResearchResultSchema, type CreatorResearchRequestV1, type CreatorResearchResultV1 } from "./creator-research.js";
 
 export {assetFileSummarySchema,summarizeAssetManifest,type AssetFileSummaryV1} from "./asset-ui.js";
+
+export {productionWorkViewSchema,type ProductionWorkViewV1} from "./production-work.js";

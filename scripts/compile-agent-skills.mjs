@@ -37,6 +37,7 @@ function reviewedExecution(allowedCommands, completionArtifactKinds, workerRole)
 }
 
 const reviewedSkills = Object.freeze({
+  ...Object.fromEntries(["asset-preparation", "short-drama"].map(id=>[id,Object.freeze({execution:reviewedExecution(mediaExecutionCommands,["pipeline-task"],`${id}-worker`),executionKind:id,file:`${id}/skill.json`,pipeline:id,tools:Object.freeze([]),policyAware:true})])),
   "action-transfer": Object.freeze({
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "action-transfer-worker"),
     executionKind: "action-transfer",
@@ -86,6 +87,7 @@ const reviewedSkills = Object.freeze({
   }),
 
   "script-to-video": Object.freeze({
+    policyAware:true,
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "script-to-video-worker"),
     executionKind: "standard",
     file: "script-to-video/skill.json",
@@ -362,7 +364,7 @@ function validateReviewedManifest(fileName, manifest) {
     reviewed.file !== fileName ||
     manifest.schema_version !== 1 ||
     manifest.version !== "1.0.0" ||
-    manifest.approval_policy !== "explicit-before-start" ||
+    manifest.approval_policy !== (reviewed.policyAware ? undefined : "explicit-before-start") ||
     !pipelineMatches ||
     !executionMatches ||
     manifest.input_schema_id !== expectedInputSchemaId ||

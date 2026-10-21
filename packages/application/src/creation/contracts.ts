@@ -132,6 +132,7 @@ export const creationStateSchema = z.object({
   schema_version: z.literal(2),
   revision,
   document: creationDocumentSchema,
+  initial_work_kinds:z.array(z.enum(["video","asset_preparation","series"])).min(1).max(3).optional(),
   session: creationSessionSchema,
   undo_stack: z.array(revision),
   redo_stack: z.array(revision),
@@ -208,7 +209,8 @@ export const createCreationSessionInputSchema = z.object({
   ...scopeFields,
   document: creationDocumentSchema,
   execution_policy: executionPolicySchema,
-  resource_catalog_revision: revision
+  resource_catalog_revision: revision,
+  initial_work_kinds:z.array(z.enum(["video","asset_preparation","series"])).min(1).max(3).optional()
 }).strict().refine(validScope, "Scope must match project identity");
 export const creationEditInputSchema = z.object({
   ...common,

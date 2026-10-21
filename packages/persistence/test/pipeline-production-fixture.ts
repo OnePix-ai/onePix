@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {buildProductionPlan,canonicalCreationValue,defaultProductionPhasePolicy,pipelineRunCompositionRecordSchema,productionPhaseTargets} from "@onepix/application";
+import {buildProductionPlan,canonicalCreationValue,pipelineRunProductionRecordSchema,defaultProductionPhasePolicy,pipelineRunCompositionRecordSchema,productionPhaseTargets} from "@onepix/application";
 import {pipelineRunCompositionFixture} from "../../application/test/pipeline-run-composition-fixture.js";
 const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 export function pipelineProductionFixture(){
@@ -10,4 +10,10 @@ export function pipelineProductionFixture(){
  const preparation={...owner.checkpoint,completed_stage:"prepare_production",next_stage:"produce_assets",context:{...owner.checkpoint.context,production_preparation:phase}};
  const plan=buildProductionPlan({phase_id:"phase_original",request_digest:owner.request_digest,checkpoint_digest:digest(preparation),canonical:{schema_version:1,task_id:owner.run.task_id,pipeline_id:owner.run.pipeline_id,context:owner.checkpoint.context,title:owner.document.brief.title,objective:owner.document.brief.objective,output:owner.document.brief.output,narration_requested:false,shots:owner.document.shots.map(shot=>({id:shot.id,text:shot.intent,duration_frames:shot.duration_frames}))},prepared:owner.document,current:owner.document,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:owner.request_digest,policy_digest:digest(policy),draft_digest:owner.document_digest,targets:productionPhaseTargets(owner.document)},parent_allowance_digest:digest({kind:"original-run",run:owner.run,request:owner.request,policy:owner.budget}),feedback_event_ids:[]},digest);
  return {owner,record:{schema_version:1,owner_id:owner.id,owner_digest:digest(owner),checkpoint:preparation,checkpoint_digest:digest(preparation),plan,plan_digest:digest(plan)}};
+}
+
+export function creationPipelineProductionFixture(){
+ const f=pipelineProductionFixture(),raw=structuredClone(f.owner),session=`task_session_${"c".repeat(26)}`,allowance={max_calls:10,max_cost_microunits:0};raw.run.origin={kind:"creation",operation_id:"original_creation",task_session_id:session};raw.snapshots.creation={operation_id:"original_creation",task_session_id:session,admission_digest:"a".repeat(64),identity_digest:"a".repeat(64),input_digest:raw.request_digest,source_kind:"direct"};raw.id=`pipeline_${digest(raw.run)}_storyboard`;raw.budget.parent.id=raw.id;
+ const owner=pipelineRunCompositionRecordSchema.parse(raw),plan={...f.record.plan,parent_allowance_digest:digest(allowance)},phase={proof:{schema_version:1 as const,pipeline_operation_id:"original_creation",task_id:owner.run.task_id,phase_id:owner.phase.kind==="storyboard"?owner.phase.phase_id:"",request_digest:owner.request_digest,checkpoint_digest:f.record.checkpoint_digest,original_document_revision:0,prepared_document_revision:owner.document.revision,prepared_document_digest:owner.document_digest,owner_id:owner.id,owner_digest:digest(owner)},publication_digest:"a".repeat(64),checkpoint:f.record.checkpoint,review:{id:"phase_original",stage:"rough_cut" as const,document_revision:owner.document.revision,artifacts:[],summary:"Original"},production:plan};
+ return{owner,record:pipelineRunProductionRecordSchema.parse({...f.record,owner_id:owner.id,owner_digest:digest(owner),plan,plan_digest:digest(plan),creation_seal:{phase,allowance}})};
 }

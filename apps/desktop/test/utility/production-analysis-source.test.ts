@@ -1,0 +1,8 @@
+import {expect,it} from "vitest";
+import {dramaStoryboardHostFixture} from "./drama-storyboard-host-fixture.js";
+it("binds generated asset analysis to original native nodes, current work and actual bytes without more media calls",async()=>{
+ const {NativeProductionWorkView}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/work-view.js"),{f,options,owner}=await dramaStoryboardHostFixture(),admission=f.f.f.f.admission,signal=new AbortController().signal;await owner.produce(admission,signal);const state=f.f.f.f.state,view=new NativeProductionWorkView({...options,admission:async()=>admission,state:async()=>state}),summary=(await view.read(admission.task_session_id,signal))!,artifact=summary.assets[0]!.views[0]!.artifact,before=f.f.f.submits();
+ const board=await view.analysisSource(admission.task_session_id,summary.boards[0]!.artifact,signal);expect(board?.proof.selection.kind).toBe("storyboard");expect((await view.verifyAnalysisSource(admission,board!,signal,"current")).source).toEqual(board);
+ const source=await view.analysisSource(admission.task_session_id,artifact,signal);expect(source?.kind).toBe("generated-publication");expect(source?.proof.selection.kind).toBe("asset-view");expect((await view.verifyAnalysisSource(admission,source!,signal,"current")).source).toEqual(source);expect(f.f.f.submits()).toBe(before);
+ const record=options.manifest.resolve(artifact)!;f.f.f.records.get(record.path)!.sha256="f".repeat(64);await expect(view.verifyAnalysisSource(admission,source!,signal,"current")).rejects.toThrow();expect(f.f.f.submits()).toBe(before);
+});

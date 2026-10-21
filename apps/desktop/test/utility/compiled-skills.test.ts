@@ -33,8 +33,8 @@ describe("compiled built-in Agent Skills", () => {
   it("restores V1 compatibility manifests and verified V2 runtime bundles", async () => {
     const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
 
-    expect(loaded.manifests).toHaveLength(7);
-    expect(loaded.bundles).toHaveLength(15);
+    expect(loaded.manifests).toHaveLength(9);
+    expect(loaded.bundles).toHaveLength(17);
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "web-research"))
       .toMatchObject({ manifest: { schema_version: 2, version: "1.0.0" } });
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "browser-research"))

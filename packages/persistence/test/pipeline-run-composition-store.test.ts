@@ -36,3 +36,9 @@ it("rejects a substituted original request or checkpoint without publishing an o
     expect(await store.get(original.id)).toBeUndefined();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+it("retains an authenticated creation production seal independently of the next live phase",async()=>{
+ const {creationPipelineProductionFixture}=await import("./pipeline-production-fixture.js"),root=await mkdtemp(join(tmpdir(),"onepix-creation-seal-"));try{
+ const {owner,record}=creationPipelineProductionFixture(),plan=record.plan,store=new persistence.FilePipelineRunCompositionStore(root);await store.admit(owner);await store.sealProduction(record as never);expect((await new persistence.FilePipelineRunCompositionStore(root).getProduction(owner.id))?.plan).toEqual(plan);
+ await expect(store.sealProduction({...record,creation_seal:{...record.creation_seal,allowance:{max_calls:1000}}} as never)).rejects.toThrow(/binding/u);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
