@@ -31,6 +31,9 @@ export class NativeProductionWorkView {
   }
   signal.throwIfAborted();return productionWorkViewSchema.parse(output);
  }
+ /** Select a historical producer explicitly; native stage records still authenticate every byte. */
+ readAdmission(admission:CreationAdmissionV2,signal:AbortSignal){return new NativeProductionWorkView({...this.options,admission:async id=>id===admission.task_session_id?admission:undefined}).read(admission.task_session_id,signal);}
+ verifyAdmissionPreview(admission:CreationAdmissionV2,revision:number,artifact:ArtifactRef,signal:AbortSignal){return new NativeProductionWorkView({...this.options,admission:async id=>id===admission.task_session_id?admission:undefined}).verifyPreview(admission.task_session_id,revision,artifact,signal);}
  analysisSource(id:string,artifact:ArtifactRef,signal:AbortSignal){return new NativeProductionAnalysisSources(this.options).source(id,artifact,signal);}
  verifyAnalysisSource(...args:Parameters<NativeProductionAnalysisSources["verify"]>){return new NativeProductionAnalysisSources(this.options).verify(...args);}
  async verifyPreview(id:string,revision:number,artifact:ArtifactRef,signal:AbortSignal){const original=await this.original(id,signal);if(!original||original.state.document.revision!==revision)return false;const view=await this.read(id,signal);if(!view||![...view.assets.flatMap(asset=>asset.views.map(row=>row.artifact)),...view.boards.map(row=>row.artifact),...(view.final_video?[view.final_video]:[])].some(ref=>productionDigest(ref)===productionDigest(artifact)))return false;await original.files.readArtifact(artifact,signal);return true;}

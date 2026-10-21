@@ -116,3 +116,6 @@ export {resolveCaptionRecipeOverrides} from "./caption-recipe-style.js";
 
 export {CreationPipelineStageReviewService} from "./pipeline-stage-review.js";
 export {creationPipelineStageReviewSchema,type CreationPipelineStageReview} from "./pipeline-stage-review-contracts.js";
+
+export {ProductionRevisionService} from "./production-revision.js";
+export {productionRevisionRequestSchema,productionRevisionAttemptSchema,productionRevisionScopeSchema,type ProductionRevisionRequestV1,type ProductionRevisionAttemptV1,type ProductionRevisionScopeV1} from "./production-revision-contracts.js";

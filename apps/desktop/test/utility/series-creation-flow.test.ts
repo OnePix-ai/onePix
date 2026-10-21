@@ -27,3 +27,10 @@ it("uses the actual Controller, pinned snapshot and immutable native child ident
  expect((await children.dispatch(original,node,derived,signal)).status).toBe("running");expect(starts).toBe(2);expect((await entry.originalAdmission(node.task_id))!.source.kind).toBe("series_child");expect((await entry.sessions.get(node.task_session_id))!.document.work_kind).toBe("asset_preparation");expect((await children.recover(original,node,derived,signal)).status).toBe("running");expect(starts).toBe(2);active=false;await expect(children.recover(original,node,derived,signal)).rejects.toThrow("Original root stopped");expect(starts).toBe(2);
  }finally{await rm(root,{recursive:true,force:true});}
 },120000);
+it.each([
+ {source:{kind:"direct"},expected:{mode:"direct",submitted_input_revision:2}},
+ {source:{kind:"approved_plan"},expected:{mode:"direct",submitted_input_revision:2}},
+ {source:{kind:"stage",execution_policy:{mode:"interactive"}},expected:{mode:"interactive",auto_advance_through:"script"}},
+ {source:{kind:"stage",execution_policy:{mode:"interactive",auto_advance_through:"brief"}},expected:{mode:"interactive",auto_advance_through:"script"}},
+ {source:{kind:"stage",execution_policy:{mode:"interactive",auto_advance_through:"rough_cut"}},expected:{mode:"interactive",auto_advance_through:"rough_cut"}}
+])("inherits the original native child review policy $source.kind without adding direct/approved confirmations",async({source,expected})=>{const {nativeSeriesChildPolicy}=await import("../../../../packages/node-engine/src/internal/utility/series/child-entry.js");expect(nativeSeriesChildPolicy({source} as never,2)).toEqual({schema_version:1,...expected});});

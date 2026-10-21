@@ -1,0 +1,5 @@
+import type {ArtifactRef,CreationQualityReportV2} from "@onepix/domain";
+import {createProductionAssessment} from "@onepix/application";
+import {productionDigest} from "../short-drama/files.js";
+/** Current child observations apply only to the exact film selected by the root. A newer film is a different subject. */
+export function assessNativeSeriesEpisode(current:{status:string;report:CreationQualityReportV2}|undefined,output:ArtifactRef,session:string){const report=current?.report;if(!report||current?.status!=="current"||report.subject!=="video"||report.task_session_id!==session||output.kind!=="video"||productionDigest(report.artifacts)!==productionDigest([output]))return undefined;return createProductionAssessment({schema_version:1,id:`assessment_${productionDigest(report).slice(0,40)}`,task_session_id:session,work:{id:report.work.id,revision:report.work.revision,digest:report.work.digest},subject:{kind:"video",render_input_digest:report.work.render_input_digest,output},quality:report,created_at:report.created_at});}

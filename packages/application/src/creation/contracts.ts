@@ -1,3 +1,4 @@
+import {productionRevisionAttemptSchema} from "./production-revision-contracts.js";
 import {productionRepairUsageSchema} from "./allowance-contracts.js";
 import {creationPipelineStageReviewSchema} from "./pipeline-stage-review-contracts.js";
 import { creationProductionPhasePublicationSchema } from "./production-phase-review.js";
@@ -146,6 +147,7 @@ export const creationStateSchema = z.object({
   production_phase:creationProductionPhasePublicationSchema.optional(),
   pipeline_stage_review:creationPipelineStageReviewSchema.optional(),
   production_repair_usage:productionRepairUsageSchema.optional(),
+  production_revision_attempts:z.array(productionRevisionAttemptSchema).max(3).optional(),
   repair_attempts:z.array(creationRepairAttemptSchema).max(1024).optional(),
   current_quality:creationQualityPublicationSchema.optional()
 }).strict().superRefine((state, ctx) => {
