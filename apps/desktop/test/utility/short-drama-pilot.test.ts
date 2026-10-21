@@ -1,3 +1,6 @@
+import {FileProducerCheckpointStore} from "@onepix/persistence";
+import {DesktopProducerCheckpointStore} from "../../../../packages/node-engine/src/internal/utility/composition/producer-checkpoint-store.js";
+import {verifyNativeCaptionRevision} from "./native-caption-revision-fixture.js";
 import {appendFile,writeFile} from "node:fs/promises";
 import {resolve,join} from "node:path";
 import type {ShortDramaPipelineServices} from "@onepix/pipelines";
@@ -8,7 +11,7 @@ import {FfmpegMediaExecutor} from "@onepix/media/node";
 import {dramaCreationFlowFixture} from "./drama-creation-flow-fixture.js";
 it.skipIf(!process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE||!process.env.ONEPIX_STANDARD_RENDER_ASSETS_ROOT)("single-episode pilot decodes exact frames and canonical dialogue without provider audio",async()=>{
  const f=await dramaCreationFlowFixture();try{
-  const runner=new PipelineRunner({terminalCapture:new DesktopPipelineTerminalOwner({root:f.root,tasksRoot:f.tasksRoot,tasks:f.tasks,workspaces:f.workspaces,checkpoints:f.checkpoints,artifacts:f.artifacts,creationAuthority:f.authority}),clock:f.clock,checkpointStore:f.checkpoints,requestHasher:{hash:async(value)=> (await import("../../../../packages/node-engine/src/internal/utility/short-drama/files.js")).productionDigest(value)},pipelineEventSink:{emit:async event=>{f.events.push({kind:"pipeline",event});}},traceSink:{emit:async()=>{}},sleeper:{sleep:async()=>{throw Error("No hidden retry");}}});
+  const runner=new PipelineRunner({terminalCapture:new DesktopPipelineTerminalOwner({root:f.root,tasksRoot:f.tasksRoot,tasks:f.tasks,workspaces:f.workspaces,checkpoints:f.checkpoints,artifacts:f.artifacts,creationAuthority:f.authority}),clock:f.clock,checkpointStore:new DesktopProducerCheckpointStore({checkpoints:f.checkpoints,captures:new FileProducerCheckpointStore(f.root),authority:f.authority}),requestHasher:{hash:async(value)=> (await import("../../../../packages/node-engine/src/internal/utility/short-drama/files.js")).productionDigest(value)},pipelineEventSink:{emit:async event=>{f.events.push({kind:"pipeline",event});}},traceSink:{emit:async()=>{}},sleeper:{sleep:async()=>{throw Error("No hidden retry");}}});
   const trace=resolve(".superpowers/sdd/2026-10-20-short-drama-implementation/task-9-native-flow-boundaries.log"),drama=Object.fromEntries(Object.entries(f.created.services.drama).map(([name,method])=>[name,async(...args:unknown[])=>{await appendFile(trace,`${new Date().toISOString()} ${name} enter\n`);try{return await (method as (...values:unknown[])=>Promise<unknown>)(...args);}finally{await appendFile(trace,`${new Date().toISOString()} ${name} leave\n`);}}])) as unknown as ShortDramaPipelineServices["drama"];
   const result=await runner.run({taskId:f.admission.task_id,input:f.admission.request.input as never,definition:f.created.definition,services:{drama},signal:new AbortController().signal});expect(result.status).toBe("completed");if(result.status!=="completed")throw Error("delivery");
   expect(f.calls.image).toHaveLength(10);expect(f.calls.speech).toHaveLength(2);expect(f.calls.video).toHaveLength(3);expect(result.output.inventory).toHaveLength(10);await f.tasks.saveRun({...f.run,status:"completed"});
@@ -18,5 +21,6 @@ it.skipIf(!process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE||!process.env.ONEPIX_
   const amplitude=(hz:number,start:number)=>{const count=24000,offset=Math.round(start*48000);let real=0,imag=0;for(let n=0;n<count;n++){const value=pcm.readFloatLE((offset+n)*4),angle=2*Math.PI*hz*n/48000;real+=value*Math.cos(angle);imag+=value*Math.sin(angle);}return 2*Math.hypot(real,imag)/count;};
   expect(pcm.length/4).toBeGreaterThanOrEqual(276*1600);expect(amplitude(220,3)).toBeGreaterThan(0.01);expect(amplitude(330,6)).toBeGreaterThan(0.01);expect(amplitude(880,3)).toBeLessThan(amplitude(220,3)/20);expect(amplitude(880,6)).toBeLessThan(amplitude(330,6)/20);expect(amplitude(880,0.5)).toBeLessThan(0.001);
   const assessment=JSON.parse(new TextDecoder().decode((await f.resources.resolve(result.output.assessment,new AbortController().signal)).bytes));expect(assessment.human.status).toBe("not-assessed");expect(assessment.perceptual.status).toBe("not-assessed");
+  await verifyNativeCaptionRevision(f);
  }finally{await f.close();}
 },600_000);
