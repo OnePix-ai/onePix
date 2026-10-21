@@ -1,6 +1,6 @@
 import {z} from "zod";
-import {assetPackageSchema,resourceRefSchema,type ArtifactRef,type CreationDocumentV2} from "@onepix/domain";
-import {creationGeneratedAnalysisSourceSchema,dramaVideoReceiptSchema,type CreationProductionAnalysisSource} from "@onepix/application";
+import {assetAdoptionReceiptSchema,assetPackageSchema,resourceRefSchema,type ArtifactRef,type CreationDocumentV2} from "@onepix/domain";
+import {creationAdoptedAssetAnalysisSourceSchema,creationGeneratedAnalysisSourceSchema,dramaVideoReceiptSchema,type CreationProductionAnalysisSource} from "@onepix/application";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 import {GeneratedAnalysisSourceOwner} from "../task-session/creation-generated-analysis-source.js";
 import {NativeAssetViewNodeStore} from "../assets/preparation-owner.js";
@@ -20,8 +20,17 @@ export class NativeProductionAnalysisSources {
   const assets=await stages.read("assets",signal);if(assets){const reference=resourceRefSchema.safeParse(assets),manifest=z.object({packages:refs}).passthrough().parse(reference.success?await files.readJson(reference.data,signal):assets);
    for(const ref of manifest.packages){const pkg=assetPackageSchema.parse(await files.readJson(ref,signal)),view=pkg.view_set.views.find(row=>same(row.media,artifact));if(!view)continue;
     const node=await new NativeAssetViewNodeStore({task_id:admission.task_id,artifacts:options.artifacts,admitRetention:async()=>{throw Error("production_analysis_readonly");}}).readNode(view.id,signal);if(!same(node,view))throw Error("production_analysis_original_node");
+    const selection={kind:"asset-view",asset_id:pkg.asset_id,view_id:view.id,selected:ref,status:document.work_kind==="asset_preparation"&&document.packages.some(row=>same(row,ref))?"selected":"candidate"};
+    if(view.origin.kind==="source"){
+     const bindingId=view.origin.binding_id,binding=pkg.sources.find(row=>row.id===bindingId);if(!binding||binding.origin.kind!=="asset-version")return undefined;
+     const receipt=assetAdoptionReceiptSchema.parse(await files.readJson(binding.origin.adoption,signal)),original=await options.adoptions?.load(receipt.id);
+     if(!original?.receipt||!same(original.receipt,receipt)||receipt.target_task_id!==admission.task_id||receipt.target_work.id!==document.id||!same(receipt.target_scope,admission.scope==="global"?{kind:"global"}:{kind:"project",project_id:admission.project_id})||receipt.target_admission_digest!==productionDigest(admission)||!same(receipt.version,binding.origin.version)||!same(binding.source,artifact)||!receipt.entries.some(entry=>same(entry.target,artifact)))throw Error("production_analysis_original_adoption");
+     const record=await files.resolveRecord(artifact,signal,128*1024*1024),{bytes}=await files.readArtifact(artifact,signal),media_type=bytes[0]===137&&new TextDecoder().decode(bytes.subarray(1,4))==="PNG"?"image/png":bytes[0]===255&&bytes[1]===216?"image/jpeg":new TextDecoder().decode(bytes.subarray(0,4))==="RIFF"&&new TextDecoder().decode(bytes.subarray(8,12))==="WEBP"?"image/webp":undefined;
+     if(artifact.kind!=="image"||!media_type)throw Error("production_analysis_adopted_media");
+     return creationAdoptedAssetAnalysisSourceSchema.parse({kind:"asset-version-adoption",artifact,proof:{schema_version:2,task_session_id:id,scope:receipt.target_scope,work:{id:document.id,revision:document.revision,digest:productionDigest(document)},selection,record,media_type,version:receipt.version,adoption:binding.origin.adoption}});
+    }
     if(view.origin.kind!=="generation")return undefined;const evidence=z.object({operation_id:z.string(),call_id:z.string(),request_digest:z.string(),output_digest:z.string()}).passthrough().parse(await files.readJson(view.origin.evidence,signal));if(evidence.operation_id!==admission.operation_id||evidence.call_id!==view.origin.call_id||evidence.request_digest!==view.origin.request_digest||evidence.output_digest!==artifact.digest)throw Error("production_analysis_original_generation");
-    return source({kind:"asset-view",asset_id:pkg.asset_id,view_id:view.id,selected:ref,status:document.work_kind==="asset_preparation"&&document.packages.some(row=>same(row,ref))?"selected":"candidate"},view.origin.evidence);
+    return source(selection,view.origin.evidence);
    }
   }
   const selectedShot=document.work_kind==="video"?document.shots.find(shot=>{const selected=shot.selected_visual;return selected&&document.artifacts.some(row=>row.id===selected.id&&row.revision===selected.revision&&same(row.content,artifact));}):undefined;

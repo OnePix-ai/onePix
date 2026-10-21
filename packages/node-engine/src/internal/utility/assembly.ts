@@ -2,7 +2,7 @@ import {createNativeAssetImageInspector} from "./assets/hydration-owner.js";
 import {NativeRetainedScreenplayReader} from "./short-drama/retained-screenplay.js";
 import {NativePreparedAssetPublication} from "./assets/prepared-publication.js";
 import {AssetPublicationWorkspaceOwner} from "./assets/publication-owner.js";
-import {FileAssetCatalogStore} from "@onepix/persistence";
+import {FileAssetAdoptionStore,FileAssetCatalogStore} from "@onepix/persistence";
 import {NativeProductionWorkView} from "./short-drama/work-view.js";
 import {NativeDramaDeliveryOwner} from "./short-drama/delivery.js";
 import {NativeProducerStageReviews} from "./short-drama/stage-reviews.js";
@@ -883,7 +883,7 @@ const shortDramaOptions={sources:adoptedAssetSources,retained:retainedScreenplay
 const shortDramaTaskServices=createUtilityShortDramaTaskServiceFactory(shortDramaOptions);
 const dramaEvidence=new NativeDramaEvidenceReaders(shortDramaOptions);
 const dramaDelivery=new NativeDramaDeliveryOwner({...shortDramaOptions,originalAdmission:task=>creationEntry.originalAdmission(task)});
-const productionWorkView=new NativeProductionWorkView({...shortDramaOptions,originalAdmission:id=>creationEntry.originalAdmission(id),state:id=>creationEntry.sessions.get(id),readDocument:(id,revision)=>creationEntry.sessions.store.getDocument(id,revision),admission:async id=>{const state=await creationEntry.sessions.get(id),operation=state?.operations.findLast(row=>["short-drama","asset-preparation"].includes(row.capability));return operation?creationEntry.admissions.get(operation.id):undefined;}});
+const productionWorkView=new NativeProductionWorkView({...shortDramaOptions,adoptions:new FileAssetAdoptionStore(agentRoot),originalAdmission:id=>creationEntry.originalAdmission(id),state:id=>creationEntry.sessions.get(id),readDocument:(id,revision)=>creationEntry.sessions.store.getDocument(id,revision),admission:async id=>{const state=await creationEntry.sessions.get(id),operation=state?.operations.findLast(row=>["short-drama","asset-preparation"].includes(row.capability));return operation?creationEntry.admissions.get(operation.id):undefined;}});
 const producerStageReviews=new NativeProducerStageReviews({...shortDramaOptions,drama:dramaEvidence});
 const assetDelivery=new NativeAssetDeliveryOwner({verifyPublication:(...args)=>preparedAssetPublications.verifyPublication(...args),artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
 const assetAnalysisTaskServices=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>creationEntry,resources:taskResourceStore,media:standard.media,documents:new UtilityDocumentExtraction(options.installation.documentRuntimeRoot)});

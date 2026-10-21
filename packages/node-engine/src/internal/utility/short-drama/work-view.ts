@@ -8,7 +8,8 @@ import type {NativeDramaScreenplayOptions} from "./screenplay-owner.js";
 import {NativeProductionStageStore} from "./records.js";
 import {NativeProductionFiles,productionDigest} from "./files.js";
 import {dramaFinalRecordSchema} from "./delivery.js";
-export type ProductionViewOptions=Pick<NativeDramaScreenplayOptions,"artifacts"|"resources"|"manifest"|"originalAdmission">&{admission(sessionId:string):Promise<CreationAdmissionV2|undefined>;state(sessionId:string):Promise<CreationStateV2|undefined>;readDocument?(sessionId:string,revision:number,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2|undefined>};
+import type {FileAssetAdoptionStore} from "@onepix/persistence";
+export type ProductionViewOptions=Pick<NativeDramaScreenplayOptions,"artifacts"|"resources"|"manifest"|"originalAdmission">&{adoptions?:Pick<FileAssetAdoptionStore,"load">;admission(sessionId:string):Promise<CreationAdmissionV2|undefined>;state(sessionId:string):Promise<CreationStateV2|undefined>;readDocument?(sessionId:string,revision:number,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2|undefined>};
 /** Original stage projections have no generation/model port. Missing records are never recreated by preview reads. */
 export class NativeProductionWorkView {
  private readonly options:ProductionViewOptions;
