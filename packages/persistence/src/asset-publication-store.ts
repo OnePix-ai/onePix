@@ -22,7 +22,8 @@ function assertProof(intent: AssetPublicationIntentV1, proof: z.infer<typeof nat
 }
 /** Durable owner records and native evidence are outside deletable task histories. */
 export class FileAssetPublicationStore implements AssetPublicationStore {
- constructor(readonly root: string) {}
+ readonly root:string;
+ constructor(root:string){this.root=root;}
  async listRetained(scope:AssetPublicationV1["version"]["scope"]) {
   const records=await listAgentRecords(this.root,namespace,(raw)=>{
    const id=z.object({id:z.string()}).passthrough().parse(raw).id;

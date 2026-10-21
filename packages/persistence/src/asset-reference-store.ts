@@ -9,7 +9,8 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalAgentJson(
 const graphSchema = z.object({ schema_version: z.literal(1), id: z.string().min(1).max(256), graph: assetReferenceGraphSchema }).strict();
 const lifecycleSchema = z.object({ schema_version: z.literal(1), id: z.string().min(1).max(128), version: assetVersionRefSchema, revision: z.number().int().safe().nonnegative(), archived: z.boolean() }).strict();
 export class FileAssetReferenceStore implements AssetReferenceStore {
- constructor(readonly root: string) {}
+ readonly root:string;
+ constructor(root:string){this.root=root;}
  private async graph(id: string) {
   return (await readCreationContextEvidence(this.root, namespace, id, value => graphSchema.parse(value), value => value.id))?.graph ?? assetReferenceGraphSchema.parse({ schema_version: 1, revision: 0, edges: [] });
  }

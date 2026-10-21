@@ -6,7 +6,8 @@ import {AgentStoreError,canonicalAgentJson,getExistingAgentRecordNamespaceRefere
 const namespace="creation-sessions-v1";
 /** A read-only data adapter. It never writes V2 fields into a V1 authority or returns execution state. */
 export class FileHistoricalCreationStore {
- constructor(private readonly root:string){}
+ private readonly root:string;
+ constructor(root:string){this.root=root;}
  async get(rawId:string){
   const id=taskSessionIdSchema.parse(rawId),directory=await getExistingAgentRecordNamespaceReference(this.root,namespace);if(!directory)return undefined;
   const original=await readCreateOnlyAtomicJsonBytes(directory.path,recordFileName(id),raw=>{

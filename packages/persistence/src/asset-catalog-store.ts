@@ -8,7 +8,8 @@ const namespace="asset-publications-v1",hash=(v:unknown)=>createHash("sha256").u
 const stateSchema=z.object({schema_version:z.literal(1),id:z.string(),revision:z.number().int().safe().nonnegative(),entries:z.array(assetCatalogEntrySchema).max(2048)}).strict();
 /** A rebuildable projection; every query still requires the independent publication and scope authority. */
 export class FileAssetCatalogStore implements AssetCatalogStore {
- constructor(readonly root:string){}
+ readonly root:string;
+ constructor(root:string){this.root=root;}
  async list(scope:ResourceScope){const id=`catalog:${hash(scope)}`,state=await readCreationContextEvidence(this.root,namespace,id,v=>stateSchema.parse(v),v=>v.id);if(state?.entries.some(entry=>!sameResourceScope(entry.version.scope,scope)))throw Error("asset_catalog_scope_corrupt");return state??{revision:0,entries:[]};}
  async rebuild(scope:ResourceScope,rows:readonly {publication:AssetPublicationV1;manifest:AssetVersionManifestV1}[],signal:AbortSignal){
   const id=`catalog:${hash(scope)}`;

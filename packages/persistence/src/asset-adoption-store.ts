@@ -10,7 +10,8 @@ const hydrationSchema=z.object({package:resourceRefSchema,receipt_digest:sha256S
 const schema = z.object({ schema_version: z.literal(1), id: assetAdoptionReceiptSchema.shape.id, admission: assetAdoptionAdmissionSchema, entries: z.array(assetAdoptionReceiptSchema.shape.entries.element).max(128), receipt: assetAdoptionReceiptSchema.optional(),hydration:hydrationSchema.optional() }).strict();
 const same = (a: unknown, b: unknown) => canonicalAgentJson(a) === canonicalAgentJson(b);
 export class FileAssetAdoptionStore implements AssetAdoptionStore {
- constructor(readonly root: string) {}
+ readonly root:string;
+ constructor(root:string){this.root=root;}
  async load(id: string) {
   assetAdoptionReceiptSchema.shape.id.parse(id);
   const state = await readCreationContextEvidence(this.root, namespace, id, value => schema.parse(value), value => value.id);
