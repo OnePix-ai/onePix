@@ -855,7 +855,7 @@ describe("UtilityTaskSessionService", () => {
     await conversations.append(taskConversationEventSchema.parse({
       event_id: `task_session_event_${"1".repeat(26)}`,
       payload: { message: "生成视频", type: "user.message" },
-      schema_version: 2,
+      schema_version: 1,
       sequence: 0,
       task_session_id: taskSessionId,
       timestamp: "2026-09-02T00:00:00.000Z",
@@ -868,7 +868,7 @@ describe("UtilityTaskSessionService", () => {
         status: "running",
         type: "process.activity",
       },
-      schema_version: 2,
+      schema_version: 1,
       sequence: 1,
       task_session_id: taskSessionId,
       timestamp: "2026-09-02T00:00:00.000Z",

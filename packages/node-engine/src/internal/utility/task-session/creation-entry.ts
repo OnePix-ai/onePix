@@ -304,7 +304,7 @@ export class DesktopCreationEntry {
       artifacts: []
     };
     const asset=await this.completedAsset(admission);if(asset)return{status:"succeeded",provider_receipt:admission.task_id,artifacts:asset.previews};
-    if(await this.completedSeries(admission))return{status:"succeeded",provider_receipt:admission.task_id,artifacts:[]};
+    const series=await this.completedSeries(admission);if(series){if(series.document.work_kind!=="series"||!series.document.series.delivery||hash(series.document.series.delivery)!==hash(series.output.delivery_reference))throw Error("series_terminal_work_mismatch");return{status:"succeeded",provider_receipt:admission.task_id,artifacts:[],results:[series.output.delivery_reference]};}
     const output = await this.completedVideo(admission);
     if (!output) return {
       status: "unknown",

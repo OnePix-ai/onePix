@@ -1,0 +1,4 @@
+import type {CreationAdmissionV2} from "@onepix/agent-contracts";
+import type {DesktopCreationEntry} from "../task-session/creation-entry.js";
+/** A locator is not a source grant. Establish current-work ownership before opening media or source JSON. */
+export async function assertOwnedProductionMetadata(entry:Pick<DesktopCreationEntry,"originalAdmission">,owner:{task_session_id:string;work_id:string;scope:"global"|"project";project_id?:string|undefined},taskId:string):Promise<CreationAdmissionV2>{const source=await entry.originalAdmission(taskId);if(!source||source.task_id!==taskId||source.task_session_id!==owner.task_session_id||source.document.id!==owner.work_id||source.document.work_kind!=="video"||source.scope!==owner.scope||source.project_id!==owner.project_id||"kind"in source.request||source.request.pipeline_id!=="short-drama")throw Error("production_revision_source_scope");return source;}

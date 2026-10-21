@@ -73,6 +73,7 @@ export function assertCreationProposal(before: CreationDocumentV2, after: Creati
   if (after.work_kind!==before.work_kind || after.id !== before.id || after.revision !== before.revision + 1) {
     throw new CreationSessionError("INVALID_STATE");
   }
+  if(before.work_kind==="series"&&after.work_kind==="series"&&before.series.delivery&&canonicalCreationValue(before.series.delivery)!==canonicalCreationValue(after.series.delivery??null))throw new CreationSessionError("INVALID_STATE");
   if(before.work_kind==="video"&&after.work_kind==="video"&&before.production?.screenplay&&canonicalCreationValue(before.production.screenplay)!==canonicalCreationValue(after.production?.screenplay??null))throw new CreationSessionError("INVALID_STATE");
   for (const artifact of before.artifacts) {
     if (!after.artifacts.some(a => a.id === artifact.id && a.revision === artifact.revision && canonicalCreationValue(a) === canonicalCreationValue(artifact))) {
@@ -339,7 +340,9 @@ export class CreationSessionService {
     const input = parse(reviseCreationDocumentInputSchema.extend({ pipeline_operation_id: z.string().min(1).max(128) }).strict(), raw);
     return this.mutate("adopt_completed_document", input, async state => {
       const operation = state.operations.find(value => value.id === input.pipeline_operation_id);
-      if (!operation || operation.status !== "succeeded" || operation.outcome?.status !== "succeeded" || operation.cancel_requested_at || !operation.outcome.artifacts.length) throw new CreationSessionError("INVALID_STATE");
+      if (!operation || operation.status !== "succeeded" || operation.outcome?.status !== "succeeded" || operation.cancel_requested_at) throw new CreationSessionError("INVALID_STATE");
+      if(state.document.work_kind==="series"&&input.document.work_kind==="series"){const delivery=input.document.series.delivery,receipt=operation.provider_receipt;if(operation.provider_id!=="desktop_pipeline"||operation.capability!=="series-production"||!receipt||operation.outcome.provider_receipt!==receipt||!delivery||delivery.task_id!==receipt||!operation.outcome.results?.some(ref=>canonicalCreationValue(ref)===canonicalCreationValue(delivery)))throw new CreationSessionError("INVALID_STATE");}
+      else if(!operation.outcome.artifacts.length)throw new CreationSessionError("INVALID_STATE");
       const phase = state.production_phase;
       if (operation.document_revision !== state.document.revision || phase?.proof.pipeline_operation_id === operation.id) {
         if (!phase?.production || !verifyPhase || phase.proof.pipeline_operation_id !== operation.id || phase.proof.original_document_revision !== operation.document_revision || state.session.pending_review) throw new CreationSessionError("INVALID_STATE");

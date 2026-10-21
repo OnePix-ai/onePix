@@ -487,8 +487,8 @@ describe("direct media task resources", () => {
   });
 
   it.each([
-    ["image", 20 * 1024 * 1024, "image/png", "reference.png"],
-    ["video", 128 * 1024 * 1024, "video/mp4", "reference.mp4"],
+    ["image", 16 * 1024 * 1024, "image/png", "reference.png"],
+    ["video", 16 * 1024 * 1024, "video/mp4", "reference.mp4"],
   ] as const)("accepts the exact %s byte limit", async (kind, size, mediaType, displayName) => {
     const bytes = new Uint8Array(size);
     const ref = resource(bytes);

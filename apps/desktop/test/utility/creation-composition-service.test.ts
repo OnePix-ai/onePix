@@ -415,7 +415,7 @@ it.each([false, true])("derives private scenes from adopted work after caption e
   const second = await sceneAuthority.resolve({ budget_id: prepared.budget.id, shot_id: "shot_2" }, signal());
   expect(first.scene).toMatchObject({ task_id: consumer.parent.task_id, output: { width: 640, height: 360 }, title: withRecipe ? "原作品配方标题" : "私有项目序章", caption: null, media: materialized.sources.find(source => source.original.id === document.shots.find(shot => shot.id === "shot_1")!.selected_visual!.id && source.original.revision === document.shots.find(shot => shot.id === "shot_1")!.selected_visual!.revision)!.artifact, layout: { kind: withRecipe ? "regions" : "automatic" } });
   expect(second.scene).toMatchObject({ title: withRecipe ? "原作品配方标题" : null, caption: "第二镜的独立字幕" });
-  if (withRecipe) expect(second.scene.overrides).toEqual(document.shots[0]!.recipe!.overrides);
+  if (withRecipe) {const {colors:_lockedPalette,...layoutOverrides}=document.shots[0]!.recipe!.overrides;expect(second.scene.overrides).toEqual(layoutOverrides);if(content.body.schema_version!==1)throw Error("fixture schema");expect(second.profile.body).toMatchObject({rules:{colors:content.body.rules.colors}});}
   expect(first.timings).toEqual({ title: { start_frame: 0, duration_frames: 30 } });
   expect(second.timings).toEqual({ ...(withRecipe ? { title: { start_frame: 0, duration_frames: 30 } } : {}), caption: { start_frame: 5, duration_frames: 20 } });
   expect(first.work.digest).toBe(prepared.document_ref.digest);
