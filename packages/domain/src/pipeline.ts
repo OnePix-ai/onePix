@@ -22,6 +22,8 @@ export const pipelineStages = [
   "finalize",
 ] as const;
 
+export const seriesProductionPipelineStages=["setup_environment","resolve_series","prepare_scripts","prepare_shared_assets","materialize_episodes","seal_episode_inputs","produce_episodes","assess_series","finalize"] as const;
+
 export const shortDramaPipelineStages=["setup_environment","resolve_screenplay","prepare_assets","synthesize_dialogue","plan_storyboards","prepare_production","produce_assets","post_production","finalize"] as const;
 
 export const assetPreparationPipelineStages=["setup_environment","normalize_sources","prepare_assets","finalize"] as const;
@@ -72,6 +74,7 @@ export const pipelineStageSchema = z.enum([
     ...assetAnalysisPipelineStages,
     ...assetPreparationPipelineStages,
     ...shortDramaPipelineStages,
+    ...seriesProductionPipelineStages,
   ]),
 ]);
 

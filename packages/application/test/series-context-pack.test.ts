@@ -11,3 +11,6 @@ it("rejects required content that exceeds the real body byte budget instead of t
  const f=await seriesContextFixture();await expect(compileEpisodeContext({...f.input,max_input_bytes:1024,outline:{...f.input.outline,objective:"中文".repeat(1000)}})).rejects.toThrow("series_context_required_bytes");
  for(const max_input_bytes of [1023,65537])await expect(compileEpisodeContext({...f.input,max_input_bytes})).rejects.toThrow();
 });
+it("does not append unselected global premise text to the actual episode body",async()=>{
+ const f=await seriesContextFixture(),pack=await compileEpisodeContext({...f.input,bible:{...f.input.bible,premise:"ROOT_TRANSCRIPT_SENTINEL：未来终点是车站东门。"}});expect(pack.body).not.toContain("ROOT_TRANSCRIPT_SENTINEL");expect(pack.body).not.toContain("车站东门");
+});

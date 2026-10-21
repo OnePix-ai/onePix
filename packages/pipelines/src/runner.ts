@@ -26,7 +26,7 @@ import {
   pipelineRequestSchema,
   pipelineStageSchema,
   pipelineStages,
-  assetPreparationPipelineStages,shortDramaPipelineStages,
+  assetPreparationPipelineStages,shortDramaPipelineStages,seriesProductionPipelineStages,
   taskIdSchema,
   type OnePixErrorRecord,
   type PipelineEventV1,
@@ -110,7 +110,7 @@ const pipelineCompletedResultSchema = z
       .superRefine((stages, context) => {
         const recognized = [
           pipelineStages,
-          assetPreparationPipelineStages,shortDramaPipelineStages,
+          assetPreparationPipelineStages,shortDramaPipelineStages,seriesProductionPipelineStages,
           creationCompositionPipelineStages,
           assetAnalysisPipelineStages,
           digitalHumanPipelineStages,

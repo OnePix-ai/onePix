@@ -403,3 +403,7 @@ export {CreationAllowanceLedger,creationProviderReservedCost,type CreationAllowa
 export {seriesChildIdentity,sealSeriesExecutionPlan,deriveSeriesChildRequest,type SeriesChildDerivationInputV1,type SeriesChildRequestV1} from "./series/index.js";
 export {verifySeriesChildProof,type SeriesChildProofInputV1} from "./series/index.js";
 export {validateSeriesGraph,SeriesCoordinator,type SeriesCoordinatorOptions,type SeriesRunStore,type SeriesRunInputV1,type SeriesRunOutcomeV1,type SeriesCancelInputV1,type SeriesChildObservationV1} from "./series/index.js";
+
+export {seriesScriptInputSchema,seriesPreparedScriptsSchema,type SeriesScriptInputV1,type SeriesPreparedScriptsV1,type SeriesScriptPort} from "./series/script-contracts.js";
+export {seriesProductionInputSchema,type SeriesProductionInputV1} from "./series/production-input.js";
+export {seriesEpisodeDeliverySchema,seriesDeliveryInputSchema,seriesDeliverySchema,deriveSeriesDelivery,type SeriesDeliveryV1} from "./series/delivery.js";

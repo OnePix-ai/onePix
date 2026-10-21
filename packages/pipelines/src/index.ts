@@ -309,3 +309,5 @@ export {createAssetPreparationDefinition,assetPreparationPipelineInputSchema,ass
 export * from "./short-drama/index.js";
 
 export {assetPreparationContextSchema} from "./asset-preparation/contracts.js";
+
+export * from "./series-production/index.js";

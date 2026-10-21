@@ -6,3 +6,6 @@ export {seriesChildIdentity,sealSeriesExecutionPlan,deriveSeriesChildRequest,typ
 export {verifySeriesChildProof,type SeriesChildProofInputV1} from "./child-admission.js";
 export {validateSeriesGraph} from "./execution-graph.js";
 export {SeriesCoordinator,type SeriesCoordinatorOptions,type SeriesRunStore,type SeriesRunInputV1,type SeriesRunOutcomeV1,type SeriesCancelInputV1,type SeriesChildObservationV1} from "./coordinator.js";
+export * from "./script-contracts.js";
+export * from "./production-input.js";
+export * from "./delivery.js";

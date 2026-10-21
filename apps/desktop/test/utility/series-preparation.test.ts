@@ -1,0 +1,27 @@
+import {mkdtemp,realpath,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {expect,it} from "vitest";
+import {FsArtifactStore,FsTaskStore,FsTaskWorkspaceStore,TaskResourceStore} from "@onepix/persistence";
+import {seriesCreationDocumentSchema,pipelineRequestSchema} from "@onepix/domain";
+import {creationAdmissionIdentity,creationAdmissionAuthorization} from "@onepix/agent-contracts";
+import {seriesProductionFixture} from "../../../../packages/application/test/series-production-fixture.js";
+import {assetHostFixture} from "./asset-preparation-host-fixture.js";
+import {NativeSeriesPreparationOwner} from "../../../../packages/node-engine/src/internal/utility/series/preparation-owner.js";
+import {NativeSeriesPlanStore} from "../../../../packages/node-engine/src/internal/utility/series/plan-store.js";
+import {NativeSeriesScriptOwner} from "../../../../packages/node-engine/src/internal/utility/series/script-owner.js";
+import {NativeSeriesExecutionOwner} from "../../../../packages/node-engine/src/internal/utility/series/execution-owner.js";
+import {NativeProductionFiles,productionDigest} from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
+import {NativeProductionStageStore} from "../../../../packages/node-engine/src/internal/utility/short-drama/records.js";
+import {StandardArtifactManifestRegistry} from "../../../../packages/node-engine/src/internal/utility/standard/media-service.js";
+it("seals all three native scripts and stable shared-child identity before any shared generation",async()=>{
+ const path=await realpath(await mkdtemp(join(tmpdir(),"onepix-series-preparation-"))),signal=new AbortController().signal;
+ try{const fixture=await seriesProductionFixture(),seed=await assetHostFixture(),root=structuredClone(seed.f.admission),clock={now:()=>new Date("2026-10-21T00:00:00Z")};root.scope="project";root.project_id=fixture.input.manifest.project_id;root.document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:"series_root",revision:0,brief:{title:"约定",objective:"三集",language:"zh-CN"},resource_bindings:[],artifacts:[],series:{}});fixture.input.work={id:root.document.id,revision:0,digest:productionDigest(root.document)};root.request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"series-production",pipeline_version:"1.0.0",input:fixture.input});root.input_digest=productionDigest(root.request);root.identity_digest=productionDigest(creationAdmissionIdentity(root));
+ const state=structuredClone(seed.f.state);state.document=root.document;state.session.scope="project";state.session.project_id=root.project_id;state.operations[0]!.capability="series-production";state.operations[0]!.input_digest=root.input_digest;state.operations[0]!.authorization=creationAdmissionAuthorization(root);delete state.production_phase;
+ const tasksRoot=join(path,"tasks"),tasks=new FsTaskStore(tasksRoot),artifacts=new FsArtifactStore(tasksRoot,clock),resources=new TaskResourceStore(tasksRoot);await tasks.saveMetadata(root.task_id,{task_id:root.task_id,status:"running",input:root.request.input,created_at:clock.now().toISOString()});await new FsTaskWorkspaceStore(tasksRoot).create({schema_version:1,task_id:root.task_id,display_title:"约定",output_policy:"project",project_id:root.project_id,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()});
+ const files=new NativeProductionFiles({task_id:root.task_id,artifacts,resources,manifest:new StandardArtifactManifestRegistry(),admit:async()=>{}}),stages=new NativeProductionStageStore({admission:root,artifacts,originalAdmission:async()=>root}),plans=new NativeSeriesPlanStore({task_id:root.task_id,resources,stages,authorize:async()=>{}});let mediaCalls=0,modelCalls=0,retained:any;
+ const scripts=new NativeSeriesScriptOwner({authorize:async()=>{},model:{prepare:async()=>{modelCalls++;expect(mediaCalls).toBe(0);return{screenplay:fixture.screenplay,requires:[],changes:[]};}},retained:{read:async()=>retained,save:async value=>{retained=value;}}}),execution=new NativeSeriesExecutionOwner({root:path,task_id:root.task_id,entry:()=>({originalAdmission:async()=>root,sessions:{get:async()=>state}} as never),plans:{readOriginal:(_root,ref,active)=>plans.readOriginal(ref,active),readJson:(ref,active)=>plans.readJson(ref,active)},children:{dispatch:async()=>{mediaCalls++;return{status:"failed",reason:"Controlled missing publication"};},lookup:async()=>({status:"unknown"}),recover:async()=>({status:"unknown"}),cancel:async()=>{}}}),owner=new NativeSeriesPreparationOwner({admission:root,files,stages,plans,scripts,execution,authorize:async()=>{},shared:{adopt:async()=>{throw Error("A failed shared child must not be adopted");},verify:async()=>{}}});
+ const plan=await owner.resolve(signal),same=await owner.resolve(signal);expect(same).toEqual(plan);expect(modelCalls).toBe(0);const sealed=await owner.prepareScripts(signal);expect(modelCalls).toBe(3);expect((await files.readJson(sealed,signal) as {episodes:unknown[]}).episodes).toHaveLength(3);expect(mediaCalls).toBe(0);expect(await owner.prepareScripts(signal)).toEqual(sealed);expect(modelCalls).toBe(3);
+ await expect(owner.prepareSharedAssets(plan,signal)).rejects.toThrow("series_shared_assets_failed");expect(mediaCalls).toBe(1);await expect(owner.prepareSharedAssets(plan,signal)).rejects.toThrow("series_shared_assets_failed");expect(mediaCalls).toBe(1);
+ }finally{await rm(path,{recursive:true,force:true});}
+});
