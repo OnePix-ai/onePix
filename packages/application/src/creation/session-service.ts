@@ -401,6 +401,11 @@ export class CreationSessionService {
       advance(state);
     });
   }
+  /** Host-only start of a distinct authorized operation. Existing results, policy and allowance remain intact. */
+  async beginExecution(raw:CreationHistoryInput&{document_revision:number},admission?:CreationCommitAdmission){
+    const input=parse(creationHistoryInputSchema.extend({document_revision:z.number().int().safe().nonnegative()}),raw);
+    return this.mutate("begin_execution",input,state=>{if(state.session.phase!=="completed"||state.session.pending_review)throw new CreationSessionError("INVALID_STATE");if(state.document.revision!==input.document_revision)throw new CreationSessionError("REVISION_CONFLICT");state.session.phase="working";},undefined,admission);
+  }
   async setPolicy(raw: SetCreationPolicyInput, admission?: CreationCommitAdmission) {
     const input = parse(setCreationPolicyInputSchema, raw);
     return this.mutate("set_policy", input, state => {

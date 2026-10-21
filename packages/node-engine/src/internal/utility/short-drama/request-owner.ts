@@ -1,3 +1,5 @@
+import {NativeProductionStageStore} from "./records.js";
+import {resourceRefSchema} from "@onepix/domain";
 import {videoGenerationRequestSchema,type VideoGenerationRequest} from "@onepix/model-ports";
 import {createHash} from "node:crypto";
 import {z} from "zod";
@@ -21,7 +23,7 @@ export class NativeProductionRequestOwner implements CreationProductionRequestAu
   if("kind"in admission.request||!["short-drama","asset-preparation"].includes(admission.request.pipeline_id)||admission.identity_digest!==digest(creationAdmissionIdentity(admission))||admission.input_digest!==digest(admission.request))throw Error("production_request_owner");
   const original=await this.options.originalAdmission(admission.task_id);if(!original||canonicalCreationValue(original)!==canonicalCreationValue(admission))throw Error("production_request_original_changed");
  }
- private async read(call:Call,signal:AbortSignal){
+ private async read(call:Pick<Call,"request"|"capability">,signal:AbortSignal){
   signal.throwIfAborted();const {task_id,path}=this.path(call),records=(await this.options.artifacts.list(task_id)).filter(row=>row.path===path);if(!records.length)return undefined;
   if(records.length!==1)throw Error("production_request_ambiguous");const record=artifactRecordSchema.parse(records[0]);
   if(record.task_id!==task_id||record.kind!=="production-request"||record.size>1_000_000)throw Error("production_request_record");
@@ -41,6 +43,11 @@ export class NativeProductionRequestOwner implements CreationProductionRequestAu
   signal.throwIfAborted();await this.assertOriginal(admission);if(state.document.id!==admission.document.id)throw Error("production_request_owner");const value=await this.read(call,signal);if(!value)throw Error("production_request_missing");
   if(value.task_id!==admission.task_id||value.operation_id!==admission.operation_id||value.admission_digest!==admission.identity_digest||value.input_digest!==admission.input_digest||value.capability!==call.capability||value.snapshot_digest!==digest(call.snapshot)||canonicalCreationValue(value.request)!==canonicalCreationValue(call.request))throw Error("production_request_mismatch");
  }
+ /** A reused publication remains visibly distinct from an actual SDK dispatch. */
+ async execution(admission:CreationAdmissionV2,request:unknown,signal:AbortSignal){const value=await new NativeProductionStageStore({...this.options,admission}).read(`call_reuse_${digest(request)}`,signal);if(value===undefined)return{kind:"generated" as const};const reference=resourceRefSchema.parse(value);if(reference.task_id!==admission.task_id)throw Error("production_reuse_proof_owner");return{kind:"reused" as const,proof:reference};}
+ /** Read a node only from the immutable original request retained by a native producer. */
+ async node(admission:CreationAdmissionV2,call:Pick<Call,"request"|"capability">,signal:AbortSignal){await this.assertOriginal(admission);const value=await this.read(call,signal);if(!value||value.task_id!==admission.task_id||value.operation_id!==admission.operation_id||value.admission_digest!==admission.identity_digest||value.input_digest!==admission.input_digest||value.snapshot_digest!==admission.provider_snapshot?.digest||value.capability!==call.capability||digest(value.request)!==digest(call.request))throw Error("production_request_missing");return value.node;}
+ async findNode(admission:CreationAdmissionV2,nodeId:string,capability:string,signal:AbortSignal){await this.assertOriginal(admission);const records=(await this.options.artifacts.list(admission.task_id)).filter(row=>row.path.startsWith("production/requests/"));if(records.length>512)throw Error("production_request_capacity");const found=[];for(const row of records){if(row.kind!=="production-request"||row.size>1_000_000)throw Error("production_request_record");const bytes=this.options.artifacts.getVerified?await this.options.artifacts.getVerified(row):await this.options.artifacts.get(admission.task_id,row.path);if(!bytes||bytes.length!==row.size||createHash("sha256").update(bytes).digest("hex")!==row.sha256)throw Error("production_request_digest");const value=recordSchema.parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)));if(value.node.node_id!==nodeId||value.capability!==capability)continue;await this.node(admission,value,signal);if(this.path(value).path!==row.path)throw Error("production_request_record");found.push(value);}if(found.length!==1)throw Error("production_request_original_node");return found[0]!;}
  /** Resolve only a retained request matching the original operation's sole unresolved accounted call. */
  async request(admission:CreationAdmissionV2,state:CreationStateV2,mode:"live"|"recovery",active:VideoGenerationRequest|undefined,signal:AbortSignal){
   await this.assertOriginal(admission);signal.throwIfAborted();const fail=():never=>{throw Error("production_recovery_original_request");};

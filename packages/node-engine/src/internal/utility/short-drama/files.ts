@@ -40,7 +40,7 @@ export class NativeProductionFiles {
   if(existing.length){if(existing.length!==1||existing[0]!.kind!=="production-media-binding"||existing[0]!.sha256!==productionBytesDigest(bytes)||existing[0]!.size!==bytes.length)throw Error("production_artifact_binding_conflict");return;}
   signal.throwIfAborted();await this.options.admit();await this.options.artifacts.put({task_id:this.task_id,path,kind:"production-media-binding",bytes,admit:()=>this.options.admit()});
  }
- async putArtifact(bytes:Uint8Array,kind:ArtifactRef["kind"],extension:"png"|"wav"|"mp4",signal:AbortSignal){
+ async putArtifact(bytes:Uint8Array,kind:ArtifactRef["kind"],extension:"png"|"jpg"|"webp"|"wav"|"mp3"|"mp4",signal:AbortSignal){
   signal.throwIfAborted();if(bytes.buffer instanceof SharedArrayBuffer||bytes.length<1||bytes.length>512*1024*1024)throw Error("production_artifact_limit");const digest=productionBytesDigest(bytes),path=`production/media/${digest}.${extension}`;
   await this.options.admit();const rows=(await this.options.artifacts.list(this.task_id)).filter(row=>row.path===path);let record:ArtifactRecord;
   if(rows.length){if(rows.length!==1||rows[0]!.kind!==kind||rows[0]!.sha256!==digest||rows[0]!.size!==bytes.length)throw Error("production_artifact_conflict");record=rows[0]!;}else record=await this.options.artifacts.put({task_id:this.task_id,path,kind,bytes,admit:()=>this.options.admit()});

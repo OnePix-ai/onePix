@@ -1,5 +1,6 @@
 import {FileProducerCheckpointStore} from "@onepix/persistence";
 import {DesktopProducerCheckpointStore} from "../../../../packages/node-engine/src/internal/utility/composition/producer-checkpoint-store.js";
+import {verifyNativeVoiceRevision} from "./native-voice-revision-fixture.js";
 import {verifyNativeCaptionRevision} from "./native-caption-revision-fixture.js";
 import {appendFile,writeFile} from "node:fs/promises";
 import {resolve,join} from "node:path";
@@ -22,5 +23,6 @@ it.skipIf(!process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE||!process.env.ONEPIX_
   expect(pcm.length/4).toBeGreaterThanOrEqual(276*1600);expect(amplitude(220,3)).toBeGreaterThan(0.01);expect(amplitude(330,6)).toBeGreaterThan(0.01);expect(amplitude(880,3)).toBeLessThan(amplitude(220,3)/20);expect(amplitude(880,6)).toBeLessThan(amplitude(330,6)/20);expect(amplitude(880,0.5)).toBeLessThan(0.001);
   const assessment=JSON.parse(new TextDecoder().decode((await f.resources.resolve(result.output.assessment,new AbortController().signal)).bytes));expect(assessment.human.status).toBe("not-assessed");expect(assessment.perceptual.status).toBe("not-assessed");
   await verifyNativeCaptionRevision(f);
- }finally{await f.close();}
-},600_000);
+  await verifyNativeVoiceRevision(f);
+ }catch(error){await writeFile(resolve(".superpowers/sdd/2026-10-20-short-drama-implementation/task-10-media-failure.json"),JSON.stringify({name:error instanceof Error?error.name:typeof error,message:error instanceof Error?error.message:String(error),...(error&&typeof error==="object"&&"diagnostic"in error?{diagnostic:error.diagnostic}:{})},(_key,value)=>typeof value==="string"&&value.length>12000?value.slice(-12000):value,2));throw error;}finally{await f.close();}
+},1_200_000);

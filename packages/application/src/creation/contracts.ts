@@ -64,11 +64,12 @@ const preparationFields = {
   estimated_cost: creationOperationCostSchema
 };
 export const creationProviderCallSchema=z.object({
+  production_revision:z.object({attempt_id:z.string().regex(/^[a-f0-9]{64}$/u),node_id:identifier}).strict().optional(),
  id:identifier,provider_task_id:taskIdSchema,capability:preparationFields.capability,request_digest:z.string().regex(/^[a-f0-9]{64}$/u),provider_snapshot_digest:z.string().regex(/^[a-f0-9]{64}$/u),estimated_cost:creationOperationCostSchema,
  status:z.enum(["dispatched","succeeded","failed","unknown"]),created_at:timestamp,updated_at:timestamp,result_ref:resourceRefSchema.optional(),actual_cost_microunits:revision.optional(),
 }).strict().refine(v=>(v.status!=="succeeded"||!!v.result_ref)&&(!v.result_ref||v.result_ref.task_id===v.provider_task_id),"provider_result_task_mismatch");
 export type CreationProviderCallV1=z.infer<typeof creationProviderCallSchema>;
-export const creationProviderCallInputSchema=z.object(creationProviderCallSchema.shape).pick({provider_task_id:true,capability:true,request_digest:true,provider_snapshot_digest:true,estimated_cost:true}).extend({task_session_id:taskSessionIdSchema,operation_id:identifier,call_id:identifier}).strict();
+export const creationProviderCallInputSchema=z.object(creationProviderCallSchema.shape).pick({provider_task_id:true,capability:true,request_digest:true,provider_snapshot_digest:true,estimated_cost:true,production_revision:true}).extend({task_session_id:taskSessionIdSchema,operation_id:identifier,call_id:identifier}).strict();
 export const creationProviderCallSettlementSchema=z.object({task_session_id:taskSessionIdSchema,operation_id:identifier,call_id:identifier,request_digest:z.string().regex(/^[a-f0-9]{64}$/u),status:z.enum(["succeeded","failed","unknown"]),result_ref:resourceRefSchema.optional(),actual_cost_microunits:revision.optional()}).strict();
 export const creationOperationSchema = z.object({
   id: identifier,

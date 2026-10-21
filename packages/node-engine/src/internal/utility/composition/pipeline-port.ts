@@ -14,6 +14,7 @@ import type { DesktopCompositionPreparation } from "./preparation.js";
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
 type Request = Parameters<CreationCompositionPipelinePort["admit"]>[0];
 export interface DesktopCreationCompositionPipelinePortOptions {
+  readonly revision?:{prepare(admission:import("@onepix/agent-contracts").CreationAdmissionV2,signal:AbortSignal):Promise<void>};
   readonly preparation: DesktopCompositionPreparation;
   readonly initializer: DesktopCreationTaskInitializer;
   readonly tasks: Pick<TaskStore, "loadRun">;
@@ -46,6 +47,7 @@ export class DesktopCreationCompositionPipelinePort implements CreationCompositi
       work: { kind: "existing", revision: parent.document.revision }, variant: preparation.variant, styles: preparation.styles, origins: preparation.origins });
     if (existing && !await options.composition.store.get(preparation.id)) throw Error("composition_original_child_missing");
     const admission = await options.composition.admit(request, signal);
+    await options.revision?.prepare(parent,signal);
     signal.throwIfAborted();
     return { original, preparation, admission, input };
   }

@@ -218,6 +218,7 @@ export class CreationOperationService {
   /** Durable actual-call reservation. A saved unknown dispatch is never permission to replay. */
   async reserveProviderCall(raw:z.infer<typeof creationProviderCallInputSchema>):Promise<{dispatch:boolean;call:CreationProviderCallV1}>{
     const input=parse(creationProviderCallInputSchema,raw),state=await this.state(input.task_session_id),op=this.operation(state,input.operation_id);
+    if(input.production_revision)throw new CreationSessionError("AUTHORIZATION_DENIED");
     const prior=op.provider_calls?.find(call=>call.id===input.call_id);
     const {task_session_id:_session,operation_id:_operation,call_id,...identity}=input;
     if(prior){
@@ -246,6 +247,19 @@ export class CreationOperationService {
     const now=this.clock.now().toISOString(),call:CreationProviderCallV1={id:call_id,...identity,status:"dispatched",created_at:now,updated_at:now};
     op.provider_calls=[...(op.provider_calls??[]),call];await assertBudget(state,grant);
     await this.commit(state,op);return {dispatch:true,call};
+  }
+  /** Host-only original repair reservation. Terminal production remains terminal; its original allowance records the new actual call. */
+  async reserveProductionRevisionCall(raw:z.infer<typeof creationProviderCallInputSchema>,verify:(state:CreationStateV2,operation:CreationOperationV1,attempt:NonNullable<CreationStateV2["production_revision_attempts"]>[number],mode:"dispatch"|"recovery")=>Promise<void>):Promise<{dispatch:boolean;call:CreationProviderCallV1}>{
+    const input=parse(creationProviderCallInputSchema,raw),state=await this.state(input.task_session_id),op=this.operation(state,input.operation_id),binding=input.production_revision,attempt=binding&&state.production_revision_attempts?.find(row=>row.id===binding.attempt_id),effect=attempt?.scope.effect;
+    if(!binding||!attempt||!effect||effect.task_id!==input.provider_task_id||effect.operation_id!==attempt.request.operation_id||attempt.scope.root_task_id!==op.provider_receipt||attempt.scope.work_id!==state.document.id||attempt.scope.parent_allowance_id!==state.parent_allowance?.owner_id||attempt.scope.paid_rounds_granted!==1||attempt.request.kind!=="voice"||!attempt.scope.media_nodes.includes(binding.node_id)||!op.dispatched_at||op.status!=="succeeded"||op.cancel_requested_at)throw new CreationSessionError("AUTHORIZATION_DENIED");
+    const reservation=state.production_repair_usage?.attempts.find(row=>row.operation_id===attempt.request.operation_id);
+    if(!reservation||reservation.kind!=="paid"||reservation.input_digest!==attempt.request_digest||canonicalCreationValue(reservation.media_nodes)!==canonicalCreationValue(attempt.scope.media_nodes))throw new CreationSessionError("AUTHORIZATION_DENIED");
+    const prior=op.provider_calls?.find(row=>row.id===input.call_id),{task_session_id:_session,operation_id:_operation,call_id,...identity}=input;
+    await verify(state,op,attempt,prior?"recovery":"dispatch");
+    if(prior){const {id:_id,status:_status,created_at:_created,updated_at:_updated,result_ref:_result,actual_cost_microunits:_cost,...saved}=prior;if(canonicalCreationValue(saved)!==canonicalCreationValue(identity))throw new CreationSessionError("OPERATION_ID_REUSED");if(prior.status==="succeeded"&&prior.result_ref)return{dispatch:false,call:prior};throw Error("creation_provider_outcome_unknown");}
+    if(!["reserved","unknown"].includes(attempt.status)||state.operations.some(row=>row.provider_calls?.some(call=>call.production_revision?.attempt_id===binding.attempt_id&&call.production_revision.node_id===binding.node_id)))throw new CreationSessionError("AUTHORIZATION_DENIED");
+    const grant={...op.authorization,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),capabilities:[op.capability]};if(input.estimated_cost.kind==="unknown"&&(grant.cost_policy?.kind==="bounded"||state.parent_allowance?.cost_policy?.kind==="bounded"))throw new CreationSessionError("BUDGET_EXCEEDED");
+    const now=this.clock.now().toISOString(),call:CreationProviderCallV1={id:call_id,...identity,status:"dispatched",created_at:now,updated_at:now};op.provider_calls=[...(op.provider_calls??[]),call];await assertBudget(state,grant);await this.commit(state,op);return{dispatch:true,call};
   }
   /** Authorizes observation of an existing accepted job, never another submit/reservation. */
   async authorizeProviderCallRecovery(raw:z.infer<typeof creationProviderCallInputSchema>, verify:(state:CreationStateV2,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>):Promise<CreationProviderCallV1>{

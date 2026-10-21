@@ -21,3 +21,8 @@ it("rejects a definition body relabelled under another asset identity even when 
  const {json}=await import("./production-snapshot-fixture.js"),f=productionFixture(),input=f.referenceInput(),row=input.packages[0]!;row.definition.asset_id="different_person";row.package.definition=json(row.definition);const identity={...row.package.view_set.definition,digest:row.package.definition.digest};row.package.view_set.definition=identity;row.package.view_set.views.forEach(view=>view.definition=identity);row.reference=json(row.package);input.instances[0]!.definition=identity;const {digest}=await import("./production-snapshot-fixture.js");input.instances[0]!.view_set.digest=digest(row.package.view_set);
  await expect(compileProductionReferences(input)).rejects.toThrow("production_reference_definition_identity");
 });
+it('keeps custody hashes out of actual storyboard prompts while retaining them in the reference proof',async()=>{
+ const f=productionFixture(),input=f.referenceInput(),projection=await compileProductionReferences(input);
+ expect(projection.prompt).not.toContain(input.layout!.scene.view_set.digest);expect(projection.prompt).not.toContain(input.performance!.layout.digest);expect(projection.prompt).not.toContain(input.performance!.views[0]!.view_id);expect(projection.bindings[0]!.view_id).toBe(input.performance!.views[0]!.view_id);
+ expect(projection.prompt).toContain(input.performance!.action);expect(projection.prompt).toContain(input.layout!.lighting);
+});

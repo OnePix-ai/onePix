@@ -412,3 +412,6 @@ export {seriesConsumptionSchema,deriveSeriesImpact,type SeriesImpactInputV1,type
 export {seriesAssessmentSchema,assessSeriesDelivery,seriesEpisodeSelectionDigest,type SeriesAssessmentInputV1,type SeriesAssessmentV1,type SeriesAssessmentPorts} from "./series/assessment-service.js";
 
 export {PipelineStepPause} from "./pipeline-step-pause.js";
+
+export {ProductionRevisionService} from "./creation/production-revision.js";
+export {productionRevisionRequestSchema,productionRevisionAttemptSchema,productionRevisionScopeSchema,type ProductionRevisionRequestV1,type ProductionRevisionAttemptV1,type ProductionRevisionScopeV1} from "./creation/production-revision-contracts.js";

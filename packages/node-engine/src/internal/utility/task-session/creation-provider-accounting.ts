@@ -18,7 +18,7 @@ import type {ArtifactStore} from "@onepix/application";
 import type {StandardArtifactManifestRegistry} from "../standard/media-service.js";
 import {speechArtifactRecordCandidates} from "../speech/artifact-record.js";
 export interface CreationProductionRequestAuthority {verifyRequest(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;}
-export interface CreationProviderAccountingOptions {series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve">;entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
+export interface CreationProviderAccountingOptions {revisions?:{resolve:import("../short-drama/voice-revision.js").NativeVoiceRevisions["accounting"]};series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve">;entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const requestOwner=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256),selection:z.object({profile_id:z.string(),provider_id:z.string(),model_id:z.string(),workflow_id:z.string().optional()}).strict()});
@@ -83,6 +83,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    owner=parent;
   }
   if(admission.series_parent)owner=await options.series!.resolve(admission,signal);
+  const revision=["image","speech","video"].includes(input.capability)?await options.revisions?.resolve(admission,{capability:input.capability as "image"|"speech"|"video",request:input.request},signal):undefined;if(revision)owner=revision.owner;
   const identity={provider_task_id:run.task_id,capability:input.capability,request_digest:hash(input.request),provider_snapshot_digest:snapshotDigest,estimated_cost:{kind:"unknown" as const}};
   const callId=`provider_${hash({task_id:run.task_id,capability:input.capability,correlation_id:request.correlation_id}).slice(0,48)}`;
   const validateCurrentAuthority=async(owner:CreationAdmissionV2,live:boolean)=>{
@@ -125,7 +126,8 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   };
   const authority=async(live:boolean)=>{
    signal.throwIfAborted();
-   for(const checked of owner===admission?[owner]:[admission,owner])await validateCurrentAuthority(checked,live);
+   for(const checked of owner===admission?[owner]:[admission,owner])await validateCurrentAuthority(checked,revision&&checked===owner?false:live);
+   if(revision)await revision.verify();
    const state=await entry.sessions.get(owner.task_session_id),operation=state!.operations.find(value=>value.id===owner.operation_id)!;
    if(live&&owner!==admission&&!admission.series_parent){
     const childState=await entry.sessions.get(admission.task_session_id),childAllowance=childState?.parent_allowance;
@@ -138,7 +140,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   const originalCall=(await entry.sessions.get(owner.task_session_id))?.operations.find(value=>value.id===owner.operation_id)?.provider_calls?.find(call=>call.id===callId);
   await authority(originalCall===undefined);
   const service=new CreationOperationService({admission:entry.recoveryAdmission(),verifyProviderPhase:async(state,operation)=>{if(operation.id!==owner.operation_id||!entry.dependencies.productionPhase)throw Error("creation_provider_phase_authority_missing");return entry.dependencies.productionPhase.verify(owner,state,"live",signal);},store:entry.sessions.store,clock:entry.dependencies.clock,authorization:{resolve:async()=>authority(true)},port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_provider_outer_submit_forbidden");},lookup:async()=>({status:"unknown"})}});
-  const callInput={task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,...identity};
+  const callInput={task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,...identity,...(revision?{production_revision:revision.binding}:{})};
   let recovered:AcceptedVideoRecovery|undefined;
   if(input.capability==="video"&&originalCall?.status==="unknown"&&options.recovery){
    if(admission.batch_parent||admission.batch_budget_owner)throw Error("creation_accepted_video_recovery_denied");
@@ -155,7 +157,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    await entry.reserveModelCall({task_session_id:root.task_session_id,call_id:callId,kind:"batch_provider",request_digest:identity.request_digest,model_digest:snapshotDigest,estimated_cost:identity.estimated_cost},root,admission.budget);
   }
   let reservation:Awaited<ReturnType<typeof service.reserveProviderCall>>|undefined;
-  for(let attempt=0;attempt<8;attempt++)try{reservation=await service.reserveProviderCall(callInput);break;}catch(error){if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}
+  for(let attempt=0;attempt<8;attempt++)try{reservation=revision?await service.reserveProductionRevisionCall(callInput,async()=>{await revision.verify();await authority(true);}):await service.reserveProviderCall(callInput);break;}catch(error){if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}
   if(!reservation)throw Error("creation_provider_reservation_conflict");
   if(!reservation.dispatch){
    const saved=await options.resources.resolve(reservation.call.result_ref!,signal),proof=resultSchema.parse(JSON.parse(new TextDecoder().decode(saved.bytes)));

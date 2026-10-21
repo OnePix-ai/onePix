@@ -31,6 +31,7 @@ import { DesktopCreationCompositionPipelinePort } from "./pipeline-port.js";
 import { DesktopCompositionPreparation } from "./preparation.js";
 
 export interface DesktopCompositionHostOptions {
+  readonly revision?:import("./pipeline-port.js").DesktopCreationCompositionPipelinePortOptions["revision"];
   readonly dramaFinal?:Pick<import("../short-drama/final-sources.js").NativeDramaFinalSources,"read">;
   readonly dramaPreparation?:Pick<import("../short-drama/phase-sources.js").NativeDramaPhaseSources,"read">;
   readonly manualMetadata?:Pick<import("@onepix/application").TaskSessionStore,"get">;
@@ -117,7 +118,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   });
   const execution = { store: new FileCompositionExecutionStore(options.root), artifacts: options.artifacts, resources: options.resources, runtime: options.runtime, utilityRoot: options.utilityRoot };
   const pipeline = new DesktopCreationCompositionPipelinePort({
-    preparation, initializer: new DesktopCreationTaskInitializer({ root: options.root, tasksRoot: options.tasksRoot }),
+    ...(options.revision?{revision:options.revision}:{}),preparation, initializer: new DesktopCreationTaskInitializer({ root: options.root, tasksRoot: options.tasksRoot }),
     tasks: options.tasks, composition, owner, sources, scene, execution, clock: options.clock,
   });
   // The completed verifier calls only verifyPublished. Keep a genuine original authority on
