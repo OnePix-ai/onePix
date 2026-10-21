@@ -10,11 +10,11 @@ import { AgentCommandRegistry, CreationRunner } from "@onepix/agent-execution";
 import { CreationOperationService } from "@onepix/application";
 import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it as originalIt, vi } from "vitest";
 import { deleteAgentRecord } from "../../../../packages/persistence/src/agent-record-file.js";
-import { FileTaskSessionStore, FileCreationIntentStore } from "@onepix/persistence";
+import { FileTaskSessionStore, FileCreationIntentStore, FsHistoryDeletion, FsTaskStore } from "@onepix/persistence";
 import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
 import * as adapter from "../../src/utility/task-session/creation-service.js";
 const roots: string[] = [];
@@ -473,6 +473,50 @@ async function nativeQualityReadFixture() {
  const service=f.service();service.dependencies.ownership=owner;
  return {f,id,owner,service};
 }
+
+it.each(["absent","incomplete","already-deleted"] as const)("task session deletion skips earlier attempts without a saved run (%s)",async mode=>{
+ const {f,id}=await priorGenerationFixture(),service=f.service(),tasksRoot=join(f.root,"tasks");
+ const earlier=`task_${"e".repeat(26)}` as const,last=`task_${"f".repeat(26)}` as const,store=new FsTaskStore(tasksRoot);
+ await mkdir(tasksRoot,{recursive:true});
+ const saveRun=(task_id:typeof earlier|typeof last)=>store.saveRun({schema_version:1,task_id,pipeline_id:"standard",pipeline_version:"1.0.0",provider_invocation_scope:"direct",status:"failed",created_at:f.now,updated_at:f.now});
+ if(mode==="incomplete"){
+  await mkdir(join(tasksRoot,earlier));await writeFile(join(tasksRoot,earlier,"keep.mp4"),"preserve incomplete attempt media");
+ }else if(mode==="already-deleted"){
+  await saveRun(earlier);await new FsHistoryDeletion(tasksRoot).delete(earlier,new AbortController().signal);
+ }
+ await saveRun(last);
+ const metadata=(await f.metadata.get(id))!;
+ expect(await f.metadata.save({...metadata,phase:"running",run_task_ids:[earlier,last],revision:metadata.revision+1},metadata.revision)).toBe(true);
+ f.dependencies.tasks.loadRun=task=>store.loadRun(task);
+ const deletion=new FsHistoryDeletion(tasksRoot),remove=vi.fn(async(task:import("@onepix/domain").TaskId,signal:AbortSignal)=>{await deletion.delete(task,signal);});
+ service.dependencies.histories={delete:remove};
+ await expect(service.delete({schema_version:1,task_session_id:id,expected_revision:metadata.revision+1})).resolves.toEqual({removed:true,task_session_id:id});
+ expect(remove.mock.calls.map(([task])=>task)).toEqual([last]);
+ expect(await f.metadata.get(id)).toBeUndefined();
+ await expect(readFile(join(tasksRoot,last,"run.json"))).rejects.toMatchObject({code:"ENOENT"});
+ if(mode==="incomplete")expect(await readFile(join(tasksRoot,earlier,"keep.mp4"),"utf8")).toBe("preserve incomplete attempt media");
+});
+
+it.each(["running","unknown"] as const)("task session deletion still rejects an active operation (%s)",async status=>{
+ const {f,id}=await priorGenerationFixture(),service=f.service(),state=(await f.entry.sessions.get(id))!;
+ state.operations[0]!.status=status;state.operations[0]!.outcome={status};
+ expect(await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision)).toBe(true);
+ const remove=vi.fn(async()=>{});service.dependencies.histories={delete:remove};
+ await expect(service.delete({schema_version:1,task_session_id:id,expected_revision:0})).rejects.toThrow("creation_operation_active");
+ expect(remove).not.toHaveBeenCalled();expect(await f.metadata.get(id)).toBeDefined();
+});
+
+it("task session deletion keeps a nonterminal persisted run protected after missing attempts",async()=>{
+ const {f,id}=await priorGenerationFixture(),service=f.service(),tasksRoot=join(f.root,"tasks"),store=new FsTaskStore(tasksRoot);
+ const earlier=`task_${"e".repeat(26)}` as const,last=`task_${"f".repeat(26)}` as const;
+ await store.saveRun({schema_version:1,task_id:last,pipeline_id:"standard",pipeline_version:"1.0.0",provider_invocation_scope:"direct",status:"running",created_at:f.now,updated_at:f.now});
+ const metadata=(await f.metadata.get(id))!;expect(await f.metadata.save({...metadata,run_task_ids:[earlier,last],revision:1},0)).toBe(true);
+ f.dependencies.tasks.loadRun=task=>store.loadRun(task);
+ const deletion=new FsHistoryDeletion(tasksRoot),remove=vi.fn(async(task:import("@onepix/domain").TaskId,signal:AbortSignal)=>{await deletion.delete(task,signal);});service.dependencies.histories={delete:remove};
+ await expect(service.delete({schema_version:1,task_session_id:id,expected_revision:1})).rejects.toMatchObject({code:"STORAGE_FAILED"});
+ expect(remove.mock.calls.map(([task])=>task)).toEqual([last]);
+ expect(await f.metadata.get(id)).toBeDefined();expect((await store.loadRun(last))?.status).toBe("running");
+});
 
 it.each(["detail","list","delete-and-list"] as const)("reads saved task quality inside its native lifetime (%s)",async mode=>{
  const {f,id,owner,service}=await nativeQualityReadFixture();

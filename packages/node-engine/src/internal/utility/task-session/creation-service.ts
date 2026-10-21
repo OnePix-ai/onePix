@@ -1328,7 +1328,13 @@ export class CreationTaskSessionService {
     if (current.revision !== request.expected_revision) throw conflict();
     const state = await this.dependencies.entry.sessions.get(request.task_session_id);
     if (state?.operations.some(op => ["prepared", "dispatched", "running", "unknown"].includes(op.status))) throw Error("creation_operation_active");
-    for (const taskId of current.run_task_ids) await this.dependencies.histories?.delete(taskId, signal ?? new AbortController().signal);
+    for (const taskId of current.run_task_ids) {
+      signal?.throwIfAborted();
+      // Failed predispatch attempts and already removed histories may have no
+      // saved run. Remove their session references without deleting partial files.
+      if (!(await this.dependencies.entry.dependencies.tasks.loadRun(taskId))) continue;
+      await this.dependencies.histories?.delete(taskId, signal ?? new AbortController().signal);
+    }
     if (!(await this.dependencies.metadata.remove(current.task_session_id, current.revision))) throw conflict();
     return {
       removed: true,
