@@ -344,3 +344,7 @@ export {productionAssessmentSchema,productionAssessmentSubjectSchema,productionH
 
 export {shortDramaPipelineStages} from "./pipeline.js";
 export {seriesManifestSchema,seriesBibleSchema,episodeOutlineSchema,storyValueSchema,storyTimeSchema,storyEvidenceSchema,storyStateContentSchema,storyStateSnapshotSchema,storyRequirementSchema,storyChangeSchema,storyStateCommitSchema,type SeriesManifestV1,type SeriesBibleV1,type EpisodeOutlineV1,type StoryStateSnapshotV1,type StoryStateCommitV1} from "./series.js";
+export {episodeContextPackSchema,type EpisodeContextPackV1} from "./series.js";
+export {episodeInputSnapshotSchema,type EpisodeInputSnapshotV1} from "./series.js";
+
+export {seriesScriptProposalSchema} from "./series.js";

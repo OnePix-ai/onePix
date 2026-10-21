@@ -57,3 +57,4 @@ export {
   OpenAiAgentsCreationAdapter,
   type OpenAiAgentsCreationAdapterConfig,
 } from "./creation-adapter.js";
+export {BoundedSeriesScriptAdapter} from "./series-script-adapter.js";

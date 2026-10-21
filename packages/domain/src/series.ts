@@ -1,7 +1,10 @@
 import {z} from "zod";
+import {screenplaySchema} from "./screenplay.js";
 import {productionIdSchema as id,productionRevisionRefSchema} from "./production-assets.js";
 import {sha256Schema,resourceRefSchema} from "./media-ref.js";
 import {projectIdSchema} from "./project-workspace.js";
+import {productionVoiceSchema} from "./production-assets.js";
+import {resourceRevisionRefSchema} from "./resources.js";
 import {assetVersionRefSchema} from "./asset-version.js";
 const revision=z.number().int().safe().nonnegative(),text=z.string().min(1).max(4096);
 const unique=(rows:readonly string[])=>new Set(rows).size===rows.length;
@@ -30,5 +33,11 @@ export const storyChangeSchema=z.discriminatedUnion("kind",[
 ]);
 export const storyStateCommitSchema=z.object({schema_version:z.literal(1),series_id:id,episode_id:id,input_state_digest:sha256Schema,screenplay:productionRevisionRefSchema,requires:z.array(storyRequirementSchema).max(128),changes:z.array(storyChangeSchema).max(256),output_state:storyStateSnapshotSchema,digest:sha256Schema}).strict();
 export type StoryStateCommitV1=z.infer<typeof storyStateCommitSchema>;
-export const episodeOutlineSchema=z.object({schema_version:z.literal(1),series_id:id,episode_id:id,revision,objective:text,beats:z.array(text).max(32),required_facts:z.array(id).max(128),forbidden_reveals:z.array(id).max(128),predecessor_episode_id:id.optional(),input_state_digest:sha256Schema}).strict().refine(value=>unique(value.required_facts)&&unique(value.forbidden_reveals)&&value.predecessor_episode_id!==value.episode_id&&!value.required_facts.some(key=>value.forbidden_reveals.includes(key)),"series_outline_conflict");
+export const episodeOutlineSchema=z.object({schema_version:z.literal(1),series_id:id,episode_id:id,revision,objective:text,beats:z.array(text).max(32),required_facts:z.array(id).max(128),expected_changes:z.array(storyRequirementSchema).max(128).default([]),forbidden_reveals:z.array(id).max(128),predecessor_episode_id:id.optional(),input_state_digest:sha256Schema}).strict().refine(value=>unique(value.required_facts)&&unique(value.forbidden_reveals)&&value.predecessor_episode_id!==value.episode_id&&!value.required_facts.some(key=>value.forbidden_reveals.includes(key)),"series_outline_conflict");
 export type EpisodeOutlineV1=z.infer<typeof episodeOutlineSchema>;
+export const episodeContextPackSchema=z.object({schema_version:z.literal(1),series_id:id,episode_id:id,input_state_digest:sha256Schema,max_input_bytes:z.number().int().min(1024).max(65536),body:z.string().max(65536),body_digest:sha256Schema,dependencies:z.array(z.object({kind:z.enum(["bible","outline","state","entity","rule","source-span"]),id,digest:sha256Schema}).strict()).max(512),digest:sha256Schema}).strict();
+export type EpisodeContextPackV1=z.infer<typeof episodeContextPackSchema>;
+export const episodeInputSnapshotSchema=z.object({schema_version:z.literal(1),series_id:id,episode_id:id,context:resourceRefSchema,context_digest:sha256Schema,screenplay:productionRevisionRefSchema,screenplay_reference:resourceRefSchema,state_commit:resourceRefSchema,state_commit_digest:sha256Schema,input_state_digest:sha256Schema,output_state_digest:sha256Schema,entity_bindings:z.array(z.object({entity_id:id,instance_id:id,role_id:id.optional()}).strict()).max(128),assets:z.array(z.object({entity_id:id,version:assetVersionRefSchema,adoption:resourceRefSchema}).strict()).max(128),voices:z.array(z.object({role_id:id,voice:productionVoiceSchema}).strict()).max(64),styles:z.array(resourceRevisionRefSchema).max(32),provider_snapshot_digest:sha256Schema,digest:sha256Schema}).strict().refine(value=>unique(value.entity_bindings.map(row=>row.entity_id))&&unique(value.entity_bindings.map(row=>row.instance_id))&&unique(value.entity_bindings.flatMap(row=>row.role_id?[row.role_id]:[]))&&unique(value.assets.map(row=>row.entity_id))&&unique(value.voices.map(row=>row.role_id)),"series_episode_duplicate_binding");
+export type EpisodeInputSnapshotV1=z.infer<typeof episodeInputSnapshotSchema>;
+
+export const seriesScriptProposalSchema=z.object({screenplay:screenplaySchema,requires:z.array(storyRequirementSchema).max(128),changes:z.array(storyChangeSchema).max(256)}).strict();

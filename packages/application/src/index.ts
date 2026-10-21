@@ -396,3 +396,5 @@ export {resolveCaptionRecipeOverrides} from "./creation/caption-recipe-style.js"
 export {CreationPipelineStageReviewService} from "./creation/pipeline-stage-review.js";
 export {creationPipelineStageReviewSchema,type CreationPipelineStageReview} from "./creation/pipeline-stage-review-contracts.js";
 export {applyStoryState,createStoryStateSnapshot,type ApplyStoryStateInputV1} from "./series/index.js";
+export {compileEpisodeContext,verifyEpisodeContext,episodeContextInputSchema,type EpisodeContextInputV1} from "./series/index.js";
+export {sealEpisodeInput,type EpisodeInputSealInputV1} from "./series/index.js";

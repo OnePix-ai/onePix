@@ -333,3 +333,4 @@ export { phaseFeedbackBindingSchema,phaseFeedbackDecisionSchema,phaseFeedbackSlo
 export { creationOutputDiagnosticSchema, creationOutputFeedbackSchema, creationOutputRepairSchema, type CreationOutputDiagnostic, type CreationOutputFeedback, type CreationOutputRepair } from "./creation-output-feedback.js";
 
 export {assetWorkspaceCommandSchema,assetWorkspaceAdmissionSchema,type AssetWorkspaceCommandV1,type AssetWorkspaceAdmissionV1} from "./workspace.js";
+export {seriesScriptModelInputSchema,seriesScriptModelResultSchema,type SeriesScriptModelInputV1,type SeriesScriptModelResultV1} from "./series-script.js";
