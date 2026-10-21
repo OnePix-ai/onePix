@@ -654,6 +654,7 @@ describe("ipcContract", () => {
       workspaceGrantUpdate: "workspace-grant:update",
       workspaceFilesChanged: "workspace-files:changed",
       taskSessionCreationBudgetExpand: "task-session:creation-budget-expand",
+      taskSessionCreationAssessment: "task-session:creation-assessment",
       taskSessionCreationNewIntent: "task-session:creation-new-intent",
       taskSessionCreationPolicy: "task-session:creation-policy",
       taskSessionCreationContinue: "task-session:creation-continue",

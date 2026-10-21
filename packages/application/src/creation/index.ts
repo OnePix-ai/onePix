@@ -119,3 +119,5 @@ export {creationPipelineStageReviewSchema,type CreationPipelineStageReview} from
 
 export {ProductionRevisionService} from "./production-revision.js";
 export {productionRevisionRequestSchema,productionRevisionAttemptSchema,productionRevisionScopeSchema,type ProductionRevisionRequestV1,type ProductionRevisionAttemptV1,type ProductionRevisionScopeV1} from "./production-revision-contracts.js";
+
+export {synchronizeWordingCaptions,screenplayWordingChangesSchema,reviseScreenplayWording,changedScreenplayUtterances,type ScreenplayWordingChanges} from "./screenplay-wording.js";

@@ -1,3 +1,4 @@
+import {AssetProjectReads} from "./AssetProjectReads.js";
 import { DEFAULT_CREATION_ANALYSIS_LIMITS } from "@onepix/domain";
 import { TaskCreationControls } from "./TaskCreationControls.js";
 import { taskResearchAuthorization } from "./task-research-authorization.js";
@@ -22,7 +23,7 @@ import {
   newTaskSessionOperationId,
 } from "./task-session-identities.js";
 
-type ComposerApi = Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"searchConnectors">>;
+type ComposerApi = Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"searchConnectors"|"project">>;
 
 interface PendingAttempt {
   readonly composition: TaskAgentCompositionV1;
@@ -63,6 +64,7 @@ export function NewAgentTaskComposer({
   const taskConfiguration=useTaskConfiguration();
   const [mode,setMode]=useState<"plan_review"|"interactive"|"direct">("plan_review");
   const [publishGlobalAssets,setPublishGlobalAssets]=useState(false);
+  const [readProjectIds,setReadProjectIds]=useState<import("@onepix/domain").ProjectId[]>([]);
   const [understandMaterials,setUnderstandMaterials]=useState(true);
   const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);
@@ -94,7 +96,7 @@ export function NewAgentTaskComposer({
       attempt = pendingAttempt ?? {
       composition,
       ...(researchAuthorization ? {researchAuthorization} : {}),
-      creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:publishGlobalAssets},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose","asset-preparation","short-drama","series-production",...(understandMaterials?["asset.analysis" as const]:[])],...(understandMaterials?{analysis:{schema_version:1 as const,modes:["vision" as const,"transcription" as const,"document" as const,"video" as const],limits:DEFAULT_CREATION_ANALYSIS_LIMITS}}:{}),budget:{max_calls:budget.max_calls,cost_policy:budget.cost_policy}},
+      creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:publishGlobalAssets,read_project_ids:readProjectIds},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose","asset-preparation","short-drama","series-production",...(understandMaterials?["asset.analysis" as const]:[])],...(understandMaterials?{analysis:{schema_version:1 as const,modes:["vision" as const,"transcription" as const,"document" as const,"video" as const],limits:DEFAULT_CREATION_ANALYSIS_LIMITS}}:{}),budget:{max_calls:budget.max_calls,cost_policy:budget.cost_policy}},
       createIdempotencyKey: newTaskSessionOperationId(),
       displayTitle: workspace.display_title,
       message: text,
@@ -218,6 +220,7 @@ export function NewAgentTaskComposer({
       </div>
       <div className="agent-planning-actions">
         <div className="agent-composer-toolbar">
+          <AssetProjectReads api={api.project} currentProject={workspace.project_id} selected={readProjectIds} disabled={settingsLocked} onChange={setReadProjectIds}/>
           <TaskCreationControls publishGlobalAssets={publishGlobalAssets} onGlobalAssetPublicationChange={setPublishGlobalAssets} mode={mode} understand={understandMaterials} research={researchEnabled} disabled={settingsLocked} onModeChange={setMode} onUnderstandChange={setUnderstandMaterials} onResearchChange={setResearchEnabled}/>
           <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}/>
         </div>

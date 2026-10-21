@@ -10,6 +10,8 @@ import {NativeSeriesHost} from "./series/host.js";
 import {createNativeAssetImageInspector} from "./assets/hydration-owner.js";
 import {NativeRetainedScreenplayReader} from "./short-drama/retained-screenplay.js";
 import {NativePreparedAssetPublication} from "./assets/prepared-publication.js";
+import {NativeAssetCommandFlows} from "./assets/command-flows.js";
+import {createNativeAssetMediaInspector} from "./assets/media-inspector.js";
 import {AssetPublicationWorkspaceOwner} from "./assets/publication-owner.js";
 import {FileAssetAdoptionStore,FileAssetCatalogStore} from "@onepix/persistence";
 import {NativeProductionWorkView} from "./short-drama/work-view.js";
@@ -17,6 +19,7 @@ import {NativeDramaDeliveryOwner} from "./short-drama/delivery.js";
 import {NativeProducerStageReviews} from "./short-drama/stage-reviews.js";
 import {DialogueDrivingAudioProcessor} from "@onepix/media/node";
 import {createUtilityShortDramaTaskServiceFactory} from "./short-drama/services.js";
+import {NativeWordingRevisions} from "./short-drama/wording-revision.js";
 import {NativeVoiceRevisions} from "./short-drama/voice-revision.js";
 import {NativeDramaEvidenceReaders} from "./short-drama/evidence-readers.js";
 import {NativeProductionStyleOwner} from "./short-drama/style-owner.js";
@@ -447,7 +450,7 @@ const nativeFsGuardClient = new NativeFsGuardClient({
 const projectOutputPublisher:ProjectOutputPublisher = new ProjectOutputPublisher({
   globalRootIdentity:async()=>{const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("workspace_registration_unavailable");return registration.root_identity;},
   globalWorkspaceRoot: layout.workspaceRoot,
-  outputOwner: new WorkspacePublicationOwnerResolver({ root: agentRoot, tasksRoot,series:{resolve:(admission,workspace)=>seriesHost.publicationOwner(admission,workspace)},assets:new AssetPublicationWorkspaceOwner({store:assetPublications,workspaces:taskWorkspaceStore,verify:intent=>preparedAssetPublications.verifyIntent(intent)}) }),
+  outputOwner: new WorkspacePublicationOwnerResolver({ root: agentRoot, tasksRoot,series:{resolve:(admission,workspace)=>seriesHost.publicationOwner(admission,workspace)},assets:new AssetPublicationWorkspaceOwner({store:assetPublications,workspaces:taskWorkspaceStore,verify:intent=>intent.operation_id.startsWith("asset_command_")?assetCommandFlows.verifyIntent(intent):preparedAssetPublications.verifyIntent(intent)}) }),
   artifacts: artifactStore,
   intents: projectOutputIntentStore,
   nativeClient: nativeFsGuardClient,
@@ -884,6 +887,7 @@ const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory
   workflows: workflowCatalog,
 });
 const inspectAssetImage=createNativeAssetImageInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
+const assetCommandFlows=new NativeAssetCommandFlows({root:agentRoot,artifacts:artifactStore,resources:taskResourceStore,packages:assetPackages,workspaces:taskWorkspaceStore,clock,publisher:projectOutputPublisher,intents:projectOutputIntentStore,admit:(request,signal)=>{if(!creatorWorkspace.assetAdmission)throw Error("asset_admission_unavailable");return creatorWorkspace.assetAdmission(request,signal);},inspect:createNativeAssetMediaInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
 const productionCanvas=new ProductionCanvasNormalizer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
 const preparedAssetPublications:NativePreparedAssetPublication=new NativePreparedAssetPublication({entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,publications:assetPublications,catalog:new FileAssetCatalogStore(agentRoot),workspaces:taskWorkspaceStore,clock,publisher:projectOutputPublisher,intents:projectOutputIntentStore,packages:assetPackages,binding:async(admission,signal)=>{signal.throwIfAborted();if(admission.scope==="project"){const project=await projectRepository.get(admission.project_id!);if(!project?.root_identity)throw Error("asset_root_unbound");return{scope:{kind:"project",project_id:admission.project_id!},root_id:`root_${admission.project_id}`,identity:project.root_identity,revision:project.revision};}const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("asset_root_unbound");return{scope:{kind:"global"},root_id:"root_global",identity:registration.root_identity,revision:0};}});
 const productionAssessments=new NativeProductionAssessments({entry:()=>creationEntry});
@@ -896,7 +900,8 @@ const shortDramaOptions={reuse:{recover:(...args:Parameters<NativeVoiceRevisions
 const shortDramaTaskServices=createUtilityShortDramaTaskServiceFactory(shortDramaOptions);
 const dramaEvidence=new NativeDramaEvidenceReaders(shortDramaOptions);
 const seriesImpact=new NativeSeriesImpactOwner({reader:new NativeSeriesImpactReader({entry:()=>creationEntry,host:seriesHost,drama:dramaEvidence}),entry:()=>creationEntry,authorize:(root,signal)=>seriesHost.authorize(root,signal,"read")});
-const voiceRevisions=new NativeVoiceRevisions({...shortDramaOptions,root:agentRoot,evidence:dramaEvidence,series:seriesHost});
+const wordingRevisions=new NativeWordingRevisions({original:(source,signal)=>voiceRevisions.original(source,signal),root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore,evidence:dramaEvidence,series:seriesHost});
+const voiceRevisions=new NativeVoiceRevisions({...shortDramaOptions,root:agentRoot,wording:wordingRevisions,evidence:dramaEvidence,series:seriesHost});
 const dramaDelivery=new NativeDramaDeliveryOwner({...shortDramaOptions,originalAdmission:task=>creationEntry.originalAdmission(task)});
 const productionWorkView=new NativeProductionWorkView({...shortDramaOptions,adoptions:new FileAssetAdoptionStore(agentRoot),originalAdmission:id=>creationEntry.originalAdmission(id),state:id=>creationEntry.sessions.get(id),readDocument:(id,revision)=>creationEntry.sessions.store.getDocument(id,revision),admission:async id=>{const state=await creationEntry.sessions.get(id),operation=state?.operations.findLast(row=>["short-drama","asset-preparation"].includes(row.capability));return operation?creationEntry.admissions.get(operation.id):undefined;}});
 const producerStageReviews=new NativeProducerStageReviews({...shortDramaOptions,drama:dramaEvidence});
@@ -1498,7 +1503,7 @@ creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory
       ids: { ...standardIds, nextTaskId: () => `task_${randomBytes(13).toString("hex")}` },
       publicationSignal: creatorResourcePublication.signal,
     }));
-    return [...createCreatorProductionCommands({binding,assessments:productionAssessments,impact:seriesImpact}),...(creatorWorkspace.assetAdmission?createCreatorAssetCommands({root:agentRoot,binding,bridge:{assetAdmission:creatorWorkspace.assetAdmission.bind(creatorWorkspace)},packages:assetPackages,resources:taskResourceStore,artifacts:artifactStore,inspectImage:inspectAssetImage}):[]),...createCreatorQualityCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,quality:creationCompositionHost.quality,scope:creationCompositionHost.repairScope.resolve.bind(creationCompositionHost.repairScope)}),...createCreatorSourceCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,resources:taskResourceStore,artifacts:artifactStore,sourceRefresh:(request,signal)=>creatorWorkspace.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>creatorWorkspace.sourceAdmission(request,signal)}),...resourceCommands, ...workspaceCommands,...(options.availableResearch===false?[]:createCreatorResearchCommands(binding,browserResearch)),createCreationComposeCommand(),createCreationAnalysisCommand(),createPipelineCommandDefinition({async start(){throw new Error("creation_operation_required");}})];
+    return [...createCreatorProductionCommands({binding,assessments:productionAssessments,impact:seriesImpact,wording:wordingRevisions}),...(creatorWorkspace.assetAdmission?createCreatorAssetCommands({root:agentRoot,flows:assetCommandFlows,binding,bridge:{assetAdmission:creatorWorkspace.assetAdmission.bind(creatorWorkspace)},packages:assetPackages,resources:taskResourceStore,artifacts:artifactStore,inspectImage:inspectAssetImage}):[]),...createCreatorQualityCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,quality:creationCompositionHost.quality,scope:creationCompositionHost.repairScope.resolve.bind(creationCompositionHost.repairScope)}),...createCreatorSourceCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,resources:taskResourceStore,artifacts:artifactStore,sourceRefresh:(request,signal)=>creatorWorkspace.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>creatorWorkspace.sourceAdmission(request,signal)}),...resourceCommands, ...workspaceCommands,...(options.availableResearch===false?[]:createCreatorResearchCommands(binding,browserResearch)),createCreationComposeCommand(),createCreationAnalysisCommand(),createPipelineCommandDefinition({async start(){throw new Error("creation_operation_required");}})];
   },
   verifyArtifact: createCreationArtifactVerifier({entry:creationEntry,workspaces:taskWorkspaceStore,artifacts:artifactStore,manifest:artifactManifest,
     workspace:(id,ref)=>resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),

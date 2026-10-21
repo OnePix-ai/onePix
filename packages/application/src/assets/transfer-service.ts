@@ -46,9 +46,9 @@ export class AssetTransferService implements AssetTransferPort {
   if(canonicalCreationValue(source.publication.version)!==canonicalCreationValue(request.version)||await hash(bytes(source.manifest))!==request.version.digest)throw Error("asset_transfer_source_changed");
   for(const entry of source.manifest.entries)if(entry.media_type==="application/json")await checkedJson(entry,()=>source.read(entry,signal));
   const transfer=assetTransferManifestSchema.parse({schema_version:1,source_version:request.version,manifest:source.manifest,evidence_claims:source.manifest.evidence.filter(item=>item.kind==="generation"||item.kind==="assessment").map(item=>({entry_id:item.entry_id,kind:item.kind==="assessment"?"human":"provider",digest:source.manifest.entries.find(entry=>entry.id===item.entry_id)!.digest,trust:"imported-claim"}))});
-  await this.ports.exports.write(request,transfer,(entry,active)=>source.read(entry,active),signal,source.withStream);return transfer;
+  assertPortableJson(transfer);await this.ports.exports.write(request,transfer,(entry,active)=>source.read(entry,active),signal,source.withStream);return transfer;
  }
- async import(raw:AssetImportRequestV1,signal:AbortSignal){
+ async prepareImport(raw:AssetImportRequestV1,signal:AbortSignal):Promise<AssetImportPlanV1>{
   const request=assetImportRequestSchema.parse(raw);signal.throwIfAborted();await this.ports.target.authorize(request,signal);
   const source=await this.ports.source.open(request.snapshot_id,signal),transfer=assetTransferManifestSchema.parse(source.transfer);
   if(await hash(bytes(transfer.manifest))!==transfer.source_version.digest||source.observations.some(entry=>entry.kind!=="file"))throw Error("asset_transfer_closure_invalid");
@@ -61,8 +61,9 @@ export class AssetTransferService implements AssetTransferPort {
   const transformed=await compileAssetScopeTransform({source:transfer.manifest,source_version:transfer.source_version,target_scope:request.target_scope,target_asset_id:request.target_asset_id,definition_bytes:definitions});
   const manifest={...transformed.manifest,evidence:transformed.manifest.evidence.map(item=>({...item,trust:"imported-claim" as const}))};
   await this.ports.target.authorize(request,signal);signal.throwIfAborted();
-  return this.ports.target.publish({request,manifest,withStream:this.ports.source.withStream?((entry,operation,active)=>this.ports.source.withStream!(request.snapshot_id,entry,operation,active)):undefined,evidence:{integrity:"verified",local_execution:"unverified",claims:transfer.evidence_claims},read:(entry,active)=>{const replacement=transformed.definition_overrides.get(entry.id);return replacement?Promise.resolve(replacement):this.ports.source.read(request.snapshot_id,entry,active);}},signal);
+  return {request,manifest,withStream:this.ports.source.withStream?((entry,operation,active)=>this.ports.source.withStream!(request.snapshot_id,entry,operation,active)):undefined,evidence:{integrity:"verified",local_execution:"unverified",claims:transfer.evidence_claims},read:(entry,active)=>{const replacement=transformed.definition_overrides.get(entry.id);return replacement?Promise.resolve(replacement):this.ports.source.read(request.snapshot_id,entry,active);}};
  }
+ async import(raw:AssetImportRequestV1,signal:AbortSignal){return this.ports.target.publish(await this.prepareImport(raw,signal),signal);}
 }
 
 /** Existing media registration is a local immutable package operation; it has no model port. */

@@ -416,3 +416,5 @@ export {PipelineStepPause} from "./pipeline-step-pause.js";
 export {ProductionRevisionService} from "./creation/production-revision.js";
 export {productionRevisionRequestSchema,productionRevisionAttemptSchema,productionRevisionScopeSchema,type ProductionRevisionRequestV1,type ProductionRevisionAttemptV1,type ProductionRevisionScopeV1} from "./creation/production-revision-contracts.js";
 export {seriesImpactChangeSchema,seriesImpactChangesSchema,forecastSeriesImpact,type SeriesImpactChangesV1,type SeriesImpactBaselineV1} from "./series/impact-proposal.js";
+
+export {synchronizeWordingCaptions,screenplayWordingChangesSchema,reviseScreenplayWording,changedScreenplayUtterances,type ScreenplayWordingChanges} from "./creation/screenplay-wording.js";

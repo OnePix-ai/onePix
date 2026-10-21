@@ -9,6 +9,7 @@ import {
   creationVisualLockConflicts,
   canAdvanceCreationStage,
   creationDocumentSchema,
+  resourceRefSchema,
   taskSessionIdSchema,
   type CreationDocumentV2,
   type TaskSessionId,
@@ -302,6 +303,14 @@ export class CreationSessionService {
       if(declaring){delete state.initial_work_kinds;state.undo_stack=[];state.redo_stack=[];}
       else if(input.document.work_kind!=="video"||input.document.shots.length||input.document.artifacts.length||input.document.production)delete state.initial_work_kinds;
     }, beforeCommit, admission);
+  }
+  /** Native-only canonical revision. Generic Agent proposals cannot replace a sealed screenplay. */
+  async reviseCanonicalScreenplay(raw:ReviseCreationDocumentInput&{source_snapshot:unknown},verify:(state:CreationStateV2)=>Promise<void>){
+    const input=parse(reviseCreationDocumentInputSchema.extend({source_snapshot:resourceRefSchema}).strict(),raw);
+    return this.mutate("revise_screenplay",input,async state=>{const before=state.document,after=input.document;if(before.work_kind!=="video"||after.work_kind!=="video"||!before.production?.screenplay||!before.production.snapshot||!after.production?.screenplay_revision||canonicalCreationValue(before.production.snapshot)!==canonicalCreationValue(input.source_snapshot))throw new CreationSessionError("INVALID_STATE");
+      const masked={...after,production:{...after.production,screenplay:before.production.screenplay,...(before.production.screenplay_revision?{screenplay_revision:before.production.screenplay_revision}:{})}};if(!before.production.screenplay_revision)delete masked.production.screenplay_revision;
+      assertCreationProposal(before,masked);const comparison={...masked,shots:masked.shots.map(shot=>{const previous=before.shots.find(row=>row.id===shot.id),{caption:_caption,...body}=shot;return previous?.caption===undefined?body:{...body,caption:previous.caption};})};if(canonicalCreationValue({...comparison,revision:before.revision})!==canonicalCreationValue(before))throw new CreationSessionError("INVALID_STATE");await verify(state);replaceDocument(state,after);
+    },async()=>{const current=await this.get(input.task_session_id);if(!current)throw new CreationSessionError("NOT_FOUND");await verify(current);});
   }
   /** A trusted manual submission starts a new version; Agent revisions still enforce every existing lock. */
   async beginDirectGeneration(raw: BeginDirectGenerationInput, beforeCommit?: () => Promise<void>) {

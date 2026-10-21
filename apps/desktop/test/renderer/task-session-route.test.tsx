@@ -141,9 +141,9 @@ describe("TaskSessionRoute", () => {
     expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.approve).not.toHaveBeenCalled();
     release();await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));expect(current.creation?.pending_review?.id).toBe("original_phase");
   });
-  it("accepts maintenance through the actual closed rough-cut detail and conversation activities",async()=>{
-    const {readFile}=await import("node:fs/promises"),{taskSessionDetailViewSchema}=await import("@onepix/contracts");
-    const current=taskSessionDetailViewSchema.parse(JSON.parse(await readFile("tests/fixtures/product-entry/interactive02-roughcut-review.json","utf8")));
+  it("accepts maintenance through a current closed rough-cut unit detail and conversation activities",async()=>{
+    const {currentRoughCutDetailFixture}=await import("../../../../tests/support/current-roughcut-detail-fixture.js");
+    const current=await currentRoughCutDetailFixture();
     const h=renderRoute(vi.fn(),current);h.send.mockResolvedValue(current);
     expect(current.conversation).toHaveLength(27);expect(current.conversation.filter(event=>event.payload.type==="process.activity")).toHaveLength(0);
     expect(current.conversation.at(-1)?.payload).toMatchObject({type:"creation.stage",status:"running",label:"Action running"});
@@ -152,8 +152,8 @@ describe("TaskSessionRoute", () => {
     await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(h.send.mock.calls[0]?.[0]).toMatchObject({task_session_id:current.task_session_id,expected_revision:1});expect(h.generate).not.toHaveBeenCalled();
   });
   it("confirms the exact original rough-cut review once while composition and document edits stay locked",async()=>{
-    const {readFile}=await import("node:fs/promises"),{taskSessionDetailViewSchema}=await import("@onepix/contracts");
-    const current=taskSessionDetailViewSchema.parse(JSON.parse(await readFile("tests/fixtures/product-entry/interactive02-roughcut-review.json","utf8")));
+    const {currentRoughCutDetailFixture}=await import("../../../../tests/support/current-roughcut-detail-fixture.js");
+    const current=await currentRoughCutDetailFixture();
     const h=renderRoute(vi.fn(),current);
     let release!:()=>void;
     h.api.taskSession.creationConfirmReview=vi.fn(async()=>{await new Promise<void>(resolve=>{release=resolve;});return current;});
@@ -176,8 +176,8 @@ describe("TaskSessionRoute", () => {
     release();await waitFor(()=>expect(confirm.hasAttribute("disabled")).toBe(false));
   });
   it.each(["foreign","stale","document","stage","unselected","running","queued","activity"] as const)("locks actual review confirmation and feedback for %s authority",async kind=>{
-    const {readFile}=await import("node:fs/promises"),{taskSessionDetailViewSchema}=await import("@onepix/contracts");
-    const current=taskSessionDetailViewSchema.parse(JSON.parse(await readFile("tests/fixtures/product-entry/interactive02-roughcut-review.json","utf8")));
+    const {currentRoughCutDetailFixture}=await import("../../../../tests/support/current-roughcut-detail-fixture.js");
+    const current=await currentRoughCutDetailFixture();
     if(kind==="foreign")current.creation={...current.creation!,task_session_id:NEXT_ID};
     if(kind==="stale")current.creation={...current.creation!,document_revision:current.creation!.document_revision+1};
     if(kind==="document")current.creation_document={...current.creation_document!,revision:current.creation_document!.revision+1};

@@ -13,3 +13,11 @@ Use for reusable views of a person, object, animal, vehicle or scene; identify t
 - Use only registered characterized image routes with enough conditional references and budget. Freeze invariants and the original DAG before paid effects. Stop before media when required model or style mechanisms are unsupported.
 - Submit the strict asset-preparation request via pipeline.execute under the original admission. The method is guidance, and cannot issue its own provider call or spending permission.
 - Verify original task-owned node receipts, exact package closure, actual bytes and native publication. Report perceptual and human quality as not-assessed until actual corresponding observations exist. Missing publication is unavailable, never success.
+
+### Existing media and portable packages
+
+Use `assets.register` after `workspace.import` to register ordinary image/audio/video bytes without a model. The native decoder measures metadata; variable-frame-rate videos need explicit normalization before registration. Supply a fresh asset_id; scope is assigned by the host.
+
+Use `assets.export` to create a complete immutable portable snapshot. It returns the transfer header and named entry resources, not an exported directory. Use existing `workspace.mkdir` and `workspace.export` for those exact paths within granted output space, writing asset-transfer.v1.json last. To load a portable directory, use `workspace.list/stat/import` for the header and every declared file, then `assets.import` with those exact current-work resources and a new asset_id. The native loader verifies closure and hashes; provider/human evidence stays imported claims.
+
+The user can select source projects in the existing task controls. Only those published scopes plus the task's own scope and its explicit global read grant may be discovered/adopted. A source-project read grant cannot archive/rebind that project. `assets.promote` requires the user's separate global-publication consent, derives a new global identity and retains the source version. Never invent a project grant or global consent in JSON.
