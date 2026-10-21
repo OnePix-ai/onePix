@@ -1,0 +1,435 @@
+Controlled development verification. No real SDK or user full-viewing acceptance.
+Final runtime source commit: 79943311. Some batches overlap; counts must not be added.
+Recipes: original full composition batch passed 31/32; then both affected recipe variants passed after correcting the locked-palette assertion. That focused batch also had a separate Root fixture failure, subsequently fixed and verified by final-root-terminal-green.log.
+
+=== asset-spaces/final-asset-native-entry.log; original_sha256=529ae5983b62e141818fd17808b0326c86301a60714aabfdfb3026f3e3dce97b ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ apps/desktop/test/utility/asset-command-flows-entry.test.ts (1 test) 306963ms
+   ✓ exports actual files, imports with a new project identity, promotes with consent and adopts only from a selected project  306961ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  02:02:22
+   Duration  322.61s (transform 13.50s, setup 1.32s, import 14.08s, tests 306.96s, environment 0ms)
+
+
+=== short-drama/final-wording-native-pilot.log; original_sha256=f8a46d5db59919e2a126445b4df9f37c7c5915ddaf998888c99646bf529ffbb8 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ apps/desktop/test/utility/short-drama-pilot.test.ts (1 test) 807186ms
+   ✓ single-episode pilot decodes exact frames and canonical dialogue without provider audio  807184ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  01:51:55
+   Duration  823.02s (transform 13.03s, setup 1.74s, import 13.78s, tests 807.19s, environment 0ms)
+
+
+=== short-drama/final-wording-caption-green.log; original_sha256=ff05fa0a1895696c530ec519bc0c76705b940245a348a359cf8c45f55d8466f1 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ packages/application/test/screenplay-wording.test.ts (2 tests) 42ms
+ ✓ apps/desktop/test/utility/production-call-reuse.test.ts (8 tests) 5058ms
+   ✓ limits a voice revision to its canonical speech and actual speaking shots before effects  1501ms
+   ✓ copies verified original bytes with an explicit reuse receipt and never falls back to a paid call  3436ms
+ ✓ packages/application/test/creation-session.test.ts (52 tests) 243ms
+ ✓ apps/desktop/test/utility/screenplay-wording-owner.test.ts (1 test) 4847ms
+   ✓ retains original canonical JSON and uses native mutation custody before any paid effect  4845ms
+
+ Test Files  4 passed (4)
+      Tests  63 passed (63)
+   Start at  01:42:43
+   Duration  16.14s (transform 14.95s, setup 2.41s, import 13.04s, tests 10.19s, environment 1ms)
+
+
+=== series-production/final-recovery-direct.log; original_sha256=b58cc2a8cef599daf355855d12b806d776fef63a43a3742bbf19372527022fb4 ===
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ apps/desktop/test/utility/creation-provider-accounting.test.ts (10 tests) 43332ms
+   ✓ settles an accepted original video on stage retry without another dispatch or reservation  5503ms
+   ✓ charges actual wrapped calls to the admitted one-click owner and reprojects only saved success  9987ms
+   ✓ keeps both actual approved batch parent and child cancellation boundaries  16221ms
+   ✓ admits the explicit Standard visual identity with prompt bounds and no image default, keeping foreign selections denied  5583ms
+   ✓ accounts standalone asset images without requiring video shots or a narration voice  6029ms
+ ✓ apps/desktop/test/utility/drama-video-recovery.test.ts (4 tests) 10786ms
+   ✓ retains original prepared inputs, requests and results across native artifact-store restart  798ms
+   ✓ prepares an unknown drama call only under the exact original frozen request, allowing earlier succeeded shots  9927ms
+ ✓ apps/desktop/test/utility/series-root-recovery.test.ts (1 test) 5424ms
+   ✓ reconciles the stopped original series Root before kernel resume and keeps delegated child calls intact  5422ms
+ ✓ apps/desktop/test/utility/creation-provider-recovery.test.ts (8 tests) 113ms
+ ✓ apps/desktop/test/utility/series-video-recovery.test.ts (4 tests) 103ms
+ ✓ packages/application/test/creation-operations.test.ts (78 tests) 93289ms
+   ✓ authorizes observation of the exact unknown video reservation without consuming another call  1416ms
+   ✓ reopens only the authenticated original stopped provider owner while preserving its receipt and costs  1400ms
+   ✓ does not authorize accepted-job recovery for text evidence  1353ms
+   ✓ does not authorize accepted-job recovery for cancelled evidence  1343ms
+   ✓ does not authorize accepted-job recovery for succeeded evidence  1237ms
+   ✓ does not authorize accepted-job recovery for revoked evidence  1180ms
+   ✓ does not authorize accepted-job recovery for over-budget evidence  1451ms
+   ✓ does not authorize accepted-job recovery for proof-denied evidence  1282ms
+   ✓ does not overwrite a concurrent cancel while reopening an accepted owner  1775ms
+   ✓ does not overwrite a concurrent terminal while reopening an accepted owner  1754ms
+   ✓ reopens only the completed-provider original owner for local post-production without changing its ledger or charge  2088ms
+   ✓ refuses local completed-provider recovery for unknown-call  1434ms
+   ✓ refuses local completed-provider recovery for foreign-task  1656ms
+   ✓ refuses local completed-provider recovery for cancelled  1579ms
+   ✓ refuses local completed-provider recovery for proof-denied  1573ms
+   ✓ reconciles only a host-proved stopped native pipeline without changing its original call ledger  1446ms
+   ✓ durably prepares, dispatches once and preserves the first terminal artifacts and charge  1476ms
+   ✓ recovers persisted dispatch intent without ever submitting, even across restart  1056ms
+   ✓ retains original receipt on lookup failure and never blindly resubmits  1411ms
+   ✓ lost submit reply reconciles through the same idempotency key  1090ms
+   ✓ checks stage, document, resources, scope, capability and live authorization  533ms
+   ✓ revocation between preparation and execution prevents dispatch  593ms
+   ✓ reserves concurrent budgets atomically and releases undispatched cancellation  1206ms
+   ✓ records honest over-estimate costs and preserves call charges for failures  1036ms
+   ✓ unknown estimates remain explicit and consume the finite call limit  1828ms
+   ✓ late cancelled success is retained as a candidate on the original pinned document  1674ms
+   ✓ blocks pending review and completed work and checks real input/plan approvals  1968ms
+   ✓ malformed paid replies remain unknown with their validated receipt  1155ms
+   ✓ concurrent executors produce exactly one external submission  1049ms
+   ✓ an in-flight submission cancelled locally retains its late returned receipt and artifacts  1206ms
+   ✓ a running or unknown partial cost cannot release the admitted reservation  1008ms
+   ✓ a cancellation lookup acknowledgement does not discard a later successful candidate  1656ms
+   ✓ rejects unsafe or unbounded budgets and preparation costs  496ms
+   ✓ concurrent identical preparation returns the same durable operation to both callers  746ms
+   ✓ commits dispatch and reservation before the external port observes the request  1298ms
+   ✓ external lifecycle identity is separate from session mutation receipt identity  1389ms
+   ✓ the authoritative store rejects impossible ledger state and terminal artifacts without dispatch  687ms
+   ✓ concurrent unresolved lookup cannot drop a cancellation reply receipt or its cost  1850ms
+   ✓ retains valid over-budget cost independently of malformed outcome fields: {"status":"succeeded","artifacts":"malformed","provider_receipt":"paid"}  1002ms
+   ✓ retains valid over-budget cost independently of malformed outcome fields: {"status":"malformed","provider_receipt":"paid"}  1029ms
+   ✓ retains valid over-budget cost independently of malformed outcome fields: {"status":"malformed","provider_receipt":42}  1117ms
+   ✓ discards invalid malformed-reply cost -1 without losing the receipt  1057ms
+   ✓ discards invalid malformed-reply cost 0.1 without losing the receipt  1217ms
+   ✓ discards invalid malformed-reply cost 9007199254740992 without losing the receipt  1119ms
+   ✓ discards invalid malformed-reply cost null without losing the receipt  995ms
+   ✓ discards invalid malformed-reply cost null without losing the receipt  1101ms
+   ✓ discards invalid malformed-reply cost "120" without losing the receipt  1169ms
+   ✓ retains valid cost and original receipt through submit-exception normalization  1057ms
+   ✓ retains valid cost and original receipt through lookup-exception normalization  1163ms
+   ✓ retains valid cost and original receipt through cancel-reply normalization  1232ms
+   ✓ retains valid cost and original receipt through cancel-exception normalization  1002ms
+   ✓ rejects owner admission before reserving new generation  325ms
+   ✓ checks owner dispatch admission after awaited authorization and releases an unsubmitted reservation  775ms
+   ✓ reconciles already dispatched work without treating owner admission as a new submission  1059ms
+   ✓ keeps unknown costs under explicit operation count authorization and records later actual cost  901ms
+   ✓ pauses unknown-cost generation under monetary bounds before durable dispatch  464ms
+   ✓ retains cumulative succeeded spend under a new intent grant without resetting the original ceiling  1101ms
+   ✓ retains cumulative unknown spend under a new intent grant without resetting the original ceiling  947ms
+   ✓ a new grant cannot dispatch an old reserved action  633ms
+   ✓ does not persist an equivalent normalized unknown observation again  931ms
+   ✓ does not persist an equivalent normalized running observation again  1154ms
+   ✓ does not persist an equivalent normalized cancelled observation again  1439ms
+   ✓ persists changed normalized evidence and final artifacts while preserving cancelled=false authority  2217ms
+   ✓ persists changed normalized evidence and final artifacts while preserving cancelled=true authority  1918ms
+   ✓ reconciles a concurrent accounting winner without losing evidence or redispatching  1398ms
+   ✓ reconciles a concurrent terminal winner without losing evidence or redispatching  973ms
+   ✓ counts actual nested provider calls once and refuses a third before dispatch  639ms
+   ✓ serializes concurrent nested reservations without duplicate dispatch  670ms
+   ✓ expands only the explicit host parent ceiling with CAS and retains unknown reservations  1016ms
+   ✓ retains original narrower running authority after an audited parent expansion  1171ms
+   ✓ allows only host-authorized analysis before plan approval  620ms
+   ✓ refuses a resource binding change without sealed phase authority even when the document revision is unchanged  475ms
+   ✓ preserves the original 3-call plan cap for the fourth actual provider reservation  773ms
+   ✓ preserves the original 8-call plan cap for the fourth actual provider reservation  984ms
+   ✓ reserves actual provider call 1001 with unrestricted calls while retaining its cumulative accounting  3609ms
+   ✓ shares one cumulative call ceiling across main, auxiliary and actual media reservations  1199ms
+   ✓ atomically admits at most one concurrent model reservation at the shared ceiling and rejects unpriced bounded calls  704ms
+   ✓ enforces money when call count is unrestricted and only expands a finite count to unrestricted  556ms
+
+ Test Files  6 passed (6)
+      Tests  105 passed (105)
+   Start at  00:48:54
+   Duration  97.47s (transform 24.54s, setup 3.34s, import 20.55s, tests 153.05s, environment 1ms)
+
+
+=== series-production/final-impact-native-policy.log; original_sha256=8e4acedade2693f3956565c4c921d28bae9f2067eabb5f13a6027581ebc3a75e ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ packages/application/test/series-impact.test.ts (3 tests) 365ms
+ ✓ packages/application/test/series-impact-proposal.test.ts (3 tests) 383ms
+ ✓ apps/desktop/test/utility/series-impact-owner.test.ts (4 tests) 353ms
+
+ Test Files  3 passed (3)
+      Tests  10 passed (10)
+   Start at  01:18:07
+   Duration  6.00s (transform 4.06s, setup 1.43s, import 5.14s, tests 1.10s, environment 0ms)
+
+
+=== series-production/final-impact-entry-green.log; original_sha256=03fda3d8552fc060453c92c193a6ecf423dae1300c11704c3a7db0217b984f3f ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ packages/application/test/series-impact-proposal.test.ts (3 tests) 399ms
+ ✓ packages/application/test/series-impact.test.ts (3 tests | 1 skipped) 293ms
+ ✓ apps/desktop/test/utility/creation-runner-factory.test.ts (88 tests | 86 skipped) 8940ms
+   ✓ reaches the actual original creator binding for native read creation.production.samples without media authority  4647ms
+   ✓ reaches the actual original creator binding for native read creation.series.impact without media authority  4291ms
+
+ Test Files  3 passed (3)
+      Tests  7 passed | 87 skipped (94)
+   Start at  01:07:24
+   Duration  13.88s (transform 4.20s, setup 1.48s, import 5.80s, tests 9.63s, environment 0ms)
+
+
+=== series-production/final-custody-and-terminal.log; original_sha256=efb116f14742aebb1632de32ca83f0cc10c4c6f04cf4aeb521253bf3ea74f1a4 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ apps/desktop/test/utility/production-call-reuse.test.ts (9 tests) 3883ms
+   ✓ limits a voice revision to its canonical speech and actual speaking shots before effects  1242ms
+   ✓ copies verified original bytes with an explicit reuse receipt and never falls back to a paid call  2517ms
+ ✓ packages/application/test/series-terminal-adoption.test.ts (4 tests) 27ms
+ ✓ apps/desktop/test/utility/screenplay-wording-owner.test.ts (1 test) 3933ms
+   ✓ retains original canonical JSON and uses native mutation custody before any paid effect  3932ms
+
+ Test Files  3 passed (3)
+      Tests  14 passed (14)
+   Start at  02:36:49
+   Duration  12.83s (transform 11.12s, setup 2.69s, import 9.72s, tests 7.84s, environment 0ms)
+
+
+=== series-production/final-root-and-existing-workflow.log; original_sha256=48fbd9e46c9ea981d7bd5736d3bd6415b2ad16afcd5382e605ac233e33008797 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ apps/desktop/test/utility/task-session-service.test.ts (29 tests) 94ms
+ ✓ packages/application/test/series-terminal-adoption.test.ts (4 tests) 32ms
+ ✓ packages/application/test/creation-session.test.ts (52 tests) 272ms
+ ✓ apps/desktop/test/direct-media-resources.test.ts (50 tests) 1890ms
+     ✓ zeroes the private copy after an authentic post-copy digest failure  434ms
+     ✓ rejects a video one byte over the provider limit when every other field is valid  324ms
+
+ Test Files  4 passed (4)
+      Tests  135 passed (135)
+   Start at  02:24:33
+   Duration  8.42s (transform 8.33s, setup 2.24s, import 9.71s, tests 2.29s, environment 1ms)
+
+
+=== series-production/final-root-terminal-green.log; original_sha256=ca16bab8be71a708b30daf9c1041b571ada8807298d96ac56989e21b9424eb4b ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ apps/desktop/test/utility/series-root-recovery.test.ts (2 tests) 9092ms
+   ✓ reconciles the stopped original series Root before kernel resume and keeps delegated child calls intact  4760ms
+   ✓ publishes the exact native Root JSON result into current work without a Root video  4331ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  02:41:52
+   Duration  21.31s (transform 9.38s, setup 1.06s, import 10.85s, tests 9.09s, environment 0ms)
+
+
+=== series-production/final-affected-reruns.log; original_sha256=447b15daf2b4cc60e34396f241ea540c896efd31573a155b105b87a70b0616e6 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ apps/desktop/test/utility/packaged-resource-inventory.test.ts (16 tests | 15 skipped) 9823ms
+   ✓ pages one combined inventory and invalidates continuation on builtin state or custom changes  9821ms
+ ✓ apps/desktop/test/renderer/task-session-route.test.tsx (42 tests | 2 skipped) 5515ms
+     ✓ permits ordinary maintenance at the original rough-cut review without generating or confirming  605ms
+     ✓ accepts maintenance through a current closed rough-cut unit detail and conversation activities  2389ms
+ ✓ packages/agent-execution/test/workspace-commands.test.ts (9 tests | 8 skipped) 8ms
+ ✓ apps/desktop/test/utility/creation-entry.test.ts (17 tests | 16 skipped) 50421ms
+   ✓ prepares fresh direct admission through production Access only after immutable original publication  50419ms
+
+ Test Files  4 passed (4)
+      Tests  43 passed | 41 skipped (84)
+   Start at  02:41:14
+   Duration  63.37s (transform 31.01s, setup 5.66s, import 26.34s, tests 65.77s, environment 521ms)
+
+
+=== series-production/final-existing-and-asset-policy.log; original_sha256=376e4d94c8f9d20f5e8c17764c0e94d7db0222f3df846b53bacd1c1463a73558 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ apps/desktop/test/utility/task-session-service.test.ts (29 tests) 87ms
+ ✓ packages/media/test/asset-image-transform.test.ts (5 tests) 1749ms
+   ✓ crops exact oriented subject pixels and preserves original bytes (EXIF=true)  334ms
+ ✓ apps/desktop/test/direct-media-resources.test.ts (50 tests) 2192ms
+     ✓ zeroes the private copy after an authentic post-copy digest failure  372ms
+     ✓ rejects a video one byte over the provider limit when every other field is valid  323ms
+     ✓ uses isolated staging and removes it after success, verification failure, and abort  325ms
+ ✓ packages/persistence/test/task-resource-media-policy.test.ts (9 tests) 2471ms
+   ✓ imports admitted audio above the generic limit in bounded chunks and keeps generic import restricted  891ms
+   ✓ streams immutable publication payloads without buffering and recovers the same committed output  900ms
+   ✓ preserves original UTF-8 screenplay text bytes through admitted import and rejects malformed text  669ms
+ ✓ apps/desktop/test/renderer/new-agent-task-composer.test.tsx (16 tests) 2534ms
+
+ Test Files  5 passed (5)
+      Tests  109 passed (109)
+   Start at  02:44:20
+   Duration  15.76s (transform 12.14s, setup 3.02s, import 14.55s, tests 9.03s, environment 334ms)
+
+
+=== series-production/final-material-ui-ipc.log; original_sha256=92cc040ba31d35c0d5964c3357f4448bfa4612bfecdbf57036f9a616e6326b87 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ tests/contract/ipc.contract.test.ts (4 tests) 12ms
+ ✓ apps/desktop/test/renderer/workspace-navigation.test.tsx (2 tests) 58ms
+ ✓ apps/desktop/test/renderer/material-workbench.test.tsx (1 test) 156ms
+
+ Test Files  3 passed (3)
+      Tests  7 passed (7)
+   Start at  02:42:06
+   Duration  11.00s (transform 15.26s, setup 4.95s, import 13.53s, tests 225ms, environment 672ms)
+
+
+=== series-production/final-self-contained-diagnostics.log; original_sha256=ac31b056c33fc0364c46ac81acd210d22f52ad592aa14929d05ddf7a0aae66f0 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ apps/desktop/test/utility/screenplay-wording-owner.test.ts (1 test) 5205ms
+   ✓ retains original canonical JSON and uses native mutation custody before any paid effect  5203ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  02:47:50
+   Duration  16.31s (transform 8.02s, setup 663ms, import 10.18s, tests 5.20s, environment 0ms)
+
+
+=== series-production/final-three-episode-native.log; original_sha256=12d131e18aab5622114d6e38f6dff2ef1416e1bdbba7b610d97526a3b841a879 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ apps/desktop/test/utility/series-production-pilot.test.ts (1 test) 1423967ms
+   ✓ three_episode_pilot_is_reusable_bounded_and_recoverable  1423964ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  02:27:28
+   Duration  1436.48s (transform 9.22s, setup 955ms, import 11.21s, tests 1423.97s, environment 0ms)
+
+
+=== series-production/final-media-node-green.log; original_sha256=8b9759b6ea78316ac14c8650d8d24d75245f5b4277f1a18896ef60ac7b36b9b3 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ packages/media/test/runtime-resolver.test.ts (63 tests) 884ms
+     ✓ loads the media Node subpath under plain Node before parsing CLI errors  828ms
+ ✓ packages/media/test/dialogue-driving-audio.test.ts (6 tests) 1648ms
+   ✓ pads measured canonical speech exactly once without changing any speech sample (115200)  317ms
+   ✓ pads measured canonical speech exactly once without changing any speech sample (172800)  413ms
+ ✓ packages/media/test/asset-image-transform.test.ts (5 tests) 1874ms
+   ✓ crops exact oriented subject pixels and preserves original bytes (EXIF=true)  322ms
+
+ Test Files  3 passed (3)
+      Tests  74 passed (74)
+   Start at  02:54:04
+   Duration  6.05s (transform 2.54s, setup 1.45s, import 3.44s, tests 4.41s, environment 0ms)
+
+
+=== series-production/final-cli-direct-regressions.log; original_sha256=3556e7a2e0b6ee302a6dd4fcfa81016a2a90ec7ac76b4c7138b9dc2667b17f05 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ packages/persistence/test/asset-retention.test.ts (3 tests) 9137ms
+   ✓ published asset survives both generation and publication history deletion and adopts fresh task references  4266ms
+   ✓ failed independent closure retention refuses history deletion without removing source media  2334ms
+   ✓ history protection serializes new reference registration across the deletion boundary  2535ms
+ ✓ packages/persistence/test/asset-publication-store.test.ts (3 tests) 979ms
+   ✓ persists an immutable publication intent independently of both task histories  442ms
+ ✓ packages/persistence/test/creation-v1-readonly.test.ts (1 test) 177ms
+ ✓ tests/contract/release-hardening-trusted-evidence.test.ts (14 tests) 29871ms
+     ✓ CLI collects one strict manifest-bound target bundle from real files  6453ms
+     ✓ CLI verifies a complete candidate-bound record and rejects a status-only forgery  7062ms
+     ✓ CLI writes a canonical shasum-compatible subject list from a validated target  7418ms
+     ✓ CLI verifies downloaded publication bytes and rejects replacement bytes  4595ms
+     ✓ CLI creates one canonical aggregate from all required evidence files  4205ms
+
+ Test Files  4 passed (4)
+      Tests  21 passed (21)
+   Start at  02:57:10
+   Duration  34.49s (transform 4.83s, setup 2.18s, import 8.23s, tests 40.16s, environment 1ms)
+
+
+=== series-production/final-built-module-regressions.log; original_sha256=4fdb559caf628521b5ffeaf4b7a48913115aafed63e96b9eb65375dfadb54ee8 ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ✓ packages/media/test/runtime-resolver.test.ts (63 tests | 62 skipped) 794ms
+     ✓ loads the media Node subpath under plain Node before parsing CLI errors  792ms
+ ✓ tests/contract/package-config.test.ts (518 tests | 508 skipped) 107175ms
+       ✓ requires the exact repository-owned macOS brand icon  9453ms
+       ✓ requires the exact repository-owned skill tree  9049ms
+     ✓ accepts only the two repository-owned knowledge resources as Main build inputs  16620ms
+     ✓ extracts canonical entries from archives with Windows lookup separators  9661ms
+     ✓ accepts inert Python prose in the real Agent runtime bundle surface  13776ms
+     ✓ accepts a sealed parent-directory static import with an existing ASAR target  9040ms
+     ✓ ignores parent-directory text inside JavaScript comments  10956ms
+     ✓ accepts a sealed parent-directory new URL target  14391ms
+     ✓ does not treat inert text or third-party license prose as a Python invocation  14197ms
+
+ Test Files  2 passed (2)
+      Tests  11 passed | 570 skipped (581)
+   Start at  02:55:01
+   Duration  108.80s (transform 2.06s, setup 1.27s, import 2.27s, tests 107.97s, environment 0ms)
+
+
+=== series-production/final-typecheck.log; original_sha256=27ec42d1cff24a42ec4e6e4cb6d5442a4f1f5b5125d1b787f7053fb5767ab4b6 ===
+$ tsc -p tsconfig.json --noEmit --pretty false
+
+=== series-production/final-skills-check.log; original_sha256=33aaaa2f5a828c73530a7d736552275ca73fa3461aed2bf474a57aa8ce044250 ===
+$ node --import ./scripts/register-typescript-relative-loader.mjs scripts/compile-agent-skills.mjs --check
+AGENT_SKILLS_CHECK_PASS manifests=10
+
+=== series-production/final-build.log; original_sha256=70a790dd4eea4d6d8884441f61f5b64d4055887783e0b1adc7c27ff123cb8a62 ===
+$ pnpm --filter @onepix/desktop build
+$ electron-vite build
+vite v7.3.6 building ssr environment for production...
+transforming...
+✓ 2410 modules transformed.
+rendering chunks...
+[plugin vite:reporter] 
+
+[plugin vite:reporter] 
+(!) $WORKTREE/packages/media/src/node/media-executor.ts is dynamically imported by $WORKTREE/packages/media/src/node/composition-execution.ts, $WORKTREE/packages/media/src/node/composition-inspection.ts, $WORKTREE/packages/media/src/node/composition-inspection.ts, $WORKTREE/packages/media/src/node/composition-inspection.ts but also statically imported by $WORKTREE/packages/media/src/node/index.ts, $WORKTREE/packages/media/src/node/probe-adapter.ts, $WORKTREE/packages/media/src/node/speech-audio-processor.ts, $WORKTREE/packages/media/src/node/timed-extraction.ts, dynamic import will not move module into another chunk.
+
+[plugin vite:reporter] 
+(!) $WORKTREE/packages/media/src/node/composition-inspection.ts is dynamically imported by $WORKTREE/packages/media/src/node/media-executor.ts but also statically imported by $WORKTREE/packages/media/src/node/asset-image-transform.ts, $WORKTREE/packages/media/src/node/composition-execution.ts, $WORKTREE/packages/media/src/node/composition-thumbnail.ts, $WORKTREE/packages/media/src/node/dialogue-driving-audio.ts, $WORKTREE/packages/media/src/node/image-preview.ts, $WORKTREE/packages/media/src/node/production-canvas.ts, $WORKTREE/packages/media/src/node/timed-extraction.ts, dynamic import will not move module into another chunk.
+
+out/main/provider-core-build-inputs.json                    168.00 kB
+out/main/chunks/composition-source-contracts-CEK4_lyn.js      1.42 kB
+out/main/chunks/index-CNpLxgHu.js                             2.74 kB
+out/main/chunks/image-preview-CiNaNY2W.js                     3.06 kB
+out/main/chunks/composition-thumbnail-D0q55BlP.js             3.35 kB
+out/main/chunks/index-B6Hfvizs.js                             4.52 kB
+out/main/chunks/probe-cs_8droh.js                             4.60 kB
+out/main/chunks/in-memory-retrieval-CQ_KlQJD.js               4.82 kB
+out/main/chunks/timed-extraction-Dei7KqQk.js                  7.50 kB
+out/main/chunks/index-VCjJsN0H.js                             8.47 kB
+out/main/chunks/index-C6m4Yt9e.js                            11.69 kB
+out/main/chunks/agent-Ch8KWy9k.js                            29.66 kB
+out/main/chunks/composition-execution-XL8Evw_s.js            33.07 kB
+out/main/index.js                                           916.31 kB
+out/main/chunks/startup-CM93wG4X.js                       4,987.95 kB
+out/main/utility.js                                       5,319.31 kB
+✓ built in 11.48s
+vite v7.3.6 building ssr environment for production...
+transforming...
+✓ 407 modules transformed.
+rendering chunks...
+out/preload/index.mjs  993.52 kB
+✓ built in 1.61s
+vite v7.3.6 building client environment for production...
+transforming...
+✓ 2518 modules transformed.
+rendering chunks...
+../out/renderer/index.html                     0.73 kB
+../out/renderer/render-window/index.html       0.83 kB
+../out/renderer/render-window/host.css         0.24 kB
+../out/renderer/assets/index-D33LiAs6.css    112.78 kB
+../out/renderer/render-window/host.js         24.95 kB
+../out/renderer/assets/index-B_Yx28Lf.js   2,832.32 kB
+✓ built in 3.74s
+
+=== Historical focused recipe results (the separate Root fixture failed in that same run) ===
+   ✓ derives private scenes from adopted work after caption edits and reorder (recipe=false)  12225ms
+   ✓ derives private scenes from adopted work after caption edits and reorder (recipe=true)  13206ms

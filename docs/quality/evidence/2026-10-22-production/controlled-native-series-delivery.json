@@ -1,0 +1,201 @@
+{
+  "evidence_kind": "controlled-native-development-test",
+  "real_sdk_and_human_acceptance": false,
+  "source_test": "apps/desktop/test/utility/series-production-pilot.test.ts",
+  "terminal_output": {
+    "schema_version": 1,
+    "task_id": "task_rrrrrrrrrrrrrrrrrrrrrrrrrr",
+    "pipeline": {
+      "id": "series-production",
+      "version": "1.0.0"
+    },
+    "delivery": {
+      "schema_version": 1,
+      "task_id": "task_rrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "series_id": "series_A",
+      "requested_episode_ids": [
+        "E1",
+        "E2",
+        "E3"
+      ],
+      "journal": {
+        "digest": "f3325ed4f10866ea8c393f3f2bd96678089f4fd4dfa483ace0f2e03fcd304ece",
+        "id": "res_3f4ae6b5aeb4042dc4bc9a15ab",
+        "schema_version": 1,
+        "task_id": "task_rrrrrrrrrrrrrrrrrrrrrrrrrr"
+      },
+      "episodes": [
+        {
+          "episode_id": "E1",
+          "node_id": "episode_04c16bff0bb2746281235d0b9c69326a2b098b44",
+          "task_id": "task_0844be5c2ce5f85b4e47b34f3a",
+          "status": "succeeded",
+          "output": {
+            "final_video": {
+              "digest": "eb99d6fd3a247969bb073a92abc8c6c4300ebe1f7624617719eaf6905c9c1f32",
+              "id": "art_23c052fbf07e8d0b7cbb84f874",
+              "kind": "video",
+              "schema_version": 1,
+              "task_id": "task_0844be5c2ce5f85b4e47b34f3a"
+            },
+            "thumbnail": {
+              "digest": "276936ae7cf53dc0c84e07b4c901789cde85218e226b8e2cc4d97ce12a48d382",
+              "id": "art_abd6421a26eecaaa809dc850da",
+              "kind": "image",
+              "schema_version": 1,
+              "task_id": "task_0844be5c2ce5f85b4e47b34f3a"
+            },
+            "publication": {
+              "digest": "335267c7a8ed516f4f633dad12c613d88d0865feb17c7657131118dd0c3b5ce1",
+              "id": "res_cd406a6138558f0b300b25beb5",
+              "schema_version": 1,
+              "task_id": "task_0844be5c2ce5f85b4e47b34f3a"
+            },
+            "assessment": {
+              "digest": "2f37224f452bc542f089aa07bbf509944ed7788ded3fef1da5124c87342a96f8",
+              "id": "res_20d86db08cc5fc95ec9a52a6e1",
+              "schema_version": 1,
+              "task_id": "task_0844be5c2ce5f85b4e47b34f3a"
+            },
+            "project_publication": {
+              "digest": "a44a020eb5cd5df8c39c8fd565fefdcb042534cbf3ef169cf636d8b9f09e9360",
+              "id": "res_218a7f305a88c76f910694d083",
+              "schema_version": 1,
+              "task_id": "task_0844be5c2ce5f85b4e47b34f3a"
+            }
+          }
+        },
+        {
+          "episode_id": "E2",
+          "node_id": "episode_2500ab39fb3d386a4b81365839bb19aabddb7a2d",
+          "task_id": "task_8b6180f84b4658cf0b8b93c54e",
+          "status": "succeeded",
+          "output": {
+            "final_video": {
+              "digest": "a4bb085764e7cf3f94abc7e0f952ddaea05ddbd328edafe37c2f41a16cd0964a",
+              "id": "art_2f1c343b73f69ed9c1d915ba19",
+              "kind": "video",
+              "schema_version": 1,
+              "task_id": "task_8b6180f84b4658cf0b8b93c54e"
+            },
+            "thumbnail": {
+              "digest": "032b82e24aae576051043a44b6dd196a4bf9b0ab8847074c109f62f3916ca12e",
+              "id": "art_0c67f3ace11e425a331683c539",
+              "kind": "image",
+              "schema_version": 1,
+              "task_id": "task_8b6180f84b4658cf0b8b93c54e"
+            },
+            "publication": {
+              "digest": "a21d064bffe9e5e9cdb7e12f66f9d57048c49c137e039760479f7a2e145196e5",
+              "id": "res_f13aaa4719e118e5619cb1ad36",
+              "schema_version": 1,
+              "task_id": "task_8b6180f84b4658cf0b8b93c54e"
+            },
+            "assessment": {
+              "digest": "43ba2dc0d4fd7cd5fca454018f4786238dad6484d392d1703f500483bc15b821",
+              "id": "res_b96ceafe24cf4b849abeb88f9d",
+              "schema_version": 1,
+              "task_id": "task_8b6180f84b4658cf0b8b93c54e"
+            },
+            "project_publication": {
+              "digest": "90c187d001057a1c821adb67f5377eed164c69b2190a33e2ff5d86a36b45138c",
+              "id": "res_9923f8774c582413cfb738c8c3",
+              "schema_version": 1,
+              "task_id": "task_8b6180f84b4658cf0b8b93c54e"
+            }
+          }
+        },
+        {
+          "episode_id": "E3",
+          "node_id": "episode_381868b0aedbffe9faabab94df3150ba27c098ff",
+          "task_id": "task_8ec74b837c92f7009707468890",
+          "status": "succeeded",
+          "output": {
+            "final_video": {
+              "digest": "87af80791d20a60d7d1abcced9bc96f157e26807d0e8b67ddae8831f83bf1ce1",
+              "id": "art_b3ad516930d37b32ecd0314b91",
+              "kind": "video",
+              "schema_version": 1,
+              "task_id": "task_8ec74b837c92f7009707468890"
+            },
+            "thumbnail": {
+              "digest": "1d00861da782d7bb462127236bd5bba1c553d2225e07182aaa023cf7bef032ff",
+              "id": "art_f4e363fed0b2ef9da99c25b4b1",
+              "kind": "image",
+              "schema_version": 1,
+              "task_id": "task_8ec74b837c92f7009707468890"
+            },
+            "publication": {
+              "digest": "ce68807e0ac044060952183c0738462408b5ee5d6943db3d7894ef7979cb9d2e",
+              "id": "res_0fe21963b4e327a2d7036df184",
+              "schema_version": 1,
+              "task_id": "task_8ec74b837c92f7009707468890"
+            },
+            "assessment": {
+              "digest": "15ab02b1259c598035224b04b1a1d353212c83bbd31259ee6151d33499325232",
+              "id": "res_adb96e319705c4b7dced28d14c",
+              "schema_version": 1,
+              "task_id": "task_8ec74b837c92f7009707468890"
+            },
+            "project_publication": {
+              "digest": "1b24d5e1aff989815424f95b9b821c7388053b4987079834c4ac7ea84f1ec5d4",
+              "id": "res_ea84d59d4e25a38ced738a8beb",
+              "schema_version": 1,
+              "task_id": "task_8ec74b837c92f7009707468890"
+            }
+          }
+        }
+      ],
+      "shared_assets": [
+        {
+          "digest": "c2ca8075c6321c8920b710367a4d731eefb4120cfa5edee72adf98642fd6d96f",
+          "id": "res_f939c1e51560de930b7a43d9ee",
+          "schema_version": 1,
+          "task_id": "task_rrrrrrrrrrrrrrrrrrrrrrrrrr"
+        },
+        {
+          "digest": "8bb23756daf5032ce8ce9e9fa7d6c5d99a68789aa9aff7fa6b72bd881fbd8775",
+          "id": "res_b3eef11d11375c6d6ab5217f37",
+          "schema_version": 1,
+          "task_id": "task_rrrrrrrrrrrrrrrrrrrrrrrrrr"
+        },
+        {
+          "digest": "7815bf1d196c62e21f6962043b7305fdbebb3bb962bb6664567de8dc65c32252",
+          "id": "res_ea2c97f7f3173fd5a047d6206c",
+          "schema_version": 1,
+          "task_id": "task_rrrrrrrrrrrrrrrrrrrrrrrrrr"
+        }
+      ],
+      "manifest": {
+        "digest": "3bc1fec454da845fd9abbc7f287f2df70ae96e91ff1fbdb7ea6a321c9a8d87d7",
+        "id": "res_162a6cc761d639edfcb5e0be52",
+        "schema_version": 1,
+        "task_id": "task_rrrrrrrrrrrrrrrrrrrrrrrrrr"
+      },
+      "assessment": {
+        "digest": "a2638eba5c5e79d180374b3cfe4d3634452c3adf7544988d03c0067a4ba1ef23",
+        "id": "res_022a9936c8ab11ff42286c75bc",
+        "schema_version": 1,
+        "task_id": "task_rrrrrrrrrrrrrrrrrrrrrrrrrr"
+      },
+      "root_publication": {
+        "status": "published",
+        "receipt": {
+          "digest": "837e066524b77dd2297fafff27db7d2e163854176abe7f12f77beb4eb539c788",
+          "id": "res_da6d830d55ce477d4d41e713c1",
+          "schema_version": 1,
+          "task_id": "task_rrrrrrrrrrrrrrrrrrrrrrrrrr"
+        }
+      },
+      "product_acceptance": "unassessed",
+      "status": "complete",
+      "digest": "75d17663d1a62f4e6d557680cb903cf233c63284b4688bc516e246ad7f0713d7"
+    },
+    "delivery_reference": {
+      "digest": "f9b3e503a23087085209a6d2cf94cb5b4bbbcbaa0ce22b9af531fdcbaa073210",
+      "id": "res_8874802870316952db4f2a236c",
+      "schema_version": 1,
+      "task_id": "task_rrrrrrrrrrrrrrrrrrrrrrrrrr"
+    }
+  }
+}

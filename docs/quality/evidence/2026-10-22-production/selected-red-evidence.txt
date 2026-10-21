@@ -1,0 +1,371 @@
+Selected failed-first evidence for the accepted final-review fix pass. Historical failures; final passing outcomes are in verification.txt.
+
+=== series-production/final-series-recovery-red.log; original_sha256=9a3ee40e9c5cf45fe5489260b9f7a58a03a9675f5b9e06c305d3be1560f4421f ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ❯ apps/desktop/test/utility/series-video-recovery.test.ts (4 tests | 3 failed) 76ms
+   × prepares the exact accepted series-child request from its phase and the original Root ledger 48ms
+   × resumes the child while keeping the original unknown call on Root without a new reservation 9ms
+   ✓ does not infer a parent without the independent native series proof 10ms
+   × accepts the exact originally approved short-drama source for observation 7ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  apps/desktop/test/utility/series-video-recovery.test.ts > prepares the exact accepted series-child request from its phase and the original Root ledger
+Error: creation_accepted_video_recovery_denied
+ ❯ fail packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.ts:12:35
+
+ ❯ read packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.ts:44:242
+ ❯ Object.prepareCall packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.ts:84:80
+ ❯ apps/desktop/test/utility/series-video-recovery.test.ts:17:60
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  apps/desktop/test/utility/series-video-recovery.test.ts > resumes the child while keeping the original unknown call on Root without a new reservation
+Error: creation_accepted_video_recovery_denied
+ ❯ fail packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.ts:12:35
+
+ ❯ read packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.ts:44:242
+ ❯ Object.resumeOwner packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.ts:95:21
+ ❯ apps/desktop/test/utility/series-video-recovery.test.ts:20:22
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  apps/desktop/test/utility/series-video-recovery.test.ts > accepts the exact originally approved short-drama source for observation
+Error: creation_accepted_video_recovery_denied
+ ❯ fail packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.ts:12:35
+
+ ❯ read packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.ts:44:242
+ ❯ Object.prepareCall packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.ts:84:80
+ ❯ apps/desktop/test/utility/series-video-recovery.test.ts:23:925
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  3 failed | 1 passed (4)
+   Start at  00:37:08
+   Duration  13.96s (transform 12.20s, setup 2.11s, import 11.51s, tests 76ms, environment 0ms)
+
+
+=== series-production/final-native-reopen-red.log; original_sha256=f737259f270fdf2c7eb453fc92e2bc05dc0677dfcfac53acf7ea53656d7aeb43 ===
+   ↓ an in-flight submission cancelled locally retains its late returned receipt and artifacts
+   ↓ a running or unknown partial cost cannot release the admitted reservation
+   ↓ a cancellation lookup acknowledgement does not discard a later successful candidate
+   ↓ rejects unsafe or unbounded budgets and preparation costs
+   ↓ concurrent identical preparation returns the same durable operation to both callers
+   ↓ commits dispatch and reservation before the external port observes the request
+   ↓ external lifecycle identity is separate from session mutation receipt identity
+   ↓ the authoritative store rejects impossible ledger state and terminal artifacts without dispatch
+   ↓ concurrent unresolved lookup cannot drop a cancellation reply receipt or its cost
+   ↓ retains valid over-budget cost independently of malformed outcome fields: {"status":"succeeded","artifacts":"malformed","provider_receipt":"paid"}
+   ↓ retains valid over-budget cost independently of malformed outcome fields: {"status":"malformed","provider_receipt":"paid"}
+   ↓ retains valid over-budget cost independently of malformed outcome fields: {"status":"malformed","provider_receipt":42}
+   ↓ discards invalid malformed-reply cost -1 without losing the receipt
+   ↓ discards invalid malformed-reply cost 0.1 without losing the receipt
+   ↓ discards invalid malformed-reply cost 9007199254740992 without losing the receipt
+   ↓ discards invalid malformed-reply cost null without losing the receipt
+   ↓ discards invalid malformed-reply cost null without losing the receipt
+   ↓ discards invalid malformed-reply cost "120" without losing the receipt
+   ↓ retains valid cost and original receipt through submit-exception normalization
+   ↓ retains valid cost and original receipt through lookup-exception normalization
+   ↓ retains valid cost and original receipt through cancel-reply normalization
+   ↓ retains valid cost and original receipt through cancel-exception normalization
+   ↓ rejects owner admission before reserving new generation
+   ↓ checks owner dispatch admission after awaited authorization and releases an unsubmitted reservation
+   ↓ reconciles already dispatched work without treating owner admission as a new submission
+   ↓ keeps unknown costs under explicit operation count authorization and records later actual cost
+   ↓ pauses unknown-cost generation under monetary bounds before durable dispatch
+   ↓ retains cumulative succeeded spend under a new intent grant without resetting the original ceiling
+   ↓ retains cumulative unknown spend under a new intent grant without resetting the original ceiling
+   ↓ a new grant cannot dispatch an old reserved action
+   ↓ does not persist an equivalent normalized unknown observation again
+   ↓ does not persist an equivalent normalized running observation again
+   ↓ does not persist an equivalent normalized cancelled observation again
+   ↓ persists changed normalized evidence and final artifacts while preserving cancelled=false authority
+   ↓ persists changed normalized evidence and final artifacts while preserving cancelled=true authority
+   ↓ reconciles a concurrent accounting winner without losing evidence or redispatching
+   ↓ reconciles a concurrent terminal winner without losing evidence or redispatching
+   ↓ counts actual nested provider calls once and refuses a third before dispatch
+   ↓ serializes concurrent nested reservations without duplicate dispatch
+   ↓ expands only the explicit host parent ceiling with CAS and retains unknown reservations
+   ↓ retains original narrower running authority after an audited parent expansion
+   ↓ allows only host-authorized analysis before plan approval
+   ↓ refuses a resource binding change without sealed phase authority even when the document revision is unchanged
+   ↓ preserves the original 3-call plan cap for the fourth actual provider reservation
+   ↓ preserves the original 8-call plan cap for the fourth actual provider reservation
+   ↓ reserves actual provider call 1001 with unrestricted calls while retaining its cumulative accounting
+   ↓ shares one cumulative call ceiling across main, auxiliary and actual media reservations
+   ↓ atomically admits at most one concurrent model reservation at the shared ceiling and rejects unpriced bounded calls
+   ↓ enforces money when call count is unrestricted and only expands a finite count to unrestricted
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  packages/application/test/creation-operations.test.ts > reconciles only a host-proved stopped native pipeline without changing its original call ledger
+TypeError: f.operations.beginNativePipelineRecovery is not a function
+ ❯ packages/application/test/creation-operations.test.ts:104:168
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 77 skipped (78)
+   Start at  00:37:48
+   Duration  3.49s (transform 1.97s, setup 861ms, import 1.64s, tests 730ms, environment 0ms)
+
+
+=== series-production/final-root-recovery-red.log; original_sha256=4c8db1ee580cf9779febcc49489807f0767dce02f8354a8bf14479a83f0c05cf ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ❯ apps/desktop/test/utility/series-root-recovery.test.ts (1 test | 1 failed) 2630ms
+   × reconciles the stopped original series Root before kernel resume and keeps delegated child calls intact 2629ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  apps/desktop/test/utility/series-root-recovery.test.ts > reconciles the stopped original series Root before kernel resume and keeps delegated child calls intact
+AssertionError: expected 'unknown' to be 'running' // Object.is equality
+
+Expected: "running"
+Received: "unknown"
+
+ ❯ Object.resume apps/desktop/test/utility/series-root-recovery.test.ts:19:677
+
+ ❯ DesktopCreationEntry.resumeOwned packages/node-engine/src/internal/utility/task-session/creation-entry.ts:810:9
+ ❯ apps/desktop/test/utility/series-root-recovery.test.ts:26:2
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed (1)
+   Start at  00:44:58
+   Duration  15.42s (transform 10.37s, setup 1.14s, import 11.36s, tests 2.63s, environment 0ms)
+
+
+=== series-production/final-impact-entry-red.log; original_sha256=0a147c95fedd3c50c77ef131e38b96a6387ac47b734740883c4d0798e8a05c21 ===
+   ↓ retains native workspace Skill proof with protected
+   ↓ retains native workspace Skill proof with missing-setup
+   ↓ retains native workspace Skill proof with oversized
+   ↓ retains native workspace Skill proof with oversized-unknown
+   ↓ refuses a saved workspace trial when grant-drift prevents further effects
+   ↓ refuses a saved workspace trial when expired prevents further effects
+   ↓ validates a prospective research method with deterministic criteria from the original Main receipt
+   ↓ validates a prospective research method with semantic criteria from the original Main receipt
+   ↓ validates a prospective research method with semantic-reuse criteria from the original Main receipt
+   ↓ validates a prospective research method with semantic-budget criteria from the original Main receipt
+   ↓ validates a prospective research method with semantic-unknown criteria from the original Main receipt
+   ↓ validates a prospective research method with unrelated criteria from the original Main receipt
+   ↓ validates a prospective research method with swapped criteria from the original Main receipt
+   ↓ validates a prospective research method with wrong-claim criteria from the original Main receipt
+   ↓ validates a prospective research method with visual criteria from the original Main receipt
+   ↓ validates a prospective research method with unknown criteria from the original Main receipt
+   ↓ validates a prospective research method with failed-mixed criteria from the original Main receipt
+   ↓ validates a prospective research method with failed-semantic criteria from the original Main receipt
+   ↓ proves the protected web-research method through original creator search with normal and exposes the exact ready source
+   ↓ proves the protected web-research method through original creator search with raw-recovery and exposes the exact ready source
+   ↓ executes real project creator discovery and directory digest copy trash restore
+   ↓ executes real project creator binary import and owned export
+   ↓ does not repair missing or substituted project workspace during commit or lookup admission
+   ↓ runs original authorized research through the real creator without local-tool wall-clock expiry or extra review
+   ↓ restores research receipts with the original creator model and resource proof after defaults change
+   ↓ binds controlled cases with registered defaults while preserving exact raw inputs
+   ↓ shows four original creator resource commits through current typed Settings projections
+   ↓ projects repair human authority through actual initialization action binding
+   ↓ projects repair human authority through actual intent action binding
+   ↓ projects repair human authority through actual explicit-without-intent action binding
+   ↓ admits waiting-review maintenance against its own durable conversation and original model pin
+   ↓ performs Main-owned research at a pending review with the same original journal and research ledger
+   ↓ routes v2 media to its original media allowance without charging a local dispatch reservation
+   ↓ passes original user evidence into following creator turns without promoting control notices
+   ↓ uses one immutable journal projection per resource resolution without caching revalidation
+   ↓ keeps fresh final head admission after the single projection for execute
+   ↓ keeps fresh final head admission after the single projection for lookup
+   ↓ rejects a canonical state revision change after the single journal projection
+   ↓ freshly rejects original journal corruption after a completed execution projection
+   × reaches the actual original creator binding for native read creation.production.samples without media authority 6952ms
+   × reaches the actual original creator binding for native read creation.series.impact without media authority 7620ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  apps/desktop/test/utility/creation-runner-factory.test.ts > reaches the actual original creator binding for native read creation.production.samples without media authority
+ FAIL  apps/desktop/test/utility/creation-runner-factory.test.ts > reaches the actual original creator binding for native read creation.series.impact without media authority
+AssertionError: expected +0 to be 1 // Object.is equality
+
+- Expected
++ Received
+
+- 1
++ 0
+
+ ❯ apps/desktop/test/utility/creation-runner-factory.test.ts:1989:233
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 86 skipped (88)
+   Start at  01:01:20
+   Duration  27.45s (transform 10.67s, setup 1.31s, import 11.28s, tests 14.57s, environment 0ms)
+
+
+=== short-drama/final-wording-caption-red.log; original_sha256=323bd13a7268e1c6f56266d60dc9e035ab64589fcba8c1007424764d2155905f ===
+
+ RUN  v4.1.10 $WORKTREE
+
+ ❯ packages/application/test/screenplay-wording.test.ts (2 tests | 1 failed) 45ms
+   ✓ revises only unlocked wording and retains every locked line and structural field 33ms
+   × updates automatic wording captions while retaining custom and locked captions 10ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  packages/application/test/screenplay-wording.test.ts > updates automatic wording captions while retaining custom and locked captions
+TypeError: synchronizeWordingCaptions is not a function
+ ❯ packages/application/test/screenplay-wording.test.ts:5:661
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+   Start at  01:41:53
+   Duration  1.44s (transform 744ms, setup 739ms, import 363ms, tests 45ms, environment 0ms)
+
+
+=== Node public imports/final-built-module-red.log; original_sha256=843034452c2ccd41826990f8c00109815d40106ac8dd95d7d7e4fce22750afd6 ===
+    4080|           cwd: repositoryRoot,
+    4081|         }),
+    4082|       ).resolves.toMatchObject({
+       |       ^
+    4083|         stdout: expect.stringContaining("Verified 1 app.asar archive"),
+    4084|       });
+
+Caused by: Error: Command failed: /usr/local/Cellar/node/25.9.0_1/bin/node $WORKTREE/scripts/verify-package.mjs /private/var/folders/6t/tv6rmt7x2p1c0mthkbbz80c40000gn/T/onepix-package-contract-1OcEKt
+Package verification failed:
+- Packaged FFmpeg runtime verification failed: TypeScript parameter property is not supported in strip-only mode
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { code: 1, killed: false, signal: null, cmd: '/usr/local/Cellar/node/25.9.0_1/bin/node $WORKTREE/scripts/verify-package.mjs /private/var/folders/6t/tv6rmt7x2p1c0mthkbbz80c40000gn/T/onepix-package-contract-1OcEKt', stdout: '', stderr: 'Package verification failed:\n- Packaged FFmpeg runtime verification failed: TypeScript parameter property is not supported in strip-only mode\n' }
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/10]⎯
+
+ FAIL  packages/media/test/runtime-resolver.test.ts > Node entrypoint and CLI boundary > loads the media Node subpath under plain Node before parsing CLI errors
+AssertionError: expected 'node:internal/modules/run_main:107\n …' to match /usage/iu
+
+- Expected:
+/usage/iu
+
++ Received:
+"node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+file://$WORKTREE/packages/media/src/node/asset-image-transform.ts:17
+export class AssetImageTransformer {
+ constructor(private readonly options:{resolveRuntime():Promise<VerifiedFfmpegRuntime>;utilityRoot:string;supervisorFactory?:(workspaceRoot:string,runtime:VerifiedFfmpegRuntime)=>MediaProcessRunner}){}
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ async normalize(raw:unknown,signal:AbortSignal):Promise<{bytes:Uint8Array;evidence:AssetImageTransformEvidenceV1}>{
+
+SyntaxError [ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX]: TypeScript parameter property is not supported in strip-only mode
+    at parseTypeScript (node:internal/modules/typescript:68:40)
+    at processTypeScriptCode (node:internal/modules/typescript:146:42)
+    at stripTypeScriptModuleTypes (node:internal/modules/typescript:209:22)
+    at ModuleLoader.<anonymous> (node:internal/modules/esm/translators:642:29)
+    at #translate (node:internal/modules/esm/loader:451:20)
+    at afterLoad (node:internal/modules/esm/loader:507:29)
+    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:512:12)
+    at #getOrCreateModuleJobAfterResolve (node:internal/modules/esm/loader:555:36)
+    at afterResolve (node:internal/modules/esm/loader:603:52)
+    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:609:12) {
+  code: 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX'
+}
+
+Node.js v25.9.0
+"
+
+ ❯ packages/media/test/runtime-resolver.test.ts:1087:50
+    1085|
+    1086|     expect(error).toMatchObject({ code: 1 });
+    1087|     expect((error as { stderr: string }).stderr).toMatch(/usage/iu);
+       |                                                  ^
+    1088|     expect((error as { stderr: string }).stderr).not.toContain("ERR_MO…
+    1089|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/10]⎯
+
+
+ Test Files  2 failed (2)
+      Tests  10 failed | 1 passed | 570 skipped (581)
+   Start at  02:52:48
+   Duration  66.66s (transform 2.10s, setup 1.25s, import 2.25s, tests 65.45s, environment 0ms)
+
+
+=== Node public imports/final-cli-direct-red.log; original_sha256=221a2f7710e8d2b3bb7c7f57df4d513bb622787e188a0752325ce1cafb298595 ===
+Error: Command failed: /usr/local/Cellar/node/25.9.0_1/bin/node --import $WORKTREE/scripts/register-typescript-relative-loader.mjs $WORKTREE/scripts/quality/release-hardening/trusted-evidence.mjs verify-publication /var/folders/6t/tv6rmt7x2p1c0mthkbbz80c40000gn/T/onepix-release-hardening-publication-cli-BeYsQg/publication-request.json
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+file://$WORKTREE/packages/persistence/src/creation-history-store.ts:9
+export class FileHistoricalCreationStore {
+ constructor(private readonly root:string){}
+                              ^^^^^^^^^^^
+ async get(rawId:string){
+
+SyntaxError [ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX]: TypeScript parameter property is not supported in strip-only mode
+    at parseTypeScript (node:internal/modules/typescript:68:40)
+    at processTypeScriptCode (node:internal/modules/typescript:146:42)
+    at stripTypeScriptModuleTypes (node:internal/modules/typescript:209:22)
+    at ModuleLoader.<anonymous> (node:internal/modules/esm/translators:642:29)
+    at #translate (node:internal/modules/esm/loader:451:20)
+    at afterLoad (node:internal/modules/esm/loader:507:29)
+    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:512:12)
+    at #getOrCreateModuleJobAfterResolve (node:internal/modules/esm/loader:555:36)
+    at afterResolve (node:internal/modules/esm/loader:603:52)
+    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:609:12) {
+  code: 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX'
+}
+
+Node.js v25.9.0
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/5]⎯
+
+ FAIL  tests/contract/release-hardening-trusted-evidence.test.ts > ReleaseHardening aggregate trusted audit > CLI creates one canonical aggregate from all required evidence files
+Error: Command failed: /usr/local/Cellar/node/25.9.0_1/bin/node --import $WORKTREE/scripts/register-typescript-relative-loader.mjs $WORKTREE/scripts/quality/release-hardening/aggregate-audit.mjs create /var/folders/6t/tv6rmt7x2p1c0mthkbbz80c40000gn/T/onepix-release-hardening-aggregate-cli-rikLQl/aggregate-request.json
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+file://$WORKTREE/packages/persistence/src/creation-history-store.ts:9
+export class FileHistoricalCreationStore {
+ constructor(private readonly root:string){}
+                              ^^^^^^^^^^^
+ async get(rawId:string){
+
+SyntaxError [ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX]: TypeScript parameter property is not supported in strip-only mode
+    at parseTypeScript (node:internal/modules/typescript:68:40)
+    at processTypeScriptCode (node:internal/modules/typescript:146:42)
+    at stripTypeScriptModuleTypes (node:internal/modules/typescript:209:22)
+    at ModuleLoader.<anonymous> (node:internal/modules/esm/translators:642:29)
+    at #translate (node:internal/modules/esm/loader:451:20)
+    at afterLoad (node:internal/modules/esm/loader:507:29)
+    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:512:12)
+    at #getOrCreateModuleJobAfterResolve (node:internal/modules/esm/loader:555:36)
+    at afterResolve (node:internal/modules/esm/loader:603:52)
+    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:609:12) {
+  code: 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX'
+}
+
+Node.js v25.9.0
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/5]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  5 failed | 9 skipped (14)
+   Start at  02:55:36
+   Duration  9.84s (transform 2.38s, setup 618ms, import 3.51s, tests 5.45s, environment 0ms)
+
