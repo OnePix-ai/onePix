@@ -1,6 +1,6 @@
 import {expect,it} from "vitest";
 import {CreationSessionService,creationStateSchema,type CreationStateV2} from "../src/creation/index.js";
-import {assetPreparationDocumentSchema} from "@onepix/domain";
+import {assetPreparationDocumentSchema,resourceRefSchema} from "@onepix/domain";
 import {creationFixture} from "./creation-fixture.js";
 async function fixture(allow=true){let state:CreationStateV2|undefined;const documents=new Map<number,CreationStateV2["document"]>(),store={get:async()=>state&&structuredClone(state),getDocument:async(_id:string,revision:number)=>documents.get(revision),save:async(value:CreationStateV2,expected:number|null)=>{if((state?.revision??null)!==expected)return false;state=creationStateSchema.parse(value);documents.set(state.document.revision,state.document);return true;}},service=new CreationSessionService({store,clock:{now:()=>new Date("2026-10-21T00:00:00Z")}}),document={...creationFixture(),shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]};await service.create({task_session_id:`task_session_${"w".repeat(26)}`,scope:"global",document,execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},resource_catalog_revision:0,...(allow?{initial_work_kinds:["video","asset_preparation"]}:{})} as never);return{service,store,document};}
 it("declares asset work once from an authorized pristine automatic placeholder and preserves original bindings",async()=>{
@@ -8,4 +8,8 @@ it("declares asset work once from an authorized pristine automatic placeholder a
 });
 it("keeps explicit video work bound and cannot acquire initial declaration permission through a proposal",async()=>{
  const f=await fixture(false),asset=assetPreparationDocumentSchema.parse({schema_version:2,work_kind:"asset_preparation",id:f.document.id,revision:1,brief:{title:f.document.brief.title,objective:f.document.brief.objective,language:f.document.brief.language},resource_bindings:[],artifacts:[],packages:[]});await expect(f.service.reviseDocument({task_session_id:`task_session_${"w".repeat(26)}`,expected_revision:0,operation_id:"escape_to_asset",document:asset})).rejects.toThrow();
+});
+it("does not let a generic document proposal replace or remove an already sealed canonical screenplay",async()=>{
+ const {assertCreationProposal}=await import("../src/creation/session-service.js"),before=creationFixture(),sealed={schema_version:1 as const,recipe:{id:"short-drama" as const,version:"1.0.0" as const},screenplay:resourceRefSchema.parse({schema_version:1,task_id:"task_script",id:`res_${"s".repeat(26)}`,digest:"a".repeat(64)})};before.production=sealed;const after=structuredClone(before);after.revision++;delete after.production;expect(()=>assertCreationProposal(before,after)).toThrow();
+ after.production={...sealed,screenplay:resourceRefSchema.parse({...sealed.screenplay,digest:"b".repeat(64)})};expect(()=>assertCreationProposal(before,after)).toThrow();
 });

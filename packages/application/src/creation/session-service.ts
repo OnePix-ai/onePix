@@ -72,6 +72,7 @@ export function assertCreationProposal(before: CreationDocumentV2, after: Creati
   if (after.work_kind!==before.work_kind || after.id !== before.id || after.revision !== before.revision + 1) {
     throw new CreationSessionError("INVALID_STATE");
   }
+  if(before.work_kind==="video"&&after.work_kind==="video"&&before.production?.screenplay&&canonicalCreationValue(before.production.screenplay)!==canonicalCreationValue(after.production?.screenplay??null))throw new CreationSessionError("INVALID_STATE");
   for (const artifact of before.artifacts) {
     if (!after.artifacts.some(a => a.id === artifact.id && a.revision === artifact.revision && canonicalCreationValue(a) === canonicalCreationValue(artifact))) {
       throw new CreationSessionError("INVALID_STATE");

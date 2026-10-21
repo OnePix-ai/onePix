@@ -227,6 +227,7 @@ export function projectCreationCurrentWork(
     current_mode: policy.mode,
     current_stage: state.session.current_stage,
     document_revision: state.document.revision,
+    ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),
     ...(pendingReview ? { pending_review: pendingReview } : {}),
     phase: state.session.phase,
     recoverable_status: recoverableStatus(state, head),

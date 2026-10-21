@@ -37,7 +37,7 @@ describe("creation decision contract", () => {
     { type: "revise_document", assistant_message: "更新了脚本。", document: document() },
     { type: "submit_review", assistant_message: "脚本可预览。", stage: "script", document_revision: 0, artifacts: [], summary: "脚本准备完成" },
   ])("accepts $type as a proposal without granting authority", (action) => {
-    const value = { schema_version: 1, ...action };
+    const value = { schema_version: 2, ...action };
     expect(parseCreationDecision(value)).toEqual(value);
   });
 
@@ -131,4 +131,9 @@ it("bounds host review-state projection and refuses model-supplied approval stat
   expect(parseCreationTurn({ ...turn(), review_state: { confirmations: [confirmation] } }).review_state?.confirmations).toEqual([confirmation]);
   expect(() => parseCreationTurn({ ...turn(), review_state: { confirmations: Array(65).fill(confirmation) } })).toThrow();
   expect(() => parseCreationDecision({ schema_version: 2, type: "reply", assistant_message: "approved", rolling_summary: "", review_state: { confirmations: [confirmation] } })).toThrow();
+});
+
+it("exposes native initial work-kind choices without letting a model decision create that permission",()=>{
+ expect(parseCreationTurn({...turn(),initial_work_kinds:["video","asset_preparation"]})).toHaveProperty("initial_work_kinds",["video","asset_preparation"]);
+ expect(()=>parseCreationDecision({schema_version:2,type:"revise_document",assistant_message:"Declare",document:document(),initial_work_kinds:["asset_preparation"]})).toThrow();
 });

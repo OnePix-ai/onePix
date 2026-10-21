@@ -1,3 +1,7 @@
+import {NativeRetainedScreenplayReader} from "./short-drama/retained-screenplay.js";
+import {NativePreparedAssetPublication} from "./assets/prepared-publication.js";
+import {AssetPublicationWorkspaceOwner} from "./assets/publication-owner.js";
+import {FileAssetCatalogStore} from "@onepix/persistence";
 import {NativeProductionWorkView} from "./short-drama/work-view.js";
 import {NativeDramaDeliveryOwner} from "./short-drama/delivery.js";
 import {NativeProducerStageReviews} from "./short-drama/stage-reviews.js";
@@ -428,10 +432,10 @@ const nativeFsGuardClient = new NativeFsGuardClient({
   resourcesRoot: nativeFsGuardResourcesRoot,
   target: nativeFsGuardTarget(process.platform, process.arch),
 });
-const projectOutputPublisher = new ProjectOutputPublisher({
+const projectOutputPublisher:ProjectOutputPublisher = new ProjectOutputPublisher({
   globalRootIdentity:async()=>{const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("workspace_registration_unavailable");return registration.root_identity;},
   globalWorkspaceRoot: layout.workspaceRoot,
-  outputOwner: new WorkspacePublicationOwnerResolver({ root: agentRoot, tasksRoot }),
+  outputOwner: new WorkspacePublicationOwnerResolver({ root: agentRoot, tasksRoot,assets:new AssetPublicationWorkspaceOwner({store:assetPublications,workspaces:taskWorkspaceStore,verify:intent=>preparedAssetPublications.verifyIntent(intent)}) }),
   artifacts: artifactStore,
   intents: projectOutputIntentStore,
   nativeClient: nativeFsGuardClient,
@@ -868,14 +872,16 @@ const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory
   workflows: workflowCatalog,
 });
 const productionCanvas=new ProductionCanvasNormalizer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
-const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFactory({afterCheckpoint:(checkpoint,signal)=>producerStageReviews.reconcile(checkpoint,signal),styles:{resolve:(admission,style,signal,shot,purpose)=>productionStyles.resolve(admission,style,signal,shot,purpose)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
-const shortDramaOptions={stageReview:{reconcile:(checkpoint:import("@onepix/domain").PipelineCheckpointV1,signal:AbortSignal)=>producerStageReviews.reconcile(checkpoint,signal)},styles:{resolve:(...args:Parameters<NativeProductionStyleOwner["resolve"]>)=>productionStyles.resolve(...args)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),composition:()=>creationCompositionHost,audio:new DialogueDrivingAudioProcessor({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})};
+const preparedAssetPublications:NativePreparedAssetPublication=new NativePreparedAssetPublication({entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,publications:assetPublications,catalog:new FileAssetCatalogStore(agentRoot),workspaces:taskWorkspaceStore,clock,publisher:projectOutputPublisher,intents:projectOutputIntentStore,packages:assetPackages,binding:async(admission,signal)=>{signal.throwIfAborted();if(admission.scope==="project"){const project=await projectRepository.get(admission.project_id!);if(!project?.root_identity)throw Error("asset_root_unbound");return{scope:{kind:"project",project_id:admission.project_id!},root_id:`root_${admission.project_id}`,identity:project.root_identity,revision:project.revision};}const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("asset_root_unbound");return{scope:{kind:"global"},root_id:"root_global",identity:registration.root_identity,revision:0};}});
+const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFactory({publication:preparedAssetPublications,afterCheckpoint:(checkpoint,signal)=>producerStageReviews.reconcile(checkpoint,signal),styles:{resolve:(admission,style,signal,shot,purpose)=>productionStyles.resolve(admission,style,signal,shot,purpose)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
+const retainedScreenplays=new NativeRetainedScreenplayReader({root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,authority:()=>creationCompositionHost.sourceAuthority});
+const shortDramaOptions={retained:retainedScreenplays,publication:preparedAssetPublications,stageReview:{reconcile:(checkpoint:import("@onepix/domain").PipelineCheckpointV1,signal:AbortSignal)=>producerStageReviews.reconcile(checkpoint,signal)},styles:{resolve:(...args:Parameters<NativeProductionStyleOwner["resolve"]>)=>productionStyles.resolve(...args)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),composition:()=>creationCompositionHost,audio:new DialogueDrivingAudioProcessor({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})};
 const shortDramaTaskServices=createUtilityShortDramaTaskServiceFactory(shortDramaOptions);
 const dramaEvidence=new NativeDramaEvidenceReaders(shortDramaOptions);
 const dramaDelivery=new NativeDramaDeliveryOwner({...shortDramaOptions,originalAdmission:task=>creationEntry.originalAdmission(task)});
 const productionWorkView=new NativeProductionWorkView({...shortDramaOptions,originalAdmission:id=>creationEntry.originalAdmission(id),state:id=>creationEntry.sessions.get(id),readDocument:(id,revision)=>creationEntry.sessions.store.getDocument(id,revision),admission:async id=>{const state=await creationEntry.sessions.get(id),operation=state?.operations.findLast(row=>["short-drama","asset-preparation"].includes(row.capability));return operation?creationEntry.admissions.get(operation.id):undefined;}});
 const producerStageReviews=new NativeProducerStageReviews({...shortDramaOptions,drama:dramaEvidence});
-const assetDelivery=new NativeAssetDeliveryOwner({artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
+const assetDelivery=new NativeAssetDeliveryOwner({verifyPublication:(...args)=>preparedAssetPublications.verifyPublication(...args),artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
 const assetAnalysisTaskServices=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>creationEntry,resources:taskResourceStore,media:standard.media,documents:new UtilityDocumentExtraction(options.installation.documentRuntimeRoot)});
 const audioTranscriptionTaskServices =
   createUtilityAudioTranscriptionTaskServiceFactory({

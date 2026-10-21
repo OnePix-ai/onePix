@@ -9,7 +9,7 @@ import type {StandardArtifactManifestRegistry} from "../standard/media-service.j
 import {NativeProductionFiles,productionDigest} from "./files.js";
 import {NativeProductionStageStore} from "./records.js";
 const resultSchema=z.object({reference:resourceRefSchema,value:screenplaySchema,original:resourceRefSchema.optional(),source_copy:resourceRefSchema.optional()}).strict().refine(value=>Boolean(value.original)===Boolean(value.source_copy),"drama_screenplay_source_copy_required");
-interface AdoptedScreenplay {original:{reference:ResourceRef;value:ScreenplayV1};adopted:{reference:ResourceRef;value:ScreenplayV1};}
+interface AdoptedScreenplay {original:{reference:ResourceRef;value:ScreenplayV1;copy:ResourceRef};adopted:{reference:ResourceRef;value:ScreenplayV1};}
 export interface NativeDramaScreenplayOptions {artifacts:ArtifactStore;resources:TaskResourceStore;manifest:StandardArtifactManifestRegistry;originalAdmission(taskId:string):Promise<CreationAdmissionV2|undefined>;authority:Pick<DesktopCreationCompositionAuthority,"resolveProducerOwner">;retained?:{adopt(admission:CreationAdmissionV2,reference:ResourceRef,signal:AbortSignal):Promise<AdoptedScreenplay>};}
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const canonical=(script:ScreenplayV1)=>{const {source_map:_map,...body}=script;return body;};
@@ -32,8 +32,8 @@ export class NativeDramaScreenplayOwner {
    value=screenplaySchema.parse(input.screenplay.value);if(value.source_map)throw Error("drama_inline_source_map_requires_sealing");validateShortDramaScreenplay(input,value);reference=await files.putJson(value,signal);
   }else{
    if(!this.options.retained)throw Error("drama_screenplay_original_reader_missing");const selected=input.screenplay.reference,adoption=await this.options.retained.adopt(admission,selected,signal);value=screenplaySchema.parse(adoption.adopted.value);const source=screenplaySchema.parse(adoption.original.value);
-   if(!same(adoption.original.reference,selected)||adoption.adopted.reference.task_id!==admission.task_id||!same(canonical(source),canonical(value))||selected.digest!==productionDigestWithNewline(source)||adoption.adopted.reference.digest!==productionDigestWithNewline(value)||source.source_map&&!value.source_map||value.source_map&&value.source_map.task_id!==admission.task_id)throw Error("drama_screenplay_adoption_changed");
-   reference=resourceRefSchema.parse(adoption.adopted.reference);if(!same(await files.readJson(reference,signal),value))throw Error("drama_screenplay_retained_bytes");validateShortDramaScreenplay(input,value);original=selected;sourceCopy=await files.putJson(source,signal);if(sourceCopy.digest!==selected.digest)throw Error("drama_screenplay_original_changed");
+   if(!same(adoption.original.reference,selected)||adoption.adopted.reference.task_id!==admission.task_id||!same(canonical(source),canonical(value))||adoption.original.copy.task_id!==admission.task_id||adoption.original.copy.digest!==selected.digest||adoption.adopted.reference.digest!==productionDigestWithNewline(value)||source.source_map&&!value.source_map||value.source_map&&value.source_map.task_id!==admission.task_id)throw Error("drama_screenplay_adoption_changed");
+   reference=resourceRefSchema.parse(adoption.adopted.reference);if(!same(await files.readJson(reference,signal),value))throw Error("drama_screenplay_retained_bytes");validateShortDramaScreenplay(input,value);original=selected;sourceCopy=resourceRefSchema.parse(adoption.original.copy);if(!same(screenplaySchema.parse(await files.readJson(sourceCopy,signal)),source))throw Error("drama_screenplay_original_changed");
   }
   const result=resultSchema.parse({reference,value,...(original?{original,source_copy:sourceCopy}:{})});await stages.retain("screenplay",result,signal);signal.throwIfAborted();return result;
  }

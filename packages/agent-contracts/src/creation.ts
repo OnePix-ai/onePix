@@ -105,6 +105,7 @@ export const creationTurnSchema = z.object({
   phase: z.enum(["working", "awaiting_review", "completed"]),
   execution_policy: executionPolicySchema,
   document: creationDocumentSchema,
+  initial_work_kinds:z.array(z.enum(["video","asset_preparation","series"])).min(1).max(3).optional(),
   source_links:z.object({items:z.array(creationSourceLinkViewSchema).max(128),truncated:z.boolean()}).strict().optional(),
   // Host projection only; decisions cannot write approvals or confirmations.
   review_state: z.object({

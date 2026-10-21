@@ -113,6 +113,7 @@ export const creationCurrentWorkViewSchema = z.object({
   current_mode: z.enum(["direct", "plan_review", "interactive"]),
   current_stage: creationStageSchema,
   document_revision: revisionSchema,
+  initial_work_kinds:z.array(z.enum(["video","asset_preparation","series"])).min(1).max(3).optional(),
   pending_review: exactReviewSchema.optional(),
   phase: z.enum(["working", "awaiting_review", "completed"]),
   quality_report:z.object({status:z.enum(["current","stale"]),report:creationQualityReportSchema}).strict().optional(),
