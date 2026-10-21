@@ -1,4 +1,4 @@
-import {creationAnalysisScopeSchema} from "@onepix/domain";
+import {resourceRefSchema,creationAnalysisScopeSchema} from "@onepix/domain";
 import {creationResourceSelectionIntentSchema} from "./creation-resource-selection.js";
 import { creationParentAllowanceSchema, creationResearchAuthorizationSchema, taskSessionSchema, creationAuthorizationSchema, creationCostPolicySchema } from "@onepix/domain";
 import { workspaceOutputOwnerRefSchema } from "./workspace.js";
@@ -30,6 +30,7 @@ const revision = z.number().int().safe().nonnegative();
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u);
 const fields = {
+  series_parent:z.object({task_id:taskIdSchema,operation_id:id,identity_digest:digest,plan:resourceRefSchema,node_id:id}).strict().optional(),
   analysis_scope:creationAnalysisScopeSchema.optional(),
   parent_allowance:creationParentAllowanceSchema.optional(),
   batch_budget_owner:z.object({task_session_id:taskSessionIdSchema,identity_digest:digest,batch_id:taskIdSchema}).strict().optional(),

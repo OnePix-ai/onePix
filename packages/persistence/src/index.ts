@@ -175,3 +175,5 @@ export { FileAssetAdoptionStore } from "./asset-adoption-store.js";
 export { FileAssetReferenceStore } from "./asset-reference-store.js";
 
 export {FileAssetCatalogStore} from "./asset-catalog-store.js";
+
+export {FileCreationAllowanceStore} from "./creation-allowance-store.js";

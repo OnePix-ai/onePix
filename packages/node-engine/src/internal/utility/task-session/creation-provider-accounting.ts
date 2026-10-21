@@ -18,7 +18,7 @@ import type {ArtifactStore} from "@onepix/application";
 import type {StandardArtifactManifestRegistry} from "../standard/media-service.js";
 import {speechArtifactRecordCandidates} from "../speech/artifact-record.js";
 export interface CreationProductionRequestAuthority {verifyRequest(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;}
-export interface CreationProviderAccountingOptions {entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
+export interface CreationProviderAccountingOptions {series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve">;entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const requestOwner=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256),selection:z.object({profile_id:z.string(),provider_id:z.string(),model_id:z.string(),workflow_id:z.string().optional()}).strict()});
@@ -53,6 +53,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   }
   const admission=await entry.originalAdmission(run.task_id);
   if(!admission||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id||"kind" in admission.request||admission.identity_digest!==hash(creationAdmissionIdentity(admission))||admission.input_digest!==hash(admission.request)||run.pipeline_id!==admission.request.pipeline_id||run.pipeline_version!==admission.request.pipeline_version)throw Error("creation_provider_admission_invalid");
+  if(admission.series_parent&&!options.series)throw Error("creation_provider_series_parent_authority_missing");
   const snapshotDigest=hash(input.snapshot);
   if(!admission.provider_snapshot||admission.provider_snapshot.id!==input.snapshot.snapshot_id||admission.provider_snapshot.digest!==snapshotDigest)throw Error("creation_provider_snapshot_changed");
   const profiles=input.snapshot.profiles.filter(profile=>profile.enabled&&profile.profile_id===request.selection.profile_id&&profile.provider_id===request.selection.provider_id);
@@ -81,6 +82,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    assertCreationBatchChildRequest(parent.request,proof.child_index,admission.request);
    owner=parent;
   }
+  if(admission.series_parent)owner=await options.series!.resolve(admission,signal);
   const identity={provider_task_id:run.task_id,capability:input.capability,request_digest:hash(input.request),provider_snapshot_digest:snapshotDigest,estimated_cost:{kind:"unknown" as const}};
   const callId=`provider_${hash({task_id:run.task_id,capability:input.capability,correlation_id:request.correlation_id}).slice(0,48)}`;
   const validateCurrentAuthority=async(owner:CreationAdmissionV2,live:boolean)=>{
@@ -119,7 +121,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    signal.throwIfAborted();
    for(const checked of owner===admission?[owner]:[admission,owner])await validateCurrentAuthority(checked,live);
    const state=await entry.sessions.get(owner.task_session_id),operation=state!.operations.find(value=>value.id===owner.operation_id)!;
-   if(live&&owner!==admission){
+   if(live&&owner!==admission&&!admission.series_parent){
     const childState=await entry.sessions.get(admission.task_session_id),childAllowance=childState?.parent_allowance;
     const calls=state!.operations.flatMap(value=>value.provider_calls??[]).filter(call=>call.provider_task_id===admission.task_id);
     const reserved=calls.some(call=>call.id===callId),count=calls.length+(reserved?0:1);

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import {creationProviderReservedCost} from "./allowance-ledger.js";
 import type { TaskSessionId } from "@onepix/domain";
 import {
   canonicalCreationValue,
@@ -116,7 +117,7 @@ async function assertBudget(state: CreationStateV2, grant: CreationOperationAuth
     const latest = op.late_outcome ?? op.outcome;
     const estimate = op.estimated_cost.kind === "known" ? op.estimated_cost.microunits : 0;
     const actual = latest?.actual_cost_microunits;
-    const nested=(op.provider_calls??[]).reduce((sum,call)=>sum+BigInt(call.actual_cost_microunits??(call.estimated_cost.kind==="known"?call.estimated_cost.microunits:0)),0n);
+    const nested=(op.provider_calls??[]).reduce((sum,call)=>sum+BigInt(creationProviderReservedCost(call)),0n);
     const reserved = Math.max(estimate, op.observed_cost_microunits ?? 0);
     const outer=BigInt(latest && terminal(latest.status) && actual !== undefined ? Math.max(actual, op.observed_cost_microunits ?? 0) : reserved);
     cost+=nested>outer?nested:outer;
@@ -228,12 +229,16 @@ export class CreationOperationService {
     if(!op.dispatched_at||op.cancel_requested_at||!["dispatched","running"].includes(op.status))throw new CreationSessionError("AUTHORIZATION_DENIED");
     let projected=preparation(op);
     if(op.document_revision!==state.document.revision||op.stage!==state.session.current_stage||canonicalCreationValue(op.resource_versions)!==canonicalCreationValue(state.document.resource_bindings)){
-      const phase=state.production_phase;
-      if(!phase?.production||!this.verifyProviderPhase||phase.proof.pipeline_operation_id!==op.id||phase.proof.original_document_revision!==op.document_revision)throw new CreationSessionError("INVALID_STATE");
-      const plan=await this.verifyProviderPhase(state,op);
-      const currentDigest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(state.document))))).map(value=>value.toString(16).padStart(2,"0")).join("");
-      if(canonicalCreationValue(plan)!==canonicalCreationValue(phase.production)||canonicalCreationValue(plan.document)!==canonicalCreationValue(state.document)||plan.work.revision!==state.document.revision||plan.work.id!==state.document.id||plan.work.digest!==currentDigest)throw new CreationSessionError("AUTHORIZATION_DENIED");
-      projected={...projected,stage:state.session.current_stage,document_revision:state.document.revision,resource_versions:plan.document.resource_bindings};
+      const seriesStageOnly=state.document.work_kind==="series"&&op.capability==="series-production"&&op.document_revision===state.document.revision&&canonicalCreationValue(op.resource_versions)===canonicalCreationValue(state.document.resource_bindings);
+      if(seriesStageOnly)projected={...projected,stage:state.session.current_stage};
+      else{
+        const phase=state.production_phase;
+        if(!phase?.production||!this.verifyProviderPhase||phase.proof.pipeline_operation_id!==op.id||phase.proof.original_document_revision!==op.document_revision)throw new CreationSessionError("INVALID_STATE");
+        const plan=await this.verifyProviderPhase(state,op);
+        const currentDigest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(state.document))))).map(value=>value.toString(16).padStart(2,"0")).join("");
+        if(canonicalCreationValue(plan)!==canonicalCreationValue(phase.production)||canonicalCreationValue(plan.document)!==canonicalCreationValue(state.document)||plan.work.revision!==state.document.revision||plan.work.id!==state.document.id||plan.work.digest!==currentDigest)throw new CreationSessionError("AUTHORIZATION_DENIED");
+        projected={...projected,stage:state.session.current_stage,document_revision:state.document.revision,resource_versions:plan.document.resource_bindings};
+      }
     }
     const grant=await this.admit(state,projected);
     if(grant.grant_digest!==op.authorization.grant_digest||grant.allowance_owner_digest!==op.authorization.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
@@ -279,11 +284,15 @@ export class CreationOperationService {
   private async recoveryAuthority(state:CreationStateV2,operation:CreationOperationV1){
     let projected=preparation(operation);
     if(operation.document_revision!==state.document.revision||operation.stage!==state.session.current_stage||canonicalCreationValue(operation.resource_versions)!==canonicalCreationValue(state.document.resource_bindings)){
-      if(!this.verifyProviderPhase||state.production_phase?.proof.pipeline_operation_id!==operation.id||state.production_phase.proof.original_document_revision!==operation.document_revision)throw new CreationSessionError("INVALID_STATE");
-      const plan=await this.verifyProviderPhase(state,operation);
-      const currentDigest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(state.document))))).map(value=>value.toString(16).padStart(2,"0")).join("");
-      if(canonicalCreationValue(plan)!==canonicalCreationValue(state.production_phase.production)||canonicalCreationValue(plan.document)!==canonicalCreationValue(state.document)||plan.work.revision!==state.document.revision||plan.work.id!==state.document.id||plan.work.digest!==currentDigest)throw new CreationSessionError("AUTHORIZATION_DENIED");
-      projected={...projected,stage:state.session.current_stage,document_revision:state.document.revision,resource_versions:plan.document.resource_bindings};
+      const seriesStageOnly=state.document.work_kind==="series"&&operation.capability==="series-production"&&operation.document_revision===state.document.revision&&canonicalCreationValue(operation.resource_versions)===canonicalCreationValue(state.document.resource_bindings);
+      if(seriesStageOnly)projected={...projected,stage:state.session.current_stage};
+      else{
+        if(!this.verifyProviderPhase||state.production_phase?.proof.pipeline_operation_id!==operation.id||state.production_phase.proof.original_document_revision!==operation.document_revision)throw new CreationSessionError("INVALID_STATE");
+        const plan=await this.verifyProviderPhase(state,operation);
+        const currentDigest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(state.document))))).map(value=>value.toString(16).padStart(2,"0")).join("");
+        if(canonicalCreationValue(plan)!==canonicalCreationValue(state.production_phase.production)||canonicalCreationValue(plan.document)!==canonicalCreationValue(state.document)||plan.work.revision!==state.document.revision||plan.work.id!==state.document.id||plan.work.digest!==currentDigest)throw new CreationSessionError("AUTHORIZATION_DENIED");
+        projected={...projected,stage:state.session.current_stage,document_revision:state.document.revision,resource_versions:plan.document.resource_bindings};
+      }
     }
     const grant=await this.admit(state,projected);
     if(grant.grant_digest!==operation.authorization.grant_digest||grant.allowance_owner_digest!==operation.authorization.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");

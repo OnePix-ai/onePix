@@ -2,6 +2,7 @@ import {z} from "zod";
 import {screenplaySchema} from "./screenplay.js";
 import {productionIdSchema as id,productionRevisionRefSchema} from "./production-assets.js";
 import {sha256Schema,resourceRefSchema} from "./media-ref.js";
+import {taskIdSchema} from "./ids.js";
 import {projectIdSchema} from "./project-workspace.js";
 import {productionVoiceSchema} from "./production-assets.js";
 import {resourceRevisionRefSchema} from "./resources.js";
@@ -41,3 +42,7 @@ export const episodeInputSnapshotSchema=z.object({schema_version:z.literal(1),se
 export type EpisodeInputSnapshotV1=z.infer<typeof episodeInputSnapshotSchema>;
 
 export const seriesScriptProposalSchema=z.object({screenplay:screenplaySchema,requires:z.array(storyRequirementSchema).max(128),changes:z.array(storyChangeSchema).max(256)}).strict();
+export const seriesExecutionPlanSchema=z.object({schema_version:z.literal(1),id,series_id:id,project_id:projectIdSchema,phase:z.enum(["preparation","production"]),root:z.object({task_id:taskIdSchema,operation_id:id,identity_digest:sha256Schema,admission_digest:sha256Schema,provider_snapshot_digest:sha256Schema,allowance_owner_id:sha256Schema}).strict(),requested_episode_ids:z.array(id).min(1).max(12),max_input_bytes:z.number().int().min(1024).max(65536),repair_limits:z.object({local:z.literal(2),paid_rounds:z.union([z.literal(0),z.literal(1)]),media_nodes:z.literal(3)}).strict(),nodes:z.array(z.object({id,pipeline_id:z.enum(["asset-preparation","short-drama"]),episode_id:id.optional(),request:resourceRefSchema,document:resourceRefSchema,input_snapshot:resourceRefSchema.optional()}).strict()).min(1).max(13),edges:z.array(z.object({from:id,to:id,kind:z.enum(["story","asset","media","quality"])}).strict()).max(256),digest:sha256Schema}).strict().superRefine((value,ctx)=>{
+ if(!unique(value.requested_episode_ids)||!unique(value.nodes.map(row=>row.id))||value.nodes.some(row=>row.request.task_id!==value.root.task_id||row.document.task_id!==value.root.task_id||row.input_snapshot&&row.input_snapshot.task_id!==value.root.task_id||row.pipeline_id==="short-drama"&&(!row.episode_id||!value.requested_episode_ids.includes(row.episode_id)||!row.input_snapshot)||row.pipeline_id==="asset-preparation"&&Boolean(row.episode_id))||value.phase==="preparation"&&value.nodes.some(row=>row.pipeline_id!=="asset-preparation")||value.phase==="production"&&value.requested_episode_ids.some(id=>value.nodes.filter(row=>row.episode_id===id).length!==1)||value.edges.some(row=>row.from===row.to||!value.nodes.some(node=>node.id===row.from)||!value.nodes.some(node=>node.id===row.to)))ctx.addIssue({code:"custom",message:"series_execution_plan_scope"});
+});
+export type SeriesExecutionPlanV1=z.infer<typeof seriesExecutionPlanSchema>;

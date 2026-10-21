@@ -348,3 +348,4 @@ export {episodeContextPackSchema,type EpisodeContextPackV1} from "./series.js";
 export {episodeInputSnapshotSchema,type EpisodeInputSnapshotV1} from "./series.js";
 
 export {seriesScriptProposalSchema} from "./series.js";
+export {seriesExecutionPlanSchema,type SeriesExecutionPlanV1} from "./series.js";

@@ -1,0 +1,3 @@
+import {z} from "zod";
+import {productionIdSchema,sha256Schema} from "@onepix/domain";
+export const productionRepairUsageSchema=z.object({schema_version:z.literal(1),policy_digest:sha256Schema,paid_rounds_granted:z.union([z.literal(0),z.literal(1)]),attempts:z.array(z.object({operation_id:productionIdSchema,kind:z.enum(["local","paid"]),media_nodes:z.array(productionIdSchema).max(3)}).strict()).max(3)}).strict().refine(value=>new Set(value.attempts.map(row=>row.operation_id)).size===value.attempts.length&&value.attempts.filter(row=>row.kind==="local").length<=2&&value.attempts.filter(row=>row.kind==="paid").length<=value.paid_rounds_granted,"production_repair_usage_invalid");
