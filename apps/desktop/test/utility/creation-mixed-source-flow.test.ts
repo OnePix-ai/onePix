@@ -167,7 +167,7 @@ it("authors mixed local sources through the actual creator and preserves untimed
    const mode=name.endsWith("pdf")||name.endsWith("docx")?"document":name==="speech.wav"?"transcription":(name==="text.png"||name==="blue.png")?"vision":name==="motion.mp4"?"video":undefined;
    const steps:typeof queue=[()=>command("workspace.import",{schema_version:1,root_id:"root_global",operation:"import",path:name,expected_sha256:createHash("sha256").update(inputs[name]!).digest("hex")})];
    if(mode!=="document")steps.push(()=>command("creation.source.adopt",{schema_version:1,import_operation_id:imports.get(name)!.operation_id}));
-   if(mode)steps.push(()=>command("creation.asset.analyze",{schema_version:1,mode,question:"Read this exact source and report content without invented timing.",...(mode==="document"?{document:imports.get(name)!.resource,import_operation_id:imports.get(name)!.operation_id}:{artifact:adopted.get(name)!})}));
+   if(mode)steps.push(()=>command("creation.asset.analyze",{schema_version:2,mode,question:"Read this exact source and report content without invented timing.",...(mode==="document"?{document:imports.get(name)!.resource,import_operation_id:imports.get(name)!.operation_id}:{artifact:adopted.get(name)!})}));
    await run(name,steps);
   }
   expect(visionCalls).toBe(1);expect(imageCalls).toBe(5);
