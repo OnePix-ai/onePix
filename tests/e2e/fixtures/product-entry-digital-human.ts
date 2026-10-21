@@ -36,7 +36,7 @@ export async function exerciseOriginalDigitalHuman(input:{page:Page;app:Electron
  await expect.poll(()=>calls.filter(row=>row.operation==="DIGITAL_HUMAN_PRODUCT_SCRIPT_V1").length,{timeout:90000,intervals:[1000,2000]}).toBe(1);
  const entries=readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line));
  const start=entries.findLast(row=>row.event==="request"&&row.channel==="task:start");
- const taskId=taskIdSchema.parse(start?.request.task_id),directory=join(profile,"home/.onepix/runtime-v1/data/tasks",taskId);
+ const taskId=taskIdSchema.parse(start?.request.task_id),directory=join(profile,"home/.onepix/data/tasks",taskId);
  const checkpoint=async()=>pipelineCheckpointSchema.parse(JSON.parse(await readFile(join(directory,"checkpoint.json"),"utf8")));
  await expect.poll(async()=>(await checkpoint()).completed_stage,{timeout:90000,intervals:[1000,2000]}).toBe("resolve_script");
  const script=calls.find(row=>row.operation==="DIGITAL_HUMAN_PRODUCT_SCRIPT_V1")!;

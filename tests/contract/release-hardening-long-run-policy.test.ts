@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FsEventStore, FsTaskStore } from "@onepix/persistence";
@@ -51,15 +51,11 @@ function reportInput() {
 }
 
 describe("ReleaseHardening long-run policy", () => {
-  it("validates current task stores and diagnostics without reading damaged old tasks", async () => {
+  it("validates task stores and diagnostics from the flat data directory", async () => {
     const home = await mkdtemp(join(tmpdir(), "onepix-long-run-layout-"));
     try {
       const root = join(home, ".onepix");
-      const currentTasks = join(root, "runtime-v1", "data", "tasks");
-      const oldTask = join(root, "data", "tasks", "task_current_store");
-      await mkdir(oldTask, { recursive: true });
-      await writeFile(join(oldTask, "run.json"), "broken old run");
-      await writeFile(join(oldTask, "events.ndjson"), "broken old events");
+      const currentTasks = join(root, "data", "tasks");
       const taskId = "task_current_store";
       const taskStore = new FsTaskStore(currentTasks);
       await taskStore.saveRun(taskRunSchema.parse({ schema_version: 1, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", provider_invocation_scope: "direct", status: "cancelled", created_at: "2026-10-13T00:00:00Z", updated_at: "2026-10-13T00:00:00Z" }));

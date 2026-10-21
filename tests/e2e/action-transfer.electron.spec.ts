@@ -178,7 +178,7 @@ async function waitForStage(
   await expect.poll(async () => {
     try {
       const journal = await readFile(
-        join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks", taskId, "events.ndjson"),
+        join(profilePath, "home", ".onepix", "data", "tasks", taskId, "events.ndjson"),
         "utf8",
       );
       return journal.split("\n").some((line) => {
@@ -199,7 +199,7 @@ async function completedOutput(
   taskId: string,
 ): Promise<ActionTransferOutput> {
   const journal = await readFile(
-    join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks", taskId, "events.ndjson"),
+    join(profilePath, "home", ".onepix", "data", "tasks", taskId, "events.ndjson"),
     "utf8",
   );
   const entries = journal.split("\n").filter(Boolean).map((line) =>
@@ -224,7 +224,6 @@ async function resourceManifest(
     profilePath,
     "home",
     ".onepix",
-    "runtime-v1",
     "data",
     "tasks",
     taskId,
@@ -248,7 +247,7 @@ function resourceId(manifest: ResourceManifest, displayName: string): string {
 async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
   try {
     const text = await readFile(
-      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter(Boolean).map(
@@ -591,7 +590,7 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
     }
 
     const artifacts = JSON.parse(await readFile(
-      join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks", resumedTaskId, "artifacts.json"),
+      join(profilePath, "home", ".onepix", "data", "tasks", resumedTaskId, "artifacts.json"),
       "utf8",
     )) as { readonly artifacts: readonly { readonly kind: string; readonly path: string }[] };
     expect(artifacts.artifacts).toContainEqual(expect.objectContaining({

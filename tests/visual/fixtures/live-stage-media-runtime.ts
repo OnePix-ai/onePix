@@ -50,7 +50,7 @@ export async function runLiveStageMediaFixture(options: { resourcesRoot: string;
     const file = `render-${captures.length}.png`; await writeFile(join(options.outputRoot, file), new Uint8Array(result.png));
     captures.push({ file, measurements: result.text_measurements }); return result;
   } };
-  const root = appProfile?join(appProfile,"home/.onepix/runtime-v1/data/agent"):join(options.outputRoot,"owners"), tasksRoot=appProfile?join(appProfile,"home/.onepix/runtime-v1/data/tasks"):join(options.outputRoot,"tasks"), utilityRoot=join(options.outputRoot,"media");
+  const root = appProfile?join(appProfile,"home/.onepix/data/agent"):join(options.outputRoot,"owners"), tasksRoot=appProfile?join(appProfile,"home/.onepix/data/tasks"):join(options.outputRoot,"tasks"), utilityRoot=join(options.outputRoot,"media");
   await mkdir(utilityRoot, { recursive: true, mode: 0o700 });
   const clock = { now: () => new Date("2026-09-19T00:00:00Z") }, tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), checkpoints = new FsCheckpointStore(tasksRoot), artifacts = new FsArtifactStore(tasksRoot, clock), resources = new TaskResourceStore(tasksRoot);
   let seq = 0; const next = (kind: string) => `${kind}_${String(++seq).padStart(26, "0")}`;

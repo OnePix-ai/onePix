@@ -12,7 +12,7 @@ test("preserves resource navigation and narrow existing-task editing surfaces", 
   const reused = process.env.ONEPIX_LIVE_STAGE_REUSE;
   if (!reused) throw Error("Retained isolated profile required");
   const profile = join(reused, "app-profile");
-  const records = join(profile, "home/.onepix/runtime-v1/data/agent/composition-executions-v1");
+  const records = join(profile, "home/.onepix/data/agent/composition-executions-v1");
   const snapshot = async () => Object.fromEntries(await Promise.all((await readdir(records)).filter(name => name.endsWith(".json")).sort().map(async name => [name, createHash("sha256").update(await readFile(join(records,name))).digest("hex")])));
   const before = await snapshot();
   const model = await listenCreationModelFixture();

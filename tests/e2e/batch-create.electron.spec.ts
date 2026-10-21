@@ -78,12 +78,12 @@ async function directoryNames(root: string): Promise<string[]> {
 }
 
 async function taskDirectoryNames(profilePath: string): Promise<string[]> {
-  return (await directoryNames(join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks")))
+  return (await directoryNames(join(profilePath, "home", ".onepix", "data", "tasks")))
     .filter((name) => name.startsWith("task_"));
 }
 
 async function batchSummaries(profilePath: string): Promise<BatchSummary[]> {
-  const batchesRoot = join(profilePath, "home", ".onepix", "runtime-v1", "data", "batches");
+  const batchesRoot = join(profilePath, "home", ".onepix", "data", "batches");
   const names = await directoryNames(batchesRoot);
   const summaries: BatchSummary[] = [];
   for (const name of names) {
@@ -157,7 +157,7 @@ async function waitForFirstBatchKernel(profilePath: string): Promise<void> {
   await expect.poll(async () => {
     let journal: string;
     try {
-      journal = await readFile(join(profilePath, "home", ".onepix", "runtime-v1", "cache",
+      journal = await readFile(join(profilePath, "home", ".onepix", "cache",
         "standard-pipeline-fixture-utility-events.jsonl"), "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
@@ -318,7 +318,7 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
     expect(notStartedDirectories).toHaveLength(2);
     for (const taskId of notStartedDirectories) {
       await expect(readFile(
-        join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks", taskId, "run.json"),
+        join(profilePath, "home", ".onepix", "data", "tasks", taskId, "run.json"),
         "utf8",
       )).rejects.toMatchObject({ code: "ENOENT" });
     }
@@ -355,7 +355,6 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
         profilePath,
         "home",
         ".onepix",
-        "runtime-v1",
         "cache",
         "standard-pipeline-fixture-capability-audit.jsonl",
       ),

@@ -37,7 +37,7 @@ export async function waitForInitializedTask(app: ElectronApplication, storageRo
   await expect.poll(async () => {
     let journal: string;
     try {
-      journal = await readFile(join(storageRoot, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-utility-events.jsonl"), "utf8");
+      journal = await readFile(join(storageRoot, "home", ".onepix", "cache", "standard-pipeline-fixture-utility-events.jsonl"), "utf8");
     } catch (error) {
       if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return false;
       throw error;

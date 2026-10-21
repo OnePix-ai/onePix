@@ -65,9 +65,9 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
    const rects=await control.evaluateAll(elements=>elements.map(element=>element.getBoundingClientRect().toJSON()));
    expect(rects.length).toBeGreaterThan(0);expect(rects.every(rect=>rect.height>=16&&rect.width>=16)).toBe(true);
   }
-  const bindings=(await readFile(join(profile,"home/.onepix/runtime-v1/cache/product-entry-runtime-bindings.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+  const bindings=(await readFile(join(profile,"home/.onepix/cache/product-entry-runtime-bindings.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
   expect(bindings.at(-1)).toMatchObject({metadata_failure_fixture:false,local_task_fixtures:false,provider_tasks_enabled:true,lookup_task_store_is_original:true,lookup_event_store_is_original:true});
-  const mainBindings=(await readFile(join(profile,"home/.onepix/runtime-v1/cache/product-entry-main-runtime-bindings.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+  const mainBindings=(await readFile(join(profile,"home/.onepix/cache/product-entry-main-runtime-bindings.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
   expect(mainBindings.at(-1)).toMatchObject({role:"main",unpackaged:true,research_browser_forward_fixture:["research","files-research"].includes(scenario)});
   await save("before-entry-bindings",{actualRuntimeBindings:bindings,actualMainBindings:mainBindings,modelEndpoint:model.origin,externalBoundary:"Local OpenAI-compatible text only; deterministic external media capabilities enabled",productionFactory:"createProviderTasks",taskPersistence:"taskStore.saveMetadata",statusLookup:"DesktopCreationEntry.lookup -> current taskStore/events",forbiddenFixtures:{metadataFailure:false,localTaskOverrides:false,agentRuntime:false},mainSha256:createHash("sha256").update(await readFile("apps/desktop/out/main/index.js")).digest("hex")});
   await page!.getByRole("button",{name:"Start",exact:true}).click();

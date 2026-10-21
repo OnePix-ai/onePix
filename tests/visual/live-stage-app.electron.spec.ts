@@ -138,7 +138,7 @@ test("existing product App explicit takeover and three editing rounds with real 
     // Aggregate revisions also include late outcome reconciliation on restart.
     expect(before.creation_document!.shots.map(shot => shot.id)).toEqual(["video", "source", "graphic"]);
     expect(before.creation_budget).toEqual({ max_calls: 8, cost_policy: { kind: "unknown_allowed" } });
-    const records = await Promise.all((await readdir(join(profile,"home/.onepix/runtime-v1/data/agent/creation-intents-v1"))).filter(name => name.endsWith(".json")).map(async name => JSON.parse(await readFile(join(profile,"home/.onepix/runtime-v1/data/agent/creation-intents-v1",name),"utf8"))));
+    const records = await Promise.all((await readdir(join(profile,"home/.onepix/data/agent/creation-intents-v1"))).filter(name => name.endsWith(".json")).map(async name => JSON.parse(await readFile(join(profile,"home/.onepix/data/agent/creation-intents-v1",name),"utf8"))));
     const retainedGrant = records.find(value => value.record?.operation_id === "task_session_operation_d4fd482782ba48bea7cd9ba6af");
     expect(retainedGrant?.record?.task_session_id).toBe(id);
     expect(createHash("sha256").update(JSON.stringify(retainedGrant.record)).digest("hex")).toBe(createHash("sha256").update(JSON.stringify(JSON.parse(await readFile(join(packet,"diagnostics/app19-original-grant.json"),"utf8")).record)).digest("hex"));
@@ -147,7 +147,7 @@ test("existing product App explicit takeover and three editing rounds with real 
    } else {
    if (resumeQuick) {
     const original = JSON.parse(await readFile(join(packet, "diagnostics/app27-original-grant.json"), "utf8"));
-    const records = await Promise.all((await readdir(join(profile, "home/.onepix/runtime-v1/data/agent/creation-intents-v1"))).filter(name => name.endsWith(".json")).map(async name => JSON.parse(await readFile(join(profile, "home/.onepix/runtime-v1/data/agent/creation-intents-v1", name), "utf8"))));
+    const records = await Promise.all((await readdir(join(profile, "home/.onepix/data/agent/creation-intents-v1"))).filter(name => name.endsWith(".json")).map(async name => JSON.parse(await readFile(join(profile, "home/.onepix/data/agent/creation-intents-v1", name), "utf8"))));
     expect(records.find(value => value.record?.operation_id === original.record.operation_id)).toEqual(original);
     expect(before.creation_document!.shots[0]!.caption).toBe("第一轮：用户修改字幕");
     expect(model.calls).toHaveLength(0);
@@ -217,7 +217,7 @@ test("existing product App explicit takeover and three editing rounds with real 
    model.compose();
    await page.locator("#task-session-message").fill("按本轮字幕和镜头顺序修改合成新预览，保留原素材与音轨");
    await mutate("task-session:send", () => page.getByRole("button",{name:"开始",exact:true}).click());
-   const executionRoot=join(profile,"home/.onepix/runtime-v1/data/agent/composition-executions-v1");
+   const executionRoot=join(profile,"home/.onepix/data/agent/composition-executions-v1");
    let lastProgress="",terminalFailure:string|undefined;
    // Allow the admitted per-stage budgets, recording transitions instead of a 180s total window.
    await expect.poll(async()=>{

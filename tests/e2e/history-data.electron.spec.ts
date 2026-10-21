@@ -148,7 +148,6 @@ async function prepareRetainedInterruptedTask(profilePath: string): Promise<void
     profilePath,
     "home",
     ".onepix",
-    "runtime-v1",
     "data",
     "tasks",
     RECOVERED_TASK_ID,
@@ -217,7 +216,7 @@ test("runs the offline history data plane through the trusted Preload API", asyn
   await mkdir(saveRoot, { recursive: true });
   await prepareLegacySource(sourceRoot);
   await prepareRetainedInterruptedTask(profilePath);
-  await seedCurrentHistoryFixture(join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks"), sourceRoot);
+  await seedCurrentHistoryFixture(join(profilePath, "home", ".onepix", "data", "tasks"), sourceRoot);
   const finalBytes = await readFile(join(sourceRoot, "final.mp4"));
   const finalPrefix = [...finalBytes.subarray(0, 4)];
   const sourceBefore = await digestTree(sourceRoot);
@@ -373,7 +372,6 @@ test("runs the offline history data plane through the trusted Preload API", asyn
       profilePath,
       "home",
       ".onepix",
-      "runtime-v1",
       "data",
       "tasks",
       activeTaskId,

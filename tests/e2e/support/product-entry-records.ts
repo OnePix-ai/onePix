@@ -4,7 +4,7 @@ import {join} from "node:path";
 
 /** Read-only evidence from an original UI-owned profile; never creates task state. */
 export async function originalCreationRecords(profile:string){
- const root=join(profile,"home/.onepix/runtime-v1/data/agent");
+ const root=join(profile,"home/.onepix/data/agent");
  const records:Record<string,{sha256:string;record:unknown}>={};
  for(const directory of ["creation-initializations-v1","creation-model-pins-v1","creation-journals-v1"]){
   const names=(await readdir(join(root,directory))).filter(name=>name.endsWith(".json"));

@@ -117,7 +117,7 @@ async function crashUtility(app: ElectronApplication): Promise<void> {
 async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
   try {
     const text = await readFile(
-      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter(Boolean).map(
@@ -200,7 +200,7 @@ async function waitForStage(
   await expect.poll(async () => {
     try {
       const journal = await readFile(
-        join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks", taskId, "events.ndjson"),
+        join(profilePath, "home", ".onepix", "data", "tasks", taskId, "events.ndjson"),
         "utf8",
       );
       return journal.split("\n").some((line) => {

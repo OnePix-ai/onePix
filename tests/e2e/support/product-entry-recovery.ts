@@ -6,7 +6,7 @@ import {pipelineRunCompositionRecordSchema,pipelineRunCompositionPublicationSche
 
 /** Read only original durable files; absence is a polling result, never reconstructed state. */
 export async function originalMediaCheckpoint(profile:string,taskId:TaskId){
- const data=join(profile,"home/.onepix/runtime-v1/data"),task=join(data,"tasks",taskId);
+ const data=join(profile,"home/.onepix/data"),task=join(data,"tasks",taskId);
  const observedRun=JSON.parse(await readFile(join(task,"run.json"),"utf8"));
  if(["failed","cancelled","interrupted"].includes(observedRun.status))throw Error(`original_checkpoint_premise_failed:${observedRun.status}:${JSON.stringify(observedRun.error)}`);
  const checkpointBytes=await readFile(join(task,"checkpoint.json")).catch(error=>{if((error as NodeJS.ErrnoException).code==="ENOENT")return undefined;throw error;});

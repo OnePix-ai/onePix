@@ -10,7 +10,6 @@ import {
 
 const MANAGED_DIRECTORIES: ReadonlyArray<keyof OnePixUserDataLayout> = Object.freeze([
   "root",
-  "runtimeRoot",
   "configRoot",
   "backupsRoot",
   "dataRoot",
@@ -49,11 +48,6 @@ export async function prepareOnePixUserDataLayout(
 
     for (const key of MANAGED_DIRECTORIES) {
       const path = layout[key];
-      if (key === "workspaceRoot") {
-        const parent = join(layout.root, "data");
-        await createDirectory(parent);
-        identities.set(parent, await validateDirectory(parent));
-      }
       await createDirectory(path);
       identities.set(path, await validateDirectory(path));
     }
