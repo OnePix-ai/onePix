@@ -268,8 +268,8 @@ export class CreationController {
     const head = await this.dependencies.journal.readHead(task_session_id);
     if ((head?.revision ?? null) !== admission.intent_journal_revision) throw Error("admission_intent_changed");
     if (head?.continuation?.status === "active") throw Error("creation_continuation_active");
-    if(!existing&&state.session.phase==="completed"&&["direct","approved_plan"].includes(admission.source.kind)){
-      await this.dependencies.sessions.beginExecution({task_session_id,expected_revision:state.revision,operation_id:`execution_start_${await digest(admission.operation_id)}`,document_revision:admission.document.revision},recovery);
+    if(!existing&&(state.session.phase==="completed"||state.production_phase&&state.production_phase.proof.pipeline_operation_id!==admission.operation_id||state.pipeline_stage_review&&state.pipeline_stage_review.operation_id!==admission.operation_id)&&["direct","approved_plan"].includes(admission.source.kind)){
+      await this.dependencies.sessions.beginExecution({task_session_id,expected_revision:state.revision,operation_id:`execution_start_${await digest(admission.operation_id)}`,document_revision:admission.document.revision,pipeline_operation_id:admission.operation_id},recovery);
       state=await this.state(task_session_id);
     }
     const fresh = async () => {

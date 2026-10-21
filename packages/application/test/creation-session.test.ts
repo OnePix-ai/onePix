@@ -121,6 +121,10 @@ describe("new direct generation", () => {
     await expect(begin(service, { ...request, request_digest: "c".repeat(64) })).rejects.toMatchObject({ code: "OPERATION_ID_REUSED" });
     await expect(begin(service, { ...request, operation_id: "stale_generation" })).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
   });
+  it("starts a genuinely fresh generation without carrying the previous short-drama seal into ordinary video creation",async()=>{
+    const {service,store}=await setup({schema_version:1,mode:"direct",submitted_input_revision:0}),original=requireVideoCreationDocument((await service.get(id))!.document);
+    const {resourceRefSchema}=await import("@onepix/domain"),reference=resourceRefSchema.parse({schema_version:1,task_id:`task_${"p".repeat(26)}`,id:`res_${"s".repeat(26)}`,digest:"a".repeat(64)});original.production={schema_version:1,recipe:{id:"short-drama",version:"1.0.0"},screenplay:reference,snapshot:reference};store.state!.document=videoCreationDocumentSchema.parse(original);store.documents.set(0,videoCreationDocumentSchema.parse(original));await begin(service,request);expect(requireVideoCreationDocument((await service.get(id))!.document).production).toBeUndefined();expect((await store.getDocument(id,0))!.production).toEqual(original.production);expect((await service.get(id))!.document.artifacts).toEqual(original.artifacts);
+  });
   it.each<ExecutionPolicyV1>([{ schema_version: 1, mode: "interactive" }, { schema_version: 1, mode: "plan_review", approved_plan_revision: 0 }])("does not reset a $mode creative work", async policy => {
     const { service } = await setup(policy), before = await service.get(id);
     await expect(begin(service, request)).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });

@@ -97,6 +97,22 @@ function preparation(operation: CreationOperationV1): Omit<PrepareCreationOperat
     estimated_cost
   };
 }
+/** A repair actor reports the original owner's calls; its aggregate is not a second debit. */
+function delegatedProductionRevision(state: CreationStateV2, operation: CreationOperationV1): boolean {
+  return (state.production_revision_attempts ?? []).some(attempt => {
+    const effect = attempt.scope.effect;
+    if (attempt.request.kind !== "voice" || attempt.scope.paid_rounds_granted !== 1 ||
+      attempt.scope.work_id !== state.document.id || attempt.scope.parent_allowance_id !== state.parent_allowance?.owner_id ||
+      effect?.operation_id !== operation.id || attempt.request.operation_id !== operation.id || effect.task_id !== operation.provider_receipt) return false;
+    const repair = state.production_repair_usage?.attempts.find(row => row.operation_id === operation.id);
+    if (repair?.kind !== "paid" || repair.input_digest !== attempt.request_digest ||
+      canonicalCreationValue(repair.media_nodes) !== canonicalCreationValue(attempt.scope.media_nodes)) return false;
+    return state.operations.some(owner => owner.id !== operation.id && owner.status === "succeeded" &&
+      owner.dispatched_at !== undefined && owner.provider_receipt === attempt.scope.root_task_id &&
+      owner.provider_calls?.some(call => call.production_revision?.attempt_id === attempt.id &&
+        call.provider_task_id === effect.task_id && attempt.scope.media_nodes.includes(call.production_revision.node_id)));
+  });
+}
 async function assertBudget(state: CreationStateV2, grant: CreationOperationAuthorization, extra?: PrepareCreationOperationInput): Promise<void> {
   const allowance=state.parent_allowance;
   if(allowance&&grant.parent_allowance&&canonicalCreationValue(allowance)!==canonicalCreationValue(grant.parent_allowance)){
@@ -113,13 +129,14 @@ async function assertBudget(state: CreationStateV2, grant: CreationOperationAuth
   let cost = (state.model_calls??[]).reduce((sum,call)=>sum+BigInt(call.estimated_cost.kind==="known"?call.estimated_cost.microunits:0),0n);
   for (const op of state.operations) {
     if (op.status === "cancelled" && !op.dispatched_at) continue;
-    calls+=BigInt(op.provider_calls?.length??(["creation.compose","asset.analysis"].includes(op.capability)?0:1));
+    const delegated = delegatedProductionRevision(state, op);
+    calls+=BigInt(op.provider_calls?.length??(delegated||["creation.compose","asset.analysis"].includes(op.capability)?0:1));
     const latest = op.late_outcome ?? op.outcome;
     const estimate = op.estimated_cost.kind === "known" ? op.estimated_cost.microunits : 0;
     const actual = latest?.actual_cost_microunits;
     const nested=(op.provider_calls??[]).reduce((sum,call)=>sum+BigInt(creationProviderReservedCost(call)),0n);
     const reserved = Math.max(estimate, op.observed_cost_microunits ?? 0);
-    const outer=BigInt(latest && terminal(latest.status) && actual !== undefined ? Math.max(actual, op.observed_cost_microunits ?? 0) : reserved);
+    const outer=delegated?0n:BigInt(latest && terminal(latest.status) && actual !== undefined ? Math.max(actual, op.observed_cost_microunits ?? 0) : reserved);
     cost+=nested>outer?nested:outer;
   }
   if (extra) {

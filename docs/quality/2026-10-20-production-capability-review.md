@@ -25,7 +25,7 @@
 | A7 | 实测统一时钟 | [dialogue-clock.test.ts](../../packages/application/test/dialogue-clock.test.ts) | 实测 PCM 样本及有理数 fps；不裁规范台词。 |
 | A8 | 正式视频与口型 | [drama-video-production.test.ts](../../apps/desktop/test/utility/drama-video-production.test.ts) | 原生/后处理完整生成路线；Provider 声音不混入规范音轨。 |
 | A9 | 真实人工成片验收 | [series-human-assessment.test.ts](../../apps/desktop/test/utility/series-human-assessment.test.ts) | 仅原生真实用户记录可通过；本次没有真实模型样片人工通过。 |
-| A10 | 局部字幕及声音修改 | [production-call-reuse.test.ts](../../apps/desktop/test/utility/production-call-reuse.test.ts) | 字幕原生验证已通过；声音局部修订原生样片本轮运行中。 |
+| A10 | 局部字幕及声音修改 | [production-call-reuse.test.ts](../../apps/desktop/test/utility/production-call-reuse.test.ts) | 字幕与声音局部修订均通过受控原生媒体闭环；声音仅增量 1 语音 + 1 视频，未变资产/声音/镜头复用。 |
 | A11 | 三种创作策略 | [series-stage-reviews.test.ts](../../apps/desktop/test/utility/series-stage-reviews.test.ts) | 直接/批准连续执行；交互按原策略转发精确子审阅。 |
 | A12 | 额度、恢复与取消 | [creation-allowance-ledger.test.ts](../../packages/persistence/test/creation-allowance-ledger.test.ts) | 同一原账本；未知不自动重交；默认无原付费授权则 0 轮。 |
 | A13 | 独立物品三视图 | [asset-preparation-host.test.ts](../../apps/desktop/test/utility/asset-preparation-host.test.ts) | 杯子正/左/顶复用同一资产服务，无隐含声音或人脸要求。 |
@@ -104,4 +104,9 @@ Root 的已发布交付清单固定原选定版本。子工作修订后旧 Root 
 
 ## 本轮最终验证和独立 review
 
-本轮原生声音局部修订样片、最终直接回归及独立 review 仍在进行；完成后以实际结果更新本节。遵循最新 AGENTS.md 按实际跨模块风险选择检查，不因局部界面修改运行全 E2E、打包、Release Hardening、性能或供应链门禁。
+2026-10-22 完整受控单集原生媒体闭环通过（585.34 秒）：初次成片解码 276 帧、规范 A/B 对白与驱动静音精确对齐、Provider 原声不进入混音；字幕修订模型调用增量为 0；B 换声后仅 1 次语音和 1 次视频调用，A 音频及前两镜头摘要不变。B 的 160001 个实际 PCM 样本驱动第三镜头变为 119 帧、字幕 101 帧；自定义字幕保持原作者内容。测试真实执行 Controller、文件授权、DSP、阶段屏障、浏览器渲染和最终合成，模型生成及修复授权端口为显式受控，不是正常 SDK 费用或真实画面质量证据。
+
+受控三集原生媒体闭环此前通过（1462.98 秒）：7 张共享图、9 张分镜、6 段对白、9 段视频、3 个独立发布成片，串行执行并各自采用共享版本；其生成和初始单集验收端口同样受控。最终直接回归和独立 review 在收尾阶段记录。遵循最新 AGENTS.md 按实际跨模块风险选择检查，不因局部界面修改运行全 E2E、打包、Release Hardening、性能或供应链门禁。
+
+
+最终实现检查：严格 TypeScript、桌面开发构建通过；修订账本与操作服务 87/87 通过，包含同会话换声在调用上限 3 次和金额上限 20 下的重复计数回归。完整单元/合同回归正在运行；跨模块变更需要本次扩展，局部素材分类自身不需要全量门禁。独立 review 在完整实现提交上进行，检查结果另行追加。未运行全 E2E、打包、Release Hardening、Agent Creation、性能/稳定性及供应链证据门禁；这些不是此次开发验证的发布声明。

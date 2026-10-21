@@ -129,4 +129,4 @@
 - [ ] **Step 2:** Run `pnpm exec vitest run apps/desktop/test/utility/series-production-pilot.test.ts`；Expected: FAIL，整链尚无该验证。
 - [ ] **Step 3:** 对闭环缺口先失败回归再修复；在正常已授权配置/费用预算下制作三集示例台词，不截正文，人工完整播放核对剧情承接、人物/服装/场景、声音与嘴型。缺少外部预算/配置或真实人工记录则明确待验，不能自填通过。复审标注尚不支持并行、倒叙、复杂动作、多嘴和高级自动感知等能力。
 - [ ] **Step 4:** Run Step 2，加 `pnpm exec vitest run apps/desktop/test/utility/short-drama-pilot.test.ts apps/desktop/test/utility/series-creation-flow.test.ts apps/desktop/test/utility/asset-adoption-owner.test.ts`；Expected: PASS；矩阵每项链接真实测试/产物/人工状态，不以“有字段”记完成。
-- [ ] **Step 5:** Commit `test(series): prove durable three episode production`。按总计划进行一次新鲜上下文的全分支 review，影响目标的问题先补失败测试再修复；完成所有代码修复后运行一次 `pnpm verify:task` 并记录结果。不运行无关全 E2E、打包、Release Hardening、性能/供应链门禁，除非 verifier 要求升级。
+- [ ] **Step 5:** Commit `test(series): prove durable three episode production`。按总计划进行一次新鲜上下文的全分支 review，影响目标的问题先补失败测试再修复；完成所有代码修复后遵循用户最新 AGENTS.md，按受影响范围和实际跨模块风险选择并记录检查；不因分类运行无关全 E2E、打包、Release Hardening、性能/供应链门禁。
