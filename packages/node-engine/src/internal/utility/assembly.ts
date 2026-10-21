@@ -1065,7 +1065,8 @@ const creationResourceAccess = createDesktopCreationResourceAccess({root:agentRo
   verify:(trigger,access,signal,check)=>trigger.ref.kind==="style"?systemStylePreparation.verifyCreator(trigger,access,signal,check):systemKnowledgePreparation.verifyCreator(trigger,access,signal,check),
   prepare:(trigger,access,signal,check)=>trigger.ref.kind==="style"?systemStylePreparation.prepareCreator(trigger,access,signal,check):systemKnowledgePreparation.prepareCreator(trigger,access,signal,check),
 }});
-const compositionSources = await creationResourceAccess.sources();
+const creatorResourcePublication = new AbortController();
+const compositionSources = await creationResourceAccess.initialize(creatorResourcePublication.signal);
 const bootstrapCompositionRuntime = await resolveFfmpegRuntime();
 const systemStylePreparation = new DesktopSystemStylePreparation({
   root: agentRoot, tasksRoot, sources: compositionSources, tasks: taskStore, workspaces: taskWorkspaceStore, checkpoints: checkpointStore,
@@ -1248,7 +1249,6 @@ const agentRuntime = createAgentRuntimeFactory({
   providerHost,
   resourceUsage: agentTaskResourceUsageRecorder,
 });
-const creatorResourcePublication = new AbortController();
 const settingsResourcePublication = new AbortController();
 const planningGuidance=new DesktopPlanningGuidance({analysisScope:id=>originalCreationAnalysisScope(creationEntry,id),attachments:new FilePlanningAttachmentStore(agentRoot),documents:agentDocuments,sessions:agentSessions,sources:()=>creationResourceAccess.sources(),tasks:taskSessions,projectExists:async id=>Boolean(await projectRepository.get(id)),signal:creatorResourcePublication.signal});
 const agentPlanningResearch = new DesktopPlanningResearchPort({

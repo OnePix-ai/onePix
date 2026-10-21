@@ -35,15 +35,15 @@ export interface DesktopCreationResourceAccessOptions {
 export function createDesktopCreationResourceAccess(options: DesktopCreationResourceAccessOptions) {
   const {root, resourcesRoot, metadata, sessions, now} = options;
   let pending: ReturnType<typeof createDesktopCreationResourceSources> | undefined;
-  const sources = () => {
+  const initialize = (signal=new AbortController().signal) => {
     if (!pending) {
-      pending = createDesktopCreationResourceSources({root,resourcesRoot,policyKeys:desktopCreationResourcePolicyKeys});
-      const attempt = pending;
-      void attempt.catch(() => { if (pending === attempt) pending = undefined; });
+      pending = createDesktopCreationResourceSources({root,resourcesRoot,policyKeys:desktopCreationResourcePolicyKeys,now,signal});
+      const attempt=pending;void attempt.catch(()=>{if(pending===attempt)pending=undefined;});
     }
     return pending;
   };
-  return Object.freeze({sources,
+  const sources = () => pending ?? Promise.reject(Error("creation_resources_not_initialized"));
+  return Object.freeze({initialize,sources,
     async observe(rawTask:TaskSessionV1,signal=new AbortController().signal,requestedStyle?:ResourceRevisionRef){
       const task=snapshotResourceOwnerInput(rawTask,taskSessionSchema);signal.throwIfAborted();
       const selected=currentTaskComposition(task.agent_composition);if(!selected)throw Error("creation_resource_selection_unresolved");

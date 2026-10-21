@@ -13,7 +13,7 @@ it("assembles human Style and Skill owners from the same creator sources without
   const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-settings-host-")));
   try {
     await mkdir(join(root, "managed"));
-    const sources = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
+    const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
     const context = { actor: "user" as const, task_scope: { kind: "global" as const }, allow_global: true, operation_id: "resource_operation_settings_host_save", timestamp: "2026-09-27T00:00:00Z" };
     const control = new FileSettingsEffectControl(root);
     let mediaRuntimeResolutions = 0;

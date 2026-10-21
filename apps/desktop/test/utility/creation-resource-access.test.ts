@@ -27,6 +27,7 @@ async function setup(resourcesRoot = resolve("resources")) {
 }
 it("shares real sources across concurrent command registration and reads live resources through the registry", async () => {
   const app = await setup();
+  await app.access.initialize();
   const pending = app.access.commands(app.state.session);
   app.state.session.project_id = `project_${"c".repeat(26)}`;
   app.options.root = join(app.root,"retargeted");
@@ -49,19 +50,21 @@ it("shares real sources across concurrent command registration and reads live re
   expect(commands.every(command=>command.sideEffect==="local-read")).toBe(true);
   expect(await app.access.sources()).toBe(first);
 });
-it("retries a failed real initialization on the next request", async () => {
+it("only explicit initialization retries failure; read requests never initialize", async () => {
   const root = await mkdtemp(join(tmpdir(),"onepix-retry-packages-")); roots.push(root);
   const destination = join(await realpath(root),"resources");
   const app = await setup(destination);
-  const first = app.access.sources();
-  expect(app.access.sources()).toBe(first);
+  await expect(app.access.sources()).rejects.toThrow("creation_resources_not_initialized");
+  const first = app.access.initialize();
+  expect(app.access.initialize()).toBe(first);
   await expect(first).rejects.toThrow();
   await cp(resolve("resources"),destination,{recursive:true});
-  const recovered = await app.access.sources();
+  await expect(app.access.sources()).rejects.toThrow("creation_resources_not_initialized");
+  const recovered = await app.access.initialize();
   expect(await app.access.sources()).toBe(recovered);
 });
 it("observes exact packaged intent before owner publication with a separately pinned neutral rendering fallback for deliberate null",async()=>{
- const app=await setup(),host=await app.access.sources();
+ const app=await setup(),host=await app.access.initialize();
  const task=(await app.options.metadata.get(id))!;
  const exact=(await host.inventory.headers()).find(item=>item.metadata.ref.kind==="style"&&item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
  const observation=await app.access.observe({...task,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[],styles:[{...exact,kind:"style"}]}}});

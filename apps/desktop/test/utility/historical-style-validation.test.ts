@@ -10,7 +10,7 @@ import {createDesktopCreationResourceSources} from "../../src/utility/resources/
 it("never borrows current-head or previous-policy validation for an unprepared exact historical Style",async()=>{
  const root=await mkdtemp(join(tmpdir(),"onepix-historical-validation-"));
  try{
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
   const ref={kind:"style" as const,id:"onepix-neutral",scope:{kind:"global" as const},revision:1,digest:"1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"};
   const head=(await sources.inventory.headers()).find(value=>value.metadata.ref.id===ref.id)!.metadata.ref,store=new FileSystemResourceAvailabilityStore(root);
   const context={actor:"system" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_current_validation",timestamp:"2026-10-17T00:00:00Z"};

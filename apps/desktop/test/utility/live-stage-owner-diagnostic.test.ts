@@ -10,7 +10,7 @@ it.runIf(Boolean(process.env.ONEPIX_LIVE_STAGE_REUSE))("diagnoses the retained i
  const admissions=new FileCreationAdmissionStore(root),sessions=new FileCreationSessionStore(root);
  const parent=(await admissions.get("92c69ac6-69a5-4a51-8d79-68b2c255b223"))!;
  const preparation=(await new FileCompositionPreparationStore(root).get("compose_0a3214bb2ed37cc4be8e52045e15f328ca297bb2"))!;
- const sources=await createDesktopCreationResourceSources({root,resourcesRoot:join(process.cwd(),"resources"),policyKeys:desktopCreationResourcePolicyKeys});
+ const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:join(process.cwd(),"resources"),policyKeys:desktopCreationResourcePolicyKeys});
  const authority=new DesktopCreationCompositionAuthority({admissions,sessions,journal:new FileCreationJournalStore(root),tasks:new FsTaskStore(tasksRoot),workspaces:new FsTaskWorkspaceStore(tasksRoot),checkpoints:new FsCheckpointStore(tasksRoot),producerCheckpoints:new FileProducerCheckpointStore(root),artifacts:new FsArtifactStore(tasksRoot,{now:()=>new Date()}),styles:sources.repositories.style,catalog:sources.catalog});
  try {
   const result=await authority.prepare({schema_version:1,id:preparation.id,parent_operation_id:parent.operation_id,expected_parent_digest:compositionDigest(parent),task_session_id:parent.task_session_id,work:{kind:"existing",revision:parent.document.revision},variant:preparation.variant,styles:preparation.styles,origins:preparation.origins},new AbortController().signal);
@@ -30,7 +30,7 @@ it.runIf(Boolean(process.env.ONEPIX_LIVE_STAGE_EXECUTION_DIAG))("diagnoses retai
  const profile=join(process.env.ONEPIX_LIVE_STAGE_EXECUTION_DIAG!,"app-profile/home/.onepix/data"),root=join(profile,"agent"),tasksRoot=join(profile,"tasks"),managed=join(profile,"render-styles");
  const resourcesRoot=join(process.cwd(),"resources"),admissions=new FileCreationAdmissionStore(root),sessions=new FileCreationSessionStore(root),artifacts=new FsArtifactStore(tasksRoot,{now:()=>new Date()}),resources=new TaskResourceStore(tasksRoot),store=new FileCreationCompositionStore(root);
  const input=(await new FileCompositionPreparationStore(root).get("compose_69702ccbed19ba62589c62a41aa6c5d33da96c86"))!,index=(await new FileCompositionPreparationStore(root).getScenes(input.id))!;
- const repositories=await createDesktopCreationResourceSources({root,resourcesRoot,policyKeys:desktopCreationResourcePolicyKeys});
+ const repositories=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot,policyKeys:desktopCreationResourcePolicyKeys});
  const authority=new DesktopCreationCompositionAuthority({admissions,sessions,journal:new FileCreationJournalStore(root),tasks:new FsTaskStore(tasksRoot),workspaces:new FsTaskWorkspaceStore(tasksRoot),checkpoints:new FsCheckpointStore(tasksRoot),producerCheckpoints:new FileProducerCheckpointStore(root),artifacts,styles:repositories.repositories.style,catalog:repositories.catalog});
  const sources=new DesktopCreationCompositionSources({store,artifacts,utilityRoot:join(profile,"media"),runtimeResolver:()=>new FfmpegRuntimeResolver().resolve({isPackaged:false,repositoryRoot:process.cwd()})});
  const owner=new CreationStyleSceneOwner({store,authority,sources,resources,styles:repositories.repositories.style});

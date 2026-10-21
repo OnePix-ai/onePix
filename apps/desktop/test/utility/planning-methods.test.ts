@@ -11,7 +11,7 @@ test("actual protected packaged primary supplies declarative policy with no avai
   const evidence = await installCleanupNativeEvidence("planning-methods");
   await runCleanupOwnerOperation(evidence, async () => {
     try {
-      const host = await createDesktopCreationResourceSources({
+      const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,
         root: join(evidence.path, "store"),
         resourcesRoot: resolve("resources"),
         policyKeys: {
@@ -119,7 +119,7 @@ test("actual effective public method uses original registry grants while a relea
   const evidence = await installCleanupNativeEvidence("planning-method-original-grants");
   await runCleanupOwnerOperation(evidence, async () => {
     try {
-      const host = await createDesktopCreationResourceSources({
+      const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,
         root: join(evidence.path, "store"),
         resourcesRoot: resolve("resources"),
         policyKeys: {
@@ -438,7 +438,7 @@ test("exact toolbar method uses project revision before readiness without replac
   const evidence = await installCleanupNativeEvidence("planning-method-exact-selection");
   await runCleanupOwnerOperation(evidence, async () => {
     try {
-      const host = await createDesktopCreationResourceSources({
+      const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,
         root: join(evidence.path, "store"),
         resourcesRoot: resolve("resources"),
         policyKeys: {

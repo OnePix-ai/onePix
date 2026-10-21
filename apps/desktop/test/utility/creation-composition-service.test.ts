@@ -293,7 +293,7 @@ it("resolves a real scoped default once, keeps its pin after restart, and keeps 
   const commit = async (value: ResourceOwnerCommit<typeof content.body>, id: string) => { const context = { actor: "system" as const, task_scope: { kind: "global" as const }, allow_global: true, timestamp: clock.now().toISOString(), operation_id: `resource_operation_${id}` }; const result = await styles.commit({ ...context, command_digest: resourceOwnerCommandDigest(value, context) }, value); if (result.status !== "ok") throw Error(JSON.stringify(result)); };
   await commit(command, "style_create");
   const document = structuredClone(env.raw.document); document.resource_bindings = [{ ref, target_shot_id: document.shots[0]!.id }];
-  const host=await createDesktopCreationResourceSources({root:env.owners,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),skill:"2".repeat(64),style:"3".repeat(64)}});
+  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root:env.owners,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),skill:"2".repeat(64),style:"3".repeat(64)}});
   const metadata=taskSessionSchema.parse({schema_version:1,task_session_id:`task_session_${"b".repeat(26)}`,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Film",output_policy:"global",agent_session_ids:[],run_task_ids:[]});
   const selectedContext=await loadCreationResources({taskSession:metadata,sources:async()=>host,metadata:{get:async()=>metadata},stage:"brief"});
   expect(selectedContext.pages.map(page=>page.ref)).toEqual([ref]);

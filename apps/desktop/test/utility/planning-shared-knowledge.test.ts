@@ -40,7 +40,7 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     await mkdir(workspaceRoot);
     const filePath = join(workspaceRoot, "attachment.md");
     await writeFile(filePath, "Film selected attachment has an exact receipt.");
-    const host = await createDesktopCreationResourceSources({
+    const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,
       root, resourcesRoot: resolve("resources"),
       policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) },
     });

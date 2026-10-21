@@ -37,7 +37,7 @@ it.each(["absent","unknown"] as const)("keeps ordinary context available for an 
 });
 async function fixture() {
  const root = await mkdtemp(join(tmpdir(), "onepix-creator-context-")); roots.push(root);
- const host = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), policyKeys: { knowledge:"1".repeat(64), style:"2".repeat(64), skill:"3".repeat(64) } });
+ const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge:"1".repeat(64), style:"2".repeat(64), skill:"3".repeat(64) } });
  const owner = new MemoryResourceOwner({ ...host.ownerDependencies.memory, publications:host.repositories.memory, evidence:{resolve:async()=>undefined} });
  let sequence=0;
  const access=(scope:ResourceScope=global)=>({actor:"user" as const,task_scope:scope,allow_global:true,operation_id:`resource_operation_context_${++sequence}`,timestamp:now});

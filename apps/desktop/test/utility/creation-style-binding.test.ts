@@ -40,7 +40,7 @@ it("pins exact preset components before work creation and retains explicit clear
  const { mkdtemp,rm }=await import("node:fs/promises"),{tmpdir}=await import("node:os"),{join,resolve}=await import("node:path");
  const root=await mkdtemp(join(tmpdir(),"onepix-style-pin-"));
  try{
-  const host=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
   const preset=(await host.inventory.headers()).find(item=>item.metadata.ref.id==="onepix.1080x1920.image-default")!.metadata.ref;
   const pinned=await resolveCreationStylePins(host,{actor:"agent",task_scope:{kind:"global"},allow_global:true},preset,{schema_version:1,components:{brand:null}});
   expect(pinned.styleSelection.preset).toEqual(preset);
@@ -55,7 +55,7 @@ it.each([true,false])("resolves a creation default before explicit components in
  const {mkdtemp,rm}=await import("node:fs/promises"),{tmpdir}=await import("node:os"),{join,resolve}=await import("node:path"),root=await mkdtemp(join(tmpdir(),"onepix-default-inheritance-"));
  let select:ReturnType<typeof vi.spyOn>|undefined;
  try{
-  const host=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}}),headers=await host.inventory.headers();
+  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}}),headers=await host.inventory.headers();
   const preset=headers.find(item=>item.metadata.ref.id==="onepix.000.full-bleed")!.metadata.ref,brand=headers.find(item=>item.metadata.ref.id==="onepix.000.stacked.brand")!.metadata.ref;
   select=vi.spyOn(CreationResourceSourceReader.prototype,"select").mockImplementation(async(_access,raw)=>{const request=resourceSelectionRequestSchema.parse(raw);return {status:"ok",value:request.kind==="exact"?{ref:request.ref}:request.resource_kind==="style"&&active?{ref:preset}:undefined} as never;});
   const result=await loadCreationResourceGuidance({sources:async()=>host,check:async()=>{},signal:new AbortController().signal,scope:{kind:"global"},selections:{knowledge:[],skills:[],style:{schema_version:1,components:{brand:{...brand,kind:"style"}}}}});

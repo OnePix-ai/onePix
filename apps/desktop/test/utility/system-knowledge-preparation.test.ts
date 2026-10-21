@@ -10,7 +10,7 @@ it("prepares the exact protected collection before document attachments and real
  const root=await mkdtemp(join(tmpdir(),"onepix-packaged-knowledge-"));let passed=false;let prepare:preparations.DesktopSystemKnowledgePreparation|undefined;
  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(Error("knowledge_original_test_deadline")),55000);
  try{
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{style:"a".repeat(64),skill:"b".repeat(64),knowledge:"c".repeat(64)}});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{style:"a".repeat(64),skill:"b".repeat(64),knowledge:"c".repeat(64)}});
   const access={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true as const};
   const doc=(await sources.inventory.headers()).find(item=>item.metadata.ref.kind==="knowledge"&&item.state.status.projection.state==="pending")!.metadata.ref;
   const original=await sources.inventory.read(doc);expect(original).toBeDefined();
@@ -39,7 +39,7 @@ it("routes protected preparation through the real authenticated settings envelop
   const {DesktopTaskResourceService}=await import("../../src/utility/resources/task-selection-service.js");
   const {FileSystemStylePreparationStore}=await import("@onepix/persistence");
   const {compositionDigest}=await import("../../src/utility/media/creation-composition-authority.js");
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{style:"a".repeat(64),skill:"b".repeat(64),knowledge:"c".repeat(64)}});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{style:"a".repeat(64),skill:"b".repeat(64),knowledge:"c".repeat(64)}});
   const ref=(await sources.inventory.headers()).find(item=>item.metadata.ref.id==="brief.outcome")!.metadata.ref;
   prepare=new preparations.DesktopSystemKnowledgePreparation({root,sources,clock:{now:()=>new Date("2026-09-30T00:00:00Z")}});
   const events:any[]=[];
@@ -58,7 +58,7 @@ for(const phase of ["validation","manifest"] as const)for(const boundary of ["sh
  const root=await mkdtemp(join(tmpdir(),"onepix-knowledge-lifetime-"));let passed=false,owner:preparations.DesktopSystemKnowledgePreparation|undefined,release:()=>void=()=>{},work:Promise<void>|undefined,closing:Promise<void>|undefined;
  const consumer=new AbortController(),deadline=setTimeout(()=>{consumer.abort(Error("knowledge_test_deadline"));release();},55000);let now=Date.parse("2026-09-30T00:00:00Z");
  try{
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{style:"a".repeat(64),skill:"b".repeat(64),knowledge:"c".repeat(64)}});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{style:"a".repeat(64),skill:"b".repeat(64),knowledge:"c".repeat(64)}});
   const ref=(await sources.inventory.headers()).find(item=>item.metadata.ref.id==="brief.outcome")!.metadata.ref;
   const {KnowledgeResourceOwner}=await import("@onepix/library-management"),{FileKnowledgeProjectionStore}=await import("@onepix/persistence");let started!:()=>void;const began=new Promise<void>(resolve=>started=resolve),gate=new Promise<void>(resolve=>release=resolve);
   const index=new FileKnowledgeProjectionStore({root:join(root,`knowledge-index-${sources.policies.knowledge}`),files:sources.inventory.files,hooks:{beforeManifest:async()=>{if(phase==="manifest"){started();await gate;}}}});

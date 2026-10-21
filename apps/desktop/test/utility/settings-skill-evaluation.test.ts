@@ -18,7 +18,7 @@ it("validates a human settings Skill through its real admission, auxiliary task 
   const { unwrapResource } = await import("@onepix/application");
   const root = await mkdtemp(join(tmpdir(), "onepix-settings-skill-live-"));
   try {
-    const sources = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
+    const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
     const tasksRoot = join(root, "tasks"), task_id = `task_${"e".repeat(26)}`, unknownTaskId=`task_${"f".repeat(26)}`, interruptedTaskId=`task_${"g".repeat(26)}`, failedEffectTaskId=`task_${"h".repeat(26)}`;
     const scope = { kind: "global" as const };
     const identity = { kind: "skill" as const, id: "skill.settings-text", scope };
@@ -109,7 +109,7 @@ it("validates a human settings Skill through its real admission, auxiliary task 
     expect(retainedAttempt).toMatchObject({task_id:unknownTaskId,selection,max_calls:2,created_at:unknownContext.timestamp,deadline_at:"2026-09-27T00:05:00.000Z"});
     expect((await control.read(unknownContext.operation_id))?.skill?.model_identity).toEqual(modelFor(unknownTaskId));
     defaultSelection=changedSelection;
-    const reopenedSources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+    const reopenedSources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
     const reopenedControl=new FileSettingsEffectControl(root);
     const reopenedEvaluation=(ctx:ReturnType<typeof context>)=>createSettingsSkillEvaluation({context:ctx,signal:new AbortController().signal,check:async()=>{},sources:reopenedSources,control:reopenedControl,root,tasksRoot,projects:{get:async()=>undefined},ids:{nextTaskId:()=>{if(ctx.operation_id.includes("interrupted"))return interruptedTaskId;if(ctx.operation_id.includes("failed-effect"))return failedEffectTaskId;throw Error("Original auxiliary task must be retained");}},resources:new TaskResourceStore(tasksRoot),runtime,clock:{now:()=>new Date("2026-09-27T00:00:02Z")},publicationSignal:new AbortController().signal});
     const reopenedOwner=(ctx:ReturnType<typeof context>)=>new SkillResourceOwner({...reopenedSources.ownerDependencies.skill,files:reopenedSources.files,bytesDigest:reopenedSources.bytesDigest,runtime:{snapshot:async()=>({tools:new ToolRegistry(),commands:[],skills:[],capabilities:["text"],permissions})},evaluation:reopenedEvaluation(ctx)});

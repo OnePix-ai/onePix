@@ -18,7 +18,7 @@ it("renders three layout studies with owned Logos and measured long text across 
  const evidence=resolve("test-results/style-system-redesign",randomUUID());
  try{
   const root=join(h.root,"owners"),tasksRoot=join(h.root,"tasks"),clock={now:()=>new Date("2026-10-16T00:00:00Z")},resources=new TaskResourceStore(tasksRoot),artifacts=new FsArtifactStore(tasksRoot,clock);
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
   await mkdir(join(h.root,"planes"));const managedPlaneRoot=await realpath(join(h.root,"planes"));native=await nativeStyleRenderBridge({managedPlaneRoot,artifacts,resources});
   let tasks=0,renders=0;
   host=new DesktopSystemStylePreparation({root,tasksRoot,sources,resourcesRoot:resolve("resources"),managedPlaneRoot,resources,artifacts,tasks:new FsTaskStore(tasksRoot),workspaces:new FsTaskWorkspaceStore(tasksRoot),checkpoints:new FsCheckpointStore(tasksRoot),projects:{get:async()=>undefined},clock,runtime:h.runtime,utilityRoot:h.root,bridge:native.bridge,ids:{nextTaskId:()=>`task_${String(++tasks).padStart(26,"s")}`,nextRenderRequestId:()=>`render_${String(++renders).padStart(26,"0")}`,nextCorrelationId:()=>`correlation_${String(renders).padStart(26,"0")}`}});

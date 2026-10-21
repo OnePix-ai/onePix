@@ -549,6 +549,7 @@ fn valid_namespace(value: &str) -> bool {
             | "creation-documents-v1"
             | "creation-journals-v1"
             | "style-preview-operations-v1"
+            | "resource-knowledge-index-v1"
             | "system-resource-availability-v1"
             | "system-style-preparations-v1"
             | "skill-evaluation-attempts-v1"

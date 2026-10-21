@@ -32,7 +32,7 @@ async function setup(existingRoot?: string) {
   const skillState: { grants: SkillRuntimeGrants | undefined; evaluate: boolean } = { grants: undefined, evaluate: false };
   const tools = new ToolRegistry();
   const styleExecution = { controller: new AbortController(), contexts: [] as unknown[] };
-  const sources = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
+  const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
   const host = await createDesktopCreationResourceHost({ sources, root, tasksRoot, resourcesRoot: resolve("resources"), managedPlaneRoot, artifacts, resources, projects, clock,
     resolveStyleExecution: async context => { styleExecution.contexts.push(structuredClone(context)); return { signal: styleExecution.controller.signal }; },
     runtime: await new FfmpegRuntimeResolver().resolve({ isPackaged: false, repositoryRoot: resolve(".") }), utilityRoot: root,

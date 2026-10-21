@@ -18,7 +18,7 @@ export async function createCleanupPlanningOwner(root: string, sessions: AgentUt
   const storeRoot = join(root, "store");
   const documents = new FileDocumentStore(storeRoot);
   const attachments = new FilePlanningAttachmentStore(storeRoot);
-  const sources = await createDesktopCreationResourceSources({
+  const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,
     root: storeRoot,
     resourcesRoot: resolve("resources"),
     policyKeys: {

@@ -8,7 +8,7 @@
 
 **Tech Stack:** pnpm workspaces、严格 TypeScript、Zod、Vitest、React，现有 JSON 存储和 Native 文件操作边界。
 
-**Spec:** `docs/superpowers/specs/2026-10-21-builtin-resource-defaults-design.md`（用户已确认）。本计划待用户审阅和选择执行方式；不得提前修改产品代码。
+**Spec:** `docs/superpowers/specs/2026-10-21-builtin-resource-defaults-design.md`（用户已确认）。用户已于 2026-10-21 确认计划，选择当前会话顺序实现。
 
 ## Global Constraints
 
@@ -53,7 +53,7 @@
 
 `FileKnowledgeProjectionStore.ensure(context:ResourceMutationContext,content:KnowledgeDocumentRevision,guard?:ResourceVersionEffectGuard):Promise<ResourceResult<ResourceProjectionOutcome>>` 校验或重建真实索引；不修改来源、启用状态或用户文件。`DesktopCreationResourceSourcesOptions` 增加必需的 `now:()=>string`、`signal:AbortSignal`，生产传入已有 clock/creatorResourcePublication.signal，测试传入受控时钟和测试信号。`createDesktopCreationResourceAccess` 增加 `initialize():Promise<Sources>`；`sources():Promise<Sources>` 只返回已经初始化的结果，未初始化则拒绝，失败重试也只能由 initialize 发起。assembly 将当前 sources 初始化调用改为 initialize，避免失败后只读请求触发写入。
 
-- [ ] **Step 1 — 写 RED 用例。** `builtin readiness: fresh and restarted sources are enabled and usable` 使用真实 resources 及临时 root，逐项断言 `requested_enabled===true`、`effective_ref===ref`、`validation.state==="passed"`。知识文档必须真实搜索到已知正文及 citation；集合/技能/样式的 source projection 为 `not_required`，知识文档索引为 `ready`。第二次初始化不调用模型、FFmpeg 或技能试用，读取列表不新增写操作。
+- [x] **Step 1 — 写 RED 用例。** `builtin readiness: fresh and restarted sources are enabled and usable` 使用真实 resources 及临时 root，逐项断言 `requested_enabled===true`、`effective_ref===ref`、`validation.state==="passed"`。知识文档必须真实搜索到已知正文及 citation；集合/技能/样式的 source projection 为 `not_required`，知识文档索引为 `ready`。第二次初始化不调用模型、FFmpeg 或技能试用，读取列表不新增写操作。
 
 ```ts
 for (const item of page.items) {
@@ -64,10 +64,10 @@ for (const item of page.items) {
 expect(search.indexed).toBe(true);
 expect(search.items[0]?.citation.resource_ref).toEqual(documentRef);
 ```
-- [ ] **Step 2 — 增加失败边界并运行。** 测试名统一 `builtin readiness:`：缺字体/附件、来源摘要变化、伪造 custom/system 身份均不能获得有效状态；损坏派生索引不能复用为 ready；初始化中取消必须拒绝且不向调用者返回部分就绪的源集合。运行 `pnpm exec vitest run apps/desktop/test/utility/packaged-resource-readiness.test.ts -t 'builtin readiness:'`，确认因缺少真实就绪能力失败。
-- [ ] **Step 3 — 实现初始化。** 使用 `StyleSourceValidator` 及真实字体/附件读取；技能必须对应 `loadCompiledAgentSkills` 的精确 bundle、说明和依赖；知识集合先校验，文档验证正文/附件后调用 ensure。按依赖顺序执行，不添加无界并发；取消时等待所有已启动工作收束后拒绝。只发布实际检查通过的精确版本；资源失败保留 issues，依赖失败影响其依赖者。初始化使用现有主机受控写生命周期，禁止伪造用户任务或借用另一任务授权。assembly 在接受资源请求前显式 await 初始化；读入口仅使用已初始化结果。
-- [ ] **Step 4 — 实现并验证缓存恢复。** ensure 验证真实 manifest/chunks；有效缓存只读复用。仅受管派生索引的缺失或内容损坏允许保留诊断后重建，仍使用原生记录锁和身份验证；权限、symlink、目录身份变化等错误原样失败。新增 persistence 用例 `builtin index: reuse, rebuild and preserve source files`，同时校验 root 外哨兵文件字节不变。运行 `pnpm exec vitest run apps/desktop/test/utility/packaged-resource-readiness.test.ts packages/persistence/test/knowledge-projection-readiness.test.ts -t 'builtin readiness:|builtin index:'`，期望 PASS；不要重置整棵用户目录。
-- [ ] **Step 5 — 提交。** 检查差异只涉及包就绪、知识索引和相关测试，`git diff --check` 后提交 `feat: initialize builtin resources as usable sources`。
+- [x] **Step 2 — 增加失败边界并运行。** 测试名统一 `builtin readiness:`：缺字体/附件、来源摘要变化、伪造 custom/system 身份均不能获得有效状态；损坏派生索引不能复用为 ready；初始化中取消必须拒绝且不向调用者返回部分就绪的源集合。运行 `pnpm exec vitest run apps/desktop/test/utility/packaged-resource-readiness.test.ts -t 'builtin readiness:'`，确认因缺少真实就绪能力失败。
+- [x] **Step 3 — 实现初始化。** 使用 `StyleSourceValidator` 及真实字体/附件读取；技能必须对应 `loadCompiledAgentSkills` 的精确 bundle、说明和依赖；知识集合先校验，文档验证正文/附件后调用 ensure。按依赖顺序执行，不添加无界并发；取消时等待所有已启动工作收束后拒绝。只发布实际检查通过的精确版本；资源失败保留 issues，依赖失败影响其依赖者。初始化使用现有主机受控写生命周期，禁止伪造用户任务或借用另一任务授权。assembly 在接受资源请求前显式 await 初始化；读入口仅使用已初始化结果。
+- [x] **Step 4 — 实现并验证缓存恢复。** ensure 验证真实 manifest/chunks；有效缓存只读复用。仅受管派生索引的缺失或内容损坏允许保留诊断后重建，仍使用原生记录锁和身份验证；权限、symlink、目录身份变化等错误原样失败。新增 persistence 用例 `builtin index: reuse, rebuild and preserve source files`，同时校验 root 外哨兵文件字节不变。运行 `pnpm exec vitest run apps/desktop/test/utility/packaged-resource-readiness.test.ts packages/persistence/test/knowledge-projection-readiness.test.ts -t 'builtin readiness:|builtin index:'`，期望 PASS；不要重置整棵用户目录。
+- [x] **Step 5 — 提交。** 检查差异只涉及包就绪、知识索引和相关测试，`git diff --check` 后提交 `feat: initialize builtin resources as usable sources`。
 
 ### Task 2: 选中的知识和技能进入对话及规划
 
@@ -193,4 +193,4 @@ expect(externalRequests).toHaveLength(0);
 
 设计覆盖映射：默认状态/本地索引→任务 1；显式知识技能/规划→任务 2；样式/预览/原任务授权→任务 3；自主发现采用/恢复→任务 4；现有页面→任务 5；实际模型与管线贯通→任务 6。五项 Review Focus 均已落到具体用例。
 
-目前只完成设计与计划，未执行任何产品实现或测试。推荐 Native：由当前会话顺序实现这六个紧密依赖的任务，末尾一次独立审查；也可选择逐任务由子代理实现并逐项审查。请用户审阅计划并选择执行方式后开始。
+执行方式：当前会话顺序实现，末尾一次独立审查。任务 1 已实现；新资源、索引缓存及共享源核心回归 8 项通过，显式初始化和旧索引直接回归继续按受影响范围验证。

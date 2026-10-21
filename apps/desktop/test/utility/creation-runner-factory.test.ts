@@ -631,7 +631,7 @@ it("routes the real creator through the production full resource consumer withou
   const {FfmpegRuntimeResolver}=await import("@onepix/media/node");
   const {mkdir,realpath}=await import("node:fs/promises");
   const tasksRoot=join(f.root,"tasks"),planes=join(f.root,"planes");await mkdir(planes);
-  const sources=await createDesktopCreationResourceSources({root:f.root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root:f.root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
   const preference = new MemoryResourceOwner({ ...sources.ownerDependencies.memory, publications: sources.repositories.memory, evidence: { resolve: async () => undefined } });
   let contextSequence=0;
   const context=()=>({actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:`resource_operation_context_seed_${++contextSequence}`,timestamp:f.clock.now().toISOString()});
@@ -847,7 +847,7 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
     await mkdir(join(globalRoot,"source"));await writeFile(join(globalRoot,"source/brief.txt"),"User source unchanged");await authority.updateGrant(f.id,0,["source"],false);
    }
    if(scenario==="protected"){await mkdir(join(globalRoot,`${workspace.output_prefix}/media`),{recursive:true});await writeFile(join(globalRoot,`${workspace.output_prefix}/media/existing.txt`),"Protected media unchanged");}
-   const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
+   const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
    const identity={kind:"skill" as const,id:"workspace.trial",scope:{kind:"global" as const}};
    const body={schema_version:1 as const,manifest:{schema_version:2 as const,id:identity.id,version:"1.0.0",description:"Write a task-owned note",capabilities:["text","authoring.workspace"],dependencies:{commands:[{id:"workspace.write",version:"1.0.0"},{id:"workspace.read",version:"1.0.0"}],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},effect_requirements:{schema_version:1 as const,workspace:{read_operations:["read" as const],write_operations:["write" as const],write_scope:"trial-output" as const}},execution:{worker_role:"editor",max_turns:8,max_retries:0,completion_artifact_kinds:["text"]}},markdown:"---\nname: workspace.trial\ndescription: Write a task-owned note\n---\nWrite a note and read it back.",files:[],resource_dependencies:[],examples:[{id:"note",input:"Write the exact note",execution:{kind:"effect" as const,schema_version:1 as const,checks:[{id:"output",kind:"workspace" as const,operation:scenario==="native-read"?"read" as const:"write" as const,path:"note.txt",readback:scenario!=="native-read",controlled_input:{schema_version:1 as const,literals:scenario==="native-read"?{schema_version:1,operation:"read",offset:0,length:262144}:{schema_version:1,operation:"write",text:"Original method proof",expected_sha256:null},references:[{field:"root_id" as const,source:"workspace_root" as const},{field:"path" as const,source:"trial_path" as const,path:"note.txt"}]}}]},criteria:[{id:"output",instruction:"The written note exists with the original exact digest.",assessment:"deterministic" as const}]}]};
    if(scenario==="oversized"||scenario==="oversized-unknown"){
@@ -1040,7 +1040,7 @@ it.each(["grant-drift","expired"] as const)("refuses a saved workspace trial whe
  const f=await localFixture({policy:defaultCreationLocalToolPolicy});
  try{
   const root=await realpath(f.root),tasksRoot=join(root,"tasks"),planes=join(root,"planes");await mkdir(planes);
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
   const identity={kind:"skill" as const,id:"workspace.drift",scope:{kind:"global" as const}};
   const body={schema_version:1 as const,manifest:{schema_version:2 as const,id:identity.id,version:"1.0.0",description:"Write a trial note",capabilities:["text","authoring.workspace"],dependencies:{commands:[{id:"workspace.write",version:"1.0.0"}],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},effect_requirements:{schema_version:1 as const,workspace:{read_operations:[],write_operations:["write" as const],write_scope:"trial-output" as const}},execution:{worker_role:"editor",max_turns:2,max_retries:0,completion_artifact_kinds:["text"]}},markdown:"---\nname: workspace.drift\ndescription: Write a trial note\n---\nUse only original task output.",files:[],resource_dependencies:[],examples:[{id:"note",input:"Write a note",execution:{kind:"effect" as const,schema_version:1 as const,checks:[{id:"note",kind:"workspace" as const,operation:"write" as const,path:"note.txt",readback:false,controlled_input:{schema_version:1 as const,literals:{schema_version:1,operation:"write",text:"Original method proof",expected_sha256:null},references:[{field:"root_id" as const,source:"workspace_root" as const},{field:"path" as const,source:"trial_path" as const,path:"note.txt"}]}}]},criteria:[{id:"note",instruction:"Original host receipt exists",assessment:"deterministic" as const}]}]};
   const seed=new SkillResourceOwner({...sources.ownerDependencies.skill,files:sources.files,bytesDigest:sources.bytesDigest,runtime:{snapshot:async()=>{throw Error("No seed validation");}}});
@@ -1326,7 +1326,7 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
    researchTrace.install(CreationAuxiliaryModelCalls.prototype,"lookup","auxiliary.lookup");
   }
   const root=await realpath(f.root),tasksRoot=join(root,"tasks"),planes=join(root,"planes");await mkdir(planes);
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
   if(researchTrace.enabled){
    researchTrace.install(sources.ownerDependencies.skill.admissions,"readOriginal","source.admissions.readOriginal");
    researchTrace.install(sources.ownerDependencies.skill.repository,"lookupOperation","source.repository.lookupOperation");
@@ -1435,7 +1435,7 @@ it.each(["normal","raw-recovery"] as const)("proves the protected web-research m
  const track=async<T,>(original:Promise<T>)=>{originals.add(original);try{return await original;}finally{originals.delete(original);}};
  try{
   const root=await realpath(f.root),tasksRoot=join(root,"tasks"),planes=join(root,"planes");await mkdir(planes);
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
   const identity={kind:"skill" as const,id:"web-research",scope:{kind:"global" as const}};
   const before=unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},identity))!;
   const ref=before.state.ref,store=new FileCreationResearchStore(root,f.clock),authority=new CreatorResearchAuthority(root);
@@ -1710,7 +1710,7 @@ it("shows four original creator resource commits through current typed Settings 
     const { source } = await import("../../../../packages/resources/test/style-profile-fixture.js");
     const tasksRoot = join(f.root, "tasks"), planes = join(f.root, "planes");
     await mkdir(planes, { recursive: true });
-    const sources = await createDesktopCreationResourceSources({ root: f.root, resourcesRoot: resolve("resources"), policyKeys: desktopCreationResourcePolicyKeys });
+    const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root: f.root, resourcesRoot: resolve("resources"), policyKeys: desktopCreationResourcePolicyKeys });
     const runtime = await new FfmpegRuntimeResolver().resolve({ isPackaged: false, repositoryRoot: resolve(".") });
     let renderCalls = 0;
     f.entry.controller.dependencies.runners = new factory.DesktopCreationRunnerFactory({

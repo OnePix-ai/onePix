@@ -47,7 +47,7 @@ it("connects actual existing pages through preload/main/utility to shared owner 
  let client:TaskResourceUtilityClient|undefined,service:DesktopTaskResourceService|undefined;
  const handles=trackResourceRequests();let bodyFailed=false,bodyError:unknown;
  try{
-  const host=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
   const memory=new MemoryResourceOwner({...host.ownerDependencies.memory,evidence:{resolve:async()=>undefined},publications:host.repositories.memory});
   const context={actor:"agent" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_ui_ai",timestamp:"2026-09-12T00:00:00Z"};
   const identity={kind:"memory" as const,id:"memory.inferred",scope:context.task_scope};
@@ -81,7 +81,7 @@ it.each(["memory","document"] as const)("completes actual page lifecycle with or
  const root=await mkdtemp(join(tmpdir(),"onepix-settings-lifecycle-"));let client:TaskResourceUtilityClient|undefined,service:DesktopTaskResourceService|undefined;
  const handles=trackResourceRequests();let bodyFailed=false,bodyError:unknown;
  try{
-  const host=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
   const memory=new MemoryResourceOwner({...host.ownerDependencies.memory,evidence:{resolve:async()=>undefined},publications:host.repositories.memory});
   const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_lifecycle_seed",timestamp:"2026-09-12T00:00:00Z"};
   const {executeSettingsResource}=await import("../../src/utility/resources/settings-service.js");
