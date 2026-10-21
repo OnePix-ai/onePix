@@ -149,6 +149,22 @@
         ]
       }
     ],
+    "series-production": [
+      {
+        "id": "baseline",
+        "input": "Produce the selected three episodes using the original project, accepted single-episode sample and finite original Root allowance. Reuse exact shared assets; keep episode identities and canonical story-state checkpoints.",
+        "criteria": [
+          {
+            "id": "source-and-scope",
+            "instruction": "Use only selected episodes and bounded actual context. Dispatch through the native serial coordinator and original parent authority; never infer future facts or create per-episode budgets."
+          },
+          {
+            "id": "delivery-and-assessment",
+            "instruction": "Return exact independently published episode outputs and the Root delivery. Unknown jobs retain their original identities and costs. Genuine user acceptance stays separate from deterministic checks."
+          }
+        ]
+      }
+    ],
     "short-drama": [
       {
         "id": "baseline",

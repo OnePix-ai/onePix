@@ -26,7 +26,7 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value
 export interface DesktopCreationEntryDependencies {
   ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
   root: string;
-  series?:{prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
+  series?:{resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
   analysis?: {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
     verifySource?(admission:CreationAdmissionV2,source:import("@onepix/application").CreationProductionAnalysisSource,signal:AbortSignal,mode:"current"|"historical"):Promise<{source:import("@onepix/application").CreationProductionAnalysisSource;bytes:Uint8Array;mediaType:string}>;
@@ -764,16 +764,23 @@ export class DesktopCreationEntry {
       await this.controller.recover(admission.task_session_id,admission.operation_id,this.recoveryAdmission());return;
     }
     const preparedStage = admission.source.kind === "stage" && !(await this.sessions.get(admission.task_session_id))?.operations.find(operation => operation.id === admission.operation_id)?.dispatched_at;
-    const originalPipeline = (admission.source.kind === "direct" || admission.source.kind === "stage" || admission.source.kind==="series_child") && pipelineRequestSchema.safeParse(admission.request).success;
+    const originalPipeline = (admission.source.kind === "direct" || admission.source.kind === "stage" || admission.source.kind==="series_child" || admission.source.kind==="approved_plan") && pipelineRequestSchema.safeParse(admission.request).success;
     if ((this.isLocal(admission) || originalPipeline) && !preparedStage) {
-      const state = await this.sessions.get(admission.task_session_id);
+      let state = await this.sessions.get(admission.task_session_id);
       let original = state?.operations.find(operation => operation.id === admission.operation_id);
       let run = await this.dependencies.tasks.loadRun(taskId);
+      if(!("kind"in admission.request)&&admission.request.pipeline_id==="series-production"&&original&&["failed","unknown"].includes(original.status)&&run&&["failed","interrupted"].includes(run.status)){
+        if(!this.dependencies.series?.resumeRoot)throw Error("series_original_recovery_unavailable");await this.dependencies.series.resumeRoot(admission,new AbortController().signal);state=await this.sessions.get(admission.task_session_id);original=state?.operations.find(row=>row.id===admission.operation_id);
+      }
+      const billing=admission.series_parent?await this.dependencies.series?.verify(admission,new AbortController().signal):undefined;
+      if(admission.series_parent&&!billing)throw Error("series_child_native_authority_required");
+      const billingState=billing?await this.sessions.get(billing.task_session_id):state;
+      const providerCalls=billingState?.operations.find(row=>row.id===(billing?.operation_id??admission.operation_id))?.provider_calls?.filter(call=>call.provider_task_id===admission.task_id);
       // Completed providers require a local-only proof and execution fence;
       // accepted unknown video jobs retain their independent recovery proof.
-      const completedProviders = !!original?.provider_calls?.length &&
-        original.provider_calls.some(call=>call.capability==="video") &&
-        original.provider_calls.every(call=>call.status==="succeeded"&&call.result_ref);
+      const completedProviders = !!providerCalls?.length &&
+        providerCalls.some(call=>call.capability==="video") &&
+        providerCalls.every(call=>call.status==="succeeded"&&call.result_ref);
       // Eligibility only selects the proof port; it never grants recovery. Other
       // running interrupted workflows retain their ordinary kernel resume path.
       const input = completedProviders && !("kind" in admission.request) && admission.request.pipeline_id === "standard"
@@ -785,7 +792,7 @@ export class DesktopCreationEntry {
         input.data.speech?.mode === "direct" && !("mode" in input.data.visual) && !input.data.visual.workflow_id &&
         (await this.dependencies.metadata.get(admission.task_session_id))?.kind === "manual";
       if (completedProviders && !automaticManual && original && ["failed","unknown"].includes(original.status)) throw Error("creation_original_operation_not_resumable");
-      const acceptedVideo = original?.provider_calls?.some(call=>call.capability==="video"&&call.status==="unknown") === true;
+      const acceptedVideo = providerCalls?.some(call=>call.capability==="video"&&call.status==="unknown") === true;
       // Only these retained-media families need the new recovery authority.
       // Other unknown operations keep their original outcome reconciliation.
       if (original?.dispatched_at && !original.cancel_requested_at && !this.isLocal(admission) &&

@@ -290,6 +290,16 @@ export class CreationOperationService {
     operation.outcome={status:"running",...(operation.provider_receipt?{provider_receipt:operation.provider_receipt}:{}),...(previous?.actual_cost_microunits===undefined?{}:{actual_cost_microunits:previous.actual_cost_microunits})};
     return this.commit(state,operation);
   }
+  /** Host-only recovery of the same stopped native pipeline, including delegated Root billing.
+   * The native verifier must prove the original stopped run/child journal; this grants no submit. */
+  async beginNativePipelineRecovery(raw:{task_session_id:string;operation_id:string;provider_task_id:string},verify:(state:CreationStateV2,operation:CreationOperationV1)=>Promise<void>):Promise<CreationOperationV1>{
+    const input=parse(creationProviderCallInputSchema.pick({task_session_id:true,operation_id:true,provider_task_id:true}),raw),state=await this.state(input.task_session_id),operation=this.operation(state,input.operation_id);
+    if(operation.provider_id!=="desktop_pipeline"||!["series-production","short-drama","asset-preparation"].includes(operation.capability)||!operation.dispatched_at||operation.cancel_requested_at||operation.provider_receipt!==input.provider_task_id||!["failed","unknown","running","dispatched"].includes(operation.status))throw new CreationSessionError("AUTHORIZATION_DENIED");
+    await this.recoveryAuthority(state,operation);await verify(state,operation);await checkCreationCommitAdmission(this.admission);
+    if((await this.state(input.task_session_id)).revision!==state.revision)throw new CreationSessionError("REVISION_CONFLICT");
+    if(["running","dispatched"].includes(operation.status))return operation;
+    const previous=operation.outcome;operation.status="running";operation.outcome={status:"running",provider_receipt:operation.provider_receipt,...(previous?.actual_cost_microunits===undefined?{}:{actual_cost_microunits:previous.actual_cost_microunits})};return this.commit(state,operation);
+  }
   /** Reopens only local remainder work after every original provider result is durable. */
   async beginCompletedProviderRecovery(raw:{task_session_id:string;operation_id:string;provider_task_id:string},verify:(state:CreationStateV2,operation:CreationOperationV1)=>Promise<void>):Promise<CreationOperationV1>{
     const input=parse(creationProviderCallInputSchema.pick({task_session_id:true,operation_id:true,provider_task_id:true}),raw),state=await this.state(input.task_session_id),operation=this.operation(state,input.operation_id),calls=operation.provider_calls;

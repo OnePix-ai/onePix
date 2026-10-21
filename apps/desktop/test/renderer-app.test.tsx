@@ -1520,7 +1520,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("routes New Task, Styles, and Settings while keeping group labels static", async () => {
+  it("routes New Task, Materials, and Settings while keeping group labels static", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
     const style = await createSharedStyleHarness();
     const workbench = renderWorkbench(style.harness);
@@ -1541,8 +1541,9 @@ describe("Standard Quick Create", () => {
     await userEvent.click(within(main).getByRole("button", {
       name: "Rendering styles",
     }));
-    expect(await within(main).findByRole("heading", { name: "Render styles" }))
+    expect(await within(main).findByRole("heading", { name: "Materials" }))
       .toBeDefined();
+    expect(within(main).getByRole("tab", { name: "Styles" }).getAttribute("aria-selected")).toBe("true");
     const context = screen.getByRole("complementary", { name: "Workspace context" });
     expect(within(main).queryByTestId("style-preview-media")).toBeNull();
     const preview = await within(context).findByTestId("style-preview-media");
@@ -1614,14 +1615,15 @@ describe("Standard Quick Create", () => {
     const main = screen.getByRole("main", { name: "onePix workbench" });
 
     await user.click(screen.getByRole("button", { name: "Rendering styles" }));
-    expect(await within(main).findByRole("heading", { name: "Render styles" }))
+    expect(await within(main).findByRole("heading", { name: "Materials" }))
       .toBeDefined();
+    expect(within(main).getByRole("tab", { name: "Styles" }).getAttribute("aria-selected")).toBe("true");
 
-    const trigger = screen.getByRole("button", { name: "Open Styles" });
+    const trigger = screen.getByRole("button", { name: "Open Materials" });
     expect(screen.queryByRole("button", { name: "Open files" })).toBeNull();
     await user.click(trigger);
 
-    const drawer = screen.getByRole("dialog", { name: "Styles" });
+    const drawer = screen.getByRole("dialog", { name: "Materials" });
     expect(within(main).queryByTestId("style-preview-media")).toBeNull();
     const preview = await within(drawer).findByTestId("style-preview-media");
     await waitFor(() => {
@@ -1633,7 +1635,7 @@ describe("Standard Quick Create", () => {
     }));
 
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Styles" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "Materials" })).toBeNull();
     });
     expect(document.activeElement).toBe(trigger);
     workbench.unmount();
@@ -1676,7 +1678,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
     expect(screen.getByText("Other")).toBeDefined();
     expect(screen.getByTestId("configuration-nav").textContent)
-      .toContain("StylesMemoryKnowledgeSkill librarySettings");
+      .toContain("MaterialsMemoryKnowledgeSkill librarySettings");
     expect(screen.getAllByRole("separator")).toHaveLength(2);
 
     await user.click(await screen.findByRole("button", {

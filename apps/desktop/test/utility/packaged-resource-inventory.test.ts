@@ -120,7 +120,7 @@ it("joins skill content and provenance before rejecting without publishing later
 it("loads the actual packaged source inventory with stable exact identities and honest readiness", async () => {
   const { root, inventory } = await setup(); const headers = await inventory.headers();
   expect(headers.filter(item => item.metadata.ref.kind === "knowledge")).toHaveLength(8);
-  expect(headers.filter(item => item.metadata.ref.kind === "skill")).toHaveLength(17);
+  expect(headers.filter(item => item.metadata.ref.kind === "skill")).toHaveLength(18);
   expect(headers.filter(item => item.metadata.ref.kind === "style" && item.metadata.style_type === "preset")).toHaveLength(35);
   expect(headers.filter(item => item.metadata.style_type === "layout")).toHaveLength(35);
   expect(headers.filter(item => item.metadata.style_type === "brand")).toHaveLength(35);
@@ -192,14 +192,14 @@ it("pages one combined inventory and invalidates continuation on builtin state o
   const { root, inventory, knowledge, catalog } = await setup();
   const query = { scope, kinds: [], query: "", lifecycle: "all", defaults_only: false, limit: 7 } as const;
   const first = unwrapResource(await catalog.list(access, { ...query, kinds: [] }));
-  expect(first.total_count).toBe(134); expect(first.items).toHaveLength(7);
+  expect(first.total_count).toBe(137); expect(first.items).toHaveLength(7);
   expect(first.system_inventory_digest).toMatch(/^[a-f0-9]{64}$/);
   const ids: string[] = []; let cursor: ResourceCatalogCursor | undefined;
   do {
     const page = unwrapResource(await catalog.list(access, { ...query, kinds: [], ...(cursor ? { cursor } : {}) }));
     ids.push(...page.items.map(item => `${item.ref.kind}:${item.ref.id}`)); cursor = page.next_cursor;
   } while (cursor);
-  expect(ids).toHaveLength(134); expect(new Set(ids).size).toBe(134);
+  expect(ids).toHaveLength(137); expect(new Set(ids).size).toBe(137);
   const headers = await inventory.headers(); headers[0] = { ...headers[0]!, state: { ...headers[0]!.state, state_revision: headers[0]!.state.state_revision + 1 } };
   const changed = new FileResourceCatalog({ root, system: async () => headers, describe: describeResource });
   expect(await changed.list(access, { ...query, kinds: [], cursor: first.next_cursor! })).toMatchObject({ status: "error", error: { code: "cursor_invalid" } });

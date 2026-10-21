@@ -99,6 +99,11 @@ it.each(["unknown-call","foreign-task","cancelled","proof-denied"] as const)("re
  const before=await f.store.get(id);await expect(f.operations.beginCompletedProviderRecovery({task_session_id:id,operation_id:call.operation_id,provider_task_id:mode==="foreign-task"?"task_foreign":call.provider_task_id},async()=>{if(mode==="proof-denied")throw Error("local_checkpoint_unavailable");})).rejects.toBeDefined();expect(await f.store.get(id)).toEqual(before);
 });
 
+it("reconciles only a host-proved stopped native pipeline without changing its original call ledger",async()=>{
+ const f=await setup({id:"desktop_pipeline",submit:async()=>({status:"running",provider_receipt:"task_original_video",actual_cost_microunits:20})});f.request.capability="short-drama";f.setGrant({scope:"global",capabilities:["short-drama"],input_revision:0,approved_plan_revision:null,max_calls:5,max_cost_microunits:100});await f.operations.prepare(f.request);await f.operations.execute(await f.command());await f.operations.recordOutcome({...await f.command(),outcome:{status:"unknown",provider_receipt:"task_original_video",actual_cost_microunits:20}});
+ const before=(await f.store.get(id))!,input={task_session_id:id,operation_id:f.request.operation_id,provider_task_id:"task_original_video"};await expect(f.operations.beginNativePipelineRecovery(input,async()=>{throw Error("original_native_run_not_stopped");})).rejects.toThrow("original_native_run_not_stopped");expect(await f.store.get(id)).toEqual(before);const resumed=await f.operations.beginNativePipelineRecovery(input,async()=>{});expect(resumed).toMatchObject({status:"running",observed_cost_microunits:20,provider_receipt:"task_original_video"});expect(resumed.provider_calls).toEqual(before.operations[0]!.provider_calls);expect((await f.store.get(id))!.parent_allowance).toEqual(before.parent_allowance);
+});
+
 async function setup(options: Partial<CreationOperationPort> = {}) {
   const root = await mkdtemp(join(tmpdir(), "creation-operations-"));
   roots.push(root);

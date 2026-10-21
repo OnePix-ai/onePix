@@ -18,6 +18,11 @@ afterEach(async context => {
 });
 
 describe("compiled built-in Agent Skills", () => {
+  it("covers every shipped skill with its exact packaged example", async () => {
+    const { loadPackagedResourceExamples } = await import("@onepix/resources/node");
+    const root = join(process.cwd(), "resources"), loaded = await loadCompiledAgentSkills(root), examples = await loadPackagedResourceExamples(root);
+    expect(Object.keys(examples.body.skills).sort()).toEqual(loaded.bundles.map(bundle => bundle.manifest.id).sort());
+  });
   it("loads primary planning policy directly from the current skill package", async () => {
     const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
     const primary = loaded.bundles.find(bundle => bundle.manifest.id === "script-to-video");
@@ -33,8 +38,8 @@ describe("compiled built-in Agent Skills", () => {
   it("restores V1 compatibility manifests and verified V2 runtime bundles", async () => {
     const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
 
-    expect(loaded.manifests).toHaveLength(9);
-    expect(loaded.bundles).toHaveLength(17);
+    expect(loaded.manifests).toHaveLength(10);
+    expect(loaded.bundles).toHaveLength(18);
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "web-research"))
       .toMatchObject({ manifest: { schema_version: 2, version: "1.0.0" } });
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "browser-research"))

@@ -329,10 +329,13 @@ describe("Agent runtime factory", () => {
     ).toEqual([
       "action-transfer",
       "asset-based",
+      "asset-preparation",
       "audio-transcription",
       "batch",
       "digital-human",
       "image-to-video",
+      "series-production",
+      "short-drama",
       "standard",
     ]);
     expect(
