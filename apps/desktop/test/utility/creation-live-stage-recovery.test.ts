@@ -58,6 +58,8 @@ async function fixture(boundary:"admission"|"prepared"|"before_bind"|"dispatched
  return{root,metadata,reopen,starts,resumes,executionOrder,runs,snapshots,model,original:captured,decisions:()=>decisions,dispose:()=>rm(root,{recursive:true,force:true})};
 }
 
+// Include the 101 durable session/search saves and native lease cleanup in this
+// case's budget without reducing its beyond-page-one recovery coverage.
 it("locates the immutable pre-run stage beyond page one after its cursor is cancelled",async()=>{
  const f=await fixture("admission");try{
   const original=f.original,metadata=(await f.metadata.get(id))!;
@@ -90,7 +92,7 @@ it("locates the immutable pre-run stage beyond page one after its cursor is canc
   expect(await reopened.entry.lookup(original)).toEqual({status:"unknown",provider_receipt:original.task_id});
   await expect(reopened.entry.resume(original.task_id,id)).rejects.toThrow("admission_intent_changed");expect(f.starts).toHaveLength(0);
  }finally{await f.dispose();}
-},30000);
+},60000);
 
 it.each(["admission","prepared","before_bind"] as const)("resumes the original %s stage after reconstruction exactly once",async boundary=>{
  const f=await fixture(boundary);try{

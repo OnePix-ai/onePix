@@ -66,7 +66,7 @@ export interface CreationTaskSessionPlannerPort extends Omit<TaskSessionPlannerP
   recoverGenerate(request: ipc.TaskSessionGenerateHostRequestV1, signal: AbortSignal | undefined, origin: PlanningGenerateOrigin): Promise<Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>>;
 }
 export interface CreationTaskSessionServiceDependencies {
-  ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"currentSignal"|"untilAccepted"|"joinSession">;
+  ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"withTaskControl"|"currentSignal"|"untilAccepted"|"joinSession">;
   entry: DesktopCreationEntry;
   preview?: (id: TaskSessionId, artifact: import("@onepix/domain").ArtifactRef, documentRevision: number) => Promise<import("@onepix/domain").PreviewRef>;
   metadata: TaskSessionStore;
@@ -1021,6 +1021,18 @@ export class CreationTaskSessionService {
   async get(raw: ipc.TaskSessionGetRequestV1, signal?: AbortSignal): Promise<ipc.TaskSessionDetailViewV1> {
     return this.readDetail(raw, signal, "read");
   }
+  private async readCurrentQuality(id: TaskSessionId, taskId: TaskId, signal: AbortSignal) {
+    const quality = this.dependencies.entry.dependencies.quality;
+    if (!quality) return undefined;
+    const read = (active: AbortSignal) => quality.current(id, active);
+    const ownership = this.dependencies.ownership;
+    // A list refresh has no producer lifetime. Retain the exact session and
+    // output task while authenticating its saved publication, including reads
+    // during an existing local generation. All original proof checks still run.
+    return ownership
+      ? ownership.withSessionControl(id, signal, active => ownership.withTaskControl(taskId, active, read))
+      : read(signal);
+  }
   private async readDetail(raw: ipc.TaskSessionGetRequestV1, signal: AbortSignal | undefined, mode: "read" | "publish" | "snapshot"): Promise<ipc.TaskSessionDetailViewV1> {
     const request = ipc.taskSessionGetRequestSchema.parse(raw);
     signal?.throwIfAborted();
@@ -1053,7 +1065,7 @@ export class CreationTaskSessionService {
     // A terminal status remains readable when a prior live-only phase preview
     // cannot be offered. Explicit preview requests above still authenticate it.
     const unavailableQuality=unavailablePhase&&state?.current_quality?.output.task_id===phaseProof?.task_id;
-    const verifiedQuality=state?.current_quality&&!unavailableQuality?await this.dependencies.entry.dependencies.quality?.current(request.task_session_id,signal??new AbortController().signal):undefined;
+    const verifiedQuality=state?.current_quality&&!unavailableQuality?await this.readCurrentQuality(request.task_session_id,state.current_quality.output.task_id,signal??new AbortController().signal):undefined;
     const phasePreview=state?.production_phase?.preview;
     const verifiedPhasePreview=!unavailablePhase&&state&&phasePreview&&await this.dependencies.entry.dependencies.phasePreview?.(request.task_session_id,state.document.revision,phasePreview,signal??new AbortController().signal)?phasePreview:undefined;
     const events = await this.events(request.task_session_id);

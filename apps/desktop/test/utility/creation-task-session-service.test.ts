@@ -276,6 +276,7 @@ it.each(["direct", "interactive", "plan_review"] as const)("acknowledges durable
   service.dependencies.ownership = {
     withSession: async (_id, signal, action) => action(signal),
     withSessionControl: async (_id, signal, action) => action(signal),
+    withTaskControl: async (_id, signal, action) => action(signal),
     currentSignal: () => undefined,
     joinSession: async () => {},
     untilAccepted: <T>(action: (accept: (value: T) => void) => Promise<unknown>) => {
@@ -341,6 +342,7 @@ function retainFixtureOwnership(service: adapter.CreationTaskSessionService) {
   service.dependencies.ownership = {
     withSession: async (_id, signal, action) => action(signal),
     withSessionControl: async (_id, signal, action) => action(signal),
+    withTaskControl: async (_id, signal, action) => action(signal),
     currentSignal: () => undefined, joinSession: async () => {},
     untilAccepted: <T>(action: (accept: (value: T) => void) => Promise<unknown>) => {
       const accepted = Promise.withResolvers<T>();
@@ -449,6 +451,60 @@ async function priorGenerationFixture(kind: "manual" | "agent" = "manual") {
  const request={schema_version:1 as const,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"New user submission"}};
  return { f, id, document, request };
 }
+
+async function nativeQualityReadFixture() {
+ const {f,id}=await priorGenerationFixture();
+ const {NativeExecutionOwnership}=await import("../../../../packages/node-engine/src/execution-ownership.js");
+ const onePixRoot=join(f.root,".onepix");
+ await mkdir(createOnePixUserDataLayoutFromRoot(onePixRoot,onePixPathFlavorForPlatform(process.platform)).dataRoot,{recursive:true});
+ const owner=new NativeExecutionOwnership({onePixRoot,executionMode:"development",nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard",`${process.platform}-${process.arch}`)});
+ f.dependencies.ownership=owner;
+ const state=(await f.entry.sessions.get(id))!;
+ state.current_quality!.output={...state.current_quality!.output,task_id:`task_${"q".repeat(26)}`};
+ state.quality_reports=[state.current_quality!];
+ expect(await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision)).toBe(true);
+ // The real publication reader requires the current native lifetime. Keep the
+ // expensive media verification below this boundary controlled in this test.
+ f.dependencies.quality={completed:async()=>{},current:async(_id,signal)=>{
+  signal.throwIfAborted();await owner.admission().verify();
+  await owner.verifyTask(state.current_quality!.output.task_id);
+  return undefined;
+ }};
+ const service=f.service();service.dependencies.ownership=owner;
+ return {f,id,owner,service};
+}
+
+it.each(["detail","list","delete-and-list"] as const)("reads saved task quality inside its native lifetime (%s)",async mode=>{
+ const {f,id,owner,service}=await nativeQualityReadFixture();
+ const before=(await f.metadata.get(id))!;
+ if(mode==="delete-and-list"){
+  const sibling=`task_session_${"z".repeat(26)}` as const;
+  const {manual_draft:_draft,...siblingMetadata}=before;
+  await f.metadata.save({...siblingMetadata,task_session_id:sibling,kind:"agent",phase:"draft",run_task_ids:[]},null);
+  await service.delete({schema_version:1,task_session_id:sibling,expected_revision:0});
+  expect(await f.metadata.get(sibling)).toBeUndefined();
+ }
+ if(mode==="detail")expect((await service.get({schema_version:1,task_session_id:id})).display_title).toBe("Previous version");
+ else expect((await service.list({schema_version:1,project_id:null,page_size:100})).items.map(item=>item.task_session_id)).toEqual([id]);
+ expect(await f.metadata.get(id)).toEqual(before);
+ expect(()=>owner.admission()).toThrow("execution_owner_unavailable");
+ await owner.settle();
+});
+
+it("reads task quality while the same local session has a live generation owner",async()=>{
+ const {id,owner,service}=await nativeQualityReadFixture(),entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<void>();
+ const live=owner.withSession(id,new AbortController().signal,async()=>{entered.resolve();await finish.promise;});
+ await entered.promise;
+ try{expect((await service.get({schema_version:1,task_session_id:id})).display_title).toBe("Previous version");}
+ finally{finish.resolve();await live;await owner.settle();}
+});
+
+it("keeps task quality reads fail closed when the original publication is unavailable",async()=>{
+ const {f,id,owner,service}=await nativeQualityReadFixture();
+ f.dependencies.quality!.current=async()=>{throw Error("original_publication_missing");};
+ await expect(service.get({schema_version:1,task_session_id:id})).rejects.toThrow("original_publication_missing");
+ await owner.settle();
+});
 
 it.each(["next-draft","revision-conflict","request-cancelled"] as const)("waits for cancelled execution cleanup before committing the user's next draft (%s)", async mode => {
  const { f, id, request } = await priorGenerationFixture();
@@ -885,7 +941,7 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginat
       } else await entry.controller.recover(admission.task_session_id, admission.operation_id);
       return operation(active);
     };
-    service.dependencies.ownership = { withSession: winner, withSessionControl: winner, currentSignal: () => undefined, joinSession:async()=>{throw Error("unexpected completion join");}, untilAccepted: async () => { throw Error("unexpected execution acceptance"); } };
+    service.dependencies.ownership = { withSession: winner, withSessionControl: winner, withTaskControl: winner, currentSignal: () => undefined, joinSession:async()=>{throw Error("unexpected completion join");}, untilAccepted: async () => { throw Error("unexpected execution acceptance"); } };
   }
   if (mode === "retained" || mode === "retained-two-gets") await entry.controller.recover(admission.task_session_id, admission.operation_id);
   if (mode === "published") await service.observeRunOutcome(taskId, "completed");

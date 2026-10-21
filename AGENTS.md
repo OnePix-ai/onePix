@@ -41,10 +41,15 @@ The legacy source implementation maintained outside this repository remains read
 ## Verification Rules
 
 - During TDD, run the smallest focused failing test and its direct regression set.
-- After the final code change, run `pnpm verify:task` once.
+- For a small, localized bug fix, run only the affected unit tests and direct
+  regressions. Do not run `pnpm verify:task` or full suites by default.
+- Expand verification only for meaningful cross-module risk, changes to the
+  affected verification systems, or an explicit user request.
 - Do not run full E2E, packaging, Release Hardening, Agent Creation, performance,
-  stability, or supply-chain evidence gates for an ordinary task unless the
-  verifier escalates, the task changes those systems, or the user requests them.
-- A code change after a passing task verification invalidates that result.
+  stability, or supply-chain evidence gates for a localized fix unless the
+  change directly affects those systems or the user requests them. A broad
+  verifier classification alone does not justify expanding a simple fix.
+- After the final code change, rerun the affected checks; earlier results do not
+  cover subsequently changed code.
 - Report executed and omitted checks with reasons. Development verification is
   not Candidate or trusted release evidence.
